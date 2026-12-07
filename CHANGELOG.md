@@ -25,15 +25,16 @@ require variables that used to have the author's values as defaults; see "Change
 - `/etc/garage-audio/audio-boot.json` now has exactly ten keys. Three are new and
   required: `install_root`, `parent_interface` and `carrier_mac`; `ma_settings` must equal
   `install_root` + `/state/ma/settings.json`. The new code refuses a seven-key file and the
-  old code refuses a ten-key one, so switch both in one maintenance window and keep the old
-  file for rollback. A running host is unaffected until it is redeployed. Follow
-  [host configuration migration](docs/operations/host-config-migration.md), which also
-  covers the enrollment unit re-render, the network helper copy list and the audio image
-  rebuild.
+  old code refuses a ten-key one. A running host is unaffected until it is redeployed.
+  Follow the ordered sequence in
+  [host configuration migration](docs/operations/host-config-migration.md): stop the
+  owner, install the new release (and the network helper, if you refresh it), install the
+  ten-key file, run `check-host-config --installed`, then start. Keep the seven-key file
+  and the previous helper for rollback. Leave the installed enrollment bootstrap and unit
+  alone; replacing them is optional and documented separately. Rebuild the audio image.
 - `scripts/bootstrap-container-audio.py` requires `--serial SERIAL` or `--policy PATH`.
-- The enrollment daemon (`garage_audio.ma_enrollment_installer`) requires `--root`; do not
-  swap the module under an installed unit without re-rendering it with
-  `scripts/install-ma-enrollment.py`.
+- The enrollment daemon (`garage_audio.ma_enrollment_installer`) requires `--root` if you
+  later replace the installed unit. Do not swap the module under an existing unit.
 
 ### Added
 
@@ -111,6 +112,24 @@ require variables that used to have the author's values as defaults; see "Change
 - `scripts/install-audio-network.py` also copies `audio_device.py`, `audio_recovery.py`
   and `host_config.py`, which the installed modules import.
 - `config/audio-boot-inputs.json` regenerated; it now matches the tree.
+- Safety-review follow-ups for the pins (all fail closed; nothing loosened):
+  - `audio_boot.load_config` validates the device policy, when the file exists, before
+    any carrier side effect (namespace, macvlan link, DHCP lease). The hardware path still
+    re-checks it before mapping devices.
+  - `scripts/install-ma-enrollment.py` renders and validates the unit before its first
+    write, so a bad template leaves nothing behind; it also refuses to run unless its own
+    `host_config.py` matches the inventoried digest.
+  - `scripts/dashboard-cached-context` lists `host_config.py` in the enrollment
+    bootstrap inventory, matching the installer (it was refused before).
+  - `install_root` may not lie beneath `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, `/boot`,
+    `/etc`, `/bin`, `/sbin`, `/lib`, `/lib64` or `/usr`.
+  - Strict JSON also refuses overflowing numbers such as `1e999`.
+  - `scripts/dashboard-stage` requires `garage_audio/host_config.py`;
+    `tests/compose.audio-source.yaml` mounts it beside `audio_device.py`.
+  - The host-configuration migration guide now has an ordered
+    stop / install release / install ten-key boot config / verify / start sequence, a
+    matching rollback, and a separate optional procedure for replacing the enrollment
+    bootstrap (not part of the supported redeploy).
 - The Music Assistant endpoint accepted by the enrollment installer and admission builder
   is `http://music-assistant:8095` or `http://<RFC1918 IPv4>:8095`
   (`host_config.validate_ma_endpoint`), instead of one subnet of the author's LAN.

@@ -7,6 +7,7 @@ its private route. Any lifetime loss closes the worker and requires fresh contai
 import hashlib,json,os,signal,stat,subprocess,time
 from pathlib import Path
 from .audio_network import Carrier,atomic,docker,run
+from . import audio_device
 from .audio_device import device_environment
 from . import host_config
 
@@ -35,6 +36,11 @@ def validate_config(config):
 
 def load_config():
     config=validate_config(host_config.read_boot_config(CONFIG))
+    # Device-policy pin (identity.serial) preflight before any carrier side effect. A standby
+    # host may have no policy at all; a present one (even a symlink) must be valid. The
+    # hardware path re-loads it in Boot.create via device_environment.
+    if audio_device.HOST_POLICY.is_symlink() or audio_device.HOST_POLICY.exists():
+        audio_device.load_policy(audio_device.HOST_POLICY)
     for image in config['images'].values():
         if docker('image','inspect','--format','{{.Id}}',image).strip()!=image:raise PermissionError('local exact image unavailable; no pull fallback')
     config['compose']=[str(frozen_file(x)) for x in config['compose']]

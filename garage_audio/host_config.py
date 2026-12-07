@@ -19,6 +19,7 @@ stays pinned in ``garage_audio/audio_device.py``; only per-install values live h
 """
 import ipaddress
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -50,6 +51,9 @@ RESERVED_INTERFACE_PREFIXES = ('ga-',)
 RESERVED_ROOTS = frozenset({'/', '/bin', '/boot', '/dev', '/etc', '/home', '/lib', '/lib64', '/opt',
                             '/proc', '/root', '/run', '/sbin', '/srv', '/sys', '/tmp', '/usr',
                             '/var', '/mnt', '/media'})
+# ...nor anywhere beneath a kernel, runtime, boot or OS tree (first path component).
+RESERVED_FIRST_COMPONENTS = frozenset({'proc', 'sys', 'dev', 'run', 'tmp', 'boot', 'etc', 'bin', 'sbin',
+                                       'lib', 'lib64', 'usr'})
 MAX_ROOT_LENGTH = 200
 
 
@@ -120,7 +124,8 @@ def validate_absolute_path(value, key):
 
 def validate_install_root(value, key='install_root'):
     validate_absolute_path(value, key)
-    if len(value) > MAX_ROOT_LENGTH or value in RESERVED_ROOTS:
+    if len(value) > MAX_ROOT_LENGTH or value in RESERVED_ROOTS \
+            or value.split('/')[1] in RESERVED_FIRST_COMPONENTS:
         raise ValueError(f'{key}: dedicated install directory required, not a system directory')
     return value
 
@@ -204,7 +209,14 @@ def strict_json(text):
 
     def constant(name):
         raise ValueError('non-finite JSON number refused')
-    return json.loads(text, object_pairs_hook=pairs, parse_constant=constant)
+
+    def finite(literal):
+        # Overflowing literals such as 1e999 parse to inf without reaching parse_constant.
+        number = float(literal)
+        if not math.isfinite(number):
+            raise ValueError('non-finite JSON number refused')
+        return number
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=constant, parse_float=finite)
 
 
 def validate_boot_keys(config):

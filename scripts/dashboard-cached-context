@@ -94,7 +94,7 @@ def main():
         if '/app/garage_audio/'+name not in admission:raise SystemExit('Missing enrollment runtime input: '+name)
     if len(admission)>256:raise SystemExit('Full admission manifest exceeds installer bound')
     (receipt/'ma-enrollment-source-manifest.json').write_text(json.dumps(admission,sort_keys=True,indent=2)+'\n')
-    bootstrap_names=['garage_audio/'+n for n in ('__init__.py','private_records.py','ma_enrollment.py','ma_enrollment_installer.py','ma_enrollment_admission.py')]
+    bootstrap_names=['garage_audio/'+n for n in ('__init__.py','private_records.py','ma_enrollment.py','ma_enrollment_installer.py','ma_enrollment_admission.py','host_config.py')]
     bootstrap_names+=['config/system/garage-ma-enrollment.service','config/system/garage-ma-enrollment.tmpfiles']
     bootstrap={n:sha((root/n).read_bytes()) for n in bootstrap_names}
     (receipt/'ma-enrollment-bootstrap-inventory.json').write_text(json.dumps(bootstrap,sort_keys=True,indent=2)+'\n')

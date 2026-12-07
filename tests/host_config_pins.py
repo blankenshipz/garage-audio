@@ -3,7 +3,10 @@
 Standard library only: no root, Docker, network or audio device. Every value below is
 clearly synthetic (SYNTHETIC0001, synth0, 02:00:00:00:00:01, /srv/garage-audio-fixture).
 """
+import ast
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -120,6 +123,25 @@ class PathTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 hc.validate_install_root(value)
 
+    def test_install_root_not_beneath_system_trees(self):
+        for first in sorted(hc.RESERVED_FIRST_COMPONENTS):
+            for value in (f'/{first}/garage-audio', f'/{first}/local/garage-audio', f'/{first}/1'):
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, '^install_root: dedicated') as caught:
+                    hc.validate_install_root(value)
+                self.assertNotIn(value, str(caught.exception))
+                with self.subTest(enrollment=value), self.assertRaises(ValueError):
+                    hc.validate_enrollment_root(value + '/state/ma-enrollment')
+        for value in ('/proc/1', '/dev/shm/x', '/run/x', '/tmp/x', '/etc/x', '/usr/local'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                hc.validate_install_root(value)
+        for value in (INSTALL, '/opt/garage-audio', '/home/user/garage-audio', '/var/lib/garage-audio',
+                      '/srv/usr/garage-audio', '/srv/proc', '/mnt/data/garage-audio', '/usrlocal/ga'):
+            with self.subTest(value=value):
+                self.assertEqual(hc.validate_install_root(value), value)
+        with self.assertRaises(ValueError):
+            hc.boot_pins(boot_config(install_root='/usr/local/garage-audio',
+                                     ma_settings='/usr/local/garage-audio/state/ma/settings.json'))
+
     def test_invalid_enrollment_root(self):
         for value in (INSTALL + '/state/other', INSTALL + '/state/ma-enrollment/', '/state/ma-enrollment',
                       INSTALL + '/state/ma-enrollment/app', 'state/ma-enrollment', '/etc/state/ma-enrollment',
@@ -156,6 +178,17 @@ class StrictJsonTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 hc.strict_json(text)
         self.assertEqual(hc.strict_json('{"a": [1, 2]}'), {'a': [1, 2]})
+
+    def test_overflowing_float_literals_refused(self):
+        for text in ('{"a": 1e999}', '{"a": -1e999}', '[1E400]', '{"a": {"b": 2.5e308}}', '{"a": -Infinity}'):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'non-finite JSON number refused'):
+                hc.strict_json(text)
+        self.assertEqual(hc.strict_json('{"a": 1.5, "b": -2e3, "c": 1e308, "d": 10}'),
+                         {'a': 1.5, 'b': -2000.0, 'c': 1e308, 'd': 10})
+        self.assertIs(type(hc.strict_json('[48000]')[0]), int)
+        # Boot configuration and device policy both go through strict_json.
+        with self.assertRaisesRegex(ValueError, 'non-finite'):
+            audio_device.validate_policy(hc.strict_json(json.dumps(policy()).replace('48000', '1e999')))
 
 
 class BootConfigTests(unittest.TestCase):
@@ -194,8 +227,13 @@ class BootConfigTests(unittest.TestCase):
             + [('carrier_mac', v) for v in (None, '', '01:00:5e:00:00:01', '<CARRIER_MAC>', '02:00:00:00:00:00')]
         for key, value in cases:
             config = boot_config(**{key: value})
-            with self.subTest(key=key, value=value), self.assertRaises((ValueError, PermissionError)):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError) as caught:
                 audio_boot.validate_config(config)
+            # Exact type (not a subclass or PermissionError), the key named first, the value never echoed.
+            self.assertIs(type(caught.exception), ValueError)
+            self.assertTrue(str(caught.exception).startswith(key + ':'), str(caught.exception))
+            if isinstance(value, str) and len(value) > 3:
+                self.assertNotIn(value, str(caught.exception))
 
     def test_ma_settings_must_be_derived(self):
         for value in ('/srv/other/state/ma/settings.json', INSTALL + '/state/ma/../ma/settings.json',
@@ -342,10 +380,18 @@ class BootstrapTests(unittest.TestCase):
         with patch.object(sys, 'argv', ['bootstrap', '--serial', SERIAL, '--policy', '/x']), patch('sys.stderr'):
             with self.assertRaises(SystemExit):
                 main()
+        # Patch inventory so the order is proven, not inferred from the sandbox lacking devices.
+        no_inventory = patch.dict(main.__globals__, inventory=lambda **_: self.fail('inventory before serial validation'))
         for serial in ('<SERIAL>', 'CHANGEME', 'A"B'):
-            with self.subTest(serial=serial), patch.object(sys, 'argv', ['bootstrap', '--serial', serial]):
+            with self.subTest(serial=serial), patch.object(sys, 'argv', ['bootstrap', '--serial', serial]), no_inventory:
                 with self.assertRaisesRegex(ValueError, 'identity.serial'):
                     main()
+        reached = []
+        with patch.object(sys, 'argv', ['bootstrap', '--serial', SERIAL]), \
+                patch.dict(main.__globals__, inventory=lambda **_: reached.append(1) or self.fail('stop')):
+            with self.assertRaises(AssertionError):
+                main()
+        self.assertEqual(reached, [1])
 
 
 class CarrierTests(unittest.TestCase):
@@ -384,6 +430,181 @@ class EnrollmentTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             script['render_unit'](template.replace(b'@ENROLLMENT_ROOT@', b'/srv/fixed'), Path('/b'), enrollment)
 
+
+
+class EnrollmentInstallerOrderTests(unittest.TestCase):
+    """install-ma-enrollment.main: pins, inventory digests and the rendered unit all precede
+    the first write (M2, L3); a failure leaves nothing behind. Every side effect is mocked."""
+    RELEASE = '/synthetic-release'
+    INVENTORY = '/synthetic-inventory.json'
+
+    def setUp(self):
+        self.main = runpy.run_path(str(ROOT / 'scripts/install-ma-enrollment.py'))['main']
+        self.g = self.main.__globals__
+        self.data = {name: (ROOT / name).read_bytes() for name in self.g['FILES']}
+        self.data[self.g['UNIT']] = (ROOT / self.g['UNIT']).read_bytes()
+        self.data[self.g['TMPFILES']] = (ROOT / self.g['TMPFILES']).read_bytes()
+        self.events = []
+
+    def run_main(self, data, pins=None):
+        inventory = {name: hashlib.sha256(value).hexdigest() for name, value in data.items()}
+        raw = json.dumps(inventory, sort_keys=True).encode()
+
+        def read_root(path, private=False):
+            self.events.append('read')
+            if str(path) == self.INVENTORY:
+                return raw
+            return data[str(Path(path).relative_to(self.RELEASE))]
+
+        def side_effect(*args, **kwargs):
+            self.events.append('write')
+            raise RuntimeError('side effect reached')
+        render = self.g['render_unit']
+
+        def recorded_render(*args):
+            self.events.append('render')
+            return render(*args)
+        load = patch.object(hc, 'load_boot_pins', return_value=pins or hc.boot_pins(boot_config())) \
+            if not isinstance(pins, Exception) else patch.object(hc, 'load_boot_pins', side_effect=pins)
+        argv = ['install-ma-enrollment', '--release', self.RELEASE, '--inventory', self.INVENTORY,
+                '--expected-digest', hashlib.sha256(raw).hexdigest()]
+        with patch.object(sys, 'argv', argv), patch.object(self.g['os'], 'geteuid', return_value=0), \
+                patch.object(self.g['os'], 'umask', return_value=0o022), load, \
+                patch.object(Path, 'exists', return_value=False), patch.object(Path, 'is_symlink', return_value=False), \
+                patch.dict(self.g, read_root=read_root, directory=side_effect, write_new=side_effect,
+                           render_unit=recorded_render):
+            self.main()
+
+    def test_valid_inputs_render_before_first_write(self):
+        with self.assertRaisesRegex(RuntimeError, 'side effect reached'):
+            self.run_main(self.data)
+        self.assertEqual(self.events[-2:], ['render', 'write'])
+        self.assertEqual(self.events.count('write'), 1)
+
+    def test_bad_template_leaves_nothing_written(self):
+        unit = self.g['UNIT']
+        for template in (self.data[unit].replace(b'@ENROLLMENT_ROOT@', b'/srv/fixed'),
+                         self.data[unit] + b'# @LEFTOVER_TOKEN@\n',
+                         self.data[unit].replace(b'@BOOTSTRAP@', b'/b')):
+            self.events = []
+            with self.subTest(template=template[-40:]), self.assertRaisesRegex(PermissionError, 'unit template incomplete'):
+                self.run_main(dict(self.data, **{unit: template}))
+            self.assertNotIn('write', self.events)
+            self.assertIn('render', self.events)
+
+    def test_host_config_must_match_inventory(self):
+        name = 'garage_audio/host_config.py'
+        with self.assertRaisesRegex(PermissionError, 'installer host_config differs'):
+            self.run_main(dict(self.data, **{name: self.data[name] + b'# altered\n'}))
+        self.assertNotIn('write', self.events)
+        self.assertNotIn('render', self.events)
+
+    def test_pins_loaded_before_any_read_or_write(self):
+        for error in (PermissionError('private root boot configuration required'),
+                      ValueError('install_root: placeholder path component; set the real path')):
+            self.events = []
+            with self.subTest(error=error), self.assertRaises(type(error)):
+                self.run_main(self.data, pins=error)
+            self.assertEqual(self.events, [])
+
+    def test_bootstrap_inventory_generator_matches_installer(self):
+        # dashboard-cached-context needs Docker metadata to run, so read its name list statically.
+        tree = ast.parse((ROOT / 'scripts/dashboard-cached-context').read_text())
+        comps, extras = [], []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and any(getattr(t, 'id', None) == 'bootstrap_names' for t in node.targets):
+                comps.append(node.value)
+            if isinstance(node, ast.AugAssign) and getattr(node.target, 'id', None) == 'bootstrap_names':
+                extras.append(ast.literal_eval(node.value))
+        self.assertEqual((len(comps), len(extras)), (1, 1))
+        comp = comps[0]
+        self.assertIsInstance(comp, ast.ListComp)
+        prefix = ast.literal_eval(comp.elt.left)
+        names = {prefix + n for n in ast.literal_eval(comp.generators[0].iter)}
+        self.assertEqual(names, self.g['FILES'])
+        self.assertEqual(set(extras[0]), {self.g['UNIT'], self.g['TMPFILES']})
+
+
+class DevicePolicyPreflightTests(unittest.TestCase):
+    """audio_boot.load_config validates a present device policy before any carrier side effect (M1)."""
+
+    def load(self, policy_path, load_policy, docker_allowed=True):
+        calls = []
+
+        def docker(*args):
+            if not docker_allowed:
+                raise AssertionError('docker image inspection before policy preflight')
+            calls.append('docker')
+            return args[-1] + '\n'
+        with patch.object(audio_boot.host_config, 'read_boot_config', return_value=boot_config()), \
+                patch.object(audio_device, 'HOST_POLICY', policy_path), \
+                patch.object(audio_device, 'load_policy', side_effect=lambda p: (calls.append('policy'), load_policy(p))[1]), \
+                patch.object(audio_boot, 'docker', side_effect=docker), \
+                patch.object(audio_boot, 'frozen_file', side_effect=lambda item: item['path']):
+            return audio_boot.load_config(), calls
+
+    def test_invalid_policy_refused_before_docker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'docker-device.json'
+            path.write_text('{}')
+            for error in (ValueError('identity.serial: placeholder value; set the real USB serial of this interface'),
+                          PermissionError('immutable root-owned device policy required')):
+                with self.subTest(error=error), self.assertRaises(type(error)):
+                    self.load(path, lambda p: (_ for _ in ()).throw(error), docker_allowed=False)
+
+    def test_dangling_symlink_policy_still_checked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'docker-device.json'
+            path.symlink_to(Path(directory) / 'missing.json')
+            with self.assertRaises(PermissionError):
+                self.load(path, audio_device.load_policy, docker_allowed=False)
+
+    def test_valid_policy_checked_first_and_missing_policy_allowed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'docker-device.json'
+            path.write_text(json.dumps(policy()))
+            config, calls = self.load(path, lambda p: policy())
+            self.assertEqual(calls[0], 'policy')
+            self.assertEqual(calls.count('policy'), 1)
+            self.assertEqual(config['install_root'], INSTALL)
+            # Standby host: no policy file at all is not an error here; hardware mode re-checks later.
+            config, calls = self.load(Path(directory) / 'absent.json', lambda p: self.fail('no policy to load'))
+            self.assertNotIn('policy', calls)
+
+    def test_main_refuses_before_carrier_start(self):
+        carrier = types.SimpleNamespace(start=lambda *a: self.fail('Carrier.start before policy preflight'))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'docker-device.json'
+            path.write_text('{}')
+            with patch.object(audio_boot.host_config, 'read_boot_config', return_value=boot_config()), \
+                    patch.object(audio_device, 'HOST_POLICY', path), \
+                    patch.object(audio_device, 'load_policy', side_effect=ValueError('identity.serial: required')), \
+                    patch.object(audio_boot, 'docker', side_effect=AssertionError('docker before policy')), \
+                    patch.object(audio_boot, 'Carrier', side_effect=lambda *a: carrier) as made, \
+                    patch.object(audio_boot.signal, 'signal'):
+                with self.assertRaisesRegex(ValueError, 'identity.serial'):
+                    audio_boot.main()
+            made.assert_not_called()
+
+    def test_lifecycle_loads_config_before_each_generation(self):
+        source = (ROOT / 'scripts/audio-lifecycle.py').read_text()
+        self.assertIn('generation(load_config(),', source)
+        self.assertIn('from garage_audio.audio_boot import Boot,load_config', source)
+
+
+class PackagingPinTests(unittest.TestCase):
+    def test_stage_requires_host_config(self):
+        loader = importlib.machinery.SourceFileLoader('dashboard_stage_pins', str(ROOT / 'scripts/dashboard-stage'))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        stage = importlib.util.module_from_spec(spec)
+        loader.exec_module(stage)
+        self.assertIn('garage_audio/host_config.py', stage.STACK_REQUIRED)
+        self.assertIn('garage_audio/audio_device.py', stage.STACK_REQUIRED)
+
+    def test_source_overlay_mounts_host_config_with_device_module(self):
+        text = (ROOT / 'tests/compose.audio-source.yaml').read_text()
+        for name in ('audio_device', 'host_config'):
+            self.assertIn(f'./garage_audio/{name}.py:/app/garage_audio/{name}.py:ro', text)
 
 class MaReferenceTests(unittest.TestCase):
     def test_scope_from_boot_pins_and_fails_closed(self):
@@ -446,8 +667,8 @@ class CheckHostConfigTests(unittest.TestCase):
             done = self.run_check('--boot-config', str(root / 'boot.json'), '--device-policy', str(root / 'policy.json'),
                                   '--env', str(root / '.env'))
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            for value in (SERIAL, MAC, NIC + ' ', INSTALL + '/'):
-                self.assertNotIn(value, done.stdout)
+            for value in (SERIAL, MAC, NIC, INSTALL):
+                self.assertNotIn(value, done.stdout + done.stderr)
             (root / '.env').write_text('GARAGE_MA_STATE_DIR=/srv/elsewhere/state/ma\n')
             done = self.run_check('--boot-config', str(root / 'boot.json'), '--env', str(root / '.env'))
             self.assertEqual(done.returncode, 1)

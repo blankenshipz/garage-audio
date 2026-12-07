@@ -22,7 +22,7 @@ its own copy of the old code. Nothing changes until you redeploy.
 | USB DAC serial | `IDENTITY['serial']` in `audio_device.py` | `identity.serial` in `/etc/garage-audio/docker-device.json` (mounted in the worker as `/device-policy.json`) | `validate_serial`: 1 to 32 ASCII letters/digits; obvious placeholders refused |
 | Macvlan parent interface | literal in `audio_network.Carrier.start` | `parent_interface` in `/etc/garage-audio/audio-boot.json` | `validate_interface`: 1 to 15 chars `[A-Za-z0-9._-]`, first char alphanumeric; not `lo`, not `ga-*` |
 | Carrier MAC | `audio_network.MAC` | `carrier_mac` in `/etc/garage-audio/audio-boot.json` | `validate_mac`: lower-case `aa:bb:cc:dd:ee:ff`, unicast (bit 0x01 clear), locally administered (bit 0x02 set), not `xx:00:00:00:00:00` |
-| Install root | literals in five files | `install_root` in `/etc/garage-audio/audio-boot.json` | `validate_install_root`: absolute, normalized, components `[A-Za-z0-9._-]` (not starting with `.`), no trailing slash, not a system directory such as `/`, `/etc` or `/srv` |
+| Install root | literals in five files | `install_root` in `/etc/garage-audio/audio-boot.json` | `validate_install_root`: absolute, normalized, components `[A-Za-z0-9._-]` (not starting with `.`), no trailing slash, not a system directory such as `/`, `/etc` or `/srv`, and not beneath `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, `/boot`, `/etc`, `/bin`, `/sbin`, `/lib`, `/lib64` or `/usr` |
 | MA settings path | literal equality check in `audio_boot.load_config` | `ma_settings` (existing key) | must equal `install_root` + `/state/ma/settings.json` |
 | MA state directory (legacy generation A `ma_reference.py`) | literal | derived: `install_root` + `/state/ma`; Compose working directory = `install_root` | from the boot configuration only, never from the environment |
 | Enrollment root | `ma_enrollment_installer.ROOT`, installer directory list, unit `ReadWritePaths` | derived: `install_root` + `/state/ma-enrollment`; the root installer substitutes it for `@ENROLLMENT_ROOT@` in the unit (`ExecStart ... --root` and `ReadWritePaths`) | `validate_enrollment_root` |
@@ -91,7 +91,7 @@ which the validator rejects. It is not the installed policy.
 |---|---|
 | `config/system/garage-ma-enrollment.service` | Template now has `@ENROLLMENT_ROOT@` in `ExecStart` (`--root @ENROLLMENT_ROOT@`) and in `ReadWritePaths`. `scripts/install-ma-enrollment.py` reads `install_root` from the boot configuration and substitutes both. It refuses any leftover `@...@` token. |
 | `scripts/install-ma-enrollment.py` | The bootstrap inventory (`--inventory`) must now also list `garage_audio/host_config.py`. Because of this, the inventory digest changes. |
-| Already installed enrollment service | It keeps running its own frozen bootstrap copy, with the old unit and no `--root`. **Do not** copy the new `ma_enrollment_installer.py` over it. The new daemon requires `--root` and exits without it. Replacing it is the existing "explicit retained update transaction": render the new unit, then install the new bootstrap. |
+| Already installed enrollment service | **Leave it alone on this redeploy.** The supported migration does not replace the installed enrollment unit, tmpfiles file or bootstrap. The old daemon's compiled-in root equals the root derived from `install_root`, so it keeps working. Do not copy the new `ma_enrollment_installer.py` over a running bootstrap: the new daemon requires `--root` and exits without it. If you later want to replace it, see [Replacing the enrollment bootstrap](#replacing-the-enrollment-bootstrap). Never hand-render the unit. |
 | `scripts/install-audio-network.py` | Now also copies `audio_device.py`, `audio_recovery.py` and `host_config.py` into `/usr/local/libexec/garage-audio-network/garage_audio/`. `audio_boot` and the guard import all three. |
 | Drop-in path (`audio-lifecycle.py` in the release directory) | The release's `garage_audio/` package must also contain `host_config.py`. |
 | Audio image | Rebuild it. `Dockerfile.audio` and `Dockerfile.audio.cached` now copy `garage_audio/host_config.py`, which `audio_device.py` imports. |
@@ -151,8 +151,8 @@ the host, after reading them.
 and no Docker. It prints file names, key names and verdicts, never values.
 
 ```sh
-# Candidate files anywhere (no root needed for files you can read):
-python3 scripts/check-host-config --boot-config /root/audio-boot.candidate.json \
+# The candidate in this example lives under /root, so this needs sudo:
+sudo python3 scripts/check-host-config --boot-config /root/audio-boot.candidate.json \
     --device-policy /etc/garage-audio/docker-device.json --env /path/to/.env
 
 # On the host, against the installed files, with the runtime's ownership/mode checks:
@@ -166,23 +166,67 @@ is present. `audio_boot.load_config` and the device preflight check those at sta
 
 ## Switching over
 
-Install the new code and the new boot configuration in the same maintenance window. The
-old code rejects the ten-key file, and the new code rejects the seven-key file.
+Do this in one maintenance window, in this order. The old code rejects the ten-key file,
+and the new code rejects the seven-key file, so the boot configuration and the running
+release must change together. `audio-lifecycle.py` re-reads the boot configuration on
+every generation: installing the ten-key file while the old release is still running will
+fail the next recovery attempt.
 
-```sh
-sudo install -m 0600 -o root -g root /root/audio-boot.candidate.json /etc/garage-audio/audio-boot.json
-```
+1. Stop the owner: `sudo systemctl stop garage-audio-network.service`.
+2. Install the new release in the usual way. If you also refresh the network helper under
+   `/usr/local/libexec/garage-audio-network`, do that while the service is stopped.
+   `scripts/install-audio-network.py` refuses existing targets, so that refresh is a
+   manual move-aside of the previous helper, then a run of the installer; keep the
+   previous helper so you can restore it.
+3. Install the ten-key boot configuration:
+
+   ```sh
+   sudo install -m 0600 -o root -g root /root/audio-boot.candidate.json /etc/garage-audio/audio-boot.json
+   ```
+
+4. Verify the installed files: `sudo python3 scripts/check-host-config --installed
+   --boot-config /etc/garage-audio/audio-boot.json --device-policy /etc/garage-audio/docker-device.json`.
+5. Start the owner: `sudo systemctl start garage-audio-network.service`.
+
+Leave the installed enrollment bootstrap and unit untouched (see above). Playback can
+resume when the service starts, as usual.
+
+## Replacing the enrollment bootstrap
+
+Not part of the supported migration. Do it only if you want the new `--root` unit, and
+only after the ten-key boot configuration and the new release are already in place.
+
+`scripts/install-ma-enrollment.py` refuses to overwrite an existing unit, tmpfiles file
+or bootstrap directory, so the sequence is:
+
+1. Stop `garage-ma-enrollment.service` and `garage-ma-enrollment-admission.service`.
+2. Move aside, do not delete, `/etc/systemd/system/garage-ma-enrollment.service`,
+   `/etc/tmpfiles.d/garage-ma-enrollment.conf`, and the current bootstrap directory
+   under `/usr/local/libexec/garage-ma-enrollment/`.
+3. Run `scripts/install-ma-enrollment.py` against the new release and a bootstrap
+   inventory that includes `garage_audio/host_config.py`. Never hand-render the unit:
+   the installer substitutes `@ENROLLMENT_ROOT@` and `@BOOTSTRAP@`.
+4. Reload systemd and start the new unit.
+
+To undo this step, stop both units, move the new files aside, restore the three paths
+you moved, reload systemd, and start the previous unit. The supported audio rollback
+below assumes you did **not** replace the enrollment bootstrap.
 
 ## Rollback
 
-Keep the previous frozen release, and keep `/root/audio-boot.previous.json`. To roll back:
+Keep the previous frozen release, the previous network helper if you replaced it, and
+`/root/audio-boot.previous.json`. To roll back:
 
-1. Restore the previous release in the usual way.
-2. Restore the seven-key boot configuration:
+1. Stop `garage-audio-network.service`.
+2. Restore the previous release in the usual way. If you replaced the network helper,
+   restore the previous helper as well.
+3. Restore the seven-key boot configuration:
 
    ```sh
    sudo install -m 0600 -o root -g root /root/audio-boot.previous.json /etc/garage-audio/audio-boot.json
    ```
+
+4. Start `garage-audio-network.service`.
 
 No other host file changes format: the device policy, the udev rule and `.env` stay the
 same. An enrollment bootstrap that you did not replace stays as it is.

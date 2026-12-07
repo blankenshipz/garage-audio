@@ -100,7 +100,12 @@ def main():
     data={n:read_root(args.release/n) for n in inventory}
     for name,value in data.items():
         if hashlib.sha256(value).hexdigest()!=inventory[name]:raise PermissionError('bootstrap input hash mismatch')
+    # The validator that renders the unit must be the inventoried one, not merely this tree's copy.
+    if hashlib.sha256(Path(host_config.__file__).read_bytes()).hexdigest()!=inventory['garage_audio/host_config.py']:
+        raise PermissionError('installer host_config differs from inventoried bootstrap input')
     base=Path('/usr/local/libexec/garage-ma-enrollment')/digest
+    # Render (and validate) the unit before any side effect, so a bad template leaves nothing behind.
+    unit=render_unit(data[UNIT],base,enrollment)
     if base.exists() or base.is_symlink():raise PermissionError('retain existing bootstrap; no overwrite/retry')
     if Path('/etc/systemd/system/garage-ma-enrollment.service').exists():raise PermissionError('existing service requires explicit retained update transaction')
     if Path('/etc/tmpfiles.d/garage-ma-enrollment.conf').exists():raise PermissionError('existing tmpfiles input requires explicit retained update transaction')
@@ -120,7 +125,6 @@ def main():
     fd=directory(str(base),0o755)
     try:write_new(fd,'bootstrap-inventory.json',raw);os.fchmod(fd,0o555);os.fsync(fd)
     finally:os.close(fd)
-    unit=render_unit(data[UNIT],base,enrollment)
     fd=directory('/etc/systemd/system',0o755)
     try:write_new(fd,'garage-ma-enrollment.service',unit,0o644)
     finally:os.close(fd)

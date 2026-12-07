@@ -50,7 +50,7 @@ as the owner, needs no network and no Docker, and never prints values.
 ## The boot configuration at a glance
 
 `/etc/garage-audio/audio-boot.json` is root-owned, mode 0600, strict JSON (duplicate keys
-and `NaN`/`Infinity` are refused) and has **exactly** ten keys
+and `NaN`/`Infinity`, including overflowing literals such as `1e999`, are refused) and has **exactly** ten keys
 (`host_config.BOOT_KEYS`): `project`, `compose`, `environment`, `images`, `hook`,
 `receiver_binary_sha256`, `ma_settings`, `install_root`, `parent_interface`,
 `carrier_mac`. Start from
@@ -64,7 +64,7 @@ values are all rejected, so a copied example cannot start the owner by accident.
 | `project` is not `garage-audio-next` | `exact network-only boot schema required` |
 | Not a root-owned regular file with no group/world bits, or not read as root | `private root boot configuration required` |
 | Larger than 64 KiB | `bounded root boot configuration required` |
-| Duplicate key, `NaN` or `Infinity` | `duplicate JSON key refused`, `non-finite JSON number refused` |
+| Duplicate key, `NaN`, `Infinity` or an overflowing number such as `1e999` | `duplicate JSON key refused`, `non-finite JSON number refused` |
 
 ## Install root and Music Assistant paths
 
@@ -83,7 +83,10 @@ An absolute, already normalized path of at most 200 characters. Each component m
 `[A-Za-z0-9_][A-Za-z0-9._-]*` (so no component starts with `.`); no `..`, no `//`, no
 trailing `/`. It must be a dedicated directory, not `/` or a top-level system directory
 (`/etc`, `/home`, `/opt`, `/srv`, `/usr`, `/var` and the others in
-`host_config.RESERVED_ROOTS`). `/srv/garage-audio` is fine; `/srv` is not.
+`host_config.RESERVED_ROOTS`), and not anywhere beneath a kernel, runtime, boot or OS tree:
+its first component may not be `proc`, `sys`, `dev`, `run`, `tmp`, `boot`, `etc`, `bin`,
+`sbin`, `lib`, `lib64` or `usr` (`host_config.RESERVED_FIRST_COMPONENTS`).
+`/srv/garage-audio` is fine; `/srv`, `/usr/local/garage-audio` and `/run/garage-audio` are not.
 
 | Failure | Message |
 |---|---|
@@ -91,7 +94,7 @@ trailing `/`. It must be a dedicated directory, not `/` or a top-level system di
 | Relative, `/`, or trailing slash | `install_root: absolute path without trailing slash required` |
 | Bad component, `..`, `//` | `install_root: normalized path of [A-Za-z0-9._-] components required` |
 | A component such as `CHANGEME` or `install-root` | `install_root: placeholder path component; set the real path` |
-| A system directory, or longer than 200 characters | `install_root: dedicated install directory required, not a system directory` |
+| A system directory, a path beneath one of the reserved first components, or longer than 200 characters | `install_root: dedicated install directory required, not a system directory` |
 
 ### `ma_settings`
 
@@ -171,7 +174,9 @@ configuration.
 
 The serial lives in `identity.serial` of `/etc/garage-audio/docker-device.json`
 (mounted in the worker as `/device-policy.json` by `compose.audio-hardware.yaml`). The
-host boot preflight loads the same file. A changed serial in that file revokes the
+host boot preflight loads the same file: `audio_boot.load_config` validates it, when the
+file exists, before any carrier namespace, link or DHCP lease is created (a standby host
+may have no policy file), and the hardware path loads it again before mapping devices. A changed serial in that file revokes the
 current generation (`device policy identity changed; revoke current generation`).
 
 ### `identity.serial` (`validate_serial`)
