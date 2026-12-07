@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "garage-audio": {
+      "command": "sh",
+      "args": ["/absolute/path/to/garage-audio/scripts/dashboard-mcp"],
+      "env": {
+        "GARAGE_HOST": "<user>@<audio-host>",
+        "GARAGE_MCP_CONTAINER": "garage-audio-dashboard"
+      }
+    },
+    "garage-audio-ops": {
+      "command": "/absolute/path/to/garage-audio/.venv/bin/python",
+      "args": ["-m", "garage_audio.ops_mcp", "--config", "/absolute/path/to/ops-mcp-config.json"],
+      "cwd": "/absolute/path/to/garage-audio"
+    }
+  }
+}

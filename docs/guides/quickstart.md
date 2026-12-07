@@ -27,8 +27,8 @@ cd garage-audio
 
 ### Run a few synthetic tests
 
-There is no test runner script and no pytest configuration. Each test is a file you run
-directly, with the repository root on `PYTHONPATH`:
+There is no pytest configuration. Each test is a file you run directly, with the
+repository root on `PYTHONPATH`:
 
 ```sh
 PYTHONPATH=. python3 -B tests/audio_recovery.py
@@ -54,6 +54,10 @@ Each prints a standard `unittest` summary ending in `OK`. When this page was wri
 | `tests/ops_mcp_config.py` | 13 tests, OK |
 | `tests/ops_mcp_safety.py` | 35 tests, OK |
 | `tests/ops_mcp_recovery.py` | 9 tests, OK |
+
+`python3 scripts/run-synthetic-tests` runs these eight and six more standard-library files
+in one go, each inside a network namespace with no connectivity when `unshare` allows it
+(see [CONTRIBUTING.md](../../CONTRIBUTING.md#running-tests-safely)).
 
 Counts will change as tests are added. `audio_transport_socket.py` runs
 `scripts/container-transport` with fake `pipewire` binaries, so it needs a POSIX shell.
@@ -273,7 +277,9 @@ over SSH. A standalone "run the dashboard locally" procedure has not been writte
 Read in this order:
 
 1. [Architecture](../design/architecture.md), especially "What is compiled in".
-2. [Porting guide](../operations/porting.md) (planned; it may not exist yet).
+2. [Porting guide](../operations/porting.md), then the
+   [install procedure](../operations/install.md), which is best effort and lists what is
+   known to be broken on a fresh host.
 3. [container-audio.md](../container-audio.md), [audio-boot.md](../audio-boot.md) and
    [audio-recovery.md](../audio-recovery.md) for the design of the reference host.
 4. [docker-install.md](../docker-install.md) and [dac-isolation.md](../dac-isolation.md),

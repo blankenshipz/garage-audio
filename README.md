@@ -44,8 +44,10 @@ PYTHONPATH=. python3 -B tests/ops_mcp_tools.py
 node --test web/tests/*.test.js        # needs Node.js; CI uses Node 22
 ```
 
-Each Python file prints a `unittest` summary ending in `OK`. There is no test runner
-script: tests are run one file at a time. Do not run the whole `tests/` directory blindly;
+Each Python file prints a `unittest` summary ending in `OK`. Tests are run one file at a
+time; `python3 scripts/run-synthetic-tests` runs the standard-library ones for you, each
+without network access where the system allows it. Do not run the whole `tests/`
+directory blindly;
 [some files need extra dependencies, Docker or root, and some are live checks against a
 real audio host](docs/guides/quickstart.md#do-not-run-the-whole-tests-directory-blindly).
 
@@ -80,8 +82,9 @@ requires one absolute path on the author's host, the network interface name and 
 image are literals in the source, and no images are published. The
 [quickstart](docs/guides/quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) lists
 every blocker with its file. [Architecture](docs/design/architecture.md#10-what-is-compiled-in)
-lists what is compiled in. A porting guide is planned at
-[docs/operations/porting.md](docs/operations/porting.md).
+lists what is compiled in. The [porting guide](docs/operations/porting.md) says how to
+change each value, and the [install procedure](docs/operations/install.md) says how far
+an installation on another host can get today and where it is known to break.
 
 ## Architecture
 
@@ -329,8 +332,9 @@ as a source archive from GitHub (`requirements.txt`). The optional extra `measur
 adds `numpy`. There are no console scripts; everything is started with `python -m ...`.
 There is no linter, formatter or type-checker configuration.
 
-**Tests.** Run one file at a time: `PYTHONPATH=. python3 -B tests/<name>.py`. Web tests:
-`node --test web/tests/*.test.js`. Which files need what, and which must not be run
+**Tests.** Run one file at a time: `PYTHONPATH=. python3 -B tests/<name>.py`, or the
+standard-library set with `python3 scripts/run-synthetic-tests` (add `--web` for the web
+tests). Web tests alone: `node --test web/tests/*.test.js`. Which files need what, and which must not be run
 casually, is in the [quickstart](docs/guides/quickstart.md#do-not-run-the-whole-tests-directory-blindly).
 
 **CI** (`.github/workflows/ci.yml`) runs, on every push and pull request:

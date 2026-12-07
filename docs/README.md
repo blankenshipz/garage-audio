@@ -23,7 +23,7 @@ files were not all read end to end for this index.
 |---|---|---|
 | [../README.md](../README.md) | Guide | Overview, status, requirements, configuration, MCP servers |
 | [guides/quickstart.md](guides/quickstart.md) | Guide | Three honest paths: run the tests, use the ops MCP server read-only, port the full stack |
-| [guides/troubleshooting.md](guides/troubleshooting.md) | Guide | Symptoms, causes and fixes |
+| [guides/troubleshooting.md](guides/troubleshooting.md) | Guide | Symptoms, causes, checks and fixes, and what to put in a bug report |
 | [design/architecture.md](design/architecture.md) | Design | How the system is built, with code citations, and a glossary |
 
 ## Guides
@@ -34,7 +34,7 @@ files were not all read end to end for this index.
 | [guides/why-not-an-avr.md](guides/why-not-an-avr.md) | Motivation and the tradeoff against a conventional receiver |
 | [guides/agent-workflows.md](guides/agent-workflows.md) | What to ask an MCP-connected agent, and what stays with you |
 | [guides/measure-improve-verify.md](guides/measure-improve-verify.md) | The intended measurement and correction workflow, with its limits |
-| [guides/mcp.md](guides/mcp.md) | Connecting MCP clients to each of the three servers |
+| [guides/mcp.md](guides/mcp.md) | Connecting MCP clients to each of the three servers: client entries, token handling, tool lists, safety modes |
 | [spotify-only-quickstart.md](spotify-only-quickstart.md) | Everyday Spotify listening once an installation is running |
 | [agents.md](agents.md) | The dashboard MCP server: onboarding, tools, errors, authority boundaries |
 | [ops-mcp.md](ops-mcp.md) | The operator MCP server: running, configuration, security model, tools |
@@ -47,8 +47,8 @@ files were not all read end to end for this index.
 
 | Document | Class | What it is |
 |---|---|---|
-| [operations/install.md](operations/install.md) | Guide | Install procedure (planned) |
-| [operations/porting.md](operations/porting.md) | Guide | Every host-bound literal and how to change it (planned) |
+| [operations/install.md](operations/install.md) | Guide | Best-effort install procedure for the Docker stack. Not verified end to end; marks what is broken or unverified and lists the known gaps |
+| [operations/porting.md](operations/porting.md) | Guide | Every host-bound literal and assumption, where it lives and how to change it |
 | [audio-recovery.md](audio-recovery.md) | Reference | The lifecycle owner, what recovers, heartbeat tolerance, startup sound risk. The first half is reference; from "Frozen deployment and rollback" onward it is a record of the reference host |
 | [audio-boot.md](audio-boot.md) | Reference | The root-owned boot configuration schema and the frozen boot transaction |
 | [container-audio.md](container-audio.md) | Reference | Container topology, sockets and volumes. Its opening status lines predate the hardware implementation |
@@ -78,7 +78,7 @@ further.
 | [remote-mcp.md](remote-mcp.md) | Remote read-only MCP connector. Headed "source only, unactivated"; its authentication sections are superseded by the next file |
 | [remote-oauth.md](remote-oauth.md) | OAuth resource-server design for the remote connector. Headed "source only, unactivated" |
 | [architecture-roadmap.md](architecture-roadmap.md) | Dated review and roadmap for the Docker-first design (October 2026) |
-| [publication.md](publication.md) | What the sdist and wheel contain, and capability boundaries. Its dashboard MCP tool count is out of date: the code has 40 tools |
+| [publication.md](publication.md) | What the sdist and wheel contain, and capability boundaries |
 
 ## Records of the reference installation (historical)
 
@@ -115,6 +115,17 @@ true. Host-specific values in them have been replaced with placeholders.
 | [../vendor/squeezelite-gain/README.md](../vendor/squeezelite-gain/README.md) | A Squeezelite patch that is not deployed |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md), [../SECURITY.md](../SECURITY.md), [../CHANGELOG.md](../CHANGELOG.md), [../CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) | Project policies |
 
+Example files (placeholders only; no code loads them):
+
+| File | What it is |
+|---|---|
+| [../.env.example](../.env.example) | Compose and helper-script variables |
+| [../config/ops-mcp.example.json](../config/ops-mcp.example.json) | Ops MCP server configuration |
+| [../config/mcp-client.example.json](../config/mcp-client.example.json) | MCP client entries for the dashboard and ops servers |
+| [../config/audio-boot.example.json](../config/audio-boot.example.json) | The root-owned boot configuration, `/etc/garage-audio/audio-boot.json` |
+| [../config/audio-device-policy.example.json](../config/audio-device-policy.example.json) | The device policy structure with `<SERIAL>` in place of a serial number |
+| `config/system/*.example` | Example systemd units and drop-ins |
+
 ## Open questions
 
 These affect how the documentation should be read. They are waiting for the project owner.
@@ -140,6 +151,21 @@ These affect how the documentation should be read. They are waiting for the proj
    license?
 8. **Minimum Docker and Compose versions**, tested distribution and kernel.
 9. **Are the fixed uids and gids 1000 to 1003 negotiable?**
+10. **Where is `garage-ma-enrollment-admission.service` defined?** `scripts/audio-lifecycle.py`
+    starts that unit in every generation, and no unit file of that name is in the
+    repository.
+11. **Which restart policy is intended for the owner unit?** The shipped base unit has
+    `Restart=on-failure`; the recovery drop-in's comment says `Restart=no` is retained but
+    does not set it.
+12. **Which Compose overlay mounts `/auth-ma` in the owner-managed stack?** The
+    policy-admission script reads its Music Assistant token there; only
+    `compose.dashboard-enrollment.yaml` mounts it, and `audio-boot.md` does not list that
+    overlay.
+13. **How is Music Assistant onboarded on a fresh state directory**, and how are its two
+    token files created without the enrollment flow?
+
+Questions 2, 3 and 10 to 13 are explained where they bite, in the
+[install procedure](operations/install.md#known-gaps).
 
 A planned reorganisation would move the existing flat files into `guides/`, `operations/`,
 `design/` and `journal/` directories. It has not been done, because existing files must not

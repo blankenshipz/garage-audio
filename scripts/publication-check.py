@@ -13,7 +13,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 TOP = {'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'pyproject.toml',
        'MANIFEST.in', 'requirements.txt', 'requirements.lock', '.env.example',
-       '.dockerignore', 'API_CONTRACT.md', 'API_CONTRACT_ROOM.md'}
+       '.dockerignore', 'API_CONTRACT.md', 'API_CONTRACT_ROOM.md',
+       'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'CHANGELOG.md'}
 TREES = {'garage_audio', 'ma_provider', 'profiles', 'web', 'docs', 'config',
          'scripts', 'vendor', 'tests', 'research', '.github'}
 FORBIDDEN = {'state', 'secrets', 'tools', 'venv', '.venv', '__pycache__',
