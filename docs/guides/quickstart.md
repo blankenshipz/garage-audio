@@ -1,0 +1,307 @@
+# Quickstart: three honest paths
+
+Garage Audio v0.1.0 is one person's working installation published as source. What you can
+do with it depends on what you have:
+
+| Path | You need | You get | Time |
+|---|---|---|---|
+| [1. Look, don't touch](#path-1-look-dont-touch) | Python 3.13, optionally Node 22 | The synthetic tests running on your machine | Minutes |
+| [2. Ops MCP, read-only](#path-2-the-ops-mcp-server-against-your-own-music-assistant-or-camilladsp) | Python 3.13, a virtual environment, optionally an existing Music Assistant or CamillaDSP | An MCP server your agent can use to inspect, and to do room-correction math | Under an hour |
+| [3. Full audio stack](#path-3-the-full-audio-stack-is-a-porting-job) | A Linux amd64 host, a Behringer UMC1820, and willingness to edit Python | A port of the reference installation | Days, not verified by anyone but the author |
+
+Nothing on this page plays sound, opens an audio device or connects to another machine,
+except where a step says so explicitly.
+
+Placeholders used below: `192.0.2.10` (your audio host's LAN address), `<user>@<audio-host>`
+(an SSH target), `/srv/garage-audio` (an install root), `<SERIAL>` (a USB serial number).
+
+## Path 1: look, don't touch
+
+**Prerequisites:** `git`, Python 3.13 or newer (`requires-python = ">=3.13"` in
+`pyproject.toml`). No `pip install` is needed for the commands in this section.
+
+```sh
+git clone <repository-url> garage-audio
+cd garage-audio
+```
+
+### Run a few synthetic tests
+
+There is no test runner script and no pytest configuration. Each test is a file you run
+directly, with the repository root on `PYTHONPATH`:
+
+```sh
+PYTHONPATH=. python3 -B tests/audio_recovery.py
+PYTHONPATH=. python3 -B tests/audio_transport_socket.py
+PYTHONPATH=. python3 -B tests/audio_capture_failure.py
+PYTHONPATH=. python3 -B tests/audio_guard_heartbeat.py
+PYTHONPATH=. python3 -B tests/ops_mcp_tools.py
+PYTHONPATH=. python3 -B tests/ops_mcp_config.py
+PYTHONPATH=. python3 -B tests/ops_mcp_safety.py
+PYTHONPATH=. python3 -B tests/ops_mcp_recovery.py
+```
+
+Each prints a standard `unittest` summary ending in `OK`. When this page was written
+(Python 3.13.5, Linux, no project dependencies installed, network disabled) the counts were:
+
+| File | Result |
+|---|---|
+| `tests/audio_recovery.py` | 32 tests, OK |
+| `tests/audio_transport_socket.py` | 6 tests, OK |
+| `tests/audio_capture_failure.py` | 6 tests, OK (1 skipped) |
+| `tests/audio_guard_heartbeat.py` | 50 tests, OK |
+| `tests/ops_mcp_tools.py` | 14 tests, OK |
+| `tests/ops_mcp_config.py` | 13 tests, OK |
+| `tests/ops_mcp_safety.py` | 35 tests, OK |
+| `tests/ops_mcp_recovery.py` | 9 tests, OK |
+
+Counts will change as tests are added. `audio_transport_socket.py` runs
+`scripts/container-transport` with fake `pipewire` binaries, so it needs a POSIX shell.
+
+### Run the web tests
+
+**Prerequisite:** Node.js. CI uses Node 22.
+
+```sh
+node --test web/tests/*.test.js
+```
+
+Expected: `pass 84`, `fail 0` (observed with Node 24; CI runs the same command on Node 22).
+`npm test` inside `web/` runs the same thing.
+
+### Do not run the whole `tests/` directory blindly
+
+`tests/` holds 124 Python files and 7 Playwright `.cjs` files. They are not one suite:
+
+| Kind | Examples | What it needs |
+|---|---|---|
+| Standard library only | the eight files above; `ops_mcp_health.py`, `ops_mcp_dsp.py`, `ops_mcp_music.py`, `ops_mcp_room.py`, `audio_device_identity.py`, `dashboard_packaging.py` | Python 3.13 |
+| Needs the pinned dependencies | `application.py`, `remote_mcp.py`, `remote_oauth.py`, `mcp_client.py`, most `measurement_*.py` and `room_*.py` | `pip install -r requirements.lock` (see path 2). Not run while writing this page |
+| Needs `numpy` | `ops_mcp_measure_engine.py`, `ops_mcp_measure_safety.py`, `ops_mcp_measure_session.py`, `ops_mcp_measure_calibration.py`, `test_active_control.py` | The `measurement` extra. These passed here with a newer numpy than the pinned 2.2.6 |
+| Needs a CamillaDSP binary, Docker, or root | `measurement_camilla.py`, `audio_config_render.py`, `spotify_socket_guard.py`, `policy_namespace.py`, `run_audio_container_file.py`, `audio_container_journey.py` | Varies. Classified by reading, not by running |
+| **Live checks against a real audio host** | `audio_network.py`, `run_spotify_protocol.py`, `audio_receiver_metadata.py`, `connect_installed_readback.py`, `spotify_socket_soloist.py`, the seven `*.cjs` browser tests | See below |
+
+The live checks were written against the author's host. They now print a line starting
+with `SKIP:` and exit 0 unless specific environment variables are set
+(`GARAGE_TEST_HOST`, `GARAGE_TEST_REMOTE_STATE`, `GARAGE_TEST_LAN_IP`, `GARAGE_MA_STATE_DIR`,
+`GARAGE_BROWSER_EXECUTABLE`, `GARAGE_REMOTE_ROOT`). **Leave those variables unset** unless
+you have ported the stack and read the test first: with them set, some of these files open
+SSH connections and run `sudo` on the target. Other files (`audio_network_live.py`,
+`audio_boot_live.py`, `native.py`) have "live" or "native" in their purpose and were not
+reviewed for this page; do not run them on a machine you care about without reading them.
+
+`python3 -m unittest discover -s tests -p '*.py'` is therefore **not** recommended.
+
+### Read the recovery status command
+
+This command is read-only. On a machine without the stack it reports that nothing is there:
+
+```sh
+PYTHONPATH=. python3 -B -m garage_audio.audio_recovery status --root /tmp/no-such-directory
+```
+
+Expected output: `status root not found: /tmp/no-such-directory`.
+
+## Path 2: the ops MCP server against your own Music Assistant or CamillaDSP
+
+The ops MCP server (`garage_audio/ops_mcp`) is the one component built to be configured
+rather than edited. Every host value is a key in a JSON file or a `GARAGE_OPS_MCP_*`
+environment variable. It is read-only unless you change that.
+
+**Be clear about what this gives you.** The tools were written for this project's stack and
+are "tested against fakes for CamillaDSP, Music Assistant, `systemctl`, `docker` and
+`journalctl`" ([ops-mcp.md](../ops-mcp.md)). Nobody has reported running them against a
+second installation. Tools that inspect the supervisor (`get_supervisor_state`,
+`get_heartbeat`, `plan_recovery`) will have nothing to read without the
+`garage-audio-network` owner. The Music Assistant tools, the room model and the
+room-correction proposal tools do not depend on it.
+
+### Step 1: validate the example configuration (no install needed)
+
+```sh
+PYTHONPATH=. python3 -B -m garage_audio.ops_mcp \
+  --config config/ops-mcp.example.json --check-config
+```
+
+Expected: a JSON document describing the effective configuration, beginning with
+
+```json
+{
+  "source": "config/ops-mcp.example.json",
+  "allow_write": false,
+  "allow_playback": false,
+```
+
+and exit status 0. A missing or invalid file exits with status 2 and one line, for example
+`garage-audio-ops-mcp: configuration file cannot be read`. This check works with the
+standard library alone; it was run for this page.
+
+### Step 2: install the dependencies to actually serve MCP
+
+Serving the protocol needs the pinned MCP SDK (`mcp==1.30.0` in `requirements.txt`).
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.lock
+.venv/bin/pip install --no-deps -e .
+```
+
+This downloads packages from PyPI and one source archive from GitHub (`camilladsp`, see
+`requirements.txt`). `requirements.lock` pins versions but carries no hashes.
+**Not verified for this page:** the install was not run here, because this page was written
+without network access.
+
+### Step 3: write your configuration
+
+```sh
+mkdir -p ~/.config/garage-audio-ops-mcp
+cp config/ops-mcp.example.json ~/.config/garage-audio-ops-mcp/config.json
+chmod 600 ~/.config/garage-audio-ops-mcp/config.json
+```
+
+Edit the copy. The keys that matter for a first read-only run:
+
+| Key | Set it to |
+|---|---|
+| `allow_write`, `allow_playback`, `allow_measure` | Leave all three `false` |
+| `state_dir` | A directory your user owns with mode 0700, or delete the key to use `$XDG_STATE_HOME/garage-audio-ops-mcp` |
+| `music_assistant.url` | Your MA base URL, for example `http://127.0.0.1:8095` |
+| `music_assistant.token_file` | Path to a private file holding an MA long-lived token, or remove the key if you have no MA |
+| `camilladsp.host`, `camilladsp.port` | Where your CamillaDSP websocket listens, if it is reachable from this machine |
+| `measurement.*` | Leave as is. The `<placeholder>` values are only used when `allow_measure` is on |
+
+All keys are described in [ops-mcp.md](../ops-mcp.md#configuration). Unknown keys, wrong
+types and out-of-range values stop startup. Then validate again:
+
+```sh
+.venv/bin/python -m garage_audio.ops_mcp \
+  --config ~/.config/garage-audio-ops-mcp/config.json --check-config
+```
+
+### Step 4: point an MCP client at it
+
+A stdio client entry (the form documented in [ops-mcp.md](../ops-mcp.md#running-it)):
+
+```json
+{"mcpServers": {"garage-audio-ops": {
+  "command": "/absolute/path/to/garage-audio/.venv/bin/python",
+  "args": ["-m", "garage_audio.ops_mcp", "--config", "/absolute/path/to/config.json"],
+  "cwd": "/absolute/path/to/garage-audio"}}}
+```
+
+The outer `mcpServers` wrapper is the convention used by several MCP clients, not something
+this repository defines; adapt it to your client.
+
+All 60 tools are listed to the agent even when disabled, and each description starts with
+`[read-only]`, `[local state only]`, `[WRITE]`, `[PLAYBACK]`, `[MEASURE]` or `[STOP]`.
+Good first calls: `get_ops_config`, `get_status`, `diagnose`, `check_music_assistant`,
+`ma_list_players`.
+
+### What you can do in read-only mode
+
+* Inspect: `get_status`, `diagnose`, `get_containers`, `get_recent_logs`, `ma_list_players`,
+  `ma_get_queue`, `ma_search`, `dsp_get_config`, `dsp_get_filters`, `dsp_get_levels`.
+* Describe your room and get mode and placement advice: `room_profile_update`,
+  `room_profile_get`, `room_modes`, `measure_plan`.
+* Import a REW text export and get a correction proposal without touching any DSP:
+  `room_import_measurement`, `room_compare_to_target`, `room_propose_peq`,
+  `room_propose_alignment`, `room_preview_yaml`.
+  See [ops MCP room correction](../ops-mcp-room-correction.md).
+
+The second and third groups write only to `state_dir`.
+
+### Before you turn on any write flag
+
+Read the [security model](../ops-mcp.md#security-model) and
+[speaker-protection limits](../ops-mcp.md#speaker-protection-limits) first. `allow_write`
+lets an agent restart the supervisor unit and change CamillaDSP. `allow_playback` lets it
+start music and change player volume. `allow_measure` lets it play test signals through
+your speakers. The measurement engine has been verified only against a simulated room.
+
+For the HTTP transport, the token file rules and the example systemd unit, see
+[ops-mcp.md](../ops-mcp.md) and `config/system/garage-audio-ops-mcp.service.example`.
+
+## Path 3: the full audio stack is a porting job
+
+**You cannot install the full stack from this repository on another machine without
+editing source code.** This is not a matter of missing documentation. These are the
+concrete blockers, each checked in the code:
+
+| Blocker | Where |
+|---|---|
+| The USB identity check accepts one specific UMC1820 **serial number**, written in the source | `garage_audio/audio_device.py`: `IDENTITY` |
+| The boot configuration is rejected unless `ma_settings` equals one absolute path under the author's home directory | `garage_audio/audio_boot.py`: `load_config` |
+| The macvlan parent is one host network interface name, written in the source | `garage_audio/audio_network.py`: `Carrier.start` |
+| The carrier container image is a local image id that exists only where it was built | `garage_audio/audio_network.py`: `IMAGE` |
+| No images are published. `DASHBOARD_IMAGE`, `AUDIO_IMAGE` and `MA_PATCHED_IMAGE` are required variables with no default | `compose.dashboard.yaml`, `compose.audio.yaml`, `compose.audio-boot.yaml` |
+| The installer's hash manifest does not match the tree: 8 of its 43 entries are stale, so the installer would refuse this release | `config/audio-boot-inputs.json`, `scripts/install-audio-network.py` (recomputed for this page; the installer itself was not run) |
+| The Soloist receiver binary is not in the repository, and the boot configuration requires its sha256 | `garage_audio/audio_boot.py`: `receiver_binary_sha256` |
+| `Dockerfile.audio.cached` and `Dockerfile.dashboard.cached` build from parent images that exist only on the author's host | the first lines of both files |
+
+### What is not possible without a UMC1820
+
+* **Any sound through the hardware path.** The worker's hardware mode forces
+  `hw:CARD=UMC1820,DEV=0` with 12 channels of `S24_3_LE`, and the identity check requires
+  USB vendor `1397`, product `0514` and the compiled-in serial.
+* **Any sound with a UMC1820 that is not the author's unit**, until you change the serial
+  in `IDENTITY` and in the root-owned policy file to your own `<SERIAL>`.
+* **Using another DAC by configuration.** There is no device autodetection and no
+  per-device configuration file that the code would accept.
+
+What still works without the interface: everything in paths 1 and 2, the dashboard image
+build (below), and the worker's `file` mode used by the tests.
+
+### What you can build today without hardware
+
+CI builds the dashboard image with this command (`.github/workflows/ci.yml`):
+
+```sh
+docker build --platform linux/amd64 -f Dockerfile.dashboard -t garage-dashboard:dev .
+```
+
+Not run for this page (no Docker available). The build downloads the Python base image and
+packages. `Dockerfile.audio` takes the dashboard image as its `BASE_IMAGE` build argument
+and `Dockerfile.ma` patches Music Assistant 2.10.5; neither is built in CI.
+
+To run the dashboard you also need a private token file and state directories; see
+[dashboard.md](../dashboard.md). `scripts/dashboard-stage --deploy` creates the token on the
+remote host if it is missing, but that script is the author's release tool and connects
+over SSH. A standalone "run the dashboard locally" procedure has not been written or tested.
+
+### If you intend to port it
+
+Read in this order:
+
+1. [Architecture](../design/architecture.md), especially "What is compiled in".
+2. [Porting guide](../operations/porting.md) (planned; it may not exist yet).
+3. [container-audio.md](../container-audio.md), [audio-boot.md](../audio-boot.md) and
+   [audio-recovery.md](../audio-recovery.md) for the design of the reference host.
+4. [docker-install.md](../docker-install.md) and [dac-isolation.md](../dac-isolation.md),
+   which are records of gates and decisions on the reference host rather than a procedure.
+
+Host prerequisites you will have to satisfy, from the code:
+
+* Linux x86_64 with systemd and root access.
+* Docker Engine with a Compose that supports the `!reset` and `!override` YAML tags. The
+  minimum version is not stated anywhere in the repository.
+* Host tools `docker`, `ip`, `nsenter`, `nft`, `busybox` (for `udhcpc`), `tcpdump` and
+  `/usr/bin/python3` ([audio-boot.md](../audio-boot.md)).
+* A wired LAN that will give a second DHCP lease to an additional MAC address on the same
+  port. Whether Wi-Fi works is not stated; macvlan on Wi-Fi client interfaces commonly does
+  not.
+* Free uids and gids: 1000 owns Music Assistant and dashboard state; 1001, 1002 and 1003
+  are used inside the audio image (`Dockerfile.audio`) and for the device nodes.
+* A Music Assistant that is already set up, with its Spotify Connect plugin bound to the
+  player `02:00:00:00:21:01`, and the patched image from `Dockerfile.ma`
+  (`scripts/audio-lifecycle-policy.py` requires `volume_mode` `spotify_authoritative`).
+
+**Before the first start on real hardware**, read "Startup sound risk" in
+[audio-recovery.md](../audio-recovery.md). Starting the owner is hardware mode, and a
+retained Spotify session can resume audibly. Turn the amplifier down first.
+
+## Where to go next
+
+* [Troubleshooting](troubleshooting.md)
+* [Architecture](../design/architecture.md)
+* [MCP servers in the README](../../README.md#mcp-servers)
+* [All documentation](../README.md)

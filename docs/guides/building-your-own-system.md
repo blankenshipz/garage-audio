@@ -1,0 +1,109 @@
+# Planning your own system
+
+This page was moved out of the top-level README. It is **planning advice, not an install
+procedure**. The full audio stack cannot be installed on another host from this repository
+without source changes; see [Quickstart, path 3](quickstart.md#path-3-the-full-audio-stack-is-a-porting-job)
+for the exact reasons.
+
+Start with a working stereo, then add DSP experiments and measurement. You do not
+need a subwoofer, microphone or agent just to listen.
+
+## What to plan for
+
+| Piece | What to plan for |
+|---|---|
+| Host | Linux amd64 with systemd and root access, Docker Engine, a Docker Compose new enough for the `!reset` and `!override` tags used in `compose.audio.yaml` and `compose.audio-network.yaml`, persistent storage, a trusted LAN and SSH access. |
+| Audio interface | The implemented device policy targets one Behringer UMC1820, identified by USB vendor, product **and serial number** compiled into `garage_audio/audio_device.py`. Another DAC, or another UMC1820, needs source edits and commissioning. Arbitrary USB audio is not plug-and-play. |
+| Speakers and amplification | A compatible amplifier and passive speakers, or suitable powered speakers, with correctly matched line-level connections and accessible physical volume/mute controls. |
+| Optional subwoofer | A powered sub with a compatible line/LFE input and a separately commissioned output. Plan the main high-pass/sub low-pass crossover before enabling 2.1. |
+| Optional measurement kit | A calibrated microphone, its matching calibration file and repeatable placement. REW text import supports measurements made externally; automated capture has additional hardware and approval prerequisites. |
+
+The browser/MCP workspace, room records and REW analysis are not tied to the author's
+speaker models. **The hardware output policy is device-specific.** Treat the current
+interface and wiring as a reference integration to adopt or deliberately port, not
+as a generic sound-card autodetector.
+
+## Your path from hardware to music to DSP
+
+1. **Map the physical system.** Identify the interface, left/right outputs, amplifier
+   inputs and safe gain settings. Leave any uncommissioned sub output disabled.
+2. **Install the software and private state.** This needs operator setup and, today,
+   porting work; it is not `docker compose up`. Read [Docker installation](../docker-install.md),
+   [container audio topology](../container-audio.md) and [device isolation](../dac-isolation.md)
+   as records of how the reference host was built.
+3. **Choose and authorize a music source.** Configure it in Music Assistant using
+   the provider's own account/consent process. Source selection and speaker-output
+   readiness are separate; a populated music library does not prove audio can play.
+4. **Establish quiet stereo playback.** Commission the exact outputs with low
+   physical gain, then verify Play, Pause, Stop and reconnect. Spotify Connect is
+   the project's demonstrated route; qualify a different provider before relying on it.
+5. **Prepare your DSP configuration.** Inspect the active routing and headroom;
+   prepare a stereo or 2.1 proposal, review its diff and validation, and retain
+   the previous configuration. Current hardware apply restrictions still apply.
+6. **Measure before correcting.** Create a room/listening plan, import measurements,
+   analyze and propose conservative cuts. Only call a change an improvement after
+   matching new measurements, not because its predicted curve looks better. See
+   [measure, improve, verify, roll back](measure-improve-verify.md).
+
+## Choose a provider, not a different DSP stack
+
+Music Assistant separates **where music comes from** from **which player receives
+it**. Its upstream [music-source catalog](https://www.music-assistant.io/music-providers/)
+includes local files, media servers such as Jellyfin/Plex, and streaming providers
+such as Spotify, Qobuz and Tidal. Configure your chosen source in Music Assistant's
+music-source/provider settings and follow the instructions for your installed version;
+subscriptions, authentication and features vary by provider.
+
+Garage Audio's output side is Squeezelite → PipeWire → CamillaDSP → ALSA. That
+separation is the integration point for other sources: you should not need a new
+EQ engine for each music service. **It is not yet a compatibility guarantee:**
+those upstream providers have not all been qualified through this project's guarded
+playback lifecycle. Adding a provider does not automatically arm the DAC or make
+agent-initiated Play available. For another source, first verify the selected MA
+player, admission/stop behavior, volume handling and reconnect on your installation.
+
+Spotify has two distinct roles in Music Assistant:
+
+* A **Spotify music source** supplies library/playback access inside Music Assistant.
+* The **Spotify Connect plugin**, using the Soloist receiver on the documented path,
+  advertises the selected MA player in the Spotify app. It is not another local audio
+  transport; Squeezelite remains the player feeding the DSP chain.
+
+The Garage Audio setup workflow focuses on the latter. Other provider onboarding
+belongs in Music Assistant; the dashboard is not a universal provider wizard.
+
+## The everyday experience (reference installation)
+
+For the commissioned Spotify Connect path, the listening experience is:
+
+1. Open Spotify on a phone on the same trusted Wi-Fi.
+2. Select **Garage Speakers** and press **Play**.
+3. Use Spotify to pause, resume or stop. Dashboard and MCP controls also expose
+   status and silence controls; neither is required to start ordinary listening.
+4. Close and reopen Spotify to return to the same receiver. After a reconnect with
+   stale playback state, Pause then Play creates a fresh playback transition.
+
+There is no daily terminal command, Music Assistant session button or expiring
+calibration approval to renew. Provider onboarding is a one-time setup concern;
+measurement permissions are separate from normal playback.
+
+For the reference fixed-level stereo setup, the amplifier knob is the primary
+volume control; Spotify supplies optional digital attenuation. Start with the
+amplifier turned down and raise it slowly. DSP headroom is not a safe-loudness
+guarantee. See [everyday Spotify playback](../spotify-only-quickstart.md).
+
+## Reference hardware
+
+The reference system uses a UMC1820, Fosi V3 amplification and Klipsch R-28F mains;
+an R-12SW powered sub is the intended 2.1 addition. These are the author's equipment,
+not requirements. Stereo OUT3/OUT4 has user-reported working Spotify playback. With the
+device policy set to `outputs: [3, 4, 5]`, the Docker hardware worker also feeds the sub's
+line/LFE input from OUT5 with an 80 Hz LR4 crossover (see
+[Powered sub on OUT5](../audio-configuration.md#powered-sub-on-out5)); level and phase are
+not acoustically verified. The observed Linux playback PCM is 12-channel S24_3LE/48 kHz;
+historical 20-channel software templates do not establish the physical jack map.
+
+## Related
+
+* [Why this project exists](why-not-an-avr.md)
+* [Architecture](../design/architecture.md)

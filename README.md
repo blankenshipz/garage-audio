@@ -1,404 +1,372 @@
 # Garage Audio
 
-**Build a self-hosted music and DSP system—with a web workspace and agent tools
-to help configure it, understand your room and work toward better sound.**
+Garage Audio is one person's working garage stereo, published as source. A Linux host runs
+Music Assistant with its Spotify Connect plugin, a Squeezelite player, a private PipeWire
+graph and CamillaDSP driving a Behringer UMC1820 USB interface. Around that sits a
+fail-closed supervisor, a dependency-free web dashboard, and MCP servers that let an AI
+agent inspect the system, manage room and measurement records, and propose cut-only EQ.
 
-Garage Audio brings Music Assistant, CamillaDSP and Linux audio together behind
-shared web and MCP controls. Connect a server to your amplifier and speakers through
-a USB audio interface, choose your music source, then manage routing, listening
-profiles and measurements in one place. An MCP-connected agent can inspect the
-system, help prepare DSP changes and guide a measurement-and-correction workflow
-without replacing the music app you use every day.
+It is an early, single-installation integration. It is **not** a plug-and-play receiver,
+and it cannot yet be installed on another machine without editing source code.
 
-## Why it exists
+## Status
 
-A DIY networked stereo can quickly become several unrelated systems: a music
-receiver, a DSP configuration, a room-measurement tool and a collection of scripts.
-Changing one leaves questions elsewhere: Which output is active? Which filters
-will load next time? Does this curve describe a real measurement or just a prediction?
+Version 0.1.0. MIT licensed, with separately licensed components under `vendor/`.
 
-The useful part is the connection between those tasks. Ask an agent why a player
-is silent, have it read the actual readiness state, then inspect the same result in
-the dashboard. Import a room measurement, discuss the peaks and prepare a bounded
-EQ proposal while keeping the original data and a rollback path. Configuration
-becomes an inspectable workflow rather than a pile of disconnected settings.
+| | What | Evidence |
+|---|---|---|
+| **Works on the reference host** | Spotify Connect stereo playback on UMC1820 outputs 3 and 4 | Reported by the author. Nobody else has reproduced it |
+| **Works as software, no hardware needed** | The synthetic tests; the web tests; the ops MCP server in read-only mode, including its room model and correction-proposal math; the dashboard image build | Tests in `tests/` and `web/tests/`; CI builds the dashboard image |
+| **Implemented but unverified on real hardware** | Microphone capture and sweeps; applying a DSP configuration to hardware from the dashboard; room-correction results; the powered sub on output 5 (level and phase); calibration-file download | The documentation for each says so. See [measure, improve, verify](docs/guides/measure-improve-verify.md) |
+| **Not supported** | Any DAC other than the author's UMC1820 without source edits; arm64; non-Linux hosts; installing from published images (none exist) | [Quickstart, path 3](docs/guides/quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) |
+| **Source only, not deployed** | The remote read-only MCP connector; the embedded chat (inference is disabled in code) | [remote-mcp.md](docs/remote-mcp.md), [agent-sdk.md](docs/agent-sdk.md) |
 
-This is for self-hosters building a garage stereo, workshop system or listening-room
-experiment who are comfortable with Linux, Docker and physical audio hardware.
-It is an early-stage integration project, **not a plug-and-play receiver or a fully
-autonomous calibration appliance**. Spotify stereo is the demonstrated playback
-path; broader provider integration and physical room correction need further work.
+**Two generations share this tree.** The documentation and recovery tooling target the
+Docker "network owner" stack. The native systemd units, `ma_provider/` and
+`scripts/provision.py` are legacy. The project owner has not yet confirmed whether the
+native generation is still supported; this and other open questions are listed in the
+[documentation index](docs/README.md#open-questions).
 
-## Why build this instead of using an AVR?
+## What you can do today
 
-The advantage is **programmability and control, not more amplifier watts or a
-promise of better sound**. A traditional audio/video receiver packages a great deal
-into one appliance. Garage Audio instead exposes the pieces so you can inspect,
-adapt and automate the supported workflow rather than stay inside one receiver's
-menus and integration choices.
+Full detail, prerequisites and expected output are in the
+[quickstart](docs/guides/quickstart.md).
 
-| What you want to control | What the open stack gives you |
-|---|---|
-| Signal routing and DSP | Inspectable channel maps, headroom, crossovers and cut-only EQ proposals; source code and configuration you can extend rather than a fixed set of presets. Hardware changes still need validation and commissioning. |
-| Music sources | A Music Assistant backend separate from the DSP chain, so provider integration does not require replacing your amplifier or EQ engine. Individual source paths still need qualification. |
-| Experiments and profiles | Retained measurements, explicit configuration revisions, proposal diffs and rollback workflows—a record of what changed and why, not just a remembered knob position. |
-| Automation and assistance | A shared API/MCP workspace where an agent can diagnose prerequisites, organize measurements and prepare changes you can review in the browser. Sound authority remains separate. |
+### 1. Look, don't touch
 
-The tradeoff is that **you own the integration**: Linux maintenance, device policy,
-cabling, amplification and verification. Many AVRs already offer sophisticated
-room correction, network control and convenient calibration; this project does not
-claim to outperform them acoustically. An AVR may be the better choice for integrated
-amplification, HDMI switching/eARC, surround decoding and appliance-like operation.
-Garage Audio is **not a full home-theater AVR replacement**. Choose it when the
-ability to understand and extend your music/DSP system is itself part of the goal.
+Needs Python 3.13 or newer. Nothing is installed, no device is opened and no other machine
+is contacted.
 
-## Build your own system
-
-Start with a working stereo, then add DSP experiments and measurement. You do not
-need a subwoofer, microphone or agent just to listen.
-
-| Piece | What to plan for |
-|---|---|
-| Host | Linux amd64, Docker Engine, recent Docker Compose (`!reset` support), persistent storage, trusted LAN and SSH access. Python 3.13+ is the application target. |
-| Audio interface | The implemented device policy targets a Behringer UMC1820 with a verified USB identity and channel map. Another DAC requires device-policy/routing adaptation and commissioning; arbitrary USB audio is not plug-and-play. |
-| Speakers and amplification | A compatible amplifier and passive speakers, or suitable powered speakers, with correctly matched line-level connections and accessible physical volume/mute controls. |
-| Optional subwoofer | A powered sub with a compatible line/LFE input and a separately commissioned output. Plan the main high-pass/sub low-pass crossover before enabling 2.1. |
-| Optional measurement kit | A calibrated microphone, its matching calibration file and repeatable placement. REW text import supports measurements made externally; automated ALSA capture has additional hardware/approval prerequisites. |
-
-The browser/MCP workspace, room records and REW analysis are not tied to the author's
-speaker models. **The hardware output policy is device-specific.** Treat the current
-interface and wiring as a reference integration to adopt or deliberately port, not
-as a generic sound-card autodetector.
-
-### Your path from hardware to music to DSP
-
-1. **Map the physical system.** Identify the interface, left/right outputs, amplifier
-   inputs and safe gain settings. Leave any uncommissioned sub output disabled.
-2. **Install the software and private state.** Follow [one-time setup](#one-time-setup)
-   to review host device isolation, choose matching images and connect the dashboard
-   to Music Assistant. This still needs operator setup, not just `docker compose up`.
-3. **Choose and authorize a music source.** Configure it in Music Assistant using
-   the provider's own account/consent process. Source selection and speaker-output
-   readiness are separate; a populated music library does not prove audio can play.
-4. **Establish quiet stereo playback.** Commission the exact outputs with low
-   physical gain, then verify Play, Pause, Stop and reconnect. Spotify Connect is
-   the project's demonstrated route; qualify a different provider before relying on it.
-5. **Prepare your DSP configuration.** Inspect the active routing and headroom;
-   prepare a stereo or future 2.1 proposal, review its diff and validation, and retain
-   the previous configuration. Current hardware apply restrictions still apply.
-6. **Measure before correcting.** Create a room/listening plan, import measurements,
-   analyze and propose conservative cuts. Only call a change an improvement after
-   matching new measurements—not because its predicted curve looks better.
-
-### Choose a provider, not a different DSP stack
-
-Music Assistant separates **where music comes from** from **which player receives
-it**. Its upstream [music-source catalog](https://www.music-assistant.io/music-providers/)
-includes local files, media servers such as Jellyfin/Plex, and streaming providers
-such as Spotify, Qobuz and Tidal. Configure your chosen source in Music Assistant's
-music-source/provider settings and follow the instructions for your installed version;
-subscriptions, authentication and features vary by provider.
-
-Garage Audio's output side is Squeezelite → PipeWire → CamillaDSP → ALSA. That
-separation is the integration point for other sources: you should not need a new
-EQ engine for each music service. **It is not yet a compatibility guarantee:**
-those upstream providers have not all been qualified through this project's guarded
-playback lifecycle. Adding a provider does not automatically arm the DAC or make
-agent-initiated Play available. For another source, first verify the selected MA
-player, admission/stop behavior, volume handling and reconnect on your installation.
-
-Spotify has two distinct roles in Music Assistant:
-
-* A **Spotify music source** supplies library/playback access inside Music Assistant.
-* The **Spotify Connect plugin**, using Soloist on the documented path, advertises
-  the selected MA player in the Spotify app. It is not another local audio transport;
-  Squeezelite remains the player feeding the DSP chain.
-
-The Garage Audio setup workflow focuses on the latter. Other provider onboarding
-belongs in Music Assistant; the dashboard is not a universal provider wizard.
-
-## What an agent can help you do
-
-Connect your preferred MCP-capable assistant to Garage Audio's server. Instead of
-asking it to guess a CamillaDSP file, let it discover the deployed capabilities,
-read current state and use typed operations. You can inspect its rooms, plans and
-proposals in the same web workspace and return to them after reconnecting.
-
-These are illustrative prompts for an **external MCP-connected agent**, not canned
-features of the dashboard's chat tab:
-
-| Ask your agent | Useful work through Garage Audio |
-|---|---|
-| “Inspect this installation. What is ready, and what is missing before I can listen? Don't start sound.” | Read status/capabilities and report the server's device, backend and credential prerequisites—not guess what is physically plugged in. |
-| “Explain my left/right routing and headroom. Prepare a 2.1 proposal for review, but don't apply it.” | Inspect configuration, propose supported routing/crossover changes and show validation/diffs. A proposal cannot commission an output. |
-| “There is no sound. Check the player and audio readiness before suggesting a restart.” | Read available MA/player and audio status, distinguish missing prerequisites from playback state, and recommend the next targeted check without unmuting or bypassing DSP. |
-| “Create a room plan for my workbench and listening chair. Tell me what to measure at each position.” | Create room/listening-profile records and a placement/channel guide; keep fit and held-out verification positions distinct. |
-| “Analyze these REW exports. Which peaks are candidates for conservative cuts? Keep the originals.” | Import labeled responses, analyze them, prepare cut-only proposals and explain predictions and data-quality warnings. |
-| “Show the exact correction, its prerequisites and rollback. Apply only if this deployment supports it and the required approval exists.” | Prepare/read the correction and report whether apply is available. After a supported change, guide remeasurement, verification and rollback rather than claiming success from a saved setting. |
-
-The agent coordinates the workflow; **you wire the system, place and calibrate the
-microphone, authorize accounts and attend any sound-producing test**. It cannot
-infer physical distances from a room photo, self-approve a test or turn a synthetic
-render into a room measurement. Hardware apply and end-to-end acoustic correction
-remain unaccepted; the useful planning, import and analysis work does not depend on them.
-
-The embedded OpenAI Agents SDK scaffold currently has inference disabled. Use an
-external MCP client for this assistance, or use the manual dashboard without an
-agent. See [agent connection](#connect-an-agent) for the client configuration.
-
-## The everyday experience
-
-For the commissioned Spotify Connect path, the listening experience is:
-
-1. Open Spotify on a phone on the same trusted Wi-Fi.
-2. Select **Garage Speakers** and press **Play**.
-3. Use Spotify to pause, resume or stop. Dashboard and MCP controls also expose
-   status and silence controls; neither is required to start ordinary listening.
-4. Close and reopen Spotify to return to the same receiver. After a reconnect with
-   stale playback state, Pause then Play creates a fresh playback transition.
-
-There is no daily terminal command, Music Assistant session button or expiring
-calibration approval to renew. Provider onboarding is a one-time setup concern;
-measurement permissions are separate from normal playback.
-
-For the reference fixed-level stereo setup, the amplifier knob is the primary
-volume control; Spotify supplies optional digital attenuation. Start with the
-amplifier turned down and raise it slowly. DSP headroom is not a safe-loudness
-guarantee. See the [Spotify quickstart](docs/spotify-only-quickstart.md).
-
-## How it fits together
-
-The audio path and the control workspace are separate:
-
-```text
-AUDIO
-Spotify phone
-    │ Spotify Connect
-    ▼
-Music Assistant + Soloist → Squeezelite → private PipeWire stream
-                                                │ PCM
-                                                ▼
-                                  guarded audio owner + CamillaDSP
-                                                │ ALSA / USB
-                                                ▼
-                                      Behringer UMC1820
-                                                │ analog outputs
-                                                ▼
-                                      amplifier → speakers
-
-CONTROL
-Web dashboard ───────────────────┐
-                                 ▼
-MCP client → SSH → MCP adapter → shared Python application → private room/profile state
-                                 │
-                                 ├→ Music Assistant API
-                                 └→ guarded audio control boundary
+```sh
+PYTHONPATH=. python3 -B tests/audio_recovery.py
+PYTHONPATH=. python3 -B tests/audio_transport_socket.py
+PYTHONPATH=. python3 -B tests/ops_mcp_tools.py
+node --test web/tests/*.test.js        # needs Node.js; CI uses Node 22
 ```
 
-* **Music Assistant is the music backend**, providing the Spotify Connect/Soloist
-  integration and player/queue APIs. Squeezelite is the player transport, not a
-  second Spotify receiver. Spotify is the documented everyday source here; Music
-  Assistant's wider provider support is not a claim that every source is qualified.
-* **PipeWire and CamillaDSP form the audio pipeline.** A private PipeWire stream
-  feeds PCM into the owned DSP process, which handles routing, gain and filters
-  before ALSA opens the explicitly identified USB interface.
-* **Garage Audio owns the coordination and safeguards.** Device identity, playback
-  transitions and process supervision prevent an unavailable path from silently
-  switching to HDMI, internal audio or an unfiltered output. The deployed baseline
-  uses a custom Music Assistant lifecycle bridge; the Docker-first design moves
-  that coordination into dedicated audio services. These are distinct deployment
-  paths, not interchangeable Compose recipes.
-* **The web UI and MCP use one application and one set of records.** An agent can
-  create a room or calibration plan and you can inspect that same record in the
-  dashboard. MCP is authenticated stdio over SSH, not a public agent endpoint or
-  arbitrary shell. The dashboard gets neither direct DAC access nor a Docker socket.
+Each Python file prints a `unittest` summary ending in `OK`. There is no test runner
+script: tests are run one file at a time. Do not run the whole `tests/` directory blindly;
+[some files need extra dependencies, Docker or root, and some are live checks against a
+real audio host](docs/guides/quickstart.md#do-not-run-the-whole-tests-directory-blindly).
 
-### Technology stack
+### 2. Use the ops MCP server, read-only, with your own Music Assistant or CamillaDSP
 
-| Layer | Technology | Role |
+The ops MCP server is the one component that is configured rather than edited. Validate the
+example configuration with nothing installed:
+
+```sh
+PYTHONPATH=. python3 -B -m garage_audio.ops_mcp \
+  --config config/ops-mcp.example.json --check-config
+```
+
+To serve MCP to a client, install the pinned dependencies and point it at your own copy of
+the configuration:
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.lock
+.venv/bin/pip install --no-deps -e .
+.venv/bin/python -m garage_audio.ops_mcp --config /absolute/path/to/config.json
+```
+
+It ships read-only. Its tools have been tested against fakes, not against a second real
+installation. See [quickstart, path 2](docs/guides/quickstart.md#path-2-the-ops-mcp-server-against-your-own-music-assistant-or-camilladsp)
+and [ops-mcp.md](docs/ops-mcp.md).
+
+### 3. The full stack is a porting job
+
+The hardware path accepts one specific UMC1820 by serial number, the boot configuration
+requires one absolute path on the author's host, the network interface name and carrier
+image are literals in the source, and no images are published. The
+[quickstart](docs/guides/quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) lists
+every blocker with its file. [Architecture](docs/design/architecture.md#10-what-is-compiled-in)
+lists what is compiled in. A porting guide is planned at
+[docs/operations/porting.md](docs/operations/porting.md).
+
+## Architecture
+
+```mermaid
+flowchart TB
+  phone[Spotify app on a phone] -- "Spotify Connect over the LAN" --> SOL
+
+  subgraph host["Linux amd64 host (root)"]
+    OWNER["garage-audio-network.service<br/>scripts/audio-lifecycle.py<br/>bounded retries"]
+    GUARD["guard process<br/>re-verifies every 0.2 s"]
+    OPS["ops MCP server (optional)<br/>python -m garage_audio.ops_mcp"]
+    OWNER --> GUARD
+    OPS -. "reads state; restarts only with allow_write" .-> OWNER
+  end
+
+  subgraph carrier["carrier network namespace: own DHCP lease, default-drop firewall"]
+    MA["music-assistant (patched 2.10.5)"]
+    SOL["Soloist: Spotify Connect receiver"]
+    TR["audio-transport<br/>PipeWire + WirePlumber + squeezelite"]
+    OBS["audio-observer"]
+    MA --- SOL
+    MA -- "slimproto" --> TR
+    OBS -- "watches" --> SOL
+  end
+
+  subgraph dev["audio-device: no network"]
+    CAP["pw-record"] -- "pipe" --> DSP["CamillaDSP 4.1.3"]
+  end
+
+  subgraph dash["dashboard: port 8098"]
+    WEB[HTTP UI and API]
+    DMCP["dashboard MCP server (stdio)"]
+  end
+
+  TR -- "PipeWire socket on a shared volume" --> CAP
+  OBS -- "one-use play ticket" --> dev
+  dev -- "status / pause / stop socket" --> dash
+  DSP -- "ALSA, 12 channels, 48 kHz" --> UMC[Behringer UMC1820]
+  UMC -- "OUT3/4, optional OUT5" --> AMP[amplifier] --> SPK[speakers]
+  agent[MCP client] -- "ssh + docker exec" --> DMCP
+  browser[browser on the trusted LAN] --> WEB
+```
+
+The audio path in short:
+
+1. The Spotify app connects to **Soloist**, the receiver used by Music Assistant's Spotify
+   Connect plugin. Music Assistant lives in a private network namespace that has its own
+   address on your LAN.
+2. Music Assistant plays to a **Squeezelite** player over slimproto.
+3. Squeezelite writes into a headless **PipeWire** sink. That container has no sound card.
+4. A separate container with no network, the **device worker**, records from that sink with
+   `pw-record` and pipes it into **CamillaDSP**.
+5. CamillaDSP applies headroom, routing, an optional crossover and optional cut-only EQ,
+   then writes to the UMC1820 through ALSA.
+6. The worker opens the DAC only after the observer has seen a fresh "playing" transition,
+   and CamillaDSP starts muted at -90 dB before it is unmuted.
+
+A root service, the **lifecycle owner**, creates all of this as one *generation*, a guard
+process re-verifies it five times a second, and any change tears the generation down.
+Failures are classified as recoverable, pre-admission or terminal; only the first two are
+retried, at most three times.
+
+Details with code citations, and a glossary of the project's vocabulary:
+[docs/design/architecture.md](docs/design/architecture.md).
+
+## Requirements
+
+For paths 1 and 2 you need only Python 3.13 or newer (and Node.js for the web tests).
+
+For the full stack, as implemented:
+
+| Need | Detail | Source |
 |---|---|---|
-| Application | Python 3.13+, standard-library HTTP server, JSON Schema | Shared typed operations, validation and persistent workflow state |
-| Web interface | Plain JavaScript ES modules, HTML and CSS | Dependency-free dashboard, plots, setup and measurement controls |
-| Agent interface | Official Python MCP SDK / FastMCP, SSH stdio | External agents access the same authenticated application |
-| Music backend | Music Assistant, Soloist, Squeezelite | Spotify Connect, queues and decoded audio transport |
-| Audio graph | PipeWire, WirePlumber, ALSA | Private stream routing and explicit Linux device access |
-| DSP | CamillaDSP and its Python client | Channel routing, headroom, crossover/filter graphs and offline renders |
-| Deployment | Docker Compose, Linux host device policy and service tooling | Separate application/audio roles and persistent private state |
-| Embedded agent scaffold | OpenAI Agents SDK | Local session/tool plumbing; **model and vision inference are disabled** |
+| Host | Linux x86_64 with systemd and root access | `config/system/garage-audio-network.service`, `scripts/audio-lifecycle.py` |
+| Containers | Docker Engine and a Compose that supports the `!reset` and `!override` tags. Minimum version is not stated in the repository | `compose.audio.yaml`, `compose.audio-network.yaml` |
+| Host tools | `docker`, `ip`, `nsenter`, `nft`, `busybox` (for `udhcpc`), `tcpdump`, `/usr/bin/python3` | [audio-boot.md](docs/audio-boot.md) |
+| Network | A LAN port that will give a **second DHCP lease** to an additional MAC address (macvlan). The phone must be on the same network for discovery | `garage_audio/audio_network.py` |
+| Audio interface | Behringer UMC1820: ALSA card id `UMC1820`, USB `1397:0514`, 12-channel `S24_3LE` playback at 48 kHz, and the serial number in the source | `garage_audio/audio_device.py` |
+| Accounts | uid 1000 owns Music Assistant and dashboard state. uids 1001 and 1002 and gid 1003 are used by the audio containers and the device nodes | `compose*.yaml`, `Dockerfile.audio` |
+| Root-owned files | `/etc/garage-audio/audio-boot.json`, `/etc/garage-audio/docker-device.json`, `/var/lib/garage-audio/device-lock/` | `garage_audio/audio_boot.py`, `compose.audio-hardware.yaml` |
+| Images | Three locally built images referenced by `sha256:` image id; there is no pull fallback | `garage_audio/audio_boot.py` |
+| Music Assistant | Already set up, with the Spotify Connect plugin bound to player `02:00:00:00:21:01`, using the patched image from `Dockerfile.ma` | `scripts/audio-lifecycle-policy.py` |
+| Amplification | An amplifier and speakers on outputs 3 and 4; optionally a powered sub on output 5 | `garage_audio/audio_device.py` |
+| Optional | A measurement microphone and the `numpy` extra for the ops MCP sweep engine | `pyproject.toml` (extra `measurement`) |
 
-The stack is defined in [Python dependencies](requirements.txt), the
-[audio image](Dockerfile.audio), [Compose configuration](compose.yaml) and
-[frontend guide](web/README.md). The embedded chat scaffold is not a working AI
-assistant: it makes no model calls, even with ambient credentials. External MCP
-clients remain usable independently; Garage Audio does not require paid inference
-for listening, manual controls or measurement planning.
+Planning advice for hardware and music sources:
+[docs/guides/building-your-own-system.md](docs/guides/building-your-own-system.md).
 
-## Reference hardware and project maturity
+## Configuration: where host values go
 
-The reference system uses a UMC1820, Fosi V3 amplification and Klipsch R-28F mains;
-an R-12SW powered sub is the intended 2.1 addition. Stereo OUT3/OUT4 has user-reported
-working Spotify playback. With the device policy set to `outputs: [3, 4, 5]`, the Docker
-hardware worker also feeds the sub's line/LFE input from OUT5 with an 80 Hz LR4 crossover
-(see [Powered sub on OUT5](docs/audio-configuration.md#powered-sub-on-out5)); level and
-phase are not acoustically verified. The observed Linux playback PCM is 12-channel S24_3LE/48 kHz;
-historical 20-channel software templates do not establish the physical jack map.
+No credentials belong in any of these files. Tokens live in private files that the
+configuration only points to.
 
-Room/profile storage, REW import and analysis, and shared MCP/HTTP state are
-implemented. Newer source adds persistent 2.1 configuration, a real ALSA microphone
-adapter and correction prepare/apply/rollback/verify. Local tests and actual
-CamillaDSP file renders exercise those software paths; they are not acoustic proof.
-Hardware configuration apply remains blocked, no qualified live microphone is
-established, and no live capture → correction → remeasurement improvement is claimed.
-UMIK-style capture is intended, not hardware-qualified.
+| Where | What goes there | Reference |
+|---|---|---|
+| `.env`, copied from [`.env.example`](.env.example) | Compose values. Required, with no defaults: `GARAGE_MA_STATE_DIR`, `GARAGE_MUSIC_DIR`, `GARAGE_DASHBOARD_DATA_DIR`, `GARAGE_DASHBOARD_AUTH_DIR`, `GARAGE_LAN_IP`, `GARAGE_APP_AUTHORITIES`, `GARAGE_TRUSTED_LAN_AUTHORITY` (may be empty, which disables LAN access), `DASHBOARD_IMAGE`, `AUDIO_IMAGE`. For the enrollment overlay: `GARAGE_MA_ENROLLMENT_DIR` | `compose.yaml`, `compose.dashboard.yaml`, `compose.audio.yaml` |
+| The frozen environment file named in the boot configuration | The same, plus `MA_PATCHED_IMAGE`, `GARAGE_CONNECT_PROVIDER` and `GARAGE_MA_TOKEN_FILE`. These three are not in `.env.example` | `compose.audio-boot.yaml` |
+| `/etc/garage-audio/audio-boot.json` (root, mode 0600) | Compose file list, environment file and DHCP hook, each with a sha256; image ids per role; the Soloist binary's sha256; `ma_settings` | [audio-boot.md](docs/audio-boot.md) |
+| `/etc/garage-audio/docker-device.json` (root-owned) | The device policy. Must equal the compiled-in identity with `outputs` `[3, 4]` or `[3, 4, 5]`. [`config/audio-device-policy.json`](config/audio-device-policy.json) is the author's own file, not a template | `garage_audio/audio_device.py` |
+| Ops MCP configuration, copied from [`config/ops-mcp.example.json`](config/ops-mcp.example.json) | Everything the ops server needs. Overridable with `GARAGE_OPS_MCP_*` variables, for example `GARAGE_OPS_MCP_CONFIG`, `GARAGE_OPS_MCP_ALLOW_WRITE`, `GARAGE_OPS_MCP_MA_URL`, `GARAGE_OPS_MCP_TOKEN_FILE` | [ops-mcp.md](docs/ops-mcp.md#configuration) |
+| Your shell, on your workstation | `GARAGE_HOST=<user>@<audio-host>` for `scripts/dashboard-mcp` and `scripts/dashboard-status`; `GARAGE_MCP_CONTAINER` to name the dashboard container; `GARAGE_REMOTE_ROOT` for `scripts/dashboard-status`, `scripts/stage` and `scripts/dashboard-stage`. None has a default | the scripts themselves |
+| Owner unit environment | `GARAGE_AUDIO_GUARD_HEARTBEAT_TOLERANCE`, 10 to 300 seconds, default 12 | `garage_audio/audio_network.py` |
+| Remote MCP | `GARAGE_REMOTE_RESOURCE`, `GARAGE_REMOTE_ISSUER`, `GARAGE_REMOTE_JWKS_FILE`, `GARAGE_REMOTE_POLICY_FILE`, `GARAGE_REMOTE_SOURCE_REVISION` | `garage_audio/remote_mcp.py` |
 
-The latest source and the running deployment may differ. Discover actual capabilities
-before acting; a successful build is not a clean hardware installation or a verified
-USB-fault recovery. See the [capability map](docs/publication.md) for details.
+Variables such as `GARAGE_AUDIO_CARRIER_ID`, `GARAGE_AUDIO_NETWORK_GENERATION` and
+`GARAGE_AUDIO_LAN_LEASE` are generated by the owner for each generation
+(`garage_audio/audio_boot.py`). Do not set them yourself.
 
-## One-time setup
+Some host values are **not** configurable and must be changed in the source. They are
+listed in [architecture, "What is compiled in"](docs/design/architecture.md#10-what-is-compiled-in).
 
-**Never run test signals, increase amplifier gains or calibrate unattended.**
-Missing hardware, authority or verified routing must fail closed. For a new build,
-complete the host/device prerequisites before activating the audio stack; software
-checks on macOS do not qualify Linux hardware.
+## MCP servers
 
-1. Clone the repository and review [Docker installation](docs/docker-install.md)
-   and [device isolation](docs/dac-isolation.md). Existing installations must use
-   the lifecycle owner's reviewed update/rollback procedure, **not** an ad-hoc
-   `docker compose up` against live state. Native service definitions are not a
-   generic fresh-install script; host ownership and identity need operator review.
-2. Copy `.env.example` to private `.env`. Replace example persistent directories,
-   LAN IP and exact authorities; select matching reviewed immutable dashboard and
-   audio images. Retain a separate loopback binding. The example IP is deliberately
-   non-routable documentation space. Existing Compose defaults are preserved.
-3. Provision private dashboard auth/data and the server-side MA token reference as
-   described in [dashboard access](docs/dashboard.md). Keep credentials out of
-   Git, `.env`, chat, MCP arguments and logs. Do not regenerate working credentials
-   just to upgrade. The dashboard has no Docker socket or direct DAC device access.
-4. Validate configuration without starting anything:
+There are three, with different purposes and authority.
 
-   ```sh
-   docker compose --env-file .env -f compose.yaml -f compose.dashboard.yaml \
-     -f compose.audio.yaml config --quiet
-   ```
+| | Dashboard MCP | Ops MCP | Remote MCP |
+|---|---|---|---|
+| For | Working with rooms, profiles, measurements and proposals in the dashboard application | Operating the stack: health, recovery, Music Assistant, CamillaDSP, room correction, measurement | Read-only status for a hosted assistant |
+| Start | `sh scripts/dashboard-mcp` | `python -m garage_audio.ops_mcp` | Not deployed ("source only, unactivated") |
+| Transport | stdio over SSH and `docker exec` | stdio, or HTTP on `127.0.0.1:8766` with a bearer token | Streamable HTTP with OAuth 2.1 token validation |
+| Tools | 40, plus 5 resources and 1 prompt | 60 | 3 |
+| Default | Does not start sound | Read-only; three flags enable writes, playback and measurement | Read-only |
+| Docs | [agents.md](docs/agents.md) | [ops-mcp.md](docs/ops-mcp.md) | [remote-mcp.md](docs/remote-mcp.md), [remote-oauth.md](docs/remote-oauth.md) |
 
-   Missing image variables are actionable prerequisites, not permission to use an
-   unrelated cached image. Review [container topology](docs/container-audio.md)
-   and hardware/boot overlays before any operator-authorized activation.
-5. Finish your chosen MA/provider onboarding once, verify the exact player and
-   physical map with low fixed amplifier gains, and retain a known-good rollback.
-   Open the dashboard at your configured host's port 8098 on trusted Wi-Fi only.
-   HTTP is unencrypted; never publish it to the Internet or proxy the private DSP websocket.
-
-## Connect an agent
-
-Use an MCP client with the SDK stdio transport over your existing SSH identity:
+Client entry for the dashboard MCP server:
 
 ```json
-{"command":"sh","args":["/absolute/path/to/garage-audio/scripts/dashboard-mcp"],"env":{"GARAGE_HOST":"operator@audio-host"}}
+{"command": "sh",
+ "args": ["/absolute/path/to/garage-audio/scripts/dashboard-mcp"],
+ "env": {"GARAGE_HOST": "<user>@<audio-host>"}}
 ```
 
-The wrapper uses `ssh -T` and `docker exec -i`. Credentials stay server-side; do not
-copy the dashboard token into client configuration. Initialize, list tools and
-resources, read `garage_status`/`garage_capabilities`, then follow the exact returned
-schemas. The generic `garage_operation` exposes supported typed operations, not
-shell execution. Reconnect and rediscover after an update. Full onboarding,
-actionable errors and authority boundaries: [agent guide](docs/agents.md).
+The wrapper runs `ssh -T -o BatchMode=yes`, so key-based SSH must already work. It targets a
+container named `garage-audio-dashboard` unless `GARAGE_MCP_CONTAINER` is set; under the
+boot overlay the container is named `garage-audio-next-dashboard`
+(`compose.audio-boot.yaml`). Do not copy the dashboard token into client configuration.
+The dashboard's own "copy configuration" text contains the placeholder
+`<user>@<audio-host>`; replace it with your SSH target.
 
-Agent instructions for this MCP server live in [`skills/garage-audio`](skills/garage-audio/SKILL.md).
-Run `scripts/install-agent-skill` to symlink them into Claude Code (`~/.claude/skills`) and
-opencode (`~/.config/opencode/skills`).
+Client entry for the ops MCP server:
 
-## Measure → improve → verify → rollback
+```json
+{"command": "/absolute/path/to/garage-audio/.venv/bin/python",
+ "args": ["-m", "garage_audio.ops_mcp", "--config", "/absolute/path/to/config.json"],
+ "cwd": "/absolute/path/to/garage-audio"}
+```
 
-For example, suppose bass sounds boomy at your workbench but thin at a nearby chair.
-Rather than asking an agent to “fix the bass” from that description alone:
+More: [connecting MCP clients](docs/guides/mcp.md),
+[what to ask an agent](docs/guides/agent-workflows.md), and the agent instructions in
+[`skills/garage-audio/SKILL.md`](skills/garage-audio/SKILL.md) (`sh scripts/install-agent-skill`
+symlinks them into `~/.claude/skills` and `~/.config/opencode/skills`).
 
-1. **Plan the question.** Ask it to create a room record and listening plan for those
-   positions, identify the channels to measure and retain separate verification
-   positions. You confirm the physical layout and microphone placement; a photo
-   annotation is not a distance measurement.
-2. **Bring real data.** Take attended measurements with a calibrated microphone and
-   export REW text responses. Ask the agent to import each with its channel, position,
-   sample rate and calibration provenance. Inspect the same curves in the dashboard.
-   Automated capture is only an option when the server reports hardware readiness:
-   it needs root-pinned microphone policy, exclusive ownership and independent approval
-   of the exact bounded test. Public/container human approval is not currently available.
-3. **Review a correction, not a promise.** Ask for an analysis of the imported peaks
-   and conservative cut-only EQ. Inspect the proposed filters and electrical preview.
-   Do not boost a null or infer delay from data with unknown timing. A useful result
-   may be “leave this unchanged” rather than inventing an improvement.
-4. **Prepare and apply only where supported.** Have the agent show the exact prepared
-   correction, current configuration and rollback path. It must report missing
-   authority rather than treating your chat reply as a sound grant. Current file-only
-   apply acceptance does not authorize applying to your speakers or starting playback.
-5. **Remeasure and decide.** After an authorized physical change, acquire matching
-   new measurements and compare them using the verification workflow. Keep the change
-   only on actual evidence; otherwise use the supported, freshly validated rollback.
-   Originals and history remain available. Cancel stops owned test work, not history.
+## Troubleshooting
 
-Subwoofer routing follows the same principle: a saved crossover or trim does not
-verify a cable, commission a jack or prove better bass. See
-[audio configuration](docs/audio-configuration.md),
-[measurement workflow](docs/measurement-workflow.md) and the
-[API contract](API_CONTRACT.md) before using these experimental paths.
+Rule zero: the generation's containers are `restart: "no"` on purpose. **Never
+`docker start` or `docker rm -f` them.** Recover only by starting or restarting the owner
+unit, `garage-audio-network.service`, and know that doing so can resume playback audibly.
 
-## Recovery
+Read-only first look, on the audio host:
 
-Use Stop first. Read status and its exact error; preserve private logs and original
-measurement/configuration evidence. Missing microphone/calibration needs physical
-setup; `human_approval_required` needs independent approved authority; version or
-generation conflicts need fresh readback/replanning. Never retry old grants.
-Restart invalidates nonterminal tests and cannot authorize automatic test sound.
+```sh
+systemctl status garage-audio-network --no-pager
+sudo python3 -B -m garage_audio.audio_recovery status
+docker ps --filter label=garage.audio.generation
+```
 
-An owner/receiver failure may intentionally leave hardware OFF with DAC closed.
-Do not repeatedly restart individual containers: generation guardians bind the
-combined lifecycle. Use [Docker rollback](docs/docker-rollback.md) and the lifecycle
-owner's targeted repair. No prune, state-volume deletion or unrelated service restart.
-A heartbeat stall of a still-running guardian (host memory/swap pressure) is retried
-by the owner's bounded recovery; `GARAGE_AUDIO_GUARD_HEARTBEAT_TOLERANCE` (default
-12 s) tunes it. Inspect state read-only with
-`python3 -B -m garage_audio.audio_recovery status [--root PATH] [--json]`; terminal,
-exhausted and recoverable outcomes and a resource-protection drop-in example are in
-[audio recovery](docs/audio-recovery.md).
-See [agent recovery](docs/agents.md) for reconnect and structured failures.
+The second command must run from a directory where the `garage_audio` package is
+importable. Where that is on an installed host depends on the release layout, which is not
+documented.
 
-## Develop and package
+| Symptom | Most likely cause | Go to |
+|---|---|---|
+| Visible in Spotify, shows playing, no sound; status reason `capture_connect_failed` | The device worker could not connect to the PipeWire socket (a permission race, fixed in this release) | [architecture 6.1](docs/design/architecture.md#61-visible-in-spotify-shows-playing-no-sound-the-pipewire-socket-permission-race) |
+| Pressed Play, nothing happens, readiness `waiting_for_play` | Admission needs a fresh "playing" transition; a stale state after reconnect is ignored. Pause, then Play | [spotify-only-quickstart.md](docs/spotify-only-quickstart.md) |
+| Owner fails at boot with a name-resolution error | Music Assistant or the resolver was not ready. Classified transient and retried, then exit 75 | [architecture 6.2](docs/design/architecture.md#62-name-resolution-failure-at-boot-the-transient-network-retry) |
+| Everything stopped after the router changed the address | A changed DHCP address ends the generation by design. A DHCP reservation for the carrier's MAC address on the router avoids it (a suggestion; not tested here) | [architecture 5](docs/design/architecture.md#5-supervisor-guard-and-recovery) |
+| State `terminal` with a permission error after a reboot or USB replug | The UMC1820 device nodes are not owned `1002:1003` mode 0600 | [`skills/garage-audio/SKILL.md`](skills/garage-audio/SKILL.md) |
+| Ops MCP `dsp_*` tools return `camilladsp_unreachable` | Expected in the Docker topology: the CamillaDSP websocket is inside a container with no network. Do not publish it | [ops-mcp.md](docs/ops-mcp.md#known-limits-and-open-risks) |
 
-Use Python 3.13+ in a virtual environment, then install `requirements.lock` for the
-reviewed dependency set and `pip install --no-deps -e .` for source development.
-The application remains source-layout aware; a wheel bundles UI/profile assets at
-`<venv>/share/garage-audio`. For a wheel installation, pass that explicit `--web`
-directory to `python -m garage_audio.webserver`; legacy host-service tooling still
-requires its reviewed source checkout and is not enabled by `pip install`.
+Full list: [docs/guides/troubleshooting.md](docs/guides/troubleshooting.md).
+
+## Safety and security
+
+* **Starting the owner can make sound.** It runs in hardware mode, and a retained Spotify
+  session can resume by itself. Turn the amplifier down or disconnect the speakers before
+  the first start. See "Startup sound risk" in [audio-recovery.md](docs/audio-recovery.md).
+* **Never run test signals or raise amplifier gain unattended.** DSP headroom is not a
+  loudness guarantee.
+* **The dashboard speaks plain HTTP.** With `GARAGE_TRUSTED_LAN_AUTHORITY` set, anyone on
+  that LAN gets an ordinary session without a token. Use it only on a network you trust.
+  Never expose port 8098 to the internet. See [dashboard.md](docs/dashboard.md).
+* **What runs as root:** the lifecycle owner, its guard, and the installer and bootstrap
+  scripts. The dashboard has no Docker socket and no sound device.
+* **The ops MCP server is read-only until you change it.** `allow_write` lets an agent
+  restart the owner and edit CamillaDSP; `allow_playback` and `allow_measure` let it make
+  sound. Reading container state needs access to the Docker socket, which is equivalent to
+  root. See the [ops MCP security model](docs/ops-mcp.md#security-model).
+* **Never publish or proxy the CamillaDSP websocket.**
+* **Credentials** live in private files with mode 0600. Keep them out of Git, `.env`, chat
+  and MCP arguments.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## Project layout
+
+| Path | Contents |
+|---|---|
+| `garage_audio/` | The Python package. `audio_*.py`: the Docker stack's supervisor, worker and observer. `ops_mcp/`: the ops MCP server. `mcp_server.py`, `webserver.py`, `application.py`: dashboard and its MCP server. `measurement*.py`, `room_profiles.py`, `calibration*.py`: measurement and room records. `remote_mcp.py`, `remote_oauth.py`: the undeployed remote connector |
+| `web/` | The dashboard frontend: plain ES modules, no build step, with tests in `web/tests/` |
+| `scripts/` | Owner entry points, installers, bootstrap and release tooling. Many are specific to the reference host |
+| `compose*.yaml`, `Dockerfile.*` | The Docker stack. The two `*.cached` Dockerfiles depend on images that exist only on the author's host |
+| `config/` | PipeWire, WirePlumber and ALSA configuration; systemd units under `config/system/`; example files ending in `.example` |
+| `tests/` | Python tests, run one file at a time, and Playwright browser checks |
+| `docs/` | Documentation. Start at [docs/README.md](docs/README.md) |
+| `skills/` | Agent instructions for the dashboard MCP server |
+| `profiles/` | Two shipped DSP profiles, `basic-stereo.json` and `uncalibrated.json` |
+| `vendor/` | The CamillaDSP 4.1.3 binary with its source and licenses, the ALSA library sources, the Music Assistant patch, and an undeployed Squeezelite patch |
+| `ma_provider/` | Legacy: the custom Music Assistant provider plugin of the native generation |
+| `research/` | Synthetic numerical research, unrelated to the running system |
+| `API_CONTRACT.md`, `API_CONTRACT_ROOM.md` | The dashboard application's typed operation contracts |
+
+## Documentation
+
+[docs/README.md](docs/README.md) indexes every document and says which are guides, which
+are design contracts, and which are historical records of the reference installation.
+Many older documents are records: follow their stated scope and do not replay their
+commands against a live system.
+
+Background reading moved out of this file:
+[why this project exists and how it compares to an AVR](docs/guides/why-not-an-avr.md),
+[planning your own system](docs/guides/building-your-own-system.md),
+[what an agent can help you do](docs/guides/agent-workflows.md),
+[measure, improve, verify, roll back](docs/guides/measure-improve-verify.md).
+
+## Development
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.lock
+.venv/bin/pip install --no-deps -e .
+```
+
+`requirements.lock` pins versions without hashes. One dependency, `camilladsp`, is fetched
+as a source archive from GitHub (`requirements.txt`). The optional extra `measurement`
+adds `numpy`. There are no console scripts; everything is started with `python -m ...`.
+There is no linter, formatter or type-checker configuration.
+
+**Tests.** Run one file at a time: `PYTHONPATH=. python3 -B tests/<name>.py`. Web tests:
+`node --test web/tests/*.test.js`. Which files need what, and which must not be run
+casually, is in the [quickstart](docs/guides/quickstart.md#do-not-run-the-whole-tests-directory-blindly).
+
+**CI** (`.github/workflows/ci.yml`) runs, on every push and pull request:
+
+* `python scripts/check-no-host-values.py`, which rejects the author's host-specific values
+  in tracked files;
+* `python scripts/publication-check.py`, which builds the package twice from a source
+  snapshot and compares the results;
+* an install of the lock file and the built wheel, `pip check`, and
+  `scripts/publication-runtime-check.py`;
+* the web tests;
+* a `Dockerfile.dashboard` build with the same runtime check inside the image.
+
+CI does **not** run the Python tests in `tests/`, does not build `Dockerfile.audio` or
+`Dockerfile.ma`, and never opens an audio device.
+
+To run the packaging check locally:
 
 ```sh
 python -m pip install build==1.2.2.post1
 python scripts/publication-check.py --output /absolute/private/receipt-directory
-node --test web/tests/*.test.js
 ```
 
-The publication check builds twice from a frozen source snapshot, compares wheel
-hashes and normalized source inventories, verifies required assets/vendor notices
-and rejects private state/cache inputs. Full logs belong outside release inputs.
-CI runs software-only packaging/UI tests, never opens an audio device or publishes.
-Clean-room dependency/image builds, owner-aware deployment and real hardware gates
-remain separate. A source package is not a commissioned audio appliance.
+A wheel bundles the UI and profiles under `<venv>/share/garage-audio`
+(`pyproject.toml`); `python -m garage_audio.webserver` takes a `--web` directory.
+A built package is not a commissioned audio system.
 
-## Further reading
+## Contributing
 
-* [Everyday Spotify listening](docs/spotify-only-quickstart.md)
-* [Installation and deployment](docs/docker-install.md) · [Container audio topology](docs/container-audio.md)
-* [Dashboard access](docs/dashboard.md) · [MCP agent guide](docs/agents.md)
-* [Operator MCP server (opt-in, read-only by default)](docs/ops-mcp.md) · [Ops MCP room correction](docs/ops-mcp-room-correction.md) · [Ops MCP measurement](docs/ops-mcp-measurement.md)
-* [Room/profile API](API_CONTRACT_ROOM.md) · [Measurement workflow](docs/measurement-workflow.md)
-* [Capability and publication boundaries](docs/publication.md)
-* [Architecture and roadmap](docs/architecture-roadmap.md) · [Experimental active-control research](docs/active-control-research.md)
-
-Some operational documents retain historical deployment notes. Follow their stated
-scope; they are not commands to replay against a live installation.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).
+Changes are recorded in [CHANGELOG.md](CHANGELOG.md). Never commit host-specific values;
+use `192.0.2.10`, `<user>@<audio-host>`, `/srv/garage-audio` and `<SERIAL>`.
 
 ## License
 
-Original code is [MIT licensed](LICENSE). Bundled components retain their own
-licenses; see [third-party notices and source provenance](THIRD_PARTY_NOTICES.md).
+Original code is [MIT licensed](LICENSE). The repository also contains components under
+other licenses in `vendor/`, including a CamillaDSP binary (GPL-3.0-only or MPL-2.0) and
+ALSA library sources (LGPL). See
+[third-party notices and source provenance](THIRD_PARTY_NOTICES.md).
