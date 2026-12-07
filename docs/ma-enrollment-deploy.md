@@ -1,6 +1,6 @@
 # Partial app-only enrollment deployment
 
-This installs the phone Connect form/backend at `http://192.168.68.74:8098`
+This installs the phone Connect form/backend at `http://192.0.2.10:8098`
 independently of the full audio cutover. It is **not Docker/audio completion**.
 Existing MA/music/accounts/queues/rooms/profiles/dashboard state and old rollback
 remain in place. No playback, provider creation, token issuance or login is part
@@ -86,7 +86,7 @@ External deployment.env has **references, not bearer values**:
 
 ```text
 DASHBOARD_IMAGE=sha256:EXACT_NEW_IMAGE
-GARAGE_ENROLLMENT_MA_URL=http://192.168.68.74:8095
+GARAGE_ENROLLMENT_MA_URL=http://192.0.2.10:8095
 ```
 
 The endpoint above is the retained MA listener observed on the host network on
@@ -116,7 +116,7 @@ map root0600, then run from the installed immutable bootstrap directory:
 sudo -n /usr/bin/python3 -B -m garage_audio.ma_enrollment_admission \
   --container garage-audio-dashboard --image-id sha256:EXACT_NEW_IMAGE \
   --manifest ROOT0600_FULL_APP_WEB_MAP \
-  --ma-endpoint http://192.168.68.74:8095 \
+  --ma-endpoint http://192.0.2.10:8095 \
   --output /etc/garage-audio/ma-enrollment/admission.json
 sudo -n systemctl start garage-ma-enrollment.service
 ```
@@ -152,7 +152,7 @@ original identities. Never silently admit another image or infer live submission
 from isolated tests/sandbox rendering.
 
 Audio image remains `5c62cb0f…`. Bind root-owned observer publication **directory**
-`/home/zach/garage-audio/state/ma-enrollment/observer` to `/run/ma-reference:ro`;
+`<install-root>/state/ma-enrollment/observer` to `/run/ma-reference:ro`;
 `GARAGE_MA_TOKEN_FILE=/run/ma-reference/token`. The parent supplies this external
 overlay/config when full audio is ready; the old individual-file bind is not used
 for enrolled token publication. The installer socket is never mounted into the

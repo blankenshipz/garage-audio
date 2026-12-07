@@ -34,8 +34,8 @@ class Channel(unittest.TestCase):
         # Isolated unit socket seam supplements actual HTTP test; not live LAN proof.
         from types import SimpleNamespace
         for bind,local,peer,allowed in [('127.0.0.1','127.0.0.1','127.0.0.1',True),
-                                      ('127.0.0.1','127.0.0.1','192.168.68.99',False),
-                                      ('127.0.0.1','192.168.68.74','127.0.0.1',False),
+                                      ('127.0.0.1','127.0.0.1','192.168.1.99',False),
+                                      ('127.0.0.1','192.168.1.10','127.0.0.1',False),
                                       ('0.0.0.0','127.0.0.1','127.0.0.1',False)]:
             handler = object.__new__(Handler)
             handler.server = SimpleNamespace(server_address=(bind,8098),app=SimpleNamespace(human_approval_available=True))

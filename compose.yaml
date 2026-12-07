@@ -11,7 +11,7 @@ services:
     network_mode: host
     volumes:
       # Never resolve state relative to an extracted immutable release directory.
-      - ${GARAGE_MA_STATE_DIR:-/home/zach/garage-audio/state/ma}:/data
-      - ${GARAGE_MUSIC_DIR:-/home/zach/garage-audio/state/music}:/music:ro
+      - ${GARAGE_MA_STATE_DIR:?set GARAGE_MA_STATE_DIR in .env (see .env.example)}:/data
+      - ${GARAGE_MUSIC_DIR:?set GARAGE_MUSIC_DIR in .env (see .env.example)}:/music:ro
     environment:
       LOG_LEVEL: info

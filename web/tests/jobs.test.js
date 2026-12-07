@@ -19,11 +19,11 @@ test('cancel and revoke remain possible during running; terminal jobs cannot reu
 });
 test('human endpoints are only offered on exact loopback hostnames',()=>{
   for(const host of ['localhost','127.0.0.1'])assert.equal(confidentialOrigin(host),true);
-  for(const host of ['192.168.68.74','localhost.evil','[::1]'])assert.equal(confidentialOrigin(host),false);
+  for(const host of ['192.168.1.10','localhost.evil','[::1]'])assert.equal(confidentialOrigin(host),false);
 });
 test('localhost is insufficient: false or unknown backend readiness hides human entry',()=>{
   for(const readiness of [null,undefined,{}, {human_approval_available:false},{human_approval_available:'true'}])assert.equal(humanAccessAllowed(readiness,'localhost'),false);
-  assert.equal(humanAccessAllowed({human_approval_available:true},'127.0.0.1'),true);assert.equal(humanAccessAllowed({human_approval_available:true},'192.168.68.74'),false);
+  assert.equal(humanAccessAllowed({human_approval_available:true},'127.0.0.1'),true);assert.equal(humanAccessAllowed({human_approval_available:true},'192.168.1.10'),false);
   assert.match(humanAccessHelp(null),/unknown/);assert.match(humanAccessHelp({human_approval_available:false,reason:'shared listener'}),/shared listener/);assert.match(humanAccessHelp(null),/even through a localhost SSH tunnel/);
 });
 test('readiness uses actual authenticated status fields, never a URL or inferred permission',()=>{

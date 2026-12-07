@@ -2,7 +2,7 @@
 
 ## Deployed / executable tested
 
-- New git project `/Users/zach/Code/garage-audio`, staged `/home/zach/garage-audio` on verified garage-server.
+- New git project `<workstation-checkout>`, staged `<install-root>` on the verified audio host.
 - MA 2.10.5 image digest `sha256:28023f8c0d96ca2496391f3218a6d70d7ef3ba84db846b3a3f3cd9ce7ef8aedc`, user1000, caps dropped, nonprivileged, loopback8095/8097/3483, persistent state, unless-stopped restart policy. HTTP302 on live UI endpoint (not authenticated UI journey proof). Official client reached server schema65 and rejected missing authentication token as expected.
 - CamillaDSP4.1.3 official release archive hash `55f5ec2ed80fcc79a543672f9f89ace4557d290d80584ef31ee0442111bd0b11`; executable prints4.1.3/05e9cfc, websocket+RawFile/WavFile/Stdin/SignalGenerator/ALSA capture, File/Stdout/ALSA playback. Native PipeWire backend **not used**; native PW monitor bridge feeds Stdin.
 - Host lacks libasound; extracted official Ubuntu `libasound2t64 1.2.15.3-1ubuntu1.1` only under project tools, hash `96e20cf5c9095ef54ba46fccffea5c01cf2de17a1012c5683a67e43504a6d726`. No host package installation or sudo bypass.
@@ -31,9 +31,9 @@ Scanner's four existing host-network containers were inspected, stayed running, 
 
 ## Scope correction requiring parent review
 
-Initial isolated WP invocations used its default `/home/zach/.local/state/wireplumber`, whose observed mtime was2026-10-07T01:31:41Z. This incidental policy-state write was **outside the worker's intended `/home/zach/garage-audio` write footprint**. XDG_STATE_HOME/XDG_CACHE_HOME are now explicitly project-scoped in tests and staged service. No contents of the default directory were inspected or removed; prior existence/contents were not established, so no safe original-state restoration is claimed. Parent must authorize a narrowly scoped cleanup/restoration review rather than assuming the artifact writes were perfectly scoped. All other intended implementation/deployment writes remain project-only; no root writes.
+Initial isolated WP invocations used its default `~/.local/state/wireplumber`, whose observed mtime was2026-10-07T01:31:41Z. This incidental policy-state write was **outside the worker's intended `<install-root>` write footprint**. XDG_STATE_HOME/XDG_CACHE_HOME are now explicitly project-scoped in tests and staged service. No contents of the default directory were inspected or removed; prior existence/contents were not established, so no safe original-state restoration is claimed. Parent must authorize a narrowly scoped cleanup/restoration review rather than assuming the artifact writes were perfectly scoped. All other intended implementation/deployment writes remain project-only; no root writes.
 
-Authorized read-only maxdepth1 metadata inventory subsequently observed directory ownerzach/mode0700/4096bytes mtime2026-10-07T01:31:41.2905101440 and sole `stream-properties` ownerzach/mode0664/555bytes mtime01:31:41.2875100870. No file contents inspected, cleanup/removal or prior-state restoration performed. Parent cleanup review remains pending.
+Authorized read-only maxdepth1 metadata inventory subsequently observed directory owner<admin-user>/mode0700/4096bytes mtime2026-10-07T01:31:41.2905101440 and sole `stream-properties` owner<admin-user>/mode0664/555bytes mtime01:31:41.2875100870. No file contents inspected, cleanup/removal or prior-state restoration performed. Parent cleanup review remains pending.
 
 ## Safety review repairs (supersede prior unsafe architecture)
 

@@ -139,7 +139,11 @@ if sys.argv[1:2] == ['--file']:
     raise SystemExit(0)
 
 root, receipt = sys.argv[1:]
-ssh = ['ssh', '-o', 'BatchMode=yes', 'zach@192.168.68.74']
+test_host = os.environ.get('GARAGE_TEST_HOST', '')
+if not test_host:
+    print('SKIP: live LAN reachability check; set GARAGE_TEST_HOST=<user>@<audio-host>')
+    raise SystemExit(0)
+ssh = ['ssh', '-o', 'BatchMode=yes', test_host]
 ready = subprocess.check_output(ssh+[f'for i in $(seq 1 80); do if sudo -n test -f {root}/lan-ready.json; '
     f'then sudo -n cat {root}/lan-ready.json; exit 0; fi; sleep .5; done; exit 1'],
     timeout=45, text=True)

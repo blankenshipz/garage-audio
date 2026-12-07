@@ -1,4 +1,6 @@
 // Real rendered MA UI, isolated dummy login via private reference. Never production.
+// Env: GARAGE_BROWSER_EXECUTABLE=<path to Playwright chromium headless shell>; GARAGE_TEST_HOST=<user>@<audio-host>
+if(!process.env.GARAGE_BROWSER_EXECUTABLE||!process.env.GARAGE_TEST_HOST){console.log('SKIP: set GARAGE_BROWSER_EXECUTABLE, GARAGE_TEST_HOST (see top of file)');process.exit(0);}
 const {chromium}=require('/private/tmp/opencode/garage-ux22-runner/node_modules/playwright');
 const {execFileSync,spawn}=require('node:child_process');
 const crypto=require('node:crypto');
@@ -9,11 +11,11 @@ async function main(){
  assert(/^garage-normal-file-browser-r17(?:-v[0-9]+)?$/.test(name));
  assert(/^\/root\/garage-normal-file[0-9]+-r17\.[A-Za-z0-9]+\/source$/.test(source));
  const dir=source+'/state/case-'+crypto.createHash('sha256').update(name).digest('hex').slice(0,8);
- const ssh=(command)=>execFileSync('ssh',['-o','BatchMode=yes','zach@192.168.68.74',command],{encoding:'utf8'});
+ const ssh=(command)=>execFileSync('ssh',['-o','BatchMode=yes',process.env.GARAGE_TEST_HOST,command],{encoding:'utf8'});
  const ip=JSON.parse(ssh('docker inspect '+name))[0].NetworkSettings.Networks['garage-ma-context-r16'].IPAddress;
  const credentials=JSON.parse(ssh('sudo -n cat '+dir+'/ma/browser-login.json'));
- const tunnel=spawn('ssh',['-o','BatchMode=yes','-o','ExitOnForwardFailure=yes','-N','-L','127.0.0.1:18895:'+ip+':8095','zach@192.168.68.74'],{stdio:'ignore'});
- const browser=await chromium.launch({headless:true,executablePath:'/Users/zach/Library/Caches/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-mac-x64/chrome-headless-shell'});
+ const tunnel=spawn('ssh',['-o','BatchMode=yes','-o','ExitOnForwardFailure=yes','-N','-L','127.0.0.1:18895:'+ip+':8095',process.env.GARAGE_TEST_HOST],{stdio:'ignore'});
+ const browser=await chromium.launch({headless:true,executablePath:process.env.GARAGE_BROWSER_EXECUTABLE});
  try{
   const context=await browser.newContext({viewport:{width:390,height:844}}),page=await context.newPage();
   await new Promise(r=>setTimeout(r,1000));await page.goto('http://127.0.0.1:18895');

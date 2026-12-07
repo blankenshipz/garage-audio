@@ -14,7 +14,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status,200);self.assertEqual(login['result']['role'],'automation')
         headers={'Cookie':cookie.split(';')[0],'X-CSRF-Token':login['result']['csrf']}
         self.assertEqual(self.call('/api/speakers/session',{},dict(headers,Origin='http://other.invalid'))[0],403)
-        self.assertEqual(self.call('/api/speakers/session',{},dict(headers,Host='192.168.68.74:8098'))[0],403)
+        self.assertEqual(self.call('/api/speakers/session',{},dict(headers,Host='192.168.1.10:8098'))[0],403)
         self.assertEqual(self.call('/api/speakers/session',{},dict(headers,**{'X-CSRF-Token':'FAKE'}))[0],403)
         status,session,speaker_cookie=self.call('/api/speakers/session',{},headers)
         self.assertEqual(status,200,(session.get('error') or {}).get('code'))

@@ -1,4 +1,7 @@
 #!/bin/sh
 set -eu
-host=${GARAGE_HOST:-zach@192.168.68.74}
-exec ssh -o BatchMode=yes "$host" 'docker inspect garage-audio-dashboard --format "image={{.Image}} status={{.State.Status}} restart={{.HostConfig.RestartPolicy.Name}}"; curl --silent --max-time 5 --output /dev/null --write-out "HTTP %{http_code}\n" http://127.0.0.1:8098/; readlink /home/zach/garage-audio/dashboard-current'
+host=${GARAGE_HOST:?set GARAGE_HOST=<user>@<audio-host>}
+remote_root=${GARAGE_REMOTE_ROOT:?set GARAGE_REMOTE_ROOT to the install root on the audio host, e.g. /srv/garage-audio}
+case "$remote_root" in /*) ;; *) echo "GARAGE_REMOTE_ROOT must be absolute" >&2; exit 2;; esac
+case "$remote_root" in *[!a-zA-Z0-9_./-]*) echo "GARAGE_REMOTE_ROOT contains unsupported characters" >&2; exit 2;; esac
+exec ssh -o BatchMode=yes "$host" 'docker inspect garage-audio-dashboard --format "image={{.Image}} status={{.State.Status}} restart={{.HostConfig.RestartPolicy.Name}}"; curl --silent --max-time 5 --output /dev/null --write-out "HTTP %{http_code}\n" http://127.0.0.1:8098/; readlink '"$remote_root"'/dashboard-current'

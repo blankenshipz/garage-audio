@@ -64,7 +64,7 @@ class IdentityTests(unittest.TestCase):
     def test_bootstrap_retires_only_known_legacy_rules_and_pins_exact_device(self):
         script = runpy.run_path(str(Path(__file__).resolve().parents[1]/'scripts/bootstrap-container-audio.py'))
         reconcile = script['reconciled_legacy_rules']
-        legacy = '\n'.join('SUBSYSTEM=="sound", KERNEL=="'+kernel+'", ATTRS{idVendor}=="1397", ATTRS{idProduct}=="0514", ATTRS{serial}=="D72E24B7", OWNER="garage-dsp", GROUP="garage-dac", MODE="0600", TAG-="uaccess"' for kernel in ('pcmC*D*p', 'controlC*'))
+        legacy = '\n'.join('SUBSYSTEM=="sound", KERNEL=="'+kernel+'", ATTRS{idVendor}=="1397", ATTRS{idProduct}=="0514", ATTRS{serial}=="'+IDENTITY['serial']+'", OWNER="garage-dsp", GROUP="garage-dac", MODE="0600", TAG-="uaccess"' for kernel in ('pcmC*D*p', 'controlC*'))
         retired = reconcile(legacy)
         self.assertEqual(reconcile(retired), retired)
         with self.assertRaisesRegex(RuntimeError, 'unrecognized legacy'):

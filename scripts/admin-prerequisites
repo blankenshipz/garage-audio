@@ -2,11 +2,15 @@
 # USER-EXECUTED ONLY. Does not start audio or configure/reboot/network/SSH.
 set -euo pipefail
 test "$(id -u)" -eq 0 || { echo 'Run using sudo; interactive approval required.'; exit 1; }
+# Application/admin account: GARAGE_ADMIN_USER, else the invoking sudo user.
+admin_user=${GARAGE_ADMIN_USER:-${SUDO_USER:-}}
+case "$admin_user" in ''|root) echo 'Set GARAGE_ADMIN_USER=<your-user> (or run via sudo from that account).' >&2; exit 2;; esac
+id -u -- "$admin_user" >/dev/null || { echo "Unknown account: $admin_user" >&2; exit 2; }
 apt-get update
 apt-get install --no-install-recommends \
   pipewire=1.6.2-1ubuntu1.2 pipewire-bin=1.6.2-1ubuntu1.2 pipewire-alsa=1.6.2-1ubuntu1.2 \
   wireplumber=0.5.13-1ubuntu1 libasound2t64=1.2.15.3-1ubuntu1.1 \
   squeezelite=2.0.0-1541+git20250609.72e1fd8-1build1 python3-venv=3.14.3-0ubuntu2
-loginctl enable-linger zach
+loginctl enable-linger "$admin_user"
 echo 'No audio-group permission granted to application user. Separate reviewed admin-dac-isolation provisioning still required.'
-echo 'Then fresh login and ~/garage-audio/scripts/install-native as zach; exact USB identity/physical acceptance still required.'
+echo "Then fresh login and ~/garage-audio/scripts/install-native as $admin_user; exact USB identity/physical acceptance still required."

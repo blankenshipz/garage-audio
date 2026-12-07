@@ -127,7 +127,7 @@ def prepare_transport(cancel=None):
     stop_pending_music()
 
 def review_operation(tty):
-    tty.write('Device: pinned UMC1820, serial D72E24B7; OUT3/4 only; sub/other outputs silent.\n'
+    tty.write('Device: pinned UMC1820 (exact serial from the installed identity policy); OUT3/4 only; sub/other outputs silent.\n'
               'Listening limit: fixed -60dB, maximum120 seconds, no automatic restart.\n'
               'First stage registers Garage Speakers MUTED. No music starts automatically.\n'
               'Enter stops the window; closing this helper also stops the owned DSP.\n'

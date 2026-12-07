@@ -1,11 +1,13 @@
 // Actual Chromium rendering against real isolated HTTP/Application + FILE worker.
+// Env: GARAGE_BROWSER_EXECUTABLE=<path to Playwright chromium headless shell>
+if(!process.env.GARAGE_BROWSER_EXECUTABLE){console.log('SKIP: set GARAGE_BROWSER_EXECUTABLE (see top of file)');process.exit(0);}
 // Paired response/provenance data are SYNTHETIC; no hardware/acoustic proof.
 const {chromium}=require('/private/tmp/opencode/garage-capture-env-U6wknV/browser-runner/node_modules/playwright');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 async function main(){
  const root=process.argv[2],proof=process.argv[3],state=process.argv[4]||'browser-state';fs.mkdirSync(proof,{mode:0o700});
  const ready=JSON.parse(fs.readFileSync(path.join(root,state,'ready.json'),'utf8'));
- const browser=await chromium.launch({headless:true,executablePath:'/Users/zach/Library/Caches/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-mac-x64/chrome-headless-shell'});
+ const browser=await chromium.launch({headless:true,executablePath:process.env.GARAGE_BROWSER_EXECUTABLE});
  const context=await browser.newContext({viewport:{width:1280,height:900}}),page=await context.newPage(),errors=[],geometry=[];
  page.on('pageerror',e=>errors.push(e.message));
  async function screenshot(name){await page.locator('#calibration-lifecycle').screenshot({path:path.join(proof,name+'.png')});}

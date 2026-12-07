@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-host=zach@192.168.68.74
+# Host values come from the operator environment; there are no defaults.
+host=${GARAGE_HOST:?set GARAGE_HOST=<user>@<audio-host>}
+expected_hostname=${GARAGE_EXPECTED_HOSTNAME:?set GARAGE_EXPECTED_HOSTNAME to the audio host hostname (safety check)}
+root=${GARAGE_REMOTE_ROOT:?set GARAGE_REMOTE_ROOT to the absolute install root on the audio host, e.g. /srv/garage-audio}
+case "$root" in /*) ;; *) echo 'GARAGE_REMOTE_ROOT must be absolute' >&2; exit 2;; esac
+case "$root$expected_hostname" in *[!a-zA-Z0-9_./-]*) echo 'GARAGE_REMOTE_ROOT/GARAGE_EXPECTED_HOSTNAME contain unsupported characters' >&2; exit 2;; esac
 revision=$(git rev-parse HEAD)
-ssh "$host" 'umask 077; test "$(hostname)" = garage-server; mkdir -p /home/zach/garage-audio/releases /home/zach/garage-audio/state/music /home/zach/garage-audio/state/ma; chmod 700 /home/zach/garage-audio/state /home/zach/garage-audio/state/ma'
-git archive HEAD | ssh "$host" "mkdir -p /home/zach/garage-audio/releases/$revision; tar xf - -C /home/zach/garage-audio/releases/$revision"
-ssh "$host" "set -eu; umask 077; cd /home/zach/garage-audio; docker compose -p garage-audio -f releases/$revision/compose.yaml config -q; test ! -f state/revision || cp state/revision state/previous-revision; mkdir -p state/backups; if test -f compose.yaml; then docker compose -p garage-audio stop music-assistant; tar czf state/backups/ma-before-$revision.tar.gz -C state ma; fi; cp -R releases/$revision/garage_audio releases/$revision/config releases/$revision/scripts releases/$revision/profiles .; cp releases/$revision/compose.yaml releases/$revision/requirements.txt releases/$revision/requirements.lock .; printf '%s\n' '$revision' > state/revision; docker compose -p garage-audio up -d"
+ssh "$host" "umask 077; test \"\$(hostname)\" = $expected_hostname; mkdir -p $root/releases $root/state/music $root/state/ma; chmod 700 $root/state $root/state/ma"
+git archive HEAD | ssh "$host" "mkdir -p $root/releases/$revision; tar xf - -C $root/releases/$revision"
+ssh "$host" "set -eu; umask 077; cd $root; docker compose -p garage-audio -f releases/$revision/compose.yaml config -q; test ! -f state/revision || cp state/revision state/previous-revision; mkdir -p state/backups; if test -f compose.yaml; then docker compose -p garage-audio stop music-assistant; tar czf state/backups/ma-before-$revision.tar.gz -C state ma; fi; cp -R releases/$revision/garage_audio releases/$revision/config releases/$revision/scripts releases/$revision/profiles .; cp releases/$revision/compose.yaml releases/$revision/requirements.txt releases/$revision/requirements.lock .; printf '%s\n' '$revision' > state/revision; docker compose -p garage-audio up -d"

@@ -1,11 +1,13 @@
 // Actual candidate DOM/CSS/Chromium geometry with synthetic status, no API/music.
+// Env: GARAGE_BROWSER_EXECUTABLE=<path to Playwright chromium headless shell>
+if(!process.env.GARAGE_BROWSER_EXECUTABLE){console.log('SKIP: set GARAGE_BROWSER_EXECUTABLE (see top of file)');process.exit(0);}
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const {chromium}=require('/private/tmp/opencode/garage-ux22-runner/node_modules/playwright');
 const root=path.resolve(__dirname,'..');
 const receipt=process.env.GARAGE_CONNECT_UI_RECEIPT;
 if(!receipt)throw Error('private receipt directory required');fs.mkdirSync(receipt,{recursive:true,mode:0o700});
 async function main(){
- const browser=await chromium.launch({headless:true,executablePath:'/Users/zach/Library/Caches/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-mac-x64/chrome-headless-shell'});
+ const browser=await chromium.launch({headless:true,executablePath:process.env.GARAGE_BROWSER_EXECUTABLE});
  const html=fs.readFileSync(path.join(root,'web/index.html'),'utf8').replace(/<script[^>]*>[\s\S]*?<\/script>/g,'').replace('<link rel="stylesheet" href="/assets/style.css">','<style>'+fs.readFileSync(path.join(root,'web/style.css'),'utf8')+'</style>');
  const script=fs.readFileSync(path.join(root,'web/speakers.js'),'utf8').replace('export class SpeakersPanel','window.SpeakersPanel = class SpeakersPanel');
  const results=[];

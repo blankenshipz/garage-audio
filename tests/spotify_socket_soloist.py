@@ -7,10 +7,13 @@ import json,os,subprocess,sys,tempfile,uuid
 from pathlib import Path
 from garage_audio.spotify_socket_guard import SocketGuard
 
+MA_STATE=os.environ.get('GARAGE_MA_STATE_DIR','')
+if not MA_STATE.startswith('/'):
+    print('SKIP: live on-host check; set GARAGE_MA_STATE_DIR to the live MA state directory');raise SystemExit(0)
 assert os.geteuid()==0
 description=json.loads(subprocess.check_output(['docker','inspect','garage-audio-music-assistant-1']))[0]
 pid=description['State']['Pid'];assert description['Config']['User']=='1000:1000'
-directory=Path('/home/zach/garage-audio/state/ma/spotify_connect/spotify_connect_02_00_00_00_21_01/soloist-data')
+directory=(Path(MA_STATE)/'spotify_connect/spotify_connect_02_00_00_00_21_01/soloist-data')
 assert (directory/'ws.addr').read_text().strip()=='127.0.0.1';port=int((directory/'ws.port').read_text())
 receipt=Path(tempfile.mkdtemp(prefix='garage-socket-soloist-test.',dir='/root'))
 group=Path('/sys/fs/cgroup')/('garage-spotify-status-isolated-'+uuid.uuid4().hex)

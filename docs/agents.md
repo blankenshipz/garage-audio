@@ -73,7 +73,7 @@ container reference; shell syntax is rejected and the default remains
 Candidate checks must record exact source/image/state identities and must not
 silently read back the legacy service instead of the staged candidate.
 
-The separately authorized phone dashboard LAN URL is `http://192.168.68.74:8098`;
+The separately authorized phone dashboard LAN URL is `http://192.0.2.10:8098`;
 MCP remains authenticated SSH stdio with internal loopback HTTP. LAN HTTP is not
 encrypted and is for trusted home Wi-Fi only, never a public forward. Exact Host/
 Origin/session/CSRF controls remain required; see `dashboard.md` for private human
@@ -247,7 +247,7 @@ Every tool calls the same authenticated HTTP application, not a separate MCP sto
 Quiet journey:
 
 1. Create/read a room. Optionally upload a local JPEG/PNG as bounded base64.
-   Sanitized metadata-free derivatives stay private on garage-server. Photo reads
+   Sanitized metadata-free derivatives stay private on the audio host. Photo reads
    require authentication and the owning room/photo IDs; there is no public asset
    URL. Reading via MCP shares the image with that connected SSH client, not with
    an inference provider. Do not forward it externally without separate consent.

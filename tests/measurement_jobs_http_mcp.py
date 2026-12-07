@@ -32,7 +32,7 @@ async def journey():
         app = Application(root/'state',human_reference=str(reference))
         http_server = Server(('127.0.0.1',0),app,token.read_text(),tmp)
         origin = f'http://127.0.0.1:{http_server.server_address[1]}'
-        lan_host = f'192.168.68.74:{http_server.server_address[1]}'
+        lan_host = f'192.168.1.10:{http_server.server_address[1]}'
         http_server.authorities.add(lan_host)
         thread = threading.Thread(target=http_server.serve_forever,daemon=True); thread.start()
         human = build_opener(ProxyHandler({}),HTTPCookieProcessor(http.cookiejar.CookieJar()))

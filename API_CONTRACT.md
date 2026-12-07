@@ -365,7 +365,7 @@ sample rates 44100/48000/96000 and orientation 0/90 only. Legacy metadata can
 retain other supported rates; versioned workflow only uses these rates.
 
 The native application defaults to loopback8098. Container publication is restricted
-to loopback and explicitly authorized private LAN IPv4 `192.168.68.74:8098` for
+to loopback and explicitly authorized private LAN IPv4 `192.0.2.10:8098` for
 trusted home-Wi-Fi phone access; no wildcard/public bind. LAN HTTP is not encrypted.
 `GARAGE_APP_TOKEN_FILE` refers to a private mode-0600 bootstrap token file. GET
 `/` serves `web/index.html`; static files under `/assets/` are restricted to `web/`.
@@ -374,7 +374,7 @@ HttpOnly SameSite=Strict session cookie and returns `{ok:true,result:{csrf}}`.
 Tokens must never be placed in URLs. GET `/api/session` returns the session CSRF
 token. POST `/api/logout` revokes the session. POSTs require exact same-origin
 Origin and `X-CSRF-Token` (except login). Host must exactly match configured
-`localhost:8098`, `127.0.0.1:8098`, or authorized `192.168.68.74:8098`;
+`localhost:8098`, `127.0.0.1:8098`, or authorized `192.0.2.10:8098`;
 no wildcard authorities/CORS. JSON only; request body maximum 1 MiB.
 
 GET `/api/status` requires session authentication. POST `/api/operations` accepts

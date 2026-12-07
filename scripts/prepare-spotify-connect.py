@@ -25,9 +25,11 @@ def main():
     description=json.loads(subprocess.check_output(['docker','inspect','garage-audio-music-assistant-1']))[0]
     if description['State']['Running']:raise PermissionError('supported MA-only stop required before settings-owner update')
     if description['Config']['User']!='1000:1000' or description['HostConfig']['NetworkMode']!='host':raise PermissionError('exact existing MA service boundary required')
-    digest=hashlib.sha256(Path('/home/zach/garage-audio/state/ma/soloist/soloist').read_bytes()).hexdigest()
+    state=os.environ.get('GARAGE_MA_STATE_DIR','')
+    if not state.startswith('/') or '..' in state.split('/'):raise SystemExit('Set GARAGE_MA_STATE_DIR to the absolute live MA state directory (e.g. /srv/garage-audio/state/ma)')
+    digest=hashlib.sha256((Path(state)/'soloist/soloist').read_bytes()).hexdigest()
     if args.soloist_sha256!=digest:raise PermissionError('binary differs from reviewed candidate digest')
-    settings=Path('/home/zach/garage-audio/state/ma/settings.json')
+    settings=Path(state)/'settings.json'
     info=settings.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid!=1000 or info.st_size>2*1024*1024:raise PermissionError('exact bounded MA settings required')
     raw=settings.read_bytes();value=migrate(json.loads(raw))

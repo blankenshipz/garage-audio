@@ -19,9 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from garage_audio.audio_device import inventory, IDENTITY, CAPABILITIES, STEREO_OUTPUTS, SUB_OUTPUTS
 
 RULE = '''# Garage Docker candidate; exact UMC playback/control only, never capture/default DAC.
-SUBSYSTEM=="sound", KERNEL=="pcmC*D0p", ATTRS{idVendor}=="1397", ATTRS{idProduct}=="0514", ATTRS{serial}=="D72E24B7", OWNER:="1002", GROUP:="1003", MODE:="0600", TAG-="uaccess"
-SUBSYSTEM=="sound", KERNEL=="controlC*", ATTRS{idVendor}=="1397", ATTRS{idProduct}=="0514", ATTRS{serial}=="D72E24B7", OWNER:="1002", GROUP:="1003", MODE:="0600", TAG-="uaccess"
-'''
+SUBSYSTEM=="sound", KERNEL=="pcmC*D0p", ATTRS{idVendor}=="%(vendor)s", ATTRS{idProduct}=="%(product)s", ATTRS{serial}=="%(serial)s", OWNER:="1002", GROUP:="1003", MODE:="0600", TAG-="uaccess"
+SUBSYSTEM=="sound", KERNEL=="controlC*", ATTRS{idVendor}=="%(vendor)s", ATTRS{idProduct}=="%(product)s", ATTRS{serial}=="%(serial)s", OWNER:="1002", GROUP:="1003", MODE:="0600", TAG-="uaccess"
+''' % IDENTITY  # identity pinned in garage_audio/audio_device.py (single source)
 # udev only applies OWNER:= for a resolvable account: without a passwd entry for
 # UID 1002 it logs "Failed to resolve user" and skips the rule at every boot.
 SYSUSERS = Path('/etc/sysusers.d/garage-audio.conf')
@@ -33,7 +33,7 @@ u garage-dac 1002:1002 "Garage audio DAC worker" - /usr/sbin/nologin
 def reconciled_legacy_rules(text):
     """Retire only the two known old native-owner rules; reject unknown host inputs."""
     prefix = 'SUBSYSTEM=="sound", KERNEL=="'
-    suffix = '", ATTRS{idVendor}=="1397", ATTRS{idProduct}=="0514", ATTRS{serial}=="D72E24B7", OWNER="garage-dsp", GROUP="garage-dac", MODE="0600", TAG-="uaccess"'
+    suffix = '", ATTRS{idVendor}=="%(vendor)s", ATTRS{idProduct}=="%(product)s", ATTRS{serial}=="%(serial)s", OWNER="garage-dsp", GROUP="garage-dac", MODE="0600", TAG-="uaccess"' % IDENTITY
     expected = {prefix + kernel + suffix for kernel in ('pcmC*D*p', 'controlC*')}
     actual = {line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith('#')}
     retired = '# Native UMC ownership superseded by 99-garage-audio-docker.rules.\n'

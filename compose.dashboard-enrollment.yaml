@@ -7,7 +7,9 @@ services:
       MA_TOKEN_FILE: /auth-ma/token
     volumes:
       - type: bind
-        source: /home/zach/garage-audio/state/ma-enrollment/app
+        # Must equal <ma_enrollment_installer.ROOT>/app (root-owned anchor created by
+        # scripts/install-ma-enrollment.py); create_host_path:false fails closed otherwise.
+        source: ${GARAGE_MA_ENROLLMENT_DIR:?set GARAGE_MA_ENROLLMENT_DIR in .env (see .env.example)}/app
         target: /auth-ma
         read_only: true
         bind: {create_host_path: false}
