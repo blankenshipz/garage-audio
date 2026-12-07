@@ -14,9 +14,26 @@ installation. See the status table in the [README](README.md#status).
 
 ## [Unreleased]
 
-Documentation, examples and removal of host-specific values. **No change to the behaviour
-of the audio path.** Some scripts and Compose files now require variables that used to
-have the author's values as defaults; see "Changed".
+Documentation, examples, removal of host-specific values, and the move of the per-install
+pins from source into root-owned configuration. The audio path behaves as before once
+configured, but **the boot configuration schema changed**: an existing host must act
+before its next redeploy (see "Breaking" below). Some scripts and Compose files now
+require variables that used to have the author's values as defaults; see "Changed".
+
+### Breaking: redeploying an existing host
+
+- `/etc/garage-audio/audio-boot.json` now has exactly ten keys. Three are new and
+  required: `install_root`, `parent_interface` and `carrier_mac`; `ma_settings` must equal
+  `install_root` + `/state/ma/settings.json`. The new code refuses a seven-key file and the
+  old code refuses a ten-key one, so switch both in one maintenance window and keep the old
+  file for rollback. A running host is unaffected until it is redeployed. Follow
+  [host configuration migration](docs/operations/host-config-migration.md), which also
+  covers the enrollment unit re-render, the network helper copy list and the audio image
+  rebuild.
+- `scripts/bootstrap-container-audio.py` requires `--serial SERIAL` or `--policy PATH`.
+- The enrollment daemon (`garage_audio.ma_enrollment_installer`) requires `--root`; do not
+  swap the module under an installed unit without re-rendering it with
+  `scripts/install-ma-enrollment.py`.
 
 ### Added
 
@@ -45,6 +62,17 @@ have the author's values as defaults; see "Changed".
   hardware, each in a network namespace without connectivity when `unshare` allows it. Not
   run by CI.
 - Package metadata: project URLs, keywords and classifiers in `pyproject.toml`.
+- `garage_audio/host_config.py`: one standard-library validator module for the
+  per-install values, imported by the boot owner, the device worker, the guard, the
+  enrollment installer and the checker. Errors name the key and never echo the value.
+- `scripts/check-host-config`: read-only pre-deploy check of a boot configuration, device
+  policy and `.env` (`--installed` adds the root ownership and mode checks). Prints key
+  names and verdicts, never values.
+- `scripts/gen-audio-boot-inputs.py`: deterministic `--write` and `--check` of the
+  installer manifest `config/audio-boot-inputs.json`. CI now runs `--check`.
+- [Host configuration migration](docs/operations/host-config-migration.md) guide.
+- `tests/host_config_pins.py`: synthetic tests for the validators, the boot schema, the
+  device policy, the manifest generator, the checker and the enrollment endpoint check.
 
 ### Changed
 
@@ -69,9 +97,34 @@ have the author's values as defaults; see "Changed".
   environment variables are set. Test fixtures use generic private addresses.
 - The dashboard's "copy MCP configuration" text shows the placeholder
   `<user>@<audio-host>` instead of a real SSH target.
-- `scripts/bootstrap-container-audio.py` builds its udev rule from
-  `audio_device.IDENTITY`, so the serial number lives in one place. The generated rule is
-  byte-identical to the previous one.
+- **Per-install pins moved from source into root-owned configuration.** The USB serial is
+  read from `identity.serial` in `/etc/garage-audio/docker-device.json`; the hardware
+  model (`MODEL`, `CAPABILITIES`) stays in `garage_audio/audio_device.py`. The macvlan
+  parent interface, the carrier MAC and the install root are read from
+  `/etc/garage-audio/audio-boot.json`; the Music Assistant settings path and the
+  enrollment root are derived from the install root. Nothing has a default; placeholders
+  are refused.
+- `scripts/bootstrap-container-audio.py` builds its udev rule and the device policy from
+  the validated serial given with `--serial` or read with `--policy`.
+- `scripts/install-ma-enrollment.py` renders `@ENROLLMENT_ROOT@` into the unit's
+  `ExecStart` and `ReadWritePaths` from the boot configuration's `install_root`.
+- `scripts/install-audio-network.py` also copies `audio_device.py`, `audio_recovery.py`
+  and `host_config.py`, which the installed modules import.
+- `config/audio-boot-inputs.json` regenerated; it now matches the tree.
+- The Music Assistant endpoint accepted by the enrollment installer and admission builder
+  is `http://music-assistant:8095` or `http://<RFC1918 IPv4>:8095`
+  (`host_config.validate_ma_endpoint`), instead of one subnet of the author's LAN.
+  Loopback, link-local, public addresses, other host names, paths and userinfo are
+  refused.
+- `scripts/check-no-host-values.py` also matches the author's serial, interface and MAC
+  prefix, and the LAN prefix in regex-escaped form. Its allowlist covers only the
+  copyright holder's name on the lines that state it.
+- **Docker is the supported stack.** The native generation A (systemd user units,
+  `config/system/garage-audio-dsp.service`, `config/system/garage-speakers.service`,
+  `ma_provider/`, `scripts/provision.py`, `scripts/install-native` and their helpers) is
+  legacy: kept for reference, unsupported, and not on the adopter path.
+- License holder: `LICENSE`, `pyproject.toml` (`authors`, `maintainers`) and the
+  policies name Zach Blankenship. The MIT text is unchanged.
 - Existing documents: host-specific values replaced with placeholders (`192.0.2.10`,
   `<user>@<audio-host>`, `<install-root>`, `<SERIAL>`). `docs/publication.md` now states
   the current dashboard MCP surface (40 tools, 5 resources, 1 prompt).
@@ -82,15 +135,13 @@ have the author's values as defaults; see "Changed".
 
 ### Known issues
 
-Unchanged from 0.1.0 and now documented in the
-[install procedure](docs/operations/install.md#known-gaps):
+Documented in the [install procedure](docs/operations/install.md#known-gaps):
 
-- The full stack cannot be installed on another machine without source edits: the USB
-  serial, the macvlan parent interface, the carrier image id and the required
-  `ma_settings` path are literals in the source.
-- `config/audio-boot-inputs.json` is stale (8 of 43 hashes), so
-  `scripts/install-audio-network.py` refuses the tree, and that installer does not copy
-  every module the current code imports.
+- The carrier image id (`IMAGE` in `garage_audio/audio_network.py`) is still a literal in
+  the source.
+- How `garage_audio` becomes importable for the guard (`python -m
+  garage_audio.audio_network`) and for `audio-lifecycle.py` in a release directory is
+  not settled: neither unit sets `WorkingDirectory` or `PYTHONPATH`.
 - `scripts/audio-lifecycle.py` starts a systemd unit,
   `garage-ma-enrollment-admission.service`, that is not in the repository.
 - No images are published. CI does not run the Python tests and does not build

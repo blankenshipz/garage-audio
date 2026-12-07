@@ -21,7 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # operator configuration (garage_audio/host_config.py): the author's USB DAC serial, the
 # macvlan parent NIC name and the carrier MAC prefix. Placeholders such as <SERIAL>,
 # <PARENT_INTERFACE> and <CARRIER_MAC> are used instead.
-PATTERN = re.compile(r'zach|192\.168\.68\.|/Users/|/home/zach|garage-server'
+# The LAN prefix is also matched in regex-escaped form (192\.168\.68 inside a pattern,
+# with one or two backslashes), which a plain dotted search would miss.
+PATTERN = re.compile(r'zach|192\.168\.68\.|192\\{1,2}\.168\\{1,2}\.68\b|/Users/|/home/zach|garage-server'
                      r'|D72E24B7|\benp2s0\b|\b02[:-]ad[:-]ed\b', re.IGNORECASE)
 EXCLUDED_PREFIXES = ('vendor/',)
 EXCLUDED_FILES = {
@@ -30,15 +32,16 @@ EXCLUDED_FILES = {
 AUTHOR = 'Zach Blankenship'
 # (path, exact substring on the line, reason, required). The substring is removed from the
 # line and the line re-checked, so any OTHER host literal on the same line still fails.
-# required=False entries are not reported as stale when unused.
+# Every entry is required: an unused entry is reported as stale so the list stays minimal.
 ALLOWLIST = [
-    ('LICENSE', AUTHOR, 'copyright holder (owner decision, REVIEW.md Q2)', False),
-    ('pyproject.toml', AUTHOR, 'package author (owner decision, REVIEW.md Q2)', False),
-    ('CODE_OF_CONDUCT.md', AUTHOR, 'maintainer contact name (owner decision)', False),
-    ('CHANGELOG.md', AUTHOR, 'maintainer name (owner decision)', False),
-    # Transitional: the current short-form author lines, until they are updated to AUTHOR.
-    ('LICENSE', 'Copyright (c) 2026 Zach', 'copyright holder, short form (owner decision Q2)', False),
-    ('pyproject.toml', 'authors = [{name = "Zach"}]', 'package author, short form (owner decision Q2)', False),
+    ('LICENSE', 'Copyright (c) 2026 ' + AUTHOR, 'copyright holder (owner decision)', True),
+    ('pyproject.toml', 'authors = [{name = "' + AUTHOR + '"}]', 'package author (owner decision)', True),
+    ('pyproject.toml', 'maintainers = [{name = "' + AUTHOR + '"}]', 'package maintainer (owner decision)', True),
+    ('README.md', 'copyright (c) 2026 ' + AUTHOR, 'license section (owner decision)', True),
+    ('THIRD_PARTY_NOTICES.md', 'copyright (c) 2026 ' + AUTHOR, 'license holder (owner decision)', True),
+    ('CODE_OF_CONDUCT.md', 'the repository owner (' + AUTHOR + ')', 'enforcement contact (owner decision)', True),
+    ('SECURITY.md', 'the maintainer (' + AUTHOR + ', the repository', 'report recipient (owner decision)', True),
+    ('CHANGELOG.md', AUTHOR, 'license holder entry (owner decision)', True),
 ]
 
 

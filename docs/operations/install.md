@@ -12,11 +12,18 @@
 > want to try the software, use [quickstart paths 1 and 2](../guides/quickstart.md)
 > instead.
 
-Before starting, read [porting](porting.md). You cannot complete this procedure without
-the source edits described there.
+This is the procedure for the Docker stack, the only supported deployment. The native
+units of generation A are legacy and are not covered
+([architecture](../design/architecture.md#1-two-generations-in-one-tree)).
+
+Before starting, read [porting](porting.md). It lists the per-install values this
+procedure asks for (install root, USB serial, parent interface, carrier MAC), their exact
+format and the error each one produces when wrong.
 
 Placeholders: `192.0.2.10` (the host's LAN address), `<user>` (the account with uid 1000),
 `/srv/garage-audio` (install root), `<SERIAL>` (your interface's USB serial),
+`<PARENT_INTERFACE>` (the wired LAN interface), `<CARRIER_MAC>` (a locally administered
+MAC address for the carrier),
 `<release>` (a name you choose for one immutable copy of the source, for example a commit
 id).
 
@@ -25,12 +32,12 @@ id).
 | Step | What | State |
 |---|---|---|
 | [0](#0-prerequisites) | Host prerequisites | Listed from the code |
-| [1](#1-source-edits) | Source edits for your host | Required; see porting |
+| [1](#1-per-install-values) | Choose the per-install values; one source edit (carrier image) | Configuration; see porting |
 | [2](#2-build-the-three-images) | Build dashboard, audio and patched Music Assistant images | [UNVERIFIED] |
 | [3](#3-state-directories-and-environment) | State directories, `.env`, dashboard token | [UNVERIFIED] |
 | [4](#4-music-assistant-spotify-connect-and-tokens) | Music Assistant onboarding, Soloist digest, MA tokens | No supported fresh-host path |
 | [5](#5-device-bootstrap) | udev rule, `garage-dac` account, device policy, lock | [UNVERIFIED] |
-| [6](#6-install-the-network-helper) | `scripts/install-audio-network.py` | **[BROKEN]** as shipped |
+| [6](#6-install-the-network-helper) | `scripts/install-audio-network.py` | [UNVERIFIED] |
 | [7](#7-frozen-inputs-and-boot-configuration) | Root-owned frozen inputs and `/etc/garage-audio/audio-boot.json` | [UNVERIFIED] |
 | [8](#8-owner-unit-and-drop-ins) | systemd unit, recovery drop-in, release directory | Layout undocumented |
 | [9](#9-first-start) | First start | Makes sound; read first |
@@ -67,25 +74,28 @@ repository. The audio image is Debian Bookworm based; `docs/docker-install.md` r
 PipeWire 0.3.65, WirePlumber 0.4.13 and Squeezelite 1.9.9 as the versions observed in the
 author's image.
 
-## 1. Source edits
+## 1. Per-install values
 
-Make the edits from [porting](porting.md) in a private checkout before building anything,
-because some of the edited files are copied into the images:
+The values that bind an installation to a host are configuration, read from root-owned
+files and validated by `garage_audio/host_config.py`. Decide them now; you write them in
+steps 5 and 7. Formats and error messages are in [porting](porting.md).
 
-| Edit | Needed for |
-|---|---|
-| `IDENTITY['serial']` in `garage_audio/audio_device.py` to `<SERIAL>` | The audio image, the bootstrap, the owner |
-| The macvlan parent interface in `Carrier.start`, `garage_audio/audio_network.py` | The owner |
-| `ma_settings` comparison in `garage_audio/audio_boot.py` | The owner |
-| `ROOT` in `garage_audio/ma_enrollment_installer.py`, the directory list in `scripts/install-ma-enrollment.py`, `ReadWritePaths=` in `config/system/garage-ma-enrollment.service` | The enrollment helper |
-| `IMAGE` in `garage_audio/audio_network.py` | The owner. Can only be set **after** step 2, because it is an image id |
+| Value | Goes into | Written in |
+|---|---|---|
+| `install_root`, for example `/srv/garage-audio` | `/etc/garage-audio/audio-boot.json`; `ma_settings` is derived from it, and `.env` must agree | Step 3 (`.env`), step 7 |
+| `<SERIAL>`, your interface's USB serial | `identity.serial` in `/etc/garage-audio/docker-device.json` | Step 5 (the bootstrap writes it) |
+| `<PARENT_INTERFACE>` | `parent_interface` in `/etc/garage-audio/audio-boot.json` | Step 7 |
+| `<CARRIER_MAC>` | `carrier_mac` in `/etc/garage-audio/audio-boot.json` | Step 7 |
 
-Then run the checks that still apply to your tree:
+One value is still a source edit: `IMAGE` in `garage_audio/audio_network.py`, the id of
+a local image the carrier container runs. It can only be set **after** step 2, because it
+is an image id ([porting](porting.md#carrier-image-still-a-code-edit)). After that edit,
+regenerate the input manifest:
 
 ```sh
+python3 scripts/gen-audio-boot-inputs.py --write
 python3 -m compileall -q garage_audio scripts
-PYTHONPATH=. python3 -B tests/audio_device_identity.py
-PYTHONPATH=. python3 -B tests/audio_recovery.py
+python3 scripts/run-synthetic-tests      # includes tests/audio_device_identity.py, host_config_pins.py
 ```
 
 ## 2. Build the three images
@@ -272,19 +282,24 @@ repository root to `sys.path`). **[UNVERIFIED]** on any host but the author's.
 Inspect first. This changes nothing and needs no root:
 
 ```sh
-python3 scripts/bootstrap-container-audio.py
+python3 scripts/bootstrap-container-audio.py --serial <SERIAL>
 ```
+
+It needs exactly one of `--serial <SERIAL>` (your unit's serial, checked by
+`validate_serial`) or `--policy <path>` (read the serial from an existing root-owned
+device policy). There is no discovery fallback.
 
 It prints a JSON object with `"inspect_only": true`, the identity, and the PCM and control
 node paths. It fails with `exact UMC descriptors required` if the connected interface does
-not match the `IDENTITY` and `CAPABILITIES` in your edited `audio_device.py`, and with
-`UMC card missing or ambiguous; no fallback` if no card has the id `UMC1820`.
+not match `audio_device.identity(<SERIAL>)` and `CAPABILITIES`, with
+`UMC card missing or ambiguous; no fallback` if no card has the id `UMC1820`, and with
+`identity.serial: ...` if the serial is malformed or a placeholder.
 
 Apply, as root:
 
 ```sh
 sha=$(sha256sum /absolute/path/to/frozen-inventory.json | cut -d' ' -f1)
-sudo python3 scripts/bootstrap-container-audio.py --apply \
+sudo python3 scripts/bootstrap-container-audio.py --apply --serial <SERIAL> \
   --frozen-inventory /absolute/path/to/frozen-inventory.json \
   --candidate-sha256 "$sha" \
   --receipt /root/garage-audio-receipts/device-bootstrap-1
@@ -322,41 +337,31 @@ Things to know:
 
 ## 6. Install the network helper
 
-**[BROKEN] as shipped.** The documented installer is:
+**[UNVERIFIED].** The installer is:
 
 ```sh
 sudo python3 scripts/install-audio-network.py /opt/garage-audio/releases/<release> <sha256-of-config/audio-boot-inputs.json>
 ```
 
 It verifies the manifest and every file it lists, checks for the six host commands, then
-copies `audio_boot.py`, `audio_receiver.py`, `audio_network.py` (into
+copies `audio_boot.py`, `audio_receiver.py`, `audio_network.py`, `audio_device.py`,
+`audio_recovery.py` and `host_config.py` (into
 `/usr/local/libexec/garage-audio-network/garage_audio/`), `scripts/network-entry.py`,
 `scripts/bootstrap-audio-network.py` (as `dhcp-hook`, mode 0755) and the unit file (to
 `/etc/systemd/system/garage-audio-network.service`), and runs `systemctl daemon-reload`.
 It does not start or enable anything, and it refuses if any target already exists.
 
-Two problems, both derived from reading the code (the installer was not run):
-
-1. **The manifest is stale.** 8 of the 43 hashes in `config/audio-boot-inputs.json` do
-   not match the files in the tree, so the installer raises
-   `frozen package input differs` on an unmodified v0.1.0 checkout. After your source
-   edits more entries will differ. You must regenerate the manifest
-   ([porting](porting.md#the-stale-input-manifest)); no generator script exists.
-2. **The copy list is incomplete for the current code.** The installer copies three
-   modules. But `audio_boot.py` imports `audio_device` at the top of the file, the guard
-   in `audio_network.py` imports `audio_recovery` when it checks a dependent container,
-   and the base unit's entry point (`network-entry.py`) imports
-   `garage_audio.audio_boot` from that directory. With only the three copied modules the
-   import of `audio_device` would fail. `docs/audio-recovery.md` describes staging
-   `audio_recovery.py` there by hand as part of a later deployment.
-
-**Workaround [UNVERIFIED]:** after regenerating the manifest and running the installer,
-also copy `garage_audio/audio_device.py` and `garage_audio/audio_recovery.py` into
-`/usr/local/libexec/garage-audio-network/garage_audio/`, root-owned, mode 0644. Or skip
-the installer and place the files yourself; the list above is everything it does. The one
-file you need from it in any case is the DHCP hook at
+The manifest in the repository matches the tree (CI runs
+`scripts/gen-audio-boot-inputs.py --check`). If you edited a listed file in step 1,
+regenerate it with `--write` and pass the new sha256. The one file you need from this
+step in any case is the DHCP hook at
 `/usr/local/libexec/garage-audio-network/dhcp-hook`, executable and root-owned, because
 the boot configuration pins its path and sha256.
+
+Still open: the guard is started as `python -m garage_audio.audio_network` without any
+`sys.path` setup, so whether it finds the package depends on the unit's working directory
+or `PYTHONPATH`; see [step 8](#8-owner-unit-and-drop-ins) and
+[known gaps](#known-gaps).
 
 ## 7. Frozen inputs and boot configuration
 
@@ -395,20 +400,34 @@ sudoedit /etc/garage-audio/audio-boot.json
 Rules the code enforces (`audio_boot.load_config`):
 
 * The file is a root-owned regular file with no group or world permission bits.
-* It has **exactly** the keys `project`, `compose`, `environment`, `images`, `hook`,
-  `ma_settings`, `receiver_binary_sha256`. The example file contains no comment keys for
-  this reason: any extra key is rejected.
+* It is strict JSON (duplicate keys and `NaN` refused) with **exactly** the ten keys
+  `project`, `compose`, `environment`, `images`, `hook`, `receiver_binary_sha256`,
+  `ma_settings`, `install_root`, `parent_interface`, `carrier_mac`. The example file
+  contains no comment keys for this reason: a missing or extra key is rejected, and the
+  error lists the key names.
 * `project` is `garage-audio-next`.
 * `compose` is a list of `{"path", "sha256"}` in overlay order; `environment` and `hook`
   are single `{"path", "sha256"}` objects. Paths are absolute.
 * `images` has exactly the roles `audio-device`, `audio-transport`, `music-assistant`,
   `audio-observer`, `dashboard`, each a local `sha256:` image id. Use the audio image id
   for the three audio roles.
-* `ma_settings` equals the path compiled into `audio_boot.py` (after your edit: your own).
+* `install_root`, `parent_interface` and `carrier_mac` pass the validators in
+  `garage_audio/host_config.py` ([porting](porting.md) lists formats and messages).
+* `ma_settings` equals `install_root` + `/state/ma/settings.json`.
 * `receiver_binary_sha256` is 64 lowercase hexadecimal characters.
 
 The image variables in `deployment.env` must be the same ids as in `images`, or creation
 fails with `role image/restart differs from frozen plan`.
+
+Check the per-install values and the device policy before going further. This is
+read-only and prints no values:
+
+```sh
+sudo python3 scripts/check-host-config --installed \
+  --boot-config /etc/garage-audio/audio-boot.json \
+  --device-policy /etc/garage-audio/docker-device.json \
+  --env /opt/garage-audio/releases/<release>/deployment.env
+```
 
 You can check the Compose side without starting anything, as long as you supply stand-in
 values for the per-generation variables. This is a syntax and interpolation check only
@@ -448,14 +467,18 @@ Everything the recovery, troubleshooting and ops MCP documentation describes is 
 * `audio-lifecycle-policy.py` must sit **beside** `audio-lifecycle.py`
   (`ROOT=pathlib.Path(__file__).parent` in `scripts/audio-lifecycle.py`).
 * `audio-lifecycle.py` imports `garage_audio.audio_boot`, `audio_network`,
-  `audio_receiver` and `audio_recovery` (and, through `audio_boot`, `audio_device`). The
+  `audio_receiver` and `audio_recovery` (and, through `audio_boot`, `audio_device` and
+  `host_config`). The
   shipped drop-in sets neither `WorkingDirectory` nor `PYTHONPATH`, while
   `docs/audio-recovery.md` says to "Retain WorkingDirectory/PYTHONPATH", which implies the
   unit on the reference host has settings the shipped files do not.
 * Python puts the script's own directory first on `sys.path`. So placing a `garage_audio/`
   package directory containing `__init__.py` and those five modules next to
   `audio-lifecycle.py` in the release directory should satisfy the imports without any
-  `PYTHONPATH`. **[UNVERIFIED]** This is an inference, not the reference layout.
+  `PYTHONPATH`. **[UNVERIFIED]** This is an inference, not the reference layout. It does
+  not cover the guard, which the owner starts as a separate
+  `python -m garage_audio.audio_network` process: `-m` resolves against the working
+  directory and `PYTHONPATH`, not the script's directory.
 
 A layout consistent with all of the above:
 
@@ -464,7 +487,7 @@ A layout consistent with all of the above:
   audio-lifecycle.py                         from scripts/
   audio-lifecycle-policy.py                  from scripts/
   garage_audio/__init__.py  audio_boot.py  audio_network.py  audio_receiver.py
-               audio_recovery.py  audio_device.py
+               audio_recovery.py  audio_device.py  host_config.py
   compose*.yaml  deployment.env              the frozen inputs from step 7
 ```
 
@@ -532,21 +555,26 @@ applies above; this is the list in one place.
 | # | Gap | Effect | Evidence |
 |---|---|---|---|
 | 1 | The whole procedure has never been run end to end on a second host | Unknown unknowns | Project status |
-| 2 | Source edits are required before anything works | Not installable from a release as published | [porting](porting.md) |
-| 3 | `config/audio-boot-inputs.json` is stale (8 of 43) and has no generator | `scripts/install-audio-network.py` refuses the tree | Recomputed; installer not run |
-| 4 | `scripts/install-audio-network.py` does not copy `audio_device.py` or `audio_recovery.py` | The installed helper directory cannot import what the current code needs | Read from the copy list and the imports |
-| 5 | Release directory layout and how `garage_audio` becomes importable for `audio-lifecycle.py` | The shipped drop-in may fail with `ModuleNotFoundError` | Drop-in has no `PYTHONPATH`; docs mention one |
-| 6 | `garage-ma-enrollment-admission.service` is started by the owner but is not in the repository | Every generation fails at that step on a host without it | `scripts/audio-lifecycle.py`; search of tracked files |
-| 7 | No token generator for the Music Assistant tokens; only the enrollment flow creates them | The policy script and the observer have nothing to authenticate with on a fresh host | `scripts/audio-lifecycle-policy.py`, `compose.audio-boot.yaml` |
-| 8 | Which overlay mounts `/auth-ma` in the owner-managed stack | The policy script may not find its token | `compose.dashboard-enrollment.yaml` versus the order in `docs/audio-boot.md` |
-| 9 | No documented way to onboard Music Assistant and Spotify Connect on a fresh state directory | Step 4 has no supported path | `audio_boot.py`: "existing retained MA data only" |
-| 10 | Soloist binary: origin, version, license and how it gets into the state directory | `receiver_binary_sha256` cannot be chosen with confidence | Not in the repository |
-| 11 | Base unit `Restart=on-failure` versus the drop-in's "Restart=no is retained" | A terminal failure may be restarted by systemd | The two unit files |
-| 12 | `Dockerfile.audio` and `Dockerfile.ma` are not built in CI; `Dockerfile.audio` has unpinned `apt-get` installs | Builds may break or differ over time | `.github/workflows/ci.yml`, `Dockerfile.audio` |
-| 13 | The carrier image id is edited after the audio image is built | Image and host copies of `audio_network.py` differ | Ordering of steps 1 and 2 |
-| 14 | No images are published | Everything is a local build | Compose files |
-| 15 | Minimum Docker, Compose, distribution and kernel versions | Unknown | Not stated in the repository |
-| 16 | No uninstall procedure | Manual cleanup | Not in the repository |
+| 2 | One source edit remains: the carrier image id (`IMAGE` in `audio_network.py`) | A fork edit and a regenerated manifest before the owner can start | [porting](porting.md#carrier-image-still-a-code-edit) |
+| 3 | Release directory layout and how `garage_audio` becomes importable for `audio-lifecycle.py` and for the guard (`python -m garage_audio.audio_network`) | The shipped units may fail with `ModuleNotFoundError` | Neither unit sets `WorkingDirectory` or `PYTHONPATH`; docs mention one |
+| 4 | `garage-ma-enrollment-admission.service` is started by the owner but is not in the repository | Every generation fails at that step on a host without it | `scripts/audio-lifecycle.py`; search of tracked files |
+| 5 | No token generator for the Music Assistant tokens; only the enrollment flow creates them | The policy script and the observer have nothing to authenticate with on a fresh host | `scripts/audio-lifecycle-policy.py`, `compose.audio-boot.yaml` |
+| 6 | Which overlay mounts `/auth-ma` in the owner-managed stack | The policy script may not find its token | `compose.dashboard-enrollment.yaml` versus the order in `docs/audio-boot.md` |
+| 7 | No documented way to onboard Music Assistant and Spotify Connect on a fresh state directory | Step 4 has no supported path | `audio_boot.py`: "existing retained MA data only" |
+| 8 | Soloist binary: origin, version, license and how it gets into the state directory | `receiver_binary_sha256` cannot be chosen with confidence | Not in the repository |
+| 9 | Base unit `Restart=on-failure` versus the drop-in's "Restart=no is retained" | A terminal failure may be restarted by systemd | The two unit files |
+| 10 | `Dockerfile.audio` and `Dockerfile.ma` are not built in CI; `Dockerfile.audio` has unpinned `apt-get` installs | Builds may break or differ over time | `.github/workflows/ci.yml`, `Dockerfile.audio` |
+| 11 | The carrier image id is edited after the audio image is built | Image and host copies of `audio_network.py` differ | Ordering of steps 1 and 2 |
+| 12 | No images are published | Everything is a local build | Compose files |
+| 13 | Minimum Docker, Compose, distribution and kernel versions | Unknown | Not stated in the repository |
+| 14 | No uninstall procedure | Manual cleanup | Not in the repository |
+
+Resolved since v0.1.0: the per-install values (USB serial, parent interface, carrier MAC,
+install root) are configuration rather than source edits; `config/audio-boot-inputs.json`
+is generated by `scripts/gen-audio-boot-inputs.py` and checked in CI; the network helper
+installer copies every module its entry points import. See
+[host configuration migration](host-config-migration.md) and the
+[changelog](../../CHANGELOG.md).
 
 If you get further than this page does, the project would benefit from knowing exactly
 where: see [CONTRIBUTING.md](../../CONTRIBUTING.md).

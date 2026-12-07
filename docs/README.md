@@ -47,15 +47,16 @@ files were not all read end to end for this index.
 
 | Document | Class | What it is |
 |---|---|---|
-| [operations/install.md](operations/install.md) | Guide | Best-effort install procedure for the Docker stack. Not verified end to end; marks what is broken or unverified and lists the known gaps |
-| [operations/porting.md](operations/porting.md) | Guide | Every host-bound literal and assumption, where it lives and how to change it |
+| [operations/install.md](operations/install.md) | Guide | Best-effort install procedure for the Docker stack, the only supported deployment. Not verified end to end; marks what is broken or unverified and lists the known gaps |
+| [operations/porting.md](operations/porting.md) | Guide | Every host-bound value: the per-install configuration keys with their formats, validators and error messages, and the few values that are still source edits |
+| [operations/host-config-migration.md](operations/host-config-migration.md) | Guide | For a host that ran the earlier, compiled-in version: the new required boot-configuration keys and what to do **before the next redeploy**, verification and rollback |
 | [audio-recovery.md](audio-recovery.md) | Reference | The lifecycle owner, what recovers, heartbeat tolerance, startup sound risk. The first half is reference; from "Frozen deployment and rollback" onward it is a record of the reference host |
 | [audio-boot.md](audio-boot.md) | Reference | The root-owned boot configuration schema and the frozen boot transaction |
 | [container-audio.md](container-audio.md) | Reference | Container topology, sockets and volumes. Its opening status lines predate the hardware implementation |
 | [dashboard.md](dashboard.md) | Reference | Dashboard deployment, access, trusted-LAN mode, rollback |
 | [docker-install.md](docker-install.md) | Reference | Packaging and installation gates. Mostly gates and decisions for the reference host, not a step list |
 | [docker-rollback.md](docker-rollback.md) | Reference | Rollback contract. Headed "procedure not yet release-verified" |
-| [dac-isolation.md](dac-isolation.md) | Reference | Device policy boundary for the native generation. Headed "staged, not installed" |
+| [dac-isolation.md](dac-isolation.md) | Reference | Device policy boundary for the legacy, unsupported native generation A. Headed "staged, not installed" |
 | [commissioning.md](commissioning.md) | Reference | Attended commissioning steps. Headed "pending real hardware" |
 | [spotify.md](spotify.md) | Reference | Notes on Spotify account, consent and upstream documentation |
 | [ma-enrollment.md](ma-enrollment.md) | Reference | The human-only Music Assistant enrollment flow in the dashboard |
@@ -63,8 +64,22 @@ files were not all read end to end for this index.
 
 Three of these files (`audio-boot.md`, `container-audio.md`, `audio-scalar-qualification.md`)
 are listed with their sha256 in `config/audio-boot-inputs.json`. Editing or moving them
-changes a pinned installer input, which is why they have not been reorganised or scrubbed
-further.
+changes a pinned installer input: regenerate the manifest with
+`python3 scripts/gen-audio-boot-inputs.py --write` (CI runs `--check`).
+
+**Docker is the supported stack.** Documents about the native generation A (systemd user
+units, `ma_provider/`, `scripts/provision.py`) describe legacy code that is kept for
+reference and is not supported; see
+[architecture](design/architecture.md#1-two-generations-in-one-tree).
+
+## Tools for operators and contributors
+
+| Script | What it does |
+|---|---|
+| `scripts/check-host-config` | Read-only check of a boot configuration, device policy and `.env` with the same validators the runtime uses (`garage_audio/host_config.py`). Prints key names and verdicts, never values. `--installed` adds the root ownership and mode checks. See [porting](operations/porting.md#checking-the-configuration) |
+| `scripts/gen-audio-boot-inputs.py` | `--check` or `--write` the hash-pinned installer manifest `config/audio-boot-inputs.json`. Deterministic; CI runs `--check` |
+| `scripts/check-no-host-values.py` | Rejects the author's host-specific values in tracked files; run `git add -N .` first so new files are scanned |
+| `scripts/run-synthetic-tests` | Runs the standard-library test files, each without network access where possible; `--web` adds the web tests |
 
 ## Design and contracts
 
@@ -89,7 +104,7 @@ true. Host-specific values in them have been replaced with placeholders.
 | Document | What it records |
 |---|---|
 | [evidence.md](evidence.md) | Phased, self-reported evidence from October 2026 |
-| [native-tests.md](native-tests.md) | An isolated native runtime test using downloaded distribution packages |
+| [native-tests.md](native-tests.md) | An isolated native runtime test (legacy generation A) using downloaded distribution packages |
 | [umc1820-silent-preparation.md](umc1820-silent-preparation.md) | Staging the UMC1820 without playing anything (2026-10-09) |
 | [basic-stereo-readiness.md](basic-stereo-readiness.md) | Preparation for basic stereo listening |
 | [audio-scalar-qualification.md](audio-scalar-qualification.md) | A silent real-source qualification run. Hash-pinned, see above |
@@ -130,43 +145,39 @@ Example files (placeholders only; no code loads them):
 
 These affect how the documentation should be read. They are waiting for the project owner.
 
-1. **Which generation is supported?** The documentation and recovery tooling target the
-   Docker stack; the native units are legacy. The owner has not confirmed whether the
-   native generation (the systemd user units, `ma_provider/`, `scripts/provision.py`,
-   `config/system/garage-speakers.service`) is still supported or can be removed. The old
-   README called the custom Music Assistant bridge the "deployed baseline", while the
-   recovery code and the agent skill describe the Docker stack.
-2. **How is the owner unit actually started?** The base unit runs `network-entry.py`; the
-   recovery drop-in replaces that with `audio-lifecycle.py` from a release directory whose
-   layout is not documented.
-3. **How is `config/audio-boot-inputs.json` generated?** No generator script exists in the
-   repository, and 8 of its 43 hashes do not match the current files.
-4. **Will images be published?** Three image variables are required and nothing is
+1. **How does `garage_audio` become importable in a release?** The base unit runs
+   `network-entry.py`; the recovery drop-in replaces that with `audio-lifecycle.py` from a
+   release directory whose layout is not documented, and the guard is started as
+   `python -m garage_audio.audio_network` with no `WorkingDirectory` or `PYTHONPATH` in
+   either unit.
+2. **Will images be published?** Three image variables are required and nothing is
    published.
-5. **Is the compiled-in USB serial meant to stay in the source?** It is a deliberate safety
-   pin, and it is also what prevents anyone else from using the hardware path.
-6. **Is the carrier MAC address meant to be the same for every installation?** Two
-   installations on one LAN would collide.
-7. **Where does the Soloist receiver binary come from**, at which version and under which
+3. **Where does the Soloist receiver binary come from**, at which version and under which
    license?
-8. **Minimum Docker and Compose versions**, tested distribution and kernel.
-9. **Are the fixed uids and gids 1000 to 1003 negotiable?**
-10. **Where is `garage-ma-enrollment-admission.service` defined?** `scripts/audio-lifecycle.py`
-    starts that unit in every generation, and no unit file of that name is in the
-    repository.
-11. **Which restart policy is intended for the owner unit?** The shipped base unit has
-    `Restart=on-failure`; the recovery drop-in's comment says `Restart=no` is retained but
-    does not set it.
-12. **Which Compose overlay mounts `/auth-ma` in the owner-managed stack?** The
-    policy-admission script reads its Music Assistant token there; only
-    `compose.dashboard-enrollment.yaml` mounts it, and `audio-boot.md` does not list that
-    overlay.
-13. **How is Music Assistant onboarded on a fresh state directory**, and how are its two
-    token files created without the enrollment flow?
+4. **Minimum Docker and Compose versions**, tested distribution and kernel.
+5. **Are the fixed uids and gids 1000 to 1003 negotiable?**
+6. **How are the Music Assistant tokens bootstrapped on a fresh host?** Only the
+   enrollment flow creates the two token files; the policy-admission script reads its
+   token from `/auth-ma`, which only `compose.dashboard-enrollment.yaml` mounts, and
+   `audio-boot.md` does not list that overlay. How Music Assistant is onboarded on a fresh
+   state directory is not documented either.
+7. **Where is `garage-ma-enrollment-admission.service` defined?** `scripts/audio-lifecycle.py`
+   starts that unit in every generation, and no unit file of that name is in the
+   repository.
+8. **Which restart policy is intended for the owner unit?** The shipped base unit has
+   `Restart=on-failure`; the recovery drop-in's comment says `Restart=no` is retained but
+   does not set it.
 
-Questions 2, 3 and 10 to 13 are explained where they bite, in the
+These are explained where they bite, in the
 [install procedure](operations/install.md#known-gaps).
 
+Resolved: Docker is the supported stack and the native generation A is legacy; the USB
+serial, parent interface, carrier MAC and install root are configuration
+([porting](operations/porting.md), [migration](operations/host-config-migration.md));
+`config/audio-boot-inputs.json` is generated by `scripts/gen-audio-boot-inputs.py` and
+checked in CI.
+
 A planned reorganisation would move the existing flat files into `guides/`, `operations/`,
-`design/` and `journal/` directories. It has not been done, because existing files must not
-be moved while some are hash-pinned (question 3).
+`design/` and `journal/` directories. It has not been done yet. Moving a hash-pinned file
+means updating `FILES` in `scripts/gen-audio-boot-inputs.py` and regenerating
+`config/audio-boot-inputs.json` in the same change.

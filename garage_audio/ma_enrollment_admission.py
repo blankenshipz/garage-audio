@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 from .ma_enrollment_installer import anchored,read,write,process_identity
+from .host_config import validate_ma_endpoint
 
 def build(container,image_id,manifest):
     if not re.fullmatch('[a-zA-Z0-9_.-]{1,100}',container) or not re.fullmatch(r'sha256:[0-9a-f]{64}',image_id):
@@ -56,8 +57,8 @@ def main():
     try:manifest=json.loads(read(parent,os.path.basename(args.manifest),limit=131072))
     finally:os.close(parent)
     admission=build(args.container,args.image_id,manifest)
-    if not re.fullmatch(r'http://(?:music-assistant|192\.168\.68\.[0-9]{1,3}):8095',args.ma_endpoint):
-        raise ValueError('fixed current-lease MA endpoint required')
+    try:validate_ma_endpoint(args.ma_endpoint)
+    except ValueError:raise ValueError('fixed current-lease MA endpoint required') from None
     parent=anchored(os.path.dirname(os.path.abspath(args.output)))
     try:write(parent,os.path.basename(args.output),json.dumps({'ma_endpoint':args.ma_endpoint,'admission':admission}).encode())
     finally:os.close(parent)

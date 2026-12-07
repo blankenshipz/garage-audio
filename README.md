@@ -6,8 +6,10 @@ graph and CamillaDSP driving a Behringer UMC1820 USB interface. Around that sits
 fail-closed supervisor, a dependency-free web dashboard, and MCP servers that let an AI
 agent inspect the system, manage room and measurement records, and propose cut-only EQ.
 
-It is an early, single-installation integration. It is **not** a plug-and-play receiver,
-and it cannot yet be installed on another machine without editing source code.
+It is an early, single-installation integration. It is **not** a plug-and-play receiver.
+The per-install values (install root, USB serial, network interface, carrier MAC) are
+configuration in root-owned files, but nobody has installed it on a second machine, no
+images are published, and one source edit (the carrier image id) remains.
 
 ## Status
 
@@ -18,14 +20,17 @@ Version 0.1.0. MIT licensed, with separately licensed components under `vendor/`
 | **Works on the reference host** | Spotify Connect stereo playback on UMC1820 outputs 3 and 4 | Reported by the author. Nobody else has reproduced it |
 | **Works as software, no hardware needed** | The synthetic tests; the web tests; the ops MCP server in read-only mode, including its room model and correction-proposal math; the dashboard image build | Tests in `tests/` and `web/tests/`; CI builds the dashboard image |
 | **Implemented but unverified on real hardware** | Microphone capture and sweeps; applying a DSP configuration to hardware from the dashboard; room-correction results; the powered sub on output 5 (level and phase); calibration-file download | The documentation for each says so. See [measure, improve, verify](docs/guides/measure-improve-verify.md) |
-| **Not supported** | Any DAC other than the author's UMC1820 without source edits; arm64; non-Linux hosts; installing from published images (none exist) | [Quickstart, path 3](docs/guides/quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) |
+| **Not supported** | Any audio interface model other than the Behringer UMC1820 without source edits (another UMC1820 needs only its serial in the device policy); the legacy native generation A; arm64; non-Linux hosts; installing from published images (none exist) | [Quickstart, path 3](docs/guides/quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) |
 | **Source only, not deployed** | The remote read-only MCP connector; the embedded chat (inference is disabled in code) | [remote-mcp.md](docs/remote-mcp.md), [agent-sdk.md](docs/agent-sdk.md) |
 
-**Two generations share this tree.** The documentation and recovery tooling target the
-Docker "network owner" stack. The native systemd units, `ma_provider/` and
-`scripts/provision.py` are legacy. The project owner has not yet confirmed whether the
-native generation is still supported; this and other open questions are listed in the
-[documentation index](docs/README.md#open-questions).
+**Docker is the supported stack.** The Docker "network owner" stack (generation B) is the
+only supported deployment, and everything on the adopter path describes it. The native
+generation A (the systemd units in `config/garage-*.service`,
+`config/system/garage-audio-dsp.service` and `config/system/garage-speakers.service`,
+`ma_provider/`, `scripts/provision.py`, `scripts/install-native` and the modules listed in
+[architecture](docs/design/architecture.md#1-two-generations-in-one-tree)) is **legacy**:
+kept in the tree for reference, unsupported, and not part of any guide. Questions that are
+still open are listed in the [documentation index](docs/README.md#open-questions).
 
 ## What you can do today
 
@@ -77,14 +82,20 @@ and [ops-mcp.md](docs/ops-mcp.md).
 
 ### 3. The full stack is a porting job
 
-The hardware path accepts one specific UMC1820 by serial number, the boot configuration
-requires one absolute path on the author's host, the network interface name and carrier
-image are literals in the source, and no images are published. The
+The hardware path admits exactly one UMC1820, the one whose serial is in the root-owned
+device policy. The install root, the network interface and the carrier MAC come from the
+root-owned boot configuration; `python3 scripts/check-host-config` validates all of them
+without starting anything. The carrier image id is still a literal in the source, and no
+images are published. The
 [quickstart](docs/guides/quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) lists
 every blocker with its file. [Architecture](docs/design/architecture.md#10-what-is-compiled-in)
-lists what is compiled in. The [porting guide](docs/operations/porting.md) says how to
-change each value, and the [install procedure](docs/operations/install.md) says how far
-an installation on another host can get today and where it is known to break.
+lists what is compiled in and what is configuration. The
+[porting guide](docs/operations/porting.md) gives every key, its format and its error
+message, and the [install procedure](docs/operations/install.md) says how far an
+installation on another host can get today and where it is known to break. A host that ran
+the earlier, compiled-in version must follow the
+[host configuration migration](docs/operations/host-config-migration.md) before its next
+redeploy.
 
 ## Architecture
 
@@ -162,7 +173,7 @@ For the full stack, as implemented:
 | Containers | Docker Engine and a Compose that supports the `!reset` and `!override` tags. Minimum version is not stated in the repository | `compose.audio.yaml`, `compose.audio-network.yaml` |
 | Host tools | `docker`, `ip`, `nsenter`, `nft`, `busybox` (for `udhcpc`), `tcpdump`, `/usr/bin/python3` | [audio-boot.md](docs/audio-boot.md) |
 | Network | A LAN port that will give a **second DHCP lease** to an additional MAC address (macvlan). The phone must be on the same network for discovery | `garage_audio/audio_network.py` |
-| Audio interface | Behringer UMC1820: ALSA card id `UMC1820`, USB `1397:0514`, 12-channel `S24_3LE` playback at 48 kHz, and the serial number in the source | `garage_audio/audio_device.py` |
+| Audio interface | Behringer UMC1820: ALSA card id `UMC1820`, USB `1397:0514`, 12-channel `S24_3LE` playback at 48 kHz, and the serial number configured in the root-owned device policy | `garage_audio/audio_device.py`, `garage_audio/host_config.py` |
 | Accounts | uid 1000 owns Music Assistant and dashboard state. uids 1001 and 1002 and gid 1003 are used by the audio containers and the device nodes | `compose*.yaml`, `Dockerfile.audio` |
 | Root-owned files | `/etc/garage-audio/audio-boot.json`, `/etc/garage-audio/docker-device.json`, `/var/lib/garage-audio/device-lock/` | `garage_audio/audio_boot.py`, `compose.audio-hardware.yaml` |
 | Images | Three locally built images referenced by `sha256:` image id; there is no pull fallback | `garage_audio/audio_boot.py` |
@@ -182,8 +193,8 @@ configuration only points to.
 |---|---|---|
 | `.env`, copied from [`.env.example`](.env.example) | Compose values. Required, with no defaults: `GARAGE_MA_STATE_DIR`, `GARAGE_MUSIC_DIR`, `GARAGE_DASHBOARD_DATA_DIR`, `GARAGE_DASHBOARD_AUTH_DIR`, `GARAGE_LAN_IP`, `GARAGE_APP_AUTHORITIES`, `GARAGE_TRUSTED_LAN_AUTHORITY` (may be empty, which disables LAN access), `DASHBOARD_IMAGE`, `AUDIO_IMAGE`. For the enrollment overlay: `GARAGE_MA_ENROLLMENT_DIR` | `compose.yaml`, `compose.dashboard.yaml`, `compose.audio.yaml` |
 | The frozen environment file named in the boot configuration | The same, plus `MA_PATCHED_IMAGE`, `GARAGE_CONNECT_PROVIDER` and `GARAGE_MA_TOKEN_FILE`. These three appear in `.env.example` only as commented-out examples | `compose.audio-boot.yaml` |
-| `/etc/garage-audio/audio-boot.json` (root, mode 0600) | Compose file list, environment file and DHCP hook, each with a sha256; image ids per role; the Soloist binary's sha256; `ma_settings` | [audio-boot.md](docs/audio-boot.md) |
-| `/etc/garage-audio/docker-device.json` (root-owned) | The device policy. Must equal the compiled-in identity with `outputs` `[3, 4]` or `[3, 4, 5]`. [`config/audio-device-policy.json`](config/audio-device-policy.json) is the author's own file, not a template | `garage_audio/audio_device.py` |
+| `/etc/garage-audio/audio-boot.json` (root, mode 0600, exactly ten keys) | Compose file list, environment file and DHCP hook, each with a sha256; image ids per role; the Soloist binary's sha256; the per-install values `install_root`, `parent_interface` (macvlan parent) and `carrier_mac`; `ma_settings`, which must equal `install_root` + `/state/ma/settings.json`. Start from [`config/audio-boot.example.json`](config/audio-boot.example.json) | [porting](docs/operations/porting.md#the-boot-configuration-at-a-glance), [audio-boot.md](docs/audio-boot.md) |
+| `/etc/garage-audio/docker-device.json` (root-owned) | The device policy, written by `scripts/bootstrap-container-audio.py --serial <SERIAL>`. `identity.serial` is your interface's USB serial; everything else must equal the compiled-in model with `outputs` `[3, 4]` or `[3, 4, 5]`. [`config/audio-device-policy.example.json`](config/audio-device-policy.example.json) shows the structure with `<SERIAL>` | `garage_audio/audio_device.py`, `garage_audio/host_config.py` |
 | Ops MCP configuration, copied from [`config/ops-mcp.example.json`](config/ops-mcp.example.json) | Everything the ops server needs. Overridable with `GARAGE_OPS_MCP_*` variables, for example `GARAGE_OPS_MCP_CONFIG`, `GARAGE_OPS_MCP_ALLOW_WRITE`, `GARAGE_OPS_MCP_MA_URL`, `GARAGE_OPS_MCP_TOKEN_FILE` | [ops-mcp.md](docs/ops-mcp.md#configuration) |
 | Your shell, on your workstation | `GARAGE_HOST=<user>@<audio-host>` for `scripts/dashboard-mcp`, `scripts/dashboard-status`, `scripts/stage` and `scripts/dashboard-stage`; `GARAGE_REMOTE_ROOT` for the last three; `GARAGE_EXPECTED_HOSTNAME` for `scripts/stage`. None of these has a default. `GARAGE_MCP_CONTAINER` names the dashboard container for `scripts/dashboard-mcp` and defaults to `garage-audio-dashboard` | the scripts themselves |
 | Owner unit environment | `GARAGE_AUDIO_GUARD_HEARTBEAT_TOLERANCE`, 10 to 300 seconds, default 12 | `garage_audio/audio_network.py` |
@@ -193,8 +204,17 @@ Variables such as `GARAGE_AUDIO_CARRIER_ID`, `GARAGE_AUDIO_NETWORK_GENERATION` a
 `GARAGE_AUDIO_LAN_LEASE` are generated by the owner for each generation
 (`garage_audio/audio_boot.py`). Do not set them yourself.
 
-Some host values are **not** configurable and must be changed in the source. They are
-listed in [architecture, "What is compiled in"](docs/design/architecture.md#10-what-is-compiled-in).
+Check the two root-owned files and `.env` against each other before a start; the check
+is read-only and prints key names and verdicts, never values:
+
+```sh
+python3 scripts/check-host-config --boot-config /path/to/audio-boot.json \
+  --device-policy /path/to/docker-device.json --env /path/to/.env
+```
+
+The few values that are still **not** configurable (the hardware model, the carrier
+image id, the fixed uids and gids) are listed in
+[architecture, "What is compiled in"](docs/design/architecture.md#10-what-is-compiled-in).
 
 ## MCP servers
 
@@ -294,15 +314,15 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 |---|---|
 | `garage_audio/` | The Python package. `audio_*.py`: the Docker stack's supervisor, worker and observer. `ops_mcp/`: the ops MCP server. `mcp_server.py`, `webserver.py`, `application.py`: dashboard and its MCP server. `measurement*.py`, `room_profiles.py`, `calibration*.py`: measurement and room records. `remote_mcp.py`, `remote_oauth.py`: the undeployed remote connector |
 | `web/` | The dashboard frontend: plain ES modules, no build step, with tests in `web/tests/` |
-| `scripts/` | Owner entry points, installers, bootstrap and release tooling. Many are specific to the reference host |
+| `scripts/` | Owner entry points, installers, bootstrap and release tooling. Many are specific to the reference host. Checks: `check-host-config` (per-install configuration), `gen-audio-boot-inputs.py` (installer manifest), `check-no-host-values.py`, `run-synthetic-tests`. `provision.py`, `install-native` and the other native helpers are legacy generation A |
 | `compose*.yaml`, `Dockerfile.*` | The Docker stack. The two `*.cached` Dockerfiles depend on images that exist only on the author's host |
-| `config/` | PipeWire, WirePlumber and ALSA configuration; systemd units under `config/system/`; example files ending in `.example` |
+| `config/` | PipeWire, WirePlumber and ALSA configuration; systemd units under `config/system/` (the `garage-*.service` user units, `garage-audio-dsp.service` and `garage-speakers.service` are legacy generation A); example files ending in `.example`; the generated installer manifest `audio-boot-inputs.json` |
 | `tests/` | Python tests, run one file at a time, and Playwright browser checks |
 | `docs/` | Documentation. Start at [docs/README.md](docs/README.md) |
 | `skills/` | Agent instructions for the dashboard MCP server |
 | `profiles/` | Two shipped DSP profiles, `basic-stereo.json` and `uncalibrated.json` |
 | `vendor/` | The CamillaDSP 4.1.3 binary with its source and licenses, the ALSA library sources, the Music Assistant patch, and an undeployed Squeezelite patch |
-| `ma_provider/` | Legacy: the custom Music Assistant provider plugin of the native generation |
+| `ma_provider/` | Legacy, unsupported: the custom Music Assistant provider plugin of the native generation A |
 | `research/` | Synthetic numerical research, unrelated to the running system |
 | `API_CONTRACT.md`, `API_CONTRACT_ROOM.md` | The dashboard application's typed operation contracts |
 
@@ -341,6 +361,8 @@ casually, is in the [quickstart](docs/guides/quickstart.md#do-not-run-the-whole-
 
 * `python scripts/check-no-host-values.py`, which rejects the author's host-specific values
   in tracked files;
+* `python scripts/gen-audio-boot-inputs.py --check`, which fails if the hash-pinned
+  installer manifest `config/audio-boot-inputs.json` does not match the tree;
 * `python scripts/publication-check.py`, which builds the package twice from a source
   snapshot and compares the results;
 * an install of the lock file and the built wheel, `pip check`, and
@@ -370,7 +392,7 @@ use `192.0.2.10`, `<user>@<audio-host>`, `/srv/garage-audio` and `<SERIAL>`.
 
 ## License
 
-Original code is [MIT licensed](LICENSE). The repository also contains components under
-other licenses in `vendor/`, including a CamillaDSP binary (GPL-3.0-only or MPL-2.0) and
+Original code is [MIT licensed](LICENSE), copyright (c) 2026 Zach Blankenship.
+The repository also contains components under other licenses in `vendor/`, including a CamillaDSP binary (GPL-3.0-only or MPL-2.0) and
 ALSA library sources (LGPL). See
 [third-party notices and source provenance](THIRD_PARTY_NOTICES.md).

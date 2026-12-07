@@ -1,163 +1,197 @@
 # Porting the full stack to another host
 
-Garage Audio v0.1.0 runs on one machine: the author's. This page lists **every remaining
-value and assumption that binds the source tree to that machine**, where each lives, and
-what you would change to run it elsewhere.
+Garage Audio v0.1.0 runs on one machine: the author's. This page lists **every value and
+assumption that binds an installation to a host**, where each lives, and what you set or
+change to run it elsewhere. It covers the supported Docker stack only; the native
+generation A is legacy and is not a porting target
+([architecture](../design/architecture.md#1-two-generations-in-one-tree)).
 
 Read this first:
 
 * **Nobody has done this port.** Everything below is derived from reading the code. No
   step was executed on a second host, and nothing was run on audio hardware.
-* **Most of these are code edits, not configuration.** Several are deliberate safety pins.
-  Changing one means you are running your own fork, and you take over the reasoning that
-  the pin encoded.
+* **The per-install values are configuration.** The USB serial, the macvlan parent
+  interface, the carrier MAC and the install root are read from root-owned files under
+  `/etc/garage-audio/` and validated by `garage_audio/host_config.py`. Nothing has a
+  default. What is still a code edit: the carrier image id, a different audio interface
+  model, and the fixed uids and gids.
 * **Search by symbol name, not by line number.** Line numbers move.
-* This page does not print the author's own values (USB serial, MAC address, interface
-  name, home directory). It tells you which constant to read.
+* This page does not print the author's own values. Errors from the validators name the
+  key and never echo the value.
 
 Placeholders used here: `192.0.2.10` (your host's LAN address), `<user>` (an account
 name), `<audio-host>`, `/srv/garage-audio` (your install root), `<SERIAL>` (your
-interface's USB serial number).
+interface's USB serial number), `<PARENT_INTERFACE>`, `<CARRIER_MAC>`.
 
-Related pages: [install procedure](install.md), [architecture](../design/architecture.md),
+Related pages: [install procedure](install.md),
+[host configuration migration](host-config-migration.md) (for a host that ran the
+earlier, compiled-in version), [architecture](../design/architecture.md),
 [troubleshooting](../guides/troubleshooting.md).
 
 ## Summary
 
 | # | What | Where | Kind of change |
 |---|---|---|---|
-| 1 | [Install root and Music Assistant paths](#install-root-and-music-assistant-paths) | `garage_audio/audio_boot.py`, `ma_enrollment_installer.py`, `ma_reference.py`, `speaker_controller.py`, `scripts/install-ma-enrollment.py`, `config/system/garage-ma-enrollment.service` | Code edit (four independent places) |
-| 2 | [Hardware identity pin](#hardware-identity-pin) | `garage_audio/audio_device.py`, `/etc/garage-audio/docker-device.json`, `config/audio-device-policy.json` | Code edit; safety pin |
-| 3 | [Network: parent interface, carrier MAC, carrier image](#network-parent-interface-carrier-mac-carrier-image) | `garage_audio/audio_network.py` | Code edit |
+| 1 | [Install root and Music Assistant paths](#install-root-and-music-assistant-paths) | `install_root` and `ma_settings` in `/etc/garage-audio/audio-boot.json`; `.env` | Configuration |
+| 2 | [USB serial and the hardware model](#usb-serial-and-the-hardware-model) | `identity.serial` in `/etc/garage-audio/docker-device.json`; model in `garage_audio/audio_device.py` | Serial: configuration. Another interface model: code edit |
+| 3 | [Network: parent interface, carrier MAC, carrier image](#network-parent-interface-carrier-mac-carrier-image) | `parent_interface` and `carrier_mac` in `/etc/garage-audio/audio-boot.json`; `IMAGE` in `garage_audio/audio_network.py` | Interface and MAC: configuration. Carrier image: code edit |
 | 4 | [Fixed uids and gids 1000 to 1003](#fixed-uids-and-gids-1000-to-1003) | Compose files, `Dockerfile.audio`, several modules | Host preparation; not parametrised |
 | 5 | [Images: build and pin](#images-build-and-pin) | `Dockerfile.*`, `/etc/garage-audio/audio-boot.json` | Procedure |
 | 6 | [amd64 only](#amd64-only) | `Dockerfile.dashboard`, `vendor/dsp/` | Not portable without new vendored binaries |
-| 7 | [The stale input manifest](#the-stale-input-manifest) | `config/audio-boot-inputs.json`, `scripts/install-audio-network.py` | Blocks the installer as shipped |
+| 7 | [The input manifest](#the-input-manifest) | `config/audio-boot-inputs.json`, `scripts/gen-audio-boot-inputs.py` | Regenerate after any change to a listed file |
 | 8 | [`.cached` Dockerfiles](#cached-dockerfiles-are-maintainer-only) | `Dockerfile.audio.cached`, `Dockerfile.dashboard.cached` | Do not use |
 | 9 | [Other fixed values](#other-fixed-values) | various | Mostly leave alone |
 | 10 | [Values that are already configuration](#values-that-are-already-configuration) | `.env`, environment | No code change |
 
-A note that applies to items 1 to 3: `audio_boot.py`, `audio_device.py` and
-`audio_network.py` are listed with their sha256 in `config/audio-boot-inputs.json`. Editing
-them changes a pinned installer input. Since that manifest is already out of date (item 7),
-you will have to regenerate it anyway.
+Check the configuration before the first start with
+[`scripts/check-host-config`](#checking-the-configuration). It runs the same validators
+as the owner, needs no network and no Docker, and never prints values.
+
+## The boot configuration at a glance
+
+`/etc/garage-audio/audio-boot.json` is root-owned, mode 0600, strict JSON (duplicate keys
+and `NaN`/`Infinity` are refused) and has **exactly** ten keys
+(`host_config.BOOT_KEYS`): `project`, `compose`, `environment`, `images`, `hook`,
+`receiver_binary_sha256`, `ma_settings`, `install_root`, `parent_interface`,
+`carrier_mac`. Start from
+[`config/audio-boot.example.json`](../../config/audio-boot.example.json); its placeholder
+values are all rejected, so a copied example cannot start the owner by accident.
+
+| Failure | Message (from `garage_audio/host_config.py`) |
+|---|---|
+| A key is missing | `exact network-only boot schema required: missing key(s) <names> (see docs/operations/host-config-migration.md)` |
+| An extra key | `exact network-only boot schema required: unknown key(s) <names>` |
+| `project` is not `garage-audio-next` | `exact network-only boot schema required` |
+| Not a root-owned regular file with no group/world bits, or not read as root | `private root boot configuration required` |
+| Larger than 64 KiB | `bounded root boot configuration required` |
+| Duplicate key, `NaN` or `Infinity` | `duplicate JSON key refused`, `non-finite JSON number refused` |
 
 ## Install root and Music Assistant paths
 
-The author's install root is a directory under the author's home directory. Four places
-still contain it. They are independent of each other.
+One key, `install_root`, fixes every installation path the root code may touch. The other
+paths are **derived** from it (`host_config.derived_paths`), never configured separately:
 
-### 1a. `ma_settings` in the boot configuration (blocks the owner)
+| Path | Value |
+|---|---|
+| Music Assistant state directory | `install_root` + `/state/ma` |
+| Music Assistant `settings.json` (the boot key `ma_settings`) | `install_root` + `/state/ma/settings.json` |
+| Enrollment root | `install_root` + `/state/ma-enrollment` |
 
-`garage_audio/audio_boot.py`, function `load_config`, contains:
+### `install_root` (`validate_install_root`)
 
-```python
-if config['ma_settings']!='<one absolute path>':raise PermissionError('existing retained MA data only')
-```
+An absolute, already normalized path of at most 200 characters. Each component matches
+`[A-Za-z0-9_][A-Za-z0-9._-]*` (so no component starts with `.`); no `..`, no `//`, no
+trailing `/`. It must be a dedicated directory, not `/` or a top-level system directory
+(`/etc`, `/home`, `/opt`, `/srv`, `/usr`, `/var` and the others in
+`host_config.RESERVED_ROOTS`). `/srv/garage-audio` is fine; `/srv` is not.
 
-The boot configuration is rejected unless its `ma_settings` value is exactly that path.
-It is the path of Music Assistant's `settings.json` inside the state directory. Find it:
+| Failure | Message |
+|---|---|
+| Not a string | `install_root: string required (see docs/operations/host-config-migration.md)` |
+| Relative, `/`, or trailing slash | `install_root: absolute path without trailing slash required` |
+| Bad component, `..`, `//` | `install_root: normalized path of [A-Za-z0-9._-] components required` |
+| A component such as `CHANGEME` or `install-root` | `install_root: placeholder path component; set the real path` |
+| A system directory, or longer than 200 characters | `install_root: dedicated install directory required, not a system directory` |
 
-```sh
-grep -n "ma_settings" garage_audio/audio_boot.py
-```
+### `ma_settings`
 
-**To port:** edit the string in that comparison to the absolute path of *your* Music
-Assistant `settings.json`, for example `/srv/garage-audio/state/ma/settings.json`, and put
-the same value in `/etc/garage-audio/audio-boot.json`. It should be the `settings.json`
-inside the directory you set as `GARAGE_MA_STATE_DIR`.
+Kept as a key so that the root-run rewrite can only ever touch one known file, but it
+must **equal** `install_root` + `/state/ma/settings.json`. Anything else raises
+`PermissionError` `existing retained MA data only: ma_settings must equal install_root +
+/state/ma/settings.json`.
 
 What the path is used for: `Boot.network_settings` rewrites the `bind_ip` and `publish_ip`
 of Music Assistant's `streams` and `webserver` sections to the carrier's current DHCP
 address at every generation, after saving the previous bytes to
 `retained-settings-before.json`. It refuses if any running container has that directory
-mounted. The equality check exists so that this root-run rewrite can only ever touch one
-known file. Keep that property: compare against one fixed path, do not accept arbitrary
-paths from the configuration.
+mounted.
 
-`docs/audio-boot.md` documents the same literal and is hash-pinned too.
+### Enrollment root
 
-### 1b. The enrollment root (blocks the enrollment helper and, through it, the owner)
-
-Three files must agree:
-
-| File | Symbol |
-|---|---|
-| `garage_audio/ma_enrollment_installer.py` | `ROOT` |
-| `scripts/install-ma-enrollment.py` | the directory list in `main` (`.../state/ma-enrollment`, `/app`, `/observer`) |
-| `config/system/garage-ma-enrollment.service` | `ReadWritePaths=` |
-
-and `GARAGE_MA_ENROLLMENT_DIR` in `.env` must equal the same directory, because
-`compose.dashboard-enrollment.yaml` binds `${GARAGE_MA_ENROLLMENT_DIR}/app` with
-`create_host_path: false`.
-
-**To port:** change all three to your path, for example
-`/srv/garage-audio/state/ma-enrollment`. The root installer only substitutes `@BOOTSTRAP@`
-in the unit; it does not template the state path, and the unit runs with
-`ProtectSystem=strict`, so a mismatch fails closed rather than writing somewhere else.
+`scripts/install-ma-enrollment.py` reads `install_root` from the boot configuration (same
+loader, same checks) and substitutes `install_root` + `/state/ma-enrollment` for
+`@ENROLLMENT_ROOT@` in both `ExecStart` (`--root`) and `ReadWritePaths` of
+`config/system/garage-ma-enrollment.service`, so the two cannot differ. It refuses any
+`@...@` token left in the rendered unit. The daemon itself
+(`garage_audio.ma_enrollment_installer`) requires `--root` and checks it with
+`validate_enrollment_root`: `enrollment_root: must be <install_root>/state/ma-enrollment`.
 
 Why this matters even if you do not want the enrollment UI: `scripts/audio-lifecycle.py`
 writes `/etc/garage-audio/ma-enrollment/network-endpoint.json` and runs
 `systemctl start garage-ma-enrollment-admission.service` with `check=True` in every
 generation. See [install, known gaps](install.md#known-gaps).
 
-### 1c. `ma_reference.py` (generation A only)
+The enrollment installer and the admission builder accept only
+`http://music-assistant:8095` or `http://<private IPv4>:8095` as the Music Assistant
+endpoint (`host_config.validate_ma_endpoint`): a dotted-quad address without leading
+zeros inside `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`, and no path, userinfo,
+query or other port. Loopback, link-local, public addresses and other host names are
+refused with `fixed MA endpoint required` (installer) or
+`fixed current-lease MA endpoint required` (admission).
 
-`garage_audio/ma_reference.py`, function `verify_description`, has an `expected`
-dictionary with the Compose working directory, the Music Assistant data directory, the
-container name `garage-audio-music-assistant-1` and the socket `/run/garage-speakers/ma`.
-The comment says it is "NEVER read from IPC, container, environment or the service pin".
-It belongs to the native generation's custom provider bridge. If you only run the Docker
-stack you do not need it. If you do need it, edit `directory` and `data` there.
+### `.env` must agree
 
-### 1d. `speaker_controller.py` (generation A only, display)
+Compose reads the state directories from `.env` (or the frozen `deployment.env`), not
+from the boot configuration. `scripts/check-host-config --boot-config ... --env ...`
+cross-checks them and reports, without values:
 
-`garage_audio/speaker_controller.py`, `NativeChain.source_status`, reads Music Assistant's
-`settings.json` from the same absolute path to show a configuration summary. It opens the
-file read-only. Edit the `Path(...)` if you run the native generation.
+* `GARAGE_MA_STATE_DIR must equal install_root + /state/ma`
+* `GARAGE_MA_ENROLLMENT_DIR must equal install_root + /state/ma-enrollment` (if set)
+* `GARAGE_MA_SETTINGS must equal install_root + /state/ma/settings.json` (if present)
+
+`GARAGE_MA_ENROLLMENT_DIR` matters because `compose.dashboard-enrollment.yaml` binds
+`${GARAGE_MA_ENROLLMENT_DIR}/app` with `create_host_path: false`.
 
 ### What is already configurable
 
-The helper scripts no longer contain the path: `scripts/stage`, `scripts/dashboard-stage`
-and `scripts/dashboard-status` take `GARAGE_REMOTE_ROOT`; `scripts/deploy-connect-muted.py`
-and `scripts/freeze-connect-scoped.py` take `GARAGE_INSTALL_ROOT`;
+The helper scripts take their paths from the environment: `scripts/stage`,
+`scripts/dashboard-stage` and `scripts/dashboard-status` take `GARAGE_REMOTE_ROOT`;
 `scripts/prepare-spotify-connect.py` takes `GARAGE_MA_STATE_DIR`. See `.env.example`.
 
-## Hardware identity pin
+## USB serial and the hardware model
 
-**This is a deliberate safety pin, and changing it is a code edit.** The stack will open
-exactly one physical USB audio interface: the author's own Behringer UMC1820, identified
-by its serial number. The pin exists so that the worker can never open a different device
-(a default sound card, another interface, a replaced unit) and send it full-scale audio.
+**The stack opens exactly one physical USB audio interface.** The worker can never open a
+different device (a default sound card, another interface, a replaced unit) and send it
+full-scale audio. That property is unchanged. What changed is where the serial comes
+from: the hardware **model** is pinned in code, the **serial** of your unit is
+configuration.
 
 ### Where it is
 
-`garage_audio/audio_device.py`:
+`garage_audio/audio_device.py` pins the model:
 
 | Symbol | Content |
 |---|---|
-| `IDENTITY` | USB `vendor` `1397`, `product` `0514`, `serial` (the author's unit), `alsa_card` `UMC1820`, `pcm` `0` |
+| `MODEL` | USB `vendor` `1397`, `product` `0514`, `alsa_card` `UMC1820`, `pcm` `0` |
 | `CAPABILITIES` | 12 channels, format `S24_3LE`, 48000 Hz |
 | `STEREO_OUTPUTS`, `SUB_OUTPUTS` | `[3, 4]` and `[3, 4, 5]` |
-| `load_policy` | The policy file must be root-owned, not group or world writable, at most 4096 bytes, and **equal** to `{version: 1, identity: IDENTITY, capabilities: CAPABILITIES, device_uid: 1002, device_gid: 1003, outputs: ...}` with one of the two output lists |
+| `identity(serial)` | `MODEL` plus one validated serial: the exact identity the worker admits |
+| `validate_policy`, `load_policy` | The policy file must be root-owned, not group or world writable, at most 4096 bytes, strict JSON, and **equal, type for type**, to `{version: 1, identity: identity(serial), capabilities: CAPABILITIES, device_uid: 1002, device_gid: 1003, outputs: ...}` with one of the two output lists |
 | `inventory`, `validate_inventory` | The single ALSA card whose id is `UMC1820`; its nearest USB ancestor's vendor, product and serial; the playback descriptor; device nodes owned `1002:1003` mode 0600 |
-| `hardware_graph` | Forces `hw:CARD=UMC1820,DEV=0`, 12 channels, `S24_3_LE` |
 
-The policy file is therefore not a place to *configure* the device. It is a second copy
-that must match the code exactly; anything else is rejected with
-`exact reviewed UMC policy required`.
+The serial lives in `identity.serial` of `/etc/garage-audio/docker-device.json`
+(mounted in the worker as `/device-policy.json` by `compose.audio-hardware.yaml`). The
+host boot preflight loads the same file. A changed serial in that file revokes the
+current generation (`device policy identity changed; revoke current generation`).
 
-### The three copies of the identity
+### `identity.serial` (`validate_serial`)
 
-| Copy | Role |
+1 to 32 ASCII letters and digits. Alphanumeric only on purpose: the serial is written into
+a udev rule as `ATTRS{serial}=="..."`, where quotes, backslashes and `* ? [` would change
+what the rule matches. Do not loosen the check; if your interface reports a serial with
+other characters, raise an issue.
+
+| Failure | Message |
 |---|---|
-| `IDENTITY` in `garage_audio/audio_device.py` | The source of truth. It is copied into the audio image at build time |
-| `/etc/garage-audio/docker-device.json` on the host | The root-owned policy the worker loads (mounted at `/device-policy.json` by `compose.audio-hardware.yaml`). Written by `scripts/bootstrap-container-audio.py --apply` from `IDENTITY` |
-| `config/audio-device-policy.json` in the repository | **The author's own policy file**, with the author's serial. Nothing loads it at run time: it is a hash-pinned release input that `scripts/dashboard-stage` requires to be present. It is not a template |
+| Not a string | `identity.serial: string required (see docs/operations/host-config-migration.md)` |
+| Empty, too long, any punctuation | `identity.serial: 1-32 ASCII letters/digits required; no fallback to discovery` |
+| `CHANGEME`, `serial`, `none`, one repeated character and similar (`<SERIAL>` already fails the shape check) | `identity.serial: placeholder value; set the real USB serial of this interface` |
+| Any other key or value differs from the model | `exact reviewed UMC policy required` (with `: keys ...` or `: identity keys` when the key set is wrong) |
+| Ownership, mode or size wrong | `immutable root-owned device policy required` |
 
-A template with a placeholder serial is
-[`config/audio-device-policy.example.json`](../../config/audio-device-policy.example.json).
-No code reads the example file.
+The repository's `config/audio-device-policy.json` and
+`config/audio-device-policy.example.json` are templates with `<SERIAL>`, which the
+validator rejects. Nothing loads them at run time.
 
 ### To use your own UMC1820
 
@@ -171,34 +205,28 @@ No code reads the example file.
    cat /proc/asound/card*/stream0                           # expect 12 channels, S24_3LE, 48000 under Playback
    ```
 
-   (These are ordinary Linux commands, suggested here; they are not part of the
-   repository. The inspect-only run of `scripts/bootstrap-container-audio.py` cannot help
-   at this point, because it refuses any device that does not already match `IDENTITY`.)
-2. Edit `IDENTITY['serial']` in `garage_audio/audio_device.py` to `<SERIAL>`. This is the
-   code edit. It is the only edit needed if your unit is otherwise identical.
-3. Rebuild the audio image, because `audio_device.py` is copied into it
-   (`Dockerfile.audio`), and pin the new image id.
-4. Let the bootstrap write the udev rule and the policy file from the edited `IDENTITY`
-   ([install, step 5](install.md#5-device-bootstrap)). The udev rule text is generated
-   from `IDENTITY` too, so the serial lives in one place.
-5. Replace `config/audio-device-policy.json` in your fork with your own policy (copy the
-   example and fill in `<SERIAL>`), so that your fork's pinned inputs describe your
-   device. Then regenerate the input manifest (item 7).
-6. **Never commit your serial to a public fork** if you would rather not publish it. The
-   author's is in the tree; whether it should stay there is an open question for the
-   project owner.
+   (Ordinary Linux commands, suggested here; they are not part of the repository.)
+2. Run the device bootstrap with `--serial <SERIAL>`
+   ([install, step 5](install.md#5-device-bootstrap)). Inspect-only first, then
+   `--apply`. It validates the serial, compares the connected device with
+   `identity(<SERIAL>)`, and writes both the udev rule and the policy file from that one
+   value. To re-run it later, `--policy /etc/garage-audio/docker-device.json` reads the
+   serial back from the installed policy instead.
+3. No rebuild is needed for the serial: the audio image contains the model, not the
+   serial.
+4. **Keep your serial out of a public fork.** It belongs in the root-owned policy file
+   only.
 
-Tests that exercise this code and that you should re-run after the edit:
-`tests/audio_device_identity.py` (it reads the serial from `IDENTITY`, so it follows your
-edit).
+Tests that exercise this code: `tests/audio_device_identity.py` and
+`tests/host_config_pins.py` (both synthetic).
 
 ### To use a different interface
 
-That is more than a serial change, and nothing in the repository has been tried with one.
-At minimum you would have to change, consistently:
+That is a code edit, and nothing in the repository has been tried with one. At minimum
+you would have to change, consistently:
 
-* `IDENTITY` (vendor, product, serial, ALSA card id) and `CAPABILITIES` (channel count,
-  format, rate) in `audio_device.py`;
+* `MODEL` (vendor, product, ALSA card id) and `CAPABILITIES` (channel count, format,
+  rate) in `audio_device.py`;
 * the literal card id `UMC1820` in `inventory`, `DeviceLease.verify` and `hardware_graph`
   in the same file, and the playback device block in `hardware_graph` (channel count and
   CamillaDSP sample format);
@@ -206,65 +234,67 @@ At minimum you would have to change, consistently:
   setting in `/proc/asound/cardN/stream0`;
 * `STEREO_OUTPUTS` and `SUB_OUTPUTS`, if your outputs are numbered differently, together
   with the output range accepted by `garage_audio/audio_config.py`;
-* other files that mention the card id: `garage_audio/audio_container.py`,
-  `garage_audio/hardware.py`, and for generation A `garage_audio/human_playback.py`,
-  `scripts/provision.py`, `scripts/prepare-umc1820-silent.py`.
+* other files that mention the card id: `garage_audio/audio_container.py` and
+  `garage_audio/hardware.py` (and, in the legacy native files, `human_playback.py`,
+  `scripts/provision.py`, `scripts/prepare-umc1820-silent.py`).
 
-You would also be replacing a reviewed, exact-match admission with your own. Keep the
-structure (one exact identity, no fallback, no default device) rather than loosening it.
+Then rebuild the audio image and regenerate the input manifest (item 7). You would be
+replacing a reviewed, exact-match admission with your own. Keep the structure (one exact
+identity, no fallback, no default device) rather than loosening it.
 
 ## Network: parent interface, carrier MAC, carrier image
 
-All three are in `garage_audio/audio_network.py`.
+`Carrier.start(hook, link)` in `garage_audio/audio_network.py` receives
+`(parent_interface, carrier_mac)` from `host_config.carrier_link` and validates both
+before any container or link exists. It then creates the macvlan with
+`ip link add link <parent_interface> name ga-lan netns <pid> address <carrier_mac> type
+macvlan mode bridge`.
 
-### Parent interface
+### `parent_interface` (`validate_interface`)
 
-`Carrier.start` creates the macvlan with a call of this shape:
-
-```python
-run('ip', 'link', 'add', 'link', '<interface name>', 'name', 'ga-lan', 'netns', str(self.pid),
-    'address', MAC, 'type', 'macvlan', 'mode', 'bridge')
-```
-
-The interface name is a string literal, the name of the wired network interface on the
-author's host. Find it and your own:
+The wired interface on the LAN your phone uses. 1 to 15 characters, first one a letter or
+digit, then `[A-Za-z0-9._-]`. Not `lo` and nothing starting with `ga-` (the carrier's
+own names).
 
 ```sh
-grep -n "'ip', 'link', 'add', 'link'" garage_audio/audio_network.py
 ip -br link            # your interfaces
 ip route show default  # the one carrying your LAN
 ```
 
-**To port:** replace the literal with your interface name. Requirements that follow from
-the design (general networking knowledge, not tested here): the interface must be on the
-LAN your phone uses; the switch or access point must allow a second MAC address on that
-port and the DHCP server must give it a lease; macvlan on a Wi-Fi client interface usually
-does not work. `docs/container-audio.md` mentions the same interface name and is
-hash-pinned.
+| Failure | Message |
+|---|---|
+| Not a string | `parent_interface: string required (see docs/operations/host-config-migration.md)` |
+| Bad shape (`/`, `:`, space, too long) | `parent_interface: Linux interface name of 1-15 characters [A-Za-z0-9._-] required` |
+| `lo` or `ga-*` | `parent_interface: loopback or carrier-internal interface refused` |
+| `nic`, `iface`, `interface`, `CHANGEME` and similar | `parent_interface: placeholder value; set the wired LAN interface of this host` |
 
-### Carrier MAC
+Requirements that follow from the design (general networking knowledge, not tested here):
+the switch or access point must allow a second MAC address on that port and the DHCP
+server must give it a lease; macvlan on a Wi-Fi client interface usually does not work.
 
-The module-level constant `MAC`, directly below `IMAGE`, is one fixed, locally
-administered MAC address. Every installation built from this source uses the same one.
+### `carrier_mac` (`validate_mac`)
 
-```sh
-grep -n '^MAC *=' garage_audio/audio_network.py
-```
+The carrier's own MAC address. Lower-case colon form, unicast, locally administered: the
+second hexadecimal digit of the first octet must be `2`, `6`, `a` or `e`, for example
+`02:xx:xx:xx:xx:xx` with your own values. Every installation on one LAN needs its own.
 
-* If yours is the only Garage Audio installation on your LAN, you can leave it.
-* **Two installations on one LAN would collide.** To change it, edit `MAC` to another
-  locally administered unicast address: the second hexadecimal digit of the first octet
-  must be `2`, `6`, `a` or `e`, for example `02:xx:xx:xx:xx:xx` with your own values.
-* The constant is used for the macvlan address, for the check that waits until no other
-  namespace still holds it (`mac_holders`, up to `MAC_RELEASE_WAIT` = 20 s), and for the
-  DHCP packet capture filter.
-* If you make a DHCP reservation for the carrier (advice, untested; see
-  [troubleshooting](../guides/troubleshooting.md#the-address-changed-dhcp)), this is the
-  address to reserve.
+| Failure | Message |
+|---|---|
+| Not a string | `carrier_mac: string required (see docs/operations/host-config-migration.md)` |
+| Upper case, dashes, wrong length | `carrier_mac: lower-case aa:bb:cc:dd:ee:ff form required` |
+| Multicast or broadcast bit set | `carrier_mac: unicast address required (multicast/broadcast bit set)` |
+| Universally administered (bit 0x02 clear) | `carrier_mac: locally administered address required (bit 0x02 of first octet)` |
+| `xx:00:00:00:00:00` | `carrier_mac: placeholder value; choose a unique address for this installation` |
 
-### Carrier image
+The address is used for the macvlan, for the check that waits until no other namespace
+still holds it (`mac_holders`, up to `MAC_RELEASE_WAIT` = 20 s), and for the DHCP packet
+capture filter. If you make a DHCP reservation for the carrier (advice, untested; see
+[troubleshooting](../guides/troubleshooting.md#the-address-changed-dhcp)), this is the
+address to reserve. Keep it stable: changing it gives the carrier a new lease.
 
-The constant `IMAGE` is a local Docker image id (`sha256:` plus 64 hexadecimal digits).
+### Carrier image (still a code edit)
+
+The constant `IMAGE` in `garage_audio/audio_network.py` is a local Docker image id (`sha256:` plus 64 hexadecimal digits).
 `Carrier.own` passes it to `docker create` for the carrier container, which only runs
 `sleep infinity` with `--network none`, read-only, all capabilities dropped.
 
@@ -358,7 +388,7 @@ build. `THIRD_PARTY_NOTICES.md` makes no reproducibility claim.
   unpacks `camilladsp-linux-amd64-v4.1.3.tar.gz` and
   `libasound2_1.2.8-1+b1_amd64.deb` from `vendor/dsp/`, each checked against a sha256.
 * The audio image is built on top of the dashboard image and inherits that.
-* `garage_audio/spotify_socket_guard.py` (generation A) is x86_64-specific.
+* `garage_audio/spotify_socket_guard.py` (legacy generation A, unsupported) is x86_64-specific.
 * CI builds with `--platform linux/amd64`.
 
 An arm64 port (for example a Raspberry Pi) needs a CamillaDSP binary and an ALSA library
@@ -366,46 +396,32 @@ for that architecture vendored with their own checksums, sources and license fil
 edits to the checks in `Dockerfile.dashboard`. Nothing in the repository supports that
 today.
 
-## The stale input manifest
+## The input manifest
 
-`config/audio-boot-inputs.json` lists 43 files with a sha256 each. Its only consumer is
+`config/audio-boot-inputs.json` lists the files the network helper installer trusts
+(45 at the time of writing), each with a sha256. Its consumer is
 `scripts/install-audio-network.py`, which takes the manifest's own sha256 as an argument
-and refuses to install if the manifest or any listed file differs.
+and refuses to install (`frozen package input differs`) if the manifest or any listed
+file differs.
 
-At v0.1.0, and still on this branch, **8 of the 43 entries do not match the files**:
-`Dockerfile.audio`, `garage_audio/audio_boot.py`, `audio_container.py`, `audio_device.py`,
-`audio_network.py`, `audio_observer.py`, `audio_receiver.py` and
-`tests/audio_observer_trace.py`. The installer would therefore refuse this tree with
-`frozen package input differs`. (Recomputed with the script below. The installer itself
-was not run.)
-
-No generator for the manifest exists in the repository, and neither CI nor any test checks
-it. Recompute it yourself to see the state of your tree:
+The manifest is generated, not hand-edited:
 
 ```sh
-python3 - <<'EOF'
-import hashlib, json, pathlib
-manifest = json.loads(pathlib.Path('config/audio-boot-inputs.json').read_text())
-stale = [name for name, digest in manifest['files'].items()
-         if hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest() != digest]
-print(len(manifest['files']), 'entries;', len(stale), 'stale:', *stale, sep='\n  ')
-EOF
+python3 scripts/gen-audio-boot-inputs.py --check   # exit 1 and list the stale files if any differ
+python3 scripts/gen-audio-boot-inputs.py --write   # rewrite it deterministically from the tree
+sha256sum config/audio-boot-inputs.json            # the value you pass to the installer
 ```
 
-**To port** you will edit at least three of the listed files (items 1 to 3), so you have
-to regenerate the manifest in any case: rewrite each value under `files` with the current
-sha256, review the diff, then pass the manifest's new sha256 to the installer. Treat the
-manifest as what it is meant to be: a statement, by you, of exactly which bytes you
+CI runs `--check`, so the manifest in the repository matches the tree at every commit.
+Pinning per-install values in configuration means a normal port edits **none** of the
+listed files. If you do change one (the carrier `IMAGE`, a different interface model),
+run `--write`, review the diff, and pass the new manifest sha256 to the installer. Treat
+the manifest as what it is meant to be: a statement, by you, of exactly which bytes you
 reviewed. The top-level keys `base_audio_image` and `base_ma_image` are not read by the
 installer.
 
-The installer has a second problem that regenerating does not fix; see
-[install, known gaps](install.md#known-gaps).
-
-Because three documents are in that list (`docs/audio-boot.md`,
-`docs/container-audio.md`, `docs/audio-scalar-qualification.md`), they still contain
-values that were otherwise replaced with placeholders, and they were not edited when the
-rest of the documentation was scrubbed.
+Three documents are in that list (`docs/audio-boot.md`, `docs/container-audio.md`,
+`docs/audio-scalar-qualification.md`). Editing them changes the manifest too.
 
 ## `.cached` Dockerfiles are maintainer-only
 
@@ -437,7 +453,7 @@ and `Dockerfile.ma`. The same applies to `scripts/dashboard-cached-context`,
 | State directory `/var/lib/garage-audio-network`, lock `/run/garage-audio-lifecycle.lock`, boot configuration `/etc/garage-audio/audio-boot.json`, device policy `/etc/garage-audio/docker-device.json`, device lock `/var/lib/garage-audio/device-lock/owner.lock`, helper directory `/usr/local/libexec/garage-audio-network` | `scripts/audio-lifecycle.py`, `garage_audio/audio_recovery.py`, `audio_boot.py`, `compose.audio-hardware.yaml`, `scripts/install-audio-network.py` | System paths, not personal ones. Leave them |
 | Host Python at `/usr/bin/python3` | the systemd units | Any Python 3 that can run the owner modules. The 3.13 requirement in `pyproject.toml` is for the package; which minimum the host scripts need was not determined |
 | Firewall ports: TCP 8095, 1234 and 1235 dropped from the LAN; 8097 allowed on loopback | the nftables ruleset in `Carrier.start` | Leave them |
-| Author name in package metadata and license | `pyproject.toml` `authors`, `LICENSE` | The copyright holder. Not yours to change in a fork, beyond adding your own notice |
+| Copyright holder and package author/maintainer | `LICENSE`, `pyproject.toml` `authors` and `maintainers` | The copyright holder of the original code. Not yours to change in a fork, beyond adding your own notice |
 | Playwright module path in the seven `tests/*.cjs` browser tests | `require('/private/tmp/...')` at the top of each | Author-machine path. These tests are skipped unless `GARAGE_BROWSER_EXECUTABLE` is set, and need editing to run anywhere else |
 
 ## Values that are already configuration
@@ -452,35 +468,53 @@ with a clear message until they are set.
 | Images: `DASHBOARD_IMAGE`, `AUDIO_IMAGE`, `MA_PATCHED_IMAGE` | same |
 | Observer references: `GARAGE_CONNECT_PROVIDER`, `GARAGE_MA_TOKEN_FILE` | the frozen environment file |
 | SSH target and remote root for the workstation scripts: `GARAGE_HOST`, `GARAGE_REMOTE_ROOT`, `GARAGE_EXPECTED_HOSTNAME`, `GARAGE_MCP_CONTAINER` | your shell |
-| Install root for the root-run generation A scripts: `GARAGE_INSTALL_ROOT`; admin account: `GARAGE_ADMIN_USER` or `scripts/provision.py --admin-user` | the command's environment |
+| Install root for the root-run legacy generation A scripts (unsupported): `GARAGE_INSTALL_ROOT`; admin account: `GARAGE_ADMIN_USER` or `scripts/provision.py --admin-user` | the command's environment |
 | Guard heartbeat tolerance: `GARAGE_AUDIO_GUARD_HEARTBEAT_TOLERANCE` | the owner unit's environment |
 | Everything about the ops MCP server | its JSON configuration and `GARAGE_OPS_MCP_*` ([ops-mcp.md](../ops-mcp.md#configuration)) |
+
+## Checking the configuration
+
+`scripts/check-host-config` is read-only and standard library only. It imports the same
+`garage_audio/host_config.py` the owner uses, so a file it accepts passes the same
+validators at start. It prints file names, key names and verdicts (`ok` or `FAIL`),
+never values. Exit status 0 if every file passes, 1 otherwise.
+
+```sh
+# Candidate files, as any user who can read them:
+python3 scripts/check-host-config --boot-config /path/to/audio-boot.json \
+    --device-policy /path/to/docker-device.json --env /path/to/.env
+
+# On the host, against the installed files, with the runtime's ownership and mode checks:
+sudo python3 scripts/check-host-config --installed \
+    --boot-config /etc/garage-audio/audio-boot.json --device-policy /etc/garage-audio/docker-device.json
+```
+
+It does not check that the image ids exist locally, that the frozen file hashes match,
+or that the USB device is present; `audio_boot.load_config` and the device preflight
+check those at start.
 
 ## Before you publish a fork
 
 Run the gate that keeps host-specific values out of tracked files:
 
 ```sh
+git add -N .        # so new files are scanned too
 python3 scripts/check-no-host-values.py
 ```
 
-It knows only the *author's* values (user name, home path, LAN prefix, host name) and has
-a line-scoped allowlist for the literals described in items 1a to 1d. It will not notice
-yours. If you would rather not publish your own serial, MAC address, interface name or
-paths, add patterns for them to your fork's copy, or keep those edits on a private branch.
+It knows only the *author's* values (user name, home path, LAN prefix in plain and
+regex-escaped form, host name, USB serial, interface name, MAC prefix) and has a
+line-scoped allowlist for the copyright holder's name. It will not notice yours. Your
+serial, interface, MAC and paths belong in the root-owned files under
+`/etc/garage-audio/`, not in the tree; if you want the gate to catch them anyway, add
+patterns to your fork's copy.
 
 ## Open questions for the project owner
 
-These decide whether the edits above stay edits or become configuration. They are also
-listed in the [documentation index](../README.md#open-questions).
+Also listed in the [documentation index](../README.md#open-questions).
 
-1. Should the USB serial stay compiled in, or be read from the root-owned policy file
-   with the same checks?
-2. Should the parent interface, the carrier MAC and the carrier image move into
-   `/etc/garage-audio/audio-boot.json`?
-3. Should `ma_settings` and the enrollment root be derived from one configured install
-   root?
-4. How is `config/audio-boot-inputs.json` meant to be generated, and should it be current
-   at a release tag?
-5. Will images be published?
-6. Are uids and gids 1000 to 1003 negotiable?
+1. Will images be published?
+2. Are uids and gids 1000 to 1003 negotiable?
+3. How does `garage_audio` become importable for the owner's guard and for
+   `audio-lifecycle.py` in a release directory (`WorkingDirectory` or `PYTHONPATH`)? See
+   [install, step 8](install.md#8-owner-unit-and-drop-ins).

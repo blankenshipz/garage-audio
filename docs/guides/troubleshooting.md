@@ -350,7 +350,9 @@ namespace that is truly stuck.
 Typical reasons, as general networking advice rather than tested findings: the switch or
 access point does not allow a second MAC address on that port, the parent interface is a
 Wi-Fi client interface (macvlan generally does not work there), the DHCP pool is full, or
-the parent interface name compiled into `audio_network.py` does not exist on your host.
+the `parent_interface` in `/etc/garage-audio/audio-boot.json` is not the interface on
+your LAN (it is validated for shape only; a well-formed name of a missing interface fails
+later, at `ip link add`).
 
 **Check.** `dhcp.stderr`, `dhcp-packets.txt` and `capture.stderr` in the generation
 directory; `ip link` for the parent interface.
@@ -374,24 +376,29 @@ cat /etc/udev/rules.d/99-garage-audio-docker.rules
 ```
 
 **Fix.** Re-run the bootstrap that installs the rule, the account and the policy file,
-`scripts/bootstrap-container-audio.py`. Without arguments it only inspects and prints what
-it found. `--apply` needs root plus `--frozen-inventory`, `--candidate-sha256` and
+`scripts/bootstrap-container-audio.py --policy /etc/garage-audio/docker-device.json` (or
+`--serial <SERIAL>`). Without `--apply` it only inspects and prints what it found.
+`--apply` needs root plus `--frozen-inventory`, `--candidate-sha256` and
 `--receipt` (see [install](../operations/install.md#5-device-bootstrap)). Do not `chown`
 the nodes by hand as a fix: it does not survive the next replug.
 
 ## Device identity failures
 
-| Message (`garage_audio/audio_device.py`) | Meaning |
+| Message (`garage_audio/audio_device.py`, `host_config.py`) | Meaning |
 |---|---|
 | `UMC card missing or ambiguous; no fallback` | No ALSA card, or more than one, has the id `UMC1820`. Check `cat /proc/asound/cards` |
-| `USB identity/capabilities changed; no remap or fallback` | Vendor, product or **serial** differs from the compiled-in `IDENTITY`, or the playback descriptor is not 12 channels `S24_3LE` at 48 kHz. Check `cat /proc/asound/card*/stream0` |
+| `USB identity/capabilities changed; no remap or fallback` | Vendor, product or **serial** of the connected interface differs from the identity in the device policy, or the playback descriptor is not 12 channels `S24_3LE` at 48 kHz. Check `cat /proc/asound/card*/stream0` and the serial (porting, [USB serial](../operations/porting.md#to-use-your-own-umc1820)) |
+| `validated policy identity required; no discovery fallback` | The identity handed to the device check did not come from a validated policy |
+| `device policy identity changed; revoke current generation` | `/etc/garage-audio/docker-device.json` changed while a generation held the device |
 | `ambiguous USB alternate setting` | The playback section of `stream0` lists more than one channel count, format or rate line |
-| `exact reviewed UMC policy required` | `/etc/garage-audio/docker-device.json` does not equal the compiled-in identity with outputs `[3, 4]` or `[3, 4, 5]` |
-| `immutable root-owned device policy required` | That file is not a root-owned regular file, or is group or world writable |
+| `identity.serial: 1-32 ASCII letters/digits required; no fallback to discovery`, `identity.serial: placeholder value; set the real USB serial of this interface`, `identity.serial: string required (...)` | The serial in the device policy (or given to the bootstrap with `--serial`) is missing, malformed or a template value such as `<SERIAL>` |
+| `exact reviewed UMC policy required` (optionally `: keys ...` or `: identity keys`) | Apart from the serial, `/etc/garage-audio/docker-device.json` does not equal the reviewed model (`MODEL`, `CAPABILITIES`, uid 1002, gid 1003, outputs `[3, 4]` or `[3, 4, 5]`), with exact types, or has duplicate keys |
+| `immutable root-owned device policy required` | That file is not a root-owned regular file, is group or world writable, or is larger than 4096 bytes |
 | `private device ownership lock required` | `/var/lib/garage-audio/device-lock/owner.lock` is not a regular file owned by uid 1002 with mode 0600 |
 
-A different interface, or another UMC1820 with a different serial, is a source edit. See
-[porting](../operations/porting.md#hardware-identity-pin).
+Another UMC1820 needs only its serial in the device policy, which the bootstrap writes. A
+different interface model is a source edit. See
+[porting](../operations/porting.md#usb-serial-and-the-hardware-model).
 
 ## Guard heartbeat stall
 
@@ -434,14 +441,24 @@ Read `guard-failure.json` (`kind`) and `authority/revoked.json` (`reason`), then
 
 ## Boot configuration errors
 
-`audio_boot.load_config` reads `/etc/garage-audio/audio-boot.json` and fails closed:
+`audio_boot.load_config` reads `/etc/garage-audio/audio-boot.json` and fails closed. The
+per-install checks are in `garage_audio/host_config.py`; their messages name the key and
+never print the value. `scripts/check-host-config` reproduces all of them without starting
+anything ([porting](../operations/porting.md#checking-the-configuration)).
 
 | Message | Cause |
 |---|---|
 | `private root boot configuration required` | Not run as root, or the file is not a root-owned regular file with no group or world permission bits (use mode 0600) |
-| `exact network-only boot schema required` | The keys are not exactly `project`, `compose`, `environment`, `images`, `hook`, `ma_settings`, `receiver_binary_sha256`, or `project` is not `garage-audio-next` |
+| `bounded root boot configuration required` | The file is larger than 64 KiB |
+| `exact network-only boot schema required: missing key(s) <names> (see docs/operations/host-config-migration.md)` | One or more of the ten keys is absent. A boot configuration written for the earlier compiled-in version lacks `carrier_mac`, `install_root` and `parent_interface`; see [host configuration migration](../operations/host-config-migration.md) |
+| `exact network-only boot schema required: unknown key(s) <names>` | A key that is not one of the ten |
+| `exact network-only boot schema required` | `project` is not `garage-audio-next`, or the file is not a JSON object |
+| `duplicate JSON key refused`, `non-finite JSON number refused` | Strict JSON parsing |
+| `install_root: ...` | `install_root` is not an absolute, normalized, dedicated directory. The suffix says which rule failed ([porting](../operations/porting.md#install_root-validate_install_root)) |
+| `parent_interface: ...` | Not a 1 to 15 character interface name, `lo` or `ga-*`, or a placeholder ([porting](../operations/porting.md#parent_interface-validate_interface)) |
+| `carrier_mac: ...` | Not a lower-case, unicast, locally administered MAC, or a placeholder ([porting](../operations/porting.md#carrier_mac-validate_mac)) |
+| `existing retained MA data only: ma_settings must equal install_root + /state/ma/settings.json` | `ma_settings` is not derived from `install_root` |
 | `authorized actual receiver binary digest required` | `receiver_binary_sha256` is not 64 lowercase hex characters |
-| `existing retained MA data only` | `ma_settings` is not the one absolute path compiled into `audio_boot.py`. See [porting](../operations/porting.md#install-root-and-music-assistant-paths) |
 | `exact frozen role images required` | `images` does not have exactly the five roles |
 | `immutable image ID required` | An image value is not `sha256:` plus 64 hex characters |
 | `local exact image unavailable; no pull fallback` | `docker image inspect` does not resolve that id locally |
@@ -582,10 +599,11 @@ Music Assistant enrollment flow is described in [ma-enrollment.md](../ma-enrollm
 Use the issue template. Include:
 
 1. **Version.** `git rev-parse --short HEAD`, or the release tag.
-2. **Which part.** Tests only, ops MCP, dashboard, or the full stack; which generation.
+2. **Which part.** Tests only, ops MCP, dashboard, or the full stack (only the Docker stack is supported; the native generation A units are legacy).
 3. **Host.** Distribution and kernel (`uname -sr`), `docker version --format '{{.Server.Version}}'`,
-   `docker compose version`, `python3 --version`. Whether you changed any compiled-in value
-   ([porting](../operations/porting.md)).
+   `docker compose version`, `python3 --version`. Whether you changed any source file
+   ([porting](../operations/porting.md)), and the output of `scripts/check-host-config`
+   (it prints no values).
 4. **Recovery status**, as JSON:
 
    ```sh

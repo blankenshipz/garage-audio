@@ -26,19 +26,23 @@ Contents:
 
 The repository contains two deployment designs. They are not interchangeable.
 
-| | Generation A: native (legacy) | Generation B: Docker "network owner" |
+| | Generation A: native (**legacy, unsupported**) | Generation B: Docker "network owner" (**supported**) |
 |---|---|---|
 | Shape | systemd user units for PipeWire, WirePlumber, Squeezelite and the DSP; a root DSP service in a private network namespace; a custom Music Assistant provider plugin | One root host service creates a private network namespace with its own DHCP lease and starts five Compose roles inside or beside it |
 | Units and config | `config/garage-pipewire.service`, `config/garage-wireplumber.service`, `config/garage-player.service`, `config/garage-dsp.service`, `config/system/garage-audio-dsp.service`, `config/system/garage-speakers.service` | `config/system/garage-audio-network.service` and its two drop-ins, `compose*.yaml`, `Dockerfile.audio`, `Dockerfile.dashboard`, `Dockerfile.ma` |
 | Scripts | `scripts/provision.py`, `scripts/install-native`, `scripts/bootstrap-user`, `scripts/admin-prerequisites`, `scripts/rollback`, `scripts/stage` | `scripts/audio-lifecycle.py`, `scripts/audio-lifecycle-policy.py`, `scripts/container-transport`, `scripts/install-audio-network.py`, `scripts/bootstrap-audio-network.py`, `scripts/bootstrap-container-audio.py`, `scripts/network-entry.py` |
 | Python | `garage_audio/broker.py`, `daemon.py`, `control.py`, `speaker_controller.py`, `human_playback.py`, `ma_bridge.py`, `connect_port.py`, `spotify_socket_guard.py`; plugin in `ma_provider/garage_speaker_control/` | `garage_audio/audio_network.py`, `audio_boot.py`, `audio_recovery.py`, `audio_container.py`, `audio_child.py`, `audio_device.py`, `audio_config.py`, `audio_observer.py`, `audio_receiver.py`, `audio_public.py` |
 
-**Which one to follow.** The documentation and the recovery tooling target the Docker
-stack (generation B): the supervisor, the bounded recovery, the ops MCP server and the
-agent skill (`skills/garage-audio/SKILL.md`) all describe it. The native units are legacy.
-The project owner has not confirmed whether generation A is still supported or can be
-removed; this is an open question listed in the [docs index](../README.md#open-questions).
-The rest of this document describes generation B.
+**Docker is the supported stack.** Generation B is the only supported deployment: the
+supervisor, the bounded recovery, the ops MCP server, the agent skill
+(`skills/garage-audio/SKILL.md`) and the [install procedure](../operations/install.md)
+all describe it. Generation A is **legacy**: its files stay in the tree for reference, are
+not on the adopter path, and get no support. Besides the files in the table, the native
+helpers those units and `scripts/provision.py` invoke belong to it, for example
+`scripts/run-dsp`, `scripts/dsp-daemon`, `scripts/human-playback`,
+`scripts/speaker-entry.py`, `scripts/policy-entry.py`, `scripts/wait-pipewire.py`,
+`scripts/check-native-versions`, `scripts/native-test-env`, `scripts/build-admin-bundle.py`
+and `scripts/admin-dac-rollback`. The rest of this document describes generation B.
 
 The assignment of individual Python modules to generation A in the table above follows
 the project review and the modules' own docstrings; it was not verified by tracing every
@@ -159,15 +163,19 @@ play time and a 10 min maximum pause (`audio_container.py`: `WATCHDOG`, `MAX_PLA
 
 **Device identity.** `garage_audio/audio_device.py` admits exactly one device:
 
-* The policy file must be a root-owned regular file, not group or world writable, and equal
-  to one of two exact values: the compiled-in `IDENTITY` (USB vendor `1397`, product `0514`,
-  one specific serial number, ALSA card id `UMC1820`) and `CAPABILITIES` (12 channels,
-  `S24_3LE`, 48000 Hz) with `outputs` `[3, 4]` or `[3, 4, 5]`.
+* The policy file (`/etc/garage-audio/docker-device.json`) must be a root-owned regular
+  file, not group or world writable, strict JSON, and equal, type for type, to one of two
+  exact values: the compiled-in `MODEL` (USB vendor `1397`, product `0514`, ALSA card id
+  `UMC1820`) plus the installation's serial in `identity.serial`, and `CAPABILITIES`
+  (12 channels, `S24_3LE`, 48000 Hz) with `outputs` `[3, 4]` or `[3, 4, 5]`. The serial is
+  operator configuration, checked by `host_config.validate_serial` (1 to 32 ASCII letters
+  and digits, placeholders refused).
 * The PCM and control device nodes must be owned by uid 1002, gid 1003, mode 0600.
 * An exclusive `flock` is held on a lock file owned by uid 1002.
 
-There is no device autodetection. A different interface, or a second UMC1820 with a
-different serial, needs source edits.
+There is no device autodetection and no fallback: the device must match the configured
+serial exactly. Another UMC1820 needs only its serial in the policy; a different interface
+model needs source edits ([porting](../operations/porting.md#usb-serial-and-the-hardware-model)).
 
 **Public control socket.** The dashboard reaches the worker only through
 `/run/garage-audio/public/control.sock`, mounted read-only. `garage_audio/audio_public.py`
@@ -202,9 +210,12 @@ each *generation* it:
    pairing ports and publishes the `ready` state.
 
 **The boot configuration.** `/etc/garage-audio/audio-boot.json` must be root-owned with no
-group or world permissions and have exactly the keys `project`, `compose`, `environment`,
-`images`, `hook`, `ma_settings`, `receiver_binary_sha256`. `project` must equal
-`garage-audio-next`. Every image must be a local `sha256:` image id that
+group or world permissions, be strict JSON and have exactly the ten keys `project`,
+`compose`, `environment`, `images`, `hook`, `receiver_binary_sha256`, `ma_settings`,
+`install_root`, `parent_interface`, `carrier_mac` (`host_config.BOOT_KEYS`; a missing or
+unknown key is named in the error). `project` must equal `garage-audio-next`; the
+per-install keys are validated by `host_config.boot_pins` and `ma_settings` must equal
+`install_root` + `/state/ma/settings.json` (see [section 10](#10-what-is-compiled-in)). Every image must be a local `sha256:` image id that
 `docker image inspect` resolves to itself; there is no pull fallback. Every compose file,
 the environment file and the DHCP hook are checked against a recorded sha256 and must sit
 in root-owned, non-writable directories (`audio_boot.py`: `frozen_file`, `load_config`).
@@ -254,8 +265,9 @@ protects the unit from host memory pressure is
 `/usr/local/libexec/garage-audio-network/network-entry.py`, which calls
 `garage_audio.audio_boot.main`. The recovery drop-in replaces `ExecStart` with
 `audio-lifecycle.py` from a release directory. Which of the two the reference host runs,
-and the layout of that release directory, were not verified; see the open questions in the
-[docs index](../README.md#open-questions).
+and the layout of that release directory (including how `garage_audio` becomes importable
+for the guard, which is started as `python -m garage_audio.audio_network`), were not
+verified; see the open questions in the [docs index](../README.md#open-questions).
 
 Operator-facing detail is in [audio-recovery.md](../audio-recovery.md).
 
@@ -409,21 +421,36 @@ device access ([active-control-research.md](../active-control-research.md)).
 
 ## 10. What is compiled in
 
-These values are literals in the source, not configuration. They are the reason the full
-stack is a porting job. Line numbers are omitted on purpose; search for the named symbol.
+These values are literals in the source, not configuration. Line numbers are omitted on
+purpose; search for the named symbol.
 
 | What | Where |
 |---|---|
-| USB vendor, product, **serial**, ALSA card id, channel count, sample format | `garage_audio/audio_device.py`: `IDENTITY`, `CAPABILITIES` |
+| USB vendor, product, ALSA card id, channel count, sample format (the hardware model) | `garage_audio/audio_device.py`: `MODEL`, `CAPABILITIES` |
 | Device node owner uid 1002, gid 1003 | `garage_audio/audio_device.py`; users created in `Dockerfile.audio` |
-| Host network interface used as the macvlan parent | `garage_audio/audio_network.py`: the `ip link add link ...` call in `Carrier.start` |
-| Carrier MAC address (one fixed, locally administered value) | `garage_audio/audio_network.py`: `MAC` |
 | Carrier base image, as a local image id | `garage_audio/audio_network.py`: `IMAGE` |
-| Required value of `ma_settings` in the boot configuration (an absolute path under the author's home directory) | `garage_audio/audio_boot.py`: `load_config` |
-| Compose project name `garage-audio-next` | `garage_audio/audio_boot.py`: `load_config` |
+| Compose project name `garage-audio-next` | `garage_audio/host_config.py`: `PROJECT` |
 | Player id `02:00:00:00:21:01` (overridable only for the observer, via `GARAGE_AUDIO_PLAYER`) | `scripts/container-transport`, `scripts/audio-lifecycle-policy.py`, `garage_audio/audio_observer.py` |
 | Management address pool `10.203.0.0/16`, split into /29 networks | `garage_audio/audio_network.py`: `management_network` |
-| amd64 only | `Dockerfile.dashboard` (`dpkg --print-architecture` test), `garage_audio/spotify_socket_guard.py` |
+| amd64 only | `Dockerfile.dashboard` (`dpkg --print-architecture` test), `garage_audio/spotify_socket_guard.py` (legacy) |
+
+**Per-install values are configuration**, read from root-owned files and validated by the
+shared stdlib module `garage_audio/host_config.py`. The boot owner, the device worker, the
+guard, the enrollment installer and `scripts/check-host-config` all import it, so the
+pre-deploy check and the runtime apply the same rules. Nothing has a default; errors name
+the key and never echo the value.
+
+| Value | Where it is configured | Validator |
+|---|---|---|
+| USB serial of the interface | `identity.serial` in `/etc/garage-audio/docker-device.json` | `validate_serial` |
+| Macvlan parent interface | `parent_interface` in `/etc/garage-audio/audio-boot.json` | `validate_interface` |
+| Carrier MAC address | `carrier_mac` in `/etc/garage-audio/audio-boot.json` | `validate_mac` |
+| Install root; Music Assistant state, `settings.json` (`ma_settings`) and enrollment root are derived from it | `install_root` in `/etc/garage-audio/audio-boot.json` | `validate_install_root`, `derived_paths`, `validate_enrollment_root` |
+| Music Assistant endpoint for enrollment | root-owned enrollment deployment input | `validate_ma_endpoint`: `http://music-assistant:8095` or an RFC1918 IPv4 literal on port 8095 |
+
+Formats, failure messages and the porting procedure are in
+[porting](../operations/porting.md); upgrading a host that ran the compiled-in version is
+in [host configuration migration](../operations/host-config-migration.md).
 
 ## 11. Technology stack
 

@@ -35,7 +35,7 @@
     "garage_audio/audio_scalar.py": "2f92fa5d5b7b6f1c3277b2f7bbe3a15f1668abf89d19eb3aaa35e855ae919b68",
     "garage_audio/audio_qualification.py": "89624a51ca1f686b398b626b061d0304c04c37383652af3f6cedce65d28139a7",
     "garage_audio/audio_zero_check.py": "3cc32bf14e191da661f8318fb72f4f5af520ddae9ff3cd78c42546f24ad122a6",
-    "garage_audio/host_config.py": "5aea10a3e8be8df1a63ebef7196ab9109f11e5fd92af674476c3fa147948a79f",
+    "garage_audio/host_config.py": "f1726bb51622b6b75decf61b2bd4472409983c0fa8562b9b6c4a997878a826c4",
     "scripts/apply-ma-volume-patch.py": "bc6bc0a6005495bc935ff1eaf22e48328c9b796a5f902512759d5b4973bc5b4d",
     "scripts/audio-runtime-inventory.py": "6f28b74f655e81c76eb1384a6f265ce1bb05e3b25a0107bdbd2795d15930dc83",
     "scripts/bootstrap-audio-network.py": "00b722ac36d69690bc6cf8852c3a09ebbff69cfae768dca8f7e1f21d2925e79f",

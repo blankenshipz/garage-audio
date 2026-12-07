@@ -19,7 +19,8 @@ guaranteed response time.
 
 Report it privately through GitHub's private vulnerability reporting: open the
 repository's **Security** tab and choose **Report a vulnerability**. That creates a
-private advisory visible only to you and the maintainer.
+private advisory visible only to you and the maintainer (Zach Blankenship, the repository
+owner).
 
 If the Security tab does not offer that button, private reporting has not been enabled for
 the repository. In that case open a public issue that says only "I have a security report

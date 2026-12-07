@@ -17,6 +17,7 @@ Where each value lives (see docs/operations/host-config-migration.md):
 The hardware MODEL (USB 1397:0514, ALSA card UMC1820, 12ch S24_3LE 48 kHz, outputs)
 stays pinned in ``garage_audio/audio_device.py``; only per-install values live here.
 """
+import ipaddress
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -139,6 +140,42 @@ def validate_enrollment_root(value, key='enrollment_root'):
     suffix = '/state/ma-enrollment'
     if not value.endswith(suffix) or derived_paths(value[:-len(suffix)])['enrollment_root'] != value:
         raise ValueError(f'{key}: must be <install_root>{suffix}')
+    return value
+
+
+# Music Assistant endpoint for the enrollment installer/admission (root-owned deployment
+# input). Either the compose service name or a literal RFC1918 IPv4 address, always plain
+# http on port 8095 with no path, userinfo, query or fragment.
+MA_ENDPOINT_HOST = 'music-assistant'
+MA_ENDPOINT_PORT = 8095
+MA_ENDPOINT = re.compile(r'http://([0-9a-z.-]{1,63}):8095')
+OCTET = re.compile(r'0|[1-9][0-9]{0,2}')
+PRIVATE_NETWORKS = tuple(ipaddress.IPv4Network(n) for n in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
+
+
+def validate_ma_endpoint(value, key='ma_endpoint'):
+    """``http://music-assistant:8095`` or ``http://<RFC1918 IPv4>:8095``, nothing else.
+
+    The address must be dotted-quad without leading zeros and inside 10.0.0.0/8,
+    172.16.0.0/12 or 192.168.0.0/16 (so loopback, link-local, public, CGNAT and other
+    hostnames are refused)."""
+    if type(value) is not str:
+        raise ValueError(f'{key}: string required')
+    match = MA_ENDPOINT.fullmatch(value)
+    if not match:
+        raise ValueError(f'{key}: http://music-assistant:8095 or http://<private IPv4>:8095 required')
+    host = match.group(1)
+    if host == MA_ENDPOINT_HOST:
+        return value
+    octets = host.split('.')
+    if len(octets) != 4 or not all(OCTET.fullmatch(o) for o in octets):
+        raise ValueError(f'{key}: music-assistant or a dotted-quad IPv4 address without leading zeros required')
+    try:
+        address = ipaddress.IPv4Address(host)
+    except ValueError:
+        raise ValueError(f'{key}: valid IPv4 address required') from None
+    if not any(address in network for network in PRIVATE_NETWORKS):
+        raise ValueError(f'{key}: RFC1918 private address required (10/8, 172.16/12, 192.168/16)')
     return value
 
 

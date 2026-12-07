@@ -9,7 +9,7 @@ import socket
 import stat
 import struct
 from .ma_enrollment import MA,verify,token_valid,EnrollmentFailure
-from .host_config import validate_enrollment_root
+from .host_config import validate_enrollment_root,validate_ma_endpoint
 
 # The publication root is <install_root>/state/ma-enrollment. It is passed as --root by the
 # unit, whose ExecStart and ReadWritePaths are both substituted from the same validated
@@ -164,8 +164,8 @@ def serve(config,root):
     validate_enrollment_root(root)
     # Endpoint is root-owned deployment input, NOT caller input, tied to current MA lease.
     endpoint=config['ma_endpoint']
-    if not re.fullmatch(r'http://(?:music-assistant|192\.168\.68\.[0-9]{1,3}):8095',endpoint):
-        raise ValueError('fixed MA endpoint required')
+    try:validate_ma_endpoint(endpoint)
+    except ValueError:raise ValueError('fixed MA endpoint required') from None
     admission=config['admission']
     os.umask(0o077)
     directory=anchored('/run/garage-ma-enrollment',create=True)

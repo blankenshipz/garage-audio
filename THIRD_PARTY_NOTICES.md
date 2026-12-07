@@ -1,6 +1,6 @@
 # Third-party software
 
-The root MIT license covers original Garage Audio code, not third-party software,
+The root MIT license (copyright (c) 2026 Zach Blankenship) covers original Garage Audio code, not third-party software,
 upstream-derived patches, recordings, or supplied calibration files.
 
 * **CamillaDSP 4.1.3** declares GPL-3.0-only OR MPL-2.0. Unmodified binary,

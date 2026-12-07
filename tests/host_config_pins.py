@@ -459,5 +459,53 @@ class CheckHostConfigTests(unittest.TestCase):
             self.assertNotIn('01:00:5e', done.stdout)
 
 
+class MaEndpointTests(unittest.TestCase):
+    """Enrollment MA endpoint: compose name or a literal RFC1918 IPv4, exact form only."""
+    VALID = ('http://music-assistant:8095', 'http://10.0.0.5:8095', 'http://10.255.255.254:8095',
+             'http://172.16.0.1:8095', 'http://172.31.255.1:8095', 'http://192.168.0.10:8095',
+             'http://192.168.1.2:8095', 'http://192.168.250.40:8095')
+    INVALID = (
+        'http://127.0.0.1:8095', 'http://169.254.1.1:8095',          # loopback, link-local
+        'http://8.8.8.8:8095', 'http://172.32.0.1:8095', 'http://172.15.255.1:8095',  # public
+        'http://100.64.0.1:8095', 'http://0.0.0.0:8095', 'http://192.169.0.1:8095',
+        'http://localhost:8095', 'http://example.com:8095', 'http://music-assistant.lan:8095',  # hostnames
+        'http://192.168.01.2:8095', 'http://010.0.0.1:8095', 'http://192.168.1.002:8095',  # leading zeros
+        'http://192.168.1.256:8095', 'http://192.168.1:8095', 'http://192.168.1.2.3:8095',
+        'http://192.168.1.2:8095/', 'http://192.168.1.2:8095/api', 'http://music-assistant:8095/',  # path
+        'http://user@192.168.1.2:8095', 'http://u:p@music-assistant:8095',  # userinfo
+        'http://192.168.1.2:8096', 'http://192.168.1.2', 'https://192.168.1.2:8095',
+        'http://192.168.1.2:8095?x=1', 'http://192.168.1.2:8095#f', 'http://192.168.1.2:8095\n',
+        ' http://192.168.1.2:8095', 'HTTP://192.168.1.2:8095', 'http://MUSIC-ASSISTANT:8095',
+        'http://[fd00::1]:8095', 'http://0x0a.0.0.1:8095', '', None, 8095, b'http://10.0.0.5:8095',
+    )
+
+    def test_valid(self):
+        for value in self.VALID:
+            with self.subTest(value=value):
+                self.assertEqual(hc.validate_ma_endpoint(value), value)
+
+    def test_invalid(self):
+        for value in self.INVALID:
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError) as caught:
+                    hc.validate_ma_endpoint(value)
+                if isinstance(value, str) and value:
+                    self.assertNotIn(value.strip(), str(caught.exception))
+
+    def test_consumers_use_shared_validator(self):
+        for name in ('ma_enrollment_installer.py', 'ma_enrollment_admission.py'):
+            source = (ROOT / 'garage_audio' / name).read_text()
+            self.assertIn('validate_ma_endpoint(', source, name)
+            self.assertNotIn(':8095', source.replace('validate_ma_endpoint', ''), name)
+
+    def test_installer_serve_refuses_before_side_effects(self):
+        from garage_audio import ma_enrollment_installer as installer
+        config = {'ma_endpoint': 'http://127.0.0.1:8095', 'admission': {}}
+        with patch.object(installer.os, 'geteuid', return_value=0), \
+                patch.object(installer, 'anchored', side_effect=AssertionError('touched disk')):
+            with self.assertRaisesRegex(ValueError, 'fixed MA endpoint required'):
+                installer.serve(config, INSTALL + '/state/ma-enrollment')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -7,7 +7,7 @@ do with it depends on what you have:
 |---|---|---|---|
 | [1. Look, don't touch](#path-1-look-dont-touch) | Python 3.13, optionally Node 22 | The synthetic tests running on your machine | Minutes |
 | [2. Ops MCP, read-only](#path-2-the-ops-mcp-server-against-your-own-music-assistant-or-camilladsp) | Python 3.13, a virtual environment, optionally an existing Music Assistant or CamillaDSP | An MCP server your agent can use to inspect, and to do room-correction math | Under an hour |
-| [3. Full audio stack](#path-3-the-full-audio-stack-is-a-porting-job) | A Linux amd64 host, a Behringer UMC1820, and willingness to edit Python | A port of the reference installation | Days, not verified by anyone but the author |
+| [3. Full audio stack](#path-3-the-full-audio-stack-is-a-porting-job) | A Linux amd64 host with root, a Behringer UMC1820, root-owned configuration files and one source edit (the carrier image id) | A port of the reference installation | Days, not verified by anyone but the author |
 
 Nothing on this page plays sound, opens an audio device or connects to another machine,
 except where a step says so explicitly.
@@ -227,30 +227,37 @@ For the HTTP transport, the token file rules and the example systemd unit, see
 
 ## Path 3: the full audio stack is a porting job
 
-**You cannot install the full stack from this repository on another machine without
-editing source code.** This is not a matter of missing documentation. These are the
-concrete blockers, each checked in the code:
+**You cannot install the full stack from published artifacts, and nobody has done it on a
+second machine.** The per-install values (install root, USB serial, network interface,
+carrier MAC) are now configuration in root-owned files, but other blockers remain. These
+are the concrete ones, each checked in the code:
 
 | Blocker | Where |
 |---|---|
-| The USB identity check accepts one specific UMC1820 **serial number**, written in the source | `garage_audio/audio_device.py`: `IDENTITY` |
-| The boot configuration is rejected unless `ma_settings` equals one absolute path under the author's home directory | `garage_audio/audio_boot.py`: `load_config` |
-| The macvlan parent is one host network interface name, written in the source | `garage_audio/audio_network.py`: `Carrier.start` |
-| The carrier container image is a local image id that exists only where it was built | `garage_audio/audio_network.py`: `IMAGE` |
+| The carrier container image is a local image id, written in the source, that exists only where it was built | `garage_audio/audio_network.py`: `IMAGE` |
 | No images are published. `DASHBOARD_IMAGE`, `AUDIO_IMAGE` and `MA_PATCHED_IMAGE` are required variables with no default | `compose.dashboard.yaml`, `compose.audio.yaml`, `compose.audio-boot.yaml` |
-| The installer's hash manifest does not match the tree: 8 of its 43 entries are stale, so the installer would refuse this release | `config/audio-boot-inputs.json`, `scripts/install-audio-network.py` (recomputed for this page; the installer itself was not run) |
 | The Soloist receiver binary is not in the repository, and the boot configuration requires its sha256 | `garage_audio/audio_boot.py`: `receiver_binary_sha256` |
+| How `garage_audio` becomes importable for the owner's guard and `audio-lifecycle.py` in a release directory is not settled | [install, step 8](../operations/install.md#8-owner-unit-and-drop-ins) |
+| The owner starts `garage-ma-enrollment-admission.service`, which is not in the repository | [install, known gaps](../operations/install.md#known-gaps) |
 | `Dockerfile.audio.cached` and `Dockerfile.dashboard.cached` build from parent images that exist only on the author's host | the first lines of both files |
+
+The per-install values go into `/etc/garage-audio/audio-boot.json` (`install_root`,
+`parent_interface`, `carrier_mac`) and `/etc/garage-audio/docker-device.json`
+(`identity.serial`). `python3 scripts/check-host-config` validates them without starting
+anything; [porting](../operations/porting.md) lists every key, its format and its error
+message.
 
 ### What is not possible without a UMC1820
 
 * **Any sound through the hardware path.** The worker's hardware mode forces
   `hw:CARD=UMC1820,DEV=0` with 12 channels of `S24_3_LE`, and the identity check requires
-  USB vendor `1397`, product `0514` and the compiled-in serial.
-* **Any sound with a UMC1820 that is not the author's unit**, until you change the serial
-  in `IDENTITY` and in the root-owned policy file to your own `<SERIAL>`.
-* **Using another DAC by configuration.** There is no device autodetection and no
-  per-device configuration file that the code would accept.
+  USB vendor `1397`, product `0514` and the serial configured in the device policy.
+* **Using another DAC model by configuration.** There is no device autodetection; only the
+  serial is configuration, the model (`MODEL`, `CAPABILITIES` in
+  `garage_audio/audio_device.py`) is a source edit.
+
+Another UMC1820 needs no source edit: give its serial to the device bootstrap
+(`scripts/bootstrap-container-audio.py --serial <SERIAL>`), which writes the policy file.
 
 What still works without the interface: everything in paths 1 and 2, the dashboard image
 build (below), and the worker's `file` mode used by the tests.
@@ -276,7 +283,8 @@ over SSH. A standalone "run the dashboard locally" procedure has not been writte
 
 Read in this order:
 
-1. [Architecture](../design/architecture.md), especially "What is compiled in".
+1. [Architecture](../design/architecture.md), especially "What is compiled in" and the
+   per-install configuration in the same section.
 2. [Porting guide](../operations/porting.md), then the
    [install procedure](../operations/install.md), which is best effort and lists what is
    known to be broken on a fresh host.

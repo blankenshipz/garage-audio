@@ -63,7 +63,7 @@ discussions, reviews and commit messages.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement. This project has
-one maintainer, the repository owner. Report to them privately through the
+one maintainer, the repository owner (Zach Blankenship). Report to them privately through the
 contact information on the repository owner's GitHub profile. If a report
 concerns content on GitHub itself, you can also use GitHub's own "Report
 content" function on the comment, issue or profile in question.

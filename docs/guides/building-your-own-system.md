@@ -13,7 +13,7 @@ need a subwoofer, microphone or agent just to listen.
 | Piece | What to plan for |
 |---|---|
 | Host | Linux amd64 with systemd and root access, Docker Engine, a Docker Compose new enough for the `!reset` and `!override` tags used in `compose.audio.yaml` and `compose.audio-network.yaml`, persistent storage, a trusted LAN and SSH access. |
-| Audio interface | The implemented device policy targets one Behringer UMC1820, identified by USB vendor, product **and serial number** compiled into `garage_audio/audio_device.py`. Another DAC, or another UMC1820, needs source edits and commissioning. Arbitrary USB audio is not plug-and-play. |
+| Audio interface | The implemented device policy targets one Behringer UMC1820, identified by USB vendor and product (compiled into `garage_audio/audio_device.py`) **and the serial number** you configure in the root-owned device policy. Another UMC1820 needs only its serial and commissioning; another DAC model needs source edits. Arbitrary USB audio is not plug-and-play. |
 | Speakers and amplification | A compatible amplifier and passive speakers, or suitable powered speakers, with correctly matched line-level connections and accessible physical volume/mute controls. |
 | Optional subwoofer | A powered sub with a compatible line/LFE input and a separately commissioned output. Plan the main high-pass/sub low-pass crossover before enabling 2.1. |
 | Optional measurement kit | A calibrated microphone, its matching calibration file and repeatable placement. REW text import supports measurements made externally; automated capture has additional hardware and approval prerequisites. |
