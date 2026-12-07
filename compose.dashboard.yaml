@@ -13,20 +13,20 @@ services:
     cap_drop: [ALL]
     pids_limit: 128
     tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
-    ports: ["127.0.0.1:8098:8098", "${GARAGE_LAN_IP:-192.168.68.74}:8098:8098"]
+    ports: ["127.0.0.1:8098:8098", "${GARAGE_LAN_IP:?set GARAGE_LAN_IP in .env (see .env.example)}:8098:8098"]
     environment:
       GARAGE_APP_BIND: 0.0.0.0
       GARAGE_APP_STATE: /state
       GARAGE_APP_TOKEN_FILE: /auth/dashboard-token
       GARAGE_APP_URL: http://127.0.0.1:8098
-      GARAGE_APP_AUTHORITIES: ${GARAGE_APP_AUTHORITIES:-127.0.0.1:8098,localhost:8098,192.168.68.74:8098}
-      GARAGE_TRUSTED_LAN_AUTHORITY: ${GARAGE_TRUSTED_LAN_AUTHORITY-192.168.68.74:8098} # ordinary access, NOT listening approval
+      GARAGE_APP_AUTHORITIES: ${GARAGE_APP_AUTHORITIES:?set GARAGE_APP_AUTHORITIES in .env (see .env.example)}
+      GARAGE_TRUSTED_LAN_AUTHORITY: ${GARAGE_TRUSTED_LAN_AUTHORITY?set GARAGE_TRUSTED_LAN_AUTHORITY in .env (empty disables LAN access)} # ordinary access, NOT listening approval
       GARAGE_DEPLOYMENT_MODE: docker
       GARAGE_AUDIO_CONTROL_SOCKET: /run/garage-audio/public/control.sock
       MA_URL: http://music-assistant:8095
     volumes:
-      - ${GARAGE_DASHBOARD_DATA_DIR:-/home/zach/garage-audio/state/dashboard/data}:/state
-      - ${GARAGE_DASHBOARD_AUTH_DIR:-/home/zach/garage-audio/state/dashboard/auth}:/auth:ro
+      - ${GARAGE_DASHBOARD_DATA_DIR:?set GARAGE_DASHBOARD_DATA_DIR in .env (see .env.example)}:/state
+      - ${GARAGE_DASHBOARD_AUTH_DIR:?set GARAGE_DASHBOARD_AUTH_DIR in .env (see .env.example)}:/auth:ro
       - audio-public:/run/garage-audio/public:ro
     # Candidate MA is private-bridge bound by compose.audio.yaml. Resolve its
     # service DNS, never silently reach the old LAN-bound MA during staging.

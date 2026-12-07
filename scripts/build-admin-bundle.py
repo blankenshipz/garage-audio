@@ -8,7 +8,7 @@ import argparse
 from datetime import datetime, timezone
 
 ROOT=Path(__file__).resolve().parents[1]
-code=['__init__','broker','control','daemon','hardware','ipc','producer','profile','human_authority','human_playback','playback_lease','speaker_realm','speaker_controller','ma_bridge','ma_reference','connect_port','spotify_socket_guard']
+code=['__init__','broker','control','daemon','hardware','ipc','producer','profile','human_authority','human_playback','playback_lease','speaker_realm','speaker_controller','ma_bridge','ma_reference','host_config','connect_port','spotify_socket_guard']
 assets={f'garage_audio/{n}.py':ROOT/f'garage_audio/{n}.py' for n in code}
 assets.update({p:ROOT/p for p in ['scripts/dsp-daemon','scripts/policy-entry.py','scripts/admin-dac-rollback','scripts/human-playback','scripts/human-playback-entry.py','scripts/speaker-entry.py','scripts/prepare-spotify-connect.py','docs/spotify-only-quickstart.md','config/system/garage-audio-dsp.service','config/system/garage-speakers.service']})
 assets['camilla.tar.gz']=ROOT/'tools/camilla.tar.gz'

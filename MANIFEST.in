@@ -1,4 +1,5 @@
 include LICENSE THIRD_PARTY_NOTICES.md README.md pyproject.toml MANIFEST.in
+include CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md CHANGELOG.md
 include requirements.txt requirements.lock .env.example .dockerignore
 include Dockerfile* compose*.yaml API_CONTRACT*.md
 recursive-include garage_audio *.py
@@ -11,7 +12,7 @@ recursive-include scripts *
 recursive-include vendor *
 recursive-include tests *.py *.sh *.yaml *.cjs
 recursive-include research *.py *.md *.txt *.json
-recursive-include .github *.yml
+recursive-include .github *.yml *.md
 prune state
 prune secrets
 prune tools

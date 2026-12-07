@@ -10,14 +10,14 @@ description is now outdated.
 
 ## Live metadata
 
-- USB `1397:0514`, serial `D72E24B7`, `snd-usb-audio`, USB path `1-3`.
+- USB `1397:0514`, serial `<SERIAL>`, `snd-usb-audio`, USB path `1-3`.
 - ALSA card ID `UMC1820`, PCM 0: `hw:CARD=UMC1820,DEV=0`. Card index 1 is
   incidental and must not be used as a stable binding.
 - Advertised playback: **12 channels, ALSA S24_3LE**, 24 bits.
 - Advertised capture: **10 channels, S32_LE**, 24 significant bits.
 - Both advertise 44100, 48000, 88200 and 96000 Hz. Both stream states were
   Stop/closed before and after preparation. Physical jack mapping is unverified.
-- Playback node root:audio mode0660; zach has no write access. `garage-dsp`
+- Playback node root:audio mode0660; <admin-user> has no write access. `garage-dsp`
   account and installed `garage-audio-dsp` unit are absent. No master mute or
   physical gain setting has been verified.
 
@@ -37,7 +37,7 @@ active identity/profile, installs a service, changes device ownership or starts
 Camilla. Remove only its newly created directory to undo the staged candidate.
 
 Observed server output:
-`/home/zach/garage-audio/state/hardware-preparation/20261009T202949.196218Z/`.
+`<install-root>/state/hardware-preparation/20261009T202949.196218Z/`.
 The earlier `20261009T202203.601447Z` preparation remains retained unchanged.
 The Camilla candidate is48k, 12-channel S24_3_LE, stable CARD/DEV binding,
 OUT3/4/5 intent, all three branch filters muted, other nine channels unmapped,
@@ -104,7 +104,7 @@ the candidate. Capability-policy SHA256:
 Candidate bytes have the same SHA256 as the earlier graph, but the source and
 capability policy have separate fresh identity/proof. Playback/capture remained
 closed; DSP service remained not-found/inactive; device write access remained
-false for zach. Runtime enforcement and acoustic commissioning remain unrun.
+false for <admin-user>. Runtime enforcement and acoustic commissioning remain unrun.
 
 ## Wiring handoff (recorded models: stereo Fosi V3, R-28F, R-12SW)
 

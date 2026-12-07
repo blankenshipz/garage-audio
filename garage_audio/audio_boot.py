@@ -7,9 +7,11 @@ its private route. Any lifetime loss closes the worker and requires fresh contai
 import hashlib,json,os,signal,stat,subprocess,time
 from pathlib import Path
 from .audio_network import Carrier,atomic,docker,run
+from . import audio_device
 from .audio_device import device_environment
+from . import host_config
 
-CONFIG=Path('/etc/garage-audio/audio-boot.json')
+CONFIG=host_config.BOOT_CONFIG
 ROLES=('audio-device','audio-transport','music-assistant','audio-observer','dashboard')
 
 def frozen_file(item):
@@ -21,16 +23,25 @@ def frozen_file(item):
     if hashlib.sha256(path.read_bytes()).hexdigest()!=item['sha256']:raise PermissionError('frozen input changed')
     return path
 
-def load_config():
-    info=CONFIG.lstat()
-    if os.geteuid()!=0 or not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o077:raise PermissionError('private root boot configuration required')
-    config=json.loads(CONFIG.read_text())
-    if set(config)!={'project','compose','environment','images','hook','ma_settings','receiver_binary_sha256'} or config['project']!='garage-audio-next':raise ValueError('exact network-only boot schema required')
-    if len(config['receiver_binary_sha256'])!=64 or any(c not in '0123456789abcdef' for c in config['receiver_binary_sha256']):raise ValueError('authorized actual receiver binary digest required')
-    if config['ma_settings']!='/home/zach/garage-audio/state/ma/settings.json':raise PermissionError('existing retained MA data only')
-    if set(config['images'])!=set(ROLES):raise ValueError('exact frozen role images required')
+def validate_config(config):
+    """Pure boot-configuration checks (no root, Docker or filesystem): exact schema, the
+    per-install pins (host_config.boot_pins) and digest/image-ID shapes."""
+    host_config.boot_pins(config)
+    digest=config['receiver_binary_sha256']
+    if type(digest) is not str or len(digest)!=64 or any(c not in '0123456789abcdef' for c in digest):raise ValueError('authorized actual receiver binary digest required')
+    if not isinstance(config['images'],dict) or set(config['images'])!=set(ROLES):raise ValueError('exact frozen role images required')
     for image in config['images'].values():
-        if not image.startswith('sha256:') or len(image)!=71:raise ValueError('immutable image ID required')
+        if type(image) is not str or not image.startswith('sha256:') or len(image)!=71:raise ValueError('immutable image ID required')
+    return config
+
+def load_config():
+    config=validate_config(host_config.read_boot_config(CONFIG))
+    # Device-policy pin (identity.serial) preflight before any carrier side effect. A standby
+    # host may have no policy at all; a present one (even a symlink) must be valid. The
+    # hardware path re-loads it in Boot.create via device_environment.
+    if audio_device.HOST_POLICY.is_symlink() or audio_device.HOST_POLICY.exists():
+        audio_device.load_policy(audio_device.HOST_POLICY)
+    for image in config['images'].values():
         if docker('image','inspect','--format','{{.Id}}',image).strip()!=image:raise PermissionError('local exact image unavailable; no pull fallback')
     config['compose']=[str(frozen_file(x)) for x in config['compose']]
     config['environment']=str(frozen_file(config['environment']))
@@ -148,7 +159,7 @@ def main():
     receipt=root/('generation-'+str(time.time_ns()))
     c=Carrier(receipt)
     try:
-        c.start(config['hook']);transaction=Boot(c,config)
+        c.start(config['hook'],host_config.carrier_link(config));transaction=Boot(c,config)
         network=transaction.create();transaction.start(network)
         from .audio_receiver import ReceiverEndpoint,advertised_pairing,pairing_instances,verify_pairing_instances
         receiver=ReceiverEndpoint(config['receiver_binary_sha256']);observed=None;deadline=time.monotonic()+60

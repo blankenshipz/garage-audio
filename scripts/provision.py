@@ -17,7 +17,7 @@ import tempfile
 
 CAM_SHA='55f5ec2ed80fcc79a543672f9f89ace4557d290d80584ef31ee0442111bd0b11'
 ALSA_SHA='96e20cf5c9095ef54ba46fccffea5c01cf2de17a1012c5683a67e43504a6d726'
-CODE={'garage_audio/'+name+'.py' for name in ['__init__','broker','control','daemon','hardware','ipc','producer','profile','human_authority','human_playback','playback_lease','speaker_realm','speaker_controller','ma_bridge','ma_reference','connect_port','spotify_socket_guard']}
+CODE={'garage_audio/'+name+'.py' for name in ['__init__','broker','control','daemon','hardware','ipc','producer','profile','human_authority','human_playback','playback_lease','speaker_realm','speaker_controller','ma_bridge','ma_reference','host_config','connect_port','spotify_socket_guard']}
 ASSETS=CODE|{'scripts/dsp-daemon','scripts/policy-entry.py','scripts/admin-dac-rollback','scripts/human-playback','scripts/human-playback-entry.py','scripts/speaker-entry.py','scripts/prepare-spotify-connect.py','docs/spotify-only-quickstart.md','config/system/garage-audio-dsp.service','config/system/garage-speakers.service','camilla.tar.gz','libasound.deb'}
 
 def digest(path):
@@ -76,6 +76,7 @@ def run(args):
     info=self_path.stat()
     if info.st_uid!=0 or info.st_mode&0o022 or self_path.is_symlink():raise PermissionError('bootstrap is not trusted root-owned snapshot')
     if not re.fullmatch('[0-9a-f]{4}',args.vendor) or not re.fullmatch('[0-9a-f]{4}',args.product):raise ValueError('verified lowercase USB identifiers required')
+    if not re.fullmatch('[a-z_][a-z0-9_-]{0,31}',args.admin_user or '') or args.admin_user=='root':raise ValueError('explicit non-root --admin-user account required')
     if not re.fullmatch('[A-Za-z0-9_.:-]+',args.serial) or not re.fullmatch('[A-Za-z0-9_]+',args.card) or not 0<=args.pcm<=15:raise ValueError('verified serial/ALSA identity required')
     if args.pcm!=0 or args.playback_channels not in (12,16,20) or args.playback_format not in ('S24_3LE','S32_LE'):
         raise ValueError('reviewed PCM0 playback capability policy required')
@@ -98,8 +99,8 @@ def run(args):
         for group in ['garage-stream','garage-dac','garage-control']:command('groupadd','-f',group)
         if subprocess.run(['id','garage-dsp'],capture_output=True).returncode:
             command('useradd','--system','--no-create-home','--home-dir','/nonexistent','--shell','/usr/sbin/nologin','--gid','garage-stream','garage-dsp')
-        command('usermod','-aG','garage-control','garage-dsp');command('usermod','-aG','garage-stream,garage-control','zach')
-        if 'audio' in subprocess.check_output(['id','-nG','zach'],text=True).split():raise ValueError('review existing application audio group before provisioning')
+        command('usermod','-aG','garage-control','garage-dsp');command('usermod','-aG','garage-stream,garage-control',args.admin_user)
+        if 'audio' in subprocess.check_output(['id','-nG',args.admin_user],text=True).split():raise ValueError('review existing application audio group before provisioning')
         allowed={'garage-stream','garage-control'}
         if not set(subprocess.check_output(['id','-nG','garage-dsp'],text=True).split())<=allowed:raise ValueError('unexpected DSP groups')
         target=Path('/usr/local/libexec/garage-audio');target.mkdir(parents=True,exist_ok=True)
@@ -116,7 +117,7 @@ def run(args):
                 'camilladsp==4.0.0','PyYAML==6.0.3','websocket-client==1.9.0')
         config=Path('/etc/garage-audio');config.mkdir(exist_ok=True)
         identity={'model':'UMC1820','vendor':args.vendor,'product':args.product,'serial':args.serial,'alsa_card':args.card,'pcm':args.pcm,
-                  'admin_uid':int(subprocess.check_output(['id','-u','zach'],text=True))}
+                  'admin_uid':int(subprocess.check_output(['id','-u',args.admin_user],text=True))}
         (config/'identity.json').write_text(json.dumps(identity));os.chmod(config/'identity.json',0o644)
         capabilities={'identity':{k:v for k,v in identity.items() if k!='admin_uid'},
                       'channels':args.playback_channels,'format':args.playback_format,'samplerate':48000}
@@ -144,6 +145,7 @@ if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--bundle',required=True);p.add_argument('--sha256',required=True)
     for field in ['vendor','product','serial','card']:p.add_argument('--'+field,required=True)
     p.add_argument('--pcm',type=int,required=True)
+    p.add_argument('--admin-user',required=True,help='application/admin Linux account (<your-user>)')
     p.add_argument('--playback-channels',type=int,choices=(12,16,20),default=20)
     p.add_argument('--playback-format',choices=('S24_3LE','S32_LE'),default='S32_LE')
     run(p.parse_args())

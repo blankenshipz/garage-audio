@@ -14,7 +14,7 @@ second login system, pairing codes, dashboard lock or acoustic prerequisite.
 
 ## Phone journey
 
-Open Music Assistant at http://192.168.68.74:8095 using the existing MA sign-in.
+Open Music Assistant at http://192.0.2.10:8095 using the existing MA sign-in.
 In Settings → Plugins, add **Garage Speakers control** if not already listed,
 then open it. Choose 1/2/4 hours (default 2). Fosi's physical knob is the primary
 volume control. The new line profile has unity master gain and a single −6 dB
@@ -38,7 +38,7 @@ fixed unity master. Stop/off/idle after first Play closes DAC/capture and ends c
 while persistent MA registration and the queue remain. Before first Play, a newly
 approved session may wait quietly at most ten minutes. Unknown transport fails
 closed; idle is never guessed to mean Pause. Explicit Stop output is always available
-at http://192.168.68.74:8098 and does not require new consent.
+at http://192.0.2.10:8098 and does not require new consent.
 
 The optional first-speaker-check actions remain separate: −60 dB, 120 seconds,
 OUT3/4 only. They are not a recurring normal Play gate or acoustic verification.
@@ -85,7 +85,7 @@ Pause/initial-idle also have independently checked ten-minute maxima.
 
 `ma_reference.py` polls exactly `garage-audio-music-assistant-1` via the existing root
 administrative Docker trust boundary. Production accepts only projectgarage-audio,
-servicemusic-assistant/container1, working directory/home/zach/garage-audio, the
+servicemusic-assistant/container1, working directory `<install-root>` (compiled into `ma_reference.py`), the
 existing pinned MA2.10.5 image28023f8c, exact existing MA UID1000:1000 and
 Python3.14 executable/argv hashes, unchanged
 MA data bind and exact read-only provider/socket binds. Source and metadata checks

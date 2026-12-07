@@ -16,6 +16,7 @@ import uuid
 import threading
 import fcntl
 import stat
+from .host_config import validate_interface, validate_mac
 
 
 def docker(*args, timeout=4):
@@ -235,7 +236,8 @@ def guard_main(registry):
         time.sleep(.2)
 
 IMAGE = 'sha256:ece60bd70b5dbfe21d20254988c25485d9b1229d24c44955e9ab52b663865d7a'
-MAC = '02:ad:ed:29:02:01'
+# The macvlan parent interface and the carrier MAC are per-install values from the root
+# boot configuration (host_config.carrier_link); nothing here defaults or discovers them.
 MAC_RELEASE_WAIT = 20  # seconds for a stopped prior carrier's namespace to be released
 
 
@@ -270,6 +272,7 @@ class Carrier:
         self.dependents = []
         self.guard = self.client = self.capture = None
         self.id = self.peer = None
+        self.parent = self.mac = None  # set and validated by start()
         self.registry = self.receipt/'registry.json'
         self.closed = False
         # Watcher -> driver hand-off (see watch_guard / await_guard_verdict).
@@ -286,14 +289,14 @@ class Carrier:
         """Namespaces other than this carrier's that still own the dedicated MAC: host links,
         running containers, and Docker sandboxes not yet released (stopped containers)."""
         holders = []
-        if any(x.get('address') == MAC for x in json.loads(run('ip', '-j', 'link'))):
+        if any(x.get('address') == self.mac for x in json.loads(run('ip', '-j', 'link'))):
             holders.append('host')
         # Parent links do not list interfaces inside other Docker namespaces.
         for identity in docker('ps', '-q').split():
             pid = int(docker('inspect', '--format', '{{.State.Pid}}', identity).strip())
             if not pid or os.stat(f'/proc/{pid}/ns/net').st_ino == self.inode:
                 continue
-            if any(x.get('address') == MAC for x in json.loads(run('nsenter', '-t', str(pid), '-n', 'ip', '-j', 'link'))):
+            if any(x.get('address') == self.mac for x in json.loads(run('nsenter', '-t', str(pid), '-n', 'ip', '-j', 'link'))):
                 holders.append(identity)
         netns = Path('/run/docker/netns')
         for entry in (sorted(netns.iterdir()) if netns.is_dir() else ()):
@@ -304,7 +307,7 @@ class Carrier:
                                                            text=True, timeout=2, stderr=subprocess.DEVNULL))
             except (OSError, ValueError, subprocess.SubprocessError):
                 continue  # sandbox released mid-scan
-            if any(x.get('address') == MAC for x in links):
+            if any(x.get('address') == self.mac for x in links):
                 holders.append(entry.name)
         return holders
 
@@ -315,7 +318,11 @@ class Carrier:
             '--pids-limit', '96', '--entrypoint', entry[0], *volumes, *extra, image, *entry[1:]).strip()
         return identity
 
-    def start(self, hook):
+    def start(self, hook, link):
+        """link: (parent_interface, carrier_mac) from the root boot configuration."""
+        # Validated before any container, namespace or link exists; no default, no discovery.
+        parent, mac = link
+        self.parent, self.mac = validate_interface(parent), validate_mac(mac)
         hook=Path(hook).resolve()
         if not hook.is_file() or not os.access(hook,os.X_OK):
             raise PermissionError('executable immutable DHCP hook required before namespace creation')
@@ -334,8 +341,8 @@ class Carrier:
             if time.monotonic() > deadline:
                 raise RuntimeError('dedicated carrier MAC still owned after bounded wait: '+','.join(holders))
             time.sleep(.25)
-        run('ip', 'link', 'add', 'link', 'enp2s0', 'name', 'ga-lan', 'netns', str(self.pid),
-            'address', MAC, 'type', 'macvlan', 'mode', 'bridge')
+        run('ip', 'link', 'add', 'link', self.parent, 'name', 'ga-lan', 'netns', str(self.pid),
+            'address', self.mac, 'type', 'macvlan', 'mode', 'bridge')
         self.ns('sysctl', '-q', '-w', 'net.ipv6.conf.all.disable_ipv6=1')
         self.ns('sysctl', '-q', '-w', 'net.ipv6.conf.default.disable_ipv6=1')
         # Atomic namespace-only firewall installed BEFORE DHCP or application start.
@@ -378,7 +385,7 @@ class Carrier:
                 time.sleep(.5)
         self.capture = subprocess.Popen(['nsenter', '-t', str(self.pid), '-n', 'tcpdump',
             '-i', 'ga-lan', '-n', '-e', '-vvv', '-l',
-            '(udp port 67 or udp port 68) and ether host '+MAC],
+            '(udp port 67 or udp port 68) and ether host '+self.mac],
             stdout=(self.receipt/'dhcp-packets.txt').open('w'),
             stderr=(self.receipt/'capture.stderr').open('w'))
         time.sleep(.2)

@@ -193,7 +193,7 @@ unit, and the existing external-normal-r20 driver. Reuse installed unaffected
 modules, images, Compose inputs, device policy, retained provider state and secret
 references. Do not rebuild or deploy unrelated calibration/UI sources.
 
-On garage-server, require sufficient disk capacity, no competing lifecycle and
+On the audio host, require sufficient disk capacity, no competing lifecycle and
 the sound-risk prerequisite above. Stop only `garage-audio-network.service` (and
 its lifecycle-owned enrollment helpers); verify prior containers stopped. Stage
 the three host modules into `/usr/local/libexec/garage-audio-network/garage_audio/`

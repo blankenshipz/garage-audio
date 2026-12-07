@@ -1,9 +1,11 @@
 // Actual headless browser; isolated HTTP + synthetic native backend, not phone.
+// Env: GARAGE_BROWSER_EXECUTABLE=<path to Playwright chromium headless shell>; GARAGE_TEST_HOST=<user>@<audio-host>; GARAGE_REMOTE_ROOT=<install-root on audio host>
+if(!process.env.GARAGE_BROWSER_EXECUTABLE||!process.env.GARAGE_TEST_HOST||!process.env.GARAGE_REMOTE_ROOT){console.log('SKIP: set GARAGE_BROWSER_EXECUTABLE, GARAGE_TEST_HOST, GARAGE_REMOTE_ROOT (see top of file)');process.exit(0);}
 const {chromium}=require('/private/tmp/opencode/garage-ux22-runner/node_modules/playwright');
 const {execFileSync}=require('node:child_process');
 const assert=require('node:assert/strict');
 async function main(){
- const browser=await chromium.launch({headless:true,executablePath:'/Users/zach/Library/Caches/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-mac-x64/chrome-headless-shell'});
+ const browser=await chromium.launch({headless:true,executablePath:process.env.GARAGE_BROWSER_EXECUTABLE});
  try {
   for(const width of [390,1280]){
    const context=await browser.newContext({viewport:{width,height:900}}),page=await context.newPage();
@@ -19,8 +21,8 @@ async function main(){
    assert.equal(await page.locator('#speakers-enable').isDisabled(),true);
    const code=await page.locator('#speakers-code').textContent();
    // This socket is owned by the isolated fixture UID, never production root.
-   execFileSync('ssh',['-o','BatchMode=yes','zach@192.168.68.74',
-    `cd ${process.env.GARAGE_BROWSER_SOURCE} && /home/zach/garage-audio/venv/bin/python -c 'from garage_audio.speaker_controller import request; from pathlib import Path; request({"cmd":"pair","code":"${code}"},Path("${process.env.GARAGE_BROWSER_FIXTURE}/pair.sock"))'`]);
+   execFileSync('ssh',['-o','BatchMode=yes',process.env.GARAGE_TEST_HOST,
+    `cd ${process.env.GARAGE_BROWSER_SOURCE} && ${process.env.GARAGE_REMOTE_ROOT}/venv/bin/python -c 'from garage_audio.speaker_controller import request; from pathlib import Path; request({"cmd":"pair","code":"${code}"},Path("${process.env.GARAGE_BROWSER_FIXTURE}/pair.sock"))'`]);
    await page.waitForFunction(()=>!document.querySelector('#speakers-enable').disabled);
    await page.locator('#speakers-enable').click();
    await page.waitForFunction(()=>document.querySelector('#speakers-status').textContent.startsWith('Playback enabled'));

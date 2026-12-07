@@ -85,6 +85,7 @@
     "scripts/apply-ma-volume-patch.py",
     "scripts/audio-runtime-inventory.py",
     "garage_audio/audio_boot.py",
+    "garage_audio/host_config.py",
     "garage_audio/audio_boot_wait.py",
     "garage_audio/audio_receiver.py",
     "garage_audio/audio_zero_check.py",

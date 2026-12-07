@@ -7,10 +7,17 @@ root sound marker absent until parent's pending physical-Fosi confirmation.
 import argparse,hashlib,json,os,shutil,subprocess,tarfile,tempfile,time
 from pathlib import Path
 
-ROOT=Path('/usr/local/libexec/garage-audio');HOST=Path('/home/zach/garage-audio')
+ROOT=Path('/usr/local/libexec/garage-audio');HOST=None # set from GARAGE_INSTALL_ROOT in main()
+def install_root():
+    """Live install root from GARAGE_INSTALL_ROOT; no built-in host default."""
+    value=os.environ.get('GARAGE_INSTALL_ROOT','')
+    if not value.startswith('/') or '..' in value.split('/'):
+        raise SystemExit('Set GARAGE_INSTALL_ROOT to the absolute live install root (e.g. /srv/garage-audio); sudo needs: sudo GARAGE_INSTALL_ROOT=... ')
+    return Path(value)
 def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 def inventory():return {str(p.relative_to(ROOT)):sha(p) for p in ROOT.rglob('*') if p.is_file() and '__pycache__' not in p.parts and p.suffix!='.pyc'}
 def main():
+    global HOST;HOST=install_root()
     parser=argparse.ArgumentParser();parser.add_argument('--candidate',type=Path,required=True);parser.add_argument('--sha256',required=True);parser.add_argument('--dashboard-image',required=True);args=parser.parse_args()
     assert os.geteuid()==0
     directory=args.candidate;manifest=json.loads((directory/'frozen-candidate.json').read_text());archive=directory/'connect-scoped-overlay.tar'
@@ -26,7 +33,7 @@ def main():
         nonlocal step
         step+=1
         with (logs/f'{step:03}.stdout').open('xb') as out,(logs/f'{step:03}.stderr').open('xb') as err:
-            result=subprocess.run(argv,stdout=out,stderr=err,timeout=timeout,env={**os.environ,'PYTHONPATH':str(ROOT),'DASHBOARD_IMAGE':args.dashboard_image})
+            result=subprocess.run(argv,stdout=out,stderr=err,timeout=timeout,env={**os.environ,'PYTHONPATH':str(ROOT),'DASHBOARD_IMAGE':args.dashboard_image,'GARAGE_MA_STATE_DIR':str(HOST/'state/ma')})
         (logs/f'{step:03}.exit').write_text(str(result.returncode));result.check_returncode();return (logs/f'{step:03}.stdout').read_bytes()
     def inspect(name):return json.loads(subprocess.check_output(['docker','inspect',name],timeout=10,stderr=subprocess.DEVNULL))[0] # never log environment/credentials
     ma=inspect('garage-audio-music-assistant-1');dashboard=inspect('garage-audio-dashboard')

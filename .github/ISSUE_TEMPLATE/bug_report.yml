@@ -1,0 +1,127 @@
+name: Bug report
+description: Something does not behave as the documentation or the code says it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting. Please read this first.
+
+        * **Security problems do not go here.** Use the repository's Security tab ("Report a vulnerability"). See SECURITY.md.
+        * Garage Audio has been run on one installation. A report that the install or porting procedure stopped at a certain step is welcome: say so in the first field.
+        * **Redact before you paste:** LAN and public IP addresses, MAC addresses, host names, user names and home paths, USB serial numbers, account names, and anything that looks like a token. Never attach token files, `.env` files, `lease.json`, `generation.env` or Music Assistant settings.
+        * The troubleshooting guide lists common causes: docs/guides/troubleshooting.md
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part?
+      options:
+        - Tests or development setup (no hardware)
+        - Ops MCP server (garage_audio.ops_mcp)
+        - Dashboard or web UI
+        - Dashboard MCP server (scripts/dashboard-mcp)
+        - Full Docker stack on real hardware (owner, guard, containers)
+        - Install or porting procedure
+        - Native generation (legacy)
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `git rev-parse --short HEAD`, or the release tag.
+      placeholder: "v0.1.0 or a commit id"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the exact command you ran and the exact message you got.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The shortest sequence that shows the problem. If a synthetic test shows it, name the test file.
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Leave out what does not apply.
+      value: |
+        - Distribution and kernel (`uname -sr`):
+        - Python (`python3 --version`):
+        - Node.js, for web tests (`node --version`):
+        - Docker Engine (`docker version --format '{{.Server.Version}}'`):
+        - Docker Compose (`docker compose version`):
+        - Audio interface model:
+        - Compiled-in values I changed (see docs/operations/porting.md), without the values themselves:
+    validations:
+      required: false
+  - type: textarea
+    id: recovery-status
+    attributes:
+      label: Recovery status (full stack only)
+      description: |
+        On the audio host, run the read-only status command and paste its output after redacting it:
+
+        `sudo python3 -B -m garage_audio.audio_recovery status --root /var/lib/garage-audio-network --json`
+
+        It must run where the `garage_audio` package is importable (from a checkout: `PYTHONPATH=<checkout>`). The output contains a state directory path and a generation id, and no credentials.
+      render: json
+    validations:
+      required: false
+  - type: textarea
+    id: unit-and-containers
+    attributes:
+      label: Unit, containers and log (full stack only)
+      description: |
+        Redacted output of:
+
+        `systemctl status garage-audio-network.service --no-pager`
+        `systemctl show garage-audio-network.service -p Restart -p RestartForceExitStatus -p StartLimitBurst -p ExecStart`
+        `docker ps --all --filter label=garage.audio.generation --format '{{.Names}} {{.Status}}'`
+        `journalctl -u garage-audio-network.service -n 200 --no-pager`
+
+        and, from the newest `generation-*` directory: `driver-failure.json`, `guard-failure.json`, `authority/revoked.json`.
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: ops-config
+    attributes:
+      label: Ops MCP configuration check (ops MCP only)
+      description: |
+        Output of `python -m garage_audio.ops_mcp --config <your config> --check-config`. It prints the effective configuration without secrets. Redact paths, URLs and host names you would rather not publish.
+      render: json
+    validations:
+      required: false
+  - type: dropdown
+    id: sound
+    attributes:
+      label: Was unexpected sound involved?
+      description: Sound that started by itself, or was louder than expected, is treated as a safety problem.
+      options:
+        - "No"
+        - "Yes"
+        - "Not applicable"
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I removed addresses, host names, user names, serial numbers and tokens from everything I pasted.
+          required: true
+        - label: This is not a security vulnerability (those go through the Security tab).
+          required: true

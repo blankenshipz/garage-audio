@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/blankenshipz/garage-audio/security/advisories/new
+    about: Report vulnerabilities privately. Do not open a public issue. See SECURITY.md.
+  - name: Troubleshooting guide
+    url: https://github.com/blankenshipz/garage-audio/blob/main/docs/guides/troubleshooting.md
+    about: Symptoms, causes and fixes, and what to collect for a report.
+  - name: Documentation index and open questions
+    url: https://github.com/blankenshipz/garage-audio/blob/main/docs/README.md
+    about: Which documents are guides and which are historical records, and what is still undecided.

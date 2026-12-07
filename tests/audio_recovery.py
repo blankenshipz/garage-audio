@@ -9,6 +9,9 @@ from garage_audio import audio_network as network
 spec=importlib.util.spec_from_file_location('lifecycle',Path(__file__).parents[1]/'scripts/audio-lifecycle.py')
 lifecycle=importlib.util.module_from_spec(spec);spec.loader.exec_module(lifecycle)
 
+# Clearly synthetic per-install carrier pins (parent NIC, locally administered MAC).
+LINK=('synth0','02:00:00:00:00:01')
+
 class Recovery(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
@@ -146,7 +149,7 @@ class Lifecycle(unittest.TestCase):
   original=lifecycle.atomic
   patch.object(lifecycle,'atomic',side_effect=lambda path,value,**kw:None if str(path).startswith('/etc/') else original(path,value,**kw)).start()
   patch.object(recovery,'docker',side_effect=docker).start()
-  config={'hook':'fixture','receiver_binary_sha256':'0'*64}
+  config={'hook':'fixture','receiver_binary_sha256':'0'*64,'parent_interface':'synth0','carrier_mac':'02:00:00:00:00:01'}
   return lambda:lifecycle.generation(config,stop,root,ready),events
  def test_ready_callback_requires_stable_receiver_and_follows_preadmission(self):
   admitted=[]
@@ -333,17 +336,19 @@ class CarrierMacRelease(unittest.TestCase):
   return c,hook,events
  def test_waits_for_prior_namespace_then_retries_link_up(self):
   c,hook,events=self.carrier([['old-sandbox'],['old-sandbox'],[],[],[]],2)
-  with patch.object(network.time,'monotonic',return_value=0),self.assertRaises(StopIteration):c.start(hook)
-  add=[i for i,x in enumerate(events) if x[:3]==('ip','link','add')];up=[i for i,x in enumerate(events) if x[-2:]==('ga-lan','up')]
+  with patch.object(network.time,'monotonic',return_value=0),self.assertRaises(StopIteration):c.start(hook,LINK)
+  add=[i for i,x in enumerate(events) if x[:3]==('ip','link','add')]
+  self.assertEqual(events[add[0]][3:5],('link','synth0'));self.assertEqual(events[add[0]][events[add[0]].index('address')+1],'02:00:00:00:00:01')
+  up=[i for i,x in enumerate(events) if x[-2:]==('ga-lan','up')]
   self.assertEqual((len(add),len(up)),(1,3));self.assertLess(events.index('nft'),up[0])
  def test_foreign_holder_fails_after_bounded_wait_without_macvlan(self):
   c,hook,events=self.carrier([['host']]*3,0)
   clock=iter([0,0,5,network.MAC_RELEASE_WAIT+1])
   with patch.object(network.time,'monotonic',side_effect=lambda:next(clock)):
-   with self.assertRaisesRegex(RuntimeError,'still owned after bounded wait: host'):c.start(hook)
+   with self.assertRaisesRegex(RuntimeError,'still owned after bounded wait: host'):c.start(hook,LINK)
   self.assertFalse(any(x[:3]==('ip','link','add') for x in events))
  def test_link_up_failure_with_visible_holder_is_not_retried(self):
   c,hook,events=self.carrier([[],['other']],1)
-  with patch.object(network.time,'monotonic',return_value=0),self.assertRaises(subprocess.CalledProcessError):c.start(hook)
+  with patch.object(network.time,'monotonic',return_value=0),self.assertRaises(subprocess.CalledProcessError):c.start(hook,LINK)
 
 if __name__=='__main__':unittest.main()

@@ -11,8 +11,8 @@ Entrypoints are `garage_audio.webserver` and `garage_audio.mcp_server`;
 `GARAGE_APP_STATE`, `GARAGE_APP_TOKEN_FILE` and `GARAGE_APP_URL` match current code.
 `GARAGE_APP_BIND=0.0.0.0` enables the explicitly supported container bind option;
 published access is restricted to loopback and the explicitly authorized private
-LAN IPv4 address `192.168.68.74`, both port8098. Accepted Host/Origin authorities
-must exactly match `127.0.0.1:8098`, `localhost:8098`, or `192.168.68.74:8098`. The
+LAN IPv4 address `192.0.2.10`, both port8098. Accepted Host/Origin authorities
+must exactly match `127.0.0.1:8098`, `localhost:8098`, or `192.0.2.10:8098`. The
 MA adapter honors `MA_URL` for service-network access. Do not pass
 `--contract-confirmed` until final app tests/review, exact LAN authority support,
 and MCP dependency lock complete. Never substitute wildcard CORS/hosts or bind the
@@ -41,16 +41,16 @@ The script builds before activating; changes only the dedicated dashboard servic
 never restarts MA/scanner or installs native audio. Build/activation receipts stay
 in the private receipt directory. Base image must be digest-pinned; built image ID
 and candidate digest are recorded. Release paths are content-addressed under
-`/home/zach/garage-audio/dashboard-releases/`.
+`<install-root>/dashboard-releases/`.
 
 ## Access and state
 
 ```sh
-ssh -N -L 8098:127.0.0.1:8098 zach@192.168.68.74
+ssh -N -L 8098:127.0.0.1:8098 <user>@<audio-host>
 sh scripts/dashboard-status
 ```
 
-For a phone on the same trusted home Wi-Fi, open **`http://192.168.68.74:8098`**;
+For a phone on the same trusted home Wi-Fi, open **`http://192.0.2.10:8098`**;
 no phone SSH tunnel is required. Local tunneled access remains
 `http://127.0.0.1:8098`, and MCP still uses its loopback HTTP route inside the container.
 LAN HTTP is **not encrypted**: tokens/cookies can be observed by a malicious LAN
@@ -58,7 +58,7 @@ participant. Use only the trusted home LAN; prefer the SSH tunnel where practica
 Do not forward this port publicly or use untrusted/guest Wi-Fi.
 
 Explicit user-authorized trusted-LAN mode is selected by
-`GARAGE_TRUSTED_LAN_AUTHORITY=192.168.68.74:8098` in this project's Compose.
+`GARAGE_TRUSTED_LAN_AUTHORITY=192.0.2.10:8098` in this project's Compose.
 Only that exact accepted private LAN authority auto-provisions an ordinary
 automation-level HttpOnly session on GET `/api/session`. The UI has no lock,
 token, phone-access request or dashboard pairing ceremony. Anyone on the home LAN
@@ -73,7 +73,7 @@ token files remain untouched for supported MCP; token login is retained below.
 
 Authentication must use the app's confirmed login
 workflow, not a token in a URL. The server generates a private 0600 token file at
-`/home/zach/garage-audio/state/dashboard/auth/dashboard-token`; this is a credential
+`<install-root>/state/dashboard/auth/dashboard-token`; this is a credential
 reference, never a value to paste into journals, logs, source or agent prompts.
 Human browser credential entry requires a secure user-owned handoff; an automation
 agent must not print the token to obtain it. Authorized Playwright verification can
@@ -88,8 +88,8 @@ On your own Mac terminal, copy the existing private token directly to clipboard
 without printing it to terminal/chat/logs (not an agent command to expose a value):
 
 ```sh
-ssh -T -o BatchMode=yes zach@192.168.68.74 \
-  'head -n 1 /home/zach/garage-audio/state/dashboard/auth/dashboard-token' | pbcopy
+ssh -T -o BatchMode=yes <user>@<audio-host> \
+  'head -n 1 <install-root>/state/dashboard/auth/dashboard-token' | pbcopy
 ```
 
 Paste into the dashboard password field using your secure user-owned device handoff.

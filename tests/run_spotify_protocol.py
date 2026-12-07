@@ -13,16 +13,22 @@ import shlex
 import subprocess
 import sys
 import tarfile
+if not os.environ.get('GARAGE_TEST_HOST'):
+    print('SKIP: live SSH protocol check; set GARAGE_TEST_HOST=<user>@<audio-host>');raise SystemExit(0)
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 SOURCE=Path(__file__).resolve().parents[1]
-HOST='zach@192.168.68.74'
+HOST=os.environ['GARAGE_TEST_HOST']
 APP_IMAGE='sha256:44038332e66f37ddca6a49e049a9c818e3392c06b8f073e29cedaed3e28b82f6'
 WORKER_IMAGE='sha256:ece60bd70b5dbfe21d20254988c25485d9b1229d24c44955e9ab52b663865d7a'
 MA_IMAGE='ghcr.io/music-assistant/server:2.10.5@sha256:28023f8c0d96ca2496391f3218a6d70d7ef3ba84db846b3a3f3cd9ce7ef8aedc'
 P=Path(sys.argv[1]);NAME='gaudio-setup-'+P.name.rsplit('.',1)[-1]
-REMOTE='/home/zach/.local/state/garage-audio-checks/'+NAME
+# Absolute path on the audio host (default: the SSH user's ~/.local/state).
+REMOTE=os.environ.get('GARAGE_TEST_REMOTE_STATE','')
+if not REMOTE.startswith('/'):
+    print('SKIP: set GARAGE_TEST_REMOTE_STATE to an absolute writable directory on the audio host, e.g. /home/<user>/.local/state/garage-audio-checks');raise SystemExit(0)
+REMOTE=REMOTE.rstrip('/')+'/'+NAME
 APP=NAME+'-app';WORKER=NAME+'-file';MA=NAME+'-ma'
 started=[]
 

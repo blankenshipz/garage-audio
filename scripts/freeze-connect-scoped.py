@@ -6,12 +6,19 @@ reviewed nonsensitive source; outputs/pins/diff are external private artifacts.
 import argparse,difflib,hashlib,io,json,os,shutil,subprocess,tarfile,tempfile
 from pathlib import Path
 
-ROOT=Path('/usr/local/libexec/garage-audio');HOST=Path('/home/zach/garage-audio')
-CODE=('broker','playback_lease','speaker_controller','ma_bridge','ma_reference','connect_port','spotify_socket_guard')
+ROOT=Path('/usr/local/libexec/garage-audio');HOST=None # set from GARAGE_INSTALL_ROOT in main()
+def install_root():
+    """Live install root from GARAGE_INSTALL_ROOT; no built-in host default."""
+    value=os.environ.get('GARAGE_INSTALL_ROOT','')
+    if not value.startswith('/') or '..' in value.split('/'):
+        raise SystemExit('Set GARAGE_INSTALL_ROOT to the absolute live install root (e.g. /srv/garage-audio); sudo needs: sudo GARAGE_INSTALL_ROOT=... ')
+    return Path(value)
+CODE=('broker','playback_lease','speaker_controller','ma_bridge','ma_reference','host_config','connect_port','spotify_socket_guard')
 PROVIDER=('__init__.py','client.py','manifest.json','connect_authority.py','connect_adapter.py','connect_runtime.py')
 def sha(raw):return hashlib.sha256(raw).hexdigest()
 def inventory():return {str(p.relative_to(ROOT)):sha(p.read_bytes()) for p in ROOT.rglob('*') if p.is_file() and '__pycache__' not in p.parts and p.suffix!='.pyc'}
 def main():
+    global HOST;HOST=install_root()
     parser=argparse.ArgumentParser();parser.add_argument('--archive',type=Path,required=True);parser.add_argument('--sha256',required=True);parser.add_argument('--prior-candidate',type=Path);args=parser.parse_args()
     assert os.geteuid()==0 and sha(args.archive.read_bytes())==args.sha256
     os.umask(0o077);output=Path(tempfile.mkdtemp(prefix='garage-connect-final-r20.',dir='/root'))

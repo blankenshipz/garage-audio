@@ -1,4 +1,9 @@
 """Real DHCP/Compose boot transaction and MA→PW→Camilla FILE; synthetic receiver/WAV."""
+def live_link():
+    # Live root fixture: parent NIC and carrier MAC come from the host's own root boot
+    # configuration (/etc/garage-audio/audio-boot.json), never from test constants.
+    from garage_audio.host_config import carrier_link, load_boot_pins
+    return carrier_link(load_boot_pins())
 import array,json,os,sys,time
 from pathlib import Path
 from garage_audio.audio_network import Carrier,IMAGE,docker,atomic
@@ -14,7 +19,7 @@ MA='sha256:28023f8c0d96ca2496391f3218a6d70d7ef3ba84db846b3a3f3cd9ce7ef8aedc'
 def journey(case):
  c=Carrier(root/case)
  try:
-  c.start(source/'scripts/bootstrap-audio-network.py')
+  c.start(source/'scripts/bootstrap-audio-network.py',live_link())
   c.ns('nft','add','element','inet','garage_audio','self_stream','{','18088','}')
   ipc=c.receipt/'ipc';ipc.mkdir(mode=0o711);evidence=c.receipt/'pcm';evidence.mkdir(mode=0o750);os.chown(evidence,1002,1003)
   for name,uid,gid,mode in [('pipewire',1001,1003,0o770),('events',1002,1001,0o710),('public',1002,1003,0o710)]:

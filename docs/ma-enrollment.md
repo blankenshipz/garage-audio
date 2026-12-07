@@ -17,8 +17,8 @@ stored privately for the garage app and observer. This trusted-LAN HTTP connecti
 is not encrypted. It does not accept Spotify/Soloist terms, start music, change
 volume, grant measurement authority or enable AI.”
 
-Deployment sets `GARAGE_APP_AUTHORITIES=192.168.68.74:8098` and
-`GARAGE_TRUSTED_LAN_AUTHORITY=192.168.68.74:8098` (plus any explicitly needed
+Deployment sets `GARAGE_APP_AUTHORITIES=192.0.2.10:8098` and
+`GARAGE_TRUSTED_LAN_AUTHORITY=192.0.2.10:8098` (plus any explicitly needed
 separate loopback authority in AUTHORITIES only). Enrollment requires that exact
 LAN authority; ordinary page rendering does not require an MA credential or an
 available installer. The app image can be deployed independently while audio
@@ -135,7 +135,8 @@ No caller endpoint/path/UID/scopes/user/command. Installer independently perform
 the same read-only MA authentication/scope/access validation using its root-owned
 fixed current-lease endpoint; it never logs in or creates tokens.
 
-Fixed publication root `/home/zach/garage-audio/state/ma-enrollment`, root-owned:
+Fixed publication root `<install-root>/state/ma-enrollment` (compiled into
+`garage_audio/ma_enrollment_installer.py` `ROOT`), root-owned:
 
 - `app/token`, UID1000:GID1000,0600,single regular link, no symlink;
 - `observer/token`, UID1001:GID1001,0600,single regular link, no symlink.

@@ -188,14 +188,14 @@ class Tests(unittest.TestCase):
         finally:server.shutdown();server.server_close();t.join()
 
     def test_private_lan_authority_configuration(self):
-        for authority in ('192.168.68.74:8098','127.0.0.1:8098','localhost:8098','10.0.0.1:18098','172.16.0.1:8098','172.31.255.254:65535'):
+        for authority in ('192.168.1.10:8098','127.0.0.1:8098','localhost:8098','10.0.0.1:18098','172.16.0.1:8098','172.31.255.254:65535'):
             validate_authority(authority)
-        for authority in ('*','*:8098','0.0.0.0:8098','8.8.8.8:8098','169.254.1.1:8098','100.64.0.1:8098','172.32.0.1:8098','127.0.0.2:8098','garage-server:8098','evil.example:8098','localhost.evil:8098','LOCALHOST:8098','user@192.168.68.74:8098','192.168.68.74:8098/path','192.168.68.74:8098?x=1','192.168.68.74:8098#x','http://192.168.68.74:8098','192.168.68.74','192.168.68.74:0','192.168.68.74:08098','192.168.68.74:65536','192.168.068.74:8098','192.168.68.999:8098','[::1]:8098','192.168.68.74:8098 ','192.168.68.74:8098\n'):
+        for authority in ('*','*:8098','0.0.0.0:8098','8.8.8.8:8098','169.254.1.1:8098','100.64.0.1:8098','172.32.0.1:8098','127.0.0.2:8098','audio-host:8098','evil.example:8098','localhost.evil:8098','LOCALHOST:8098','user@192.168.1.10:8098','192.168.1.10:8098/path','192.168.1.10:8098?x=1','192.168.1.10:8098#x','http://192.168.1.10:8098','192.168.1.10','192.168.1.10:0','192.168.1.10:08098','192.168.1.10:65536','192.168.068.74:8098','192.168.1.999:8098','[::1]:8098','192.168.1.10:8098 ','192.168.1.10:8098\n'):
             with self.subTest(authority=authority),self.assertRaises(ValueError):
                 Server(('127.0.0.1',0),self.app,'t'*32,self.tmp.name,[authority])
 
     def test_exact_lan_host_origin_guards(self):
-        lan='192.168.68.74:8098'
+        lan='192.168.1.10:8098'
         server=Server(('127.0.0.1',0),self.app,'t'*32,self.tmp.name,['127.0.0.1:8098','localhost:8098',lan])
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         def request(path,body=None,headers=None):
@@ -206,7 +206,7 @@ class Tests(unittest.TestCase):
             return status,data,cookie
         try:
             self.assertEqual(request('/api/status')[0],401)
-            for host in ('192.168.68.75:8098','192.168.68.74:8099','evil.example:8098'):
+            for host in ('192.168.1.11:8098','192.168.1.10:8099','evil.example:8098'):
                 self.assertEqual(request('/api/login',{'token':'t'*32},{'Host':host,'Origin':'http://'+host,'X-Forwarded-Host':lan,'X-Forwarded-Proto':'http'})[0],403)
             for origin in (None,'null','http://evil.example','http://localhost:8098','https://'+lan):
                 headers={} if origin is None else {'Origin':origin}

@@ -27,7 +27,7 @@ STACK_INPUTS = ('compose.yaml', 'compose.audio.yaml', 'compose.audio-hardware.ya
                 'Dockerfile.audio', 'config', 'scripts')
 RELEASE_INPUT_MANIFEST = 'config/docker-release-inputs.json'
 STACK_REQUIRED = ('garage_audio/audio_container.py', 'garage_audio/audio_observer.py',
-                  'garage_audio/audio_device.py', 'garage_audio/audio_child.py',
+                  'garage_audio/audio_device.py', 'garage_audio/host_config.py', 'garage_audio/audio_child.py',
                   'garage_audio/audio_public.py', 'config/audio-device-policy.json',
                   'config/pipewire.conf', 'config/asound.conf',
                   'config/wireplumber-container.lua', 'config/wireplumber-container-bluetooth.lua',
@@ -202,8 +202,13 @@ def deploy(args):
         raise SystemExit('Candidate digest mismatch')
     if not re.fullmatch(r'[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}', args.base_image or ''):
         raise SystemExit('--base-image must be an immutable registry digest')
+    if not args.host:
+        raise SystemExit('Set --host or GARAGE_HOST=<user>@<audio-host>')
+    root = args.remote_root or ''
+    if not re.fullmatch(r'/[a-zA-Z0-9_./-]*', root) or '..' in root.split('/'):
+        raise SystemExit('Set --remote-root or GARAGE_REMOTE_ROOT to the absolute install root on the audio host, e.g. /srv/garage-audio')
     host = args.host
-    remote = '/home/zach/garage-audio/dashboard-releases/' + candidate
+    remote = root.rstrip('/') + '/dashboard-releases/' + candidate
     ssh = ['ssh', '-o', 'BatchMode=yes', host]
     run(receipt, 'prepare', ssh + [f'umask 077; mkdir -p {remote}; test ! -e {remote}/candidate.tar'])
     run(receipt, 'upload', ['scp', '-q', str(receipt / 'candidate.tar'), host + ':' + remote + '/candidate.tar'])
@@ -211,7 +216,7 @@ def deploy(args):
     # Private auth/data are stable across releases. Token never enters archive/env/arguments.
     setup = '''import os,secrets
 from pathlib import Path
-p=Path('/home/zach/garage-audio/state/dashboard')
+p=Path(%r)
 for n in ('data','auth'):
  (p/n).mkdir(parents=True,exist_ok=True);os.chmod(p/n,0o700)
 t=p/'auth/dashboard-token'
@@ -221,7 +226,7 @@ except FileExistsError:
  assert t.is_file() and not t.is_symlink() and t.stat().st_mode & 0o777 == 0o600
 else:
  with os.fdopen(fd,'w') as f:f.write(secrets.token_urlsafe(32)+'\\n')
-'''
+''' % (root.rstrip('/') + '/state/dashboard')
     run(receipt, 'private-state', ssh + ["python3 -c " + __import__('shlex').quote(setup)])
     tag = 'garage-audio-dashboard:' + candidate
     run(receipt, 'build', ssh + [f'cd {remote} && docker build --build-arg BASE_IMAGE={args.base_image} -f Dockerfile.dashboard -t {tag} .'])
@@ -232,9 +237,15 @@ else:
     # Do not replace a listener owned by another service.
     check = "if docker container inspect garage-audio-dashboard >/dev/null 2>&1; then test \"$(docker inspect garage-audio-dashboard --format '{{index .Config.Labels \"com.docker.compose.project\"}}')\" = garage-audio-dashboard; else test -z \"$(ss -H -ltn 'sport = :8098')\"; fi"
     run(receipt, 'port-owner', ssh + [check])
-    command = f'cd {remote}; export DASHBOARD_IMAGE={image}; docker compose -p garage-audio-dashboard -f compose.dashboard.yaml config -q; docker compose -p garage-audio-dashboard -f compose.dashboard.yaml up -d --no-deps dashboard'
+    # compose.dashboard.yaml has no host defaults: GARAGE_LAN_IP etc. must come from an env file.
+    env_file = ''
+    if args.compose_env_file:
+        if not re.fullmatch(r'/[a-zA-Z0-9_./-]*', args.compose_env_file):
+            raise SystemExit('--compose-env-file must be an absolute remote path')
+        env_file = ' --env-file ' + args.compose_env_file
+    command = f'cd {remote}; export DASHBOARD_IMAGE={image}; docker compose -p garage-audio-dashboard{env_file} -f compose.dashboard.yaml config -q; docker compose -p garage-audio-dashboard{env_file} -f compose.dashboard.yaml up -d --no-deps dashboard'
     run(receipt, 'activate', ssh + ['set -eu; ' + command])
-    run(receipt, 'release-pointer', ssh + [release_pointer_command('/home/zach/garage-audio', remote, image)])
+    run(receipt, 'release-pointer', ssh + [release_pointer_command(root.rstrip('/'), remote, image)])
     print(json.dumps({'candidate': candidate, 'image': image, 'receipt': str(receipt)}))
 
 def main():
@@ -250,7 +261,9 @@ def main():
     p.add_argument('--docker-stack', action='store_true', help='Include MA/audio Compose, audio Dockerfile, host config and scripts; never deploy via this helper')
     p.add_argument('--release-inputs', action='store_true', help='Require reconciled patch/network/runtime owner manifests and immutable official base inputs; not approval to deploy')
     p.add_argument('--contract-confirmed', action='store_true')
-    p.add_argument('--host', default='zach@192.168.68.74')
+    p.add_argument('--host', default=os.environ.get('GARAGE_HOST'), help='SSH target <user>@<audio-host> (default: $GARAGE_HOST)')
+    p.add_argument('--compose-env-file', default=os.environ.get('GARAGE_REMOTE_ENV_FILE'), help='Remote .env with GARAGE_LAN_IP etc. for compose.dashboard.yaml (default: $GARAGE_REMOTE_ENV_FILE)')
+    p.add_argument('--remote-root', default=os.environ.get('GARAGE_REMOTE_ROOT'), help='Absolute install root on the audio host (default: $GARAGE_REMOTE_ROOT)')
     args = p.parse_args()
     os.umask(0o077)
     inventory(args) if args.inventory else freeze(args) if args.freeze else deploy(args)

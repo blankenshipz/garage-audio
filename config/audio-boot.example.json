@@ -1,0 +1,25 @@
+{
+  "project": "garage-audio-next",
+  "compose": [
+    {"path": "/opt/garage-audio/releases/<release>/compose.yaml", "sha256": "<sha256-of-that-file>"},
+    {"path": "/opt/garage-audio/releases/<release>/compose.dashboard.yaml", "sha256": "<sha256-of-that-file>"},
+    {"path": "/opt/garage-audio/releases/<release>/compose.audio.yaml", "sha256": "<sha256-of-that-file>"},
+    {"path": "/opt/garage-audio/releases/<release>/compose.audio-network.yaml", "sha256": "<sha256-of-that-file>"},
+    {"path": "/opt/garage-audio/releases/<release>/compose.audio-hardware.yaml", "sha256": "<sha256-of-that-file>"},
+    {"path": "/opt/garage-audio/releases/<release>/compose.audio-boot.yaml", "sha256": "<sha256-of-that-file>"}
+  ],
+  "environment": {"path": "/opt/garage-audio/releases/<release>/deployment.env", "sha256": "<sha256-of-that-file>"},
+  "hook": {"path": "/usr/local/libexec/garage-audio-network/dhcp-hook", "sha256": "<sha256-of-that-file>"},
+  "install_root": "<INSTALL_ROOT>",
+  "ma_settings": "<INSTALL_ROOT>/state/ma/settings.json",
+  "parent_interface": "<PARENT_INTERFACE>",
+  "carrier_mac": "<CARRIER_MAC>",
+  "receiver_binary_sha256": "<sha256-of-the-soloist-receiver-binary>",
+  "images": {
+    "audio-device": "sha256:<audio-image-id>",
+    "audio-transport": "sha256:<audio-image-id>",
+    "music-assistant": "sha256:<patched-music-assistant-image-id>",
+    "audio-observer": "sha256:<audio-image-id>",
+    "dashboard": "sha256:<dashboard-image-id>"
+  }
+}

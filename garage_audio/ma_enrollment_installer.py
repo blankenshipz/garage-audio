@@ -9,8 +9,11 @@ import socket
 import stat
 import struct
 from .ma_enrollment import MA,verify,token_valid,EnrollmentFailure
+from .host_config import validate_enrollment_root,validate_ma_endpoint
 
-ROOT='/home/zach/garage-audio/state/ma-enrollment'
+# The publication root is <install_root>/state/ma-enrollment. It is passed as --root by the
+# unit, whose ExecStart and ReadWritePaths are both substituted from the same validated
+# value by scripts/install-ma-enrollment.py (ProtectSystem=strict makes any mismatch fail).
 SOCKET='/run/garage-ma-enrollment/install.sock'
 TARGETS=(('app',1000),('observer',1001))
 ID=re.compile(r'[a-zA-Z0-9_-]{16,64}')
@@ -94,8 +97,8 @@ def authorize(connection,admission):
     process_identity(pid,admission)
 
 class Installer:
-    def __init__(self,root=ROOT,ma=None):
-        self.root=anchored(root,create=True)
+    def __init__(self,root,ma=None):
+        self.root=anchored(validate_enrollment_root(root),create=True)
         self.targets={}
         for name,uid in TARGETS:
             created=False
@@ -156,12 +159,13 @@ class Installer:
         # Both files just read/written under the same pinned root descriptors.
         return {'state':'ready','code':None,'enrollment_id':transaction['enrollment_id'],'scope_verified':True}
 
-def serve(config):
+def serve(config,root):
     if os.geteuid()!=0:raise PermissionError('root installer required')
+    validate_enrollment_root(root)
     # Endpoint is root-owned deployment input, NOT caller input, tied to current MA lease.
     endpoint=config['ma_endpoint']
-    if not re.fullmatch(r'http://(?:music-assistant|192\.168\.68\.[0-9]{1,3}):8095',endpoint):
-        raise ValueError('fixed MA endpoint required')
+    try:validate_ma_endpoint(endpoint)
+    except ValueError:raise ValueError('fixed MA endpoint required') from None
     admission=config['admission']
     os.umask(0o077)
     directory=anchored('/run/garage-ma-enrollment',create=True)
@@ -181,7 +185,7 @@ def serve(config):
     server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
     try:
         server.bind(SOCKET);os.chown(SOCKET,0,1000);os.chmod(SOCKET,0o660);server.listen(8)
-        worker=Installer(ma=MA(endpoint))
+        worker=Installer(root,ma=MA(endpoint))
         try:
             while True:
                 connection,_=server.accept()
@@ -207,10 +211,13 @@ def serve(config):
         finally:os.close(lock);os.close(directory)
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--config',required=True);args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--config',required=True)
+    parser.add_argument('--root',required=True,help='<install_root>/state/ma-enrollment (substituted into the unit)')
+    args=parser.parse_args()
+    validate_enrollment_root(args.root)
     parent=anchored(os.path.dirname(os.path.abspath(args.config)))
     try:config=json.loads(read(parent,os.path.basename(args.config),limit=131072))
     finally:os.close(parent)
-    serve(config)
+    serve(config,args.root)
 
 if __name__=='__main__':main()

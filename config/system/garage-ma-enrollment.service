@@ -11,11 +11,11 @@ Group=1000
 UMask=0077
 UnsetEnvironment=PYTHONPATH PYTHONHOME PYTHONSTARTUP
 WorkingDirectory=@BOOTSTRAP@
-ExecStart=/usr/bin/python3 -B -m garage_audio.ma_enrollment_installer --config /etc/garage-audio/ma-enrollment/admission.json
+ExecStart=/usr/bin/python3 -B -m garage_audio.ma_enrollment_installer --config /etc/garage-audio/ma-enrollment/admission.json --root @ENROLLMENT_ROOT@
 Restart=no
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/run/garage-ma-enrollment /home/zach/garage-audio/state/ma-enrollment
+ReadWritePaths=/run/garage-ma-enrollment @ENROLLMENT_ROOT@
 StandardOutput=null
 StandardError=journal
 

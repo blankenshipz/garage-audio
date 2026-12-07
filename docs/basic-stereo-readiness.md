@@ -58,7 +58,7 @@ authority. This is a useful quiet agent-first setup checkpoint, not playback.
 
 ## Smallest supported journey and remaining implementation
 
-1. **Phone on home Wi-Fi:** open `http://192.168.68.74:8095` directly.
+1. **Phone on home Wi-Fi:** open `http://192.0.2.10:8095` directly.
    Intent5 supersedes the earlier SSH onboarding instruction; no Mac/SSH is
    required. User creates the MA account and signs into Spotify, not the agent.
    Only off-host HTTP and websocket connectivity were observed in this worker;
@@ -113,7 +113,7 @@ Official MA docs were checked again; existing `docs/spotify.md` is accurate.
 
 ## LAN onboarding exposure checkpoint (intent5)
 
-Added only `192.168.68.74:8095:8095` to the existing MA service's persistent
+Added only `192.0.2.10:8095:8095` to the existing MA service's persistent
 `compose.yaml`; retained loopback8095, loopback8097 and localSlimproto3483.
 MA-only `docker compose -p garage-audio -f compose.yaml up -d --no-deps --pull never
 music-assistant` succeeded. Exact pinned image digest and bind mounts stayed the
@@ -130,7 +130,7 @@ only, not internet forwarding.
 
 Prior compose and complete recreate stdout/stderr/exit plus container before/
 after inventory are retained at
-`/home/zach/garage-audio/state/lan-ui-receipts/20261010T0247/`.
+`<install-root>/state/lan-ui-receipts/20261010T0247/`.
 Rollback: restore that directory's `compose.before.yaml` to the project
 `compose.yaml`, then run the same MA-only no-pull/no-deps compose command. Do not
 restore/clear MA data or user accounts during a port-binding rollback.
@@ -143,7 +143,7 @@ worker, opened, copied, replayed or exchanged.
 
 Supported MA2.10.5 setting is `core/webserver/values/base_url`. MA was stopped
 alone, the existing settings file backed up privately, and only that supported
-setting set to `http://192.168.68.74:8095`, then MA alone restarted. Its image,
+setting set to `http://192.0.2.10:8095`, then MA alone restarted. Its image,
 container ID, mounts and other containers stayed unchanged. Provider/player,
 server-identity and encryption-key values matched the prior file after restart;
 the worker did not modify the authentication database. No reset or vendor-code
@@ -165,7 +165,7 @@ stop MA alone, restore ONLY the previous base-url field from that backup into th
 latest settings file, then restart MA. Do not blindly restore the entire backup
 over any newly saved account/provider data.
 
-Phone retry: return to `http://192.168.68.74:8095`, reload the original MA settings
+Phone retry: return to `http://192.0.2.10:8095`, reload the original MA settings
 page and start a **fresh** Spotify login/setup attempt. Do not edit or reopen the
 old callback link. Spotify Premium is already confirmed; no repeat question or
 password/key pasted into chat is required. User completion of fresh OAuth is
@@ -179,7 +179,7 @@ alive. Only executable names, pair-flag presence and process state were read
 out, never the API-key argument. A listening socket belonging to PID116 was
 port46563. Inside the bridge namespace, bounded DNS-SD browsing resolved a
 Spotify Connect advertisement to **172.18.0.2:46563**. No host port mapping exists
-for that port; a targeted Mac→192.168.68.74:46563 connect was refused.
+for that port; a targeted Mac→192.0.2.10:46563 connect was refused.
 
 A six-second Mac LAN DNS-SD browse found four Spotify records, but none matched
 the bridge pairing advertisement's normalized service-name hash. This is stronger

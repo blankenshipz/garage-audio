@@ -12,6 +12,9 @@ ROOT=Path('/usr/local/libexec/garage-audio');CANDIDATE=Path('/root/garage-connec
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def inspect(name):return json.loads(subprocess.check_output(['docker','inspect',name],stderr=subprocess.DEVNULL))[0]
 def main():
+    MA_STATE=os.environ.get('GARAGE_MA_STATE_DIR','')
+    if not MA_STATE.startswith('/'):
+        print('SKIP: live on-host check; set GARAGE_MA_STATE_DIR to the live MA state directory');raise SystemExit(0)
     assert os.geteuid()==0
     manifest=json.loads((CANDIDATE/'frozen-candidate.json').read_text())
     actual={str(p.relative_to(ROOT)):sha(p) for p in ROOT.rglob('*') if p.is_file() and '__pycache__' not in p.parts and p.suffix!='.pyc'}
@@ -57,7 +60,7 @@ def main():
     raw=captured.stdout+captured.stderr
     # Do not print/persist raw account/provider log messages.
     handshake=any(b'Connected to the soloist websocket at' in line and str(port).encode() in line for line in raw.splitlines())
-    settings=json.loads(Path('/home/zach/garage-audio/state/ma/settings.json').read_text());providers=settings['providers'];rows=providers.values() if isinstance(providers,dict) else providers
+    settings=json.loads((Path(MA_STATE)/'settings.json').read_text());providers=settings['providers'];rows=providers.values() if isinstance(providers,dict) else providers
     config=next(p for p in rows if p.get('domain')=='spotify_connect' and p.get('enabled'))
     assert config['values']['volume_mode']=='sync_spotify'
     assert config['values']['connected_players']==['02:00:00:00:21:01']

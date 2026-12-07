@@ -10,7 +10,7 @@ class TrustedLanTests(unittest.TestCase):
         self.controller=Controller(NativeFixture());self.previous=webserver.speaker_request
         webserver.speaker_request=self.controller.execute
         self.server=webserver.Server(('0.0.0.0',0),AppFixture(),'ISOLATED-TOKEN',Path(__file__).resolve().parents[1]/'web')
-        self.port=self.server.server_address[1];self.lan=f'192.168.68.74:{self.port}';self.local=f'127.0.0.1:{self.port}'
+        self.port=self.server.server_address[1];self.lan=f'192.168.1.10:{self.port}';self.local=f'127.0.0.1:{self.port}'
         self.server.authorities.add(self.lan);self.server.trusted_lan_authority=self.lan
         threading.Thread(target=self.server.serve_forever,daemon=True).start()
     def tearDown(self):

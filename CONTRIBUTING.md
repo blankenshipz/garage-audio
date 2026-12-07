@@ -1,0 +1,293 @@
+# Contributing to Garage Audio
+
+Thank you for looking. Please read this page before opening a pull request: the project
+has a few unusual constraints, and following them saves everyone a round trip.
+
+Garage Audio is one person's working installation published as source (v0.1.0). It drives
+real amplifiers and speakers, parts of it run as root, and most of it has been run on
+exactly one machine. That shapes what a good contribution looks like:
+
+* **Changes you can verify without hardware are the easiest to accept**: documentation,
+  the ops MCP server, the dashboard and its web UI, room and measurement math, tests.
+* **Changes to the hardware path** (`garage_audio/audio_*.py`, `scripts/audio-lifecycle*.py`,
+  `scripts/container-transport`, the Compose files, the systemd units) can only be verified
+  by the maintainer on the reference host. Expect slower review, and say exactly what you
+  could and could not test.
+* **Reports from a second installation are valuable contributions in themselves.** If you
+  tried the [install procedure](docs/operations/install.md) or the
+  [porting guide](docs/operations/porting.md), an issue saying where it stopped helps more
+  than most patches.
+
+By participating you agree to the [code of conduct](CODE_OF_CONDUCT.md). Security problems
+go through [SECURITY.md](SECURITY.md), not public issues.
+
+## Development setup
+
+You need Python 3.13 or newer (`requires-python` in `pyproject.toml`) and, for the web
+tests, Node.js (CI uses Node 22).
+
+Nothing needs installing to run the standard-library tests:
+
+```sh
+git clone https://github.com/blankenshipz/garage-audio
+cd garage-audio
+python3 scripts/run-synthetic-tests
+```
+
+For the parts that need third-party packages (serving MCP, the dashboard application and
+its tests):
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.lock
+.venv/bin/pip install --no-deps -e .
+.venv/bin/pip install 'numpy==2.2.6'      # optional: the measurement extra, same pin as pyproject.toml
+```
+
+`requirements.lock` pins versions without hashes, and one dependency (`camilladsp`) is a
+source archive from GitHub (`requirements.txt`). There are no console scripts: everything
+is started with `python -m ...`. The frontend in `web/` is plain ES modules with no build
+step and no `npm install`.
+
+## Running tests safely
+
+**Do not run the whole `tests/` directory.** There is no pytest configuration and no
+suite-wide runner on purpose. `tests/` contains ordinary unit tests next to *live checks*
+that open SSH connections, run `sudo` on a target host, start Docker containers or drive
+a browser against a real dashboard. `python3 -m unittest discover -s tests -p '*.py'` and
+`for f in tests/*.py` are both wrong.
+
+### The safe set
+
+```sh
+python3 scripts/run-synthetic-tests            # 15 standard-library test files
+python3 scripts/run-synthetic-tests --web      # plus node --test web/tests/*.test.js
+python3 scripts/run-synthetic-tests --list     # show the list
+python3 scripts/run-synthetic-tests ops_mcp_room.py --verbose   # one file
+```
+
+`scripts/run-synthetic-tests` is a standard-library helper. It runs an **explicit list** of
+files (never a glob), one process per file, with the repository root on `PYTHONPATH`. When
+`unshare -rn` works on your system (Linux with unprivileged user namespaces), each file
+runs in its own network namespace with only a loopback interface, so nothing can reach
+another machine. Otherwise it says so and runs them directly; `--require-isolation` makes
+that an error instead. It also removes the environment variables that switch the live
+checks on. It is **not** run by CI.
+
+Observed on Linux with Python 3.13.5 and Node 24, isolated, no dependencies installed:
+all 15 files and the web tests pass.
+
+### One file by hand
+
+```sh
+PYTHONPATH=. python3 -B tests/audio_recovery.py
+node --test web/tests/*.test.js
+```
+
+To isolate a single file yourself:
+
+```sh
+unshare -rn sh -c 'ip link set lo up; PYTHONPATH=. exec python3 -B tests/audio_recovery.py'
+```
+
+### What needs what
+
+| Kind | Examples | Needs |
+|---|---|---|
+| Standard library only | everything in `scripts/run-synthetic-tests --list` | Python 3.13 |
+| Pinned dependencies | `application.py`, `remote_mcp.py`, `remote_oauth.py`, `mcp_client.py`, `ops_mcp_http.py`, most `measurement_*.py` and `room_*.py` | `pip install -r requirements.lock` |
+| `numpy` | `ops_mcp_measure_engine.py`, `ops_mcp_measure_safety.py`, `ops_mcp_measure_session.py`, `ops_mcp_measure_calibration.py`, `test_active_control.py` | the `measurement` extra |
+| A CamillaDSP binary, Docker or root | `measurement_camilla.py`, `audio_config_render.py`, `spotify_socket_guard.py`, `policy_namespace.py`, `run_audio_container_file.py`, `audio_container_journey.py` | varies; read the file first |
+| **Live checks against a real audio host** | `audio_network.py`, `run_spotify_protocol.py`, `audio_receiver_metadata.py`, `connect_installed_readback.py`, `spotify_socket_soloist.py`, the seven `tests/*.cjs` browser tests | an installation, and specific environment variables |
+| Not reviewed; treat as live | `audio_network_live.py`, `audio_boot_live.py`, `native.py` | read them before running anything |
+
+The live checks print a line starting with `SKIP:` and exit 0 unless their variables are
+set: `GARAGE_TEST_HOST`, `GARAGE_TEST_REMOTE_STATE`, `GARAGE_TEST_LAN_IP`,
+`GARAGE_MA_STATE_DIR`, `GARAGE_BROWSER_EXECUTABLE`, `GARAGE_REMOTE_ROOT`. **Keep them
+unset** unless you have your own installation and have read the test.
+
+The classification of the last three rows comes from reading, not from running them.
+
+### What needs hardware
+
+No test in CI and no test in the safe set opens an audio device. The following cannot be
+verified without the reference hardware, and a pull request should not claim otherwise:
+
+* anything that plays through the UMC1820, including muted start and unmute;
+* device identity admission against a real USB descriptor;
+* DHCP, macvlan and firewall behaviour of the carrier namespace on a real LAN;
+* Spotify Connect discovery and playback;
+* microphone capture, sweeps and any acoustic result.
+
+Never run test signals, sweeps or anything that raises gain on equipment you are not
+standing next to.
+
+## What CI checks
+
+`.github/workflows/ci.yml` runs on every push and pull request:
+
+1. `python scripts/check-no-host-values.py` (see the next section).
+2. `python scripts/gen-audio-boot-inputs.py --check`: the installer manifest matches the
+   tree (see [files you should not edit casually](#files-you-should-not-edit-casually)).
+3. `python scripts/publication-check.py`: builds the sdist and wheel twice from a source
+   snapshot and compares them.
+4. An install of `requirements.lock` plus the built wheel, `pip check`, and
+   `scripts/publication-runtime-check.py`.
+5. `node --test web/tests/*.test.js` on Node 22.
+6. A `Dockerfile.dashboard` build, with the same runtime check inside the image.
+
+CI does **not** run the Python tests in `tests/`, does not build `Dockerfile.audio` or
+`Dockerfile.ma`, and has no linter. Run the safe set yourself.
+
+To run the packaging check locally (needs network for the build backend):
+
+```sh
+python -m pip install build==1.2.2.post1
+python scripts/publication-check.py --output /absolute/path/outside/the/repository
+```
+
+If you add a file at the repository root, add it to `TOP` in
+`scripts/publication-check.py` **and** to `MANIFEST.in`, or it will not ship. If you add a
+file type under an existing directory, check that the matching `recursive-include` line in
+`MANIFEST.in` covers its extension: the check fails when a snapshot input is missing from
+the sdist.
+
+## Never commit host-specific values
+
+This repository was scrubbed of the author's user name, home paths, LAN addresses and host
+name, and a CI gate keeps it that way:
+
+```sh
+python3 scripts/check-no-host-values.py
+```
+
+It scans every tracked file (`git ls-files`), so run `git add -N .` first if you want new
+files included. It must exit 0. It also matches the author's LAN prefix in regex-escaped
+form. Its allowlist is line-scoped and covers only the copyright holder's name on the
+lines that state it (license, package metadata, policies, changelog); an unused entry is
+reported as stale. Do not add to it to make a failure go away.
+
+The gate only knows the author's values. **Yours are your responsibility.** Before you
+commit, check that you are not adding:
+
+* your user name, home directory, host name or LAN addresses;
+* a USB serial number, a MAC address or a network interface name;
+* tokens, keys, cookies, `.env` files, anything from `state/` or `secrets/`;
+* receipts or logs from a real installation (they contain addresses and settings).
+
+Use these placeholders instead, consistently:
+
+| For | Write |
+|---|---|
+| The audio host's LAN address | `192.0.2.10` (documentation); in tests that need a private address, an RFC 1918 fixture such as `192.168.1.10` |
+| An SSH target | `<user>@<audio-host>` |
+| An install root | `/srv/garage-audio` or `<install-root>` |
+| A USB serial number | `<SERIAL>` |
+| A host name | `<audio-host>` or "the audio host" |
+
+Per-install values (the USB serial, the parent interface, the carrier MAC, the install
+root) are configuration in root-owned files under `/etc/garage-audio/`, never source. Do
+not add a default, a fallback or a discovery path for any of them. Refer to them by key
+(`identity.serial`, `parent_interface`, `carrier_mac`, `install_root`), use the
+placeholders `<SERIAL>`, `<PARENT_INTERFACE>`, `<CARRIER_MAC>`, and in tests use clearly
+synthetic values such as those in `tests/host_config_pins.py`. Validation lives in one
+module, `garage_audio/host_config.py`, shared by the runtime and
+`scripts/check-host-config`; change it there, with tests, rather than adding a second
+check somewhere else.
+
+## Files you should not edit casually
+
+`config/audio-boot-inputs.json` lists the files a root installer trusts (45 at the time
+of writing), each with its sha256. It is generated by `scripts/gen-audio-boot-inputs.py`,
+and CI fails if it does not match the tree. So:
+
+* avoid touching the listed files for cosmetic reasons (three of them are documents:
+  `docs/audio-boot.md`, `docs/container-audio.md`, `docs/audio-scalar-qualification.md`);
+* **whenever a change touches a listed file, run
+  `python3 scripts/gen-audio-boot-inputs.py --write` and commit the regenerated
+  manifest in the same change**, then `--check` to confirm. Say in the pull request which
+  pinned files changed and why. Never edit the manifest by hand;
+* adding or removing a pinned file means editing `FILES` in the generator.
+
+If your change touches a boot-configuration key, the device policy or anything in
+`garage_audio/host_config.py`, also run `python3 scripts/check-host-config` against the
+example and your own candidate files, and update
+[porting](docs/operations/porting.md) and, for a change that an existing host must act
+on, [host configuration migration](docs/operations/host-config-migration.md).
+
+The native generation A files (see
+[architecture](docs/design/architecture.md#1-two-generations-in-one-tree)) are legacy
+and unsupported. Changes to them are accepted only to keep the tree building and the
+gates passing.
+
+Also leave alone unless your change is specifically about them: everything under
+`vendor/` (checksummed third-party material), `requirements.lock`, and the image digests in
+the Dockerfiles and `compose.yaml`.
+
+## Style
+
+There is no linter, formatter or type-checker configuration. Follow the file you are in.
+
+* **Two code styles coexist.** Newer code, such as `garage_audio/ops_mcp/` and most of
+  `tests/`, is conventional Python: four-space indents, one statement per line,
+  docstrings. Several older core modules and scripts (`garage_audio/audio_boot.py`,
+  `audio_recovery.py`, `scripts/audio-lifecycle.py`, among others) are written densely,
+  with several statements per line and very long lines. Do not reformat a dense file as
+  part of another change: it makes the review of safety-critical code impossible. Write
+  new modules in the conventional style.
+* **Standard library first.** The ops MCP core, the web server and the host-side owner
+  deliberately avoid third-party imports. Do not add a dependency for convenience. A new
+  dependency must be pinned in `requirements.txt` and `requirements.lock`.
+* **Fail closed.** The hardware path refuses on anything unexpected and never falls back
+  to a default device, a default path or a looser permission. Keep that. Do not turn a
+  refusal into a warning.
+* **Error messages carry no secrets** and, in receipts, no free text from exceptions
+  (class names and enumerated codes only). Keep that too.
+* **Frontend**: plain ES modules, no framework, no build step, tests with `node --test`.
+* **Tests**: `unittest`, one runnable file per topic with an
+  `if __name__ == '__main__': unittest.main()` block. A new live check must skip, with a
+  `SKIP:` line and exit status 0, unless an explicit environment variable is set. A new
+  standard-library test that should be in the safe set must be added to the list in
+  `scripts/run-synthetic-tests`.
+* **Documentation**: state only what the code does, name the file or symbol, and mark
+  anything you did not verify as unverified. Keep sentences short; many readers use
+  translation tools. Relative links must resolve.
+* **Commit messages**: imperative, with the area first when it helps
+  (`ops_mcp: ...`, `recovery: ...`, `docs: ...`), as in the existing history.
+
+## Pull request checklist
+
+Copy this into the description, or use the template that GitHub fills in.
+
+- [ ] The change does one thing, and the description says what and why.
+- [ ] `python3 scripts/check-no-host-values.py` exits 0, and I checked the diff for my own
+      host values, serials, addresses and tokens.
+- [ ] `python3 scripts/run-synthetic-tests --web` passes, or I explain what fails and why.
+- [ ] I ran the specific test files for the code I touched, and listed them.
+- [ ] New behaviour has a test that runs without hardware, or I explain why it cannot.
+- [ ] I state plainly what I could **not** verify (hardware, Docker builds, root paths).
+- [ ] Documentation is updated, links resolve, and counts or names quoted from code are
+      still true.
+- [ ] No file listed in `config/audio-boot-inputs.json` changed, or the description says
+      which and why and I ran `python3 scripts/gen-audio-boot-inputs.py --write`
+      (`--check` exits 0).
+- [ ] If I touched per-install configuration, `python3 scripts/check-host-config` passes
+      on my candidate files and the porting and migration guides are updated.
+- [ ] No new dependency, or it is pinned in both requirements files and justified.
+- [ ] Nothing in the change weakens a safety check, widens a permission, adds a restart
+      policy to a generation container, or publishes a control socket. If it does, the
+      description leads with that.
+- [ ] `CHANGELOG.md` has an entry under "Unreleased" for anything a user would notice.
+
+## Reporting bugs and asking questions
+
+Use the issue templates. For anything involving the running stack, the
+[troubleshooting guide](docs/guides/troubleshooting.md#what-to-put-in-a-bug-report) lists
+what to collect and what to redact. Unanswered design questions that block larger changes
+are listed in the [documentation index](docs/README.md#open-questions).
+
+## License
+
+Contributions are accepted under the repository's [MIT license](LICENSE). Material under
+`vendor/` keeps its own licenses ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Do not
+add code or binaries whose license you cannot state.

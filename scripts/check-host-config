@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Validate a candidate boot configuration, device policy and .env before a redeploy.
+
+Read-only, standard library only, no network, no Docker. Uses the SAME validation
+functions the runtime uses (garage_audio.audio_boot.validate_config,
+garage_audio.host_config, garage_audio.audio_device.validate_policy). Prints only file
+names, key names and verdicts: never the values themselves.
+
+  scripts/check-host-config --boot-config FILE --device-policy FILE --env FILE
+
+Any subset of the three may be given. Without --installed, candidate files may live
+anywhere and be owned by you; ownership/mode are reported as notes. With --installed
+(run as root on the host), the runtime loaders are used, including their root-ownership,
+mode and size checks.
+
+Not checked here (they need root, Docker or the release tree): image IDs exist locally,
+frozen compose/environment/hook files match their sha256, the USB device is present.
+
+Exit status: 0 if every given file passes, 1 if any fails, 2 on a usage error.
+See docs/operations/host-config-migration.md.
+"""
+import argparse
+import os
+from pathlib import Path
+import stat
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from garage_audio import host_config  # noqa: E402
+from garage_audio.audio_boot import validate_config  # noqa: E402
+from garage_audio.audio_device import load_policy, validate_policy  # noqa: E402
+
+ENV_PATHS = {'GARAGE_MA_STATE_DIR': 'ma_state', 'GARAGE_MA_ENROLLMENT_DIR': 'enrollment_root'}
+
+
+def describe(error):
+    # Validator messages name keys, never values. Other errors: type and a fixed hint.
+    if isinstance(error, (ValueError, PermissionError)):
+        return f'{type(error).__name__}: {error}'
+    if isinstance(error, KeyError):
+        return 'KeyError: a required key is missing'
+    return f'{type(error).__name__}: {error.strerror if isinstance(error, OSError) else "unexpected"}'
+
+
+def ownership_note(path, private):
+    info = path.lstat()
+    wanted = 'root-owned, mode 0600' if private else 'root-owned, not group/world writable'
+    bad = (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
+           or info.st_mode & (0o077 if private else 0o022))
+    return None if not bad else f'note: the installed copy must be {wanted} (this candidate is not)'
+
+
+def check_boot(path, installed):
+    if installed:
+        config = host_config.read_boot_config(path)
+    else:
+        config = host_config.strict_json(path.read_text())
+    validate_config(config)
+    return host_config.boot_pins(config)
+
+
+def check_policy(path, installed):
+    return load_policy(path) if installed else validate_policy(host_config.strict_json(path.read_text()))
+
+
+def read_env(path):
+    values = {}
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        key, value = line.split('=', 1)
+        key, value = key.strip(), value.strip()
+        if key.startswith('export '):
+            key = key[7:].strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in '"\'':
+            value = value[1:-1]
+        values[key] = value
+    return values
+
+
+def check_env(path, pins):
+    values = read_env(path)
+    problems, notes = [], []
+    for key, derived in ENV_PATHS.items():
+        if key not in values:
+            (problems if key == 'GARAGE_MA_STATE_DIR' else notes).append(f'{key} is not set')
+            continue
+        try:
+            host_config.validate_absolute_path(values[key], key)
+        except ValueError as error:
+            problems.append(str(error))
+            continue
+        if pins and values[key] != pins[derived]:
+            problems.append(f'{key} must equal install_root + {pins[derived][len(pins["install_root"]):]}')
+    if host_config.MA_SETTINGS_ENV in values:
+        try:
+            host_config.ma_settings_from_env(values)
+            if pins and values[host_config.MA_SETTINGS_ENV] != pins['ma_settings']:
+                problems.append(f'{host_config.MA_SETTINGS_ENV} must equal install_root + /state/ma/settings.json')
+        except ValueError as error:
+            problems.append(str(error))
+    return problems, notes
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('--boot-config', type=Path, help='candidate /etc/garage-audio/audio-boot.json')
+    parser.add_argument('--device-policy', type=Path, help='candidate /etc/garage-audio/docker-device.json')
+    parser.add_argument('--env', type=Path, help='candidate .env (Compose environment file)')
+    parser.add_argument('--installed', action='store_true',
+                        help='use the runtime loaders including ownership/mode checks (needs root)')
+    args = parser.parse_args(argv)
+    if not (args.boot_config or args.device_policy or args.env):
+        parser.error('give at least one of --boot-config, --device-policy, --env')
+    failed, pins = False, None
+    for label, path, check, private in (('boot config', args.boot_config, check_boot, True),
+                                        ('device policy', args.device_policy, check_policy, False)):
+        if path is None:
+            continue
+        try:
+            result = check(path, args.installed)
+        except Exception as error:  # noqa: BLE001 - report every refusal the runtime would make
+            print(f'FAIL {label} {path}: {describe(error)}')
+            failed = True
+            continue
+        if label == 'boot config':
+            pins = result
+        print(f'ok   {label} {path}')
+        if not args.installed:
+            try:
+                note = ownership_note(path, private)
+            except OSError:
+                note = None
+            if note:
+                print(f'     {note}')
+    if args.env is not None:
+        try:
+            problems, notes = check_env(args.env, pins)
+        except OSError as error:
+            problems, notes = [describe(error)], []
+        for note in notes:
+            print(f'     note: {note}')
+        if problems:
+            failed = True
+            print(f'FAIL .env {args.env}: ' + '; '.join(problems))
+        else:
+            print(f'ok   .env {args.env}' + ('' if pins else ' (no --boot-config: derived paths not cross-checked)'))
+    if os.geteuid() != 0 and args.installed:
+        print('note: --installed without root cannot pass the root-owned boot configuration check')
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

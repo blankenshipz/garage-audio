@@ -21,7 +21,7 @@ its matching gates. Do not run baseline Compose against production as an upgrade
   ownership/udev rules and exact groups. The web container gets neither DAC access,
   Docker socket nor privileged mode. Any realtime/memlock exception must be
   justified by measured requirements, not a blanket capability set.
-* Preserve `/home/zach/garage-audio/state/ma` accounts/queues and dashboard private
+* Preserve `<install-root>/state/ma` accounts/queues and dashboard private
   auth/data. Existing token reference remains server-side; do not rotate it merely
   to release, package it or pass its value to MCP clients. No new token ceremony.
 * Measure workspace, Docker backing-store and receipt capacity before builds.
@@ -185,13 +185,13 @@ project-owned `music` bridge plus the candidate's `audio-backend` network. MA us
 service DNS there: the old LAN `extra_hosts` override is removed so an isolated
 candidate cannot silently talk to the legacy MA instead. A fresh checkout does
 not need an external retained network.
-Base Compose uses explicit retained `/home/zach/garage-audio/state/ma` and
-`/home/zach/garage-audio/state/music` defaults (operator path variables available),
+Base Compose requires explicit retained `GARAGE_MA_STATE_DIR` (`<install-root>/state/ma`) and
+`GARAGE_MUSIC_DIR` (`<install-root>/state/music`) with no defaults (see `.env.example`),
 never release-relative state. Actual production bind metadata confirmed these
 paths. The new overlays must contain neither the historical custom control-provider
 site-packages mount nor `/run/garage-speakers-ma`; old production mounts/data remain
 untouched until the separate quiet exclusive cutover/rollback phase.
-Preserve the existing authorized localhost and `192.168.68.74:8098` dashboard
+Preserve the existing authorized localhost and `192.0.2.10:8098` dashboard
 bindings, exact authorities and Host/Origin/session/CSRF checks. Host networking
 does not authorize exposing MA/raw DSP control publicly. Review actual MA listener
 configuration before cutover; container config alone does not prove listener scope.

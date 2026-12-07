@@ -89,7 +89,7 @@ class HTTPTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.app=SimpleNamespace(root=self.temp.name)
         self.server=webserver.Server(('127.0.0.1',0),self.app,'BOOTSTRAP',Path(__file__).parents[1]/'web')
-        self.port=self.server.server_address[1];self.lan=f'192.168.68.74:{self.port}'
+        self.port=self.server.server_address[1];self.lan=f'192.168.1.10:{self.port}'
         self.server.authorities.add(self.lan);self.server.trusted_lan_authority=self.lan
         threading.Thread(target=self.server.serve_forever,daemon=True).start()
     def tearDown(self):self.server.shutdown();self.server.server_close();self.temp.cleanup()

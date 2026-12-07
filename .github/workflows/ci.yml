@@ -10,6 +10,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: No host-specific values
+        run: python scripts/check-no-host-values.py
+      - name: NETWORK input manifest matches the tree
+        run: python scripts/gen-audio-boot-inputs.py --check
       - run: python -m pip install build==1.2.2.post1
       - run: python scripts/publication-check.py --output "$RUNNER_TEMP/publication"
       - run: python -m pip install -r requirements.lock

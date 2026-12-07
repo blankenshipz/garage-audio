@@ -21,9 +21,13 @@ class NativeChain:
     def source_status(self):
         # Fixed local MA configuration projection, not credentials or an auth
         # proxy. Saved configuration is explicitly NOT runtime/OAuth readiness.
+        # Path from the unit environment GARAGE_MA_SETTINGS (absolute, normalized,
+        # ending in /settings.json); unset or invalid reports 'unavailable', as any
+        # read failure does. No default path.
         import stat
-        path=Path('/home/zach/garage-audio/state/ma/settings.json')
         try:
+            from .host_config import ma_settings_from_env
+            path=Path(ma_settings_from_env())
             fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
             with os.fdopen(fd,'r') as f:
                 info=os.fstat(f.fileno())

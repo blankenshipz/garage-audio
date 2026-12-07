@@ -1,6 +1,6 @@
 # Real isolated native runtime proof
 
-No mock server, simulator or substitute player was used in the native test. Official Ubuntu package binaries/libraries were downloaded with `apt download` into `/home/zach/garage-audio/tools/native/debs`, extracted with `dpkg-deb -x` into `tools/native/root`—**not installed into the host**, no sudo, no package-cache update, no root Docker workaround. Observed versions:
+No mock server, simulator or substitute player was used in the native test. Official Ubuntu package binaries/libraries were downloaded with `apt download` into `<install-root>/tools/native/debs`, extracted with `dpkg-deb -x` into `tools/native/root`—**not installed into the host**, no sudo, no package-cache update, no root Docker workaround. Observed versions:
 
 - pipewire/pipewire-bin/pipewire-alsa/libpipewire/libspa `1.6.2-1ubuntu1.2`
 - wireplumber/libwireplumber `0.5.13-1ubuntu1`
@@ -11,7 +11,7 @@ Shared codec dependencies were resolved from the host's existing apt metadata. E
 To repeat with the existing verified user-local extraction:
 
 ```sh
-cd /home/zach/garage-audio
+cd <install-root>
 source scripts/native-test-env
 scripts/check-native-versions
 PYTHONPATH=. venv/bin/python tests/native.py

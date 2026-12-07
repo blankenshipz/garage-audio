@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Narrow root udev/identity/permissions bootstrap; no playback or application services.
 
+The per-install USB serial is operator input: pass --serial SERIAL, or --policy PATH to
+read it from an existing root-owned device policy. It is validated by
+garage_audio.host_config.validate_serial; there is no discovery fallback.
 Default inspect-only. --apply is for the root-owned frozen-release cutover, not setup UI.
 It must be run only after release gates and stopping old owners; never creates sound grants.
 """
@@ -16,12 +19,18 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from garage_audio.audio_device import inventory, IDENTITY, CAPABILITIES, STEREO_OUTPUTS, SUB_OUTPUTS
+from garage_audio.audio_device import inventory, identity, load_policy, CAPABILITIES, STEREO_OUTPUTS, SUB_OUTPUTS
 
-RULE = '''# Garage Docker candidate; exact UMC playback/control only, never capture/default DAC.
-SUBSYSTEM=="sound", KERNEL=="pcmC*D0p", ATTRS{idVendor}=="1397", ATTRS{idProduct}=="0514", ATTRS{serial}=="D72E24B7", OWNER:="1002", GROUP:="1003", MODE:="0600", TAG-="uaccess"
-SUBSYSTEM=="sound", KERNEL=="controlC*", ATTRS{idVendor}=="1397", ATTRS{idProduct}=="0514", ATTRS{serial}=="D72E24B7", OWNER:="1002", GROUP:="1003", MODE:="0600", TAG-="uaccess"
+RULE_TEMPLATE = '''# Garage Docker candidate; exact UMC playback/control only, never capture/default DAC.
+SUBSYSTEM=="sound", KERNEL=="pcmC*D0p", ATTRS{idVendor}=="%(vendor)s", ATTRS{idProduct}=="%(product)s", ATTRS{serial}=="%(serial)s", OWNER:="1002", GROUP:="1003", MODE:="0600", TAG-="uaccess"
+SUBSYSTEM=="sound", KERNEL=="controlC*", ATTRS{idVendor}=="%(vendor)s", ATTRS{idProduct}=="%(product)s", ATTRS{serial}=="%(serial)s", OWNER:="1002", GROUP:="1003", MODE:="0600", TAG-="uaccess"
 '''
+
+
+def rule(expected):
+    """udev rule text; expected comes from audio_device.identity(), so the serial is
+    alphanumeric and cannot break out of the quoted ATTRS{serial}=="..." match."""
+    return RULE_TEMPLATE % identity(expected['serial'])
 # udev only applies OWNER:= for a resolvable account: without a passwd entry for
 # UID 1002 it logs "Failed to resolve user" and skips the rule at every boot.
 SYSUSERS = Path('/etc/sysusers.d/garage-audio.conf')
@@ -30,16 +39,16 @@ u garage-dac 1002:1002 "Garage audio DAC worker" - /usr/sbin/nologin
 '''
 
 
-def reconciled_legacy_rules(text):
+def reconciled_legacy_rules(text, expected):
     """Retire only the two known old native-owner rules; reject unknown host inputs."""
     prefix = 'SUBSYSTEM=="sound", KERNEL=="'
-    suffix = '", ATTRS{idVendor}=="1397", ATTRS{idProduct}=="0514", ATTRS{serial}=="D72E24B7", OWNER="garage-dsp", GROUP="garage-dac", MODE="0600", TAG-="uaccess"'
-    expected = {prefix + kernel + suffix for kernel in ('pcmC*D*p', 'controlC*')}
+    suffix = '", ATTRS{idVendor}=="%(vendor)s", ATTRS{idProduct}=="%(product)s", ATTRS{serial}=="%(serial)s", OWNER="garage-dsp", GROUP="garage-dac", MODE="0600", TAG-="uaccess"' % identity(expected['serial'])
+    known = {prefix + kernel + suffix for kernel in ('pcmC*D*p', 'controlC*')}
     actual = {line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith('#')}
     retired = '# Native UMC ownership superseded by 99-garage-audio-docker.rules.\n'
     if text == retired:
         return retired
-    if actual != expected:
+    if actual != known:
         raise RuntimeError('unrecognized legacy DAC rules; reconcile explicitly before cutover')
     return retired
 
@@ -66,6 +75,13 @@ def durable(path, data, mode):
         os.close(parent)
 
 
+def expected_identity(args):
+    """Validated identity from --serial or from --policy; never from discovery."""
+    if args.policy is not None:
+        return load_policy(args.policy)['identity']
+    return identity(args.serial)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--apply', action='store_true')
@@ -74,12 +90,16 @@ def main():
     parser.add_argument('--receipt')
     parser.add_argument('--sub-output', action='store_true',
                         help='admit the operator-wired powered sub on OUT5 (policy outputs 3,4,5)')
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--serial', help='USB serial of THIS interface (1-32 letters/digits)')
+    source.add_argument('--policy', type=Path, help='read the serial from an existing root-owned device policy')
     args = parser.parse_args()
+    expected = expected_identity(args)
     value = inventory(proc=Path('/proc/asound'), nodes=Path('/dev/snd'))
-    if value['identity'] != IDENTITY or value['capabilities'] != CAPABILITIES:
+    if value['identity'] != expected or value['capabilities'] != CAPABILITIES:
         raise RuntimeError('exact UMC descriptors required')
     nodes = [Path('/dev/snd')/name for name in value['nodes']]
-    result = {'inspect_only': not args.apply, 'identity': IDENTITY, 'capabilities': CAPABILITIES,
+    result = {'inspect_only': not args.apply, 'identity': expected, 'capabilities': CAPABILITIES,
               'pcm_node': str(nodes[0]), 'control_node': str(nodes[1]),
               'device_verified': False, 'physical_verified': False}
     if not args.apply:
@@ -110,7 +130,7 @@ def main():
             previous[str(path)] = {'backup': str(backup), 'mode': stat.S_IMODE(info.st_mode)}
         else:
             previous[str(path)] = None
-    legacy = reconciled_legacy_rules(paths[2].read_text()) if paths[2].exists() else None
+    legacy = reconciled_legacy_rules(paths[2].read_text(), expected) if paths[2].exists() else None
     (receipt/'before.json').write_text(json.dumps({'inventory': value, 'previous': previous,
         'candidate_sha256': args.candidate_sha256}, indent=2))
     lockdir = Path('/var/lib/garage-audio/device-lock')
@@ -139,14 +159,14 @@ def main():
             if after['connection'] != value['connection'] or any(
                     after['nodes'][name]['inode'] != meta['inode'] for name, meta in value['nodes'].items()):
                 raise RuntimeError('USB/node generation changed during bootstrap')
-            policy = {'version': 1, 'identity': IDENTITY, 'capabilities': CAPABILITIES,
+            policy = {'version': 1, 'identity': expected, 'capabilities': CAPABILITIES,
                       'device_uid': 1002, 'device_gid': 1003,
                       'outputs': SUB_OUTPUTS if args.sub_output else STEREO_OUTPUTS}
             durable(SYSUSERS, SYSUSER.encode(), 0o644)
             subprocess.run(['systemd-sysusers', str(SYSUSERS)], check=True, timeout=10)
             if pwd.getpwuid(1002).pw_gid != 1002:
                 raise RuntimeError('UID 1002 must resolve for the udev OWNER rule')
-            durable(paths[0], RULE.encode(), 0o644)
+            durable(paths[0], rule(expected).encode(), 0o644)
             durable(paths[1], json.dumps(policy).encode(), 0o444)
             if legacy is not None:
                 durable(paths[2], legacy.encode(), 0o644)

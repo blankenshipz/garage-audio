@@ -1,5 +1,5 @@
 // Readiness is reported evidence, never inferred from a successful login.
-export const MCP_CONFIG = {mcpServers:{'garage-audio':{command:'ssh',args:['-T','-o','BatchMode=yes','zach@192.168.68.74','docker','exec','-i','garage-audio-dashboard','python','-m','garage_audio.mcp_server']}}};
+export const MCP_CONFIG = {mcpServers:{'garage-audio':{command:'ssh',args:['-T','-o','BatchMode=yes','<user>@<audio-host>','docker','exec','-i','garage-audio-dashboard','python','-m','garage_audio.mcp_server']}}};
 export function qualifiedSlots(session){
   if(!session?.plan)return {complete:false,count:0,total:0};
   const expected=session.plan.positions.flatMap(p=>session.plan.channels.map(c=>`${p}/${c}`));
