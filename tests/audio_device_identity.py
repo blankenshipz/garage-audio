@@ -10,9 +10,14 @@ import tempfile
 import types
 import unittest
 from unittest.mock import patch
-from garage_audio.audio_device import (CAPABILITIES, IDENTITY, SUB_OUTPUTS, DeviceLease, device_environment,
-                                       hardware_graph, load_policy, validate_inventory)
+from garage_audio.audio_device import (CAPABILITIES, SUB_OUTPUTS, DeviceLease, device_environment,
+                                       hardware_graph, identity, load_policy, validate_inventory)
 from garage_audio.audio_container import line_graph
+
+# Clearly synthetic per-install serial; the real one lives only in the host's root policy.
+SERIAL = 'SYNTHETIC0001'
+IDENTITY = identity(SERIAL)
+POLICY = {'identity': IDENTITY}
 
 
 def fixture():
@@ -36,7 +41,8 @@ class IdentityTests(unittest.TestCase):
             value = fixture()
             value['card'] = card
             value['nodes'] = {name.replace('C1', f'C{card}'): meta for name, meta in value['nodes'].items()}
-            with patch('garage_audio.audio_device.inventory', return_value=value), patch.object(Path, 'lstat', mapped(value)):
+            with patch('garage_audio.audio_device.load_policy', return_value=POLICY), \
+                    patch('garage_audio.audio_device.inventory', return_value=value), patch.object(Path, 'lstat', mapped(value)):
                 self.assertEqual(device_environment(), {
                     'GARAGE_AUDIO_PCM_NODE': f'/dev/snd/pcmC{card}D0p',
                     'GARAGE_AUDIO_CONTROL_NODE': f'/dev/snd/controlC{card}'})
@@ -53,23 +59,25 @@ class IdentityTests(unittest.TestCase):
         value = fixture()
         with patch.object(Path, 'lstat', side_effect=FileNotFoundError):
             with self.assertRaisesRegex(PermissionError, 'recreate identity-bound mapping'):
-                validate_inventory(value)
+                validate_inventory(value, IDENTITY)
         for key, replacement in [('rdev', os.makedev(116, 6)), ('gid', 29)]:
             wrong = copy.deepcopy(value)
             wrong['nodes']['pcmC1D0p'][key] = replacement
             with patch.object(Path, 'lstat', mapped(wrong)):
                 with self.assertRaisesRegex(PermissionError, 'exact mapped node'):
-                    validate_inventory(value)
+                    validate_inventory(value, IDENTITY)
 
     def test_bootstrap_retires_only_known_legacy_rules_and_pins_exact_device(self):
         script = runpy.run_path(str(Path(__file__).resolve().parents[1]/'scripts/bootstrap-container-audio.py'))
         reconcile = script['reconciled_legacy_rules']
         legacy = '\n'.join('SUBSYSTEM=="sound", KERNEL=="'+kernel+'", ATTRS{idVendor}=="1397", ATTRS{idProduct}=="0514", ATTRS{serial}=="'+IDENTITY['serial']+'", OWNER="garage-dsp", GROUP="garage-dac", MODE="0600", TAG-="uaccess"' for kernel in ('pcmC*D*p', 'controlC*'))
-        retired = reconcile(legacy)
-        self.assertEqual(reconcile(retired), retired)
+        retired = reconcile(legacy, IDENTITY)
+        self.assertEqual(reconcile(retired, IDENTITY), retired)
         with self.assertRaisesRegex(RuntimeError, 'unrecognized legacy'):
-            reconcile(legacy+'\nSUBSYSTEM=="sound", MODE="0666"')
-        rule = script['RULE']
+            reconcile(legacy+'\nSUBSYSTEM=="sound", MODE="0666"', IDENTITY)
+        with self.assertRaisesRegex(RuntimeError, 'unrecognized legacy'):
+            reconcile(legacy, identity('OTHERSYNTH02'))
+        rule = script['rule'](IDENTITY)
         self.assertEqual(rule.count('OWNER:="1002", GROUP:="1003", MODE:="0600"'), 2)
         self.assertIn('KERNEL=="pcmC*D0p"', rule)
         self.assertNotIn('KERNEL=="pcmC*D*p"', rule)
@@ -77,19 +85,19 @@ class IdentityTests(unittest.TestCase):
     def test_synthetic_identity_format_channels_and_permissions_rejections(self):
         original = fixture()
         with patch.object(Path, 'lstat', mapped(original)):
-            self.assertEqual(validate_inventory(original), original)
+            self.assertEqual(validate_inventory(original, IDENTITY), original)
             for location, key, value in [('identity', 'serial', 'OTHER'), ('identity', 'product', '0000'),
                     ('capabilities', 'channels', 20), ('capabilities', 'format', 'S32_LE'),
                     ('capabilities', 'samplerate', 44100)]:
                 bad = copy.deepcopy(original)
                 bad[location][key] = value
                 with self.assertRaises(ValueError):
-                    validate_inventory(bad)
+                    validate_inventory(bad, IDENTITY)
             for key, value in [('uid', 1000), ('gid', 46), ('mode', 0o660)]:
                 bad = copy.deepcopy(original)
                 bad['nodes']['pcmC1D0p'][key] = value
                 with self.assertRaises(PermissionError):
-                    validate_inventory(bad)
+                    validate_inventory(bad, IDENTITY)
 
     def test_linux_exclusive_lock_survives_parent_close_while_child_owns_it(self):
         if os.getuid() != 1002:
@@ -97,9 +105,9 @@ class IdentityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)/'owner.lock'
             path.touch(mode=0o600)
-            with patch('garage_audio.audio_device.load_policy'), \
+            with patch('garage_audio.audio_device.load_policy', return_value=POLICY), \
                  patch('garage_audio.audio_device.inventory', side_effect=lambda: fixture()), \
-                 patch('garage_audio.audio_device.validate_inventory', side_effect=lambda v: v):
+                 patch('garage_audio.audio_device.validate_inventory', side_effect=lambda v, *_: v):
                 first = DeviceLease(lock=str(path))
                 child = subprocess.Popen(['sleep', '30'], pass_fds=(first.fd,))
                 try:
@@ -115,20 +123,21 @@ class IdentityTests(unittest.TestCase):
     def test_synthetic_reconnect_and_node_replacement_revoke_existing_binding(self):
         lease = object.__new__(DeviceLease)
         lease.policy = Path('/synthetic-policy')
+        lease.identity = IDENTITY
         lease.binding = fixture()
         for key in ('devnum', 'inode'):
             changed = fixture()
             changed['connection'][key] = '5' if key == 'devnum' else 124
-            with patch('garage_audio.audio_device.load_policy'), \
+            with patch('garage_audio.audio_device.load_policy', return_value=POLICY), \
                  patch('garage_audio.audio_device.inventory', return_value=changed), \
-                 patch('garage_audio.audio_device.validate_inventory', side_effect=lambda v: v):
+                 patch('garage_audio.audio_device.validate_inventory', side_effect=lambda v, *_: v):
                 with self.assertRaises(ValueError):
                     lease.verify()
         changed = fixture()
         changed['nodes']['pcmC1D0p']['inode'] += 1
-        with patch('garage_audio.audio_device.load_policy'), \
+        with patch('garage_audio.audio_device.load_policy', return_value=POLICY), \
              patch('garage_audio.audio_device.inventory', return_value=changed), \
-             patch('garage_audio.audio_device.validate_inventory', side_effect=lambda v: v):
+             patch('garage_audio.audio_device.validate_inventory', side_effect=lambda v, *_: v):
             with self.assertRaises(ValueError):
                 lease.verify()
 

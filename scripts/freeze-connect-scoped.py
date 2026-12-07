@@ -13,7 +13,7 @@ def install_root():
     if not value.startswith('/') or '..' in value.split('/'):
         raise SystemExit('Set GARAGE_INSTALL_ROOT to the absolute live install root (e.g. /srv/garage-audio); sudo needs: sudo GARAGE_INSTALL_ROOT=... ')
     return Path(value)
-CODE=('broker','playback_lease','speaker_controller','ma_bridge','ma_reference','connect_port','spotify_socket_guard')
+CODE=('broker','playback_lease','speaker_controller','ma_bridge','ma_reference','host_config','connect_port','spotify_socket_guard')
 PROVIDER=('__init__.py','client.py','manifest.json','connect_authority.py','connect_adapter.py','connect_runtime.py')
 def sha(raw):return hashlib.sha256(raw).hexdigest()
 def inventory():return {str(p.relative_to(ROOT)):sha(p.read_bytes()) for p in ROOT.rglob('*') if p.is_file() and '__pycache__' not in p.parts and p.suffix!='.pyc'}

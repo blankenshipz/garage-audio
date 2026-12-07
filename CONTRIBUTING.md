@@ -60,7 +60,7 @@ a browser against a real dashboard. `python3 -m unittest discover -s tests -p '*
 ### The safe set
 
 ```sh
-python3 scripts/run-synthetic-tests            # 14 standard-library test files
+python3 scripts/run-synthetic-tests            # 15 standard-library test files
 python3 scripts/run-synthetic-tests --web      # plus node --test web/tests/*.test.js
 python3 scripts/run-synthetic-tests --list     # show the list
 python3 scripts/run-synthetic-tests ops_mcp_room.py --verbose   # one file
@@ -75,7 +75,7 @@ that an error instead. It also removes the environment variables that switch the
 checks on. It is **not** run by CI.
 
 Observed on Linux with Python 3.13.5 and Node 24, isolated, no dependencies installed:
-all 14 files and the web tests pass.
+all 15 files and the web tests pass.
 
 ### One file by hand
 

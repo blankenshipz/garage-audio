@@ -1,16 +1,52 @@
-"""UMC identity/descriptor/node admission without opening any sound device."""
+"""UMC identity/descriptor/node admission without opening any sound device.
+
+The hardware MODEL is pinned here. The per-install USB serial is NOT: it comes from the
+root-owned device policy (/etc/garage-audio/docker-device.json on the host, mounted at
+/device-policy.json in the worker) and is shape-validated by host_config.validate_serial.
+"""
 import fcntl
 import json
 import os
 from pathlib import Path
 import stat
+from .host_config import strict_json, validate_serial
 
-IDENTITY = {'vendor': '1397', 'product': '0514', 'serial': 'D72E24B7',
-            'alsa_card': 'UMC1820', 'pcm': 0}
+# Model pin: every key of the USB/ALSA identity except the per-install serial.
+MODEL = {'vendor': '1397', 'product': '0514', 'alsa_card': 'UMC1820', 'pcm': 0}
 CAPABILITIES = {'channels': 12, 'format': 'S24_3LE', 'samplerate': 48000}
 STEREO_OUTPUTS = [3, 4]
 # Operator-wired powered sub on OUT5, fed from the declarative 2.1 graph.
 SUB_OUTPUTS = [3, 4, 5]
+HOST_POLICY = Path('/etc/garage-audio/docker-device.json')
+POLICY_KEYS = ('version', 'identity', 'capabilities', 'device_uid', 'device_gid', 'outputs')
+
+
+def identity(serial):
+    """Exact expected identity for one validated per-install serial (stable key order)."""
+    return {'vendor': MODEL['vendor'], 'product': MODEL['product'], 'serial': validate_serial(serial),
+            'alsa_card': MODEL['alsa_card'], 'pcm': MODEL['pcm']}
+
+
+def _canonical(value):
+    # Type-exact comparison: 1002.0, true/1 and "3" never equal the reviewed integers.
+    return json.dumps(value, sort_keys=True, allow_nan=False)
+
+
+def validate_policy(value):
+    """Pure policy check (no filesystem). Everything except identity.serial must equal the
+    reviewed model exactly; the serial must pass validate_serial."""
+    if not isinstance(value, dict) or set(value) != set(POLICY_KEYS):
+        raise ValueError('exact reviewed UMC policy required: keys ' + ', '.join(POLICY_KEYS))
+    found = value['identity']
+    if not isinstance(found, dict) or set(found) != {'vendor', 'product', 'serial', 'alsa_card', 'pcm'}:
+        raise ValueError('exact reviewed UMC policy required: identity keys')
+    expected = identity(found['serial'])
+    base = {'version': 1, 'identity': expected, 'capabilities': CAPABILITIES,
+            'device_uid': 1002, 'device_gid': 1003}
+    if _canonical(value) not in (_canonical({**base, 'outputs': STEREO_OUTPUTS}),
+                                 _canonical({**base, 'outputs': SUB_OUTPUTS})):
+        raise ValueError('exact reviewed UMC policy required')
+    return value
 
 
 def load_policy(path):
@@ -18,12 +54,7 @@ def load_policy(path):
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 4096:
         raise PermissionError('immutable root-owned device policy required')
-    value = json.loads(path.read_text())
-    base = {'version': 1, 'identity': IDENTITY, 'capabilities': CAPABILITIES,
-            'device_uid': 1002, 'device_gid': 1003}
-    if value not in ({**base, 'outputs': STEREO_OUTPUTS}, {**base, 'outputs': SUB_OUTPUTS}):
-        raise ValueError('exact reviewed UMC policy required')
-    return value
+    return validate_policy(strict_json(path.read_text()))
 
 
 def inventory(sound=Path('/sys/class/sound'), proc=Path('/host-asound'), nodes=Path('/host-snd')):
@@ -61,9 +92,10 @@ def inventory(sound=Path('/sys/class/sound'), proc=Path('/host-asound'), nodes=P
             raise ValueError('exact character node required')
         node_values[name] = {'dev': info.st_dev, 'inode': info.st_ino, 'rdev': info.st_rdev,
             'uid': info.st_uid, 'gid': info.st_gid, 'mode': stat.S_IMODE(info.st_mode)}
-    return {'identity': dict(IDENTITY, vendor=(usb/'idVendor').read_text().strip().lower(),
-                product=(usb/'idProduct').read_text().strip().lower(),
-                serial=(usb/'serial').read_text().strip()),
+    return {'identity': {'vendor': (usb/'idVendor').read_text().strip().lower(),
+                         'product': (usb/'idProduct').read_text().strip().lower(),
+                         'serial': (usb/'serial').read_text().strip(),
+                         'alsa_card': MODEL['alsa_card'], 'pcm': MODEL['pcm']},
             'capabilities': {'channels': int(channels[0]), 'format': formats[0],
                              'samplerate': 48000 if '48000' in rates[0].split(', ') else None},
             'connection': {'path': str(usb), 'inode': usb_info.st_ino, 'dev': usb_info.st_dev,
@@ -72,8 +104,11 @@ def inventory(sound=Path('/sys/class/sound'), proc=Path('/host-asound'), nodes=P
             'card': number, 'nodes': node_values}
 
 
-def validate_inventory(value, container_nodes=Path('/dev/snd')):
-    if value['identity'] != IDENTITY or value['capabilities'] != CAPABILITIES:
+def validate_inventory(value, expected, container_nodes=Path('/dev/snd')):
+    """expected: the identity from the loaded root-owned policy (never discovered)."""
+    if _canonical(expected) != _canonical(identity(expected.get('serial') if isinstance(expected, dict) else None)):
+        raise ValueError('validated policy identity required; no discovery fallback')
+    if value['identity'] != expected or value['capabilities'] != CAPABILITIES:
         raise ValueError('USB identity/capabilities changed; no remap or fallback')
     for name, node in value['nodes'].items():
         if node['uid'] != 1002 or node['gid'] != 1003 or node['mode'] != 0o600:
@@ -88,14 +123,16 @@ def validate_inventory(value, container_nodes=Path('/dev/snd')):
     return value
 
 
-def device_environment():
+def device_environment(policy=HOST_POLICY):
     """Root boot preflight: derive numeric paths from USB identity, never saved card index.
 
+    The expected identity comes from the same root-owned policy file the worker mounts.
     Metadata only. Does not change permissions, acquire ownership, or open a PCM.
     Existing running leases still revoke on connection changes; no automatic resume.
     """
+    expected = load_policy(policy)['identity']
     value = inventory(proc=Path('/proc/asound'), nodes=Path('/dev/snd'))
-    validate_inventory(value, container_nodes=Path('/dev/snd'))
+    validate_inventory(value, expected, container_nodes=Path('/dev/snd'))
     return {'GARAGE_AUDIO_PCM_NODE': f'/dev/snd/pcmC{value["card"]}D0p',
             'GARAGE_AUDIO_CONTROL_NODE': f'/dev/snd/controlC{value["card"]}'}
 
@@ -103,8 +140,8 @@ def device_environment():
 class DeviceLease:
     def __init__(self, policy='/device-policy.json', lock='/device-lock/owner.lock'):
         self.policy = Path(policy)
-        load_policy(self.policy)
-        self.binding = validate_inventory(inventory())
+        self.identity = load_policy(self.policy)['identity']
+        self.binding = validate_inventory(inventory(), self.identity)
         self.fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
         info = os.fstat(self.fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 1002 or stat.S_IMODE(info.st_mode) != 0o600:
@@ -118,8 +155,9 @@ class DeviceLease:
             raise
 
     def verify(self):
-        load_policy(self.policy)
-        if validate_inventory(inventory()) != self.binding:
+        if load_policy(self.policy)['identity'] != self.identity:
+            raise ValueError('device policy identity changed; revoke current generation')
+        if validate_inventory(inventory(), self.identity) != self.binding:
             raise ValueError('USB connection or node identity changed; revoke current generation')
         return f"hw:CARD=UMC1820,DEV=0"
 

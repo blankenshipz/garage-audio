@@ -7,6 +7,7 @@ checks; authority is terminated before reload, and failures clear readiness.
 import hashlib,json,os,subprocess,time
 from pathlib import Path
 from .ma_bridge import process_reference,MAProcessPeer,load_reference,MA_UID
+from .host_config import load_boot_pins
 
 PIN=Path('/etc/garage-audio/ma-service.json')
 REFERENCE=Path('/etc/garage-audio/ma-peer.json')
@@ -22,10 +23,17 @@ def service_pin():
     if set(pin)!={'image','exe','exe_sha256','argv_sha256','assets'} or pin['image']!=IMAGE or pin['exe']!='/usr/local/bin/python3.14' or set(pin['assets'])!={'__init__.py','client.py','manifest.json','connect_authority.py','connect_adapter.py','connect_runtime.py'}:raise PermissionError('exact approved MA service pin required')
     return pin
 
+def production_scope(pins=None):
+    """Fixed MA container identity. directory/data derive from install_root in the private
+    root boot configuration (host_config.load_boot_pins: root-owned 0600, exact schema),
+    NEVER from IPC, container, environment or the service pin."""
+    pins=pins or load_boot_pins()
+    return {'name':'garage-audio-music-assistant-1','network':'host','project':'garage-audio','directory':pins['install_root'],'provider':INSTALLED,'socket':'/run/garage-speakers/ma','data':pins['ma_state']}
+
 def verify_description(value,pin,expected=None):
     # expected is an in-process fixture dependency, NEVER read from IPC, container,
-    # environment or the service pin. Production call omits it, using fixed scope.
-    expected=expected or {'name':'garage-audio-music-assistant-1','network':'host','project':'garage-audio','directory':'/home/zach/garage-audio','provider':INSTALLED,'socket':'/run/garage-speakers/ma','data':'/home/zach/garage-audio/state/ma'}
+    # environment or the service pin. Production call omits it, using production_scope().
+    expected=expected or production_scope()
     labels=value['Config']['Labels'];state=value['State']
     if value['Name']!='/'+expected['name'] or value['Image']!=pin['image'] or not state['Running'] or value['HostConfig']['NetworkMode']!=expected['network'] or value['Config'].get('User','')!='1000:1000':raise PermissionError('approved MA container identity required')
     if any(labels.get(k)!=v for k,v in {'com.docker.compose.project':expected['project'],'com.docker.compose.service':'music-assistant','com.docker.compose.container-number':'1','com.docker.compose.project.working_dir':expected['directory']}.items()):raise PermissionError('approved MA project/service required')

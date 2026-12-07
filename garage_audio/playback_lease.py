@@ -103,7 +103,7 @@ class Peer:
         if observed not in (expected,phone):
             raise PermissionError('root peer is not the installed interactive human helper')
         self.realm='phone' if observed==phone else 'cli'
-        assets=(ROOT/'speaker-entry.py',ROOT/'garage_audio/speaker_controller.py',ROOT/'garage_audio/speaker_realm.py',ROOT/'garage_audio/ma_bridge.py',ROOT/'garage_audio/ma_reference.py',ROOT/'garage_audio/connect_port.py',ROOT/'garage_audio/spotify_socket_guard.py') if observed==phone else (ROOT/'human-entry.py',ROOT/'garage_audio/human_playback.py')
+        assets=(ROOT/'speaker-entry.py',ROOT/'garage_audio/speaker_controller.py',ROOT/'garage_audio/speaker_realm.py',ROOT/'garage_audio/ma_bridge.py',ROOT/'garage_audio/ma_reference.py',ROOT/'garage_audio/host_config.py',ROOT/'garage_audio/connect_port.py',ROOT/'garage_audio/spotify_socket_guard.py') if observed==phone else (ROOT/'human-entry.py',ROOT/'garage_audio/human_playback.py')
         for item in (ROOT,*assets):
             info=item.lstat()
             if item.is_symlink() or info.st_uid!=0 or info.st_mode&0o022:

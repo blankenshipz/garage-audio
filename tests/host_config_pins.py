@@ -1,0 +1,463 @@
+"""Per-install pins come from operator configuration and fail closed. Hardware-free.
+
+Standard library only: no root, Docker, network or audio device. Every value below is
+clearly synthetic (SYNTHETIC0001, synth0, 02:00:00:00:00:01, /srv/garage-audio-fixture).
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import stat
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import patch
+
+from garage_audio import host_config as hc
+from garage_audio import audio_device, audio_boot
+from garage_audio import audio_network as network
+
+ROOT = Path(__file__).resolve().parents[1]
+SERIAL = 'SYNTHETIC0001'
+NIC = 'synth0'
+MAC = '02:00:00:00:00:01'
+INSTALL = '/srv/garage-audio-fixture'
+
+
+def boot_config(**changes):
+    value = {
+        'project': 'garage-audio-next',
+        'compose': [{'path': '/opt/fixture/compose.yaml', 'sha256': '0' * 64}],
+        'environment': {'path': '/opt/fixture/deployment.env', 'sha256': '0' * 64},
+        'hook': {'path': '/usr/local/libexec/garage-audio-network/dhcp-hook', 'sha256': '0' * 64},
+        'install_root': INSTALL,
+        'ma_settings': INSTALL + '/state/ma/settings.json',
+        'parent_interface': NIC,
+        'carrier_mac': MAC,
+        'receiver_binary_sha256': 'a' * 64,
+        'images': {role: 'sha256:' + 'b' * 64 for role in audio_boot.ROLES},
+    }
+    value.update(changes)
+    return value
+
+
+def policy(serial=SERIAL, **changes):
+    value = {'version': 1, 'identity': {'vendor': '1397', 'product': '0514', 'serial': serial,
+                                        'alsa_card': 'UMC1820', 'pcm': 0},
+             'capabilities': {'channels': 12, 'format': 'S24_3LE', 'samplerate': 48000},
+             'device_uid': 1002, 'device_gid': 1003, 'outputs': [3, 4]}
+    value.update(changes)
+    return value
+
+
+# Common invalid inputs for every string pin.
+NOT_STRINGS = [None, 0, 1.5, True, [], {}, b'SYNTH']
+
+
+class SerialTests(unittest.TestCase):
+    def test_valid(self):
+        for value in (SERIAL, 'a1', 'Z' + '9' * 31):
+            self.assertEqual(hc.validate_serial(value), value)
+
+    def test_invalid_fail_closed_without_echo(self):
+        bad = NOT_STRINGS + ['', '<SERIAL>', 'CHANGEME', 'changeme', 'Serial', 'XXXXXXXX', '00000000',
+                             'AB"CD', 'AB*', 'AB?', 'A[B]', 'A B', 'AB\n', 'AB\\', 'x' * 33, 'ÄBC1',
+                             'AB", MODE="0666', 'AB-CD', 'AB_CD', 'AB.CD']
+        for value in bad:
+            with self.subTest(value=value), self.assertRaises(ValueError) as caught:
+                hc.validate_serial(value)
+            if isinstance(value, str) and len(value) > 3:
+                self.assertNotIn(value, str(caught.exception))
+
+
+class MacTests(unittest.TestCase):
+    def test_valid_locally_administered_unicast(self):
+        for value in (MAC, '06:00:00:00:00:02', 'fe:ed:fa:ce:00:01'):
+            self.assertEqual(hc.validate_mac(value), value)
+
+    def test_invalid(self):
+        bad = NOT_STRINGS + ['', '<CARRIER_MAC>', '02:00:00:00:00:00', '01:00:5e:00:00:01',
+                             '03:00:00:00:00:01', 'ff:ff:ff:ff:ff:ff', '00:11:22:33:44:55',
+                             '02:AB:00:00:00:01', '02-00-00-00-00-01', '02:00:00:00:00',
+                             '02:00:00:00:00:01:02', ' 02:00:00:00:00:01', '0200.0000.0001']
+        for value in bad:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                hc.validate_mac(value)
+
+
+class InterfaceTests(unittest.TestCase):
+    def test_valid(self):
+        for value in (NIC, 'eth0', 'br-lan0', 'bond0.100', 'abcdefghijklmn0'):
+            self.assertEqual(hc.validate_interface(value), value)
+
+    def test_invalid(self):
+        bad = NOT_STRINGS + ['', 'lo', 'ga-lan', 'ga-mgmt', 'x' * 16, 'eth 0', 'eth/0', 'eth:0',
+                             '-eth0', '.eth0', '..', '<PARENT_INTERFACE>', 'CHANGEME', 'eth0;rm',
+                             'eth0\n', 'aa']
+        for value in bad:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                hc.validate_interface(value)
+
+
+class PathTests(unittest.TestCase):
+    def test_valid_and_derived(self):
+        self.assertEqual(hc.derived_paths(INSTALL), {
+            'install_root': INSTALL, 'ma_state': INSTALL + '/state/ma',
+            'ma_settings': INSTALL + '/state/ma/settings.json',
+            'enrollment_root': INSTALL + '/state/ma-enrollment'})
+        self.assertEqual(hc.validate_enrollment_root(INSTALL + '/state/ma-enrollment'),
+                         INSTALL + '/state/ma-enrollment')
+
+    def test_invalid_install_root(self):
+        bad = NOT_STRINGS + ['', 'relative/path', '/srv/a/../b', '/srv/./a', '/srv/a/', '//srv/a',
+                             '/srv//a', '/', '/etc', '/srv', '/home', '/srv/a b', '/srv/$HOME',
+                             '/srv/a;b', '<INSTALL_ROOT>', '<INSTALL_ROOT>/x', '/srv/CHANGEME',
+                             '/srv/' + 'a' * 250, '/srv/.hidden', '/srv/a\n']
+        for value in bad:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                hc.validate_install_root(value)
+
+    def test_invalid_enrollment_root(self):
+        for value in (INSTALL + '/state/other', INSTALL + '/state/ma-enrollment/', '/state/ma-enrollment',
+                      INSTALL + '/state/ma-enrollment/app', 'state/ma-enrollment', '/etc/state/ma-enrollment',
+                      INSTALL + '/../state/ma-enrollment', None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                hc.validate_enrollment_root(value)
+
+    def test_ma_settings_environment(self):
+        good = INSTALL + '/state/ma/settings.json'
+        self.assertEqual(hc.ma_settings_from_env({hc.MA_SETTINGS_ENV: good}), good)
+        for env in ({}, {hc.MA_SETTINGS_ENV: ''}, {hc.MA_SETTINGS_ENV: 'state/ma/settings.json'},
+                    {hc.MA_SETTINGS_ENV: INSTALL + '/state/ma/other.json'},
+                    {hc.MA_SETTINGS_ENV: INSTALL + '/../settings.json'}):
+            with self.subTest(env=env), self.assertRaises(ValueError):
+                hc.ma_settings_from_env(env)
+
+    def test_speaker_display_read_is_unavailable_without_configuration(self):
+        from garage_audio.speaker_controller import NativeChain
+        with patch.dict(os.environ, {}, clear=True), \
+                patch('os.open', side_effect=AssertionError('no file may be opened')):
+            self.assertEqual(NativeChain().source_status()['provenance'], 'unavailable')
+        with tempfile.TemporaryDirectory() as directory:
+            settings = Path(directory) / 'settings.json'
+            settings.write_text(json.dumps({'providers': {'a': {'domain': 'spotify', 'enabled': True}}}))
+            with patch.dict(os.environ, {hc.MA_SETTINGS_ENV: str(settings)}):
+                status = NativeChain().source_status()
+            self.assertEqual((status['provenance'], status['spotify_configured']),
+                             ('saved_configuration_only', True))
+
+
+class StrictJsonTests(unittest.TestCase):
+    def test_duplicates_and_non_finite_refused(self):
+        for text in ('{"a": 1, "a": 1}', '{"a": NaN}', '{"a": Infinity}', '{"a": {"b": 1, "b": 2}}'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                hc.strict_json(text)
+        self.assertEqual(hc.strict_json('{"a": [1, 2]}'), {'a': [1, 2]})
+
+
+class BootConfigTests(unittest.TestCase):
+    def test_valid_synthetic(self):
+        config = boot_config()
+        self.assertIs(audio_boot.validate_config(config), config)
+        pins = hc.boot_pins(config)
+        self.assertEqual((pins['parent_interface'], pins['carrier_mac'], pins['enrollment_root']),
+                         (NIC, MAC, INSTALL + '/state/ma-enrollment'))
+        self.assertEqual(hc.carrier_link(config), (NIC, MAC))
+
+    def test_missing_key_is_named(self):
+        for key in sorted(hc.BOOT_KEYS):
+            config = boot_config()
+            del config[key]
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'missing key.*' + key):
+                audio_boot.validate_config(config)
+
+    def test_previous_schema_names_all_new_keys(self):
+        config = boot_config()
+        for key in ('install_root', 'parent_interface', 'carrier_mac'):
+            del config[key]
+        with self.assertRaises(ValueError) as caught:
+            audio_boot.validate_config(config)
+        for key in ('install_root', 'parent_interface', 'carrier_mac', 'host-config-migration.md'):
+            self.assertIn(key, str(caught.exception))
+
+    def test_unknown_key_and_wrong_project(self):
+        for config in (boot_config(extra=1), boot_config(project='other'), [], 'text', None):
+            with self.subTest(config=type(config)), self.assertRaises(ValueError):
+                audio_boot.validate_config(config)
+
+    def test_invalid_pins(self):
+        cases = [('install_root', v) for v in (None, '', 'relative', '/srv/a/../b', '<INSTALL_ROOT>', '/')] \
+            + [('parent_interface', v) for v in (None, '', 'lo', 'ga-lan', 'x' * 16, '<PARENT_INTERFACE>')] \
+            + [('carrier_mac', v) for v in (None, '', '01:00:5e:00:00:01', '<CARRIER_MAC>', '02:00:00:00:00:00')]
+        for key, value in cases:
+            config = boot_config(**{key: value})
+            with self.subTest(key=key, value=value), self.assertRaises((ValueError, PermissionError)):
+                audio_boot.validate_config(config)
+
+    def test_ma_settings_must_be_derived(self):
+        for value in ('/srv/other/state/ma/settings.json', INSTALL + '/state/ma/../ma/settings.json',
+                      INSTALL + '/state/ma/settings.json/', None, 5):
+            with self.subTest(value=value), self.assertRaisesRegex(PermissionError, 'existing retained MA data only'):
+                audio_boot.validate_config(boot_config(ma_settings=value))
+
+    def test_digest_and_image_shapes_still_enforced(self):
+        for change in ({'receiver_binary_sha256': 'A' * 64}, {'receiver_binary_sha256': 5},
+                       {'images': {}}, {'images': {r: 'sha256:x' for r in audio_boot.ROLES}},
+                       {'images': {r: 5 for r in audio_boot.ROLES}}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                audio_boot.validate_config(boot_config(**change))
+
+    def test_read_boot_config_ownership(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'audio-boot.json'
+            path.write_text(json.dumps(boot_config()))
+            path.chmod(0o600)
+            private = types.SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=0, st_size=100)
+            with patch.object(hc.os, 'geteuid', return_value=0), patch.object(Path, 'lstat', return_value=private):
+                self.assertEqual(hc.load_boot_pins(path)['install_root'], INSTALL)
+            for info, euid in ((types.SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_uid=0, st_size=100), 0),
+                               (types.SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=1000, st_size=100), 0),
+                               (types.SimpleNamespace(st_mode=stat.S_IFLNK | 0o600, st_uid=0, st_size=100), 0),
+                               (private, 1000)):
+                with self.subTest(info=info, euid=euid), patch.object(hc.os, 'geteuid', return_value=euid), \
+                        patch.object(Path, 'lstat', return_value=info):
+                    with self.assertRaises(PermissionError):
+                        hc.read_boot_config(path)
+            with patch.object(hc.os, 'geteuid', return_value=0), patch.object(Path, 'lstat', return_value=private):
+                path.write_text('{"project": "garage-audio-next", "project": "x"}')
+                with self.assertRaises(ValueError):
+                    hc.read_boot_config(path)
+
+    def test_examples_are_rejected(self):
+        example = json.loads((ROOT / 'config/audio-boot.example.json').read_text())
+        self.assertEqual(set(example), hc.BOOT_KEYS)
+        with self.assertRaises(ValueError):
+            audio_boot.validate_config(example)
+
+
+class PolicyTests(unittest.TestCase):
+    def test_valid_synthetic_policy_both_layouts(self):
+        for outputs in ([3, 4], [3, 4, 5]):
+            self.assertEqual(audio_device.validate_policy(policy(outputs=outputs))['outputs'], outputs)
+
+    def test_invalid_policies(self):
+        identity = policy()['identity']
+        bad = [policy(serial=v) for v in NOT_STRINGS + ['', '<SERIAL>', 'CHANGEME', 'A"B', 'x' * 33]]
+        bad += [policy(extra=1), policy(outputs=[3, 4, 6]), policy(version=2), policy(device_uid=1002.0),
+                policy(device_gid=True), policy(identity=dict(identity, product='0000')),
+                policy(identity=dict(identity, pcm=False)), policy(identity=dict(identity, alsa_card='Other')),
+                policy(identity=dict(identity, model='UMC1820')), policy(identity={'serial': SERIAL}),
+                policy(capabilities={'channels': 12, 'format': 'S24_3LE', 'samplerate': 48000.0}),
+                policy(outputs=[3.0, 4.0]), [], None]
+        for value in bad:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                audio_device.validate_policy(value)
+
+    def test_load_policy_ownership_and_strict_json(self):
+        root_owned = types.SimpleNamespace(st_mode=stat.S_IFREG | 0o444, st_uid=0, st_size=256)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'policy.json'
+            path.write_text(json.dumps(policy()))
+            with patch.object(Path, 'lstat', return_value=root_owned):
+                self.assertEqual(audio_device.load_policy(path)['identity']['serial'], SERIAL)
+                path.write_text('{"version": 1, "version": 1}')
+                self.assertRaises(ValueError, audio_device.load_policy, path)
+            for info in (types.SimpleNamespace(st_mode=stat.S_IFREG | 0o666, st_uid=0, st_size=256),
+                         types.SimpleNamespace(st_mode=stat.S_IFREG | 0o444, st_uid=1000, st_size=256)):
+                with patch.object(Path, 'lstat', return_value=info):
+                    self.assertRaises(PermissionError, audio_device.load_policy, path)
+
+    def test_committed_policy_files_are_templates(self):
+        for name in ('config/audio-device-policy.json', 'config/audio-device-policy.example.json'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'identity.serial'):
+                audio_device.validate_policy(hc.strict_json((ROOT / name).read_text()))
+
+    def test_inventory_needs_validated_expected_identity(self):
+        expected = audio_device.identity(SERIAL)
+        value = {'identity': dict(expected), 'capabilities': dict(audio_device.CAPABILITIES), 'nodes': {}}
+        self.assertEqual(audio_device.validate_inventory(value, expected), value)
+        for wrong in (None, {}, dict(expected, serial='<SERIAL>'), dict(expected, extra=1),
+                      dict(expected, vendor='0000'), {'serial': SERIAL}):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                audio_device.validate_inventory(value, wrong)
+        with self.assertRaises(ValueError):
+            audio_device.validate_inventory(value, audio_device.identity('OTHERSYNTH02'))
+
+    def test_boot_preflight_loads_policy_before_any_device_metadata(self):
+        with patch.object(audio_device, 'load_policy', side_effect=ValueError('exact reviewed UMC policy required')), \
+                patch.object(audio_device, 'inventory', side_effect=AssertionError('must not inspect devices')):
+            with self.assertRaises(ValueError):
+                audio_device.device_environment()
+        with patch.object(audio_device, 'load_policy', return_value=policy()) as loaded, \
+                patch.object(audio_device, 'inventory', return_value={'card': 3}), \
+                patch.object(audio_device, 'validate_inventory') as checked:
+            self.assertEqual(audio_device.device_environment()['GARAGE_AUDIO_PCM_NODE'], '/dev/snd/pcmC3D0p')
+        loaded.assert_called_once_with(audio_device.HOST_POLICY)
+        self.assertEqual(checked.call_args.args[1], audio_device.identity(SERIAL))
+
+    def test_lease_revokes_when_policy_identity_changes(self):
+        lease = object.__new__(audio_device.DeviceLease)
+        lease.policy, lease.identity, lease.binding = Path('/synthetic'), audio_device.identity(SERIAL), 'b'
+        with patch.object(audio_device, 'load_policy', return_value=policy(serial='OTHERSYNTH02')), \
+                patch.object(audio_device, 'inventory', side_effect=AssertionError('identity first')):
+            with self.assertRaisesRegex(ValueError, 'policy identity changed'):
+                lease.verify()
+
+
+# The rule text HEAD generated, with a synthetic serial: generation must stay byte-identical.
+HEAD_RULE = (
+    '# Garage Docker candidate; exact UMC playback/control only, never capture/default DAC.\n'
+    'SUBSYSTEM=="sound", KERNEL=="pcmC*D0p", ATTRS{idVendor}=="1397", ATTRS{idProduct}=="0514", '
+    'ATTRS{serial}=="SYNTHETIC0001", OWNER:="1002", GROUP:="1003", MODE:="0600", TAG-="uaccess"\n'
+    'SUBSYSTEM=="sound", KERNEL=="controlC*", ATTRS{idVendor}=="1397", ATTRS{idProduct}=="0514", '
+    'ATTRS{serial}=="SYNTHETIC0001", OWNER:="1002", GROUP:="1003", MODE:="0600", TAG-="uaccess"\n')
+HEAD_POLICY = ('{"version": 1, "identity": {"vendor": "1397", "product": "0514", "serial": "SYNTHETIC0001", '
+               '"alsa_card": "UMC1820", "pcm": 0}, "capabilities": {"channels": 12, "format": "S24_3LE", '
+               '"samplerate": 48000}, "device_uid": 1002, "device_gid": 1003, "outputs": [3, 4]}')
+
+
+class BootstrapTests(unittest.TestCase):
+    def setUp(self):
+        self.script = runpy.run_path(str(ROOT / 'scripts/bootstrap-container-audio.py'))
+
+    def test_udev_rule_byte_identical_for_same_serial(self):
+        self.assertEqual(self.script['rule'](audio_device.identity(SERIAL)), HEAD_RULE)
+        written = {'version': 1, 'identity': audio_device.identity(SERIAL), 'capabilities': audio_device.CAPABILITIES,
+                   'device_uid': 1002, 'device_gid': 1003, 'outputs': audio_device.STEREO_OUTPUTS}
+        self.assertEqual(json.dumps(written), HEAD_POLICY)
+
+    def test_rule_refuses_injection(self):
+        for serial in ('X", MODE="0666', 'X*', 'X?', '<SERIAL>', ''):
+            with self.subTest(serial=serial), self.assertRaises(ValueError):
+                self.script['rule']({'serial': serial})
+
+    def test_serial_source_is_required_and_validated_before_inventory(self):
+        main = self.script['main']
+        with patch.object(sys, 'argv', ['bootstrap']), patch('sys.stderr'):
+            with self.assertRaises(SystemExit):
+                main()
+        with patch.object(sys, 'argv', ['bootstrap', '--serial', SERIAL, '--policy', '/x']), patch('sys.stderr'):
+            with self.assertRaises(SystemExit):
+                main()
+        for serial in ('<SERIAL>', 'CHANGEME', 'A"B'):
+            with self.subTest(serial=serial), patch.object(sys, 'argv', ['bootstrap', '--serial', serial]):
+                with self.assertRaisesRegex(ValueError, 'identity.serial'):
+                    main()
+
+
+class CarrierTests(unittest.TestCase):
+    def test_link_validated_before_any_container_or_link(self):
+        carrier = object.__new__(network.Carrier)
+        with patch.object(network, 'docker', side_effect=AssertionError('no container before validation')), \
+                patch.object(network, 'run', side_effect=AssertionError('no ip command before validation')):
+            for link in (('lo', MAC), ('ga-lan', MAC), (NIC, '01:00:5e:00:00:01'), (NIC, None), (None, MAC),
+                         ('<PARENT_INTERFACE>', MAC), (NIC, '<CARRIER_MAC>')):
+                with self.subTest(link=link), self.assertRaises(ValueError):
+                    carrier.start('/nonexistent-hook', link)
+        self.assertFalse(hasattr(network, 'MAC'))
+
+
+class EnrollmentTests(unittest.TestCase):
+    def test_daemon_root_validated_before_filesystem(self):
+        from garage_audio import ma_enrollment_installer as daemon
+        self.assertFalse(hasattr(daemon, 'ROOT'))
+        with patch.object(daemon, 'anchored', side_effect=AssertionError('no filesystem access')):
+            for root in ('/srv/x', INSTALL + '/state/other', 'state/ma-enrollment', None):
+                with self.subTest(root=root), self.assertRaises(ValueError):
+                    daemon.Installer(root)
+
+    def test_unit_substitution_from_one_value(self):
+        script = runpy.run_path(str(ROOT / 'scripts/install-ma-enrollment.py'))
+        self.assertIn('garage_audio/host_config.py', script['FILES'])
+        template = (ROOT / 'config/system/garage-ma-enrollment.service').read_bytes()
+        enrollment = INSTALL + '/state/ma-enrollment'
+        unit = script['render_unit'](template, Path('/usr/local/libexec/garage-ma-enrollment/' + 'c' * 64), enrollment).decode()
+        self.assertNotIn('@', unit)
+        self.assertIn('ReadWritePaths=/run/garage-ma-enrollment ' + enrollment + '\n', unit)
+        self.assertIn('--root ' + enrollment + '\n', unit)
+        for bad in ('/srv/x', enrollment + ' /etc', enrollment + '\nExecStartPre=/bin/sh'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                script['render_unit'](template, Path('/b'), bad)
+        with self.assertRaises(PermissionError):
+            script['render_unit'](template.replace(b'@ENROLLMENT_ROOT@', b'/srv/fixed'), Path('/b'), enrollment)
+
+
+class MaReferenceTests(unittest.TestCase):
+    def test_scope_from_boot_pins_and_fails_closed(self):
+        from garage_audio import ma_reference
+        scope = ma_reference.production_scope(hc.boot_pins(boot_config()))
+        self.assertEqual((scope['directory'], scope['data']), (INSTALL, INSTALL + '/state/ma'))
+        with patch.object(ma_reference, 'load_boot_pins', side_effect=PermissionError('private root boot configuration required')):
+            with self.assertRaises(PermissionError):
+                ma_reference.production_scope()
+
+
+class ManifestGeneratorTests(unittest.TestCase):
+    def setUp(self):
+        self.gen = runpy.run_path(str(ROOT / 'scripts/gen-audio-boot-inputs.py'))
+
+    def test_committed_manifest_matches_tree(self):
+        self.assertEqual(self.gen['differences'](), [])
+        self.assertEqual(self.gen['render'](), (ROOT / self.gen['MANIFEST']).read_bytes())
+
+    def test_check_detects_stale_and_write_format(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'config').mkdir()
+            (root / 'a.txt').write_text('one\n')
+            header = {'schema': 1, 'kind': 'k', 'base_audio_image': 'sha256:' + '1' * 64,
+                      'base_ma_image': 'sha256:' + '2' * 64}
+            files = {'a.txt': hashlib.sha256(b'one\n').hexdigest()}
+            (root / 'config/audio-boot-inputs.json').write_text(json.dumps({**header, 'files': files}, indent=2) + '\n')
+            self.assertEqual(self.gen['differences'](root, ('a.txt',)), [])
+            (root / 'a.txt').write_text('two\n')
+            self.assertEqual(self.gen['differences'](root, ('a.txt',)), ['a.txt'])
+            self.assertEqual(self.gen['render'](root, ('a.txt',)), self.gen['render'](root, ('a.txt',)))
+            self.assertTrue(self.gen['render'](root, ('a.txt',)).endswith(b'}\n'))
+            with self.assertRaises(SystemExit):
+                self.gen['render'](root, ('missing.txt',))
+
+    def test_network_helper_copies_every_imported_module(self):
+        text = (ROOT / 'scripts/install-audio-network.py').read_text()
+        for module in ('audio_boot', 'audio_network', 'audio_receiver', 'audio_device', 'audio_recovery', 'host_config'):
+            self.assertIn(f"'garage_audio/{module}.py'", text)
+            self.assertIn(f'garage_audio/{module}.py', self.gen['FILES'])
+
+
+class CheckHostConfigTests(unittest.TestCase):
+    def run_check(self, *args):
+        return subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/check-host-config'), *args],
+                              capture_output=True, text=True, timeout=60, cwd=ROOT)
+
+    def test_templates_fail_and_synthetic_values_pass_without_echo(self):
+        done = self.run_check('--boot-config', 'config/audio-boot.example.json',
+                              '--device-policy', 'config/audio-device-policy.json')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.count('FAIL'), 2)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'boot.json').write_text(json.dumps(boot_config()))
+            (root / 'policy.json').write_text(json.dumps(policy()))
+            (root / '.env').write_text(f'GARAGE_MA_STATE_DIR={INSTALL}/state/ma\n'
+                                       f'GARAGE_MA_ENROLLMENT_DIR="{INSTALL}/state/ma-enrollment"\n')
+            done = self.run_check('--boot-config', str(root / 'boot.json'), '--device-policy', str(root / 'policy.json'),
+                                  '--env', str(root / '.env'))
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            for value in (SERIAL, MAC, NIC + ' ', INSTALL + '/'):
+                self.assertNotIn(value, done.stdout)
+            (root / '.env').write_text('GARAGE_MA_STATE_DIR=/srv/elsewhere/state/ma\n')
+            done = self.run_check('--boot-config', str(root / 'boot.json'), '--env', str(root / '.env'))
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('GARAGE_MA_STATE_DIR must equal install_root', done.stdout)
+            (root / 'boot.json').write_text(json.dumps(boot_config(carrier_mac='01:00:5e:00:00:01')))
+            done = self.run_check('--boot-config', str(root / 'boot.json'))
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('carrier_mac', done.stdout)
+            self.assertNotIn('01:00:5e', done.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

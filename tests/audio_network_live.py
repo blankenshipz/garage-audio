@@ -1,4 +1,9 @@
 """Host root executable fixture. No production state/devices; retains own stopped objects."""
+def live_link():
+    # Live root fixture: parent NIC and carrier MAC come from the host's own root boot
+    # configuration (/etc/garage-audio/audio-boot.json), never from test constants.
+    from garage_audio.host_config import carrier_link, load_boot_pins
+    return carrier_link(load_boot_pins())
 import json
 import os
 from pathlib import Path
@@ -34,7 +39,7 @@ source = Path(__file__).resolve().parents[1]
 
 if '--victim' in sys.argv:
     c = Carrier(base/'victim')
-    c.start(source/'scripts/bootstrap-audio-network.py')
+    c.start(source/'scripts/bootstrap-audio-network.py',live_link())
     dependent = c.add('dependent', ['sleep', 'infinity'])
     atomic(base/'victim-ready.json', {'registry': c.record, 'dependent': dependent})
     while True:
@@ -77,7 +82,7 @@ if '--owner' in sys.argv:
         time.sleep(.2)
         fresh = Carrier(base/'replacement')
         try:
-            fresh.start(source/'scripts/bootstrap-audio-network.py')
+            fresh.start(source/'scripts/bootstrap-audio-network.py',live_link())
             # Linux can reuse retired namespace inodes; identity includes ID, generation and PID birth.
             assert fresh.id != record['carrier'] and fresh.generation != record['generation']
             assert os.stat(f'/proc/{fresh.pid}/ns/net').st_ino == fresh.inode
@@ -121,7 +126,7 @@ def one(case):
     c = Carrier(base/case)
     network = None
     try:
-        c.start(source/'scripts/bootstrap-audio-network.py')
+        c.start(source/'scripts/bootstrap-audio-network.py',live_link())
         network = c.management_network()
         info = json.loads(docker('network', 'inspect', network))[0]
         client = c.own('client', ['sleep', 'infinity'], network=network)

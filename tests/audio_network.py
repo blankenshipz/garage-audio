@@ -1,4 +1,9 @@
 """Mac-side real LAN negative probes while target fixture remains live; no production port."""
+def live_link():
+    # Live root fixture: parent NIC and carrier MAC come from the host's own root boot
+    # configuration (/etc/garage-audio/audio-boot.json), never from test constants.
+    from garage_audio.host_config import carrier_link, load_boot_pins
+    return carrier_link(load_boot_pins())
 import json
 from pathlib import Path
 import socket
@@ -18,7 +23,7 @@ if sys.argv[1:2] == ['--file']:
     ma_image = 'sha256:28023f8c0d96ca2496391f3218a6d70d7ef3ba84db846b3a3f3cd9ce7ef8aedc'
     def fixture(case, recovery=False):
         c = net.Carrier(root/case)
-        c.start(source/'scripts/bootstrap-audio-network.py')
+        c.start(source/'scripts/bootstrap-audio-network.py',live_link())
         c.ns('nft','add','element','inet','garage_audio','self_stream','{','18088','}')
         # Test-only WAV origin: same interface/address/reply policy as production self stream.
         ipc = c.receipt/'ipc';ipc.mkdir(mode=0o711)

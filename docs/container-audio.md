@@ -125,7 +125,9 @@ a frozen inventory digest/private receipt, exclusive fuser scan and a shared Lin
 It retains previous host file bytes/node metadata for quiet rollback. Do not invoke apply
 before the root release gate; rollback still needs coordinated old-service restoration.
 
-Exact USB1397:0514/serialD72E24B7/cardUMC1820/PCM0 requires12-channel48000Hz S24_3LE.
+Exact USB1397:0514/cardUMC1820/PCM0 with the per-install serial from the root-owned
+device policy (`identity.serial`, validated by `host_config.validate_serial`) requires
+12-channel 48000Hz S24_3LE.
 Only OUT3/4 are mapped at fixed-6dB. No default DAC/fallback exists. Bind only exact
 playback/control nodes; read-only `/host-snd` and `/host-asound` provide current metadata.
 UID1002/GID1003 mode0600 is required; old native UID999 is deliberately rejected.
@@ -165,7 +167,8 @@ outlives owner death until the independent guard retires the old lifetime.
 
 Entry: create a network-none carrier from the pinned cached image; install atomic
 namespace-only nft firewall before DHCP/dependent startup. Attach a dedicated macvlan
-`ga-lan` on enp2s0 using a distinct MAC collision-checked across host and Docker namespaces.
+`ga-lan` on the boot configuration's `parent_interface` using its `carrier_mac`, collision-checked
+across host and Docker namespaces.
 Installed udhcpc validates the offered address with ARP. No released address is hardcoded.
 Same-address renewal preserves running dependents. This does not require a router reservation.
 

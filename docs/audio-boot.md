@@ -15,7 +15,10 @@ Write `/etc/garage-audio/audio-boot.json` root-owned mode 0600. Exact schema:
   "compose": [{"path": "/opt/FROZEN/compose.yaml", "sha256": "ACTUAL_SHA256"}],
   "environment": {"path": "/opt/FROZEN/deployment.env", "sha256": "ACTUAL_SHA256"},
   "hook": {"path": "/usr/local/libexec/garage-audio-network/dhcp-hook", "sha256": "ACTUAL_SHA256"},
-  "ma_settings": "/home/zach/garage-audio/state/ma/settings.json",
+  "install_root": "<INSTALL_ROOT>",
+  "ma_settings": "<INSTALL_ROOT>/state/ma/settings.json",
+  "parent_interface": "<PARENT_INTERFACE>",
+  "carrier_mac": "<CARRIER_MAC>",
   "receiver_binary_sha256": "ACTUAL_AUTHORIZED_SOLOIST_BINARY_SHA256",
   "images": {
     "audio-device": "sha256:ACTUAL_AUDIO_IMAGE_ID",
@@ -26,6 +29,14 @@ Write `/etc/garage-audio/audio-boot.json` root-owned mode 0600. Exact schema:
   }
 }
 ```
+
+Replace every `<...>` placeholder; the validators in `garage_audio/host_config.py` reject
+them. `install_root` is an absolute normalized directory; `ma_settings` must equal
+`install_root` + `/state/ma/settings.json`; `parent_interface` is the wired LAN interface
+for the macvlan (not `lo`, not `ga-*`); `carrier_mac` is a lower-case, locally administered
+unicast MAC unique on the LAN. Missing or invalid values refuse to start, naming the key.
+Check a candidate with `scripts/check-host-config`; see
+[operations/host-config-migration.md](operations/host-config-migration.md).
 
 All frozen input paths and parents must be root-owned and not group/world writable.
 Supply the complete overlay order: base, dashboard, audio, audio-network, hardware,

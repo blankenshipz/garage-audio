@@ -21,7 +21,8 @@ class InstallerTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1])
         previous=os.umask(0o077)
-        try:self.worker=daemon.Installer(self.temp.name,MA())
+        # The daemon only accepts <install_root>/state/ma-enrollment (synthetic scratch root).
+        try:self.worker=daemon.Installer(self.temp.name+'/state/ma-enrollment',MA())
         finally:os.umask(previous)
         self.payload={'op':'install','enrollment_id':'fixture-request-0001','bearer':TOKEN}
     def tearDown(self):self.worker.close();self.temp.cleanup()

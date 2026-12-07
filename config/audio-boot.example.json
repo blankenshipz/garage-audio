@@ -10,7 +10,10 @@
   ],
   "environment": {"path": "/opt/garage-audio/releases/<release>/deployment.env", "sha256": "<sha256-of-that-file>"},
   "hook": {"path": "/usr/local/libexec/garage-audio-network/dhcp-hook", "sha256": "<sha256-of-that-file>"},
-  "ma_settings": "/srv/garage-audio/state/ma/settings.json",
+  "install_root": "<INSTALL_ROOT>",
+  "ma_settings": "<INSTALL_ROOT>/state/ma/settings.json",
+  "parent_interface": "<PARENT_INTERFACE>",
+  "carrier_mac": "<CARRIER_MAC>",
   "receiver_binary_sha256": "<sha256-of-the-soloist-receiver-binary>",
   "images": {
     "audio-device": "sha256:<audio-image-id>",

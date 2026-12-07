@@ -17,7 +17,7 @@ import tempfile
 
 CAM_SHA='55f5ec2ed80fcc79a543672f9f89ace4557d290d80584ef31ee0442111bd0b11'
 ALSA_SHA='96e20cf5c9095ef54ba46fccffea5c01cf2de17a1012c5683a67e43504a6d726'
-CODE={'garage_audio/'+name+'.py' for name in ['__init__','broker','control','daemon','hardware','ipc','producer','profile','human_authority','human_playback','playback_lease','speaker_realm','speaker_controller','ma_bridge','ma_reference','connect_port','spotify_socket_guard']}
+CODE={'garage_audio/'+name+'.py' for name in ['__init__','broker','control','daemon','hardware','ipc','producer','profile','human_authority','human_playback','playback_lease','speaker_realm','speaker_controller','ma_bridge','ma_reference','host_config','connect_port','spotify_socket_guard']}
 ASSETS=CODE|{'scripts/dsp-daemon','scripts/policy-entry.py','scripts/admin-dac-rollback','scripts/human-playback','scripts/human-playback-entry.py','scripts/speaker-entry.py','scripts/prepare-spotify-connect.py','docs/spotify-only-quickstart.md','config/system/garage-audio-dsp.service','config/system/garage-speakers.service','camilla.tar.gz','libasound.deb'}
 
 def digest(path):

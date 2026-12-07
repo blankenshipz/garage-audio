@@ -72,7 +72,7 @@ def admission():
         raise ValueError('explicit commissioned logical outputs required')
     if any(type(v) is not int or v not in device_policy['outputs'] for v in outputs.values()) or len(set(outputs.values())) != len(outputs):
         raise PermissionError('measurement routes exceed commissioned device outputs')
-    output = audio_device.validate_inventory(audio_device.inventory())
+    output = audio_device.validate_inventory(audio_device.inventory(), device_policy['identity'])
     cards = [p for p in Path('/sys/class/sound').glob('card[0-9]*')
              if (p/'id').is_file() and (p/'id').read_text().strip() == mic['alsa_card']]
     if len(cards) != 1: raise ValueError('calibrated microphone missing or ambiguous')

@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Root-only frozen bootstrap installation; never starts/enables/admit/enrolls."""
+"""Root-only frozen bootstrap installation; never starts/enables/admit/enrolls.
+
+The enrollment root is <install_root>/state/ma-enrollment, where install_root is read from
+the private root boot configuration /etc/garage-audio/audio-boot.json and validated by
+garage_audio.host_config (the same code the daemon uses). It is substituted for
+@ENROLLMENT_ROOT@ in the unit (ExecStart --root and ReadWritePaths), so the two cannot differ.
+"""
 import argparse
 import hashlib
 import json
@@ -7,9 +13,13 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from garage_audio import host_config  # noqa: E402
 
 FILES={'garage_audio/'+n for n in ('__init__.py','private_records.py','ma_enrollment.py',
-    'ma_enrollment_installer.py','ma_enrollment_admission.py')}
+    'ma_enrollment_installer.py','ma_enrollment_admission.py','host_config.py')}
 UNIT='config/system/garage-ma-enrollment.service'
 TMPFILES='config/system/garage-ma-enrollment.tmpfiles'
 
@@ -63,6 +73,15 @@ def write_new(fd,name,data,mode=0o444):
         os.fchmod(stream.fileno(),mode);stream.write(data);stream.flush();os.fsync(stream.fileno())
     os.fsync(fd)
 
+def render_unit(template,bootstrap,enrollment):
+    """Substitute the two root-chosen values; any leftover @...@ token is refused."""
+    host_config.validate_enrollment_root(enrollment)
+    for token in (b'@BOOTSTRAP@',b'@ENROLLMENT_ROOT@'):
+        if token not in template:raise PermissionError('unit template incomplete')
+    unit=template.replace(b'@BOOTSTRAP@',str(bootstrap).encode()).replace(b'@ENROLLMENT_ROOT@',enrollment.encode())
+    if re.search(rb'@[A-Z_]+@',unit):raise PermissionError('unit template incomplete')
+    return unit
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--release',type=Path,required=True)
@@ -71,6 +90,7 @@ def main():
     args=p.parse_args()
     if os.geteuid()!=0:raise PermissionError('root installation required')
     os.umask(0o077)
+    enrollment=host_config.validate_enrollment_root(host_config.load_boot_pins()['enrollment_root'])
     if not args.release.is_absolute() or not args.inventory.is_absolute():raise PermissionError('absolute root-owned inputs required')
     raw=read_root(args.inventory,private=True);digest=hashlib.sha256(raw).hexdigest()
     if not re.fullmatch('[0-9a-f]{64}',args.expected_digest) or digest!=args.expected_digest:
@@ -86,9 +106,9 @@ def main():
     if Path('/etc/tmpfiles.d/garage-ma-enrollment.conf').exists():raise PermissionError('existing tmpfiles input requires explicit retained update transaction')
     # Empty root-owned directory anchors must precede Docker create_host_path:false binds.
     for path,mode,gid in [('/etc/garage-audio/ma-enrollment',0o700,0),
-        ('/home/zach/garage-audio/state/ma-enrollment',0o711,0),
-        ('/home/zach/garage-audio/state/ma-enrollment/app',0o711,0),
-        ('/home/zach/garage-audio/state/ma-enrollment/observer',0o711,0),
+        (enrollment,0o711,0),
+        (enrollment+'/app',0o711,0),
+        (enrollment+'/observer',0o711,0),
         ('/run/garage-ma-enrollment',0o710,1000)]:
         fd=directory(path,mode,create=True,gid=gid);os.close(fd)
     fd=directory(str(base),0o755,create=True);os.close(fd)
@@ -100,8 +120,7 @@ def main():
     fd=directory(str(base),0o755)
     try:write_new(fd,'bootstrap-inventory.json',raw);os.fchmod(fd,0o555);os.fsync(fd)
     finally:os.close(fd)
-    unit=data[UNIT].replace(b'@BOOTSTRAP@',str(base).encode())
-    if b'@BOOTSTRAP@' in unit:raise PermissionError('unit template incomplete')
+    unit=render_unit(data[UNIT],base,enrollment)
     fd=directory('/etc/systemd/system',0o755)
     try:write_new(fd,'garage-ma-enrollment.service',unit,0o644)
     finally:os.close(fd)

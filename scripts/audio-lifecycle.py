@@ -5,6 +5,7 @@ deployed external-normal-r20 sequencing, with bounded classified recovery added.
 """
 import json,pathlib,subprocess,time,signal,os,threading
 from garage_audio.audio_boot import Boot,load_config
+from garage_audio.host_config import carrier_link
 from garage_audio.audio_network import Carrier,atomic,docker,run
 from garage_audio.audio_receiver import ReceiverEndpoint,ReceiverOwnershipError,PairingAdvertisements,pairing_instances,verify_pairing_instances
 from garage_audio.audio_recovery import EX_TEMPFAIL,Supervisor,TransientNetworkError,policy_failure_transient,classify_failure,guard_classification,owner_lock,verify_closed
@@ -15,7 +16,7 @@ def generation(config,stop,root,ready=None):
  receipt=root/('generation-'+str(time.time_ns()));c=Carrier(receipt)
  host_route=None;advertisements=None;result='stopped';diagnostic_stop=threading.Event();diagnostic_thread=None
  try:
-  c.start(config['hook']);b=Boot(c,config);network=b.create()
+  c.start(config['hook'],carrier_link(config));b=Boot(c,config);network=b.create()
   worker=json.loads(docker('inspect',b.roles['audio-device']))[0]
   host=worker['HostConfig'];mounts=worker['Mounts']
   standby=worker['Config']['Cmd']==['--mode','standby']

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Reject host-specific literals (author's user/home/LAN/hostname) in tracked files.
+"""Reject host-specific literals (author's user/home/LAN/hostname/device pins) in tracked files.
 
-Stdlib only. Scans `git ls-files` output, excluding vendor/ and LICENSE, and exits 1
+Stdlib only. Scans `git ls-files` output (run `git add -N` first so new files are seen),
+excluding vendor/, and exits 1
 with file:line hits. Use neutral placeholders instead: 192.0.2.10 (docs) or an
 RFC1918 fixture such as 192.168.1.10 (tests), <user>@<audio-host>, <install-root>
 or /srv/garage-audio, "the audio host".
@@ -16,33 +17,28 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PATTERN = re.compile(r'zach|192\.168\.68\.|/Users/|/home/zach|garage-server', re.IGNORECASE)
+# Author host values: user/home/LAN/hostname, plus the per-install pins that moved into
+# operator configuration (garage_audio/host_config.py): the author's USB DAC serial, the
+# macvlan parent NIC name and the carrier MAC prefix. Placeholders such as <SERIAL>,
+# <PARENT_INTERFACE> and <CARRIER_MAC> are used instead.
+PATTERN = re.compile(r'zach|192\.168\.68\.|/Users/|/home/zach|garage-server'
+                     r'|D72E24B7|\benp2s0\b|\b02[:-]ad[:-]ed\b', re.IGNORECASE)
 EXCLUDED_PREFIXES = ('vendor/',)
 EXCLUDED_FILES = {
-    'LICENSE',                          # copyright holder: owner decision (REVIEW.md Q2)
     'scripts/check-no-host-values.py',  # defines the patterns themselves
 }
-ENROLLMENT_ROOT = '/home/zach/garage-audio/state/ma-enrollment'
-MA_SETTINGS = '/home/zach/garage-audio/state/ma/settings.json'
-# (path, exact substring on the line, reason)
+AUTHOR = 'Zach Blankenship'
+# (path, exact substring on the line, reason, required). The substring is removed from the
+# line and the line re-checked, so any OTHER host literal on the same line still fails.
+# required=False entries are not reported as stale when unused.
 ALLOWLIST = [
-    ('garage_audio/audio_boot.py', MA_SETTINGS,
-     'fail-closed equality check against root-owned /etc/garage-audio/audio-boot.json; '
-     'file is hash-pinned in config/audio-boot-inputs.json (REVIEW.md Q4/Q5)'),
-    ('docs/audio-boot.md', MA_SETTINGS,
-     'documents the enforced audio_boot.py value; doc is hash-pinned in config/audio-boot-inputs.json'),
-    ('garage_audio/speaker_controller.py', MA_SETTINGS,
-     'generation-A settings projection; no neutral default without changing the existing deployment (owner decision)'),
-    ('garage_audio/ma_enrollment_installer.py', ENROLLMENT_ROOT,
-     'root installer fixed target ROOT (fail-closed; must match unit ReadWritePaths) (owner decision)'),
-    ('scripts/install-ma-enrollment.py', ENROLLMENT_ROOT,
-     'root bootstrap anchors that must equal ma_enrollment_installer.ROOT (owner decision)'),
-    ('config/system/garage-ma-enrollment.service', ENROLLMENT_ROOT,
-     'ProtectSystem=strict ReadWritePaths for ma_enrollment_installer.ROOT; installer only substitutes @BOOTSTRAP@'),
-    ('garage_audio/ma_reference.py', "'directory':'/home/zach/garage-audio'",
-     'fixed MA container identity check, explicitly never read from environment (owner decision)'),
-    ('pyproject.toml', 'authors = [{name = "Zach"}]',
-     'package author/copyright holder: owner decision (REVIEW.md Q2)'),
+    ('LICENSE', AUTHOR, 'copyright holder (owner decision, REVIEW.md Q2)', False),
+    ('pyproject.toml', AUTHOR, 'package author (owner decision, REVIEW.md Q2)', False),
+    ('CODE_OF_CONDUCT.md', AUTHOR, 'maintainer contact name (owner decision)', False),
+    ('CHANGELOG.md', AUTHOR, 'maintainer name (owner decision)', False),
+    # Transitional: the current short-form author lines, until they are updated to AUTHOR.
+    ('LICENSE', 'Copyright (c) 2026 Zach', 'copyright holder, short form (owner decision Q2)', False),
+    ('pyproject.toml', 'authors = [{name = "Zach"}]', 'package author, short form (owner decision Q2)', False),
 ]
 
 
@@ -53,7 +49,10 @@ def tracked_files():
 
 
 def allowed(path, line):
-    return any(path == name and needle in line for name, needle, _ in ALLOWLIST)
+    for name, needle, _, _ in ALLOWLIST:
+        if path == name and needle in line and not PATTERN.search(line.replace(needle, '')):
+            return name, needle
+    return None
 
 
 def main():
@@ -69,18 +68,19 @@ def main():
         for number, line in enumerate(text.splitlines(), 1):
             if not PATTERN.search(line):
                 continue
-            if allowed(path, line):
-                used.add(path)
+            entry = allowed(path, line)
+            if entry:
+                used.add(entry)
                 continue
             hits.append(f'{path}:{number}: {line.strip()[:200]}')
-    stale = sorted({name for name, _, _ in ALLOWLIST} - used)
-    for name in stale:
-        print(f'note: allowlist entry no longer needed: {name}', file=sys.stderr)
+    stale = sorted({(name, needle) for name, needle, _, required in ALLOWLIST if required} - used)
+    for name, needle in stale:
+        print(f'note: allowlist entry no longer needed: {name}: {needle}', file=sys.stderr)
     if hits:
         print('Host-specific literals found (use placeholders; see scripts/check-no-host-values.py):')
         print('\n'.join(hits))
         return 1
-    print('No host-specific literals outside vendor/, LICENSE and the documented allowlist.')
+    print('No host-specific literals outside vendor/ and the documented allowlist.')
     return 0
 
 

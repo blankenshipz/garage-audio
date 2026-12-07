@@ -17,6 +17,10 @@ destination.mkdir(mode=0o755,exist_ok=True);(destination/'garage_audio').mkdir(m
 mapping={'garage_audio/audio_boot.py':destination/'garage_audio/audio_boot.py',
  'garage_audio/audio_receiver.py':destination/'garage_audio/audio_receiver.py',
  'garage_audio/audio_network.py':destination/'garage_audio/audio_network.py',
+ # Imported by the above: audio_boot -> audio_device, host_config; guard -> audio_recovery.
+ 'garage_audio/audio_device.py':destination/'garage_audio/audio_device.py',
+ 'garage_audio/audio_recovery.py':destination/'garage_audio/audio_recovery.py',
+ 'garage_audio/host_config.py':destination/'garage_audio/host_config.py',
  'scripts/network-entry.py':destination/'network-entry.py',
  'scripts/bootstrap-audio-network.py':destination/'dhcp-hook',
  'config/system/garage-audio-network.service':pathlib.Path('/etc/systemd/system/garage-audio-network.service')}
