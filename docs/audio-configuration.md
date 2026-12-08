@@ -46,6 +46,49 @@ graph with the policy's protection and loads nothing.
 proposals with their diffs). Each hardware apply, confirm, revert and expiry appends one
 line to `tuning-audit.jsonl` in the worker's evidence volume.
 
+## Worker-run measurement signal
+
+The device worker is the only process that opens the DAC, so it also plays the measurement
+signal. A client sends a short *program* of numbers (never samples, paths or DSP fragments);
+the worker renders it and feeds it into a three-input copy of the production graph (logical
+left, right, sub) ahead of the same crossover, protection and limiter that music uses.
+
+| Operation | Arguments | Result |
+|---|---|---|
+| `audio.measure.start` | `program`, `bypass_correction` | `run_id`, `seconds`, `config_revision`, `correction` (`active`, `bypassed` or `none`), `program_sha256`. Returns once the signal is launched |
+| `audio.measure.status` | none | `state` (`idle`, `running`, `complete`, `aborted`, `failed`), `run_id`, `reason`, `clipped` |
+| `audio.measure.abort` | none | the status after stopping. `audio.stop` also stops a measurement |
+
+A program is a list of 1 to 4 segments, in time order, not overlapping, at most 45 s in total:
+
+```json
+[{"kind": "sweep", "start_s": 0, "f1": 20, "f2": 20000, "seconds": 5,
+  "level_dbfs": -20, "channels": [0, 1]}]
+```
+
+`kind` is `sweep` or `tone` (`f2` is `null` for a tone), frequencies are 10 to 22000 Hz, and a
+segment that includes channel 2 (the sub) stays at or below 300 Hz. `bypass_correction: true`
+removes only the correction filters; everything else in the chain stays.
+
+In hardware mode the worker checks on every start, in this order:
+
+1. the root-owned tuning policy has `"measurement": true`;
+2. a root-written `measure` approval record is valid
+   (`sudo <release>/scripts/approve-audio-change measure`); one record allows up to 200 runs
+   until it expires;
+3. every level is at or below the lowest of the worker's hard cap (-12 dBFS), the policy's
+   `measurement_max_dbfs` and the record's cap;
+4. nothing is playing, paused or starting. The worker never interrupts music to measure;
+5. at least 2 s have passed since the last run.
+
+FILE mode needs no policy or approval (it makes no sound) and uses the -12 dBFS cap.
+
+While a run is active the worker state is `measuring`. A fresh Play from the receiver stops
+the measurement first and then starts music as usual. A run also ends at its own deadline
+(its length plus 3 s), on Stop, on a device or network guard, or when the configuration
+changes. The 4-hour playback cap is separate and unchanged. Each run writes a start and an
+end line to `tuning-audit.jsonl` in the worker's evidence volume.
+
 ## Runtime correction contract
 
 Compiler `layout-cut-peq-v3` retains the existing configuration fields and adds an

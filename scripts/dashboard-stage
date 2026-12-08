@@ -29,6 +29,7 @@ RELEASE_INPUT_MANIFEST = 'config/docker-release-inputs.json'
 STACK_REQUIRED = ('garage_audio/audio_container.py', 'garage_audio/audio_observer.py',
                   'garage_audio/audio_device.py', 'garage_audio/host_config.py', 'garage_audio/audio_child.py',
                   'garage_audio/audio_config.py', 'garage_audio/audio_tuning.py',
+                  'garage_audio/audio_measure.py', 'garage_audio/measurement_stimulus.py',
                   'garage_audio/audio_public.py', 'config/audio-device-policy.json',
                   'config/pipewire.conf', 'config/asound.conf',
                   'config/wireplumber-container.lua', 'config/wireplumber-container-bluetooth.lua',

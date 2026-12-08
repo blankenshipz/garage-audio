@@ -1,7 +1,9 @@
 """Private container audio lifecycle. FILE only until target identity qualification.
 
-Public socket accepts silence/status only. Event socket is a trusted observer boundary,
-not proof of who pressed Play. Neither socket accepts paths, commands or gain policy.
+Public socket accepts silence/status, the declarative configuration operations
+(audio_config) and the worker-run measurement signal (audio_measure); both are gated here,
+by root-owned inputs. Event socket is a trusted observer boundary, not proof of who pressed
+Play. Neither socket accepts paths, commands, samples or gain policy.
 """
 import argparse
 import json
@@ -129,14 +131,20 @@ class Worker:
         self.command_lock = threading.Lock()
         from .audio_config import Configurations
         self.configurations = Configurations(self)
+        from .audio_measure import Measurements
+        self.measurements = Measurements(self)  # worker-run stimulus; state 'measuring'
         self.guardian = threading.Thread(target=self.guard, daemon=True)
         self.guardian.start()
         if mode == 'hardware':
             threading.Thread(target=self.monitor_device, daemon=True).start()
 
-    def halt(self, reason, paused=False):
+    def halt(self, reason, paused=False, generation=None):
+        """Stop owned audio. With ``generation``, only if nothing halted since it was read."""
         with self.children_lock:
+            if generation is not None and self.stop_generation != generation:
+                return
             self.stop_generation += 1
+            halted_generation = self.stop_generation
             self.pending_ticket = None
             self.loaded_configuration = None
             self.state = 'paused' if paused else 'off'
@@ -161,6 +169,19 @@ class Worker:
             child.wait(timeout=2)
         if lease:
             lease.close()  # after owned DSP exit; child also inherits the exclusive lock
+        measurements = getattr(self, 'measurements', None)
+        if measurements is not None:
+            measurements.finished(reason, halted_generation)  # ends a measurement run, if this halt stopped one
+
+    def release(self, reason):
+        """Halt for a receiver-side reason (no Play, lost, stale, invalid message).
+
+        A worker-run measurement is not authorised by the receiver, so losing the receiver
+        does not end one. Only a fresh Play (pre-emption), Stop, the guards or its own
+        deadline do."""
+        if self.measurements.is_active():
+            return
+        self.halt(reason)
 
     def guard(self):
         while not self.closed.wait(.05):
@@ -198,6 +219,8 @@ class Worker:
                 self.halt('watchdog_or_deadline')
             if self.state == 'playing' and any(c.poll() is not None for c in self.children):
                 self.halt('owned_child_exited')
+            if self.state == 'measuring':
+                self.measurements.guard(now)  # its own deadline; MAX_PLAY is for music only
             try:
                 # Dead-man for an unconfirmed hardware configuration trial (audio_config).
                 self.configurations.expire_trial()
@@ -381,6 +404,8 @@ class Worker:
             readiness = 'standby'
         elif not network:
             readiness = 'network_unavailable'
+        elif self.state == 'measuring':
+            readiness = 'measuring'  # needs no receiver; a fresh Play pre-empts it
         elif not observed:
             readiness = 'observation_unavailable'
         elif not receiver:
@@ -444,7 +469,9 @@ class Worker:
         except (OSError, ValueError, KeyError, TypeError):
             return False
 
-    def open_muted_device(self, lease, started_generation):
+    def open_muted_device(self, lease, started_generation, observed=True):
+        """``observed=False`` is the measurement launch: its authority is the root approval,
+        not a receiver observation."""
         from camilladsp import CamillaClient
         for _ in range(10):
             client = CamillaClient('127.0.0.1', 1234)
@@ -455,7 +482,7 @@ class Worker:
                     raise RuntimeError('muted device preparation revoked')
                 if not self.network_valid():
                     raise RuntimeError('network authority expired during muted preparation')
-                if time.monotonic()-self.last_observation > WATCHDOG:
+                if observed and time.monotonic()-self.last_observation > WATCHDOG:
                     raise RuntimeError('fresh receiver observation expired during muted preparation')
                 if not client.volume.main_mute() or client.volume.main_volume() != -90:
                     raise RuntimeError('hardware startup mute/-90 not verified')
@@ -482,14 +509,18 @@ class Worker:
             client = CamillaClient('127.0.0.1', 1234)
             try:
                 lease.verify()
-                if self.state != 'playing':
+                if self.state not in ('playing', 'measuring'):
                     if self.device_lease is lease:
                         self.last_device_check = time.monotonic()
                     continue
                 client.connect()
                 clipped = client.status.clipped_samples()
-                if client.volume.main_volume() > 0 or (self.clipped_start is not None and clipped > self.clipped_start):
-                    raise RuntimeError('fixed ceiling or clipped sample guard violated')
+                if self.clipped_start is not None and clipped > self.clipped_start:
+                    if self.device_lease is lease:
+                        self.measurements.mark_clipped()  # reported by audio.measure.status
+                    raise RuntimeError('clipped sample guard violated')
+                if client.volume.main_volume() > 0:
+                    raise RuntimeError('fixed ceiling guard violated')
                 if self.device_lease is lease:
                     self.last_device_check = time.monotonic()
             except Exception:
@@ -523,24 +554,27 @@ class Worker:
         if self.mode == 'standby' and kind in ('prepare', 'delta'):
             raise PermissionError('standby has no audio authority')
         if kind == 'baseline':
-            self.halt('snapshot_not_authority')
+            self.release('snapshot_not_authority')
             self.epoch, self.sequence, self.baseline = epoch, sequence, True
         elif epoch != self.epoch or sequence <= self.sequence:
-            self.halt('stale_event')
+            self.release('stale_event')
             self.baseline = False
             raise ValueError('stale observer epoch/sequence')
         else:
             self.sequence = sequence
         self.active, self.logged_in, self.volume = value['active'], value['logged_in'], volume
         if kind == 'lost' or not self.active or not self.logged_in:
-            self.halt('receiver_or_auth_lost')
+            self.release('receiver_or_auth_lost')
             if kind == 'lost':
                 self.baseline = False
         elif value['state'] in ('idle', 'unknown'):
-            self.halt('receiver_stopped_or_unknown')
+            self.release('receiver_stopped_or_unknown')
         elif kind == 'prepare' and value['state'] == 'playing':
             if not self.baseline or volume is None:
                 raise ValueError('fresh baseline/current volume required')
+            if self.measurements.is_active():
+                # A human pressing Play always wins; the ticket below is then issued as usual.
+                self.halt('measurement_preempted_by_play')
             with self.children_lock:
                 if not self.scalar_valid_locked():
                     raise ValueError('scalar qualification terminal')
@@ -551,6 +585,8 @@ class Worker:
         elif kind == 'delta' and value['state'] == 'playing':
             if not self.baseline or volume is None:
                 raise ValueError('fresh observer baseline and current volume required')
+            if self.measurements.is_active():
+                self.halt('measurement_preempted_by_play')  # the stale ticket check below then refuses
             pending, self.pending_ticket = self.pending_ticket, None
             if pending is None or value.get('ticket') != pending[0] or pending[1] != self.epoch \
                     or pending[2] != self.stop_generation or time.monotonic() >= pending[3]:
@@ -615,6 +651,9 @@ class Worker:
                         operation = value['operation']
                         if set(value) != {'operation', 'arguments'}: raise ValueError('exact configuration frame required')
                         result = self.configurations.execute(operation, value['arguments'])
+                    elif role == 'public' and value.get('operation', '').startswith('audio.measure.'):
+                        if set(value) != {'operation', 'arguments'}: raise ValueError('exact measurement frame required')
+                        result = self.measurements.execute(value['operation'], value['arguments'])
                     elif role == 'public' and value in ({'operation': 'audio.stop'}, {'operation': 'audio.pause'}):
                         self.halt('public_silence_only')
                         result = self.status()
@@ -632,7 +671,7 @@ class Worker:
                     reply = {'ok': True, 'result': result}
                 except Exception as error:
                     if role == 'events':
-                        self.halt('invalid_observer_message')
+                        self.release('invalid_observer_message')
                         self.baseline = False
                     reply = {'ok': False, 'error': str(error)[:160]}
                 client.sendall(json.dumps(reply).encode() + b'\n')

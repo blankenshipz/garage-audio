@@ -33,6 +33,8 @@ TESTS = (
     'audio_device_identity.py',
     'host_config_pins.py',
     'audio_tuning.py',
+    'measurement_stimulus.py',
+    'audio_measure.py',
     'dashboard_packaging.py',
     'ops_mcp_tools.py',
     'ops_mcp_config.py',
