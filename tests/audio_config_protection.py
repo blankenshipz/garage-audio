@@ -334,7 +334,7 @@ class WorkerPolicyTests(unittest.TestCase):
             policy['protection'] = {'limiter_db': -4.0, 'soft_clip': False, 'mains_highpass_hz': 70.0, 'sub_highpass_hz': 30.0}
             with patch('garage_audio.audio_tuning.load_tuning', return_value=policy) as load:
                 graph = self.start(worker)
-                load.assert_called_once_with(worker.tuning_policy)
+                load.assert_called_once_with(worker.tuning_policy, owner_uid=0)
                 self.start(worker)
                 self.assertEqual(load.call_count, 2)  # re-read on every start
             self.assertEqual(chain(graph, 2), ['hp', 'hp', 'protect_main_hp', LIMITER])

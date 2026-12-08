@@ -73,7 +73,10 @@ class Worker:
             raise PermissionError('qualification cannot be bypassed by changing audio mode')
         self.outputs = [3, 4]
         from .audio_tuning import TUNING_POLICY
+        from .audio_tuning import APPROVALS
         self.tuning_policy = TUNING_POLICY  # root-owned, read-only mount; absent = defaults
+        self.approvals = APPROVALS  # root-written approval records, read-only mount
+        self.tuning_owner_uid = 0  # required owner of both; another value is for tests only
         if mode == 'hardware':
             from .audio_device import load_policy
             self.outputs = list(load_policy('/device-policy.json')['outputs'])
@@ -195,6 +198,11 @@ class Worker:
                 self.halt('watchdog_or_deadline')
             if self.state == 'playing' and any(c.poll() is not None for c in self.children):
                 self.halt('owned_child_exited')
+            try:
+                # Dead-man for an unconfirmed hardware configuration trial (audio_config).
+                self.configurations.expire_trial()
+            except Exception:
+                pass  # already reverted in memory; a storage fault must not stop the guardian
 
     def start(self):
         self.startup_failed = None
@@ -251,7 +259,7 @@ class Worker:
                 # it must never silently drop an owner-set protective high-pass.
                 from .audio_tuning import load_tuning
                 try:
-                    protection = load_tuning(self.tuning_policy)['protection']
+                    protection = load_tuning(self.tuning_policy, owner_uid=self.tuning_owner_uid)['protection']
                 except (PermissionError, ValueError, OSError):
                     self.startup_failed = 'tuning_policy_invalid'
                     self.halt('tuning_policy_invalid')

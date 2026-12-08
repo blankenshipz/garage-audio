@@ -387,7 +387,7 @@ There are two independent implementations. Neither has been verified acousticall
 | REW text import | `garage_audio/rew.py`, `garage_audio/calibration.py` | Cut-only peaking filters; "No acoustic claims" |
 | Measurement jobs | `garage_audio/measurement_jobs.py`, `measurement_runner.py` | [measurement-jobs.md](../measurement-jobs.md) is titled "file/null only" |
 | Correction rendering and verification | `garage_audio/measurement_correction.py`, `measurement_verification.py` | "fixtures never acoustic proof" |
-| Declarative DSP configuration | `garage_audio/audio_config.py` | "Hardware mutation is deliberately unavailable until an independent exact-proposal human approval channel exists" |
+| Declarative DSP configuration | `garage_audio/audio_config.py` | "Hardware apply needs three things the worker checks itself": the root-owned tuning policy switch (off by default), a root-written approval record for the exact proposal, and a confirmation inside the dead-man window |
 
 **In the ops MCP server** (`garage_audio/ops_mcp/`):
 

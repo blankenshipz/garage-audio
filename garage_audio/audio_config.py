@@ -1,7 +1,9 @@
 """Worker-owned declarative configuration. No paths or device bindings from clients.
 
-FILE acceptance is software-only. Hardware mutation is deliberately unavailable until
-an independent exact-proposal human approval channel exists.
+FILE acceptance is software-only. Hardware apply needs three things the worker checks
+itself on every apply: the root-owned tuning policy switch (audio_tuning.load_tuning), a
+root-written one-use approval record for the exact proposal id (audio_tuning.Approvals),
+and a confirmation inside the policy's dead-man window, else the worker reverts.
 
 Every compiled graph is cut-only (EQ_LIMITS, no positive gain anywhere) and ends in the
 protection limiter on every routed output; audio_device.hardware_graph refuses one that
@@ -14,6 +16,7 @@ import math
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 COMPILER = 'layout-cut-peq-v3'
@@ -31,6 +34,12 @@ DEFAULT_PROTECTION = {'limiter_db': -1.0, 'soft_clip': False,
 PROTECTION_LIMITS = {'mains_highpass_hz': (20, 120), 'sub_highpass_hz': (10, 40)}
 # Optional top-level keys: absent in existing clients and in accepted v1/v2 state.
 OPTIONAL = ('correction', 'crossover', 'sub_alignment', 'mains_delay_ms')
+MAX_PROPOSALS = 64
+MAX_PENDING = 4  # validated proposals listed by audio.config.get (bounded reply)
+MAX_TRIAL_SECONDS = 3600  # audio_tuning.CONFIRM_SECONDS upper bound; clamps a saved trial
+TRIAL_KEYS = frozenset({'proposal_id', 'nonce', 'expires_unix'})
+AUDIT_NAME = 'tuning-audit.jsonl'
+APPROVAL_REQUIREMENT = {'file': 'none-file-only', 'hardware': 'root-held-record'}
 
 
 def _range(limits):
@@ -62,7 +71,8 @@ SPEC['properties']['sub_alignment'] = {'type': 'object', 'additionalProperties':
 SPEC['properties']['mains_delay_ms'] = _range(ALIGNMENT_LIMITS['delay_ms'])
 IDENTITY = {'type': 'string', 'pattern': '^[a-f0-9]{64}$'}
 SCHEMAS = {'audio.config.get': ([], []), 'audio.config.propose': (['configuration'], []),
-           **{f'audio.config.{op}': (['proposal_id'], []) for op in ('validate', 'apply', 'rollback')}}
+           **{f'audio.config.{op}': (['proposal_id'], [])
+              for op in ('validate', 'apply', 'rollback', 'confirm', 'revert')}}
 OPERATION_SCHEMAS = {op: {'type': 'object', 'additionalProperties': False,
     'required': fields[0], 'properties': {k: SPEC if k == 'configuration' else IDENTITY for k in fields[0]}}
     for op, fields in SCHEMAS.items()}
@@ -135,7 +145,7 @@ def validate_protection(protection):
 
 
 def default_configuration(outputs):
-    """Hardware apply is unavailable, so the root-owned device policy selects the layout."""
+    """Before any approved apply, the root-owned device policy selects the layout."""
     if outputs == [3, 4, 5]:
         return dict(DEFAULT, layout='powered-sub-2.1', sub=5)
     return copy.deepcopy(DEFAULT)
@@ -201,14 +211,29 @@ def compile_graph(spec, output, protection=DEFAULT_PROTECTION):
 
 
 class Configurations:
-    def __init__(self, worker):
+    """Accepted configuration, proposals and (hardware only) the approval-gated trial.
+
+    FILE mode: propose, validate, apply; no approval and no trial.
+    Hardware mode: apply additionally needs the root policy switch and a root-written
+    approval record for the exact proposal id. The applied configuration is a trial:
+    unless ``audio.config.confirm`` arrives inside the policy's ``confirm_seconds`` the
+    worker reverts to the previous configuration (``expire_trial``, run by the guardian
+    and again at construction, so a restart cannot outlive the window).
+
+    Lock order: worker.command_lock, then self.lock, then worker.children_lock.
+    """
+
+    def __init__(self, worker, clock=time.time, monotonic=time.monotonic):
         self.worker = worker
+        self.clock, self.monotonic = clock, monotonic  # injectable for tests only
         self.lock = threading.Lock()
         self.path = worker.evidence / 'accepted-configuration.json'
+        self.audit_path = worker.evidence / AUDIT_NAME
         self.binding = {'revision': 'file-12-v1' if worker.mode == 'file' else 'hardware-unverified-v1',
                         'kind': worker.mode, 'wiring': 'declared-virtual' if worker.mode == 'file' else 'unverified'}
         default = default_configuration(worker.outputs) if worker.mode == 'hardware' else copy.deepcopy(DEFAULT)
         self.state = {'revision': 0, 'configuration': default, 'previous': None}
+        self.trial_deadline = None  # monotonic; set only while a trial is pending
         if self.path.exists():
             saved = json.loads(self.path.read_text())
             validate_spec(saved['configuration'])
@@ -216,29 +241,127 @@ class Configurations:
             if saved['binding'] != self.binding: raise ValueError('saved binding changed')
             self.state = saved
         self.proposals = {}
+        trial = self.state.get('trial')
+        if trial is not None:
+            if self.state.get('previous') is None: raise ValueError('saved trial has no previous configuration')
+            if worker.mode != 'hardware' or not self._trial_valid(trial):
+                # Unreadable trial bookkeeping can never extend a trial: treat it as expired.
+                self._expire_at_start()
+            else:
+                # A wall clock that stepped backwards cannot stretch the window past the cap.
+                remaining = min(trial['expires_unix'] - self.clock(), MAX_TRIAL_SECONDS)
+                self.trial_deadline = self.monotonic() + remaining
+                if remaining <= 0: self._expire_at_start()
+
+    @staticmethod
+    def _trial_valid(trial):
+        return (isinstance(trial, dict) and set(trial) == TRIAL_KEYS
+                and all(type(trial[key]) is str for key in ('proposal_id', 'nonce'))
+                and type(trial['expires_unix']) in (int, float) and math.isfinite(trial['expires_unix']))
+
+    def _expire_at_start(self):
+        with self.lock:
+            try:
+                # Nothing is playing yet (the worker is still being constructed): no halt.
+                self._revert_locked('expire', 'configuration_trial_expired', halt=False)
+            except OSError:
+                pass  # reverted in memory; the saved trial is still expired at the next start
+        self.worker.reason = 'configuration_trial_expired'
+
+    # Root-owned inputs. Re-read on every use so a fix on the host needs no restart.
+    def _policy(self):
+        """The tuning policy dict, or None when the file is present but unusable."""
+        from .audio_tuning import TUNING_POLICY, load_tuning
+        try:
+            return load_tuning(getattr(self.worker, 'tuning_policy', TUNING_POLICY),
+                               owner_uid=getattr(self.worker, 'tuning_owner_uid', 0))
+        except (PermissionError, ValueError, OSError):
+            return None
+
+    def _approvals(self):
+        from .audio_tuning import APPROVALS, LEDGER_NAME, Approvals
+        return Approvals(getattr(self.worker, 'approvals', APPROVALS), ledger=self.worker.evidence / LEDGER_NAME,
+                         owner_uid=getattr(self.worker, 'tuning_owner_uid', 0), clock=self.clock)
+
+    def _require_policy_outputs(self, spec):
+        outputs = [spec['left'], spec['right']] + ([] if spec['sub'] is None else [spec['sub']])
+        if outputs != list(self.worker.outputs):
+            raise PermissionError('proposed outputs differ from the root-owned device policy')
+
+    def _audit(self, op, proposal_id, nonce, revision):
+        """One JSON line per hardware apply/confirm/revert/expire. Never blocks the action."""
+        if self.worker.mode != 'hardware': return
+        try:
+            line = json.dumps({'op': op, 'proposal_id': proposal_id, 'nonce': nonce,
+                               'revision': revision, 'time': self.clock()}, allow_nan=False)
+            descriptor = os.open(self.audit_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            try:
+                os.write(descriptor, line.encode() + b'\n')
+            finally:
+                os.close(descriptor)
+        except (OSError, ValueError):
+            pass
+
+    def _stage(self, saved):
+        temporary = self.path.with_suffix('.next')
+        with open(temporary, 'w') as stream:
+            os.chmod(temporary, 0o600)
+            json.dump(saved, stream, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        return temporary
+
+    def _trial_remaining(self, trial):
+        remaining = trial['expires_unix'] - self.clock()
+        if self.trial_deadline is not None:
+            remaining = min(remaining, self.trial_deadline - self.monotonic())
+        return remaining
 
     def get(self):
-        return copy.deepcopy({**self.state, 'binding': self.binding, 'compiler_revision': COMPILER,
-                'capability_revision': 1, 'desired': self.state['configuration'],
-                'accepted_for_next_play': self.state['configuration'],
+        state, mode = self.state, self.worker.mode
+        policy = self._policy() if mode == 'hardware' else None
+        trial = state.get('trial')
+        pending = [{'proposal_id': identity, 'diff': record['proposal']['diff']}
+                   for identity, record in self.proposals.items()
+                   if record['validated'] and record['proposal']['base_revision'] == state['revision']]
+        return copy.deepcopy({**state, 'binding': self.binding, 'compiler_revision': COMPILER,
+                'capability_revision': 1, 'desired': state['configuration'],
+                'accepted_for_next_play': state['configuration'],
                 'loaded': copy.deepcopy(self.worker.loaded_configuration),
                 'load_verification': 'owned-process-launched-not-dsp-readback' if self.worker.loaded_configuration else 'not_running',
                 'runtime_state': 'not_running' if not self.worker.children else self.worker.state,
-                'physically_verified': False, 'hardware_apply_available': False,
+                'physically_verified': False,
+                'hardware_apply_available': bool(policy and policy['hardware_apply'] is True),
+                'tuning_policy_status': 'not_applicable' if mode != 'hardware' else policy['status'] if policy else 'invalid',
+                'approval_requirement': APPROVAL_REQUIREMENT.get(mode, 'unavailable'),
+                'trial': None if trial is None else {
+                    'proposal_id': trial['proposal_id'],
+                    'seconds_remaining': max(0.0, round(self._trial_remaining(trial), 1))},
+                'pending': pending[-MAX_PENDING:],
                 'correction_verification': 'electrical-declaration-only-not-acoustic-proof'})
 
     def propose(self, spec):
-        if len(self.proposals) >= 64: raise ValueError('proposal capacity reached; restart isolated worker')
         spec = validate_spec(spec)
         proposal = {'base_revision': self.state['revision'], 'configuration': spec,
                     'compiler_revision': COMPILER, 'binding': self.binding, 'capability_revision': 1,
                      'diff': {k: {'before': self.state['configuration'].get(k), 'after': spec.get(k)}
                               for k in sorted(set(spec) | set(self.state['configuration']))
                               if spec.get(k) != self.state['configuration'].get(k)},
-                    'approval_requirement': 'none-file-only' if self.worker.mode == 'file' else 'independent-human-exact-proposal-required'}
+                    'approval_requirement': APPROVAL_REQUIREMENT.get(self.worker.mode, 'unavailable')}
         identity = digest(proposal)
-        self.proposals[identity] = {'proposal': proposal, 'validated': False}
-        return {'proposal_id': identity, **copy.deepcopy(proposal), 'validated': False}
+        if identity not in self.proposals:  # proposing the same thing again keeps its validation
+            self._evict()
+            self.proposals[identity] = {'proposal': proposal, 'validated': False}
+        return {'proposal_id': identity, **copy.deepcopy(proposal), 'validated': self.proposals[identity]['validated']}
+
+    def _evict(self):
+        """Make room: stale proposals first, then the oldest unvalidated, then the oldest."""
+        revision = self.state['revision']
+        for identity in [i for i, r in self.proposals.items() if r['proposal']['base_revision'] != revision]:
+            del self.proposals[identity]
+        while len(self.proposals) >= MAX_PROPOSALS:
+            victim = next((i for i, r in self.proposals.items() if not r['validated']), next(iter(self.proposals)))
+            del self.proposals[victim]
 
     def execute(self, operation, args):
         if operation not in SCHEMAS or not isinstance(args, dict) or set(args) != set(SCHEMAS[operation][0]):
@@ -250,19 +373,37 @@ class Configurations:
         if operation == 'audio.config.propose':
             with self.lock: return self.propose(args['configuration'])
         identity = args['proposal_id']
+        if operation == 'audio.config.confirm': return self.confirm(identity)
+        if operation == 'audio.config.revert': return self.revert(identity)
+        hardware = self.worker.mode == 'hardware'
+        applying = operation in ('audio.config.apply', 'audio.config.rollback')
+        policy = None
+        if hardware and applying:
+            # First gate, before anything about the proposal: the root-owned switch.
+            policy = self._policy()
+            if policy is None or policy['hardware_apply'] is not True:
+                raise PermissionError('hardware apply disabled by root policy')
         with self.lock:
+            if identity not in self.proposals: raise ValueError('unknown proposal')
             record = copy.deepcopy(self.proposals[identity])
             proposal = record['proposal']
             if proposal['base_revision'] != self.state['revision']: raise ValueError('stale proposal')
             if operation == 'audio.config.rollback' and proposal['configuration'] != self.state['previous']:
                 raise ValueError('rollback requires a fresh validated proposal matching previous configuration')
-        if self.worker.mode != 'file': raise PermissionError('independent human authority and verified hardware binding required')
+        if self.worker.mode not in ('file', 'hardware'): raise PermissionError('independent human authority and verified hardware binding required')
         with self.worker.children_lock:
             generation = self.worker.stop_generation
         if operation == 'audio.config.validate':
+            protection = DEFAULT_PROTECTION
+            if hardware:
+                # No audible effect: nothing is loaded. Checked against what Play would use.
+                policy = self._policy()
+                if policy is None: raise PermissionError('tuning policy invalid')
+                protection = policy['protection']
+                self._require_policy_outputs(proposal['configuration'])
             path = self.worker.evidence / (identity + '.yaml')
             # JSON is a strict YAML subset and needs no additional worker dependency.
-            path.write_text(json.dumps(compile_graph(proposal['configuration'], self.worker.evidence / 'configuration-validation.f32'), allow_nan=False))
+            path.write_text(json.dumps(compile_graph(proposal['configuration'], self.worker.evidence / 'configuration-validation.f32', protection), allow_nan=False))
             # Pinned container executable, no shell, client paths or DSP fragments.
             result = subprocess.run(['/opt/garage-audio/dsp/camilladsp', '--check', str(path)],
                                     capture_output=True, timeout=10,
@@ -274,29 +415,109 @@ class Configurations:
                 if proposal['base_revision'] != self.state['revision']: raise ValueError('stale proposal')
                 with self.worker.children_lock:
                     if self.worker.stop_generation != generation: raise ValueError('validation cancelled by Stop')
+                if identity not in self.proposals: raise ValueError('unknown proposal')
                 self.proposals[identity]['validated'] = True
             return {'proposal_id': identity, 'validated': True, 'validator': 'pinned-container-camilladsp', 'physical_verified': False}
-        if operation not in ('audio.config.apply', 'audio.config.rollback') or not record['validated']: raise ValueError('validate exact proposal before apply')
+        if not applying or not record['validated']: raise ValueError('validate exact proposal before apply')
         # Quiesce owned children only; discovery, queue and enrollment remain untouched.
         with self.worker.command_lock:
-            return self.commit(proposal, identity, generation)
+            trial = None
+            if hardware:
+                with self.lock:
+                    if proposal['base_revision'] != self.state['revision']: raise ValueError('stale proposal')
+                    if self.state.get('trial') is not None:
+                        raise ValueError('configuration trial pending; confirm or revert it first')
+                self._require_policy_outputs(proposal['configuration'])  # re-checked by hardware_graph at Play
+                approvals = self._approvals()
+                approval = approvals.find_apply(identity)
+                if approval is None: raise PermissionError('human approval required')
+                # One use, recorded durably BEFORE anything changes.
+                used = approvals.consume(approval['nonce'])
+                if used is None or used.get('proposal_id') != identity: raise PermissionError('human approval required')
+                trial = {'proposal_id': identity, 'nonce': used['nonce'],
+                         'expires_unix': self.clock() + policy['confirm_seconds']}
+            return self.commit(proposal, identity, generation, trial,
+                               None if policy is None else policy['confirm_seconds'])
 
-    def commit(self, proposal, identity, generation):
+    def commit(self, proposal, identity, generation, trial=None, trial_seconds=None):
+        hardware = self.worker.mode == 'hardware'
+        if hardware and (trial is None or trial_seconds is None):
+            raise PermissionError('human approval required')
         self.worker.halt('configuration_apply')
         with self.lock:
             if proposal['base_revision'] != self.state['revision']: raise ValueError('stale proposal')
+            if self.state.get('trial') is not None: raise ValueError('configuration trial pending; confirm or revert it first')
             saved = {'revision': self.state['revision'] + 1, 'configuration': proposal['configuration'],
                      'previous': self.state['configuration'], 'binding': self.binding, 'proposal_id': identity}
-            temporary = self.path.with_suffix('.next')
-            with open(temporary, 'w') as stream:
-                os.chmod(temporary, 0o600)
-                json.dump(saved, stream, allow_nan=False)
-                stream.flush()
-                os.fsync(stream.fileno())
+            if hardware: saved['trial'] = dict(trial)  # durable: a restart inside the window still reverts
+            temporary = self._stage(saved)
             # Slow staging/fsync must not block emergency Stop's state lock.
             # Only atomic publication is inside the short generation transition.
             with self.worker.children_lock:
                 if self.worker.stop_generation != generation + 1: raise ValueError('configuration commit cancelled by Stop')
                 os.replace(temporary, self.path)
                 self.state = saved
+                self.trial_deadline = self.monotonic() + trial_seconds if hardware else None
+            if hardware: self._audit('apply', identity, trial['nonce'], saved['revision'])
             return self.get()
+
+    def confirm(self, identity):
+        """Keep the trial configuration. Only the exact trial proposal, only inside the window."""
+        with self.lock:
+            trial = self.state.get('trial')
+            if trial is None or trial['proposal_id'] != identity:
+                raise ValueError('no trial pending for this proposal')
+            if self._trial_remaining(trial) <= 0:
+                self._revert_locked('expire', 'configuration_trial_expired')
+                raise ValueError('configuration trial expired; reverted')
+            saved = dict(self.state, trial=None)
+            os.replace(self._stage(saved), self.path)
+            self.state, self.trial_deadline = saved, None
+            self._audit('confirm', identity, trial['nonce'], saved['revision'])
+            return self.get()
+
+    def revert(self, identity):
+        """Return to the configuration before the last apply. Needs no approval: it can
+        only restore the earlier accepted state, and it can be used once per apply."""
+        with self.worker.command_lock:
+            with self.lock:
+                trial = self.state.get('trial')
+                if self.state.get('previous') is None or identity not in (
+                        self.state.get('proposal_id'), trial['proposal_id'] if trial else None):
+                    raise ValueError('nothing to revert for this proposal')
+                self._revert_locked('revert', 'configuration_reverted')
+                return self.get()
+
+    def expire_trial(self):
+        """Dead-man: revert an unconfirmed trial after its window. Called by the worker's
+        guardian every loop, so it never waits for the lock and is free when no trial is pending."""
+        if self.trial_deadline is None: return False
+        trial = self.state.get('trial')
+        if trial is None or self._trial_remaining(trial) > 0: return False
+        if not self.lock.acquire(blocking=False): return False  # busy: the next loop retries
+        try:
+            trial = self.state.get('trial')
+            if trial is None or self._trial_remaining(trial) > 0: return False
+            self._revert_locked('expire', 'configuration_trial_expired')
+            return True
+        finally:
+            self.lock.release()
+
+    def _revert_locked(self, op, reason, halt=True):
+        """Caller holds self.lock. Halting inside the lock bumps the stop generation, so a
+        start that compiled the old state is revoked and a later one compiles the reverted
+        state. Memory is reverted before the disk so a storage fault cannot keep a trial alive."""
+        state = self.state
+        trial = state.get('trial')
+        reverted = {'revision': state['revision'] + 1, 'configuration': state['previous'],
+                    # Not a swap: the reverted configuration must not come back without approval.
+                    'previous': None, 'binding': self.binding, 'proposal_id': None,
+                    'reverted_from': state.get('proposal_id')}
+        if self.worker.mode == 'hardware': reverted['trial'] = None
+        try:
+            if halt: self.worker.halt(reason)
+        finally:
+            self.state, self.trial_deadline = reverted, None
+            self._audit(op, state.get('proposal_id'), trial['nonce'] if self._trial_valid(trial) else None,
+                        reverted['revision'])
+            os.replace(self._stage(reverted), self.path)

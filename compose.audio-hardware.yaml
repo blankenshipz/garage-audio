@@ -10,3 +10,6 @@ services:
       - /proc/asound:/host-asound:ro
       - /etc/garage-audio/docker-device.json:/device-policy.json:ro
       - /var/lib/garage-audio/device-lock:/device-lock:ro
+      # Root-owned tuning inputs. Directories, not files: a missing one reads as "disabled".
+      - /etc/garage-audio/tuning:/tuning-policy:ro
+      - /var/lib/garage-audio/approvals:/approvals:ro

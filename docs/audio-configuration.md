@@ -1,7 +1,7 @@
 # Configuration milestone (private alpha)
 
 Setup contains an Audio configuration panel. `audio.config.get`, `.propose`,
-`.validate`, `.apply`, and `.rollback` use the same strict app/MCP schemas. Named
+`.validate`, `.apply`, `.rollback`, `.confirm` and `.revert` use the same strict app/MCP schemas. Named
 SDK tools expose these operations without raw DSP, paths or arbitrary argument JSON.
 
 Proposals carry exact content identity, base revision, compiler/binding/capability
@@ -9,11 +9,42 @@ revisions and a before/after diff. Validate the exact proposal before accepting 
 Rollback requires a **fresh proposal** of the previous accepted configuration and
 the same validation and authorization rules. Stale proposals cannot apply.
 
-Only a server-owned, declared virtual FILE binding can apply in this milestone.
-Hardware apply remains blocked: no trusted-LAN session, browser button, chat “yes”
-or agent assertion provides independent exact-proposal human authority or verifies
-cabling/powered-sub compatibility. The hardware layout instead follows the root-owned
-device policy (see [Powered sub on OUT5](#powered-sub-on-out5)).
+A server-owned, declared virtual FILE binding applies without approval. Hardware apply
+is off by default and is gated in the worker itself (see
+[Hardware apply](#hardware-apply)): no trusted-LAN session, browser button, chat “yes”
+or agent assertion counts as approval, and nothing here verifies cabling or powered-sub
+compatibility. The hardware layout still follows the root-owned device policy (see
+[Powered sub on OUT5](#powered-sub-on-out5)).
+
+## Hardware apply
+
+In hardware mode the worker checks, in this order, on every `.apply` (and `.rollback`):
+
+1. The root-owned tuning policy (`/etc/garage-audio/tuning/tuning.json`, mounted
+   read-only) has `hardware_apply: true`. Absent, `false` or unusable file: refused.
+2. The proposal is validated, its base revision is current and no trial is pending.
+3. The proposed outputs equal the device policy's `outputs`.
+4. A root-written approval record for exactly this proposal id exists in
+   `/var/lib/garage-audio/approvals` (written by `scripts/approve-audio-change apply
+   <proposal_id>` run as root from a root-owned copy). Arguments sent by a client are
+   never approval.
+5. The record is consumed (one use, recorded durably), then the configuration is
+   committed. Playback halts; the new graph loads on the next Play.
+
+The committed configuration is a **trial**. Unless `audio.config.confirm {proposal_id}`
+arrives within the policy's `confirm_seconds` (default 900), the worker halts playback
+and returns to the previous configuration (reason `configuration_trial_expired`). The
+deadline is stored with the accepted state, so a worker restart does not extend it.
+`audio.config.revert {proposal_id}` returns to the configuration before the last apply
+at any time and needs no approval; a reverted configuration cannot be brought back
+without a new approval. `.validate` is allowed in hardware mode: it compiles to a file
+graph with the policy's protection and loads nothing.
+
+`audio.config.get` reports `hardware_apply_available`, `tuning_policy_status`
+(`absent`, `present`, `invalid`), `approval_requirement: root-held-record`, the pending
+`trial` (proposal id and seconds remaining) and `pending` (at most four validated
+proposals with their diffs). Each hardware apply, confirm, revert and expiry appends one
+line to `tuning-audit.jsonl` in the worker's evidence volume.
 
 ## Runtime correction contract
 
@@ -60,8 +91,8 @@ Both FILE and hardware startup compile accepted routing/correction. Before devic
 admission, `hardware_graph` requires the compiled route to equal the device policy's
 `outputs` exactly; any other route is rejected, not silently truncated. FILE state
 cannot migrate to hardware because binding differs.
-Hardware apply/rollback/validation remain denied; this checkpoint adds no authority
-channel or device opens. All sound still requires fresh receiver admission and
+Hardware apply and rollback need the root policy switch and a root-held approval record
+([Hardware apply](#hardware-apply)); nothing here opens a device. All sound still requires fresh receiver admission and
 existing network/device/watchdog safeguards. No acoustic verification is implied.
 
 Acceptance is **for next Play**, not a playback command. Desired/accepted state,
@@ -89,9 +120,9 @@ The root-owned policy mounted at `/device-policy.json` (host
 | `[3, 4]` | Stereo, full range on OUT3/4. |
 | `[3, 4, 5]` | `powered-sub-2.1`: OUT3/4 LR4 high-pass at 80 Hz; OUT5 gets L+R at −6.02 dB each, LR4 low-pass at 80 Hz. |
 
-Headroom stays −6 dB in both. Because hardware apply is unavailable, the worker's
-hardware configuration starts from the policy (`audio_config.default_configuration`),
-not from a proposal. A saved hardware configuration whose route differs from the
+Headroom stays −6 dB in both. Until an approved apply, the worker's hardware
+configuration starts from the policy (`audio_config.default_configuration`), not from
+a proposal. A saved hardware configuration whose route differs from the
 policy fails closed at start. Status `outputs` reports the loaded route.
 
 The policy is an operator wiring statement, not acoustic verification. Wire OUT5

@@ -68,9 +68,14 @@ class TransactionTests(unittest.TestCase):
                 with patch.object(worker, 'network_valid', return_value=True), patch('garage_audio.audio_device.DeviceLease') as lease:
                     with self.assertRaisesRegex(PermissionError, 'OUT3/4'): worker.start_owned(None)
                     lease.assert_not_called()
-                # Hardware mutation remains denied even with a matching-looking proposal.
+                # Hardware apply remains denied without the root-owned policy switch, even for a
+                # validated, matching-looking proposal (tests/audio_config_hardware_apply.py).
+                worker.tuning_policy = Path(root)/'tuning'/'tuning.json'  # absent: disabled
                 args = {'proposal_id': worker.configurations.propose(spec)['proposal_id']}
-                with self.assertRaises(PermissionError): worker.configurations.execute('audio.config.validate', args)
+                worker.configurations.proposals[args['proposal_id']]['validated'] = True
+                with self.assertRaisesRegex(PermissionError, 'root policy'): worker.configurations.execute('audio.config.apply', args)
+                with self.assertRaisesRegex(PermissionError, 'root policy'): worker.configurations.execute('audio.config.rollback', args)
+                self.assertEqual(worker.configurations.state['revision'], 0)
                 self.assertEqual(worker.children, [])
             finally:
                 worker.closed.set(); worker.halt('test_exit')

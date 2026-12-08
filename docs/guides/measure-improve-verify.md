@@ -6,9 +6,9 @@ room measurement and correction through the **dashboard application and its MCP 
 > **Status.** The software paths (room and profile records, REW text import, analysis,
 > cut-only proposals, correction prepare/apply/rollback/verify) are implemented and
 > exercised by local tests and file renders. They are **not acoustic proof**. Applying a
-> configuration to real hardware remains blocked in the dashboard application
-> (`garage_audio/audio_config.py`: "Hardware mutation is deliberately unavailable until an
-> independent exact-proposal human approval channel exists"), no qualified live microphone
+> configuration to real hardware is off by default: it needs the root-owned tuning policy
+> switch and a root-written approval record for the exact proposal (see
+> [audio-configuration.md](../audio-configuration.md#hardware-apply)); no qualified live microphone
 > is established, and no capture → correction → remeasurement improvement is claimed.
 
 The ops MCP server has its own, separate measurement and correction tools. Those are
