@@ -59,8 +59,23 @@ whole export, up to 256 KiB). Optionally add `label`, `distance_m` and `notes`.
 
 * The `target` object takes `tilt_db_per_octave` (−3 to +3) and `bass_shelf_db`
   (−12 to +12) at `bass_shelf_hz`. The default target is flat.
-* The comparison is relative: the median offset is removed, so only the *shape*
+* The comparison is relative: a level reference is removed, so only the *shape*
   matters, not the absolute level.
+
+**Level reference.** The 0 dB reference comes from the speaker's passband, not from
+the fit range, so a crossover roll-off inside the range is not mistaken for the level
+(which would turn the flat part of the response into a peak). For `left`/`right`
+measurements that cover 200–2000 Hz it is the median deviation over 200–2000 Hz
+(`reference_method: "passband_200_2000"`). For `sub` measurements, and for mains
+measured only in the bass, it is the median over the plateau: the points whose
+1-octave-smoothed level is within 3 dB of its maximum (`"plateau"`). The requested
+range is then clipped to where the 1-octave-smoothed response stays within 6 dB of
+that level, and `range_clipped` (`low` / `high`) reports which edge moved. Next to a
+clipped edge the fit places no filter within 1/6 octave and no boost within 1/2
+octave or on a dip that runs into the edge: that is the speaker's roll-off, not a
+dip. Both `room_compare_to_target` and `room_propose_peq` return `reference_method`
+and `reference_band_hz`; a range that lies entirely in the roll-off is refused
+with `measurement_range`.
 * Positive deviation means louder than target. Those are cut candidates.
 * Negative deviation means a dip. Dips are often room nulls (cancellation) that EQ
   cannot fix. Boosting them wastes amplifier headroom and can stress drivers.

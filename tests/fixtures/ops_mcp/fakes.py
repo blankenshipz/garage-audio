@@ -239,3 +239,26 @@ def synthetic_response(peaks=(), dips=(), f_lo=15.0, f_hi=20000.0, per_octave=48
             db += height * math.exp(-0.5 * (math.log2(f / f0) / width) ** 2)
         out.append((f, db))
     return out
+
+
+def crossover_filtered(points, highpass_hz=None, lowpass_hz=None):
+    """``points`` through an ideal 4th-order Linkwitz-Riley high-pass and/or low-pass (-6 dB at the corner)."""
+    import math
+    out = []
+    for f, db in points:
+        if highpass_hz:
+            db -= 20.0 * math.log10(1.0 + (highpass_hz / f) ** 4)
+        if lowpass_hz:
+            db -= 20.0 * math.log10(1.0 + (f / lowpass_hz) ** 4)
+        out.append((f, db))
+    return out
+
+
+def highpassed_main(peaks=(), dips=(), corner_hz=80.0, f_lo=20.0, f_hi=20000.0):
+    """A flat main speaker behind an LR4 high-pass (what a 2.1 crossover leaves), plus optional modes."""
+    return crossover_filtered(synthetic_response(peaks=peaks, dips=dips, f_lo=f_lo, f_hi=f_hi), highpass_hz=corner_hz)
+
+
+def lowpassed_sub(peaks=(), dips=(), corner_hz=80.0, f_lo=20.0, f_hi=200.0):
+    """A flat subwoofer behind an LR4 low-pass, plus optional modes."""
+    return crossover_filtered(synthetic_response(peaks=peaks, dips=dips, f_lo=f_lo, f_hi=f_hi), lowpass_hz=corner_hz)

@@ -98,21 +98,107 @@ def rms(values):
     return math.sqrt(sum(v * v for v in values) / len(values)) if values else 0.0
 
 
+PASSBAND_LO_HZ, PASSBAND_HI_HZ = 200.0, 2000.0   # level band for full-range speakers
+PLATEAU_WINDOW_DB = 3.0     # plateau = within this of the broad maximum
+PASSBAND_DROP_DB = 6.0      # the usable range ends where the broad response is this far below the level
+PASSBAND_GAP_POINTS = GRID_PER_OCTAVE   # a sub-floor stretch up to this wide is a null, not the band edge
+EDGE_GUARD_OCTAVES = 1 / 6          # no filter centre this close to a clipped range edge
+EDGE_BOOST_GUARD_OCTAVES = 1 / 2    # no boost this close to a clipped range edge (roll-off, not a dip)
+NO_EDGE_GUARD = {'low': False, 'high': False}
+
+
+def _broad(points, target):
+    """(grid, deviation, 1-octave-smoothed deviation) of the whole measurement on the 48/oct grid."""
+    grid = log_grid(points[0][0], points[-1][0])
+    deviation = [m - target_db(f, **target) for m, f in zip(interpolate(points, grid), grid)]
+    return grid, deviation, smooth(deviation, 1.0)
+
+
+def _reference(points, target, kind):
+    """Level reference plus the anchor grid index and the broad curve (shared with passband_limits)."""
+    grid, deviation, broad = _broad(points, target)
+    if kind != 'sub' and grid[0] <= PASSBAND_LO_HZ and grid[-1] >= PASSBAND_HI_HZ:
+        band = [i for i, f in enumerate(grid) if PASSBAND_LO_HZ <= f <= PASSBAND_HI_HZ]
+        method = 'passband_200_2000'
+    else:
+        top = max(broad)
+        band = [i for i, b in enumerate(broad) if b >= top - PLATEAU_WINDOW_DB]
+        method = 'plateau'
+    level = statistics.median(deviation[i] for i in band)
+    anchor = max(band, key=lambda i: broad[i])
+    return {'level_db': level, 'method': method, 'band_hz': [round(grid[band[0]], 1), round(grid[band[-1]], 1)],
+            'grid': grid, 'broad': broad, 'anchor': anchor}
+
+
+def reference_level(points, target, kind):
+    """The 0 dB reference of a measurement against ``target``. Pure function.
+
+    It is taken from the speaker's passband, never from the fit range: a roll-off inside the
+    fit range (a high-passed main, a low-passed sub) must not drag the reference down and
+    turn the flat part of the response into an apparent peak.
+
+    * ``kind != 'sub'`` and the measurement covers 200-2000 Hz: the median deviation over
+      200-2000 Hz (``method: 'passband_200_2000'``).
+    * otherwise (``'plateau'``): the median of the unsmoothed deviation over the points whose
+      1-octave-smoothed deviation is within 3 dB of its maximum.
+    """
+    ref = _reference(points, target, kind)
+    return {'level_db': ref['level_db'], 'method': ref['method'], 'band_hz': ref['band_hz']}
+
+
+def passband_limits(points, target, kind):
+    """(f_lo, f_hi) of the region around the reference anchor where the 1-octave-smoothed deviation
+    stays within 6 dB of the reference level. Outside it the speaker is rolling off.
+
+    The region is contiguous except that a stretch below the floor narrower than one octave is
+    bridged when the response recovers behind it: that is a wide null, not the end of the passband.
+    """
+    ref = _reference(points, target, kind)
+    grid, broad, floor = ref['grid'], ref['broad'], ref['level_db'] - PASSBAND_DROP_DB
+
+    def edge(step):
+        index = good = ref['anchor']
+        while 0 <= index + step < len(grid) and abs(index + step - good) <= PASSBAND_GAP_POINTS:
+            index += step
+            if broad[index] >= floor:
+                good = index
+        return good
+
+    return grid[edge(-1)], grid[edge(1)]
+
+
 def propose(points, *, f_lo, f_hi, target, smoothing, tolerance, max_filters, max_boost, min_gain,
-            q_min, q_max, fs):
-    """Greedy cut-biased PEQ fit. Returns filters and before/after statistics. Pure function."""
+            q_min, q_max, fs, offset, edge_guard=None):
+    """Greedy cut-biased PEQ fit. Returns filters and before/after statistics. Pure function.
+
+    ``offset`` is the 0 dB reference (``reference_level(...)['level_db']``); it is never derived from
+    the fit range. ``edge_guard`` (``{'low': bool, 'high': bool}``) marks range edges that were clipped
+    to the speaker's passband: no filter is centred within 1/6 octave of such an edge, and no boost is
+    placed within 1/2 octave of it or on a dip that runs into it (that is roll-off, not a dip).
+    """
+    # TODO(A2): smoothing and Q accuracy (the fit sees the smoothed curve; Q comes from its half-height width).
+    guard = {**NO_EDGE_GUARD, **(edge_guard or {})}
     grid = log_grid(f_lo, f_hi)
     measured = smooth(interpolate(points, grid), smoothing)
     goal = [target_db(f, **target) for f in grid]
-    offset = statistics.median(m - g for m, g in zip(measured, goal))
     residual = [m - g - offset for m, g in zip(measured, goal)]
     before = list(residual)
+    last = len(grid) - 1
+
+    def allowed(octaves):
+        low = f_lo * 2 ** octaves if guard['low'] else f_lo
+        high = f_hi / 2 ** octaves if guard['high'] else f_hi
+        return [i for i, f in enumerate(grid) if low <= f <= high]
+
+    cut_at = allowed(EDGE_GUARD_OCTAVES)
+    boost_at = set(allowed(EDGE_BOOST_GUARD_OCTAVES)) if max_boost > 0 else set()
     filters = []
-    for _ in range(max_filters):
-        peak_i = max(range(len(residual)), key=lambda i: residual[i])
-        dip_i = min(range(len(residual)), key=lambda i: residual[i])
-        peak = residual[peak_i]
-        dip = -residual[dip_i]
+    while len(filters) < max_filters:
+        peak_i = max(cut_at, key=lambda i: residual[i], default=None)
+        # A boost only fills a dip that was measured: never a hole left by the skirt of one of our own cuts.
+        dip_i = min(boost_at, key=lambda i: max(residual[i], before[i]), default=None)
+        peak = residual[peak_i] if peak_i is not None else 0.0
+        dip = -max(residual[dip_i], before[dip_i]) if dip_i is not None else 0.0
         cut_score = peak if peak >= tolerance else 0.0
         boost_amount = min(dip / 2.0, max_boost) if max_boost > 0 and dip >= tolerance else 0.0
         # Cut bias: a boost must be twice as valuable as the best cut to be chosen.
@@ -128,8 +214,12 @@ def propose(points, *, f_lo, f_hi, target, smoothing, tolerance, max_filters, ma
         lo = hi = index
         while lo > 0 and sign * residual[lo - 1] > height / 2:
             lo -= 1
-        while hi < len(residual) - 1 and sign * residual[hi + 1] > height / 2:
+        while hi < last and sign * residual[hi + 1] > height / 2:
             hi += 1
+        if sign < 0 and ((guard['low'] and lo == 0) or (guard['high'] and hi == last)):
+            # The dip never recovers before a clipped edge: it is the speaker's roll-off. Never boost it.
+            boost_at.difference_update(range(lo, hi + 1))
+            continue
         bandwidth = max(math.log2(grid[hi] / grid[lo]), 2.0 / GRID_PER_OCTAVE)
         q = min(q_max, max(q_min, q_from_bandwidth(bandwidth)))
         f0 = min(f_hi, max(f_lo, grid[index]))
@@ -212,7 +302,7 @@ def list_measurements(ctx, args):
     return {'measurements': out, 'directory': str(ctx.history.directory)}
 
 
-def _settings(ctx, args, points):
+def _settings(ctx, args, points, kind):
     room = ctx.config.room
     policy = ctx.config.policy
     f_lo = args.get('freq_min_hz', room['freq_min_hz'])
@@ -223,6 +313,17 @@ def _settings(ctx, args, points):
     f_hi = min(f_hi, points[-1][0])
     if f_hi / f_lo < 2 ** (1 / 6):
         raise OpsError('measurement_range', 'the measurement and requested range overlap by less than 1/6 octave')
+    target = args.get('target') or {}
+    target = {'tilt_db_per_octave': target.get('tilt_db_per_octave', room['tilt_db_per_octave']),
+              'bass_shelf_db': target.get('bass_shelf_db', room['bass_shelf_db']),
+              'bass_shelf_hz': target.get('bass_shelf_hz', room['bass_shelf_hz'])}
+    # Never fit into the speaker's own roll-off: clip the range to where the broad response is in band.
+    pass_lo, pass_hi = passband_limits(points, target, kind)
+    clipped = {'low': pass_lo > f_lo, 'high': pass_hi < f_hi}
+    f_lo, f_hi = max(f_lo, pass_lo), min(f_hi, pass_hi)
+    if f_hi / f_lo < 2 ** (1 / 6):
+        raise OpsError('measurement_range', "the requested range and the speaker's passband "
+                       f'({pass_lo:.1f}-{pass_hi:.1f} Hz in this measurement) overlap by less than 1/6 octave')
     ceiling = min(room['max_boost_db'], policy.max_boost_db)
     max_boost = args.get('max_boost_db', ceiling)
     if max_boost > ceiling:
@@ -232,32 +333,38 @@ def _settings(ctx, args, points):
     if max_filters > room['max_filters']:
         raise SafetyError(f"max_filters={max_filters} exceeds the configured cap {room['max_filters']}",
                           maximum=room['max_filters'])
-    target = args.get('target') or {}
     return {'f_lo': f_lo, 'f_hi': f_hi, 'max_boost': max_boost, 'max_filters': max_filters,
             'smoothing': args.get('smoothing_octaves', room['smoothing_octaves']),
             'tolerance': args.get('tolerance_db', room['tolerance_db']),
-            'target': {'tilt_db_per_octave': target.get('tilt_db_per_octave', room['tilt_db_per_octave']),
-                       'bass_shelf_db': target.get('bass_shelf_db', room['bass_shelf_db']),
-                       'bass_shelf_hz': target.get('bass_shelf_hz', room['bass_shelf_hz'])}}
+            'target': target, 'range_clipped': clipped}
+
+
+def _kind(channel):
+    return 'sub' if channel == 'sub' else 'main'
 
 
 def compare_to_target(ctx, args):
     record = ctx.history.get(args['measurement_id'])
     points = _points(record)
-    s = _settings(ctx, args, points)
+    kind = _kind(record.get('channel'))
+    s = _settings(ctx, args, points, kind)
     grid = log_grid(s['f_lo'], s['f_hi'], 12)
     measured = smooth(interpolate(points, grid), s['smoothing'], 12)
     goal = [target_db(f, **s['target']) for f in grid]
-    offset = statistics.median(m - g for m, g in zip(measured, goal))
+    reference = reference_level(points, s['target'], kind)
+    offset = reference['level_db']
     deviation = [round(m - g - offset, 2) for m, g in zip(measured, goal)]
     worst = sorted(range(len(grid)), key=lambda i: -abs(deviation[i]))[:5]
     return {'measurement_id': args['measurement_id'], 'channel': record.get('channel'),
             'range_hz': [round(s['f_lo'], 1), round(s['f_hi'], 1)], 'target': s['target'],
-            'reference_offset_db': round(offset, 2), 'rms_deviation_db': round(rms(deviation), 2),
+            'range_clipped': s['range_clipped'],
+            'reference_offset_db': round(offset, 2), 'reference_method': reference['method'],
+            'reference_band_hz': reference['band_hz'], 'rms_deviation_db': round(rms(deviation), 2),
             'largest_deviations': [{'freq_hz': round(grid[i], 1), 'deviation_db': deviation[i]} for i in sorted(worst)],
             'curve': [{'freq_hz': round(f, 1), 'deviation_db': d} for f, d in zip(grid, deviation)],
             'note': 'Positive deviation = louder than target (cut candidates); negative = dips (often room nulls '
-                    'that EQ cannot fix).'}
+                    'that EQ cannot fix). 0 dB is the passband level (reference_method), not the median of this '
+                    "range; range_clipped marks an edge moved inward to stay out of the speaker's roll-off."}
 
 
 def propose_peq(ctx, args):
@@ -270,12 +377,16 @@ def propose_peq(ctx, args):
                            "channel's EQ (usually measure each channel separately instead)")
         raise OpsError('invalid_argument', 'channel must be left, right or sub')
     points = _points(record)
-    s = _settings(ctx, args, points)
+    kind = _kind(channel)
+    s = _settings(ctx, args, points, kind)
+    reference = reference_level(points, s['target'], kind)
     policy = ctx.config.policy
     result = propose(points, f_lo=s['f_lo'], f_hi=s['f_hi'], target=s['target'], smoothing=s['smoothing'],
                      tolerance=s['tolerance'], max_filters=s['max_filters'], max_boost=s['max_boost'],
                      min_gain=policy.min_gain_db, q_min=policy.q_min, q_max=policy.q_max,
-                     fs=ctx.config.room['sample_rate'])
+                     fs=ctx.config.room['sample_rate'], offset=reference['level_db'],
+                     edge_guard=s['range_clipped'])
+    result.update(reference_method=reference['method'], reference_band_hz=reference['band_hz'])
     for item in result['filters']:
         _check_filter(ctx, item, s['max_boost'])
     saved = proposals(ctx).save({'kind': 'peq', 'channel': channel, 'measurement_id': args['measurement_id'],

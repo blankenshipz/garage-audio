@@ -24,6 +24,24 @@ def imported(h, points=MODES, channel='left', **extra):
                                                          **extra})
 
 
+FIT = dict(smoothing=1 / 6, tolerance=1.0, min_gain=-15.0, q_min=0.3, q_max=10.0, fs=48000)
+MODE_42 = [(42.0, 8.0, 0.12)]     # one +8 dB room mode
+MODE_120 = [(120.0, 8.0, 0.12)]
+
+
+def fit(points, kind='main', f_lo=25.0, f_hi=300.0, target=None, max_filters=6, max_boost=0.0, **kw):
+    """room.propose the way propose_peq drives it: passband reference, range clipped to the passband."""
+    target = target or {}
+    reference = room.reference_level(points, target, kind)
+    f_lo, f_hi = max(f_lo, points[0][0]), min(f_hi, points[-1][0])
+    pass_lo, pass_hi = room.passband_limits(points, target, kind)
+    guard = {'low': pass_lo > f_lo, 'high': pass_hi < f_hi}
+    result = room.propose(points, f_lo=max(f_lo, pass_lo), f_hi=min(f_hi, pass_hi), target=target,
+                          max_filters=max_filters, max_boost=max_boost, offset=reference['level_db'],
+                          edge_guard=guard, **{**FIT, **kw})
+    return {**result, 'range': (max(f_lo, pass_lo), min(f_hi, pass_hi)), 'guard': guard}
+
+
 class Import(unittest.TestCase):
     def test_import_and_list(self):
         h = fakes.Harness(self)
@@ -70,10 +88,8 @@ class Compare(unittest.TestCase):
 
 
 class ProposeMath(unittest.TestCase):
-    KW = dict(target={}, smoothing=1 / 6, tolerance=1.0, min_gain=-15.0, q_min=0.3, q_max=10.0, fs=48000)
-
     def test_cut_only_default(self):
-        result = room.propose(MODES, f_lo=25.0, f_hi=300.0, max_filters=6, max_boost=0.0, **self.KW)
+        result = fit(MODES, max_filters=6, max_boost=0.0)
         self.assertTrue(result['filters'])
         self.assertLessEqual(len(result['filters']), 6)
         for item in result['filters']:
@@ -90,26 +106,26 @@ class ProposeMath(unittest.TestCase):
 
     def test_filter_count_bound(self):
         for count in (1, 2, 3):
-            result = room.propose(MODES, f_lo=25.0, f_hi=300.0, max_filters=count, max_boost=0.0, **self.KW)
+            result = fit(MODES, max_filters=count, max_boost=0.0)
             self.assertLessEqual(len(result['filters']), count)
 
     def test_boost_is_capped_and_half_the_dip(self):
         dip_only = fakes.synthetic_response(dips=[(80.0, 10.0, 0.3)])
-        result = room.propose(dip_only, f_lo=25.0, f_hi=300.0, max_filters=4, max_boost=2.0, **self.KW)
+        result = fit(dip_only, max_filters=4, max_boost=2.0)
         boosts = [item['gain'] for item in result['filters'] if item['gain'] > 0]
         self.assertTrue(boosts)
         self.assertTrue(all(b <= 2.0 for b in boosts))
-        none = room.propose(dip_only, f_lo=25.0, f_hi=300.0, max_filters=4, max_boost=0.0, **self.KW)
+        none = fit(dip_only, max_filters=4, max_boost=0.0)
         self.assertFalse(any(item['gain'] > 0 for item in none['filters']))
 
     def test_deep_peak_limited_by_min_gain(self):
         spike = fakes.synthetic_response(peaks=[(50.0, 30.0, 0.2)])
-        result = room.propose(spike, f_lo=25.0, f_hi=300.0, max_filters=3, max_boost=0.0, **self.KW)
+        result = fit(spike, max_filters=3, max_boost=0.0)
         self.assertTrue(all(item['gain'] >= -15.0 for item in result['filters']))
 
     def test_flat_response_needs_nothing(self):
         flat = fakes.synthetic_response()
-        result = room.propose(flat, f_lo=25.0, f_hi=300.0, max_filters=6, max_boost=3.0, **self.KW)
+        result = fit(flat, max_filters=6, max_boost=3.0)
         self.assertEqual(result['filters'], [])
 
     def test_grid_endpoints_exact(self):
@@ -120,6 +136,146 @@ class ProposeMath(unittest.TestCase):
     def test_peaking_response_matches_gain_at_centre(self):
         self.assertAlmostEqual(room.peaking_db(100.0, 100.0, 2.0, -6.0, 48000), -6.0, places=3)
         self.assertAlmostEqual(room.peaking_db(10000.0, 100.0, 2.0, -6.0, 48000), 0.0, places=1)
+
+
+class LevelReference(unittest.TestCase):
+    """The 0 dB reference comes from the passband, so a crossover roll-off inside the fit range is not a peak."""
+
+    HP_MAIN = fakes.highpassed_main()                       # flat, LR4 high-pass 80 Hz, 20 Hz-20 kHz
+    LP_SUBS = {'20-200 Hz': fakes.lowpassed_sub(), '20 Hz-20 kHz': fakes.lowpassed_sub(f_hi=20000.0)}
+
+    def test_reference_methods(self):
+        main = room.reference_level(self.HP_MAIN, {}, 'main')
+        self.assertEqual(main['method'], 'passband_200_2000')
+        self.assertAlmostEqual(main['level_db'], 75.0, delta=0.1)
+        self.assertTrue(200.0 <= main['band_hz'][0] < main['band_hz'][1] <= 2000.0)
+        for label, points in self.LP_SUBS.items():
+            with self.subTest(sweep=label):
+                sub = room.reference_level(points, {}, 'sub')
+                self.assertEqual(sub['method'], 'plateau')
+                self.assertAlmostEqual(sub['level_db'], 75.0, delta=0.5)
+                self.assertLess(sub['band_hz'][1], 80.0)
+        # A main that was only measured in the bass has no 200-2000 Hz band: plateau.
+        bass_only = room.reference_level(fakes.highpassed_main(f_hi=500.0), {}, 'main')
+        self.assertEqual(bass_only['method'], 'plateau')
+        self.assertAlmostEqual(bass_only['level_db'], 75.0, delta=0.5)
+        # The reference follows the target: a tilted response against the same tilt is level again.
+        tilt = {'tilt_db_per_octave': -1.0}
+        tilted = [(f, db + room.target_db(f, **tilt)) for f, db in fakes.synthetic_response(f_lo=20.0)]
+        self.assertAlmostEqual(room.reference_level(tilted, tilt, 'main')['level_db'], 75.0, delta=0.01)
+
+    def test_passband_limits(self):
+        lo, hi = room.passband_limits(self.HP_MAIN, {}, 'main')
+        self.assertTrue(70.0 < lo < 100.0, lo)
+        self.assertEqual(hi, self.HP_MAIN[-1][0])
+        for label, points in self.LP_SUBS.items():
+            with self.subTest(sweep=label):
+                lo, hi = room.passband_limits(points, {}, 'sub')
+                self.assertAlmostEqual(lo, 20.0, delta=0.1)
+                self.assertTrue(65.0 < hi < 90.0, hi)
+        flat = fakes.synthetic_response(f_lo=20.0)
+        lo, hi = room.passband_limits(flat, {}, 'main')
+        self.assertAlmostEqual(lo, 20.0, delta=0.1)
+        self.assertEqual(hi, flat[-1][0])
+        # A wide, deep null is bridged (the response recovers below it); a roll-off is not.
+        null = fakes.synthetic_response(dips=[(80.0, 10.0, 0.3)], f_lo=20.0)
+        self.assertAlmostEqual(room.passband_limits(null, {}, 'main')[0], 20.0, delta=0.1)
+
+    def test_flat_highpassed_main_needs_no_filters(self):
+        result = fit(self.HP_MAIN)
+        self.assertEqual(result['filters'], [])
+        self.assertEqual(result['guard'], {'low': True, 'high': False})
+        self.assertTrue(70.0 < result['range'][0] < 100.0)
+        self.assertEqual(result['range'][1], 300.0)
+        self.assertLess(result['max_peak_before_db'], 0.5)   # nothing in the flat part reads as a peak
+
+    def test_flat_lowpassed_sub_needs_no_filters(self):
+        for label, points in self.LP_SUBS.items():
+            with self.subTest(sweep=label):
+                result = fit(points, kind='sub')
+                self.assertEqual(result['filters'], [])
+                self.assertEqual(result['guard'], {'low': False, 'high': True})
+                self.assertEqual(result['range'][0], 25.0)
+                self.assertTrue(65.0 < result['range'][1] < 90.0)
+                self.assertLess(result['max_peak_before_db'], 0.5)
+
+    def test_flat_plus_one_mode_gives_exactly_one_filter(self):
+        cases = {'full range': (fakes.synthetic_response(peaks=MODE_42, f_lo=20.0), 'main', 42.0),
+                 'high-passed main': (fakes.highpassed_main(peaks=MODE_120), 'main', 120.0),
+                 'low-passed sub': (fakes.lowpassed_sub(peaks=MODE_42), 'sub', 42.0),
+                 'low-passed sub, full sweep': (fakes.lowpassed_sub(peaks=MODE_42, f_hi=20000.0), 'sub', 42.0)}
+        for label, (points, kind, mode_hz) in cases.items():
+            for max_boost in (0.0, 3.0):
+                with self.subTest(case=label, max_boost=max_boost):
+                    filters = fit(points, kind=kind, max_boost=max_boost)['filters']
+                    self.assertEqual(len(filters), 1, filters)
+                    self.assertAlmostEqual(filters[0]['freq'], mode_hz, delta=mode_hz * 0.05)
+                    self.assertTrue(-8.5 <= filters[0]['gain'] <= -5.0, filters)
+
+    def test_rolloff_is_never_boosted(self):
+        cases = {'high-passed main': (self.HP_MAIN, 'main'),
+                 'high-passed main, bass-only sweep': (fakes.highpassed_main(f_hi=500.0), 'main'),
+                 **{f'low-passed sub {label}': (points, 'sub') for label, points in self.LP_SUBS.items()}}
+        for label, (points, kind) in cases.items():
+            with self.subTest(case=label):
+                result = fit(points, kind=kind, max_boost=3.0)
+                self.assertFalse([item for item in result['filters'] if item['gain'] > 0], result['filters'])
+        # Without the edge guard the same fit does boost the roll-off: the guard is what prevents it.
+        lo, _hi = room.passband_limits(self.HP_MAIN, {}, 'main')
+        unguarded = room.propose(self.HP_MAIN, f_lo=lo, f_hi=300.0, target={}, max_filters=6, max_boost=3.0,
+                                 offset=75.0, **FIT)
+        self.assertTrue(any(item['gain'] > 0 for item in unguarded['filters']))
+
+    def test_edge_guard_keeps_filters_off_a_clipped_edge(self):
+        # A peak right at a clipped edge: no filter centre within 1/6 octave of that edge.
+        points = fakes.synthetic_response(peaks=[(100.0, 8.0, 0.1)], f_lo=20.0)
+        kw = dict(f_lo=100.0, f_hi=300.0, target={}, max_filters=6, max_boost=0.0, offset=75.0, **FIT)
+        self.assertAlmostEqual(room.propose(points, **kw)['filters'][0]['freq'], 100.0, delta=1.0)
+        guarded = room.propose(points, edge_guard={'low': True, 'high': False}, **kw)
+        self.assertTrue(all(item['freq'] >= 100.0 * 2 ** (1 / 6) for item in guarded['filters']), guarded['filters'])
+        # A real dip well inside the range is still boostable next to a clipped edge elsewhere.
+        dip = fakes.highpassed_main(dips=[(200.0, 10.0, 0.2)])
+        boosts = [item for item in fit(dip, max_boost=2.0)['filters'] if item['gain'] > 0]
+        self.assertTrue(boosts)
+        self.assertTrue(all(150.0 < item['freq'] < 260.0 and item['gain'] <= 2.0 for item in boosts), boosts)
+
+    def test_compare_to_target_flat_highpassed_main(self):
+        h = fakes.Harness(self)
+        mid = imported(h, self.HP_MAIN)['measurement_id']
+        result = tools.call(h.ctx, 'room_compare_to_target', {'measurement_id': mid})
+        self.assertEqual(result['reference_method'], 'passband_200_2000')
+        self.assertAlmostEqual(result['reference_offset_db'], 75.0, delta=0.1)
+        self.assertEqual(result['range_clipped'], {'low': True, 'high': False})
+        self.assertTrue(70.0 < result['range_hz'][0] < 100.0)
+        # The flat part is at 0 dB: nothing reads as a peak (the old in-range median made it +4.7 dB).
+        self.assertFalse([p for p in result['curve'] if p['deviation_db'] > 1.0])
+        # Above the crossover region the comparison is flat.
+        flat = tools.call(h.ctx, 'room_compare_to_target', {'measurement_id': mid, 'freq_min_hz': 160.0,
+                                                            'freq_max_hz': 20000.0})
+        self.assertEqual(flat['range_clipped'], {'low': False, 'high': False})
+        self.assertLess(flat['rms_deviation_db'], 0.5)
+        self.assertFalse([p for p in flat['curve'] if abs(p['deviation_db']) > 1.0])
+
+    def test_propose_peq_tool_reports_reference_and_clipping(self):
+        h = fakes.Harness(self)
+        main = imported(h, fakes.highpassed_main(peaks=MODE_120))['measurement_id']
+        result = tools.call(h.ctx, 'room_propose_peq', {'measurement_id': main})
+        self.assertEqual(result['reference_method'], 'passband_200_2000')
+        self.assertEqual(result['settings']['range_clipped'], {'low': True, 'high': False})
+        self.assertEqual(len(result['filters']), 1)
+        sub = imported(h, fakes.lowpassed_sub(peaks=MODE_42), channel='sub')['measurement_id']
+        result = tools.call(h.ctx, 'room_propose_peq', {'measurement_id': sub})
+        self.assertEqual(result['reference_method'], 'plateau')
+        self.assertLess(result['reference_band_hz'][1], 80.0)
+        self.assertEqual(result['settings']['range_clipped'], {'low': False, 'high': True})
+        self.assertEqual(len(result['filters']), 1)
+        self.assertAlmostEqual(result['filters'][0]['freq'], 42.0, delta=2.0)
+        stored = room.proposals(h.ctx).get(result['proposal_id'])
+        self.assertEqual(stored['reference_method'], 'plateau')
+        # A range that lies entirely in the roll-off is refused instead of fitted.
+        with self.assertRaises(OpsError) as caught:
+            tools.call(h.ctx, 'room_propose_peq', {'measurement_id': sub, 'freq_min_hz': 120.0})
+        self.assertEqual(caught.exception.code, 'measurement_range')
 
 
 class ProposeTool(unittest.TestCase):
