@@ -52,6 +52,7 @@ FILES = (
     'garage_audio/audio_receiver.py',
     'garage_audio/audio_recovery.py',
     'garage_audio/audio_scalar.py',
+    'garage_audio/audio_tuning.py',
     'garage_audio/audio_qualification.py',
     'garage_audio/audio_zero_check.py',
     'garage_audio/host_config.py',

@@ -30,6 +30,7 @@ TESTS = (
     'audio_guard_heartbeat.py',
     'audio_device_identity.py',
     'host_config_pins.py',
+    'audio_tuning.py',
     'dashboard_packaging.py',
     'ops_mcp_tools.py',
     'ops_mcp_config.py',

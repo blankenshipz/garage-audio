@@ -4,8 +4,8 @@
   "base_audio_image": "sha256:ece60bd70b5dbfe21d20254988c25485d9b1229d24c44955e9ab52b663865d7a",
   "base_ma_image": "sha256:28023f8c0d96ca2496391f3218a6d70d7ef3ba84db846b3a3f3cd9ce7ef8aedc",
   "files": {
-    "Dockerfile.audio": "aa135ca695fca45301ac4ef109ad02ee7c2656a9e44ea11b7135c8d866f24c62",
-    "Dockerfile.audio.cached": "0dc46e9332d4f9123e99cdb05a173c5a7a06981be8bc3216ee762afe6c725c42",
+    "Dockerfile.audio": "10f662dcb871deb7553844817b1aaa78a943706ae5419efe086e6d6b7b0582a5",
+    "Dockerfile.audio.cached": "5bdc07be09168e4c61d1016a3fb3ec6fdbd2fbaaac696386a3e43bab1dcc5d92",
     "Dockerfile.ma": "5146591946adda8dadde88ca4b3505d55f68f441511096946a169afc26be86f0",
     "compose.audio-boot.yaml": "8d39085a619dadaba5431430405fe93b565d12221b2f88800d07a08753f996ff",
     "compose.audio-hardware.yaml": "53fff0724917a286b11f2706f51679020e4a67085d63a978387bb4509f19acac",
@@ -33,6 +33,7 @@
     "garage_audio/audio_receiver.py": "109c97f65eacc4ba7414e1138d7eedc5bd0b0a0584570fc73877bf79df3b0c1b",
     "garage_audio/audio_recovery.py": "b1ec4b57a422c0aee42490e4b04f81233034af3b7292ce78e4a65b3b963608a0",
     "garage_audio/audio_scalar.py": "2f92fa5d5b7b6f1c3277b2f7bbe3a15f1668abf89d19eb3aaa35e855ae919b68",
+    "garage_audio/audio_tuning.py": "9a439c427ec44c81b3c190d60feb672e2181bcd807b90e745ad3e9acfefd28c9",
     "garage_audio/audio_qualification.py": "89624a51ca1f686b398b626b061d0304c04c37383652af3f6cedce65d28139a7",
     "garage_audio/audio_zero_check.py": "3cc32bf14e191da661f8318fb72f4f5af520ddae9ff3cd78c42546f24ad122a6",
     "garage_audio/host_config.py": "7ef349b750f9772f54a68a4987a17df805d8268a3fa9403c5c86e2c7872312cd",

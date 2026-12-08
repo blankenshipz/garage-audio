@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Validate a candidate boot configuration, device policy and .env before a redeploy.
+"""Validate a candidate boot configuration, device policy, tuning policy and .env before a redeploy.
 
 Read-only, standard library only, no network, no Docker. Uses the SAME validation
 functions the runtime uses (garage_audio.audio_boot.validate_config,
-garage_audio.host_config, garage_audio.audio_device.validate_policy). Prints only file
+garage_audio.host_config, garage_audio.audio_device.validate_policy,
+garage_audio.audio_tuning.validate_tuning). Prints only file
 names, key names and verdicts: never the values themselves.
 
-  scripts/check-host-config --boot-config FILE --device-policy FILE --env FILE
+  scripts/check-host-config --boot-config FILE --device-policy FILE --tuning FILE --env FILE
 
-Any subset of the three may be given. Without --installed, candidate files may live
+Any subset of the four may be given. --tuning checks a candidate
+/etc/garage-audio/tuning/tuning.json (see config/audio-tuning.example.json) and reports
+whether hardware apply and measurement would be enabled; a missing file is an error here
+even though the runtime treats an absent policy as "everything disabled". Without --installed, candidate files may live
 anywhere and be owned by you; ownership/mode are reported as notes. With --installed
 (run as root on the host), the runtime loaders are used, including their root-ownership,
 mode and size checks.
@@ -29,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from garage_audio import host_config  # noqa: E402
 from garage_audio.audio_boot import validate_config  # noqa: E402
 from garage_audio.audio_device import load_policy, validate_policy  # noqa: E402
+from garage_audio import audio_tuning  # noqa: E402
 
 ENV_PATHS = {'GARAGE_MA_STATE_DIR': 'ma_state', 'GARAGE_MA_ENROLLMENT_DIR': 'enrollment_root'}
 
@@ -61,6 +66,25 @@ def check_boot(path, installed):
 
 def check_policy(path, installed):
     return load_policy(path) if installed else validate_policy(host_config.strict_json(path.read_text()))
+
+
+def check_tuning(path, installed):
+    if installed:
+        policy = audio_tuning.load_tuning(path)
+        if policy['status'] == 'absent':
+            raise ValueError('tuning policy file not found')
+        return policy
+    return audio_tuning.validate_tuning(host_config.strict_json(path.read_text()))
+
+
+def tuning_summary(policy):
+    # Switch states and whether optional protection is set: no host identifiers involved.
+    def state(flag):
+        return 'ENABLED' if flag else 'disabled'
+    protection = policy['protection']
+    return (f"hardware_apply {state(policy['hardware_apply'])}, measurement {state(policy['measurement'])}, "
+            f"mains high-pass {'set' if protection['mains_highpass_hz'] is not None else 'not set'}, "
+            f"sub high-pass {'set' if protection['sub_highpass_hz'] is not None else 'not set'}")
 
 
 def read_env(path):
@@ -107,15 +131,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--boot-config', type=Path, help='candidate /etc/garage-audio/audio-boot.json')
     parser.add_argument('--device-policy', type=Path, help='candidate /etc/garage-audio/docker-device.json')
+    parser.add_argument('--tuning', type=Path, help='candidate /etc/garage-audio/tuning/tuning.json')
     parser.add_argument('--env', type=Path, help='candidate .env (Compose environment file)')
     parser.add_argument('--installed', action='store_true',
                         help='use the runtime loaders including ownership/mode checks (needs root)')
     args = parser.parse_args(argv)
-    if not (args.boot_config or args.device_policy or args.env):
-        parser.error('give at least one of --boot-config, --device-policy, --env')
+    if not (args.boot_config or args.device_policy or args.tuning or args.env):
+        parser.error('give at least one of --boot-config, --device-policy, --tuning, --env')
     failed, pins = False, None
     for label, path, check, private in (('boot config', args.boot_config, check_boot, True),
-                                        ('device policy', args.device_policy, check_policy, False)):
+                                        ('device policy', args.device_policy, check_policy, False),
+                                        ('tuning policy', args.tuning, check_tuning, False)):
         if path is None:
             continue
         try:
@@ -127,6 +153,8 @@ def main(argv=None):
         if label == 'boot config':
             pins = result
         print(f'ok   {label} {path}')
+        if label == 'tuning policy':
+            print(f'     {tuning_summary(result)}')
         if not args.installed:
             try:
                 note = ownership_note(path, private)

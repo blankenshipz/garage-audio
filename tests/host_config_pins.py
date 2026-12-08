@@ -679,6 +679,29 @@ class CheckHostConfigTests(unittest.TestCase):
             self.assertIn('carrier_mac', done.stdout)
             self.assertNotIn('01:00:5e', done.stdout)
 
+    def test_tuning_policy_example_passes_and_bad_policy_fails_without_echo(self):
+        done = self.run_check('--tuning', 'config/audio-tuning.example.json')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('hardware_apply disabled, measurement disabled', done.stdout)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            value = json.loads((ROOT / 'config/audio-tuning.example.json').read_text())
+            value['measurement_max_dbfs'] = -3.25
+            (root / 'tuning.json').write_text(json.dumps(value))
+            (root / 'policy.json').write_text(json.dumps(policy()))
+            done = self.run_check('--device-policy', str(root / 'policy.json'), '--tuning', str(root / 'tuning.json'))
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('ok   device policy', done.stdout)
+            self.assertIn('FAIL tuning policy', done.stdout)
+            self.assertIn('measurement_max_dbfs', done.stdout)
+            self.assertNotIn('3.25', done.stdout)
+            value = dict(value, measurement_max_dbfs=-18.0, typo=True)
+            (root / 'tuning.json').write_text(json.dumps(value))
+            done = self.run_check('--tuning', str(root / 'tuning.json'))
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('unknown key', done.stdout)
+        self.assertEqual(self.run_check().returncode, 2)
+
 
 class MaEndpointTests(unittest.TestCase):
     """Enrollment MA endpoint: compose name or a literal RFC1918 IPv4, exact form only."""
