@@ -20,6 +20,40 @@ configured, but **the boot configuration schema changed**: an existing host must
 before its next redeploy (see "Breaking" below). Some scripts and Compose files now
 require variables that used to have the author's values as defaults; see "Changed".
 
+Also in this release: **agent tuning on the Docker stack**. An agent can run measurement
+sweeps and apply a cut-only correction through the device worker, gated by a root-owned
+policy and a human approval record, with an automatic revert. All of it is tested with
+fakes only and has not been run on real hardware. It is off until the owner turns it on.
+
+### Breaking: ops MCP consent and the websocket path
+
+- **The `user_confirmed` argument is removed** from every ops MCP tool that had it
+  (measurement and room-correction apply). Passing it is now a schema error. It was a
+  boolean the agent supplied itself, so it was never consent. Consent is now a
+  short-lived record a human writes as root with `scripts/approve-audio-change`
+  (`apply <proposal id>`, `measure`, `dsp`). Clients and prompts that send
+  `user_confirmed` must drop it and ask the human to run the command instead. See
+  [ops MCP: human approval](docs/ops-mcp.md#human-approval).
+- With `worker.url` set (the Docker stack), the ops MCP websocket write tools
+  (`dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`,
+  `dsp_set_main_volume`, `dsp_set_mute`, `dsp_restore_backup`) are refused with
+  `not_available_worker_mode`. Use `room_apply_correction`, `room_confirm_correction`
+  and `room_revert_correction`. In worker mode `measurement.play_argv` is unused and
+  `measurement.loopback` must be null.
+- In legacy mode (no `worker.url`) every CamillaDSP configuration write, unmute and
+  volume increase now needs a `dsp` approval record, and each write is a trial that is
+  restored unless `dsp_confirm_change` arrives within `limits.confirm_seconds`.
+- No boost on the worker path: correction gain is −12 to 0 dB, at most six filters per
+  channel.
+- Every compiled graph now ends in a protection limiter (default −1 dBFS) on every routed
+  output, and a 2.1 graph has a 20 Hz sub high-pass by default. A saved configuration
+  keeps loading; the graph it compiles to changes. A tuning policy file that exists but
+  is unusable refuses playback with `tuning_policy_invalid`.
+- The audio image has new modules and `compose.audio-hardware.yaml` has two new
+  read-only mounts, so the image ids, the frozen input hashes and the
+  `config/audio-boot-inputs.json` digest all change on redeploy. See
+  [host configuration migration](docs/operations/host-config-migration.md#agent-tuning-what-an-existing-host-needs).
+
 ### Breaking: redeploying an existing host
 
 - `/etc/garage-audio/audio-boot.json` now has exactly ten keys. Three are new and
@@ -38,6 +72,38 @@ require variables that used to have the author's values as defaults; see "Change
 
 ### Added
 
+- Agent tuning on the worker path
+  ([README](README.md#agent-tuning), [ops-mcp.md](docs/ops-mcp.md)):
+  - A root-owned tuning policy, `/etc/garage-audio/tuning/tuning.json`
+    (`config/audio-tuning.example.json`; `scripts/check-host-config --tuning`), with the
+    switches `hardware_apply` and `measurement` (default `false`), `confirm_seconds`,
+    `measurement_max_dbfs` and `protection`.
+  - `scripts/approve-audio-change`: root-only CLI that writes one-use `apply` and
+    time-limited `measure` and `dsp` approval records to
+    `/var/lib/garage-audio/approvals`. It refuses to run from files a non-root user can
+    change.
+  - Worker hardware apply, which used to be blocked outright: allowed only when the
+    policy has `hardware_apply: true` and an approval record for exactly that proposal
+    exists. It comes with a dead-man: `audio.config.confirm` and
+    `audio.config.revert`; an unconfirmed trial reverts after `confirm_seconds`
+    (`configuration_trial_expired`). Apply, revert and expiry stop playback.
+  - Worker-run measurement signal: `audio.measure.start`, `.status`, `.abort`. The
+    worker renders an approved sweep or tone program into a copy of the production graph.
+    It never interrupts music; a fresh Play ends a measurement
+    (`measurement_preempted_by_play`).
+  - Ops MCP worker mode (`worker.url`, `worker.token_file`) and the tools
+    `room_confirm_correction`, `room_revert_correction`, `tuning_status` and
+    `dsp_confirm_change` (64 tools in total).
+  - Graph compiler: `powered-sub-2.1` with the sub on output 5, optional `crossover`,
+    `sub_alignment` and `mains_delay_ms`, protective high-pass filters and the protection
+    limiter (a clipper, not a look-ahead limiter).
+  - USB calibrated measurement microphone support: UMIK-style calibration files for 0°
+    and 90°, the `measurement.mic` configuration section, a calibration-required gate, an
+    SPL estimate marked unverified, and recorder templates for an interface input.
+  - Dashboard **Tuning** panel: policy status, pending proposals with the diff and the
+    approval command to copy, trial countdown with Confirm and Revert, active protection.
+    It has no approve button.
+  - The 4-hour playback cap is unchanged and now has a test.
 - Adopter documentation: a rewritten [README](README.md), a
   [documentation index](docs/README.md) that classifies every existing document, a
   [quickstart](docs/guides/quickstart.md) with three honest paths, an

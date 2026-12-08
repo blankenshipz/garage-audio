@@ -191,6 +191,85 @@ fail the next recovery attempt.
 Leave the installed enrollment bootstrap and unit untouched (see above). Playback can
 resume when the service starts, as usual.
 
+## Agent tuning: what an existing host needs
+
+This release also adds agent tuning (measurement sweeps and corrections through the
+device worker, see the [README](../../README.md#agent-tuning)). **Nothing below has been
+run on real hardware**, and nothing is done for you: the owner decides each step. If you
+skip the optional steps the host plays music as before and every hardware apply and
+measurement is refused.
+
+Do all of it with the amplifier at minimum and playback paused, inside the maintenance
+window of [Switching over](#switching-over). Details and the key tables are in
+[install, step 10](install.md#10-agent-tuning-optional).
+
+1. **Rebuild the images (required on redeploy).** Build the dashboard image first, then
+   the audio image on top of it (`BASE_IMAGE=<new dashboard image id>`); the audio image
+   contains new worker modules. Put the new ids into `AUDIO_IMAGE` and `DASHBOARD_IMAGE`
+   in the frozen environment file, and the image ids and the environment file's sha256
+   into `/etc/garage-audio/audio-boot.json`. `compose.audio-hardware.yaml` changed (two
+   new read-only mounts), so its sha256 in the boot configuration changes too. If you
+   refresh the network helper, give `scripts/install-audio-network.py` the new
+   `config/audio-boot-inputs.json` digest. Keep the old image ids, frozen files and
+   helper for [rollback](#rollback).
+2. **Create the two mount sources (required on redeploy).**
+
+   ```sh
+   sudo install -d -o root -g root -m 0755 /etc/garage-audio/tuning
+   sudo install -d -o root -g root -m 0755 /var/lib/garage-audio/approvals
+   ```
+
+   The worker mounts both directories read-only. Empty means "tuning disabled". What
+   Docker does when a source is missing was not tested, so create them.
+3. **Tuning policy (optional; this is the switch).** Install
+   `/etc/garage-audio/tuning/tuning.json` (root:root 0644) from
+   `config/audio-tuning.example.json` and decide `hardware_apply`, `measurement`,
+   `confirm_seconds`, `measurement_max_dbfs` and the four `protection` keys. Check it:
+
+   ```sh
+   sudo python3 scripts/check-host-config --tuning /etc/garage-audio/tuning/tuning.json
+   ```
+
+   A file that exists but is unusable refuses playback (`tuning_policy_invalid`).
+   Without the file the default protection still applies: a limiter at −1 dBFS on every
+   routed output and, with a sub, a 20 Hz high-pass on it. This changes the compiled
+   graph for an existing configuration even if you never enable tuning.
+4. **The agent's account.** Confirm that the account running the ops MCP server and the
+   agent (`<ops-user>`) is not root, has no `sudo` and is **not in the `docker` group**,
+   and cannot write `/etc/garage-audio/tuning`, the approvals directory or the root-owned
+   release copy. **Otherwise approval is not independent:** the agent could write its own
+   approval record. If that account is in the `docker` group today, remove it before you
+   enable `hardware_apply` or `measurement`, or accept that the human step protects
+   nothing.
+5. **Sub on output 5 (optional).** In `/etc/garage-audio/docker-device.json`, change
+   `"outputs": [3, 4]` to `[3, 4, 5]`. The default layout becomes `powered-sub-2.1` with
+   an 80 Hz LR4 crossover. Before the first Play: sub gain at minimum, its own low-pass
+   at maximum or bypassed, phase 0, auto-standby off. If a saved accepted configuration
+   with the stereo layout exists, the worker fails closed until the 2.1 layout is
+   proposed and approved through the apply path, or the owner removes the saved state.
+6. **Ops server configuration (operator-owned file).** Set `worker.url` (the dashboard on
+   host loopback) and `worker.token_file` (the dashboard automation token in a file owned
+   by `<ops-user>`, mode 0600), `allow_write: true`, `allow_measure: true`,
+   `camilladsp.channels` `{"left": 2, "right": 3, "sub": 4}`, `measurement.record_argv`,
+   `measurement.mic`, `measurement.capture_channels`, `measurement.mic_channel` and
+   `measurement.calibration.import_dir`. `measurement.play_argv` is unused in worker
+   mode and `measurement.loopback` must be null. **Remove `user_confirmed` from any
+   client prompt or script:** the argument no longer exists and is rejected as a schema
+   error.
+7. **Microphone access.** `<ops-user>` needs read access to the microphone's ALSA
+   capture node (usually the `audio` group). Do not change the ownership of the
+   interface's playback or control nodes.
+8. **Each tuning session**, by a person in a host shell, from the root-owned release
+   copy:
+
+   ```sh
+   sudo scripts/approve-audio-change measure --minutes 30 --max-dbfs -18
+   sudo scripts/approve-audio-change apply <proposal id shown on the dashboard>
+   ```
+
+To turn tuning off again, set both switches to `false` (or remove `tuning.json`) and run
+`sudo scripts/approve-audio-change revoke`.
+
 ## Replacing the enrollment bootstrap
 
 Not part of the supported migration. Do it only if you want the new `--root` unit, and
@@ -229,4 +308,6 @@ Keep the previous frozen release, the previous network helper if you replaced it
 4. Start `garage-audio-network.service`.
 
 No other host file changes format: the device policy, the udev rule and `.env` stay the
-same. An enrollment bootstrap that you did not replace stays as it is.
+same. The tuning directories and `tuning.json` are not read by the previous release and
+can stay. If you changed `outputs` to `[3, 4, 5]`, decide whether to change it back; a
+saved 2.1 configuration does not match a stereo policy. An enrollment bootstrap that you did not replace stays as it is.

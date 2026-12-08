@@ -21,12 +21,17 @@ matching candidate MA/app routing must be reconciled before cutover.
 The only public audio IPC is `/run/garage-audio/public/control.sock`:
 
 * newline JSON, at most4096bytes, no extra keys;
-* `{"operation":"audio.status"}`, `audio.pause`, or `audio.stop`;
+* `{"operation":"audio.status"}`, `audio.pause`, or `audio.stop`; later milestones added
+  the strict-schema `audio.config.*` and `audio.measure.*` operations
+  ([audio configuration](audio-configuration.md));
 * reply `{"ok":true,"result":{...}}`, or bounded `{"ok":false,"error":"..."}`;
 * kernel peer UID1000 required; socket owner1002/group1003/mode0660, parent0710;
 * pause/stop close owned PCM/DSP output. The app must separately use existing supported
   MA silence operations if it also wants to pause/stop upstream playback;
-* no Play, seek, gain, arbitrary subprocess/path, raw DSP, or grants accepted;
+* no Play, seek, gain, arbitrary subprocess/path, raw DSP, or grants accepted. A
+  configuration proposal is a declared layout and cut-only filters, not raw DSP, and a
+  measurement is a short program of numbers; in hardware mode both need the root-owned
+  tuning policy and a root-written approval record;
 * result truthfully identifies `device_mode:file`, `device_open:false`,
   `physical_verified:false`, generation/state/reason, deadline and child status.
 
@@ -53,8 +58,11 @@ heartbeats alone cannot. Pause kills both children and retains only a bounded pa
 Stop, loss, unknown/auth/device failure, deadline, child exit and watchdog close output.
 Guardian never takes the command lock. Child adoption is fenced against concurrent Stop.
 Linux parent-death signals close children on worker loss. Grants are memory-only; restart
-startsOFF with new generation. Graph is immutable48k stereo, fixed-6dB fullrange on physical
-OUT3/4, other ten outputs zero. User attenuation remains upstream Squeezelite, not a
+startsOFF with new generation. At this checkpoint the graph was immutable48k stereo, fixed-6dB
+fullrange on physical OUT3/4, other ten outputs zero. The graph is now compiled from the
+accepted configuration (stereo or 2.1 with the sub on OUT5, cut-only correction, a
+protection limiter last on every routed output); see
+[audio configuration](audio-configuration.md#runtime-correction-contract). User attenuation remains upstream Squeezelite, not a
 percent-to-dB guess or an added volume stage.
 
 `tests/compose.audio-file.yaml` and `tests/run_audio_container_file.py` launch actual pinned
@@ -128,7 +136,8 @@ before the root release gate; rollback still needs coordinated old-service resto
 Exact USB1397:0514/cardUMC1820/PCM0 with the per-install serial from the root-owned
 device policy (`identity.serial`, validated by `host_config.validate_serial`) requires
 12-channel 48000Hz S24_3LE.
-Only OUT3/4 are mapped at fixed-6dB. No default DAC/fallback exists. Bind only exact
+OUT3/4 are mapped at fixed-6dB; OUT5 is added only when the device policy's `outputs` is
+`[3, 4, 5]`. No default DAC/fallback exists. Bind only exact
 playback/control nodes; read-only `/host-snd` and `/host-asound` provide current metadata.
 UID1002/GID1003 mode0600 is required; old native UID999 is deliberately rejected.
 Nearest USB ancestor (not root hub) binds path/inode/bus/devnum and both node identities;

@@ -179,6 +179,8 @@ gain at minimum and its own low-pass fully open. Then:
   `audio_boot.load_config` refuses mismatches.
 - Restart `garage-audio-network`. The next Play loads the 2.1 graph.
 
-To roll back, write `outputs: [3, 4]` and restart. Set the sub's level and phase by
+To roll back, write `outputs: [3, 4]` and restart. A saved accepted configuration with the
+2.1 layout then no longer matches the policy and fails closed at start: go back to stereo
+with an approved proposal first, or have the owner remove the saved state. Set the sub's level and phase by
 measurement.
 

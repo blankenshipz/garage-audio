@@ -22,7 +22,7 @@
     "config/wireplumber-container.lua": "7e4a369115cff9e8c2117cc8bea91b1a52609739ef9fc94b0b9698ea02cf8e4d",
     "docs/audio-boot.md": "dfcc302767120d0e52da8d736771ccd95a8c9afae669d9f4e3b367d0af484562",
     "docs/audio-scalar-qualification.md": "1f605e7818b52e42d17d267384d3547c6a51664b7d17aa3d167e75c018093b14",
-    "docs/container-audio.md": "4fa4a83a83d2db9ca0026b3174003933d8da10de09185df3454c5f680cae9500",
+    "docs/container-audio.md": "4d4a0d278150f9565175a00855f89812286326864196e8949ba82b3bd03ecff5",
     "garage_audio/audio_boot.py": "abc288e56ee13f998f3451c011224c6dd311fb55df51c5d8dd9b62b056a6b1e5",
     "garage_audio/audio_boot_wait.py": "7f31916d4f0d1414dda21d71adc4f4a1fb4760b408ddf12d002829406806ec20",
     "garage_audio/audio_child.py": "5959225bbef9a6b75d4af8a575507458ac2ce07689a083bb3cd362adcd3a69a2",
