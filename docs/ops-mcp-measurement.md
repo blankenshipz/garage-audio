@@ -146,7 +146,11 @@ Without it the server starts and every other tool works; `measure_noise_check`,
 | `measurement.list_devices_argv` | `[["arecord","-l"],["pw-record","--list-targets"]]` | Listings for `measure_list_devices`. Only read-only listing programs are accepted: `arecord -l/-L`, `pw-record --list-targets`, `pw-cli ls/list-objects/info/dump`, `pw-dump` (no `--monitor`), `pactl list/info`, `wpctl status/inspect`; anything else (a player, a recorder, a setter) stops startup. The program must be given by bare name or as exactly `/usr/bin/<name>`, `/bin/<name>` or `/usr/local/bin/<name>`; any other path (e.g. `/opt/x/arecord`) is refused |
 | `measurement.output_channels` | `2` | Channels of the played WAV (the sink's channel count) |
 | `measurement.channel_map` | L `[0]`, R `[1]`, sub `[0,1]`, sum `[0,1]` | Output channels per measured channel |
-| `measurement.capture_channels` / `.mic_channel` | `1` / `0` | Recorded channels and which one is the mic |
+| `measurement.capture_channels` / `.mic_channel` | `1` / `0` | Recorded channels (1-32, e.g. the raw 10-channel capture of an interface) and which one (0-based) is the mic |
+| `measurement.mic.kind` | `interface_input` | `interface_input` (analogue mic on an interface input) or `usb_calibrated` (USB mic with per-serial 0°/90° calibration files) |
+| `measurement.mic.require_calibration` | `null` | `null` = `true` for `usb_calibrated`, else `false`. When true, `measure_level_check` and `measure_sweep` refuse with `calibration_required` until a calibration for the mic orientation is in use |
+| `measurement.mic.dbfs_at_94db_spl` | `null` | Capture level (dBFS RMS) at 94 dB SPL for a sensitivity factor of 0 dB. With it and the file's `Sens Factor`, results carry an SPL **estimate** (`spl_basis: nominal_unverified`; nominally `-18.0` for a UMIK-1 at default gain, not verified with a calibrator). `null`: all levels are relative dB and exports say `dB` |
+| `measurement.mic.max_spl_db` | `85` | 60-100. The level check stops stepping once the SPL estimate reaches it |
 | `measurement.loopback` | `null` | `{"output_channel": N, "capture_channel": M}` for absolute timing |
 | `measurement.timing_reference` | `left` | Reference speaker for acoustic timing without loopback (full range: not `sub`, no sub-only output) |
 | `measurement.require_owner_ready` | `true` | Refuse unless the owner reports `ready` |

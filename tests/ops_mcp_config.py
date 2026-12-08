@@ -81,6 +81,38 @@ class ConfigLoading(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ConfigError):
                 cfg.load_config(self.write(value), environ={})
 
+    def test_measurement_mic_section(self):
+        default = cfg.load_config(None, environ={}).measurement['mic']
+        self.assertEqual(default, {'kind': 'interface_input', 'require_calibration': False,
+                                   'dbfs_at_94db_spl': None, 'max_spl_db': 85.0})
+        usb = cfg.load_config(self.write({'measurement': {'mic': {'kind': 'usb_calibrated'}}}), environ={})
+        self.assertTrue(usb.measurement['mic']['require_calibration'])   # the default for a calibrated mic
+        self.assertTrue(usb.public()['measurement']['mic']['require_calibration'])
+        relaxed = cfg.load_config(self.write({'measurement': {'mic': {
+            'kind': 'usb_calibrated', 'require_calibration': False, 'dbfs_at_94db_spl': -18.0,
+            'max_spl_db': 80}}}), environ={})
+        self.assertEqual(relaxed.measurement['mic'], {'kind': 'usb_calibrated', 'require_calibration': False,
+                                                      'dbfs_at_94db_spl': -18.0, 'max_spl_db': 80})
+        strict = cfg.load_config(self.write({'measurement': {'mic': {'require_calibration': True}}}), environ={})
+        self.assertTrue(strict.measurement['mic']['require_calibration'])
+        for mic in ({'kind': 'umik'}, {'kind': None}, {'require_calibration': 'yes'}, {'require_calibration': 1},
+                    {'max_spl_db': 59.9}, {'max_spl_db': 100.1}, {'max_spl_db': None}, {'max_spl_db': True},
+                    {'dbfs_at_94db_spl': 1.0}, {'dbfs_at_94db_spl': -81}, {'dbfs_at_94db_spl': '-18'},
+                    {'sensitivity': 1}, 'usb_calibrated'):
+            with self.subTest(mic=mic), self.assertRaises(ConfigError):
+                cfg.load_config(self.write({'measurement': {'mic': mic}}), environ={})
+
+    def test_wide_interface_capture_is_configurable(self):
+        wide = cfg.load_config(self.write({'measurement': {'capture_channels': 10, 'mic_channel': 9}}), environ={})
+        self.assertEqual((wide.measurement['capture_channels'], wide.measurement['mic_channel']), (10, 9))
+        most = cfg.load_config(self.write({'measurement': {'capture_channels': 32, 'mic_channel': 31}}), environ={})
+        self.assertEqual(most.measurement['mic_channel'], 31)
+        for m in ({'capture_channels': 33}, {'capture_channels': 33, 'mic_channel': 32},
+                  {'capture_channels': 10, 'mic_channel': 10}, {'capture_channels': 0},
+                  {'capture_channels': 10, 'mic_channel': -1}):
+            with self.subTest(m=m), self.assertRaises(ConfigError):
+                cfg.load_config(self.write({'measurement': m}), environ={})
+
     def test_env_errors(self):
         for env in ({'GARAGE_OPS_MCP_ALLOW_WRITE': 'maybe'}, {'GARAGE_OPS_MCP_PORT': 'eighty'},
                     {'GARAGE_OPS_MCP_PORT': '70000'}):
@@ -114,6 +146,13 @@ class ConfigLoading(unittest.TestCase):
         # 0-based indexes of interface outputs 3/4/5, where the worker-compiled graph routes.
         self.assertEqual(config.channels, {'left': 2, 'right': 3, 'sub': 4})
         self.assertEqual(set(config.channels.values()), {2, 3, 4})
+        self.assertEqual(config.measurement['mic']['kind'], 'interface_input')
+        self.assertIsNone(config.measurement['mic']['dbfs_at_94db_spl'])
+        raw = json.loads(EXAMPLE.read_text())
+        # Both recorder templates are documented, with placeholders only.
+        for needle in ('<usb-mic-node-name>', '<interface-capture-node-name>', 'capture_channels 10', '{channels}'):
+            self.assertIn(needle, raw['_comment_record_argv'])
+        self.assertIn('nominal_unverified', raw['_comment_mic'])
 
 
 class Credentials(unittest.TestCase):

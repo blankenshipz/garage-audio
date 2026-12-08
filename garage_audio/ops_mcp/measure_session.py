@@ -216,8 +216,11 @@ def start(ctx, args):
     if cal_source and cal_source != 'explicit':
         view['calibration_note'] = f'calibration {cal_id} ({cal_source}) applied automatically to this session'
     if not cal_id:
-        warnings.append(f'no active {orientation}-degree microphone calibration: responses are uncorrected for the '
-                        'mic. Check measure_calibration_status; measure_mic_detect + measure_calibration_fetch '
+        required = ('measurement.mic requires one, so measure_level_check and measure_sweep will refuse '
+                    '(calibration_required) until it is installed'
+                    if m['mic']['require_calibration'] else 'responses are uncorrected for the mic')
+        warnings.append(f'no active {orientation}-degree microphone calibration: {required}. '
+                        'Check measure_calibration_status; measure_mic_detect + measure_calibration_fetch '
                         '(needs allow_write) or measure_import_calibration install one, then start again with '
                         'replace=true')
     if warnings:
@@ -424,7 +427,8 @@ def level_check_tool(ctx, args):
     if not sid:
         return measure.level_check(ctx, args)
     session, pos, epoch = _begin(ctx, sid, ('await_sweeps', 'position_review'), args['channel'])
-    result = measure.level_check(ctx, args, session)
+    # The orientation decides which calibration a calibrated microphone needs (older sessions: inferred).
+    result = measure.level_check(ctx, args, {**session, 'mic_orientation': session_orientation(session)})
 
     def update(s, _state):
         if result.get('confirmation') is not None:
@@ -442,7 +446,7 @@ def sweep_tool(ctx, args):
         return measure.sweep(ctx, args)
     session, pos, epoch = _begin(ctx, sid, ('await_sweeps', 'position_review'), args['channel'])
     context = {'session_id': sid, 'position_id': pos['id'], 'calibration_id': session.get('calibration_id'),
-               'levels': session.get('levels', {})}
+               'mic_orientation': session_orientation(session), 'levels': session.get('levels', {})}
     result = measure.sweep(ctx, args, context)
 
     def update(s, state):

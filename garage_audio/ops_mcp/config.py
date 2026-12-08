@@ -71,6 +71,15 @@ DEFAULT = {
         'channel_map': {'left': [0], 'right': [1], 'sub': [0, 1], 'sum': [0, 1]},
         'capture_channels': 1,
         'mic_channel': 0,
+        # The measurement microphone (see docs/ops-mcp-measurement.md):
+        #   kind                 "interface_input" (an analogue mic on an audio-interface input) or
+        #                        "usb_calibrated" (a USB mic shipped with per-serial calibration files)
+        #   require_calibration  null = true for usb_calibrated, false otherwise
+        #   dbfs_at_94db_spl     capture level (dBFS RMS, as this server reports tone_dbfs) of 94 dB SPL
+        #                        for a mic whose sensitivity factor is 0 dB; null = no SPL estimate
+        #   max_spl_db           the level check stops stepping once the SPL estimate reaches this
+        'mic': {'kind': 'interface_input', 'require_calibration': None, 'dbfs_at_94db_spl': None,
+                'max_spl_db': 85.0},
         'loopback': None,              # {"output_channel": N, "capture_channel": M}
         'timing_reference': 'left',
         'require_owner_ready': True,
@@ -189,6 +198,8 @@ def _int(name, value, low, high):
     return _number(name, value, low, high, integer=True)
 
 
+MAX_CAPTURE_CHANNELS = 32
+MIC_KINDS = ('usb_calibrated', 'interface_input')
 WORKER_OUTPUT_CHANNELS = 3   # the worker's stimulus inputs: logical left, right, sub
 WORKER_CHANNEL_MAP = {'left': [0], 'right': [1], 'sub': [2], 'sum': [0, 1, 2]}
 
@@ -242,7 +253,9 @@ def _measurement(data, policy, worker_mode=False):
                               'list/info, wpctl status/inspect), run by bare name or from /usr/bin, /bin or '
                               '/usr/local/bin', argv=item[:3])
     out['output_channels'] = _int('measurement.output_channels', m['output_channels'], 1, 8)
-    out['capture_channels'] = _int('measurement.capture_channels', m['capture_channels'], 1, 8)
+    # Up to 32, so the raw multi-channel capture of an audio interface can be recorded as it is and
+    # mic_channel picks the input the microphone is on.
+    out['capture_channels'] = _int('measurement.capture_channels', m['capture_channels'], 1, MAX_CAPTURE_CHANNELS)
     out['mic_channel'] = _int('measurement.mic_channel', m['mic_channel'], 0, out['capture_channels'] - 1)
     cmap = m['channel_map']
     if not isinstance(cmap, dict) or not cmap or set(cmap) - set(MEASURE_CHANNELS):
@@ -310,7 +323,23 @@ def _measurement(data, policy, worker_mode=False):
     out['plan'] = {'radius_m': _number('measurement.plan.radius_m', plan['radius_m'], 0.1, 1.0),
                    'positions': _int('measurement.plan.positions', plan['positions'], 4, 8)}
     out['calibration'] = _calibration(m['calibration'])
+    out['mic'] = _mic(m['mic'])
     return out
+
+
+def _mic(mic):
+    name = 'measurement.mic'
+    if mic['kind'] not in MIC_KINDS:
+        raise ConfigError(f'{name}.kind must be one of {list(MIC_KINDS)}')
+    require = mic['require_calibration']
+    if require is None:
+        require = mic['kind'] == 'usb_calibrated'
+    reference = mic['dbfs_at_94db_spl']
+    if reference is not None:
+        reference = _number(f'{name}.dbfs_at_94db_spl', reference, -80, 0)
+    return {'kind': mic['kind'], 'require_calibration': _bool(f'{name}.require_calibration', require),
+            'dbfs_at_94db_spl': reference,
+            'max_spl_db': _number(f'{name}.max_spl_db', mic['max_spl_db'], 60, 100)}
 
 
 def _bool(name, value):

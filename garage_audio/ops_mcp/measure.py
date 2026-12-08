@@ -32,6 +32,15 @@ the microphone. The worker checks the root policy and the approval record, rende
 its three logical inputs (left, right, sub) ahead of the production crossover, protection and limiter,
 and reports the configuration revision and whether the correction filters were active or bypassed.
 There is no CamillaDSP websocket probe, no player argv and no loopback in this mode.
+
+Microphone (``measurement.mic``)
+--------------------------------
+``kind: usb_calibrated`` (a USB mic with per-serial 0/90-degree calibration files) refuses audible
+measurements with ``calibration_required`` until a calibration matching the mic orientation is in
+use, unless ``require_calibration`` is false. With a sensitivity factor in the calibration file AND
+``dbfs_at_94db_spl`` configured, levels also carry an SPL *estimate* (``spl_basis:
+nominal_unverified``, see ``spl_offset``) and the level check stops at ``max_spl_db``. Without both,
+every level is relative (dB re digital transfer) and exports say ``dB``, not ``SPL``.
 """
 import contextlib
 import dataclasses
@@ -85,6 +94,9 @@ SILENT_DBFS = -110.0
 MAX_LEVEL_STEPS = 8
 STALE_TMP_S = 600.0
 MAX_RECORDING_BYTES = 64 * 1024 * 1024
+SPL_BASIS = 'nominal_unverified'   # the only SPL basis there is: nominal numbers, no calibrator
+SEPARATE_CLOCKS_NOTE = ('USB microphone in worker mode: the microphone and the DAC run on separate clocks. The '
+                        'magnitude response is valid; phase, arrival time and group delay are low confidence.')
 MISSING = ('the measurement extra is not installed: install the optional dependency with '
            'pip install "garage-audio[measurement]" (numpy==2.2.6) in the ops server environment; '
            'all non-measurement tools keep working without it')
@@ -611,6 +623,81 @@ def _tone_freq(m, channel, policy):
     return min(60.0, policy.sub_sweep_max_hz / 2.0) if sub_limited(m, channel) else 1000.0
 
 
+# ---- microphone: required calibration and the SPL estimate -----------------------------
+def spl_offset(mic, cal):
+    """dB to add to a capture level (dBFS RMS, after the calibration curve) for an SPL estimate,
+    or None when the calibration has no sensitivity factor or ``mic.dbfs_at_94db_spl`` is unset.
+
+        spl_db = capture_dbfs - (dbfs_at_94db_spl + sensitivity_factor_db) + 94
+
+    UNVERIFIED: the sign of the sensitivity factor is an assumption (a positive factor is taken to
+    mean a more sensitive microphone, i.e. a higher capture level at 94 dB SPL). If a calibrator or
+    the vendor documentation shows the opposite, flip the sign of ``sensitivity`` on the return
+    line. This is the only place the convention lives.
+    """
+    reference = (mic or {}).get('dbfs_at_94db_spl')
+    sensitivity = (cal or {}).get('sensitivity_factor_db')
+    if reference is None or sensitivity is None:
+        return None
+    return 94.0 - (float(reference) + float(sensitivity))
+
+
+def spl_estimate(capture_dbfs, mic, cal, freq=None):
+    """SPL estimate (dB) for a capture level in dBFS RMS, or None without an SPL basis. With ``freq``
+    the calibration curve at that frequency is removed first (a tone)."""
+    offset = spl_offset(mic, cal)
+    if offset is None:
+        return None
+    if freq is not None and cal.get('points'):
+        capture_dbfs -= calibration_offsets(cal['points'], [float(freq)])[0]
+    return round(float(capture_dbfs) + offset, 2)
+
+
+def mic_orientation(ctx, session=None):
+    """'0' or '90': the session's microphone orientation, else the configured default."""
+    orientation = (session or {}).get('mic_orientation')
+    if orientation in ('0', '90'):
+        return orientation
+    return ctx.config.measurement['calibration']['default_orientation']
+
+
+def check_mic_calibration(ctx, session, cal):
+    """Notes for an audible measurement with calibration ``cal`` (a record or None), or a
+    ``calibration_required`` refusal: a calibrated USB microphone must not be measured without the
+    calibration file for the orientation it is mounted in (``measurement.mic.require_calibration``)."""
+    mic = ctx.config.measurement['mic']
+    orientation = mic_orientation(ctx, session)
+    in_session = bool((session or {}).get('session_id'))
+    notes = []
+    if mic['require_calibration']:
+        install = ('Call measure_calibration_status; then measure_mic_detect + measure_calibration_fetch, or '
+                   'measure_import_calibration with the microphone\'s '
+                   f'{orientation}-degree file')
+        again = ('; then start the session again (measure_session_start with replace=true) so it uses the '
+                 'calibration' if in_session else '')
+        details = {'orientation': orientation, 'mic_kind': mic['kind'], 'hint': 'measure_calibration_status',
+                   'next_tools': ['measure_calibration_status', 'measure_mic_detect', 'measure_calibration_fetch',
+                                  'measure_import_calibration'] + (['measure_session_start'] if in_session else [])}
+        if cal is None:
+            raise OpsError('calibration_required', 'measurement.mic requires a microphone calibration, and none '
+                           f'is in use for the {orientation}-degree microphone orientation'
+                           + (' of this session' if in_session else '') + f'. {install}{again}. Nothing was played.',
+                           **details)
+        if cal.get('orientation') in ('0', '90') and cal['orientation'] != orientation:
+            raise OpsError('calibration_required', f'calibration {cal.get("id")} is the {cal["orientation"]}-degree '
+                           f'file, but the microphone orientation is {orientation} degrees. {install}{again} (or '
+                           'pass the matching calibration_id). Nothing was played.',
+                           calibration_id=cal.get('id'), calibration_orientation=cal['orientation'], **details)
+        if cal.get('orientation') not in ('0', '90'):
+            notes.append(f'warning: calibration {cal.get("id")} has no known orientation; make sure it is the '
+                         f'{orientation}-degree file')
+    if cal is not None and cal.get('sensitivity_factor_db') is None and (
+            mic['kind'] == 'usb_calibrated' or mic['dbfs_at_94db_spl'] is not None):
+        notes.append('warning: the calibration file has no sensitivity line ("Sens Factor"), so there is no SPL '
+                     'estimate; the response shape is still corrected')
+    return notes
+
+
 # ---- noise floor -----------------------------------------------------------------------
 def noise_check(ctx, args, session=None):
     m = ctx.config.measurement
@@ -659,15 +746,19 @@ def level_check(ctx, args, session=None):
     if start > policy.start_level_dbfs:
         raise SafetyError(f'start_level_dbfs={start} is above the gentle start level {policy.start_level_dbfs}',
                           maximum=policy.start_level_dbfs)
+    cal_id, cal_source = resolve_calibration(ctx, args, session)
+    cal = get_calibration(ctx, cal_id) if cal_id else None  # must exist: the confirmation is bound to it
+    mic_notes = check_mic_calibration(ctx, session, cal)   # may refuse, before anything else is asked
     mm, stack, notes = _preflight(ctx, channel)
     worker_mode = ctx.config.worker_mode
     policy = _effective_policy(ctx, stack)   # the approval / worker cap on top of the configured one
     start = min(float(start), policy.start_level_dbfs)
-    cal_id, cal_source = resolve_calibration(ctx, args, session)
     if cal_id and cal_source not in ('explicit', 'session'):
         notes.append(f'calibration {cal_id} ({cal_source}) applied automatically')
-    if cal_id:
-        get_calibration(ctx, cal_id)  # must exist: the confirmation is bound to it
+    notes.extend(mic_notes)
+    mic_cfg = m['mic']
+    has_spl = spl_offset(mic_cfg, cal) is not None
+    max_spl = mic_cfg['max_spl_db']
     snapshot = level_snapshot(ctx, channel, stack, cal_id)
     rate = m['sample_rate']
     freq = _tone_freq(m, channel, policy)
@@ -713,11 +804,18 @@ def level_check(ctx, args, session=None):
             stats = mm.capture_stats(mic)
             tone = mm.tone_level(mic, rate, freq, noise)
             clipped = mm.clipped_count(mic, safety.CAPTURE_CLIP_DBFS)
+            spl = spl_estimate(tone['tone_dbfs'], mic_cfg, cal, freq)
             steps.append({'level_dbfs': round(level, 2), 'capture_peak_dbfs': stats['peak_dbfs'],
-                          'clipped_samples': clipped, **tone})
+                          'clipped_samples': clipped, **tone,
+                          **({} if spl is None else {'spl_estimate_db': spl, 'spl_basis': SPL_BASIS})})
             peak = stats['peak_dbfs']
             if clipped or peak >= safety.CAPTURE_CLIP_DBFS:
                 chosen, reason = max(safety.MEASURE_LEVEL_FLOOR_DBFS, level - 12.0), 'capture_clipped'
+                break
+            if spl is not None and spl >= max_spl - 0.5:
+                # Loud enough: never step further, and come back down by any overshoot.
+                chosen = max(safety.MEASURE_LEVEL_FLOOR_DBFS, level - max(0.0, spl - max_spl))
+                reason = 'max_spl'
                 break
             if peak >= safety.CAPTURE_CLIP_RISK_DBFS:
                 chosen, reason = level, 'capture_headroom'
@@ -729,6 +827,8 @@ def level_check(ctx, args, session=None):
                 chosen, reason = level, 'level_cap'
                 break
             increase = min(policy.level_step_max_db, safety.CAPTURE_CLIP_RISK_DBFS - peak, target - tone['snr_db'] + 3.0)
+            if spl is not None:
+                increase = min(increase, max_spl - spl)   # the next tone lands at or below max_spl_db
             if increase < 0.5:
                 chosen, reason = level, 'capture_headroom'
                 break
@@ -745,7 +845,16 @@ def level_check(ctx, args, session=None):
             notes.append('The DSP main volume or configuration could not be read: this level check cannot be '
                          'matched later, so sweeps stay at the start level until it can.')
     last = steps[-1] if steps else {}
-    ok = reason in ('target_snr', 'capture_headroom') or (reason == 'level_cap' and last.get('snr_db', 0) >= m['min_snr_db'])
+    ok = reason in ('target_snr', 'capture_headroom') or (
+        reason in ('level_cap', 'max_spl') and last.get('snr_db', 0) >= m['min_snr_db'])
+    spl_info = {'spl_basis': None}
+    if has_spl:
+        chosen_spl = None
+        if chosen is not None and last.get('spl_estimate_db') is not None:
+            chosen_spl = round(last['spl_estimate_db'] + (chosen - last['level_dbfs']), 2)
+        spl_info = {'spl_basis': SPL_BASIS, 'spl_estimate_db': chosen_spl, 'max_spl_db': max_spl,
+                    'spl_note': 'SPL is an estimate from nominal numbers (measurement.mic.dbfs_at_94db_spl and the '
+                                'calibration file\'s sensitivity factor); it was not verified with a calibrator.'}
     advice = {
         'target_snr': 'Level found: the test tone is comfortably above the background noise.',
         'capture_headroom': 'Level limited by microphone headroom; that is fine.',
@@ -754,12 +863,15 @@ def level_check(ctx, args, session=None):
         'level_cap': 'Reached the configured level cap before the target SNR: the room may be noisy or the '
                      'mic gain low. Raise the mic/interface gain or the main volume deliberately, or accept a '
                      'lower SNR.',
+        'max_spl': f'Stopped at the configured sound level (measurement.mic.max_spl_db = {max_spl:g} dB SPL, '
+                   'estimated): this is loud enough. If the SNR is still low the room is noisy; reduce the '
+                   'background noise rather than raising the level.',
         'max_duration': 'Stopped at the time budget; run the check again to continue stepping up.',
         'max_steps': 'Stopped after the maximum number of steps; run the check again to continue stepping up.',
     }[reason]
     return {'channel': channel, 'tone_hz': freq, 'chosen_level_dbfs': chosen, 'stop_reason': reason, 'ok': ok,
             'advice': advice, 'steps': steps, 'target_snr_db': target, 'level_cap_dbfs': policy.sweep_level_max_dbfs,
-            'confirmation': confirmation, 'stack': stack, 'notes': notes,
+            'confirmation': confirmation, 'stack': stack, 'notes': notes, 'mic_kind': mic_cfg['kind'], **spl_info,
             'expiry': (f'The confirmed level is valid for {policy.level_ttl_seconds:g} s and only while the main '
                        'volume, mute, channel routing, capture device and calibration stay unchanged; otherwise '
                        'sweeps fall back to the start level until the level check is repeated.')}
@@ -808,7 +920,9 @@ def sweep(ctx, args, session=None):
     smoothing = args.get('smoothing', m['smoothing'])
     cal_id, cal_source = resolve_calibration(ctx, args, session)
     cal = get_calibration(ctx, cal_id) if cal_id else None
+    mic_notes = check_mic_calibration(ctx, session, cal)   # may refuse, before anything else is asked
     mm, stack, notes = _preflight(ctx, channel)
+    notes.extend(mic_notes)
     policy = _effective_policy(ctx, stack)   # the approval / worker cap on top of the configured one
     if stack.get('sub_routed') is False and sub_limited(m, channel):
         raise OpsError('invalid_argument', f'the accepted worker configuration routes no sub, so {channel!r} '
@@ -902,11 +1016,14 @@ def sweep(ctx, args, session=None):
     settings = {'level_dbfs': round(level, 2), 'level_basis': basis, 'freq_min_hz': f1, 'freq_max_hz': f2,
                 'sweep_seconds': seconds, 'smoothing': smoothing, 'sample_rate': rate, 'window_ms': WINDOW_MS,
                 'output_channels': chans, 'backend': 'builtin',
-                'loopback': bool(loop)}
+                'loopback': bool(loop), 'mic_kind': m['mic']['kind']}
     if worker_mode:
         settings.update(played_by='device-worker', bypass_correction=bool(bypass))
+        if m['mic']['kind'] == 'usb_calibrated':
+            notes.append(SEPARATE_CLOCKS_NOTE)
+            result['timing'].update(timing_confidence='low', clocks='separate (USB microphone, DAC)')
     return _store(ctx, mm, channel=channel, args=args, session=session, settings=settings, stack=stack, notes=notes,
-                  worker=worker,
+                  worker=worker, spl=sweep_spl(m['mic'], cal, level, mags),
                   grid=grid, mags=mags, phase=[float(p) for p in result['phase_rad']],
                   group_delay=[float(g) for g in result['group_delay_ms']], impulse=result['impulse'],
                   impulse_offset=result['impulse_peak_offset'], rate=rate, timing=result['timing'],
@@ -914,6 +1031,25 @@ def sweep(ctx, args, session=None):
                       'raw_arrival_ms': result['raw_arrival_ms'], 'snr_by_octave_db': result['snr_by_octave_db'],
                       'capture': result['capture'], 'clipped_samples': result['clipped_samples'],
                       'noise': result['noise'], 'ir_peak_to_tail_db': result['ir_peak_to_tail_db']})
+
+
+def sweep_spl(mic, cal, level_dbfs, mags):
+    """SPL view of a sweep response, or None without an SPL basis.
+
+    ``mags`` are dB re digital transfer (0 dB = capture level equals play level) with the calibration
+    curve already removed, so the capture level at each frequency is ``level_dbfs + mags`` and one
+    offset turns the whole curve into estimated SPL.
+    """
+    offset = spl_offset(mic, cal)
+    if offset is None or not mags:
+        return None
+    shift = float(level_dbfs) + offset
+    return {'spl_basis': SPL_BASIS, 'spl_estimate_db': round(statistics.median(mags) + shift, 2),
+            'spl_estimate_of': 'median of the response over the swept band',
+            'response_offset_db': round(shift, 3),
+            'note': 'SPL is an estimate from nominal numbers (measurement.mic.dbfs_at_94db_spl and the calibration '
+                    'file\'s sensitivity factor), not verified with a calibrator. Stored points stay dB re digital '
+                    'transfer; the exported files add response_offset_db.'}
 
 
 def assess(result, m):
@@ -959,6 +1095,11 @@ def _wrap_deg(rad):
     return (deg + 180.0) % 360.0 - 180.0
 
 
+def export_column_header(spl):
+    """The column line of the REW-style export: ``SPL(dB)`` only with an SPL basis."""
+    return 'Freq(Hz) SPL(dB) Phase(degrees)' if spl else 'Freq(Hz) dB Phase(degrees)'
+
+
 def export_text(grid, mags, phase, header_lines):
     rows = [f'{f:.4f} {d:.3f} {_wrap_deg(p):.2f}' for f, d, p in zip(grid, mags, phase)]
     head = [f'* {line}' for line in header_lines]
@@ -986,22 +1127,26 @@ def _prune_artifacts(root, keep, retention):
 
 
 def _store(ctx, mm, *, channel, args, session, settings, stack, notes, grid, mags, phase, group_delay, impulse,
-           impulse_offset, rate, timing, quality, cal, metrics, worker=None):
+           impulse_offset, rate, timing, quality, cal, metrics, worker=None, spl=None):
     m = ctx.config.measurement
     label = args.get('label') or f'{channel} {session.get("position_id") or ""}'.strip()
     artifact_id = new_id(ctx.clock)
     root = _artifacts_root(ctx)
     units = 'dB re digital transfer (0 dB = capture level equals play level)'
+    # The exports only say SPL when there is an SPL basis; otherwise the values are relative dB.
+    exported = mags if spl is None else [d + spl['response_offset_db'] for d in mags]
+    export_units = units if spl is None else (
+        f'dB SPL, estimated ({spl["spl_basis"]}): digital transfer {spl["response_offset_db"]:+.2f} dB')
     header = [f'garage-audio ops measurement {artifact_id}', f'channel {channel}; label {label}',
               f'log sweep {settings["freq_min_hz"]:g}-{settings["freq_max_hz"]:g} Hz, smoothing {settings["smoothing"]}',
-              'mic calibration ' + (f'{cal["name"]} applied' if cal else 'not applied'), units,
-              'Freq(Hz) SPL(dB) Phase(degrees)']
+              'mic calibration ' + (f'{cal["name"]} applied' if cal else 'not applied'), export_units,
+              export_column_header(spl)]
     temp = root / f'.tmp-{artifact_id}'
     temp.mkdir(mode=0o700)
     try:
-        text = export_text(grid, mags, phase, header)
+        text = export_text(grid, exported, phase, header)
         atomic_write_bytes(temp / 'response-rew.txt', text.encode())
-        atomic_write_bytes(temp / 'response.frd', export_text(grid, mags, phase, []).encode())
+        atomic_write_bytes(temp / 'response.frd', export_text(grid, exported, phase, []).encode())
         impulse_info = None
         if impulse is not None and len(impulse):
             peak = float(mm.np.max(mm.np.abs(impulse))) or 1.0
@@ -1014,6 +1159,7 @@ def _store(ctx, mm, *, channel, args, session, settings, stack, notes, grid, mag
                 'calibration': ({'id': cal['id'], 'name': cal['name'], 'orientation': cal['orientation']}
                                 if cal else None),
                 'timing': timing, 'quality': quality, 'stack': stack, 'notes': notes, 'units': units,
+                'export_units': export_units, 'spl': spl,
                 'worker': worker, 'impulse': impulse_info, 'metrics': metrics, 'measured_at': round(ctx.clock(), 3),
                 'group_delay_ms': [round(g, 4) for g in group_delay],
                 'files': ['response-rew.txt', 'response.frd'] + (['impulse.wav'] if impulse_info else [])}
@@ -1024,13 +1170,15 @@ def _store(ctx, mm, *, channel, args, session, settings, stack, notes, grid, mag
         raise
     try:
         record = _save_record(ctx, channel, label, notes, text, header, artifact_id, session, cal, timing, quality,
-                              settings, units, stack, grid, mags, phase, worker)
+                              settings, units, stack, grid, mags, phase, worker, spl)
     except BaseException:
         shutil.rmtree(root / artifact_id, ignore_errors=True)  # no orphan files without a history record
         raise
     _prune_artifacts(root, artifact_id, m['retention'])
     return {'measurement_id': record['id'], 'artifact_id': artifact_id, 'channel': channel, 'label': label,
             'quality': quality, 'timing': timing, 'settings': settings, 'worker': worker,
+            'units': units, 'spl_basis': spl['spl_basis'] if spl else None,
+            **({'spl_estimate_db': spl['spl_estimate_db'], 'spl': spl} if spl else {}),
             'summary': summarize(grid, mags), 'snr_by_octave_db': metrics.get('snr_by_octave_db'),
             'capture': metrics.get('capture'), 'calibration_applied': bool(cal), 'notes': notes,
             'files': str(root / artifact_id), 'next': 'measure_get for details; room_compare_to_target / '
@@ -1039,7 +1187,7 @@ def _store(ctx, mm, *, channel, args, session, settings, stack, notes, grid, mag
 
 
 def _save_record(ctx, channel, label, notes, text, header, artifact_id, session, cal, timing, quality, settings,
-                 units, stack, grid, mags, phase, worker=None):
+                 units, stack, grid, mags, phase, worker=None, spl=None):
     return ctx.history.save({
         'kind': 'measurement', 'source': settings['backend'], 'channel': channel, 'label': label,
         'distance_m': None, 'notes': '; '.join(notes)[:500], 'sha256': hashlib.sha256(text.encode()).hexdigest(),
@@ -1049,6 +1197,8 @@ def _save_record(ctx, channel, label, notes, text, header, artifact_id, session,
         'ops_delays_ms': stack.get('ops_delays_ms'),
         # Worker mode: {run_id, config_revision, correction, program_sha256, basis_sha256}; None otherwise.
         'worker': worker,
+        # {spl_basis, spl_estimate_db, response_offset_db, ...} when an SPL estimate exists; points stay relative.
+        'spl': spl,
         'points': [{'frequency_hz': round(f, 4), 'db': round(d, 3), 'phase_deg': round(math.degrees(p), 2)}
                    for f, d, p in zip(grid, mags, phase)]})
 
@@ -1230,6 +1380,41 @@ def _rew_sweep(ctx, args, session, channel, f1, f2, seconds, level, smoothing, c
 
 
 # ---- read-only status and devices ------------------------------------------------------
+def mic_status(ctx):
+    """Microphone kind, the active calibration per orientation and whether an SPL estimate exists."""
+    from . import measure_cal
+    mic = ctx.config.measurement['mic']
+    default = ctx.config.measurement['calibration']['default_orientation']
+    per = {}
+    for orientation in measure_cal.ORIENTATIONS:
+        ident = measure_cal.active_id(ctx, orientation)
+        if ident is None:
+            per[orientation] = None
+            continue
+        cal = get_calibration(ctx, ident)
+        per[orientation] = {'calibration_id': ident, 'name': cal.get('name'),
+                            'sensitivity_factor_db': cal.get('sensitivity_factor_db'),
+                            'spl_basis': SPL_BASIS if spl_offset(mic, cal) is not None else None}
+    basis = (per[default] or {}).get('spl_basis')
+    ready = per[default] is not None or not mic['require_calibration']
+    if basis:
+        note = ('levels carry an SPL estimate from nominal numbers (not verified with a calibrator); the level '
+                f'check stops at max_spl_db = {mic["max_spl_db"]:g}')
+    elif mic['dbfs_at_94db_spl'] is None:
+        note = 'no SPL estimate: measurement.mic.dbfs_at_94db_spl is not configured; all levels are relative dB'
+    else:
+        note = ('no SPL estimate: the active calibration for the default orientation is missing or has no '
+                'sensitivity factor; all levels are relative dB')
+    out = {**mic, 'default_orientation': default, 'calibration': per, 'spl_basis': basis, 'spl_note': note,
+           'ready': ready}
+    if not ready:
+        out['next_step'] = (f'measurement.mic requires a calibration and none is active for {default} degrees: '
+                            'measure_level_check and measure_sweep refuse with calibration_required. Call '
+                            'measure_calibration_status, then measure_mic_detect + measure_calibration_fetch or '
+                            'measure_import_calibration.')
+    return out
+
+
 def status(ctx, _args):
     m = ctx.config.measurement
     rt = runtime(ctx)
@@ -1246,6 +1431,7 @@ def status(ctx, _args):
                         'this server requires a root-held measure approval record') + '; a human runs: '
                        + approval.command('measure'),
             'player_configured': bool(m['play_argv']), 'recorder_configured': bool(m['record_argv']),
+            'mic': mic_status(ctx), 'capture_channels': m['capture_channels'], 'mic_channel': m['mic_channel'],
             'channels': sorted(m['channel_map']), 'loopback': m['loopback'], 'timing_reference': m['timing_reference'],
             'limits': ctx.config.measure_policy.as_dict(), 'active': rt.active,
             'confirmed_levels': levels, 'target_snr_db': m['target_snr_db'], 'min_snr_db': m['min_snr_db'],
