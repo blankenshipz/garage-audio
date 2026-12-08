@@ -20,8 +20,21 @@ the sub or on any sub-only output are band-limited; sweep length and total
 audible time are bounded and enforced by a watchdog; one measurement runs at a time
 (thread lock + state-dir flock); ``measure_abort`` stops only the children this server
 started. All of it needs allow_write AND allow_measure.
+
+Consent is a root-held approval record written by a human (``scripts/approve-audio-change measure``),
+never a tool argument. Legacy mode: this server requires a valid record before anything audible.
+
+Worker mode (``worker.url`` set)
+--------------------------------
+The device worker is the only process that opens the DAC, so it plays the signal: this server sends
+a short *program* (sweep/tone segments, numbers only) with ``audio.measure.start`` and only records
+the microphone. The worker checks the root policy and the approval record, renders the stimulus into
+its three logical inputs (left, right, sub) ahead of the production crossover, protection and limiter,
+and reports the configuration revision and whether the correction filters were active or bypassed.
+There is no CamillaDSP websocket probe, no player argv and no loopback in this mode.
 """
 import contextlib
+import dataclasses
 import fcntl
 import hashlib
 import json
@@ -34,13 +47,14 @@ import threading
 import time
 from pathlib import Path
 
-from .. import calibration
-from . import health, safety
+from .. import audio_tuning, calibration
+from .. import measurement_stimulus as stimulus
+from . import approval, health, safety
 from .backups import Journal, _ensure_private_dir, atomic_write_bytes, atomic_write_json, new_id
 from .clients import run_argv
 from .config import SMOOTHING
 from .errors import OpsError, SafetyError
-from .measure_io import PhoneCaptureBackend, ProcessCapture, list_capture_devices
+from .measure_io import PhoneCaptureBackend, ProcessCapture, WorkerCapture, list_capture_devices
 
 ARTIFACT_DIR = 'measurement-files'
 CAL_DIR = 'mic-calibrations'
@@ -59,6 +73,12 @@ REF_SECONDS = 0.5        # acoustic timing chirp on the reference speaker
 REF_GAP_S = 0.5
 REF_BAND_HZ = (200.0, 8000.0)
 WATCHDOG_SLACK_S = 5.0
+# Worker mode: the worker adds its own lead-in and tail, needs time to open the device and
+# enforces a pause between runs.
+WORKER_RUN_OVERHEAD_S = 1.0      # worker lead-in + tail around the program
+WORKER_INTERVAL_S = 2.2          # at least audio_measure.MIN_INTERVAL between runs
+WORKER_SLACK_S = 12.0            # extra watchdog time for the launch, polling and the interval
+WORKER_MAX_LATENCY_S = 8.0       # impulse search window: pre-roll + worker lead-in + device start
 WINDOW_MS = 500.0
 NOISY_FLOOR_DBFS = -45.0
 SILENT_DBFS = -110.0
@@ -98,6 +118,7 @@ class Runtime:
         self.active = None
         self.backend = None
         self.levels = {}   # channel -> {'level_dbfs', 'at', 'reason'} confirmed by the level check
+        self.worker_not_before = None   # monotonic time before which the worker refuses a new run
 
 
 _RUNTIME_LOCK = threading.Lock()
@@ -123,7 +144,7 @@ def _measuring(ctx, kind, channel=None, session_id=None):
     rt = runtime(ctx)
     if not rt.lock.acquire(blocking=False):
         raise OpsError('busy', 'a measurement is already running (one at a time); wait for it or call measure_abort',
-                       active=rt.active)
+                       active=rt.active, hint='measure_abort')
     fd = None
     try:
         root = _ensure_private_dir(Path(ctx.config.state_dir))
@@ -131,7 +152,8 @@ def _measuring(ctx, kind, channel=None, session_id=None):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise OpsError('busy', 'another ops server process is measuring (one measurement at a time)') from None
+            raise OpsError('busy', 'another ops server process is measuring (one measurement at a time)',
+                           hint='measure_abort') from None
         _unlink(root / ABORT_FILE)
         rt.abort.clear()
         rt.active = {'kind': kind, 'channel': channel, 'session_id': session_id, 'started_at': round(ctx.clock(), 3)}
@@ -155,12 +177,14 @@ def abort(ctx, _args):
         backend = rt.backend
         signalled = backend.stop() if backend is not None else 0
         return {'aborted': True, 'scope': 'this server', 'active': active, 'children_signalled': signalled,
-                'note': 'Playback/recording children started by this server were stopped; nothing else was touched.'}
+                'note': 'Playback/recording children started by this server were stopped (in worker mode the '
+                        "worker's measurement run was aborted too); nothing else was touched."}
+    orphan = _abort_worker_run(ctx)
     root = Path(ctx.config.state_dir)
     try:
         fd = os.open(root / LOCK_FILE, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError:
-        return {'aborted': False, 'note': 'no measurement is running'}
+        return orphan or {'aborted': False, 'note': 'no measurement is running'}
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -171,17 +195,40 @@ def abort(ctx, _args):
         fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
-    return {'aborted': False, 'note': 'no measurement is running'}
+    return orphan or {'aborted': False, 'note': 'no measurement is running'}
+
+
+def _abort_worker_run(ctx):
+    """Worker mode, nothing running in this server: stop a worker measurement run left behind by a
+    server that died. ``audio.measure.abort`` only ever ends a measurement run, never music."""
+    if not ctx.config.worker_mode:
+        return None
+    try:
+        before = approval.call(ctx, 'audio.measure.status')
+        if before.get('state') != 'running':
+            return None
+        after = approval.call(ctx, 'audio.measure.abort')
+    except OpsError:
+        return None
+    return {'aborted': True, 'scope': 'device worker', 'worker': after,
+            'note': 'no measurement was running in this server; a measurement run on the device worker was aborted'}
 
 
 # ---- configuration-derived pieces --------------------------------------------------------
-def _capture(ctx):
+def _capture(ctx, program=None, bypass_correction=True):
     injected = getattr(ctx, 'measure_capture', None)  # tests inject a simulated room here
     if injected is not None:
         return injected
+    factory = getattr(ctx, 'measure_capture_factory', None)  # tests: a simulated recorder per run
+    if factory is not None:
+        return factory(program, bypass_correction)
     m = ctx.config.measurement
     if m['capture'] == 'phone':
         return PhoneCaptureBackend()
+    if ctx.config.worker_mode:
+        return WorkerCapture(lambda operation, arguments: approval.call(ctx, operation, arguments),
+                             m['record_argv'], program, bypass_correction,
+                             not_before=runtime(ctx).worker_not_before)
     return ProcessCapture(m['play_argv'], m['record_argv'])
 
 
@@ -196,12 +243,15 @@ def _preflight(ctx, channel, audible=True):
     """Refuse (never auto-fix) unless the stack can carry a measurement signal. Returns (mm, stack, notes)."""
     mm = math_module()
     m = ctx.config.measurement
+    worker_mode = ctx.config.worker_mode
     if m['backend'] == 'builtin':
         if m['capture'] == 'phone':
             PhoneCaptureBackend().record()
-        need = ['record_argv'] + (['play_argv'] if audible else [])
+        # Worker mode needs no player: the device worker renders and plays the signal itself.
+        need = ['record_argv'] + (['play_argv'] if audible and not worker_mode else [])
         missing = [k for k in need if not m[k]]
-        if missing and getattr(ctx, 'measure_capture', None) is None:
+        if missing and getattr(ctx, 'measure_capture', None) is None \
+                and getattr(ctx, 'measure_capture_factory', None) is None:
             raise OpsError('measurement_unconfigured', f'measurement.{" and measurement.".join(missing)} not '
                            'configured; see docs/ops-mcp-measurement.md (player into the stack sink, recorder '
                            'from the measurement microphone)', missing=missing)
@@ -218,6 +268,45 @@ def _preflight(ctx, channel, audible=True):
             raise OpsError('stack_not_ready', f'the stack owner reports {state!r}, not "ready". Measurement plays '
                            'through the stack sink (PipeWire -> CamillaDSP) and needs the owner-managed stack up; '
                            'check get_status/diagnose first.', owner_state=state)
+    if worker_mode:
+        _worker_stack(ctx, stack)
+    else:
+        _legacy_stack(ctx, stack)
+    try:
+        players = ctx.clients.ma.call('players/all')
+    except OpsError as error:
+        if error.code != 'ma_not_configured':
+            # Fail closed: with Music Assistant configured but unreachable nobody can tell whether music is
+            # playing into the same sink, and a sweep must not mix with programme material.
+            raise OpsError('ma_unreachable', 'Music Assistant is configured but not reachable, so it cannot be '
+                           'confirmed that nothing else is playing; a measurement must not mix with music. Check '
+                           'Music Assistant (get_status) and retry. On a host without Music Assistant, leave '
+                           'music_assistant.token_file unset.', cause=error.code) from None
+        notes.append('Music Assistant is not configured (no token file): other playback was not checked.')
+        players = []
+    allowed = set(ctx.config.ma_players)
+    busy = [p.get('display_name') or p.get('player_id') for p in players if isinstance(p, dict)
+            and p.get('state') == 'playing' and (not allowed or p.get('player_id') in allowed)]
+    if busy:
+        raise OpsError('stack_busy', f'Music Assistant is playing on {busy}; pause it first (a measurement must not '
+                       'mix with programme material)', players=busy)
+    if worker_mode:
+        return mm, stack, notes
+    if m['sink_check_argv']:
+        code, _out, _err = run_argv(m['sink_check_argv'], 5)
+        if code != 0:
+            raise OpsError('sink_unavailable', 'the configured sink probe (measurement.sink_check_argv) failed: the '
+                           'stack sink is not available, so there is nothing safe to play into', exit_status=code)
+    # Legacy consent, checked last so a configuration problem is not hidden behind a request to the human:
+    # a root-held record, never a tool argument. Its level cap applies on top of the configured one.
+    grant = approval.require_measure(ctx)
+    stack['approval'] = 'root-held-record'
+    stack['level_cap_dbfs'] = float(grant['max_level_dbfs'])
+    return mm, stack, notes
+
+
+def _legacy_stack(ctx, stack):
+    """Legacy mode: the signal is played into the stack sink, so CamillaDSP must be up and unmuted."""
     cam = ctx.clients.camilla
     try:
         dsp_state = cam.get_state()
@@ -238,30 +327,75 @@ def _preflight(ctx, channel, audible=True):
     except OpsError:
         stack['main_volume_db'] = None
     stack['ops_delays_ms'], stack['dsp_mixers_sha256'] = _dsp_snapshot(cam)
+
+
+def worker_basis(spec):
+    """Digest of everything in a worker configuration that shapes a single channel's response except
+    the correction filters and the alignment (trim, delays): layout, outputs, crossover, headroom.
+
+    A measurement taken with the correction bypassed stays a valid fitting basis while this is
+    unchanged, e.g. after another channel's correction was applied.
+    """
+    basis = {key: value for key, value in spec.items()
+             if key not in ('correction', 'sub_alignment', 'mains_delay_ms')}
+    return hashlib.sha256(json.dumps(basis, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def worker_delays(spec):
+    """The alignment delays (ms) the worker configuration applies per channel."""
+    mains = float(spec.get('mains_delay_ms') or 0.0)
+    sub = float((spec.get('sub_alignment') or {}).get('delay_ms') or 0.0)
+    return {'left': mains, 'right': mains, 'sub': sub}
+
+
+def _worker_stack(ctx, stack):
+    """Worker mode: no CamillaDSP websocket probe (it is private by design). The worker must be idle."""
     try:
-        players = ctx.clients.ma.call('players/all')
+        status = approval.call(ctx, 'audio.status')
+        config = approval.call(ctx, 'audio.config.get')
     except OpsError as error:
-        if error.code != 'ma_not_configured':
-            # Fail closed: with Music Assistant configured but unreachable nobody can tell whether music is
-            # playing into the same sink, and a sweep must not mix with programme material.
-            raise OpsError('ma_unreachable', 'Music Assistant is configured but not reachable, so it cannot be '
-                           'confirmed that nothing else is playing; a measurement must not mix with music. Check '
-                           'Music Assistant (get_status) and retry. On a host without Music Assistant, leave '
-                           'music_assistant.token_file unset.', cause=error.code) from None
-        notes.append('Music Assistant is not configured (no token file): other playback was not checked.')
-        players = []
-    allowed = set(ctx.config.ma_players)
-    busy = [p.get('display_name') or p.get('player_id') for p in players if isinstance(p, dict)
-            and p.get('state') == 'playing' and (not allowed or p.get('player_id') in allowed)]
-    if busy:
-        raise OpsError('stack_busy', f'Music Assistant is playing on {busy}; pause it first (a measurement must not '
-                       'mix with programme material)', players=busy)
-    if m['sink_check_argv']:
-        code, _out, _err = run_argv(m['sink_check_argv'], 5)
-        if code != 0:
-            raise OpsError('sink_unavailable', 'the configured sink probe (measurement.sink_check_argv) failed: the '
-                           'stack sink is not available, so there is nothing safe to play into', exit_status=code)
-    return mm, stack, notes
+        raise OpsError('stack_not_ready', 'the device worker did not answer through the dashboard, so nothing can '
+                       'play the measurement signal; check get_status and worker.url/worker.token_file',
+                       cause=error.code, reason=error.details.get('reason') or error.details.get('cause')) from None
+    state, readiness = status.get('state'), status.get('readiness')
+    stack.update(mode='worker', worker_state=state, worker_readiness=readiness)
+    if state in ('playing', 'paused'):
+        raise OpsError('stack_busy', f'the device worker is {state}: press Stop on the dashboard (or '
+                       'ma_stop_playback) first. A measurement never interrupts playback, and a paused player '
+                       'still holds the output.', worker_state=state)
+    if state == 'measuring':
+        raise OpsError('busy', 'the device worker is already running a measurement; wait or call measure_abort',
+                       hint='measure_abort')
+    if (state != 'off' or status.get('device_mode') == 'standby'
+            or readiness in ('standby', 'network_unavailable')):
+        raise OpsError('stack_not_ready', 'the device worker cannot play a measurement now '
+                       f'(state {state!r}, readiness {readiness!r})', worker_state=state,
+                       worker_readiness=readiness, reason=status.get('reason'))
+    spec, revision = config.get('configuration'), config.get('revision')
+    if not isinstance(spec, dict) or type(revision) is not int:
+        raise OpsError('stack_not_ready', 'the device worker did not report its accepted configuration',
+                       reason='configuration_readback_unavailable')
+    basis = worker_basis(spec)
+    stack.update(config_revision=revision, layout=spec.get('layout'), basis_sha256=basis,
+                 correction_present=any((spec.get('correction') or {}).values()),
+                 trial_pending=config.get('trial') is not None,
+                 # What a confirmed level is bound to in this mode: headroom and the uncorrected chain.
+                 main_volume_db=spec.get('headroom_db'), mute=False, dsp_mixers_sha256=basis,
+                 ops_delays_ms=worker_delays(spec),
+                 # The worker's own hard cap; its policy and the approval record may be lower still.
+                 level_cap_dbfs=audio_tuning.MEASUREMENT_HARD_CAP_DBFS)
+    if spec.get('sub') is None:
+        stack['sub_routed'] = False
+
+
+def _effective_policy(ctx, stack):
+    """The measurement limits with the level cap lowered to what the approval/worker allows."""
+    policy = ctx.config.measure_policy
+    cap = stack.get('level_cap_dbfs')
+    if cap is None or cap >= policy.sweep_level_max_dbfs:
+        return policy
+    return dataclasses.replace(policy, sweep_level_max_dbfs=float(cap),
+                               start_level_dbfs=min(policy.start_level_dbfs, float(cap)))
 
 
 def _dsp_snapshot(cam):
@@ -325,21 +459,66 @@ def _read_recording(mm, path, rate, need_channels):
     return frames
 
 
-def _play_record(ctx, rt, mm, frames, play_seconds, tail, workdir):
+def _segment(kind, start, f1, f2, seconds, level, channels, rate):
+    """One program segment (measurement_stimulus format); ``start`` is in samples at ``rate``."""
+    return {'kind': kind, 'start_s': start / rate, 'f1': float(f1), 'f2': None if f2 is None else float(f2),
+            'seconds': float(seconds), 'level_dbfs': float(level), 'channels': sorted(channels)}
+
+
+def _render(mm, program, rate, out_channels):
+    """(frames, signals) for a program: the WAV the legacy player plays, and in worker mode the local
+    reference of what the worker renders from the same numbers (same formulas, see measurement_stimulus)."""
+    placements, signals = [], []
+    for seg in program:
+        if seg['kind'] == 'sweep':
+            signal = mm.log_sweep(seg['f1'], seg['f2'], seg['seconds'], rate, seg['level_dbfs'])
+        else:
+            signal = mm.tone(seg['f1'], seg['seconds'], rate, seg['level_dbfs'])
+        placements.append((int(round(seg['start_s'] * rate)), signal, seg['channels']))
+        signals.append(signal)
+    length = max(start + len(signal) for start, signal, _c in placements) + int(0.05 * rate)
+    return mm.program(length, out_channels, placements), signals
+
+
+def _worker_program(program, policy):
+    """The program as the worker will accept it (validated and normalised), or a clear refusal."""
+    try:
+        return stimulus.validate_program(program, policy.sweep_level_max_dbfs)
+    except ValueError as error:
+        raise SafetyError(f'the device worker would refuse this measurement signal: {error}') from None
+
+
+def _play_record(ctx, rt, mm, frames, play_seconds, tail, workdir, program=None, bypass_correction=True):
+    """Play ``frames`` (legacy) or have the worker play ``program`` (worker mode) while recording.
+    Returns (recording, worker run info or None)."""
     m = ctx.config.measurement
     rate = m['sample_rate']
+    worker_mode = ctx.config.worker_mode
     play_file, rec_file = workdir / 'signal.wav', workdir / 'capture.wav'
     atomic_write_bytes(play_file, mm.wav_bytes(frames, rate, 3), limit=MAX_RECORDING_BYTES)
-    backend = _capture(ctx)
+    backend = _capture(ctx, program, bypass_correction)
     rt.backend = backend
     deadline = time.monotonic() + PREROLL_S + play_seconds + tail + WATCHDOG_SLACK_S
-    outcome = backend.play_and_record(play_file=str(play_file), record_file=str(rec_file), rate=rate,
-                                      out_channels=m['output_channels'], capture_channels=m['capture_channels'],
-                                      play_seconds=play_seconds, preroll=PREROLL_S, tail=tail,
-                                      should_stop=rt.should_stop, deadline=deadline)
+    if worker_mode:
+        deadline += WORKER_RUN_OVERHEAD_S + WORKER_SLACK_S
+    try:
+        outcome = backend.play_and_record(play_file=str(play_file), record_file=str(rec_file), rate=rate,
+                                          out_channels=m['output_channels'],
+                                          capture_channels=m['capture_channels'],
+                                          play_seconds=play_seconds, preroll=PREROLL_S, tail=tail,
+                                          should_stop=rt.should_stop, deadline=deadline)
+    finally:
+        if worker_mode:
+            ended = getattr(backend, 'finished_at', None) or time.monotonic()
+            rt.worker_not_before = ended + WORKER_INTERVAL_S
     if outcome['status'] != 'ok':
         _stopped(outcome['status'])
-    return _read_recording(mm, rec_file, rate, _needed_channels(m))
+    info = outcome.get('worker')
+    if worker_mode and info is not None and program is not None \
+            and info.get('program_sha256') != stimulus.program_sha256(program):
+        raise OpsError('capture_failed', 'the device worker reported a different stimulus program than was sent; '
+                       'the recording was discarded')
+    return _read_recording(mm, rec_file, rate, _needed_channels(m)), info
 
 
 def _needed_channels(m):
@@ -407,8 +586,8 @@ def _confirmed_level(ctx, channel, session, snapshot):
     return None, why
 
 
-def _allowed_level(ctx, channel, session, snapshot):
-    policy = ctx.config.measure_policy
+def _allowed_level(ctx, channel, session, snapshot, policy=None):
+    policy = policy or ctx.config.measure_policy
     confirmed, why = _confirmed_level(ctx, channel, session, snapshot)
     if confirmed is None:
         return policy.start_level_dbfs, f'start_level ({why})'
@@ -481,6 +660,9 @@ def level_check(ctx, args, session=None):
         raise SafetyError(f'start_level_dbfs={start} is above the gentle start level {policy.start_level_dbfs}',
                           maximum=policy.start_level_dbfs)
     mm, stack, notes = _preflight(ctx, channel)
+    worker_mode = ctx.config.worker_mode
+    policy = _effective_policy(ctx, stack)   # the approval / worker cap on top of the configured one
+    start = min(float(start), policy.start_level_dbfs)
     cal_id, cal_source = resolve_calibration(ctx, args, session)
     if cal_id and cal_source not in ('explicit', 'session'):
         notes.append(f'calibration {cal_id} ({cal_source}) applied automatically')
@@ -494,6 +676,11 @@ def level_check(ctx, args, session=None):
     length = lead + int(TONE_SECONDS * rate) + int(0.05 * rate)
     noise = slice(int(TONE_NOISE_S[0] * rate), int(TONE_NOISE_S[1] * rate))
     step_seconds = PREROLL_S + length / rate + TONE_TAIL_S
+    if worker_mode:
+        step_seconds += WORKER_RUN_OVERHEAD_S + WORKER_INTERVAL_S
+        # Correction is cut-only, so the bypassed chain is the loudest case: a level found with it
+        # bypassed is safe for both bypassed (fitting) and active (verification) sweeps.
+        notes.append('worker mode: tones play with the correction filters bypassed (the loudest case)')
     target = m['target_snr_db']
     level, steps, chosen, reason = float(start), [], None, 'max_steps'
     began, planned = time.monotonic(), 0.0
@@ -507,10 +694,21 @@ def level_check(ctx, args, session=None):
             planned += step_seconds
             if rt.should_stop():
                 _stopped('aborted')
-            frames = mm.program(length, m['output_channels'], [(lead, mm.tone(freq, TONE_SECONDS, rate, level), chans)])
+            program = [_segment('tone', lead, freq, None, TONE_SECONDS, level, chans, rate)]
+            if worker_mode:
+                program = _worker_program(program, policy)
+            frames, _signals = _render(mm, program, rate, m['output_channels'])
             _peak_check(mm, frames, policy)
-            with _workdir(ctx) as workdir:
-                rec = _play_record(ctx, rt, mm, frames, length / rate, TONE_TAIL_S, workdir)
+            try:
+                with _workdir(ctx) as workdir:
+                    rec, _info = _play_record(ctx, rt, mm, frames, length / rate, TONE_TAIL_S, workdir, program)
+            except SafetyError as error:
+                # The worker's cap (root policy or approval record) is lower than this step: stop below it.
+                if not steps or error.details.get('reason') != 'level_above_cap':
+                    raise
+                chosen, reason = steps[-1]['level_dbfs'], 'level_cap'
+                notes.append('the device worker refused a higher level (root policy or approval cap)')
+                break
             mic = rec[:, m['mic_channel']]
             stats = mm.capture_stats(mic)
             tone = mm.tone_level(mic, rate, freq, noise)
@@ -597,6 +795,13 @@ def sweep(ctx, args, session=None):
     session = session or {}
     channel = args['channel']
     m, policy = ctx.config.measurement, ctx.config.measure_policy
+    worker_mode = ctx.config.worker_mode
+    # Fit on the uncorrected response by default; bypass_correction=false measures the corrected
+    # system (verification only: such a measurement is refused as a basis for a new correction).
+    bypass = args.get('bypass_correction', True)
+    if not worker_mode and 'bypass_correction' in args:
+        raise OpsError('invalid_argument', 'bypass_correction is a worker-mode option: in legacy mode the signal '
+                       'plays through whatever CamillaDSP configuration is live')
     f1, f2, seconds, limited = _sweep_range(ctx, channel, args)
     if 'level_dbfs' in args:
         safety.check_measure_level(policy, float(args['level_dbfs']))
@@ -604,10 +809,14 @@ def sweep(ctx, args, session=None):
     cal_id, cal_source = resolve_calibration(ctx, args, session)
     cal = get_calibration(ctx, cal_id) if cal_id else None
     mm, stack, notes = _preflight(ctx, channel)
+    policy = _effective_policy(ctx, stack)   # the approval / worker cap on top of the configured one
+    if stack.get('sub_routed') is False and sub_limited(m, channel):
+        raise OpsError('invalid_argument', f'the accepted worker configuration routes no sub, so {channel!r} '
+                       'cannot be measured; measure left and right')
     if cal_id and cal_source not in ('explicit', 'session'):
         notes.append(f'calibration {cal_id} ({cal_source}) applied automatically')
     # The confirmed level is matched against the stack as it is now (volume, routing, capture, calibration).
-    allowed, basis = _allowed_level(ctx, channel, session, level_snapshot(ctx, channel, stack, cal_id))
+    allowed, basis = _allowed_level(ctx, channel, session, level_snapshot(ctx, channel, stack, cal_id), policy)
     level = float(args.get('level_dbfs', allowed))
     safety.check_measure_level(policy, level)
     if level > allowed + 1e-9:
@@ -620,14 +829,12 @@ def sweep(ctx, args, session=None):
         return _rew_sweep(ctx, args, session, channel, f1, f2, seconds, level, smoothing, cal, stack, notes)
     rate = m['sample_rate']
     lead = int(LEAD_S * rate)
-    sw = mm.log_sweep(f1, f2, seconds, rate, level)
-    inv = mm.inverse_filter(sw, f1, f2, seconds, rate)
     chans = list(m['channel_map'][channel])
     loop = m['loopback']
-    ref, placements, main_start = None, [], lead
+    ref, program, main_start = None, [], lead
     ref_channel = m['timing_reference']
     if loop:
-        placements.append((lead, sw, chans + [loop['output_channel']]))
+        program.append(_segment('sweep', lead, f1, f2, seconds, level, chans + [loop['output_channel']], rate))
     elif channel != ref_channel:
         # The chirp is never louder than the target sweep, nor than the reference speaker's own (still valid)
         # confirmed level; without one it is held at the gentle start level.
@@ -638,29 +845,47 @@ def sweep(ctx, args, session=None):
         if sub_limited(m, ref_channel):  # defence in depth: configuration refuses such a timing reference
             top = min(top, policy.sub_sweep_max_hz)
             ref_lo = min(ref_lo, top / 8.0)  # keeps a usable inverse-filter band (2*lo .. top/2)
-        rsw = mm.log_sweep(ref_lo, top, REF_SECONDS, rate, ref_level)
-        ref = {'start': lead, 'sweep': rsw, 'inverse': mm.inverse_filter(rsw, ref_lo, top, REF_SECONDS, rate),
-               'level_dbfs': ref_level, 'band_hz': [ref_lo, top]}
-        placements.append((lead, rsw, list(m['channel_map'][ref_channel])))
-        main_start = lead + len(rsw) + int(REF_GAP_S * rate)
-        placements.append((main_start, sw, chans))
+        ref = {'start': lead, 'level_dbfs': ref_level, 'band_hz': [ref_lo, top]}
+        program.append(_segment('sweep', lead, ref_lo, top, REF_SECONDS, ref_level,
+                                m['channel_map'][ref_channel], rate))
+        main_start = lead + int(round(REF_SECONDS * rate)) + int(REF_GAP_S * rate)
+        program.append(_segment('sweep', main_start, f1, f2, seconds, level, chans, rate))
     else:
-        placements.append((lead, sw, chans))
-    length = main_start + len(sw) + int(0.05 * rate)
+        program.append(_segment('sweep', lead, f1, f2, seconds, level, chans, rate))
+    if worker_mode:
+        program = _worker_program(program, policy)
+    # The local reference is rendered from the same numbers the player file / the worker uses.
+    frames, signals = _render(mm, program, rate, m['output_channels'])
+    sw = signals[-1]
+    inv = mm.inverse_filter(sw, f1, f2, seconds, rate)
+    if ref is not None:
+        ref.update(sweep=signals[0], inverse=mm.inverse_filter(signals[0], ref['band_hz'][0], ref['band_hz'][1],
+                                                               REF_SECONDS, rate))
+    length = len(frames)
     planned = PREROLL_S + length / rate + TAIL_S
     if planned > policy.max_duration_seconds:
         raise SafetyError(f'this measurement would run {planned:.1f} s, above max_duration_seconds '
                           f'{policy.max_duration_seconds}; use a shorter sweep', maximum=policy.max_duration_seconds)
-    frames = mm.program(length, m['output_channels'], placements)
     _peak_check(mm, frames, policy)
     with _measuring(ctx, 'sweep', channel, session.get('session_id')) as rt:
         with ctx.exclusive(), _workdir(ctx) as workdir:
-            rec = _play_record(ctx, rt, mm, frames, length / rate, TAIL_S, workdir)
+            rec, run = _play_record(ctx, rt, mm, frames, length / rate, TAIL_S, workdir, program, bypass)
         result = mm.analyze_sweep(rec, rate=rate, mic_channel=m['mic_channel'], layout={'main_start': main_start},
                                   sweep=sw, inverse=inv, f1=f1, f2=f2, seconds=seconds, window_ms=WINDOW_MS,
                                   smoothing=SMOOTHING[smoothing], noise_slice=None,
                                   loop_channel=loop['capture_channel'] if loop else None, ref=ref,
-                                  clip_dbfs=safety.CAPTURE_CLIP_DBFS)
+                                  clip_dbfs=safety.CAPTURE_CLIP_DBFS,
+                                  max_latency_s=WORKER_MAX_LATENCY_S if worker_mode else None)
+    worker = None
+    if worker_mode:
+        if run is not None and run.get('config_revision') != stack.get('config_revision'):
+            raise OpsError('capture_failed', 'the worker configuration changed between the readiness check and the '
+                           'measurement run; the recording was discarded, measure again')
+        # What the measurement saw: decides later whether it may be the basis of a new correction.
+        worker = None if run is None else {**run, 'basis_sha256': stack.get('basis_sha256')}
+        if run is not None and run['correction'] == 'active':
+            notes.append('measured with the correction filters ACTIVE: a verification measurement, not a basis '
+                         'for a new correction (room_apply_correction refuses proposals fitted on it)')
     if result['timing'] is None:
         result['timing'] = {'timing_source': 'acoustic_reference', 'timing_confidence': 'low', 'arrival_ms': 0.0,
                             'note': f'{channel} is the timing reference speaker (arrival 0 by definition)'}
@@ -678,7 +903,10 @@ def sweep(ctx, args, session=None):
                 'sweep_seconds': seconds, 'smoothing': smoothing, 'sample_rate': rate, 'window_ms': WINDOW_MS,
                 'output_channels': chans, 'backend': 'builtin',
                 'loopback': bool(loop)}
+    if worker_mode:
+        settings.update(played_by='device-worker', bypass_correction=bool(bypass))
     return _store(ctx, mm, channel=channel, args=args, session=session, settings=settings, stack=stack, notes=notes,
+                  worker=worker,
                   grid=grid, mags=mags, phase=[float(p) for p in result['phase_rad']],
                   group_delay=[float(g) for g in result['group_delay_ms']], impulse=result['impulse'],
                   impulse_offset=result['impulse_peak_offset'], rate=rate, timing=result['timing'],
@@ -758,7 +986,7 @@ def _prune_artifacts(root, keep, retention):
 
 
 def _store(ctx, mm, *, channel, args, session, settings, stack, notes, grid, mags, phase, group_delay, impulse,
-           impulse_offset, rate, timing, quality, cal, metrics):
+           impulse_offset, rate, timing, quality, cal, metrics, worker=None):
     m = ctx.config.measurement
     label = args.get('label') or f'{channel} {session.get("position_id") or ""}'.strip()
     artifact_id = new_id(ctx.clock)
@@ -786,7 +1014,7 @@ def _store(ctx, mm, *, channel, args, session, settings, stack, notes, grid, mag
                 'calibration': ({'id': cal['id'], 'name': cal['name'], 'orientation': cal['orientation']}
                                 if cal else None),
                 'timing': timing, 'quality': quality, 'stack': stack, 'notes': notes, 'units': units,
-                'impulse': impulse_info, 'metrics': metrics, 'measured_at': round(ctx.clock(), 3),
+                'worker': worker, 'impulse': impulse_info, 'metrics': metrics, 'measured_at': round(ctx.clock(), 3),
                 'group_delay_ms': [round(g, 4) for g in group_delay],
                 'files': ['response-rew.txt', 'response.frd'] + (['impulse.wav'] if impulse_info else [])}
         atomic_write_json(temp / 'measurement.json', meta)
@@ -796,13 +1024,13 @@ def _store(ctx, mm, *, channel, args, session, settings, stack, notes, grid, mag
         raise
     try:
         record = _save_record(ctx, channel, label, notes, text, header, artifact_id, session, cal, timing, quality,
-                              settings, units, stack, grid, mags, phase)
+                              settings, units, stack, grid, mags, phase, worker)
     except BaseException:
         shutil.rmtree(root / artifact_id, ignore_errors=True)  # no orphan files without a history record
         raise
     _prune_artifacts(root, artifact_id, m['retention'])
     return {'measurement_id': record['id'], 'artifact_id': artifact_id, 'channel': channel, 'label': label,
-            'quality': quality, 'timing': timing, 'settings': settings,
+            'quality': quality, 'timing': timing, 'settings': settings, 'worker': worker,
             'summary': summarize(grid, mags), 'snr_by_octave_db': metrics.get('snr_by_octave_db'),
             'capture': metrics.get('capture'), 'calibration_applied': bool(cal), 'notes': notes,
             'files': str(root / artifact_id), 'next': 'measure_get for details; room_compare_to_target / '
@@ -811,7 +1039,7 @@ def _store(ctx, mm, *, channel, args, session, settings, stack, notes, grid, mag
 
 
 def _save_record(ctx, channel, label, notes, text, header, artifact_id, session, cal, timing, quality, settings,
-                 units, stack, grid, mags, phase):
+                 units, stack, grid, mags, phase, worker=None):
     return ctx.history.save({
         'kind': 'measurement', 'source': settings['backend'], 'channel': channel, 'label': label,
         'distance_m': None, 'notes': '; '.join(notes)[:500], 'sha256': hashlib.sha256(text.encode()).hexdigest(),
@@ -819,6 +1047,8 @@ def _save_record(ctx, channel, label, notes, text, header, artifact_id, session,
         'session_id': session.get('session_id'), 'calibration_id': cal['id'] if cal else None,
         'timing': timing, 'quality': quality['status'], 'settings': settings, 'units': units,
         'ops_delays_ms': stack.get('ops_delays_ms'),
+        # Worker mode: {run_id, config_revision, correction, program_sha256, basis_sha256}; None otherwise.
+        'worker': worker,
         'points': [{'frequency_hz': round(f, 4), 'db': round(d, 3), 'phase_deg': round(math.degrees(p), 2)}
                    for f, d, p in zip(grid, mags, phase)]})
 
@@ -1010,12 +1240,20 @@ def status(ctx, _args):
               for c, v in rt.levels.items()}
     return {'allow_write': ctx.config.allow_write, 'allow_measure': ctx.config.allow_measure,
             'extra': extra_status(), 'backend': m['backend'], 'capture': m['capture'],
+            'mode': 'worker' if ctx.config.worker_mode else 'legacy',
+            'consent': ('the device worker requires a root-held measure approval record and the root policy switch'
+                        if ctx.config.worker_mode else
+                        'this server requires a root-held measure approval record') + '; a human runs: '
+                       + approval.command('measure'),
             'player_configured': bool(m['play_argv']), 'recorder_configured': bool(m['record_argv']),
             'channels': sorted(m['channel_map']), 'loopback': m['loopback'], 'timing_reference': m['timing_reference'],
             'limits': ctx.config.measure_policy.as_dict(), 'active': rt.active,
             'confirmed_levels': levels, 'target_snr_db': m['target_snr_db'], 'min_snr_db': m['min_snr_db'],
-            'how_it_plays': 'player argv -> stack sink (PipeWire) -> CamillaDSP (limits, crossover, volume ceiling) '
-                            '-> DAC owned by the supervisor-managed stack'}
+            'how_it_plays': ('device worker renders the stimulus program -> production crossover, protection and '
+                             'limiter -> DAC (this server only records the microphone)'
+                             if ctx.config.worker_mode else
+                             'player argv -> stack sink (PipeWire) -> CamillaDSP (limits, crossover, volume ceiling) '
+                             '-> DAC owned by the supervisor-managed stack')}
 
 
 def list_devices(ctx, _args):

@@ -652,8 +652,8 @@ class SessionPinnedSweep(NoSockets):
         self.assertIn(pinned, _listed(h.ctx))
         call('measure_session_confirm_placement', session_id=sid, position_id='P0')
         self.assertEqual(call('measure_noise_check', session_id=sid, seconds=1)['verdict'], 'ok')
-        self.assertTrue(call('measure_level_check', channel='left', session_id=sid, user_confirmed=True)['ok'])
-        swept = call('measure_sweep', channel='left', session_id=sid, user_confirmed=True, sweep_seconds=1.5)
+        self.assertTrue(call('measure_level_check', channel='left', session_id=sid)['ok'])
+        swept = call('measure_sweep', channel='left', session_id=sid, sweep_seconds=1.5)
         self.assertEqual(h.ctx.history.get(swept['measurement_id'])['calibration_id'], pinned)
 
 

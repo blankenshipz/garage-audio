@@ -27,9 +27,46 @@ STATUS_FIELDS = frozenset(('state','reason','generation','device_mode','device_o
     'device_verified','observer_available','receiver_available','standby','qualification_terminal','readiness'))
 
 
+# Worker refusals a caller can act on, as stable codes. The worker's own text never leaves
+# this module; any other refusal stays an unexplained 'audio_operation_rejected'.
+# tests/ops_mcp_worker.py checks every text against the worker sources.
+REJECTION_REASONS = {
+    'human approval required': 'approval_required',
+    'hardware apply disabled by root policy': 'hardware_apply_disabled',
+    'measurement disabled by root policy': 'measurement_disabled',
+    'tuning policy invalid': 'tuning_policy_invalid',
+    'pause playback first': 'playback_active',
+    'playback is paused; stop it first': 'playback_paused',
+    'playback is starting': 'playback_starting',
+    'measurement already running': 'measurement_running',
+    'network generation unavailable': 'network_unavailable',
+    'no sub is routed; channel 2 is unavailable': 'no_sub_routed',
+    'configuration trial pending; confirm or revert it first': 'trial_pending',
+    'no trial pending for this proposal': 'no_trial_pending',
+    'configuration trial expired; reverted': 'trial_expired',
+    'nothing to revert for this proposal': 'nothing_to_revert',
+    'stale proposal': 'stale_proposal',
+    'unknown proposal': 'unknown_proposal',
+    'validate exact proposal before apply': 'not_validated',
+    'Camilla validation failed; retained private diagnostics': 'validation_failed',
+    'proposed outputs differ from the root-owned device policy': 'outputs_differ_from_policy',
+}
+REJECTION_PATTERNS = (
+    (re.compile(r'wait [0-9.]+ s between measurement runs'), 'measurement_interval'),
+    (re.compile(r'level -?[0-9.e+-]+ dBFS is above the allowed -?[0-9.e+-]+ dBFS'), 'level_above_cap'),
+)
+
+
+def rejection_reason(text):
+    """The stable code for a worker refusal text, or None."""
+    if not isinstance(text,str): return None
+    if text in REJECTION_REASONS: return REJECTION_REASONS[text]
+    return next((code for pattern,code in REJECTION_PATTERNS if pattern.fullmatch(text)),None)
+
+
 class AudioFailure(Exception):
-    def __init__(self,code,message):
-        self.code,self.message,self.requirements = code,message,[
+    def __init__(self,code,message,reason=None):
+        self.code,self.message,self.reason,self.requirements = code,message,reason,[
             'Inspect the private Docker audio worker and public socket readiness; no silence or device success is inferred']
 
 
@@ -152,7 +189,8 @@ def request(operation, arguments=None):
                 raise ValueError('Invalid envelope')
             if reply['ok'] is False:
                 if set(reply) != {'ok','error'}: raise ValueError('Invalid error envelope')
-                raise AudioFailure('audio_operation_rejected','Public audio operation rejected by worker')
+                raise AudioFailure('audio_operation_rejected','Public audio operation rejected by worker',
+                                   rejection_reason(reply['error']))
             if set(reply) != {'ok','result'} or not isinstance(reply['result'],dict):
                 raise ValueError('Invalid success envelope')
             result = reply['result']

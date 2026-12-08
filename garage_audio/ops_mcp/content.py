@@ -14,8 +14,12 @@ def _plan(ctx):
 RESOURCES = {
     'garage-audio://status': ('System status', 'Overall stack status (same as get_status).',
                               lambda ctx: health.overall_status(ctx)),
-    'garage-audio://dsp/config': ('Current DSP config', 'Active CamillaDSP configuration with limit violations.',
+    'garage-audio://dsp/config': ('Current DSP config', 'Active CamillaDSP configuration with limit violations '
+                                  '(worker mode: the worker\'s accepted configuration).',
                                   lambda ctx: dsp.active_config(ctx)),
+    'garage-audio://tuning/status': ('Tuning status', 'What may be changed now, the configuration trial and what '
+                                     'waits for a human approval (same as tuning_status).',
+                                     lambda ctx: room.tuning_status(ctx)),
     'garage-audio://measurements': ('Measurement history', 'Imported and measured responses (newest first).',
                                     lambda ctx: room.list_measurements(ctx, {})),
     'garage-audio://room/profile': ('Room profile', 'Room dimensions, speaker/sub/listening positions and notes '
@@ -72,9 +76,16 @@ PROMPTS = {
             '3. room_compare_to_target; explain peaks (cuttable) versus dips (usually room nulls, leave them).\n'
             '4. room_propose_peq per channel (cut-only unless the operator explicitly accepts a small boost), and '
             'room_propose_alignment from impulse peaks (preferred) or distances, plus levels.\n'
-            '5. room_preview_yaml and show the operator the filters. Check dsp_get_filters channel_map is right.\n'
-            '6. Lower dsp main volume first, then room_apply_correction (needs allow_write). Note the backup_id.\n'
-            '7. Re-measure. If worse, dsp_restore_backup with the backup_id. Keep notes in the measurement labels.\n'
+            '5. room_preview_yaml and show the operator the filters. tuning_status tells you the mode.\n'
+            '6. room_apply_correction (needs allow_write). You cannot approve it yourself. Worker mode: it returns '
+            'awaiting_human_approval with a worker proposal id, the diff and a sudo approve-audio-change command; '
+            'show them to the operator, wait until they ran it on the host, then call room_apply_correction again. '
+            'The change is then a trial. Legacy mode: an approval_required error names the command (dsp); the '
+            'change is a trial too. Note the ids.\n'
+            '7. Re-measure (worker mode: measure_sweep with bypass_correction=false is a verification sweep; never '
+            'propose a new correction from it). If good and the operator agrees: room_confirm_correction (worker) '
+            'or dsp_confirm_change (legacy). If worse: room_revert_correction (worker) or dsp_restore_backup '
+            '(legacy), or simply let the trial expire. Keep notes in the measurement labels.\n'
             'See docs/ops-mcp-room-correction.md.'),
     },
     'listening-session': {
@@ -94,17 +105,19 @@ PROMPTS = {
     'guided-room-measurement': {
         'title': 'Guided room measurement',
         'description': 'Measure the room with the built-in engine: room details, mic placement, noise check, '
-                       'level check, sweeps per position, averaging, then the EQ tools. Never sweeps without '
-                       'the user\'s confirmation.',
+                       'level check, sweeps per position, averaging, then the EQ tools. Sound needs a '
+                       'human approval record; the agent cannot grant it.',
         'arguments': [{'name': 'channels', 'description': 'Channels to measure, e.g. "left,right,sub".',
                        'required': False},
                       {'name': 'units', 'description': 'Preferred units: metric or imperial.', 'required': False}],
         'text': (
             'Guide the user through a room measurement. Channels: {channels}. Preferred units: {units}.\n'
-            'Rules: every audible step (measure_level_check, measure_sweep) needs the user\'s explicit go-ahead '
-            'right before it; pass user_confirmed=true only then. Never assume the mic is placed: wait for the '
-            'user to say so. If the user says stop, call measure_abort immediately. Speak plainly and give one '
-            'instruction at a time.\n'
+            'Rules: tell the user before every audible step (measure_level_check, measure_sweep) and wait for '
+            'their go-ahead. Consent is not an argument you can pass: sound needs a human approval record. When a '
+            'tool returns approval_required, show the user the exact approve-audio-change command it names, wait '
+            'until they ran it on the audio host, then retry; never try to run it yourself. Never assume the mic '
+            'is placed: wait for the user to say so. If the user says stop, call measure_abort immediately. Speak '
+            'plainly and give one instruction at a time.\n'
             '1. measure_status: if the measurement extra is missing, measure tools are disabled, or the player/'
             'recorder are not configured, explain what the operator must change and stop. measure_list_devices '
             'and measure_list_calibrations help them configure the mic.\n'
@@ -133,8 +146,10 @@ PROMPTS = {
             'says.\n'
             '7. measure_session_finish; then room_compare_to_target and room_propose_peq on the averaged '
             'measurements, room_propose_alignment with the main-position measurement_ids, room_preview_yaml, and '
-            'only with the user\'s agreement room_apply_correction (backup first). Offer a verification sweep '
-            'afterwards.\n'
+            'only with the user\'s agreement room_apply_correction. It needs a human approval too (it returns '
+            'awaiting_human_approval or approval_required with the command for the user) and the change is a trial '
+            'that reverts by itself: offer a verification sweep (worker mode: bypass_correction=false), then '
+            'room_confirm_correction / dsp_confirm_change to keep it or room_revert_correction to undo it.\n'
             'See docs/ops-mcp-measurement.md.'),
     },
 }

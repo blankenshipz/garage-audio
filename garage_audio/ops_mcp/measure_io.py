@@ -9,6 +9,9 @@ crossovers and volume ceiling apply to every measurement signal.
 Abort and timeouts only ever signal the ``Popen`` objects this backend started (never a
 process group, a name match or a pid read from elsewhere).
 
+``WorkerCapture`` is the worker-mode backend: the device worker plays the stimulus (it owns
+the DAC) and this server only runs the recorder argv.
+
 ``PhoneCaptureBackend`` is a design stub for a phone-browser capture page (see
 docs/ops-mcp-measurement.md); it refuses with ``not_implemented``.
 """
@@ -19,7 +22,7 @@ import threading
 import time
 
 from .clients import redact, run_argv
-from .errors import OpsError
+from .errors import OpsError, SafetyError
 
 POLL_S = 0.02
 STOP_GRACE_S = 2.0
@@ -231,6 +234,144 @@ class ProcessCapture(CaptureBackend):
             return {'status': stopped.reason}
         finally:
             self._reap_all()
+
+
+WORKER_POLL_S = 0.1
+WORKER_STATUS_GRACE_S = 5.0      # beyond the run length the worker reported
+WORKER_INTERVAL_RETRIES = 8      # the worker enforces a pause between runs; wait for it, bounded
+WORKER_INTERVAL_WAIT_S = 0.5
+
+
+def worker_refusal(error):
+    """A worker refusal of ``audio.measure.start`` as the error the agent should act on."""
+    from . import approval  # late import: approval imports nothing from here, keep this module light
+    reason = error.details.get('reason') if error.code == 'worker_rejected' else None
+    if reason == 'approval_required':
+        return approval.required('measure', 'an audible measurement')
+    if reason in ('measurement_disabled', 'tuning_policy_invalid'):
+        return OpsError('measurement_disabled', 'the device worker does not allow agent measurement: the owner must '
+                        f'set "measurement": true in the root-owned tuning policy ({approval.POLICY_FILE}) and the '
+                        'file must be valid (scripts/check-host-config --tuning)', reason=reason)
+    if reason in ('playback_active', 'playback_paused', 'playback_starting'):
+        return OpsError('stack_busy', 'music is playing or paused on the worker: press Stop on the dashboard (or '
+                        'ma_stop_playback) first. A measurement never interrupts playback.', reason=reason)
+    if reason in ('measurement_running', 'measurement_interval'):
+        return OpsError('busy', 'the device worker is already running a measurement; wait or call measure_abort',
+                        reason=reason)
+    if reason == 'level_above_cap':
+        return SafetyError('the requested level is above the level the worker allows (the lowest of its hard cap, '
+                           'the root policy cap and the approval record)', reason=reason)
+    if reason == 'no_sub_routed':
+        return OpsError('invalid_argument', 'the accepted worker configuration routes no sub; measure left/right',
+                        reason=reason)
+    if reason == 'network_unavailable':
+        return OpsError('stack_not_ready', 'the device worker has no valid network generation', reason=reason)
+    return error
+
+
+class WorkerCapture(ProcessCapture):
+    """Worker mode: the device worker plays the stimulus program; this server only records the microphone.
+
+    Sequence: start the recorder, wait the pre-roll, ``audio.measure.start``, poll
+    ``audio.measure.status`` until the run ends, wait the tail, stop the recorder. Any outcome
+    other than ``complete`` (aborted, failed, clipped, a Play that pre-empted the run) discards
+    the recording. ``stop()`` asks the worker to abort and stops the recorder.
+    """
+
+    name = 'worker'
+
+    def __init__(self, call, record_argv, program, bypass_correction, not_before=None, sleep=time.sleep):
+        super().__init__(None, record_argv)
+        self.call = call
+        self.program = program
+        self.bypass_correction = bool(bypass_correction)
+        self.not_before = not_before   # monotonic time before which the worker would refuse a new run
+        self.sleep = sleep
+        self.run_id = None
+        self.finished_at = None
+
+    def _abort_worker(self):
+        if self.run_id is None:
+            return False
+        try:
+            self.call('audio.measure.abort', {})
+        except OpsError:
+            return False
+        return True
+
+    def stop(self):
+        signalled = super().stop()
+        return signalled + (1 if self._abort_worker() else 0)
+
+    def _start(self, should_stop, deadline):
+        for _ in range(WORKER_INTERVAL_RETRIES):
+            try:
+                return self.call('audio.measure.start', {'program': self.program,
+                                                         'bypass_correction': self.bypass_correction})
+            except OpsError as error:
+                if error.code != 'worker_rejected' or error.details.get('reason') != 'measurement_interval':
+                    raise worker_refusal(error) from None
+            self._wait(WORKER_INTERVAL_WAIT_S, should_stop, deadline)
+        raise OpsError('busy', 'the device worker kept refusing a new measurement run (interval); retry shortly')
+
+    def play_and_record(self, *, play_file, record_file, rate, out_channels, capture_channels, play_seconds,
+                        preroll, tail, should_stop, deadline):
+        base = os.path.dirname(record_file)
+        rec_err = os.path.join(base, 'recorder.err')
+        self.run_id, done = None, False
+        try:
+            if self.not_before is not None:
+                self._wait(max(0.0, self.not_before - time.monotonic()), should_stop, deadline)
+            budget = max(1.0, deadline - time.monotonic())
+            recorder = self._spawn(self.record_argv, 'recorder', {'file': record_file, 'rate': rate,
+                                   'channels': capture_channels, 'seconds': int(budget + 1.999)}, rec_err)
+            if self._wait(preroll, should_stop, deadline, watch=recorder) == 'watch_exited':
+                raise OpsError('capture_failed', 'the recorder exited before the measurement started: '
+                               + (self._tail(rec_err) or f'exit status {recorder.returncode}'))
+            started = self._start(should_stop, deadline)
+            self.run_id = started['run_id']
+            limit = time.monotonic() + float(started['seconds']) + WORKER_STATUS_GRACE_S
+            while True:
+                if self._wait(WORKER_POLL_S, should_stop, deadline, watch=recorder) == 'watch_exited':
+                    raise OpsError('capture_failed', 'the recorder exited during the measurement: '
+                                   + (self._tail(rec_err) or f'exit status {recorder.returncode}'))
+                status = self.call('audio.measure.status', {})
+                if status.get('run_id') != self.run_id:
+                    raise OpsError('measurement_failed', 'the device worker no longer reports this run (another '
+                                   'run replaced it); the recording was discarded')
+                if status.get('state') != 'running':
+                    break
+                if time.monotonic() >= limit:
+                    raise Stopped('timeout')
+            done, self.finished_at = True, time.monotonic()
+            if status.get('state') != 'complete' or status.get('clipped'):
+                code = 'measurement_aborted' if status.get('state') == 'aborted' else 'measurement_failed'
+                raise OpsError(code, f"the device worker ended the run as {status.get('state')!r}"
+                               + (' with clipped output samples' if status.get('clipped') else '')
+                               + '; the recording was discarded', reason=status.get('reason'),
+                               clipped=bool(status.get('clipped')))
+            self._wait(tail, should_stop, deadline)
+            self._terminate(recorder, graceful=True)
+            return {'status': 'ok', 'recorder_exit': recorder.returncode,
+                    'worker': {'run_id': started['run_id'], 'config_revision': started['config_revision'],
+                               'correction': started['correction'], 'program_sha256': started['program_sha256']}}
+        except Stopped as stopped:
+            self._discard(done, record_file)
+            return {'status': stopped.reason}
+        except BaseException:
+            self._discard(done, record_file)
+            raise
+        finally:
+            self._reap_all()
+
+    def _discard(self, done, record_file):
+        if not done and self._abort_worker():
+            self.finished_at = time.monotonic()
+        self._reap_all()
+        try:
+            os.unlink(record_file)
+        except OSError:
+            pass
 
 
 def list_capture_devices(argvs, runner=run_argv):

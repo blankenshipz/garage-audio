@@ -245,7 +245,7 @@ class Session(unittest.TestCase):
         call(self.h, 'room_profile_update', set=PROFILE)
 
     def sweep(self, sid, channel, **extra):
-        return call(self.h, 'measure_sweep', channel=channel, session_id=sid, user_confirmed=True,
+        return call(self.h, 'measure_sweep', channel=channel, session_id=sid,
                     sweep_seconds=1.5, **extra)
 
     def test_full_guided_flow_and_handoff(self):
@@ -278,7 +278,7 @@ class Session(unittest.TestCase):
             if index == 0:
                 self.assertIn('measure_level_check', noise['session']['next_step'])
                 for channel in ('left', 'right'):
-                    level = call(h, 'measure_level_check', channel=channel, session_id=sid, user_confirmed=True)
+                    level = call(h, 'measure_level_check', channel=channel, session_id=sid)
                     self.assertTrue(level['ok'])
             first = self.sweep(sid, 'left')
             self.assertEqual(first['session']['phase'], 'await_sweeps')
@@ -543,7 +543,9 @@ class ResourcesAndPrompt(unittest.TestCase):
         text = content.get_prompt('guided-room-measurement', {'channels': 'left,right', 'units': 'imperial'})['text']
         self.assertIn('left,right', text)
         self.assertIn('imperial', text)
-        self.assertIn('user_confirmed=true only then', text)
+        self.assertNotIn('user_confirmed', text)   # consent is a human approval record, not an argument
+        self.assertIn('approval_required', text)
+        self.assertIn('never try to run it yourself', text)
         self.assertIn('measure_abort', text)
         self.assertIn('Never assume the mic is placed', text)
         with self.assertRaises(OpsError):

@@ -24,20 +24,21 @@ HARD = {
     'volume_ceiling_db': 0.0,        # CamillaDSP main volume never above this
     'max_filters_per_channel': 10,   # room-correction proposal size
     'ma_volume_max': 100,            # Music Assistant player volume (0-100)
+    'confirm_seconds': 3600.0,       # legacy dead-man: an unconfirmed DSP change is restored after this long
 }
 # 'max' keys may only be lowered by configuration; 'min' keys may only be raised.
 DIRECTION = {
     'max_boost_db': 'max', 'min_gain_db': 'min', 'freq_min_hz': 'min', 'freq_max_hz': 'max',
     'q_min': 'min', 'q_max': 'max', 'delay_max_ms': 'max', 'channel_gain_max_db': 'max',
     'channel_gain_min_db': 'min', 'volume_ceiling_db': 'max', 'max_filters_per_channel': 'max',
-    'ma_volume_max': 'max',
+    'ma_volume_max': 'max', 'confirm_seconds': 'max',
 }
 # Conservative shipped defaults (tighter than HARD).
 DEFAULTS = {
     'max_boost_db': 3.0, 'min_gain_db': -15.0, 'freq_min_hz': 20.0, 'freq_max_hz': 20000.0,
     'q_min': 0.3, 'q_max': 10.0, 'delay_max_ms': 20.0, 'channel_gain_max_db': 0.0,
     'channel_gain_min_db': -40.0, 'volume_ceiling_db': -10.0, 'max_filters_per_channel': 8,
-    'ma_volume_max': 50,
+    'ma_volume_max': 50, 'confirm_seconds': 300.0,
 }
 VOLUME_MIN_DB = -100.0
 SHELF_SLOPE = (1.0, 12.0)
@@ -59,6 +60,7 @@ class Policy:
     volume_ceiling_db: float
     max_filters_per_channel: int
     ma_volume_max: int
+    confirm_seconds: float
 
     def as_dict(self):
         return {f.name: getattr(self, f.name) for f in fields(self)}
@@ -98,6 +100,7 @@ def build_policy(overrides=None):
         (values['volume_ceiling_db'] >= VOLUME_MIN_DB, f'volume_ceiling_db must be >= {VOLUME_MIN_DB}'),
         (values['max_filters_per_channel'] >= 1, 'max_filters_per_channel must be >= 1'),
         (values['ma_volume_max'] >= 0, 'ma_volume_max must be >= 0'),
+        (values['confirm_seconds'] >= 1, 'confirm_seconds must be >= 1'),
     ]
     for ok, message in checks:
         if not ok:

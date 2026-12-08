@@ -311,7 +311,8 @@ def sweep_snr(mic, rate, f1, f2, seconds, sweep_start, noise_slice):
 
 
 def analyze_sweep(recording, *, rate, mic_channel, layout, sweep, inverse, f1, f2, seconds, window_ms,
-                  smoothing, noise_slice, loop_channel=None, ref=None, identity=None, clip_dbfs=-0.5):
+                  smoothing, noise_slice, loop_channel=None, ref=None, identity=None, clip_dbfs=-0.5,
+                  max_latency_s=None):
     """Impulse response, response on a log grid, arrival times and quality metrics for one sweep.
 
     ``layout``: {'main_start': samples}; ``ref``: optional {'start', 'sweep', 'inverse'} timing chirp
@@ -324,7 +325,8 @@ def analyze_sweep(recording, *, rate, mic_channel, layout, sweep, inverse, f1, f
     main_start = layout['main_start']
     ir = deconvolve(mic, inverse)
     lo = n_sweep - 1 + main_start
-    hi = lo + int(MAX_LATENCY_S * rate)
+    # ``max_latency_s`` widens the search when the player starts late (the device worker's lead-in).
+    hi = lo + int((MAX_LATENCY_S if max_latency_s is None else max_latency_s) * rate)
     peak_i, peak_f = find_peak(ir, lo, hi)
     t_main = peak_f - (n_sweep - 1) - main_start
     result = {'raw_arrival_ms': round(t_main / rate * 1000.0, 3)}

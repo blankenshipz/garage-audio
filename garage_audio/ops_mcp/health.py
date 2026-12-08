@@ -54,15 +54,30 @@ def ma_reachability(ctx):
 
 
 def camilla_reachability(ctx):
+    if ctx.config.worker_mode:
+        # Never probed: in worker mode the websocket belongs to the device worker alone.
+        return {'address': None, 'reachable': None, 'processing_state': None, 'error': None,
+                'dsp_evidence': 'private_by_design'}
     state, error = _safe(lambda: ctx.clients.camilla.get_state())
     return {'address': f'{ctx.config.camilla_host}:{ctx.config.camilla_port}', 'reachable': state is not None,
             'processing_state': state, 'error': error}
 
 
+def worker_reachability(ctx):
+    """Worker mode: the device worker's own status through the dashboard (audio.status)."""
+    status, error = _safe(lambda: ctx.clients.worker.call('audio.status', {}))
+    return {'reachable': status is not None, 'status': status, 'error': error}
+
+
 def overall_status(ctx):
-    return {'recovery': recovery_status(ctx), 'owner_unit': unit_state(ctx), 'containers': containers(ctx),
-            'music_assistant': ma_reachability(ctx), 'camilladsp': camilla_reachability(ctx),
-            'write_enabled': ctx.config.allow_write, 'playback_enabled': ctx.config.allow_write and ctx.config.allow_playback}
+    status = {'recovery': recovery_status(ctx), 'owner_unit': unit_state(ctx), 'containers': containers(ctx),
+              'music_assistant': ma_reachability(ctx), 'camilladsp': camilla_reachability(ctx),
+              'mode': 'worker' if ctx.config.worker_mode else 'legacy',
+              'write_enabled': ctx.config.allow_write,
+              'playback_enabled': ctx.config.allow_write and ctx.config.allow_playback}
+    if ctx.config.worker_mode:
+        status['worker'] = worker_reachability(ctx)
+    return status
 
 
 def heartbeat(ctx):
@@ -157,16 +172,35 @@ def diagnose(ctx):
     findings.append('Music Assistant is reachable.' if ma['reachable'] else
                     f"Music Assistant is not reachable ({ma['error']['message']}).")
     dsp = status['camilladsp']
-    if dsp['reachable']:
+    worker_mode = ctx.config.worker_mode
+    worker_ok = True
+    if worker_mode:
+        worker = status['worker']
+        worker_ok = worker['reachable']
+        if worker_ok:
+            seen = worker['status']
+            findings.append(f"The device worker answers through the dashboard (state {seen.get('state')}, "
+                            f"readiness {seen.get('readiness')}). The CamillaDSP websocket is private by design in "
+                            'worker mode and is not probed.')
+        else:
+            findings.append(f"The device worker did not answer through the dashboard ({worker['error']['message']}).")
+            steps.append('Check that the dashboard and the audio worker containers are running and that '
+                         'worker.url / worker.token_file in the ops configuration are right.')
+    elif dsp['reachable']:
         findings.append(f"CamillaDSP is reachable; processing state {dsp['processing_state']}.")
         if dsp['processing_state'] not in ('Running', 'Starting'):
             steps.append('CamillaDSP is not processing; check the capture/playback devices and the owner log.')
     else:
         findings.append(f"CamillaDSP websocket is not reachable ({dsp['error']['message']}). In isolated deployments "
                         'the raw websocket is private by design; that alone is not a fault.')
-    healthy = (state == 'ready' and ma['reachable'] and dsp['reachable'] and
-               (cont.get('containers') is not None and all(c.get('running') for c in cont['containers'])))
+    # Worker mode: DSP reachability is not evidence either way (private by design); the worker's answer is.
+    dsp_ok = worker_ok if worker_mode else dsp['reachable']
+    healthy = bool(state == 'ready' and ma['reachable'] and dsp_ok and
+                   (cont.get('containers') is not None and all(c.get('running') for c in cont['containers'])))
     if healthy:
         steps.append('No fault detected. If there is still no sound, check the player volume, mute and the source.')
-    return {'healthy': healthy, 'summary': ' '.join(findings), 'findings': findings, 'next_steps': steps,
-            'evidence': status}
+    out = {'healthy': healthy, 'summary': ' '.join(findings), 'findings': findings, 'next_steps': steps,
+           'evidence': status}
+    if worker_mode:
+        out['dsp_evidence'] = 'private_by_design'
+    return out

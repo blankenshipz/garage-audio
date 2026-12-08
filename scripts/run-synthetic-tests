@@ -44,6 +44,7 @@ TESTS = (
     'ops_mcp_dsp.py',
     'ops_mcp_music.py',
     'ops_mcp_room.py',
+    'ops_mcp_worker.py',
 )
 # Variables that switch the live checks on. Never pass them through.
 LIVE_VARIABLES = ('GARAGE_TEST_HOST', 'GARAGE_TEST_REMOTE_STATE', 'GARAGE_TEST_LAN_IP',

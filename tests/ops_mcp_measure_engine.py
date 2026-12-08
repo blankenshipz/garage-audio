@@ -50,7 +50,7 @@ ROOM_DIMS = {'length': 5.0, 'width': 3.7, 'height': 2.6}
 
 
 def sweep(h, channel, **args):
-    return tools.call(h.ctx, 'measure_sweep', {'channel': channel, 'user_confirmed': True, **args})
+    return tools.call(h.ctx, 'measure_sweep', {'channel': channel, **args})
 
 
 def points(h, measurement_id):
@@ -213,7 +213,7 @@ class Quality(unittest.TestCase):
                 inv = mm.inverse_filter(mm.log_sweep(f1, f2, seconds, 48000, -30.0), f1, f2, seconds, 48000)
                 self.assertTrue(np.isfinite(inv).all())
         h = sim.harness(fakes, self, room=sim.default_room(loop=(3, 1)))
-        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'user_confirmed': True, 'sweep_seconds': 1.5,
+        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'sweep_seconds': 1.5,
                                                      'freq_min_hz': 100.0, 'freq_max_hz': 400.0})
         self.assertTrue(math.isfinite(result['timing']['arrival_ms']))
 
@@ -392,7 +392,7 @@ class RewBackend(unittest.TestCase):
         self.assertAlmostEqual(sim.peak_near(freqs, dbs, 60.0)[1], 83.0, delta=0.1)
         for tool in ('measure_noise_check', 'measure_level_check'):
             with self.subTest(tool=tool), self.assertRaises(OpsError) as caught:
-                tools.call(h.ctx, tool, {'channel': 'left', 'user_confirmed': True} if 'level' in tool else {})
+                tools.call(h.ctx, tool, {'channel': 'left'} if 'level' in tool else {})
             self.assertEqual(caught.exception.code, 'not_supported')
 
     def test_rew_abort_cancels(self):
@@ -481,8 +481,8 @@ out = {"tools": len(tools.describe(cfg)), "status": tools.call(ctx, "measure_sta
 out["modes"] = len(tools.call(ctx, "room_modes", {"dimensions_m": {"length": 5, "width": 4, "height": 2.5}})["axial_modes"])
 out["prompt"] = bool(content.get_prompt("guided-room-measurement")["text"])
 errors = {}
-for name, args in (("measure_sweep", {"channel": "left", "user_confirmed": True}),
-                   ("measure_level_check", {"channel": "left", "user_confirmed": True}),
+for name, args in (("measure_sweep", {"channel": "left"}),
+                   ("measure_level_check", {"channel": "left"}),
                    ("measure_noise_check", {})):
     try:
         tools.call(ctx, name, args)

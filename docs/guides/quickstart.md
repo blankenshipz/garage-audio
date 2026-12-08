@@ -55,7 +55,7 @@ Each prints a standard `unittest` summary ending in `OK`. When this page was wri
 | `tests/ops_mcp_safety.py` | 35 tests, OK |
 | `tests/ops_mcp_recovery.py` | 9 tests, OK |
 
-`python3 scripts/run-synthetic-tests` runs these eight and seven more standard-library files
+`python3 scripts/run-synthetic-tests` runs these eight and thirteen more standard-library files
 in one go, each inside a network namespace with no connectivity when `unshare` allows it
 (see [CONTRIBUTING.md](../../CONTRIBUTING.md#running-tests-safely)).
 

@@ -9,9 +9,10 @@ directory, so it survives restarts and can be resumed from any MCP client:
          -> ready_to_finish --(finish: power/vector average per channel)--> finished
 
 Audible steps are never taken by this module on its own: each one is a separate tool call
-(``measure_noise_check``/``measure_level_check``/``measure_sweep`` with ``session_id``) that
-the agent makes after the user confirmed, and the session refuses sweeps before the mic
-placement was confirmed and the background noise checked.
+(``measure_noise_check``/``measure_level_check``/``measure_sweep`` with ``session_id``), and the
+session refuses sweeps before the mic placement was confirmed and the background noise checked.
+Consent for sound is not a tool argument: the device worker (worker mode) or this server (legacy
+mode) requires a root-held approval record that only a human can write (see approval.py).
 """
 import cmath
 import contextlib
@@ -130,9 +131,10 @@ def instruction(session):
         text = f'Channels still to sweep at {pos["id"]}: {pending}. '
         if unlevelled:
             text += (f'No confirmed level yet for {unlevelled}: tell the user test tones will play, then call '
-                     'measure_level_check (user_confirmed=true) for each. ')
+                     'measure_level_check for each. ')
         return text + ('Before each measure_sweep tell the user a sweep is about to play (a rising tone of a few '
-                       'seconds) and wait for their go-ahead; pass user_confirmed=true only after that.')
+                       'seconds) and wait for their go-ahead. An approval_required error means the user must '
+                       'run the returned approve-audio-change command on the host first.')
     if phase == 'position_review':
         bad = {c: v['quality'] for c, v in session['positions'][pos['id']]['channels'].items() if v['quality'] != 'ok'}
         if bad:
@@ -357,12 +359,6 @@ def _require(session, phases):
 
 
 # ---- tools: session-aware measurement steps --------------------------------------------
-def _require_confirmation(args, what):
-    if args.get('user_confirmed') is not True:
-        raise OpsError('confirmation_required', f'{what} is audible: tell the user what will play and pass '
-                       'user_confirmed=true only after they agreed')
-
-
 def plan_tool(ctx, args):
     m = ctx.config.measurement
     profile = room_model.load(ctx)
@@ -424,7 +420,6 @@ def noise_check_tool(ctx, args):
 
 
 def level_check_tool(ctx, args):
-    _require_confirmation(args, 'the level check')
     sid = args.get('session_id')
     if not sid:
         return measure.level_check(ctx, args)
@@ -442,7 +437,6 @@ def level_check_tool(ctx, args):
 
 
 def sweep_tool(ctx, args):
-    _require_confirmation(args, 'the sweep')
     sid = args.get('session_id')
     if not sid:
         return measure.sweep(ctx, args)
@@ -628,4 +622,4 @@ def finish(ctx, args):
                      f'room_propose_alignment with measurement_ids={list(timed.values())} (main-position sweeps; '
                      'the DSP delays active while measuring are removed automatically)' if len(timed) >= 2 else
                      'room_propose_alignment needs main-position sweeps of at least two channels',
-                     'room_preview_yaml, then room_apply_correction (write-gated, backup first)']}
+                     'room_preview_yaml, then room_apply_correction (write-gated; a human approves it)']}

@@ -333,6 +333,36 @@ class ProposeTool(unittest.TestCase):
             tools.call(h.ctx, 'room_propose_alignment', {'distances_m': {'left': 3.0}})   # needs two channels
 
 
+class WorkerMode(unittest.TestCase):
+    """Step 6: with a device worker the fit stays inside what the worker accepts (audio_config.EQ_LIMITS)."""
+
+    def test_propose_is_cut_only_and_capped_at_the_worker_limits(self):
+        from garage_audio import audio_config
+        h = fakes.Harness(self, {'allow_write': True, 'room_correction': {'max_boost_db': 3.0, 'max_filters': 8}},
+                          worker=fakes.FakeWorker(), approvals=())
+        points = fakes.synthetic_response(peaks=[(35.0 + 14.0 * i, 15.0, 0.05) for i in range(9)],
+                                          dips=[(160.0, 9.0, 0.2)])
+        measurement = imported(h, points)['measurement_id']
+        proposed = tools.call(h.ctx, 'room_propose_peq', {'measurement_id': measurement})
+        limits = audio_config.EQ_LIMITS
+        self.assertTrue(proposed['filters'])
+        self.assertLessEqual(len(proposed['filters']), limits['max_filters'])
+        for item in proposed['filters']:
+            self.assertTrue(limits['gain'][0] <= item['gain'] <= 0.0, item)
+            self.assertTrue(limits['q'][0] <= item['q'] <= limits['q'][1], item)
+        self.assertEqual(proposed['settings']['max_boost'], 0.0)
+        for args in ({'max_boost_db': 1.0}, {'max_filters': limits['max_filters'] + 1}):
+            with self.subTest(args=args), self.assertRaises(OpsError) as caught:
+                tools.call(h.ctx, 'room_propose_peq', {'measurement_id': measurement, **args})
+            self.assertEqual(caught.exception.code, 'safety_limit')
+        # An imported curve was not played by the worker: good for looking, not for applying.
+        self.assertFalse(proposed['fitting_basis']['ok'])
+        with self.assertRaises(OpsError) as caught:
+            tools.call(h.ctx, 'room_apply_correction', {'proposal_id': proposed['proposal_id']})
+        self.assertEqual(caught.exception.code, 'verification_only_measurement')
+        self.assertEqual(h.camilla.events, [])
+
+
 class PreviewAndApply(unittest.TestCase):
     def proposal(self, h, channel='left', **args):
         mid = imported(h, channel=channel)['measurement_id']
