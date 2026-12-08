@@ -13,6 +13,14 @@ CamillaDSP corrections for the two mains and the sub. Measurements come from eit
 Without `allow_measure` the server never plays a test signal. It never moves the microphone:
 a person does, after the agent explains where.
 
+**Two paths.** On the Docker stack the server runs in **worker mode** (`worker.url` set):
+the device worker is the only DSP writer, a correction is a worker configuration
+proposal, and a human approves each apply. On a legacy native install the server writes
+to CamillaDSP's websocket. Steps 1–6 are the same; step 7 differs. See
+[two modes](ops-mcp.md#two-modes-worker-docker-stack-and-legacy) and
+[human approval](ops-mcp.md#human-approval). Start with `tuning_status`: it reports the
+mode, the policy switches, the protection, a pending trial and what waits for a human.
+
 The dashboard's own [measurement workflow](measurement-workflow.md) and calibration
 records are separate and unchanged. This workflow keeps its own history in the ops
 server's `state_dir`. It reuses the repository's REW text parser
@@ -20,15 +28,24 @@ server's `state_dir`. It reuses the repository's REW text parser
 
 ## Before you start
 
-* Map pipeline channels in the config: `camilladsp.channels` = `{"left": 0, "right": 1, "sub": 2}`
-  (your indexes may differ). Proposals for an unmapped channel can be previewed but
-  not applied.
-* Reading and proposing need no write permission. Applying needs `allow_write=true`.
-  The CamillaDSP websocket must be reachable from the ops server. In isolated
-  deployments it is not (see [open risks](ops-mcp.md#known-limits-and-open-risks)).
-  There you can still use the YAML preview with your normal, reviewed configuration
-  process.
-* Note the current state first: `dsp_get_filters` and `dsp_list_backups`.
+* Reading and proposing need no write permission. Applying needs `allow_write=true`
+  and a human approval record.
+* **Worker mode:** the owner has set `"hardware_apply": true` in the root-owned tuning
+  policy (`tuning_status` shows `hardware_apply_available`). Channels are the worker's
+  `left`, `right` and `sub`; `camilladsp.channels` is not used for the apply. The sub
+  exists only when the device policy routes output 5 (`outputs: [3, 4, 5]`).
+* **Legacy mode:** map pipeline channels in the config: `camilladsp.channels` =
+  `{"left": 2, "right": 3, "sub": 4}` for a graph that routes interface outputs 3/4/5
+  (your indexes may differ; an index the live `route` mixer does not feed is refused
+  with `channel_not_routed`). Proposals for an unmapped channel can be previewed but not
+  applied. The CamillaDSP websocket must be reachable from the ops server.
+* Note the current state first: `tuning_status`, `dsp_get_filters` (worker mode: the
+  accepted configuration) and, in legacy mode, `dsp_list_backups`.
+* **Fit only on sweeps taken without the correction.** `measure_sweep` defaults to
+  `bypass_correction=true`. In worker mode a measurement taken with the correction
+  active, an imported REW measurement, or one taken before a crossover, routing or
+  headroom change is refused as a fitting basis (`verification_only_measurement`).
+  Applying `left` does not invalidate the `right` sweep from the same session.
 
 ## 1. Measure and export (person, in REW)
 
@@ -104,6 +121,9 @@ Bounds, all of which can only be tightened:
 * `room_correction.max_filters` defaults to 6 per channel.
 * Every filter is checked against the speaker-protection limits (gain, Q,
   frequency) before the proposal is stored.
+* **Worker mode is cut-only and tighter:** at most 6 filters per channel, gain −12 to
+  0 dB, Q 0.5 to 10, and `max_boost_db` is forced to 0. There is no boost on the worker
+  path; a proposal with a positive gain is refused at apply.
 
 The result includes the filters plus RMS deviation, worst peak and worst dip before
 and after, as predicted by the filter math. It is stored as a proposal
@@ -130,6 +150,15 @@ Results are checked against `delay_max_ms` and the channel-gain limits, then sto
 as a proposal. Distance-based delay ignores the sub's own processing latency. Confirm
 the crossover region by measurement (step 8). Polarity is not changed by this tool.
 
+In worker mode an alignment proposal becomes worker configuration keys, not filters:
+`sub_alignment` (`trim_db` cut-only, `delay_ms`, `invert`) and **one** common
+`mains_delay_ms` (the worker has no per-main delay). The crossover is the
+configuration's `crossover` key (default LR4 at 80 Hz, sub on output 5); it is not set
+by this tool. All three need a routed sub. Worker-mode timing is acoustic and low
+confidence (no loopback; a USB mic runs on its own clock), so treat a measured delay as
+a starting point and check the summation at the crossover by sweep. See
+[audio configuration](audio-configuration.md) for the keys.
+
 ## 6. Preview
 
 `room_preview_yaml` with `proposal_id` returns a CamillaDSP YAML fragment:
@@ -141,9 +170,52 @@ the crossover region by measurement (step 8). Polarity is not changed by this to
 
 Review it, or merge it by hand through your normal configuration process.
 
-## 7. Apply (write-gated)
+## 7. Apply (write-gated, human-approved)
+
+### Worker mode
 
 `room_apply_correction` with `proposal_id`:
+
+1. The proposal is refused if any gain is above 0 or outside the worker limits, or if
+   its source measurement is verification-only.
+2. The server builds a new worker configuration: the accepted one with
+   `correction[channel]` replaced (the other channels are kept), then proposes and
+   validates it with the worker. Validation compiles a file graph with the policy's
+   protection; nothing is loaded.
+3. Without an approval the tool returns `status: "awaiting_human_approval"` with
+   `worker_proposal_id` (64 hex characters), the diff and the exact command:
+
+   ```
+   sudo scripts/approve-audio-change apply <worker_proposal_id>
+   ```
+
+   A human runs it on the audio host, from the root-owned release copy, after comparing
+   the id with the dashboard's **Tuning** panel. The record is valid for one apply of
+   exactly that proposal, 10 minutes by default. The agent cannot run the command and
+   must not try. Then call `room_apply_correction` again with the same `proposal_id`.
+4. On success the result has `trial_expires_in_seconds`. **Playback was stopped**; the
+   new graph loads at the next Play. Ask the user to press Play again.
+5. The change is a **trial**. Verify (step 8), then `room_confirm_correction` with the
+   `worker_proposal_id` to keep it, or `room_revert_correction` to undo it. Without a
+   confirm the worker reverts by itself when the window ends, and stops playback again.
+   **Confirm is not an approval**: it only keeps what a human already approved. Get the
+   user's agreement first.
+
+Refusals: `hardware_apply_disabled` (policy switch off or policy unusable),
+`trial_pending` (confirm or revert the earlier trial first), `trial_expired`,
+`verification_only_measurement`, `worker_rejected` with a reason such as
+`stale_proposal` (the configuration changed; propose again) or
+`outputs_differ_from_policy`.
+
+What the worker adds to every graph, whatever the proposal says: the root policy's
+protection (`mains_highpass_hz`, `sub_highpass_hz`) and, last on every routed output,
+the limiter. The limiter is a clipper at `limiter_db` (default −1 dBFS), not a
+look-ahead limiter. The 4-hour play cap is unchanged.
+
+### Legacy mode
+
+Needs a valid human `dsp` approval record (`sudo scripts/approve-audio-change dsp`);
+otherwise `approval_required`. `room_apply_correction` with `proposal_id`:
 
 1. Every filter is re-checked against the **current** limits and room bounds.
 2. A PEQ proposal replaces earlier `ops_rc_<channel>_*` filters for that channel, so
@@ -151,14 +223,24 @@ Review it, or merge it by hand through your normal configuration process.
    `ops_<channel>_delay` and `ops_<channel>_gain` filters.
 3. The change goes through the shared DSP write path: limit check, CamillaDSP
    validation, **automatic backup**, apply, readback. The result includes `backup_id`.
+4. The write is a trial: without `dsp_confirm_change` within `limits.confirm_seconds`
+   (default 300) the configuration from before the first unconfirmed write is restored.
 
 ## 8. Verify and roll back
 
 Re-measure each channel at the **same** microphone position (or the same session plan with
-`measure_session_start`) and import the new measurements if they came from REW. Then run `room_compare_to_target` on old and new and compare
-`rms_deviation_db`. Listen at a modest level. If the result is worse, run
-`dsp_restore_backup` with the `backup_id` from step 7. The restore is validated and
-backed up too.
+`measure_session_start`) and import the new measurements if they came from REW. In worker
+mode sweep with `bypass_correction=false`, so the correction is in the path; such a
+sweep is for verification only and cannot be fitted on. Then run
+`room_compare_to_target` on old and new and compare `rms_deviation_db`. Listen at a
+modest level.
+
+* **Worker mode:** better: `room_confirm_correction`. Worse or unsure:
+  `room_revert_correction` (no approval needed; playback stops, press Play again).
+  Doing nothing also reverts, at the end of the trial. After a confirm, one revert to
+  the configuration before that apply is still possible.
+* **Legacy mode:** better: `dsp_confirm_change`. Worse: `dsp_restore_backup` with the
+  `backup_id` from step 7. The restore is validated and backed up too.
 
 Iterate in small steps: one channel at a time, sub first (largest modal problems),
 then the mains, then alignment. Predicted improvements are filter math on one

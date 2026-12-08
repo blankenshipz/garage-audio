@@ -12,9 +12,14 @@ real run needs a person in the room.
 ## Normal journey
 
 1. **Setup (once, operator):** connect a measurement mic, install the measurement extra,
-   fill in the `measurement` block of the config (player into the stack sink, recorder from
-   the mic), set `allow_write=true` and `allow_measure=true`, validate with
-   `--check-config`.
+   fill in the `measurement` block of the config (recorder from the mic; on the Docker
+   stack set `worker.url` so the device worker plays the signal, on a legacy native
+   install a player into the stack sink), set `allow_write=true` and `allow_measure=true`,
+   validate with `--check-config`. On the Docker stack the owner also sets
+   `"measurement": true` in the root-owned tuning policy.
+   **Per session, a human** runs `sudo scripts/approve-audio-change measure` on the audio
+   host; without that record every audible step returns `approval_required`
+   (see "Human approval for audible steps").
 2. **Describe the room (agent + person):** `room_profile_update` with dimensions, speaker
    and sub positions, the main seat and ear height. Partial updates are fine; units m, cm,
    ft or in. `room_modes` explains the expected bass problems and placement advice.
@@ -32,9 +37,9 @@ real run needs a person in the room.
    a warning.
 5. **Per position:** the agent tells the person where to put the mic and **waits for their
    confirmation** → `measure_session_confirm_placement` → `measure_noise_check` (silent) →
-   first position only: `measure_level_check` per channel (audible, needs
-   `user_confirmed=true`) → `measure_sweep` per channel (audible, needs
-   `user_confirmed=true`) → quality check → `measure_session_advance` (`next`,
+   first position only: `measure_level_check` per channel (audible, needs a valid human
+   `measure` approval) → `measure_sweep` per channel (audible, same approval) → quality
+   check → `measure_session_advance` (`next`,
    `redo_channel`, `redo_position`, `skip_position`).
 6. **Result:** `measure_session_finish` averages every channel across the positions
    (power average by default, vector average optional) and stores the averages in the
@@ -45,7 +50,8 @@ real run needs a person in the room.
    exact step to resume at. `measure_abort` stops a running measurement at any time.
 
 The MCP prompt **`guided-room-measurement`** (arguments `channels`, `units`) tells an agent
-exactly this flow, including "never sweep without the person's confirmation".
+exactly this flow, including "never sweep without the person's confirmation". The
+person's "yes" in the chat is courtesy, not consent: consent is the approval record.
 
 ## Recommended microphone
 
@@ -58,6 +64,14 @@ exactly this flow, including "never sweep without the person's confirmation".
   for exact timing.
 * Phone microphones are **not** supported (see "Phone microphone (design only)").
 
+Set `measurement.mic.kind` to match: `usb_calibrated` or `interface_input` (see
+"UMIK-style workflow" under "Microphone calibration").
+
+Before the first audible step with an XLR mic: input gain at minimum, then phantom power
+on (only on the mic's input, never on an input used for an electrical loopback), then
+raise the gain. Make sure the interface's direct-monitor mix does not send the mic input
+to the speaker outputs; that is a feedback path the DSP limits do not see.
+
 Mic orientation: with a **90°** calibration file point the mic **straight up** at the ceiling;
 with a **0°** file point it **horizontally at the speakers** (between them for the mains).
 The plan tells the person which one: the `mic_orientation` argument, else the orientation of
@@ -65,6 +79,67 @@ an explicitly given calibration, else `measurement.calibration.default_orientati
 The matching active calibration is then applied automatically.
 
 ## How measurement interacts with the running stack
+
+### Worker mode (Docker stack, `worker.url` set)
+
+```
+program (numbers only) -> ops MCP -> dashboard (loopback) -> device worker
+   worker: renders the signal -> 3-input copy of the production graph -> DAC
+ops MCP (host): record_argv -> microphone capture
+```
+
+* **Only playback moved into the worker.** The device worker is the only process that
+  opens the DAC, so it is the only sound source. The ops server sends a short *program*
+  (segments with kind, start, frequencies, seconds, level and channels; never samples,
+  paths or DSP fragments). The worker renders it and feeds it into a three-input copy of
+  the production graph (logical left, right, sub), ahead of the same crossover,
+  protection high-passes and limiter that music uses. `measurement.play_argv`,
+  `sink_check_argv` and the CamillaDSP websocket are not used.
+* **Capture stays on the host** in the ops server (`record_argv`). A hot-plugged USB mic
+  cannot be mapped reliably into the read-only, no-network worker container.
+* `measurement.output_channels` is fixed to 3 and `channel_map` to
+  `{left: [0], right: [1], sub: [2], sum: [0, 1, 2]}`. Without a routed sub (device
+  policy `outputs: [3, 4]`) the worker refuses the sub channel (`invalid_argument`,
+  worker reason `no_sub_routed`).
+* **Preflight** uses the worker, not the websocket: `audio.status` must be `off`
+  (`playing`, `paused` or starting gives `stack_busy`: press **Stop** on the dashboard;
+  an unavailable worker gives `stack_not_ready` with the worker's reason). The Music
+  Assistant "playing" check is kept. This is why measurement no longer fails with
+  `stack_not_ready` on the Docker stack.
+* **The worker decides whether it plays.** It checks the policy's `measurement` switch,
+  a valid `measure` approval record, the level against both the record's cap and the
+  policy's `measurement_max_dbfs`, and a minimum gap between runs. A refusal spends no
+  approval use. The ops error carries the worker's reason code:
+
+  | Ops error | Worker reason | Meaning |
+  |---|---|---|
+  | `measurement_disabled` | `measurement_disabled`, `tuning_policy_invalid` | The policy switch is off, or the policy file is absent or unusable. Only the owner can change it |
+  | `approval_required` | `approval_required` | No valid `measure` record. Show the human the returned command |
+  | `safety_limit` | `level_above_cap` | Level above the lowest of the hard cap, the policy cap and the record's cap |
+  | `stack_busy` | `playback_active`, `playback_paused`, `playback_starting` | Music is playing or paused: press Stop on the dashboard |
+  | `busy` | `measurement_running`, `measurement_interval` | A run is active or the gap between runs has not passed; wait or `measure_abort` |
+  | `stack_not_ready` | `network_unavailable` | The worker has no valid network generation |
+* **Play always wins.** A human pressing Play ends a running measurement (worker reason
+  `measurement_preempted_by_play`). So do Stop, `measure_abort`, a configuration
+  apply, revert or trial expiry, network loss and the device or clip guard. Any outcome
+  other than `complete` discards the recording (`measurement_aborted` /
+  `measurement_failed`).
+* **`bypass_correction`** (`measure_sweep`, default `true`): the worker plays through the
+  graph without the room-correction filters (crossover, alignment and protection stay).
+  Use the default for sweeps you fit on; use `false` to verify an applied correction.
+  Level checks always bypass. Each stored measurement records `worker:
+  {config_revision, correction, run_id, program_sha256}`, and `room_apply_correction`
+  only accepts a fitting basis whose correction was `bypassed` or `none`
+  (`verification_only_measurement` otherwise).
+* **Timing is low confidence.** `measurement.loopback` must be `null` (there is no spare
+  routed output), so timing is `acoustic_reference`. With a USB mic the mic and the DAC
+  also run on separate clocks: magnitude is valid, phase and arrival times are low
+  confidence, and the result says so (`timing.clocks`, `timing_confidence: "low"`).
+* The worker pads each run with 0.5 s of lead-in silence (the hardware start ramps up
+  from mute) and a short tail; the analysis allows for that start latency.
+* The `rew` backend is refused in worker mode.
+
+### Legacy mode (no `worker.url`)
 
 The signal path is exactly the music path:
 
@@ -88,8 +163,7 @@ measurement WAV -> play_argv (e.g. pw-play) -> stack sink (PipeWire) -> CamillaD
 * Before anything audible plays, the engine **refuses (never auto-fixes)** when:
   * the owner does not report `ready` (`stack_not_ready`);
   * CamillaDSP is unreachable or not Running/Paused (`stack_not_ready`). In the hardened
-    deployment with a namespace-isolated CamillaDSP websocket this means measurement is
-    unavailable, by design (see [ops MCP known limits](ops-mcp.md#known-limits-and-open-risks));
+    deployment the websocket is namespace-isolated; use worker mode there (above);
   * CamillaDSP is muted (`stack_muted`). Measurement never unmutes;
   * Music Assistant is playing on an allowed player (`stack_busy`). Pause it first;
   * Music Assistant is configured (`music_assistant.token_file` set) but not reachable
@@ -140,18 +214,18 @@ Without it the server starts and every other tool works; `measure_noise_check`,
 | `measurement.backend` | `builtin` | `builtin` engine or `rew` (REW REST API, below) |
 | `measurement.capture` | `process` | `process` (player/recorder argv) or `phone` (design stub; refused with `not_implemented`) |
 | `measurement.sample_rate` | `48000` | Signal and capture rate |
-| `measurement.play_argv` | none | Player argv, no shell; must target the stack sink. Placeholders `{file}`, `{rate}`, `{channels}`, `{seconds}` |
+| `measurement.play_argv` | none | Legacy mode only (unused in worker mode). Player argv, no shell; must target the stack sink. Placeholders `{file}`, `{rate}`, `{channels}`, `{seconds}` |
 | `measurement.record_argv` | none | Recorder argv writing a WAV to `{file}` from the measurement mic |
 | `measurement.sink_check_argv` | none | Optional read-only probe that exits 0 when the stack sink exists |
 | `measurement.list_devices_argv` | `[["arecord","-l"],["pw-record","--list-targets"]]` | Listings for `measure_list_devices`. Only read-only listing programs are accepted: `arecord -l/-L`, `pw-record --list-targets`, `pw-cli ls/list-objects/info/dump`, `pw-dump` (no `--monitor`), `pactl list/info`, `wpctl status/inspect`; anything else (a player, a recorder, a setter) stops startup. The program must be given by bare name or as exactly `/usr/bin/<name>`, `/bin/<name>` or `/usr/local/bin/<name>`; any other path (e.g. `/opt/x/arecord`) is refused |
-| `measurement.output_channels` | `2` | Channels of the played WAV (the sink's channel count) |
+| `measurement.output_channels` | `2` | Channels of the played WAV (the sink's channel count). Worker mode: fixed to 3, with `channel_map` left `[0]`, right `[1]`, sub `[2]`, sum `[0,1,2]` |
 | `measurement.channel_map` | L `[0]`, R `[1]`, sub `[0,1]`, sum `[0,1]` | Output channels per measured channel |
 | `measurement.capture_channels` / `.mic_channel` | `1` / `0` | Recorded channels (1-32, e.g. the raw 10-channel capture of an interface) and which one (0-based) is the mic |
 | `measurement.mic.kind` | `interface_input` | `interface_input` (analogue mic on an interface input) or `usb_calibrated` (USB mic with per-serial 0°/90° calibration files) |
 | `measurement.mic.require_calibration` | `null` | `null` = `true` for `usb_calibrated`, else `false`. When true, `measure_level_check` and `measure_sweep` refuse with `calibration_required` until a calibration for the mic orientation is in use |
 | `measurement.mic.dbfs_at_94db_spl` | `null` | Capture level (dBFS RMS) at 94 dB SPL for a sensitivity factor of 0 dB. With it and the file's `Sens Factor`, results carry an SPL **estimate** (`spl_basis: nominal_unverified`; nominally `-18.0` for a UMIK-1 at default gain, not verified with a calibrator). `null`: all levels are relative dB and exports say `dB` |
 | `measurement.mic.max_spl_db` | `85` | 60-100. The level check stops stepping once the SPL estimate reaches it |
-| `measurement.loopback` | `null` | `{"output_channel": N, "capture_channel": M}` for absolute timing |
+| `measurement.loopback` | `null` | `{"output_channel": N, "capture_channel": M}` for absolute timing. Legacy mode only; must be `null` in worker mode |
 | `measurement.timing_reference` | `left` | Reference speaker for acoustic timing without loopback (full range: not `sub`, no sub-only output) |
 | `measurement.require_owner_ready` | `true` | Refuse unless the owner reports `ready` |
 | `measurement.sweep_seconds`, `.sweep_min_hz`, `.sweep_max_hz` | `6`, `20`, `20000` | Default sweep |
@@ -204,12 +278,30 @@ Further rules:
 * **Gate:** `measure_noise_check`, `measure_level_check` and `measure_sweep` need
   `allow_write=true` **and** `allow_measure=true`. They are refused server-side before their
   arguments are parsed. `measure_abort` is always available.
-* **Confirmation:** level checks and sweeps require `user_confirmed=true`. The agent must tell
-  the person what will play and get their agreement first (`confirmation_required`).
+* **Human approval for audible steps:** level checks and sweeps need a valid root-written
+  `measure` approval record; otherwise they return `approval_required` with the exact
+  command. The `user_confirmed` argument was removed (passing it is a schema error): it
+  was a boolean the agent supplied itself. A human runs, on the audio host, from the
+  root-owned release copy:
+
+  ```
+  sudo scripts/approve-audio-change measure --minutes 30 --max-dbfs -18
+  ```
+
+  The record is valid for at most 30 minutes and a bounded number of runs, and carries a
+  level cap. In worker mode the device worker checks it (and the policy's
+  `measurement_max_dbfs`); in legacy mode the ops server checks it and its
+  `max_level_dbfs` also caps the level. The agent cannot write the record and must not
+  try. It still tells the person what will play before each audible step.
+  `tuning_status` shows whether a grant is valid.
+* **Calibration gate:** with `measurement.mic.kind: "usb_calibrated"` an audible step is
+  refused with `calibration_required` until the calibration for the mic orientation is in
+  use. This is checked before anything asks for human approval.
 * **Gentle start, stepwise level check:** a short tone starts at `start_level_dbfs` and rises
   by at most `level_step_max_db` per step (at most 8 steps). It stops at the target SNR, when
   the mic capture gets within 6 dB of full scale, on clipping (then it backs off 12 dB), at
-  the level cap, or when the duration budget is used.
+  the level cap, when the SPL estimate reaches `measurement.mic.max_spl_db` (stop reason
+  `max_spl`), or when the duration budget is used.
 * **Sweeps never exceed the confirmed level:** without a valid level check, a sweep plays at
   `start_level_dbfs`; with one, at most at the level it chose. An explicit `level_dbfs`
   above that is refused (`safety_limit`) with the reason.
@@ -262,9 +354,10 @@ structure and hardware protection in place, and start with the DSP main volume l
 * **Calibration:** the correction is subtracted from the response. Which file is used:
   an explicit `calibration_id`, else the session's pinned calibration, else the active
   calibration for `measurement.calibration.default_orientation`. The id is recorded in the
-  measurement metadata and in confirmed-level snapshots. The sensitivity factor is recorded;
-  responses are relative (dB re the digital transfer), not absolute SPL. See "Microphone
-  calibration".
+  measurement metadata and in confirmed-level snapshots. The sensitivity factor is recorded.
+  Stored response points are always relative (dB re the digital transfer), so channels
+  measured at different levels stay comparable. An SPL **estimate** is added only when an
+  SPL basis exists (see "UMIK-style workflow").
 * **Files** (per measurement, under `state_dir/measurement-files/<id>/`, directory 0700,
   files 0600, written atomically): `measurement.json` (channel, position, session,
   calibration, settings, timing, quality, stack state, timestamp), `response.frd`,
@@ -278,6 +371,44 @@ A calibrated measurement mic ships with a **per-serial** correction file, usuall
 variants: **0°** (mic pointing at the speakers) and **90°** (mic pointing straight up; miniDSP
 generates this one automatically). The server can find the mic, download its file, check
 it, store it and use it automatically.
+
+### UMIK-style workflow (USB calibrated mic)
+
+1. **Config:** `measurement.mic.kind: "usb_calibrated"`, a one-channel `record_argv`
+   for the mic's capture node (`capture_channels: 1`, `mic_channel: 0`). The example
+   config has a template with placeholders. `require_calibration` then defaults to true.
+2. **Both calibration files.** The vendor provides two per-serial files: 0° and 90°.
+   Install **both** (`measure_calibration_fetch`, or `measure_import_calibration` twice).
+   Each activates only for its own orientation.
+3. **Orientation.** 90° file: mic pointing straight up. 0° file: mic pointing at the
+   speakers. A session pins the calibration for its `mic_orientation` (default 90°). A
+   sweep at 90° uses the 90° file.
+4. **Gate.** Without the calibration for the orientation in use (missing, or only the
+   file for the other orientation), `measure_level_check` and `measure_sweep` refuse with
+   `calibration_required`; the error names the next tool. A calibration of unknown
+   orientation is allowed with a warning. A session started before the file was installed
+   stays refused (it pinned "none"): restart it with `measure_session_start replace=true`.
+   A file without a sensitivity line is a warning, not a refusal.
+5. **SPL caveat.** With `measurement.mic.dbfs_at_94db_spl` set **and** a `Sens Factor`
+   line in the file, results carry `spl_estimate_db` with `spl_basis:
+   "nominal_unverified"`, and the level check stops at `max_spl_db` (default 85). This is
+   an estimate, **not a calibrated sound level**: neither the sign convention of the
+   sensitivity factor nor whether the nominal −18 dBFS at 94 dB SPL is RMS or peak has
+   been checked with a calibrator. Leave `dbfs_at_94db_spl` at `null` until someone has.
+   Do not use the estimate for hearing-safety decisions.
+6. **Exports.** `response-rew.txt` and `response.frd` are shifted to the estimated SPL
+   and headed `SPL(dB)` only when a basis exists. Otherwise they are unshifted and headed
+   `dB`.
+7. **Clocks.** In worker mode the USB mic and the DAC run on separate clocks: use these
+   measurements for magnitude (EQ), not for fine delay alignment.
+
+An analogue mic on an interface input uses `kind: "interface_input"`: no calibration gate
+by default, a raw multichannel capture is allowed (`capture_channels` up to 32, for
+example 10 with `mic_channel` selecting the input). Wide, long captures can exceed the
+64 MiB recording limit and are then refused with `capture_failed`.
+
+`measure_status` reports the mic kind, the calibration per orientation, the SPL basis,
+whether the mic is ready and the next step.
 
 ### Tools
 
@@ -611,8 +742,8 @@ Design if it is ever built:
 | `measure_import_calibration` | local | Import pasted contents or an `import_dir` file, or re-activate a stored one |
 | `measure_list_calibrations` | read | Stored calibrations with metadata and `active_for` |
 | `measure_noise_check` | measure | Record background noise (plays nothing) |
-| `measure_level_check` | measure | Stepwise tone level check (audible; `user_confirmed`) |
-| `measure_sweep` | measure | Log-sweep measurement of one channel (audible; `user_confirmed`) |
+| `measure_level_check` | measure | Stepwise tone level check (audible; needs a human `measure` approval record) |
+| `measure_sweep` | measure | Log-sweep measurement of one channel (audible; needs a human `measure` approval record). `bypass_correction` (default `true`) |
 | `measure_abort` | stop | Stop the running measurement (always enabled) |
 | `measure_get` | read | Stored measurement, files, optional re-smoothing |
 | `measure_average` | local | Power/vector average of stored measurements |
@@ -627,7 +758,11 @@ Design if it is ever built:
   modes within 3 % in frequency and 1 dB in level; calibration flattening; exports; narrow
   (two-octave) sweeps; REW backend against a fake (blocking mode restore, cancel on abort and
   deadline, 1-based indices, protocol overrides); behaviour without numpy.
-* `tests/ops_mcp_measure_safety.py`: gate, confirmation, level cap, gentle start, stepwise
+* `tests/ops_mcp_worker.py`: worker mode against a fake worker (preflight without a
+  CamillaDSP client, capture sequencing, abort, a failed run discarded, the removed
+  confirmation argument rejected by the schema, `approval_required` without a record). No real worker,
+  dashboard login or device was exercised.
+* `tests/ops_mcp_measure_safety.py`: gate, approval, level cap, gentle start, stepwise
   level check, level expiry and snapshot binding, reference-chirp level, sub cap on sub-only
   outputs (sweep, tone, chirp), max duration, preflight refusals (including Music Assistant
   unreachable), configuration guardrails (raw ALSA names, bare ALSA players, listing
