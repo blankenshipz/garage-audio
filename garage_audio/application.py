@@ -327,7 +327,10 @@ class Application:
                     result['runner'] = {'state':'inference_disabled','provider_called':False}
             return {'ok':True,'result':result,'error':None}
         except (Requirement,JobFailure,DomainFailure,AgentFailure,audio_public.AudioFailure,spotify_setup.SetupFailure) as e:
-            return {'ok':False,'result':None,'error':{'code':e.code,'message':e.message,'requirements':e.requirements}}
+            error = {'code':e.code,'message':e.message,'requirements':e.requirements}
+            # A whitelisted worker refusal code (audio_public.REJECTION_REASONS); never worker text.
+            if getattr(e,'reason',None): error['reason'] = e.reason
+            return {'ok':False,'result':None,'error':error}
         except (ValueError,TypeError,KeyError,OverflowError):
             return {'ok':False,'result':None,'error':{'code':'invalid_arguments','message':'Arguments failed strict validation','requirements':['Use the documented operation schema and bounded supported inputs']}}
         except Exception:

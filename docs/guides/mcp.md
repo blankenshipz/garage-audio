@@ -20,7 +20,7 @@ Placeholders: `<user>@<audio-host>` (an SSH target), `/absolute/path/to/garage-a
 | Start | `sh scripts/dashboard-mcp` | `python -m garage_audio.ops_mcp` | Not deployed |
 | Transport | stdio, carried over SSH and `docker exec` | stdio, or Streamable HTTP on `127.0.0.1:8766` at `/mcp` | Streamable HTTP |
 | Client credential | Your SSH key | stdio: none. HTTP: a bearer token | OAuth 2.1 access token |
-| Surface | 40 tools, 5 resources, 1 prompt | 60 tools | 3 tools, 1 resource |
+| Surface | 40 tools, 5 resources, 1 prompt | 64 tools | 3 tools, 1 resource |
 | Default | Cannot start sound | Read-only | Read-only |
 | Needs the full stack | Yes: a running dashboard container | No | Not applicable |
 | Reference | [agents.md](../agents.md) | [ops-mcp.md](../ops-mcp.md) | [remote-mcp.md](../remote-mcp.md), [remote-oauth.md](../remote-oauth.md) |
@@ -125,8 +125,12 @@ this way.
   implemented" and "emits no sound" (`mcp_server.py`). Do not try to supply consent
   strings; extra fields are rejected.
 * Proposals (`profile_edit`, `calibration_propose`, correction prepare) are not permission
-  to apply. Applying a correction to hardware is not something the documentation claims
-  works ([agents.md](../agents.md), [publication.md](../publication.md)).
+  to apply. A hardware apply is decided by the device worker alone: it needs the
+  root-owned tuning policy switch and a root-written approval record for the exact
+  proposal, and it starts a trial that reverts by itself
+  ([audio configuration](../audio-configuration.md#hardware-apply)). No tool argument or
+  chat reply is approval. None of this has been proven on real speakers
+  ([agents.md](../agents.md), [publication.md](../publication.md)).
 * There is deliberately no shell tool.
 * Software state is not evidence about the room: `physical_verified: false` means exactly
   that (`skills/garage-audio/SKILL.md`).
@@ -147,11 +151,14 @@ with 34 tools". The code now has 40. It also writes one tool name as
 
 An operator-side server (`garage_audio/ops_mcp/`) that runs on the audio host as an
 ordinary account, outside the containers. It reads the owner's recovery state, inspects
-containers and logs, talks to Music Assistant and CamillaDSP, and does room-correction and
-measurement work. It is the one component that is configured rather than edited: every
+containers and logs, talks to Music Assistant, and does room-correction and measurement
+work. On the Docker stack it runs in **worker mode** (`worker.url` set): DSP changes and
+measurement signals go through the dashboard on loopback to the device worker, the only
+DSP writer and the only sound source. On a legacy native install it talks to CamillaDSP's
+websocket instead ([two modes](../ops-mcp.md#two-modes-worker-docker-stack-and-legacy)). It is the one component that is configured rather than edited: every
 host value is a key in a JSON file or a `GARAGE_OPS_MCP_*` variable.
 
-Its tools are tested against fakes for CamillaDSP, Music Assistant, `systemctl`, `docker`
+Its tools are tested against fakes for the device worker, CamillaDSP, Music Assistant, `systemctl`, `docker`
 and `journalctl`; measurement is verified only against a simulated room
 ([ops-mcp.md](../ops-mcp.md#known-limits-and-open-risks)).
 
@@ -225,26 +232,43 @@ The repository ships no wrapper for that; this form is a suggestion and was not 
 
 ### Safety modes
 
-All 60 tools are always listed. Each description starts with its tier, and a disabled tool
+All 64 tools are always listed. Each description starts with its tier, and a disabled tool
 is refused server-side with `write_disabled` before its arguments are parsed.
 
 | Tier (description prefix) | Enabled when | Effect |
 |---|---|---|
 | `[read-only]` | Always | Reads state. No changes |
 | `[local state only]` | Always | Writes only under `state_dir` |
-| `[WRITE]` | `allow_write: true` | Restart the owner unit, pause or stop players, mute and edit CamillaDSP within limits, apply a correction, download a calibration file |
+| `[WRITE]` | `allow_write: true` | Restart the owner unit, pause or stop players, apply, confirm or revert a correction, legacy CamillaDSP edits within limits, download a calibration file. Applying a correction and legacy DSP writes also need a human approval record |
 | `[PLAYBACK]` | `allow_write` **and** `allow_playback` | Start or resume playback, player volume, mute and grouping |
-| `[MEASURE]` | `allow_write` **and** `allow_measure` | Play measurement signals. Audible steps also need `user_confirmed=true` |
+| `[MEASURE]` | `allow_write` **and** `allow_measure` | Play measurement signals. Audible steps also need a human `measure` approval record |
 | `[STOP]` | Always | Abort a running measurement |
 
 The example configuration ships with all three flags `false`. The flags can also be set
 with `GARAGE_OPS_MCP_ALLOW_WRITE`, `GARAGE_OPS_MCP_ALLOW_PLAYBACK` and
 `GARAGE_OPS_MCP_ALLOW_MEASURE`.
 
-**Unlike the dashboard MCP server, there is no per-action human approval here.** With
-`allow_write` and `allow_playback` on, the connected agent can make sound unattended. With
-`allow_write` alone it can still raise CamillaDSP's main volume up to
-`limits.volume_ceiling_db`, which makes audio that is already playing louder. Read the
+**The flags are not consent.** Two things need a record that a human writes as root on
+the audio host with `sudo scripts/approve-audio-change` (run from the root-owned release
+copy):
+
+| Action | Command | Checked by |
+|---|---|---|
+| Apply one correction on the Docker stack | `approve-audio-change apply <64-hex proposal id>` | The device worker |
+| Audible measurement (level check, sweeps) | `approve-audio-change measure` | The device worker (legacy: the ops server) |
+| Legacy websocket DSP writes, unmute, volume increase | `approve-audio-change dsp` | The ops server |
+
+No tool argument is consent (the earlier agent-supplied confirmation flag was removed). The
+agent cannot write an approval record, and there is no approve button in the web UI. The
+dashboard's **Tuning** panel shows the pending proposal id, its diff and the command, so
+the human compares the id there and not with what the agent says. On the Docker stack
+the owner must also switch `hardware_apply` and `measurement` on in the root-owned
+tuning policy. An applied correction is a trial that reverts by itself unless
+`room_confirm_correction` is called; **confirm is not an approval**. Details:
+[human approval](../ops-mcp.md#human-approval).
+
+**Player actions have no per-action approval.** With `allow_write` and `allow_playback`
+on, the connected agent can start music unattended. Read the
 [security model](../ops-mcp.md#security-model) and the
 [speaker-protection limits](../ops-mcp.md#speaker-protection-limits) before enabling
 anything. Limits in the configuration can only be tightened below the constants in
@@ -253,19 +277,21 @@ anything. Limits in the configuration can only be tightened below the constants 
 What the server account needs on the host, each granted separately
 ([ops-mcp.md](../ops-mcp.md#privileges-the-server-account-needs)): permission to
 `systemctl start|restart` the owner unit (for `recover_audio_stack`), Docker socket access
-(for `get_containers`; root-equivalent), and journal access (for `get_recent_logs`).
+(for `get_containers`; root-equivalent, and it defeats the approval model, so do not grant
+it on a host where the agent tunes), and journal access (for `get_recent_logs`).
 Without a privilege the matching tool reports "unavailable" and the rest keeps working.
+The account must not be root or have passwordless sudo.
 
-### Tools (60)
+### Tools (64)
 
-**Read-only (29)**
+**Read-only (30)**
 
 | Area | Tools |
 |---|---|
 | Health and supervisor | `get_status`, `diagnose`, `get_supervisor_state`, `get_heartbeat`, `get_containers`, `get_recent_logs`, `plan_recovery`, `get_ops_config` |
 | Music Assistant | `check_music_assistant`, `ma_list_players`, `ma_get_queue`, `ma_search` |
 | CamillaDSP | `dsp_get_config`, `dsp_get_filters`, `dsp_get_levels`, `dsp_list_backups` |
-| Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes` |
+| Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
 
 **Local state only (11)**: `room_import_measurement`, `room_propose_peq`,
@@ -273,9 +299,10 @@ Without a privilege the matching tool reports "unavailable" and the rest keeps w
 `measure_average`, `measure_session_start`, `measure_session_confirm_placement`,
 `measure_session_advance`, `measure_session_finish`, `measure_session_cancel`.
 
-**Write, needs `allow_write` (10)**: `recover_audio_stack`, `ma_stop_playback`,
-`dsp_set_main_volume`, `dsp_set_mute`, `dsp_update_peq`, `dsp_set_channel_delay`,
-`dsp_set_channel_gain`, `dsp_restore_backup`, `room_apply_correction`,
+**Write, needs `allow_write` (13)**: `recover_audio_stack`, `ma_stop_playback`,
+`dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`,
+`dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_restore_backup`,
+`room_apply_correction`, `room_confirm_correction`, `room_revert_correction`,
 `measure_calibration_fetch`.
 
 **Playback, needs `allow_write` and `allow_playback` (6)**: `ma_play_media`,
@@ -287,17 +314,31 @@ Without a privilege the matching tool reports "unavailable" and the rest keeps w
 
 **Stop, always available (1)**: `measure_abort`.
 
-29 + 11 + 10 + 6 + 3 + 1 = 60.
+30 + 11 + 13 + 6 + 3 + 1 = 64.
+
+Which correction tools apply depends on the mode:
+
+| | Worker mode (Docker stack) | Legacy mode |
+|---|---|---|
+| Apply | `room_apply_correction` (returns `awaiting_human_approval` until a human approved that proposal id) | `room_apply_correction`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain` (each needs a `dsp` record) |
+| Keep | `room_confirm_correction` | `dsp_confirm_change` |
+| Undo | `room_revert_correction` | `dsp_restore_backup` |
+| Refused | The `dsp_*` write tools (`not_available_worker_mode`) | `room_confirm_correction`, `room_revert_correction` |
 
 Things worth knowing before you rely on a tool:
 
 * `measure_calibration_fetch` is the only tool that contacts the internet. It is in the
   write tier. The example configuration notes that the miniDSP download is unverified
   against a real serial number and that the site's `robots.txt` disallows `/`.
-* In the Docker topology the `dsp_*` tools and `room_apply_correction` return
-  `camilladsp_unreachable`, and the measure tools return `stack_not_ready`, because
-  CamillaDSP's websocket is inside a container with no network. That is intended. See
+* In the Docker topology CamillaDSP's websocket is inside a container with no network.
+  That is intended. Set `worker.url` (worker mode): corrections and measurement then go
+  through the device worker, the `dsp_get_*` tools answer `private_by_design`, and the
+  `dsp_*` write tools are refused with `not_available_worker_mode`. Without `worker.url`
+  on such a host the `dsp_*` tools and `room_apply_correction` return
+  `camilladsp_unreachable` and the measure tools return `stack_not_ready`. See
   [troubleshooting](troubleshooting.md#camilladsp-websocket-not-reachable-by-design).
+* On the worker path a correction is cut-only: at most 6 filters per channel, −12 to
+  0 dB, no boost. Apply, revert and trial expiry stop playback; press Play again.
 * `recover_audio_stack` starts or restarts the owner unit. That can make sound.
 
 Workflows: [ops-mcp.md](../ops-mcp.md) (running, configuration, security, every tool),
@@ -334,6 +375,7 @@ a client entry for it, because there is no verified way to run it.
 | Your SSH private key | Your workstation | `ssh` | No. The client only runs `ssh` |
 | Dashboard token | A private file on the audio host, mounted at `/auth/dashboard-token` | The dashboard and its MCP server, inside the container | **Never** |
 | Music Assistant token for the ops server | The file named by `music_assistant.token_file`, mode 0600 | The ops MCP server | No |
+| Dashboard automation token for the ops server (worker mode) | The file named by `worker.token_file`, owned by the ops user, mode 0600 | The ops MCP server, to call the dashboard on loopback | No |
 | Ops MCP HTTP bearer token | The file named by `server.token_file`, mode 0600 | The ops MCP server; your client sends it as a header | Only as the client's `Authorization` header, stored however your client stores secrets |
 | Remote MCP access token | Issued by an OAuth provider | Not deployed | Not applicable |
 
@@ -358,7 +400,7 @@ real = {
     'Remote MCP': set(re.findall(r"'(\w+)'", re.search(r'^TOOLS = \((.*)\)', open('garage_audio/remote_mcp.py').read(), re.M).group(1))),
 }
 PREFIXES = ('garage_', 'playback_', 'profile_', 'calibration_', 'measurement_', 'room_', 'listening_',
-            'get_', 'diagnose', 'plan_', 'check_', 'recover_', 'ma_', 'dsp_', 'measure_')
+            'get_', 'diagnose', 'plan_', 'check_', 'recover_', 'ma_', 'dsp_', 'measure_', 'tuning_')
 # Tool-shaped names this page mentions on purpose that are not tools.
 NOT_TOOLS = {'measurement_next_action', 'calibration_capture_import', 'ma_volume_max'}
 ok = True
@@ -376,6 +418,6 @@ Expected output:
 
 ```text
 Dashboard MCP: 40 in code, 40 documented, missing [], unknown []
-Ops MCP: 60 in code, 60 documented, missing [], unknown []
+Ops MCP: 64 in code, 64 documented, missing [], unknown []
 Remote MCP: 3 in code, 3 documented, missing [], unknown []
 ```

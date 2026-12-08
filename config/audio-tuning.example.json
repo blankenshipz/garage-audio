@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "hardware_apply": false,
+  "measurement": false,
+  "confirm_seconds": 900,
+  "measurement_max_dbfs": -18.0,
+  "protection": {
+    "limiter_db": -1.0,
+    "soft_clip": false,
+    "mains_highpass_hz": null,
+    "sub_highpass_hz": 20.0
+  }
+}

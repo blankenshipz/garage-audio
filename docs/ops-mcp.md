@@ -14,6 +14,132 @@ The room-correction workflow is described in [ops MCP room correction](ops-mcp-r
 Built-in room measurement (log sweeps through the stack, guided mic placement, room model)
 is described in [ops MCP measurement](ops-mcp-measurement.md).
 
+## Two modes: worker (Docker stack) and legacy
+
+The server changes DSP and plays measurement signals through exactly one of two paths,
+chosen by configuration:
+
+| | **Worker mode** (`worker.url` set) | **Legacy mode** (`worker.url` null) |
+|---|---|---|
+| For | The Docker stack | A native install where CamillaDSP's websocket is on host loopback |
+| DSP writer | The device worker only | This server, over the CamillaDSP websocket |
+| Measurement signal | Rendered and played by the device worker | `measurement.play_argv` into the stack sink |
+| Microphone capture | This server, on the host (`measurement.record_argv`) | The same |
+| Who enforces consent and limits | The worker, from root-owned files | This server, from the same approval records |
+| Tools for a correction | `room_apply_correction`, `room_confirm_correction`, `room_revert_correction` | `room_apply_correction`, the `dsp_*` write tools, `dsp_confirm_change` |
+
+Worker mode is one path:
+
+```
+agent -> ops MCP (host) -> dashboard /api/operations (loopback HTTP, automation token)
+      -> device worker -> audio.config.* / audio.measure.*
+```
+
+The device worker is the only process that opens the DAC, so it is the only DSP writer
+and the only sound source. **The websocket path is retired on the Docker stack:** with
+`worker.url` set, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`,
+`dsp_set_main_volume`, `dsp_set_mute` and `dsp_restore_backup` are refused with
+`not_available_worker_mode` and a pointer to the worker tools. The `dsp_get_*` read
+tools do not fail; they return the worker's accepted configuration or status with
+`dsp_evidence: "private_by_design"`. Do not publish or proxy CamillaDSP's websocket
+([DAC isolation](dac-isolation.md)).
+
+`tuning_status` (read) reports the mode and what is possible right now. Call it first.
+
+## Human approval
+
+Consent for sound and for DSP changes is never a tool argument. The old
+`user_confirmed` argument is gone: a schema error now, because it was a boolean the
+agent supplied itself.
+
+Approval is a short-lived **record that a human writes as root** on the audio host:
+
+```
+sudo scripts/approve-audio-change apply <64-hex proposal id>     # one apply of one proposal, default 10 min, max 15
+sudo scripts/approve-audio-change measure [--minutes N] [--max-dbfs L]   # measurement runs, max 30 min
+sudo scripts/approve-audio-change dsp [--minutes N]              # legacy websocket write session, max 30 min
+sudo scripts/approve-audio-change list | revoke
+```
+
+* Run it from the **root-owned release copy** of the repository, not from a checkout an
+  agent can edit. The command refuses to run otherwise.
+* Records go to `/var/lib/garage-audio/approvals` (root-owned; `approvals_dir`). They
+  are not secrets; the agent may read them. It cannot write them.
+* **Why the agent cannot approve.** The ops server and the dashboard are both reachable
+  by the agent, so neither can be the place where consent is checked. In worker mode the
+  worker itself checks two root-owned inputs on every apply and every measurement, from
+  its own read-only mounts: the tuning policy `/etc/garage-audio/tuning/tuning.json`
+  (switches `hardware_apply` and `measurement`, `confirm_seconds`,
+  `measurement_max_dbfs`, `protection`) and the approval records. The server account
+  must therefore not be root, must not have passwordless sudo and must not be in the
+  `docker` group; otherwise approval is not independent.
+* **What the human compares.** `room_apply_correction` returns the worker proposal id,
+  the diff and the exact command. The dashboard's **Tuning** panel shows the same id and
+  diff, read from the worker. The human compares the id with the dashboard, not with
+  what the agent says. There is no approve button anywhere in the web UI.
+* An absent, `false` or unusable policy means disabled (`hardware_apply_disabled`,
+  `measurement_disabled`, `tuning_policy_invalid`). Only the owner can change it.
+  Check a policy file with `scripts/check-host-config --tuning <file>`; the example is
+  `config/audio-tuning.example.json`.
+* An `apply` record is used once. It is consumed just before the commit; if the commit
+  is then cancelled (for example by a Stop), the human must approve again.
+* A `measure` record carries a level cap and a bounded number of runs. The level is also
+  capped by the policy's `measurement_max_dbfs`.
+
+**Confirm is not an approval.** `room_confirm_correction` (and legacy
+`dsp_confirm_change`) only stop the automatic revert of a change a human already
+approved. The agent can call them, so the dead-man protects against a lost session or a
+forgotten trial, not against an agent that keeps its own approved change. Ask the user
+before confirming.
+
+In legacy mode there is no worker, so the ops server checks the same records itself: a
+`measure` record for audible measurement, and a `dsp` record for every CamillaDSP
+configuration write, unmute and volume increase. Muting and volume decreases need no
+record.
+
+## Trial and automatic revert (dead-man)
+
+Every applied correction starts as a trial.
+
+* **Worker mode.** `room_apply_correction` returns `trial_expires_in_seconds` (the
+  policy's `confirm_seconds`, default 900). Unless `room_confirm_correction` arrives in
+  time, the worker returns to the previous configuration by itself (worker reason
+  `configuration_trial_expired`). The deadline is stored with the accepted state, so a
+  worker restart does not extend it. `room_revert_correction` goes back at any time
+  during the trial, and once after a confirm; it needs no approval. A reverted
+  configuration cannot be brought back without a new approval.
+* **Apply, revert and expiry all stop playback.** The new graph loads at the next Play.
+  Tell the user to press Play again.
+* While a trial is pending, another apply is refused with `trial_pending`.
+* **Legacy mode.** Each websocket configuration write is a trial of
+  `limits.confirm_seconds` (default 300, at most 3600). Without `dsp_confirm_change` the
+  configuration from before the first unconfirmed write is restored. This only happens
+  while a server process runs: by a timer, at the next write, or at the next server
+  start.
+
+## Limits on the worker path
+
+The worker compiles the graph itself and accepts only what `audio_config` allows
+([audio configuration](audio-configuration.md)):
+
+* **Cut-only correction:** at most 6 Peaking filters per channel, gain −12 to 0 dB, Q 0.5
+  to 10. **No boost on the worker path**; a proposal with a positive gain is refused
+  before it reaches the worker, and `room_propose_peq` forces `max_boost_db` to 0.
+* **Sub on output 5.** With the device policy's `outputs: [3, 4, 5]` the layout is
+  `powered-sub-2.1`: optional `crossover` (default LR4 at 80 Hz), `sub_alignment`
+  (`trim_db`, `delay_ms`, `invert`; all three keys) and one common `mains_delay_ms`.
+  These keys are refused without a routed sub.
+* **Protection** comes from the root policy (`protection.limiter_db`, `soft_clip`,
+  `mains_highpass_hz`, `sub_highpass_hz`) and cannot be changed by a proposal.
+  The limiter is the last stage on every routed output. **It is a clipper** (a hard or
+  soft clamp at `limiter_db`, default −1 dBFS), not a look-ahead limiter: it bounds the
+  digital peak, it does not make an overdriven signal sound clean and it does not
+  protect a driver from sustained power.
+* **The 4-hour play cap is unchanged.** Nothing in tuning extends or resets it.
+
+The table under [Speaker-protection limits](#speaker-protection-limits) applies to the
+legacy websocket path.
+
 ## Normal journey
 
 1. **Setup (once):** copy the example config, create the token file (HTTP only) and
@@ -22,8 +148,9 @@ is described in [ops MCP measurement](ops-mcp-measurement.md).
    connects to `http://127.0.0.1:<port>/mcp` with `Authorization: Bearer <token>`.
 3. **Use:** `get_status` or `diagnose` first. Then use the other read tools, or the
    write tools the operator enabled.
-4. **Result:** every tool returns structured JSON. Every write returns what changed,
-   a `backup_id` (DSP) and how to roll it back.
+4. **Result:** every tool returns structured JSON. Every write returns what changed
+   and how to undo it: a trial with `room_revert_correction` in worker mode, a
+   `backup_id` on the legacy DSP path.
 5. **Exit and reconnect:** the server is stateless per request. Backups, measurements
    and proposals live in `state_dir` and survive restarts. Reconnect by initializing
    again.
@@ -68,12 +195,17 @@ keys, wrong types and out-of-range values stop startup.
 |---|---|---|
 | `allow_write` | `false` | Enables write tools (recovery, DSP changes, pause/stop, room apply) |
 | `allow_playback` | `false` | Together with `allow_write`: start/resume playback, player volume/mute/grouping, DSP unmute |
-| `allow_measure` | `false` | Together with `allow_write`: measurement signals (noise check, level-check tones, sweeps) through the stack sink ([measurement](ops-mcp-measurement.md)) |
+| `allow_measure` | `false` | Together with `allow_write`: measurement signals (noise check, level-check tones, sweeps) ([measurement](ops-mcp-measurement.md)). Audible steps also need a human `measure` approval record |
+| `worker.url` | `null` | Dashboard base URL. Setting it switches on **worker mode**. Must be `http://127.0.0.1:<port>` or `http://localhost:<port>` |
+| `worker.token_file` | `null` | File with the dashboard automation token; owned by the server user, mode 0600 |
+| `worker.timeout_seconds` | `20` | Timeout for one worker call |
+| `approvals_dir` | `/var/lib/garage-audio/approvals` | Root-written approval records. Legacy mode: checked by this server. Worker mode: read only for display in `tuning_status`; the worker decides from its own mount |
 | `state_dir` | `$XDG_STATE_HOME/garage-audio-ops-mcp` | Backups, measurements, proposals. Created with mode 0700 if missing. An existing directory must be owned by the server user with mode 0700; otherwise state writes are refused with `state_dir_unsafe` (it is not chmod-ed for you) |
 | `server.host` / `server.port` | `127.0.0.1` / `8766` | HTTP bind address |
 | `server.token_file` | none | HTTP bearer token file (preferred) |
 | `server.allowed_hosts` | `[]` | Extra `host:port` values accepted in the `Host` header (for example behind a proxy) |
 | `limits.*` | see below | Speaker-protection limits. Can only be tightened |
+| `limits.confirm_seconds` | `300` | Legacy mode: dead-man window for a DSP change (at most 3600). In worker mode the root policy's `confirm_seconds` applies instead |
 | `supervisor.unit` | `garage-audio-network.service` | Owner unit managed by the service manager |
 | `supervisor.status_root` | `/var/lib/garage-audio-network` | Recovery record read by `audio_recovery status` |
 | `supervisor.systemctl` | `["systemctl"]` | argv prefix (no shell) |
@@ -83,8 +215,8 @@ keys, wrong types and out-of-range values stop startup.
 | `music_assistant.url` | `http://127.0.0.1:8095` | MA server base URL (no path or credentials) |
 | `music_assistant.token_file` | none | MA long-lived token file |
 | `music_assistant.players` | `[]` | If non-empty, only these player ids may be controlled |
-| `camilladsp.host` / `.port` | `127.0.0.1` / `1234` | CamillaDSP websocket |
-| `camilladsp.channels` | unset | Pipeline channel index for `left`, `right` and `sub` |
+| `camilladsp.host` / `.port` | `127.0.0.1` / `1234` | CamillaDSP websocket (legacy mode only; not used in worker mode) |
+| `camilladsp.channels` | unset | 0-based pipeline output index for `left`, `right` and `sub`. The worker-compiled graph routes interface outputs 3/4/5, so the indexes are 2/3/4. An index that is not a destination of the live `route` mixer is refused (`channel_not_routed`) |
 | `camilladsp.backup_retention` | `50` | Number of DSP backups kept (5 to 1000) |
 | `room_correction.*` | see the [workflow](ops-mcp-room-correction.md) | Proposal bounds and smoothing |
 | `measurement.*` | see [measurement](ops-mcp-measurement.md#configuration) | Player/recorder argv, channels, loopback, measurement limits (tighten-only), REW backend |
@@ -105,7 +237,7 @@ Environment overrides (applied after the file):
 
 ## Security model
 
-* **Read-only by default.** All 60 tools are always listed, so an agent can see what
+* **Read-only by default.** All 64 tools are always listed, so an agent can see what
   exists. Each description starts with `[read-only]`, `[local state only]`, `[WRITE]`,
   `[PLAYBACK]`, `[MEASURE]` or `[STOP]`, and disabled tools say so. A disabled tool is
   **refused server-side** with `write_disabled` before its arguments are parsed or any
@@ -114,7 +246,12 @@ Environment overrides (applied after the file):
   only to `state_dir`). `write` needs `allow_write=true`. `playback` needs
   `allow_write=true` **and** `allow_playback=true`. `measure` (audible measurement
   signals) needs `allow_write=true` **and** `allow_measure=true`; audible steps also need
-  `user_confirmed=true`. `stop` (`measure_abort`) is always available.
+  a root-written `measure` approval record ([human approval](#human-approval)). `stop`
+  (`measure_abort`) is always available.
+* **The switches are not consent.** `allow_write` and `allow_measure` are set by the
+  operator in a file the server account may be able to read or even own. They decide
+  which tools answer at all. Whether a DSP change or an audible measurement happens is
+  decided by the root policy and the approval records.
 * **HTTP bearer token.**
   * HTTP refuses to start without a token.
   * Prefer `server.token_file`: a regular file (not a symlink), owned by the server
@@ -154,12 +291,13 @@ playback and volume control. It can then:
 * group players
 * unmute CamillaDSP
 
-There is no per-action human approval. With `allow_write=true` alone, the agent can
-pause or stop players, mute CamillaDSP, and change DSP settings within the limits.
-That includes setting CamillaDSP main volume anywhere up to `limits.volume_ceiling_db`,
-which makes already-playing audio louder (never above the ceiling). It cannot start
-playback, change player volume or unmute. Leave `allow_playback` off unless you
-accept unattended sound.
+There is no per-action human approval for these player actions. With `allow_write=true`
+alone, the agent can pause or stop players and (legacy mode) mute CamillaDSP or lower
+its main volume. Every other DSP change needs a human approval record: per proposal in
+worker mode, a `dsp` session record in legacy mode, which also covers unmute and
+raising the main volume (never above `limits.volume_ceiling_db`). It cannot start
+playback or change player volume. Leave `allow_playback` off unless you accept
+unattended sound.
 Restrict controllable players with `music_assistant.players`.
 
 ### Privileges the server account needs
@@ -187,7 +325,18 @@ everything else keeps working.
   `get_containers` unavailable.
 * **Logs:** membership of the `systemd-journal` group (or equivalent) for `journalctl -u`.
 
+* **Worker mode:** network access to the dashboard on host loopback and read access to
+  `worker.token_file`. Nothing else: no Docker socket is needed for tuning.
+* **Microphone:** read access to the mic's ALSA capture node (usually the `audio`
+  group). Do not change the ownership of the interface's playback or control nodes.
+* **Never:** root, passwordless sudo, the `docker` group, or write access to
+  `/etc/garage-audio/tuning` or the approvals directory. Any of these lets the agent
+  approve itself.
+
 ## Speaker-protection limits
+
+These limits apply to the **legacy websocket path** and to proposals in general. On the
+worker path the tighter [worker limits](#limits-on-the-worker-path) apply as well.
 
 Hard caps are code constants (`garage_audio/ops_mcp/safety.py`, `HARD`). The
 `limits` section may only tighten them. A value that would loosen a hard cap stops
@@ -225,6 +374,14 @@ than `title`, `description`, `devices`, `filters`, `mixers`, `processors` and
 `pipeline` is reported as unbounded. No write can introduce any of these.
 
 ## DSP backups and rollback
+
+This section describes the **legacy websocket path**. In worker mode there are no
+backups: the worker keeps the previous configuration and `room_revert_correction`
+returns to it.
+
+In legacy mode every configuration write, unmute and volume increase first needs a valid
+`dsp` approval record (`approval_required` otherwise), and every configuration write is
+a trial until `dsp_confirm_change` ([dead-man](#trial-and-automatic-revert-dead-man)).
 
 Every DSP write (`dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`,
 `dsp_set_main_volume`, `dsp_set_mute`, `dsp_restore_backup`, `room_apply_correction`)
@@ -300,23 +457,27 @@ in `state_dir`.
 | `ma_set_mute` | playback | Mute or unmute a player |
 | `ma_group_players` | playback | Group (sync) players to a target |
 | `ma_ungroup_player` | playback | Remove a player from its group |
-| `dsp_get_config` | read | Active CamillaDSP config and existing limit violations |
-| `dsp_get_filters` | read | Filters, mixers and pipeline with the left/right/sub map |
-| `dsp_get_levels` | read | Levels, peaks, clipped samples, load, volume and mute |
-| `dsp_set_main_volume` | write | Main volume in dB, never above the ceiling |
-| `dsp_set_mute` | write | Mute (unmute additionally needs `allow_playback`) |
-| `dsp_update_peq` | write | Change or create a Peaking filter on a mapped channel |
-| `dsp_set_channel_delay` | write | Per-channel delay via an `ops_<channel>_delay` filter |
-| `dsp_set_channel_gain` | write | Per-channel trim via an `ops_<channel>_gain` filter |
-| `dsp_list_backups` | read | Automatic DSP backups |
-| `dsp_restore_backup` | write | Restore a backup (validated and backed up) |
+| `dsp_get_config` | read | Active CamillaDSP config and existing limit violations. Worker mode: the worker's accepted configuration (`private_by_design`) |
+| `dsp_get_filters` | read | Filters, mixers and pipeline with the left/right/sub map. Worker mode: the accepted configuration |
+| `dsp_get_levels` | read | Levels, peaks, clipped samples, load, volume and mute. Worker mode: the worker status |
+| `dsp_set_main_volume` | write | Legacy only. Main volume in dB, never above the ceiling; an increase needs a `dsp` record |
+| `dsp_set_mute` | write | Legacy only. Mute (unmute additionally needs `allow_playback` and a `dsp` record) |
+| `dsp_confirm_change` | write | Legacy only. Keep the unconfirmed DSP change(s); without it they are restored after `limits.confirm_seconds` |
+| `dsp_update_peq` | write | Legacy only (`dsp` record). Change or create a Peaking filter on a mapped channel |
+| `dsp_set_channel_delay` | write | Legacy only (`dsp` record). Per-channel delay via an `ops_<channel>_delay` filter |
+| `dsp_set_channel_gain` | write | Legacy only (`dsp` record). Per-channel trim via an `ops_<channel>_gain` filter |
+| `dsp_list_backups` | read | Automatic DSP backups (legacy path) |
+| `dsp_restore_backup` | write | Legacy only (`dsp` record). Restore a backup (validated and backed up) |
 | `room_import_measurement` | local | Import a REW text frequency-response export |
 | `room_list_measurements` | read | Measurement history |
 | `room_compare_to_target` | read | Deviation from a target curve |
-| `room_propose_peq` | local | Cut-biased PEQ proposal |
+| `room_propose_peq` | local | Cut-biased PEQ proposal. Worker mode: cut-only, at most 6 filters, −12 to 0 dB |
 | `room_propose_alignment` | local | Mains and sub delay and level alignment |
 | `room_preview_yaml` | read | CamillaDSP YAML fragment for a proposal |
-| `room_apply_correction` | write | Apply a proposal (re-validated, backed up first) |
+| `room_apply_correction` | write | Apply a proposal. Worker mode: propose/validate/apply through the worker; returns `awaiting_human_approval` with the approve command until a human approved, then starts a trial. Legacy: `dsp` record, re-validated, backed up first |
+| `room_confirm_correction` | write | Worker mode. Keep the configuration on trial (takes the worker's 64-hex proposal id). Not an approval |
+| `room_revert_correction` | write | Worker mode. Return to the configuration before the last apply; needs no approval |
+| `tuning_status` | read | Mode, policy switches, active protection, trial and time left, proposals awaiting approval with the exact command, valid grants, running measurement |
 | `room_profile_get` | read | Room profile (dimensions, speakers, seats, notes) and missing fields |
 | `room_profile_update` | local | Partial room-profile update in m/cm/ft/in |
 | `room_modes` | read | Axial modes, seat coupling and placement advice |
@@ -329,8 +490,8 @@ in `state_dir`.
 | `measure_import_calibration` | local | Import a UMIK-style or generic calibration from pasted contents or the operator's `import_dir`, or re-activate a stored one |
 | `measure_list_calibrations` | read | Stored mic calibrations with metadata and `active_for` |
 | `measure_noise_check` | measure | Record background noise (plays nothing) |
-| `measure_level_check` | measure | Stepwise level check with a short tone (audible) |
-| `measure_sweep` | measure | Log-sweep measurement of one channel (audible) |
+| `measure_level_check` | measure | Stepwise level check with a short tone (audible; needs a `measure` approval record) |
+| `measure_sweep` | measure | Log-sweep measurement of one channel (audible; needs a `measure` approval record). `bypass_correction` defaults to `true` (fitting); `false` verifies |
 | `measure_abort` | stop | Stop the running measurement (only this server's children) |
 | `measure_get` | read | A stored measurement with files and optional re-smoothing |
 | `measure_average` | local | Power or vector average of stored measurements |
@@ -356,10 +517,28 @@ Errors are structured as `{"error": {"code", "message", "details"?}}`. Codes inc
 * `safety_limit` (speaker-protection violation)
 * `camilladsp_unreachable`, `ma_unreachable`
 * `docker_unavailable`, `logs_unavailable`
-* `invalid_argument`, `busy`
-* measurement: `measurement_extra_missing`, `measurement_unconfigured`, `confirmation_required`,
+* `invalid_argument`, `busy` (a measurement is running; carries `hint: "measure_abort"`)
+* approval and tuning: `approval_required` (carries the exact command to show the human),
+  `hardware_apply_disabled`, `measurement_disabled`, `trial_pending`, `no_trial_pending`,
+  `trial_expired`, `verification_only_measurement` (the sweep was taken with the
+  correction active, was imported, or predates a routing change; not a fitting basis on
+  the worker path), `not_available_worker_mode`
+* worker: `worker_not_configured`, `worker_credential_invalid`, `worker_unavailable`,
+  `worker_rejected`, `config_invalid_for_worker`. An error caused by a worker refusal
+  carries the worker's whitelisted `reason` code when there is one, for example
+  `tuning_policy_invalid`, `playback_active`, `playback_paused`, `stale_proposal`,
+  `not_validated`, `outputs_differ_from_policy`, `measurement_interval`,
+  `level_above_cap`. The worker's free text is never forwarded
+* measurement: `measurement_extra_missing`, `measurement_unconfigured`, `calibration_required`,
   `stack_not_ready`, `stack_muted`, `stack_busy`, `sink_unavailable`, `measurement_aborted`,
-  `measurement_timeout`, `playback_failed`, `capture_failed`, `session_state`, `session_quality`
+  `measurement_failed`, `measurement_timeout`, `playback_failed`, `capture_failed`,
+  `session_state`, `session_quality`
+
+The worker also reports its own reason codes in the dashboard status, for example
+`tuning_policy_invalid` (Play refused: the policy file is unusable),
+`configuration_trial_expired` (the trial ended without a confirm and was reverted) and
+`measurement_preempted_by_play` (a human pressed Play during a measurement; Play always
+wins). See [troubleshooting](guides/troubleshooting.md#tuning-approval-trial-and-measurement-refusals).
 
 Raw exception text is never returned.
 
@@ -367,20 +546,23 @@ Raw exception text is never returned.
 
 * **Isolated CamillaDSP.** In the hardened deployment ([DAC isolation](dac-isolation.md)),
   CamillaDSP's raw websocket listens on `127.0.0.1:1234` **inside a private network
-  namespace** that host applications cannot reach. There the `dsp_*` and
-  `room_apply_correction` tools report `camilladsp_unreachable` by design. **Do not
-  proxy or publish the raw websocket to make them work.** That would undo the
-  isolation. The DSP tools are for deployments where the websocket is already
-  reachable on the host's loopback. Health, recovery, Music Assistant, measurement
-  import, the room model and the proposal tools work either way. `diagnose` explains that an
-  unreachable private websocket alone is not a fault, but it does not report
-  `healthy: true` without DSP evidence.
-* **Unverified against real hardware.** The tools are tested against fakes for
-  CamillaDSP, Music Assistant, `systemctl`, `docker` and `journalctl`. No live
-  deployment, audible result or amplifier behaviour is claimed by this document.
-* **Measurement needs a reachable CamillaDSP.** The measurement tools refuse to play
-  when CamillaDSP cannot be checked (mute, state, active delays), so in the isolated
-  deployment above they report `stack_not_ready`. Measurement is also verified only
-  against a simulated room ([measurement](ops-mcp-measurement.md#verification)).
+  namespace** that host applications cannot reach. **Do not proxy or publish the raw
+  websocket.** That would undo the isolation. Use worker mode there: corrections and
+  measurement go through the device worker and need no websocket. In worker mode
+  `diagnose` reports `dsp_evidence: "private_by_design"` and no longer needs the
+  websocket to report `healthy`. Without `worker.url` on such a host, the `dsp_*` tools
+  and `room_apply_correction` report `camilladsp_unreachable` and measurement reports
+  `stack_not_ready`.
+* **Unverified against real hardware.** The tools are tested against fakes for the
+  device worker, the dashboard HTTP path, CamillaDSP, Music Assistant, `systemctl`,
+  `docker` and `journalctl`. No live deployment, audible result or amplifier behaviour
+  is claimed by this document. In particular the dashboard login path of the worker
+  client, a worker-run sweep on a real interface, and capture on the host while the
+  container holds the playback device have not been run on hardware.
+* **Measurement is verified only against a simulated room**
+  ([measurement](ops-mcp-measurement.md#verification)).
+* **Approval depends on host hygiene.** If the server account can become root, the
+  approval records prove nothing. Host and container clocks must agree: record expiry
+  and the trial deadline use wall-clock time.
 * **Limits protect against bad parameters, not every hazard.** Keep amplifier gain
   structure and hardware protection in place.

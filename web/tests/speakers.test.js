@@ -11,6 +11,7 @@ test('readiness stages keep visibility, auth, software playback and audibility s
  for(const [readiness,expected] of Object.entries({standby:/listening is unavailable/,network_unavailable:/network admission unavailable/,observation_unavailable:/Fresh receiver observation unavailable/,receiver_unavailable:/authentication or active-device/,awaiting_source:/waiting for source corroboration/,waiting_for_play:/waiting for a fresh Spotify Play/,playing:/audibility are not verified/,paused:/output paused/})){
   const text=audioReadiness({readiness});assert.match(text,expected);assert.match(text,/Phone discovery visibility is not verified/);
  }
+ assert.match(audioReadiness({readiness:'measuring'}),/Measurement signal running/);
  assert.match(audioReadiness(null),/readiness has not been verified/);
  assert.match(audioReadiness({device_mode:'standby',readiness:'playing'}),/listening is unavailable/);
  assert.match(audioSummary({device_mode:'standby',state:'off',device_open:false}),/Discovery-only standby/);

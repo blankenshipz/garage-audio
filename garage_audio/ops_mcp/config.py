@@ -34,6 +34,12 @@ DEFAULT = {
     'allow_write': False,
     'allow_playback': False,
     'state_dir': None,
+    # Root-written approval records (scripts/approve-audio-change). Read by this server only in legacy
+    # mode; in worker mode the device worker checks its own read-only mount of the same directory.
+    'approvals_dir': '/var/lib/garage-audio/approvals',
+    # Worker mode: every DSP write and measurement signal goes through the dashboard's
+    # /api/operations to the device worker. Set url to switch it on (loopback only).
+    'worker': {'url': None, 'token_file': None, 'timeout_seconds': 20},
     'server': {'host': '127.0.0.1', 'port': 8766, 'token_file': None, 'allowed_hosts': []},
     'limits': {},
     'supervisor': {'unit': 'garage-audio-network.service',
@@ -65,6 +71,15 @@ DEFAULT = {
         'channel_map': {'left': [0], 'right': [1], 'sub': [0, 1], 'sum': [0, 1]},
         'capture_channels': 1,
         'mic_channel': 0,
+        # The measurement microphone (see docs/ops-mcp-measurement.md):
+        #   kind                 "interface_input" (an analogue mic on an audio-interface input) or
+        #                        "usb_calibrated" (a USB mic shipped with per-serial calibration files)
+        #   require_calibration  null = true for usb_calibrated, false otherwise
+        #   dbfs_at_94db_spl     capture level (dBFS RMS, as this server reports tone_dbfs) of 94 dB SPL
+        #                        for a mic whose sensitivity factor is 0 dB; null = no SPL estimate
+        #   max_spl_db           the level check stops stepping once the SPL estimate reaches this
+        'mic': {'kind': 'interface_input', 'require_calibration': None, 'dbfs_at_94db_spl': None,
+                'max_spl_db': 85.0},
         'loopback': None,              # {"output_channel": N, "capture_channel": M}
         'timing_reference': 'left',
         'require_owner_ready': True,
@@ -183,9 +198,24 @@ def _int(name, value, low, high):
     return _number(name, value, low, high, integer=True)
 
 
-def _measurement(data, policy):
+MAX_CAPTURE_CHANNELS = 32
+MIC_KINDS = ('usb_calibrated', 'interface_input')
+WORKER_OUTPUT_CHANNELS = 3   # the worker's stimulus inputs: logical left, right, sub
+WORKER_CHANNEL_MAP = {'left': [0], 'right': [1], 'sub': [2], 'sum': [0, 1, 2]}
+
+
+def _measurement(data, policy, worker_mode=False):
     """Validated measurement section (see docs/ops-mcp-measurement.md)."""
     m = data
+    if worker_mode:
+        # The device worker plays the signal: its three logical inputs are the only outputs there are.
+        if m['backend'] != 'builtin':
+            raise ConfigError('measurement.backend must be "builtin" in worker mode (worker.url set): only the '
+                              'device worker plays measurement signals')
+        if m['loopback'] is not None:
+            raise ConfigError('measurement.loopback is not available in worker mode (worker.url set): the worker '
+                              'has no spare routed output; timing uses the acoustic reference')
+        m = {**m, 'output_channels': WORKER_OUTPUT_CHANNELS, 'channel_map': copy.deepcopy(WORKER_CHANNEL_MAP)}
     out = {}
     if m['backend'] not in ('builtin', 'rew'):
         raise ConfigError('measurement.backend must be "builtin" or "rew"')
@@ -223,7 +253,9 @@ def _measurement(data, policy):
                               'list/info, wpctl status/inspect), run by bare name or from /usr/bin, /bin or '
                               '/usr/local/bin', argv=item[:3])
     out['output_channels'] = _int('measurement.output_channels', m['output_channels'], 1, 8)
-    out['capture_channels'] = _int('measurement.capture_channels', m['capture_channels'], 1, 8)
+    # Up to 32, so the raw multi-channel capture of an audio interface can be recorded as it is and
+    # mic_channel picks the input the microphone is on.
+    out['capture_channels'] = _int('measurement.capture_channels', m['capture_channels'], 1, MAX_CAPTURE_CHANNELS)
     out['mic_channel'] = _int('measurement.mic_channel', m['mic_channel'], 0, out['capture_channels'] - 1)
     cmap = m['channel_map']
     if not isinstance(cmap, dict) or not cmap or set(cmap) - set(MEASURE_CHANNELS):
@@ -291,7 +323,23 @@ def _measurement(data, policy):
     out['plan'] = {'radius_m': _number('measurement.plan.radius_m', plan['radius_m'], 0.1, 1.0),
                    'positions': _int('measurement.plan.positions', plan['positions'], 4, 8)}
     out['calibration'] = _calibration(m['calibration'])
+    out['mic'] = _mic(m['mic'])
     return out
+
+
+def _mic(mic):
+    name = 'measurement.mic'
+    if mic['kind'] not in MIC_KINDS:
+        raise ConfigError(f'{name}.kind must be one of {list(MIC_KINDS)}')
+    require = mic['require_calibration']
+    if require is None:
+        require = mic['kind'] == 'usb_calibrated'
+    reference = mic['dbfs_at_94db_spl']
+    if reference is not None:
+        reference = _number(f'{name}.dbfs_at_94db_spl', reference, -80, 0)
+    return {'kind': mic['kind'], 'require_calibration': _bool(f'{name}.require_calibration', require),
+            'dbfs_at_94db_spl': reference,
+            'max_spl_db': _number(f'{name}.max_spl_db', mic['max_spl_db'], 60, 100)}
 
 
 def _bool(name, value):
@@ -337,6 +385,8 @@ ENV = {
     'ALLOW_WRITE': ('allow_write',), 'ALLOW_PLAYBACK': ('allow_playback',), 'ALLOW_MEASURE': ('allow_measure',),
     'STATE_DIR': ('state_dir',), 'HOST': ('server', 'host'), 'PORT': ('server', 'port'),
     'TOKEN_FILE': ('server', 'token_file'),
+    'WORKER_URL': ('worker', 'url'), 'WORKER_TOKEN_FILE': ('worker', 'token_file'),
+    'APPROVALS_DIR': ('approvals_dir',),
     'MA_URL': ('music_assistant', 'url'), 'MA_TOKEN_FILE': ('music_assistant', 'token_file'),
     'CAMILLA_HOST': ('camilladsp', 'host'), 'CAMILLA_PORT': ('camilladsp', 'port'),
     'SUPERVISOR_UNIT': ('supervisor', 'unit'), 'RECOVERY_ROOT': ('supervisor', 'status_root'),
@@ -414,6 +464,22 @@ def _optional_path(name, value):
     return value
 
 
+def _worker_url(value):
+    """None, or http://127.0.0.1:<port> / http://localhost:<port> (the rule of mcp_server.Adapter)."""
+    if value is None or value == '':
+        return None
+    parts = urlsplit(value) if isinstance(value, str) else None
+    try:
+        port = parts.port if parts is not None else None
+    except ValueError:
+        port = None
+    if (parts is None or parts.scheme != 'http' or parts.hostname not in ('127.0.0.1', 'localhost') or not port
+            or parts.path or parts.query or parts.fragment or parts.username or parts.password):
+        raise ConfigError('worker.url must be http://127.0.0.1:<port> or http://localhost:<port> (the dashboard on '
+                          'loopback), without path, query or credentials')
+    return value
+
+
 def _validate_url(value):
     if not isinstance(value, str):
         raise ConfigError('music_assistant.url must be a string')
@@ -447,6 +513,18 @@ class Config:
             raise ConfigError('server.allowed_hosts must be a list of host[:port] strings')
         self.allowed_hosts = list(hosts)
         self.policy = build_policy(data['limits'])
+        approvals = _optional_path('approvals_dir', data['approvals_dir'])
+        if approvals is None or not approvals.startswith('/'):
+            raise ConfigError('approvals_dir must be an absolute path')
+        self.approvals_dir = Path(approvals)
+        worker = data['worker']
+        self.worker_url = _worker_url(worker['url'])
+        self.worker_token_file = _optional_path('worker.token_file', worker['token_file'])
+        self.worker_timeout = _number('worker.timeout_seconds', worker['timeout_seconds'], 1, 60)
+        if self.worker_url and not self.worker_token_file:
+            raise ConfigError('worker.url needs worker.token_file (the dashboard automation token, chmod 600)')
+        # Worker mode: the device worker is the only DSP writer and the only measurement sound source.
+        self.worker_mode = self.worker_url is not None
 
         sup = data['supervisor']
         if not isinstance(sup['unit'], str) or not UNIT_PATTERN.fullmatch(sup['unit']):
@@ -525,7 +603,7 @@ class Config:
         if not isinstance(data['measurement'], dict):
             raise ConfigError('measurement must be an object')
         self.measure_policy = build_measure_policy(data['measurement']['limits'])
-        self.measurement = _measurement(data['measurement'], self.measure_policy)
+        self.measurement = _measurement(data['measurement'], self.measure_policy, self.worker_mode)
 
     @staticmethod
     def _names(label, value):
@@ -547,6 +625,10 @@ class Config:
             'source': str(self.source) if self.source else None,
             'allow_write': self.allow_write, 'allow_playback': self.allow_playback,
             'state_dir': str(self.state_dir),
+            'mode': 'worker' if self.worker_mode else 'legacy',
+            'approvals_dir': str(self.approvals_dir),
+            'worker': {'url': self.worker_url, 'token_file_configured': bool(self.worker_token_file),
+                       'timeout_seconds': self.worker_timeout},
             'server': {'host': self.host, 'port': self.port, 'token_file_configured': bool(self.token_file),
                        'allowed_hosts': self.allowed_hosts, 'loopback_only': self.loopback_only()},
             'limits': self.policy.as_dict(),

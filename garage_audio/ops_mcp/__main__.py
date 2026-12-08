@@ -37,6 +37,18 @@ def main(argv=None):
             return 0
         from . import transport
         ctx = Context(config)
+        try:
+            # Legacy dead-man: an unconfirmed DSP change whose window passed while no server ran.
+            from . import dsp
+            outcome = dsp.revert_expired(ctx)
+            if outcome.get('reverted'):
+                logging.getLogger('garage_audio.ops_mcp').warning(
+                    'restored the DSP configuration from before an unconfirmed change (backup %s)',
+                    outcome['restored_from'])
+        except OpsError as error:
+            logging.getLogger('garage_audio.ops_mcp').warning(
+                'an unconfirmed DSP change could not be restored at start (%s); it is retried before the next '
+                'DSP write', error.code)
         if args.transport == 'http':
             transport.run_http(ctx, token)
         else:

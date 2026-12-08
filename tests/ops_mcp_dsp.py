@@ -106,7 +106,36 @@ class Edits(unittest.TestCase):
         self.assertNotIn('set_config', h.camilla.events)
         self.assertEqual(tools.call(h.ctx, 'dsp_list_backups', {})['backups'], [])
 
-    def test_delay_and_gain_filters(self):
+    def test_index_outside_live_route_mixer_is_refused(self):
+        # A worker-compiled graph routes outputs 3/4/5 (indexes 2/3/4) through a mixer named route.
+        config = fakes.base_config()
+        config['devices']['playback']['channels'] = 12
+        config['mixers'] = {'route': {'channels': {'in': 2, 'out': 12}, 'mapping': [
+            {'dest': 2, 'sources': [{'channel': 0, 'gain': 0}]}, {'dest': 3, 'sources': [{'channel': 1, 'gain': 0}]},
+            {'dest': 4, 'sources': [{'channel': 0, 'gain': -6}, {'channel': 1, 'gain': -6}]}]}}
+        config['pipeline'] = [{'type': 'Mixer', 'name': 'route'}]
+        config['filters'] = {}
+        stale = fakes.Harness(self, WRITE, camilla=fakes.FakeCamilla(config))  # harness map is 0/1/2
+        for tool, args in (('dsp_set_channel_delay', {'channel': 'left', 'delay_ms': 1}),
+                           ('dsp_set_channel_gain', {'channel': 'right', 'gain_db': -1}),
+                           ('dsp_update_peq', {'filter': 'new_peq', 'channel': 'left', 'freq': 60, 'q': 4, 'gain': -3})):
+            with self.subTest(tool), self.assertRaises(OpsError) as caught:
+                tools.call(stale.ctx, tool, args)
+            self.assertEqual(caught.exception.code, 'channel_not_routed')
+            self.assertEqual(caught.exception.details['routed'], [2, 3, 4])
+        self.assertNotIn('set_config', stale.camilla.events)
+        self.assertEqual(stale.camilla.config, config)
+        # Index 2 is routed (it is the left main there), so the stale map's "sub" passes this
+        # check: the check catches inert filters, it cannot tell which speaker an index is.
+        self.assertEqual(dsp.channel_index(stale.ctx, 'sub', config), 2)
+        good = fakes.Harness(self, {**WRITE, 'camilladsp': {'channels': {'left': 2, 'right': 3, 'sub': 4}}},
+                             camilla=fakes.FakeCamilla(config))
+        result = tools.call(good.ctx, 'dsp_set_channel_delay', {'channel': 'sub', 'delay_ms': 1})
+        self.assertEqual(good.camilla.config['pipeline'][-1], {'type': 'Filter', 'names': result['changed_filters'], 'channels': [4]})
+        # Without a mixer named route (legacy native graphs) the configured map is used as before.
+        self.assertEqual(dsp.channel_index(stale.ctx, 'left', fakes.base_config()), 0)
+        self.assertEqual(dsp.channel_index(stale.ctx, 'left'), 0)
+
         h = fakes.Harness(self, WRITE)
         tools.call(h.ctx, 'dsp_set_channel_delay', {'channel': 'sub', 'delay_ms': 3.5})
         tools.call(h.ctx, 'dsp_set_channel_gain', {'channel': 'sub', 'gain_db': -2.5})

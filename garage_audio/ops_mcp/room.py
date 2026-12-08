@@ -5,15 +5,22 @@ log-spaced grid inside a bounded frequency range (room modes by default), peaks
 are cut before dips are considered, boosts are capped (default 0 dB = cut-only)
 and never fill more than half of a dip, and the filter count is bounded. Every
 proposal is re-validated against the speaker-protection policy when applied.
+
+Worker mode (``worker.url`` set): ``room_apply_correction`` does not touch a websocket. It builds a
+new worker configuration (the accepted one with this channel's correction replaced), proposes and
+validates it on the device worker and asks the worker to apply it. The worker applies only with the
+root policy switch on and a human approval record for exactly that proposal, and then only as a
+trial that reverts by itself unless ``room_confirm_correction`` is called in time.
 """
 import cmath
+import copy
 import json
 import math
 import re
 import statistics
 
-from .. import calibration
-from . import dsp, safety
+from .. import audio_config, calibration
+from . import approval, dsp, safety
 from .backups import Journal
 from .config import CHANNELS
 from .errors import OpsError, SafetyError
@@ -98,21 +105,107 @@ def rms(values):
     return math.sqrt(sum(v * v for v in values) / len(values)) if values else 0.0
 
 
+PASSBAND_LO_HZ, PASSBAND_HI_HZ = 200.0, 2000.0   # level band for full-range speakers
+PLATEAU_WINDOW_DB = 3.0     # plateau = within this of the broad maximum
+PASSBAND_DROP_DB = 6.0      # the usable range ends where the broad response is this far below the level
+PASSBAND_GAP_POINTS = GRID_PER_OCTAVE   # a sub-floor stretch up to this wide is a null, not the band edge
+EDGE_GUARD_OCTAVES = 1 / 6          # no filter centre this close to a clipped range edge
+EDGE_BOOST_GUARD_OCTAVES = 1 / 2    # no boost this close to a clipped range edge (roll-off, not a dip)
+NO_EDGE_GUARD = {'low': False, 'high': False}
+
+
+def _broad(points, target):
+    """(grid, deviation, 1-octave-smoothed deviation) of the whole measurement on the 48/oct grid."""
+    grid = log_grid(points[0][0], points[-1][0])
+    deviation = [m - target_db(f, **target) for m, f in zip(interpolate(points, grid), grid)]
+    return grid, deviation, smooth(deviation, 1.0)
+
+
+def _reference(points, target, kind):
+    """Level reference plus the anchor grid index and the broad curve (shared with passband_limits)."""
+    grid, deviation, broad = _broad(points, target)
+    if kind != 'sub' and grid[0] <= PASSBAND_LO_HZ and grid[-1] >= PASSBAND_HI_HZ:
+        band = [i for i, f in enumerate(grid) if PASSBAND_LO_HZ <= f <= PASSBAND_HI_HZ]
+        method = 'passband_200_2000'
+    else:
+        top = max(broad)
+        band = [i for i, b in enumerate(broad) if b >= top - PLATEAU_WINDOW_DB]
+        method = 'plateau'
+    level = statistics.median(deviation[i] for i in band)
+    anchor = max(band, key=lambda i: broad[i])
+    return {'level_db': level, 'method': method, 'band_hz': [round(grid[band[0]], 1), round(grid[band[-1]], 1)],
+            'grid': grid, 'broad': broad, 'anchor': anchor}
+
+
+def reference_level(points, target, kind):
+    """The 0 dB reference of a measurement against ``target``. Pure function.
+
+    It is taken from the speaker's passband, never from the fit range: a roll-off inside the
+    fit range (a high-passed main, a low-passed sub) must not drag the reference down and
+    turn the flat part of the response into an apparent peak.
+
+    * ``kind != 'sub'`` and the measurement covers 200-2000 Hz: the median deviation over
+      200-2000 Hz (``method: 'passband_200_2000'``).
+    * otherwise (``'plateau'``): the median of the unsmoothed deviation over the points whose
+      1-octave-smoothed deviation is within 3 dB of its maximum.
+    """
+    ref = _reference(points, target, kind)
+    return {'level_db': ref['level_db'], 'method': ref['method'], 'band_hz': ref['band_hz']}
+
+
+def passband_limits(points, target, kind):
+    """(f_lo, f_hi) of the region around the reference anchor where the 1-octave-smoothed deviation
+    stays within 6 dB of the reference level. Outside it the speaker is rolling off.
+
+    The region is contiguous except that a stretch below the floor narrower than one octave is
+    bridged when the response recovers behind it: that is a wide null, not the end of the passband.
+    """
+    ref = _reference(points, target, kind)
+    grid, broad, floor = ref['grid'], ref['broad'], ref['level_db'] - PASSBAND_DROP_DB
+
+    def edge(step):
+        index = good = ref['anchor']
+        while 0 <= index + step < len(grid) and abs(index + step - good) <= PASSBAND_GAP_POINTS:
+            index += step
+            if broad[index] >= floor:
+                good = index
+        return good
+
+    return grid[edge(-1)], grid[edge(1)]
+
+
 def propose(points, *, f_lo, f_hi, target, smoothing, tolerance, max_filters, max_boost, min_gain,
-            q_min, q_max, fs):
-    """Greedy cut-biased PEQ fit. Returns filters and before/after statistics. Pure function."""
+            q_min, q_max, fs, offset, edge_guard=None):
+    """Greedy cut-biased PEQ fit. Returns filters and before/after statistics. Pure function.
+
+    ``offset`` is the 0 dB reference (``reference_level(...)['level_db']``); it is never derived from
+    the fit range. ``edge_guard`` (``{'low': bool, 'high': bool}``) marks range edges that were clipped
+    to the speaker's passband: no filter is centred within 1/6 octave of such an edge, and no boost is
+    placed within 1/2 octave of it or on a dip that runs into it (that is roll-off, not a dip).
+    """
+    # TODO(A2): smoothing and Q accuracy (the fit sees the smoothed curve; Q comes from its half-height width).
+    guard = {**NO_EDGE_GUARD, **(edge_guard or {})}
     grid = log_grid(f_lo, f_hi)
     measured = smooth(interpolate(points, grid), smoothing)
     goal = [target_db(f, **target) for f in grid]
-    offset = statistics.median(m - g for m, g in zip(measured, goal))
     residual = [m - g - offset for m, g in zip(measured, goal)]
     before = list(residual)
+    last = len(grid) - 1
+
+    def allowed(octaves):
+        low = f_lo * 2 ** octaves if guard['low'] else f_lo
+        high = f_hi / 2 ** octaves if guard['high'] else f_hi
+        return [i for i, f in enumerate(grid) if low <= f <= high]
+
+    cut_at = allowed(EDGE_GUARD_OCTAVES)
+    boost_at = set(allowed(EDGE_BOOST_GUARD_OCTAVES)) if max_boost > 0 else set()
     filters = []
-    for _ in range(max_filters):
-        peak_i = max(range(len(residual)), key=lambda i: residual[i])
-        dip_i = min(range(len(residual)), key=lambda i: residual[i])
-        peak = residual[peak_i]
-        dip = -residual[dip_i]
+    while len(filters) < max_filters:
+        peak_i = max(cut_at, key=lambda i: residual[i], default=None)
+        # A boost only fills a dip that was measured: never a hole left by the skirt of one of our own cuts.
+        dip_i = min(boost_at, key=lambda i: max(residual[i], before[i]), default=None)
+        peak = residual[peak_i] if peak_i is not None else 0.0
+        dip = -max(residual[dip_i], before[dip_i]) if dip_i is not None else 0.0
         cut_score = peak if peak >= tolerance else 0.0
         boost_amount = min(dip / 2.0, max_boost) if max_boost > 0 and dip >= tolerance else 0.0
         # Cut bias: a boost must be twice as valuable as the best cut to be chosen.
@@ -128,8 +221,12 @@ def propose(points, *, f_lo, f_hi, target, smoothing, tolerance, max_filters, ma
         lo = hi = index
         while lo > 0 and sign * residual[lo - 1] > height / 2:
             lo -= 1
-        while hi < len(residual) - 1 and sign * residual[hi + 1] > height / 2:
+        while hi < last and sign * residual[hi + 1] > height / 2:
             hi += 1
+        if sign < 0 and ((guard['low'] and lo == 0) or (guard['high'] and hi == last)):
+            # The dip never recovers before a clipped edge: it is the speaker's roll-off. Never boost it.
+            boost_at.difference_update(range(lo, hi + 1))
+            continue
         bandwidth = max(math.log2(grid[hi] / grid[lo]), 2.0 / GRID_PER_OCTAVE)
         q = min(q_max, max(q_min, q_from_bandwidth(bandwidth)))
         f0 = min(f_hi, max(f_lo, grid[index]))
@@ -212,7 +309,7 @@ def list_measurements(ctx, args):
     return {'measurements': out, 'directory': str(ctx.history.directory)}
 
 
-def _settings(ctx, args, points):
+def _settings(ctx, args, points, kind):
     room = ctx.config.room
     policy = ctx.config.policy
     f_lo = args.get('freq_min_hz', room['freq_min_hz'])
@@ -223,41 +320,68 @@ def _settings(ctx, args, points):
     f_hi = min(f_hi, points[-1][0])
     if f_hi / f_lo < 2 ** (1 / 6):
         raise OpsError('measurement_range', 'the measurement and requested range overlap by less than 1/6 octave')
+    target = args.get('target') or {}
+    target = {'tilt_db_per_octave': target.get('tilt_db_per_octave', room['tilt_db_per_octave']),
+              'bass_shelf_db': target.get('bass_shelf_db', room['bass_shelf_db']),
+              'bass_shelf_hz': target.get('bass_shelf_hz', room['bass_shelf_hz'])}
+    # Never fit into the speaker's own roll-off: clip the range to where the broad response is in band.
+    pass_lo, pass_hi = passband_limits(points, target, kind)
+    clipped = {'low': pass_lo > f_lo, 'high': pass_hi < f_hi}
+    f_lo, f_hi = max(f_lo, pass_lo), min(f_hi, pass_hi)
+    if f_hi / f_lo < 2 ** (1 / 6):
+        raise OpsError('measurement_range', "the requested range and the speaker's passband "
+                       f'({pass_lo:.1f}-{pass_hi:.1f} Hz in this measurement) overlap by less than 1/6 octave')
     ceiling = min(room['max_boost_db'], policy.max_boost_db)
+    cap = room['max_filters']
+    if ctx.config.worker_mode:
+        # The worker accepts cut-only correction inside audio_config.EQ_LIMITS and nothing else.
+        limits = audio_config.EQ_LIMITS
+        ceiling, cap = 0.0, min(cap, limits['max_filters'])
+        f_lo = max(f_lo, float(limits['freq'][0]))
+        f_hi = min(f_hi, float(limits['sub_freq_max'] if kind == 'sub' else limits['freq'][1]))
+        if f_hi / f_lo < 2 ** (1 / 6):
+            raise OpsError('measurement_range', 'the fit range left inside the worker correction limits '
+                           f"({limits['freq'][0]}-{limits['freq'][1]} Hz, sub up to {limits['sub_freq_max']} Hz) "
+                           'is narrower than 1/6 octave')
     max_boost = args.get('max_boost_db', ceiling)
     if max_boost > ceiling:
         raise SafetyError(f'max_boost_db={max_boost} exceeds the configured room-correction boost cap {ceiling}',
                           maximum=ceiling)
-    max_filters = args.get('max_filters', room['max_filters'])
-    if max_filters > room['max_filters']:
-        raise SafetyError(f"max_filters={max_filters} exceeds the configured cap {room['max_filters']}",
-                          maximum=room['max_filters'])
-    target = args.get('target') or {}
+    max_filters = args.get('max_filters', cap)
+    if max_filters > cap:
+        raise SafetyError(f'max_filters={max_filters} exceeds the configured cap {cap}', maximum=cap)
     return {'f_lo': f_lo, 'f_hi': f_hi, 'max_boost': max_boost, 'max_filters': max_filters,
             'smoothing': args.get('smoothing_octaves', room['smoothing_octaves']),
             'tolerance': args.get('tolerance_db', room['tolerance_db']),
-            'target': {'tilt_db_per_octave': target.get('tilt_db_per_octave', room['tilt_db_per_octave']),
-                       'bass_shelf_db': target.get('bass_shelf_db', room['bass_shelf_db']),
-                       'bass_shelf_hz': target.get('bass_shelf_hz', room['bass_shelf_hz'])}}
+            'target': target, 'range_clipped': clipped}
+
+
+def _kind(channel):
+    return 'sub' if channel == 'sub' else 'main'
 
 
 def compare_to_target(ctx, args):
     record = ctx.history.get(args['measurement_id'])
     points = _points(record)
-    s = _settings(ctx, args, points)
+    kind = _kind(record.get('channel'))
+    s = _settings(ctx, args, points, kind)
     grid = log_grid(s['f_lo'], s['f_hi'], 12)
     measured = smooth(interpolate(points, grid), s['smoothing'], 12)
     goal = [target_db(f, **s['target']) for f in grid]
-    offset = statistics.median(m - g for m, g in zip(measured, goal))
+    reference = reference_level(points, s['target'], kind)
+    offset = reference['level_db']
     deviation = [round(m - g - offset, 2) for m, g in zip(measured, goal)]
     worst = sorted(range(len(grid)), key=lambda i: -abs(deviation[i]))[:5]
     return {'measurement_id': args['measurement_id'], 'channel': record.get('channel'),
             'range_hz': [round(s['f_lo'], 1), round(s['f_hi'], 1)], 'target': s['target'],
-            'reference_offset_db': round(offset, 2), 'rms_deviation_db': round(rms(deviation), 2),
+            'range_clipped': s['range_clipped'],
+            'reference_offset_db': round(offset, 2), 'reference_method': reference['method'],
+            'reference_band_hz': reference['band_hz'], 'rms_deviation_db': round(rms(deviation), 2),
             'largest_deviations': [{'freq_hz': round(grid[i], 1), 'deviation_db': deviation[i]} for i in sorted(worst)],
             'curve': [{'freq_hz': round(f, 1), 'deviation_db': d} for f, d in zip(grid, deviation)],
             'note': 'Positive deviation = louder than target (cut candidates); negative = dips (often room nulls '
-                    'that EQ cannot fix).'}
+                    'that EQ cannot fix). 0 dB is the passband level (reference_method), not the median of this '
+                    "range; range_clipped marks an edge moved inward to stay out of the speaker's roll-off."}
 
 
 def propose_peq(ctx, args):
@@ -270,18 +394,37 @@ def propose_peq(ctx, args):
                            "channel's EQ (usually measure each channel separately instead)")
         raise OpsError('invalid_argument', 'channel must be left, right or sub')
     points = _points(record)
-    s = _settings(ctx, args, points)
+    kind = _kind(channel)
+    s = _settings(ctx, args, points, kind)
+    reference = reference_level(points, s['target'], kind)
     policy = ctx.config.policy
+    min_gain, q_min, q_max = policy.min_gain_db, policy.q_min, policy.q_max
+    if ctx.config.worker_mode:
+        limits = audio_config.EQ_LIMITS
+        min_gain = max(min_gain, float(limits['gain'][0]))
+        q_min, q_max = max(q_min, float(limits['q'][0])), min(q_max, float(limits['q'][1]))
     result = propose(points, f_lo=s['f_lo'], f_hi=s['f_hi'], target=s['target'], smoothing=s['smoothing'],
                      tolerance=s['tolerance'], max_filters=s['max_filters'], max_boost=s['max_boost'],
-                     min_gain=policy.min_gain_db, q_min=policy.q_min, q_max=policy.q_max,
-                     fs=ctx.config.room['sample_rate'])
+                     min_gain=min_gain, q_min=q_min, q_max=q_max,
+                     fs=ctx.config.room['sample_rate'], offset=reference['level_db'],
+                     edge_guard=s['range_clipped'])
+    result.update(reference_method=reference['method'], reference_band_hz=reference['band_hz'])
     for item in result['filters']:
         _check_filter(ctx, item, s['max_boost'])
+    if ctx.config.worker_mode:
+        worker_filters(channel, result['filters'])
     saved = proposals(ctx).save({'kind': 'peq', 'channel': channel, 'measurement_id': args['measurement_id'],
                                  'settings': s, **result})
-    return {'proposal_id': saved['id'], 'channel': channel, 'settings': s, **result,
-            'next': 'room_preview_yaml, then room_apply_correction (write-gated, backup first).'}
+    out = {'proposal_id': saved['id'], 'channel': channel, 'settings': s, **result,
+           'next': 'room_preview_yaml, then room_apply_correction (write-gated, backup first).'}
+    if ctx.config.worker_mode:
+        basis = fitting_basis(ctx, record)
+        out['fitting_basis'] = basis
+        out['next'] = ('room_apply_correction: the device worker applies it only after a human approved the '
+                       'exact proposal, as a trial that reverts unless room_confirm_correction is called.'
+                       if basis['ok'] else
+                       'This proposal cannot be applied: ' + basis['why'])
+    return out
 
 
 def _check_filter(ctx, item, max_boost):
@@ -423,6 +566,16 @@ def _fragment(ctx, proposal):
 
 def preview_yaml(ctx, args):
     proposal = proposals(ctx).get(args['proposal_id'])
+    if ctx.config.worker_mode:
+        # No CamillaDSP fragment in worker mode: the worker compiles the graph from its configuration.
+        change = ({'correction': {proposal['channel']: worker_filters(proposal['channel'], proposal['filters'])}}
+                  if proposal.get('kind') == 'peq' else
+                  {'delay_ms': proposal.get('delay_ms'), 'gain_db': proposal.get('gain_db')})
+        return {'proposal_id': args['proposal_id'], 'kind': proposal['kind'], 'yaml': to_yaml(change) + '\n',
+                'unmapped_channels': [],
+                'note': 'Worker mode: this is the change room_apply_correction folds into the accepted worker '
+                        'configuration (correction replaces that channel; alignment becomes the sub trim/delay and '
+                        'one common mains delay). The exact diff is returned by room_apply_correction.'}
     fragment = _fragment(ctx, proposal)
     unmapped = sorted({ch for ch in CHANNELS if ctx.config.channels.get(ch) is None
                        and any(f'_{ch}_' in n for n in fragment['filters'])})
@@ -432,7 +585,295 @@ def preview_yaml(ctx, args):
                     'filters for the channel and appends pipeline steps at the end (output channel indexes).'}
 
 
+# ---- worker mode: the device worker is the only writer -----------------------------------
+def worker_filters(channel, filters):
+    """Proposal filters as the worker's cut-only correction list, or a refusal. Never clamps."""
+    limits = audio_config.EQ_LIMITS
+    freq_max = limits['sub_freq_max'] if channel == 'sub' else limits['freq'][1]
+    if len(filters) > limits['max_filters']:
+        raise SafetyError(f"the worker accepts at most {limits['max_filters']} correction filters per channel",
+                          maximum=limits['max_filters'])
+    out = []
+    for item in filters:
+        freq, q, gain = (item.get(key) for key in ('freq', 'q', 'gain'))
+        if not all(type(v) in (int, float) and math.isfinite(v) for v in (freq, q, gain)):
+            raise SafetyError('proposal filter values must be finite numbers')
+        if gain > 0:
+            raise SafetyError(f'the worker correction is cut-only: gain {gain} dB at {freq} Hz is a boost; propose '
+                              'again with max_boost_db=0', parameter='gain', maximum=0)
+        if not (limits['gain'][0] <= gain and limits['q'][0] <= q <= limits['q'][1]
+                and limits['freq'][0] <= freq <= freq_max):
+            raise SafetyError(f'filter {freq} Hz / Q {q} / {gain} dB is outside the worker correction limits '
+                              f"(gain {limits['gain'][0]}..0 dB, Q {limits['q'][0]}..{limits['q'][1]}, "
+                              f"{limits['freq'][0]}..{freq_max} Hz for {channel})")
+        out.append({'freq': freq, 'q': q, 'gain': gain})
+    return out
+
+
+def _source_records(ctx, record, depth=0):
+    """The measured sweeps behind a history record (averages list their inputs)."""
+    inputs = record.get('inputs')
+    if not isinstance(inputs, list) or not inputs:
+        return [record]
+    if depth >= 3:
+        raise OpsError('unreadable', 'measurement average is nested too deeply')
+    out = []
+    for ident in inputs:
+        out.extend(_source_records(ctx, ctx.history.get(ident), depth + 1))
+    return out
+
+
+def fitting_basis(ctx, record, current=None):
+    """May this measurement be the basis of a NEW correction? ({'ok': bool, 'why': text}).
+
+    A correction replaces the channel's filters, so it must be fitted on the response WITHOUT
+    them. A sweep taken with the correction active shows only the residual; fitting that and
+    replacing the filters would throw the first correction away (and oscillate from run to run).
+    Accepted: worker-run sweeps with correction 'bypassed' or 'none' whose configuration is still
+    the accepted one: the same revision, or the same configuration apart from correction and
+    alignment (so the other channels can be applied one after another).
+    """
+    from . import measure  # late import: measure imports this package's dsp/health
+    if current is None:
+        current = approval.call(ctx, 'audio.config.get')
+    spec, revision = current.get('configuration'), current.get('revision')
+    if not isinstance(spec, dict):
+        return {'ok': False, 'why': 'the device worker did not report its accepted configuration'}
+    basis = measure.worker_basis(spec)
+    for source in _source_records(ctx, record):
+        info = source.get('worker')
+        ident = source.get('id')
+        if not isinstance(info, dict):
+            return {'ok': False, 'why': f'measurement {ident} was not played by the device worker (an import, an '
+                    'average of imports or a legacy measurement), so it is unknown whether the correction was '
+                    'active; measure with measure_sweep in worker mode'}
+        if info.get('correction') not in ('bypassed', 'none'):
+            return {'ok': False, 'why': f'measurement {ident} was taken with the correction filters active: it is '
+                    'a verification measurement. Measure again with bypass_correction=true (the default) and '
+                    'propose from that'}
+        if info.get('config_revision') != revision and info.get('basis_sha256') != basis:
+            return {'ok': False, 'why': f'measurement {ident} was taken at worker configuration revision '
+                    f"{info.get('config_revision')}; the accepted configuration is now revision {revision} with a "
+                    'different layout, crossover or headroom. Measure again'}
+    return {'ok': True, 'why': 'measured without correction filters on the accepted configuration'}
+
+
+def _worker_spec(ctx, proposal, current):
+    """The accepted worker configuration with this proposal folded in. Returns (spec, notes)."""
+    spec = copy.deepcopy(current['configuration'])
+    notes = []
+    if proposal.get('kind') == 'peq':
+        channel = proposal['channel']
+        if channel == 'sub' and spec.get('sub') is None:
+            raise OpsError('invalid_argument', 'the accepted worker configuration routes no sub')
+        correction = spec.setdefault('correction', {'left': [], 'right': [], 'sub': []})
+        correction[channel] = worker_filters(channel, proposal['filters'])
+        return spec, notes
+    if proposal.get('kind') != 'alignment':
+        raise OpsError('unreadable', 'unknown proposal kind')
+    if spec.get('sub') is None:
+        raise OpsError('invalid_argument', 'alignment needs a routed sub: the worker only aligns the sub against '
+                       'the mains (sub trim/delay, one common mains delay)')
+    limits = audio_config.ALIGNMENT_LIMITS
+    delays, gains = proposal.get('delay_ms') or {}, proposal.get('gain_db') or {}
+
+    def mains(values):
+        found = [values[ch] for ch in ('left', 'right') if ch in values]
+        return sum(found) / len(found) if found else None
+
+    existing = spec.get('sub_alignment') or {'trim_db': 0.0, 'delay_ms': 0.0, 'invert': False}
+    sub_alignment = dict(existing)
+    if delays:
+        main_delay, sub_delay = mains(delays), delays.get('sub')
+        if main_delay is None or sub_delay is None:
+            raise OpsError('invalid_argument', 'worker alignment needs delays for the sub and at least one main')
+        shift = min(main_delay, sub_delay)
+        main_delay, sub_delay = round(main_delay - shift, 3), round(sub_delay - shift, 3)
+        for name, value in (('mains', main_delay), ('sub', sub_delay)):
+            if not limits['delay_ms'][0] <= value <= limits['delay_ms'][1]:
+                raise SafetyError(f'{name} delay {value} ms is outside the worker limit '
+                                  f"{limits['delay_ms'][0]}..{limits['delay_ms'][1]} ms")
+        sub_alignment['delay_ms'] = sub_delay
+        spec['mains_delay_ms'] = main_delay
+        if 'left' in delays and 'right' in delays and abs(delays['left'] - delays['right']) > 0.01:
+            notes.append(f"left and right differ by {abs(delays['left'] - delays['right']):.3f} ms; the worker has "
+                         'one common mains delay, so their mean is used and that difference is not corrected')
+    if gains:
+        main_gain, sub_gain = mains(gains), gains.get('sub')
+        if main_gain is None or sub_gain is None:
+            raise OpsError('invalid_argument', 'worker alignment needs level trims for the sub and at least one main')
+        trim = round(sub_gain - main_gain, 2)
+        if not limits['trim_db'][0] <= trim <= limits['trim_db'][1]:
+            raise SafetyError(f'the sub would need {trim} dB relative to the mains; the worker only trims the sub '
+                              f"down ({limits['trim_db'][0]}..0 dB). Lower the sub at its own amplifier or accept "
+                              'the level difference')
+        sub_alignment['trim_db'] = trim
+        if 'left' in gains and 'right' in gains and abs(gains['left'] - gains['right']) > 0.05:
+            notes.append('left and right level trims differ; the worker has no per-main trim, so that difference '
+                         'is not corrected')
+    spec['sub_alignment'] = sub_alignment
+    return spec, notes
+
+
+POLICY_HELP = ('The owner switches agent tuning on in the root-owned tuning policy '
+               f'({approval.POLICY_FILE}: "hardware_apply": true); scripts/check-host-config --tuning checks it.')
+
+
+def _trial_reply(result):
+    trial = result.get('trial')
+    return None if not isinstance(trial, dict) else trial.get('seconds_remaining')
+
+
+def _apply_worker(ctx, args):
+    proposal = proposals(ctx).get(args['proposal_id'])
+    if proposal.get('kind') == 'peq':
+        worker_filters(proposal['channel'], proposal['filters'])   # 1. cut-only, inside the worker limits
+    with ctx.exclusive():
+        current = approval.call(ctx, 'audio.config.get')
+        if not isinstance(current.get('configuration'), dict):
+            raise OpsError('worker_unavailable', 'the device worker did not report its accepted configuration')
+        if current.get('trial') is not None:
+            raise OpsError('trial_pending', 'a configuration trial is pending on the worker: confirm it '
+                           '(room_confirm_correction) or revert it (room_revert_correction) first',
+                           worker_proposal_id=current['trial'].get('proposal_id'),
+                           seconds_remaining=current['trial'].get('seconds_remaining'))
+        if proposal.get('kind') == 'peq':                           # 2. never fit on a corrected response
+            basis = fitting_basis(ctx, ctx.history.get(proposal['measurement_id']), current)
+            if not basis['ok']:
+                raise OpsError('verification_only_measurement', 'this proposal cannot be applied: ' + basis['why'],
+                               measurement_id=proposal['measurement_id'])
+        spec, notes = _worker_spec(ctx, proposal, current)          # 3. accepted configuration + this change
+        if spec == current['configuration']:
+            return {'ok': True, 'status': 'unchanged', 'proposal_id': args['proposal_id'], 'notes': notes,
+                    'note': 'the accepted worker configuration already equals this proposal'}
+        try:                                                        # 4. propose, validate, apply
+            proposed = approval.call(ctx, 'audio.config.propose', {'configuration': spec})
+            identity = proposed['proposal_id']
+            approval.call(ctx, 'audio.config.validate', {'proposal_id': identity})
+        except OpsError as error:
+            raise _worker_refusal(error) from None
+        common = {'proposal_id': args['proposal_id'], 'worker_proposal_id': identity,
+                  'diff': proposed.get('diff'), 'notes': notes}
+        try:
+            result = approval.call(ctx, 'audio.config.apply', {'proposal_id': identity})
+        except OpsError as error:
+            if error.code == 'worker_rejected' and error.details.get('reason') == 'approval_required':
+                line = approval.command('apply', identity)          # 5. the human decides, on the host
+                return {'ok': False, 'status': 'awaiting_human_approval', **common, 'command': line,
+                        'where': approval.WHERE,
+                        'next': 'Show the user the diff and the command. After they ran it, call '
+                                'room_apply_correction again with the same proposal_id. The dashboard Tuning panel '
+                                'shows the same proposal id and diff.'}
+            raise _worker_refusal(error) from None
+    seconds = _trial_reply(result)                                  # 6. applied: a trial unless FILE mode
+    out = {'ok': True, 'status': 'applied', **common, 'config_revision': result.get('revision'),
+           'takes_effect': 'at the next Play (the worker halts playback on apply and compiles the new graph then)',
+           'trial_expires_in_seconds': seconds}
+    if seconds is None:
+        out['next'] = 'Applied without a trial (the worker is not in hardware mode).'
+    else:
+        out['next'] = (f'This is a trial: within {seconds:g} s listen / measure a verification sweep '
+                       '(measure_sweep bypass_correction=false), then room_confirm_correction with '
+                       'worker_proposal_id to keep it or room_revert_correction to undo it. Without a confirm '
+                       'the worker reverts by itself.')
+    return out
+
+
+def _worker_refusal(error):
+    """A worker refusal of a configuration operation as the error the agent should act on."""
+    reason = error.details.get('reason') if error.code == 'worker_rejected' else None
+    if reason in ('hardware_apply_disabled', 'tuning_policy_invalid'):
+        return OpsError('hardware_apply_disabled', 'the device worker does not allow agent-requested hardware '
+                        'changes. ' + POLICY_HELP, reason=reason)
+    if reason == 'trial_pending':
+        return OpsError('trial_pending', 'a configuration trial is pending on the worker: confirm or revert it '
+                        'first (tuning_status shows it)', reason=reason)
+    if reason in ('no_trial_pending', 'nothing_to_revert', 'trial_expired', 'stale_proposal', 'unknown_proposal'):
+        return OpsError(reason, {'no_trial_pending': 'no trial is pending for this proposal id',
+                                 'nothing_to_revert': 'there is nothing to revert for this proposal id',
+                                 'trial_expired': 'the trial window had passed; the worker reverted to the '
+                                                  'earlier configuration',
+                                 'stale_proposal': 'the worker configuration changed since this proposal was made; '
+                                                   'call room_apply_correction again',
+                                 'unknown_proposal': 'the worker does not know this proposal (it restarted or the '
+                                                     'id is wrong); call room_apply_correction again'}[reason],
+                        reason=reason)
+    if reason in ('validation_failed', 'outputs_differ_from_policy', 'invalid_arguments'):
+        return OpsError('config_invalid_for_worker', 'the device worker rejected the proposed configuration',
+                        reason=reason)
+    return error
+
+
+def confirm_correction(ctx, args):
+    """Keep the trial configuration (``audio.config.confirm``). Not an approval: the human approved the apply."""
+    try:
+        result = approval.call(ctx, 'audio.config.confirm', {'proposal_id': args['proposal_id']})
+    except OpsError as error:
+        raise _worker_refusal(error) from None
+    return {'ok': True, 'status': 'confirmed', 'worker_proposal_id': args['proposal_id'],
+            'config_revision': result.get('revision'),
+            'note': 'The correction is now the accepted configuration. room_revert_correction with the same id '
+                    'still returns to the configuration before it (once).'}
+
+
+def revert_correction(ctx, args):
+    """Return to the configuration before the last apply (``audio.config.revert``). Needs no approval."""
+    try:
+        result = approval.call(ctx, 'audio.config.revert', {'proposal_id': args['proposal_id']})
+    except OpsError as error:
+        raise _worker_refusal(error) from None
+    return {'ok': True, 'status': 'reverted', 'worker_proposal_id': args['proposal_id'],
+            'config_revision': result.get('revision'),
+            'note': 'The worker is back on the earlier configuration (playback was halted; it loads at the next '
+                    'Play). Applying the reverted correction again needs a new human approval.'}
+
+
+def tuning_status(ctx, _args=None):
+    """What an agent may change now, what is on trial and what waits for a human."""
+    try:
+        granted = approval.grants(ctx)
+    except Exception:  # noqa: BLE001 - display only
+        granted = []
+    if not ctx.config.worker_mode:
+        return {'mode': 'legacy', 'approval_requirement': 'root-held-record',
+                'grants': granted, 'dsp_write_allowed': any(g['action'] == 'dsp' for g in granted),
+                'measurement_allowed': any(g['action'] == 'measure' for g in granted),
+                'trial': dsp.trial_view(ctx),
+                'commands': {'dsp': approval.command('dsp'), 'measure': approval.command('measure')},
+                'where': approval.WHERE,
+                'note': 'Legacy mode: this server checks the approval records itself before any CamillaDSP '
+                        'websocket write or audible measurement.'}
+    current = approval.call(ctx, 'audio.config.get')
+    pending = [{'worker_proposal_id': item.get('proposal_id'), 'diff': item.get('diff'),
+                'approved': any(g['action'] == 'apply' and g.get('proposal_id') == item.get('proposal_id')
+                                for g in granted),
+                'command': approval.command('apply', str(item.get('proposal_id')))}
+               for item in current.get('pending') or [] if isinstance(item, dict)]
+    try:
+        measurement = approval.call(ctx, 'audio.measure.status')
+    except OpsError as error:
+        measurement = {'error': error.payload()}
+    return {'mode': 'worker', 'config_revision': current.get('revision'),
+            'hardware_apply_available': bool(current.get('hardware_apply_available')),
+            'measurement_available': bool(current.get('measurement_available')),
+            'tuning_policy_status': current.get('tuning_policy_status'),
+            'approval_requirement': current.get('approval_requirement'),
+            # The protection the next Play compiles with (root policy; null = policy unusable).
+            'protection': current.get('protection'),
+            'trial': current.get('trial'), 'pending_approvals': pending,
+            'measurement': measurement,
+            # Read from the host approvals directory for display. The worker decides from its own
+            # read-only mount and its use ledger; a record listed here may already be used up.
+            'grants': granted,
+            'commands': {'measure': approval.command('measure')}, 'where': approval.WHERE,
+            'policy_help': POLICY_HELP,
+            'note': 'The device worker enforces all of this; nothing here can be changed by a tool argument. '
+                    'room_confirm_correction is not an approval: it only keeps a change a human already approved.'}
+
+
 def apply(ctx, args):
+    if ctx.config.worker_mode:
+        return _apply_worker(ctx, args)
     proposal = proposals(ctx).get(args['proposal_id'])
     policy = ctx.config.policy
     if proposal.get('kind') == 'peq':
@@ -444,7 +885,7 @@ def apply(ctx, args):
             raise SafetyError('proposal has more filters than allowed')
 
         def mutate(config):
-            index = dsp.channel_index(ctx, channel)
+            index = dsp.channel_index(ctx, channel, config)
             old = [n for n in (config.get('filters') or {}) if n.startswith(f'{RC_PREFIX}{channel}_')]
             dsp.remove_filters(config, old)
             names = []
@@ -464,17 +905,18 @@ def apply(ctx, args):
             for ch, value in delays.items():
                 name = f'{dsp.OPS_PREFIX}{ch}_delay'
                 filters[name] = {'type': 'Delay', 'parameters': {'delay': value, 'unit': 'ms', 'subsample': False}}
-                dsp.ensure_in_pipeline(config, name, dsp.channel_index(ctx, ch))
+                dsp.ensure_in_pipeline(config, name, dsp.channel_index(ctx, ch, config))
                 names.append(name)
             for ch, value in gains.items():
                 name = f'{dsp.OPS_PREFIX}{ch}_gain'
                 filters[name] = {'type': 'Gain', 'parameters': {'gain': value, 'inverted': False, 'scale': 'dB'}}
-                dsp.ensure_in_pipeline(config, name, dsp.channel_index(ctx, ch))
+                dsp.ensure_in_pipeline(config, name, dsp.channel_index(ctx, ch, config))
                 names.append(name)
             return names
     else:
         raise OpsError('unreadable', 'unknown proposal kind')
     result = dsp.apply_config(ctx, 'room_apply_correction', f"room correction {args['proposal_id']}", mutate)
     result['proposal_id'] = args['proposal_id']
-    result['next'] = 'Re-measure the same positions; if worse, dsp_restore_backup with backup_id.'
+    result['next'] = ('Re-measure the same positions, then dsp_confirm_change to keep it; if worse, '
+                      'dsp_restore_backup with backup_id (or let the trial expire).')
     return result

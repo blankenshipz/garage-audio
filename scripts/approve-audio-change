@@ -1,0 +1,223 @@
+#!/usr/bin/python3 -I
+"""Record a human approval for one audio change. Run by a person, as root, on the audio host.
+
+Standard library only, no network, no Docker. The device worker acts on an agent's
+request only when a matching record written by this command exists (and the root-owned
+tuning policy allows it). Agents cannot write these records: the directory is root-owned.
+
+  sudo scripts/approve-audio-change apply <proposal_id> [--minutes 10]
+      Approve ONE hardware apply of exactly this proposal. One use, at most 15 minutes.
+  sudo scripts/approve-audio-change measure [--minutes 30] [--max-dbfs -18]
+      Approve audible measurement sweeps up to this level. At most 30 minutes, 200 runs.
+  sudo scripts/approve-audio-change dsp [--minutes 30]
+      Approve a DSP write session on the legacy (non-Docker) websocket path.
+  sudo scripts/approve-audio-change revoke
+      Delete every record now.
+  sudo scripts/approve-audio-change list
+      Show the records that are currently valid.
+
+Records are written to /var/lib/garage-audio/approvals (created root:root 0755; files
+0644). They are not secrets. Expired records are pruned on every run.
+
+This command refuses to run unless it is root AND this script, the library it imports
+and every directory above them are root-owned and not group/other writable. Otherwise
+whoever can edit those files would run code as root through your sudo. Run it from a
+root-owned release tree, not from a working checkout owned by the agent's user.
+
+Exit status: 0 done, 1 refused or failed, 2 usage error.
+"""
+import argparse
+import os
+from pathlib import Path
+import stat
+import sys
+import time
+
+sys.dont_write_bytecode = True
+SCRIPT = Path(__file__).resolve()
+ROOT = SCRIPT.parents[1]
+LIBRARY = ('garage_audio', 'garage_audio/__init__.py', 'garage_audio/host_config.py',
+           'garage_audio/audio_tuning.py', 'garage_audio/__pycache__')
+COMPARE = ('Compare this id with the one on the dashboard Tuning panel, '
+           'not with what the agent told you.')
+
+
+def untrusted_source(paths, uids=(0,), top='/'):
+    """Paths (files, and every directory from each up to ``top``) that someone other than
+    ``uids`` owns or that are group/other writable or symlinks. Missing paths are skipped;
+    an empty list means the source can be trusted."""
+    top, seen, bad = Path(top), set(), []
+    for path in paths:
+        path = Path(path)
+        chain = [path]
+        for parent in path.parents:
+            chain.append(parent)
+            if parent == top:
+                break
+        for item in chain:
+            if item in seen:
+                continue
+            seen.add(item)
+            try:
+                info = item.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                bad.append(str(item))
+                continue
+            if stat.S_ISLNK(info.st_mode) or info.st_uid not in uids or info.st_mode & 0o022:
+                bad.append(str(item))
+    return sorted(bad)
+
+
+def load_library(check=True):
+    if check:
+        bad = untrusted_source([SCRIPT, *(ROOT / name for name in LIBRARY)])
+        if bad:
+            raise PermissionError('refusing to run as root from files a non-root user can change:\n  '
+                                  + '\n  '.join(bad)
+                                  + '\nInstall a root-owned copy of the release (root:root, no group/other '
+                                    'write, on every directory above it too) and run it from there.')
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from garage_audio import audio_tuning
+    return audio_tuning
+
+
+def ensure_directory(directory, owner_uid):
+    directory = Path(directory)
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        directory.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        directory.mkdir(mode=0o755)
+        os.chmod(directory, 0o755)
+        return
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != owner_uid or info.st_mode & 0o022:
+        raise PermissionError(f'{directory}: must be a real directory, root-owned, not group/other '
+                              'writable (expected root:root 0755); fix or remove it first')
+
+
+def record_files(tuning, directory):
+    try:
+        names = sorted(os.listdir(directory))
+    except FileNotFoundError:
+        return []
+    return [name for name in names
+            if tuning.RECORD_NAME.fullmatch(name) or (name.startswith('.') and name.endswith('.tmp'))]
+
+
+def prune(tuning, directory, owner_uid, everything=False):
+    """Delete records that are not valid right now (or all of them). Returns the count."""
+    valid = set() if everything else {tuning.record_name(record) for record in
+                                      tuning.Approvals(directory, owner_uid=owner_uid).records()}
+    removed = 0
+    for name in record_files(tuning, directory):
+        if name in valid:
+            continue
+        try:
+            os.unlink(Path(directory) / name)
+            removed += 1
+        except FileNotFoundError:
+            pass
+    if removed:
+        tuning._sync_directory(directory)
+    return removed
+
+
+def stamp(seconds):
+    return time.strftime('%Y-%m-%d %H:%M:%S %Z', time.localtime(seconds))
+
+
+def describe(record):
+    extra = ''
+    if record['action'] == 'apply':
+        extra = f"  proposal {record['proposal_id']}"
+    elif record['action'] == 'measure':
+        extra = f"  up to {record['max_level_dbfs']:g} dBFS"
+    return f"{record['action']:<8}expires {stamp(record['expires'])}  nonce {record['nonce']}{extra}"
+
+
+def policy_for(tuning, path, owner_uid, switch):
+    """The host tuning policy, with a note when the switch this approval needs is off."""
+    policy = tuning.load_tuning(path, owner_uid=owner_uid)
+    if not policy[switch]:
+        state = 'does not exist' if policy['status'] == 'absent' else f'has "{switch}": false'
+        print(f'note: the tuning policy {path} {state}; the worker will refuse until root sets '
+              f'"{switch}": true there. This approval alone enables nothing.')
+    return policy
+
+
+def parser():
+    top = argparse.ArgumentParser(prog='approve-audio-change', description=__doc__.split('\n\n')[0])
+    commands = top.add_subparsers(dest='command', required=True)
+    apply = commands.add_parser('apply', help='approve one hardware apply of one proposal')
+    apply.add_argument('proposal_id', help='the full 64-character id shown on the dashboard Tuning panel')
+    apply.add_argument('--minutes', type=float, default=10.0, help='validity, at most 15 (default 10)')
+    measure = commands.add_parser('measure', help='approve audible measurement sweeps for a while')
+    measure.add_argument('--minutes', type=float, default=30.0, help='validity, at most 30 (default 30)')
+    measure.add_argument('--max-dbfs', type=float, default=None,
+                         help='highest stimulus level; default -18 or the policy cap if that is lower')
+    dsp = commands.add_parser('dsp', help='approve a DSP write session on the legacy websocket path')
+    dsp.add_argument('--minutes', type=float, default=30.0, help='validity, at most 30 (default 30)')
+    commands.add_parser('revoke', help='delete every approval record now')
+    commands.add_parser('list', help='show the currently valid records')
+    return top
+
+
+def run(tuning, args, directory, policy, owner_uid):
+    if args.command == 'list':
+        records = tuning.Approvals(directory, owner_uid=owner_uid).records()
+        for record in records:
+            print(describe(record))
+        print(f'{len(records)} valid record(s) in {directory}. Use counts are kept by the worker: '
+              'an apply record shown here may already be used.')
+        return 0
+    if args.command == 'revoke':
+        print(f'revoked: {prune(tuning, directory, owner_uid, everything=True)} record(s) deleted from {directory}')
+        return 0
+    if args.command == 'apply':
+        proposal = args.proposal_id.strip()
+        if not tuning.PROPOSAL_ID.fullmatch(proposal):
+            raise ValueError('proposal_id: the full id is 64 lower-case hex characters; copy it from '
+                             'the dashboard Tuning panel')
+        policy_for(tuning, policy, owner_uid, 'hardware_apply')
+        record = tuning.new_record('apply', args.minutes, proposal_id=proposal)
+    elif args.command == 'measure':
+        cap = policy_for(tuning, policy, owner_uid, 'measurement')['measurement_max_dbfs']
+        level = min(-18.0, cap) if args.max_dbfs is None else args.max_dbfs
+        if not level <= cap:
+            raise ValueError(f'--max-dbfs: at most {cap:g} (measurement_max_dbfs in the tuning policy)')
+        record = tuning.new_record('measure', args.minutes, max_level_dbfs=level)
+    else:
+        record = tuning.new_record('dsp', args.minutes)
+    ensure_directory(directory, owner_uid)
+    prune(tuning, directory, owner_uid)
+    tuning.write_record(directory, record, owner_uid=owner_uid)
+    print('approved: ' + describe(record))
+    if record['action'] == 'apply':
+        print(f"one use, for proposal id:\n  {record['proposal_id']}")
+        print(COMPARE)
+    print('To withdraw every approval now: sudo scripts/approve-audio-change revoke')
+    return 0
+
+
+def main(argv=None, directory=None, policy=None, owner_uid=0, check_source=True):
+    """``directory``, ``policy``, ``owner_uid`` and ``check_source`` exist for tests only;
+    no command-line option or environment variable reaches them."""
+    args = parser().parse_args(argv)
+    if os.geteuid() != 0:
+        print('approve-audio-change: must be run as root by a person (sudo). An approval is a '
+              'root-written record; nothing else can create one.', file=sys.stderr)
+        return 1
+    try:
+        tuning = load_library(check_source)
+        return run(tuning, args, Path(directory or tuning.HOST_APPROVALS),
+                   Path(policy or tuning.HOST_TUNING_POLICY), owner_uid)
+    except (ValueError, OSError) as error:
+        print(f'approve-audio-change: refused: {error}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

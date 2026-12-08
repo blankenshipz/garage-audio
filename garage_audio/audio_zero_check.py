@@ -8,7 +8,7 @@ from pathlib import Path
 from .audio_boot_wait import network_valid
 
 def main():
-    from .audio_device import DeviceLease,hardware_graph
+    from .audio_device import DeviceLease,hardware_graph,with_limiter
     from .audio_container import line_graph
     from camilladsp import CamillaClient
     import yaml
@@ -17,7 +17,7 @@ def main():
     root=Path('/evidence');root.mkdir(exist_ok=True)
     lease=DeviceLease();dsp=None;stop=threading.Event();phase='config'
     try:
-        graph=hardware_graph(line_graph('/not-used-provider-pcm'),lease.verify())
+        graph=hardware_graph(with_limiter(line_graph('/not-used-provider-pcm')),lease.verify())
         path=root/'zero-preflight.yaml';path.write_text(yaml.safe_dump(graph))
         env=dict(os.environ,GARAGE_AUDIO_PARENT_PID=str(os.getpid()),LD_LIBRARY_PATH='/opt/garage-audio/dsp/lib')
         phase='dsp_spawn'

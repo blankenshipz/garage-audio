@@ -28,8 +28,13 @@ TESTS = (
     'audio_transport_socket.py',
     'audio_capture_failure.py',
     'audio_guard_heartbeat.py',
+    'audio_config_protection.py',
+    'audio_config_hardware_apply.py',
     'audio_device_identity.py',
     'host_config_pins.py',
+    'audio_tuning.py',
+    'measurement_stimulus.py',
+    'audio_measure.py',
     'dashboard_packaging.py',
     'ops_mcp_tools.py',
     'ops_mcp_config.py',
@@ -39,6 +44,7 @@ TESTS = (
     'ops_mcp_dsp.py',
     'ops_mcp_music.py',
     'ops_mcp_room.py',
+    'ops_mcp_worker.py',
 )
 # Variables that switch the live checks on. Never pass them through.
 LIVE_VARIABLES = ('GARAGE_TEST_HOST', 'GARAGE_TEST_REMOTE_STATE', 'GARAGE_TEST_LAN_IP',
