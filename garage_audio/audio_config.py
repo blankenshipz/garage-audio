@@ -333,6 +333,10 @@ class Configurations:
                 'physically_verified': False,
                 'hardware_apply_available': bool(policy and policy['hardware_apply'] is True),
                 'tuning_policy_status': 'not_applicable' if mode != 'hardware' else policy['status'] if policy else 'invalid',
+                # Display only (dashboard Tuning panel): the measurement switch and the protection
+                # the next Play compiles with. None = policy unusable, Play is refused.
+                'measurement_available': bool(policy and policy['measurement'] is True),
+                'protection': DEFAULT_PROTECTION if mode != 'hardware' else policy['protection'] if policy else None,
                 'approval_requirement': APPROVAL_REQUIREMENT.get(mode, 'unavailable'),
                 'trial': None if trial is None else {
                     'proposal_id': trial['proposal_id'],

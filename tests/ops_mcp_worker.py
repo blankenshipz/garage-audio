@@ -305,6 +305,8 @@ class ApplyFlow(unittest.TestCase):
         self.assertEqual(status['pending_approvals'][0]['worker_proposal_id'], identity)
         self.assertEqual(status['pending_approvals'][0]['command'], first['command'])
         self.assertIsNone(status['trial'])
+        self.assertIs(status['measurement_available'], True)
+        self.assertEqual(status['protection']['limiter_db'], -1.0)   # the worker's active protection, read-only
 
         worker.approve(identity)                                   # the human ran the command
         done = call(h, 'room_apply_correction', proposal_id=proposed['proposal_id'])

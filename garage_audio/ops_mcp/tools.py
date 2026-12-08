@@ -214,7 +214,9 @@ TOOLS = [
          'bass shelf). Returns the deviation curve and worst deviations.',
          obj(CORRECTION, ['measurement_id']), room.compare_to_target),
     Tool('room_propose_peq', LOCAL, 'Propose cut-biased PEQ filters for a measurement (bounded boost, filter count and '
-         'range). Stored as a proposal; does not change DSP.',
+         'range). Stored as a proposal; does not change DSP. Worker mode: fitted inside the worker limits (cut-only, '
+         'at most 6 filters per channel, gain -12..0 dB, Q 0.5-10, 20-1000 Hz, sub up to 300 Hz); a max_boost_db '
+         'above 0 or more than 6 filters is refused there.',
          obj({**CORRECTION, 'channel': CHANNEL, 'max_filters': {'type': 'integer', 'minimum': 1, 'maximum': 10},
               'max_boost_db': {'type': 'number', 'minimum': 0, 'maximum': 6}}, ['measurement_id']), room.propose_peq),
     Tool('room_propose_alignment', LOCAL, 'Propose mains+sub delay and level alignment from measure_sweep results '
@@ -231,6 +233,7 @@ TOOLS = [
          'status "awaiting_human_approval" with the worker proposal id, the diff and the exact '
          'approve-audio-change command for the user; call it again after they ran it. On success the change is '
          'a trial (trial_expires_in_seconds) that the worker reverts unless room_confirm_correction is called. '
+         'Apply, revert and trial expiry all stop playback; the user presses Play again. '
          'Legacy mode: writes to CamillaDSP (needs a human "dsp" approval record; re-validated; backup first; '
          'replaces earlier ops_rc_* filters for that channel; keep it with dsp_confirm_change).',
          obj({'proposal_id': ID}, ['proposal_id']), room.apply),
@@ -243,9 +246,10 @@ TOOLS = [
          'and the earlier configuration loads at the next Play.',
          obj({'proposal_id': WORKER_ID}, ['proposal_id']), room.revert_correction),
     Tool('tuning_status', READ, 'What may be changed now and what waits for a human: mode (worker/legacy), whether '
-         'the root policy allows hardware apply, the configuration trial and its remaining time, proposals '
-         'awaiting human approval with the exact approve-audio-change command, valid approval grants, and the '
-         'running measurement.', obj(), room.tuning_status),
+         'the root policy allows hardware apply and worker-run measurement, the active protection (limiter, '
+         'high-passes), the configuration trial and its remaining time, proposals awaiting human approval with '
+         'the exact approve-audio-change command, valid approval grants, and the running measurement. The '
+         'dashboard Tuning panel shows the same proposal ids to the human.', obj(), room.tuning_status),
     # 6 Room model and measurement plan ---------------------------------------------
     Tool('room_profile_get', READ, 'The stored room profile (dimensions, speakers, listening positions, seating, '
          'obstacles, notes; metres) and which fields are still missing.', obj(), room_model.get_profile),
@@ -265,7 +269,10 @@ TOOLS = [
          obj(PLAN), measure_session.plan_tool),
     # 7 Measurement ------------------------------------------------------------------
     Tool('measure_status', READ, 'Measurement readiness: measurement extra installed, backend, player/recorder '
-         'configured, channels, loopback/timing reference, level limits, confirmed levels, running measurement.',
+         'configured, channels, loopback/timing reference, level limits, confirmed levels, running measurement. '
+         'Also the microphone (measurement.mic): kind (usb_calibrated / interface_input), capture_channels and '
+         'mic_channel, the calibration active per orientation (0 / 90 degrees), whether SPL is estimated '
+         '(spl_basis) and, when a required calibration is missing, the next tool to call.',
          obj(), measure.status),
     Tool('measure_list_devices', READ, 'List capture devices via the configured read-only commands (e.g. arecord -l, '
          'pw-record --list-targets).', obj(), measure.list_devices),
@@ -274,7 +281,8 @@ TOOLS = [
          'contents), path (a file name inside the operator-configured measurement.calibration.import_dir; nothing '
          'else on the server is readable), or calibration_id + orientation (activate a stored calibration). A '
          'calibration with a known orientation becomes the active one for it (activate=false to only store it) and '
-         'is then applied automatically to measurements with the mic in that orientation.',
+         'is then applied automatically to measurements with the mic in that orientation. A UMIK-style mic has '
+         'two files (0 and 90 degrees): import both and measure with the one matching how the mic points.',
          obj({'text': {'type': 'string', 'minLength': 1, 'maxLength': 262144},
               'path': {'type': 'string', 'minLength': 1, 'maxLength': 255},
               'calibration_id': ID,
@@ -317,7 +325,11 @@ TOOLS = [
          'confirmed level expires (limits.level_ttl_seconds) and is bound to the main volume, mute, routing, '
          'capture device and calibration_id (default: the session\'s). Tell the user first. Consent is a '
          'human approval record, not an argument: without one the call returns approval_required with the '
-         'approve-audio-change command for the user.',
+         'approve-audio-change command for the user. A usb_calibrated microphone is refused with '
+         'calibration_required until the calibration file for the mic orientation in use is installed (see '
+         'measure_calibration_status; a session started without one must be restarted with '
+         'measure_session_start replace=true). With an SPL estimate the steps stop at measurement.mic.max_spl_db '
+         '(reason max_spl); that estimate is nominal_unverified, not a calibrated sound level.',
          obj({'channel': MCHANNEL, 'session_id': ID,
               'start_level_dbfs': {'type': 'number', 'minimum': -90, 'maximum': 0},
               'calibration_id': ID}, ['channel']),
@@ -328,7 +340,10 @@ TOOLS = [
          'is a human approval record, not an argument (approval_required names the command). Worker mode: the '
          'device worker plays the sweep; bypass_correction=true (default) measures without the correction '
          'filters and is the only valid basis for a new correction, false measures the corrected system for '
-         'verification.',
+         'verification. A usb_calibrated microphone is refused with calibration_required without the '
+         'calibration for its orientation. Stored points are relative dB; exports are shifted to estimated SPL '
+         'only when an SPL basis exists (nominal_unverified). A USB mic and the DAC run on separate clocks: '
+         'magnitude is valid, phase and timing are low confidence.',
          obj({'channel': MCHANNEL, 'session_id': ID, 'bypass_correction': {'type': 'boolean'},
               'level_dbfs': {'type': 'number', 'minimum': -90, 'maximum': 0},
               'freq_min_hz': {'type': 'number', 'minimum': 5, 'maximum': 24000},

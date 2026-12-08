@@ -85,6 +85,16 @@ class LimitsTests(unittest.TestCase):
         self.assertEqual(values, [EQ_LIMITS['max_filters'], *EQ_LIMITS['gain'], *EQ_LIMITS['q'],
                                   *EQ_LIMITS['freq'], EQ_LIMITS['sub_freq_max']])
 
+    def test_web_refusal_codes_exist(self):
+        # The dashboard explains worker refusals by code; a code the dashboard service never sends is dead text.
+        from garage_audio import audio_public
+        text = (ROOT / 'web/audio-config.js').read_text()
+        block = re.search(r'export const REFUSALS=\{(.*?)\};', text, re.S)
+        self.assertIsNotNone(block, 'web/audio-config.js REFUSALS literal changed shape')
+        codes = set(re.findall(r'^  ([a-z_]+):', block.group(1), re.M))
+        self.assertIn('approval_required', codes)
+        self.assertLessEqual(codes, set(audio_public.REJECTION_REASONS.values()))
+
     def test_new_keys_bounds_and_sub_requirement(self):
         validate_spec(full())
         for key, value in (('crossover', {'mains_highpass_hz': 80, 'sub_lowpass_hz': 80}),

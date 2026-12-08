@@ -5,6 +5,8 @@ export class ApiError extends Error {
     super(error?.message || 'The service could not complete this request.');
     this.code = error?.code || 'connection_unavailable';
     this.requirements = Array.isArray(error?.requirements) ? error.requirements : [];
+    // Optional whitelisted worker refusal code (never worker text), e.g. 'approval_required'.
+    this.reason = typeof error?.reason === 'string' ? error.reason : null;
     this.status = status;
   }
 }

@@ -5,7 +5,7 @@
   "base_ma_image": "sha256:28023f8c0d96ca2496391f3218a6d70d7ef3ba84db846b3a3f3cd9ce7ef8aedc",
   "files": {
     "Dockerfile.audio": "1ecdd7a62681a865e53ba0b088f78f59460f482690abf1b2b3d8a813afb48c62",
-    "Dockerfile.audio.cached": "c835cbea77c1a6509e851a3219f2dfa18e6fc2f7328f08ebc0373f4ff76fd04e",
+    "Dockerfile.audio.cached": "930c40fb11775f435360b9b9a28da10a9182932d5094e0b2a076f6f8a7c183c6",
     "Dockerfile.ma": "5146591946adda8dadde88ca4b3505d55f68f441511096946a169afc26be86f0",
     "compose.audio-boot.yaml": "8d39085a619dadaba5431430405fe93b565d12221b2f88800d07a08753f996ff",
     "compose.audio-hardware.yaml": "17421cac94b9398deae4595b0afae2b2463701045a495cdddd3665ed10cd15df",

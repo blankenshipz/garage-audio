@@ -855,8 +855,11 @@ def tuning_status(ctx, _args=None):
         measurement = {'error': error.payload()}
     return {'mode': 'worker', 'config_revision': current.get('revision'),
             'hardware_apply_available': bool(current.get('hardware_apply_available')),
+            'measurement_available': bool(current.get('measurement_available')),
             'tuning_policy_status': current.get('tuning_policy_status'),
             'approval_requirement': current.get('approval_requirement'),
+            # The protection the next Play compiles with (root policy; null = policy unusable).
+            'protection': current.get('protection'),
             'trial': current.get('trial'), 'pending_approvals': pending,
             'measurement': measurement,
             # Read from the host approvals directory for display. The worker decides from its own

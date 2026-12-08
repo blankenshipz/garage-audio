@@ -234,6 +234,8 @@ class FakeWorker:
             'hardware_apply_available': self.mode == 'hardware' and self.hardware_apply,
             'tuning_policy_status': self.policy_status if self.mode == 'hardware' else 'not_applicable',
             'approval_requirement': 'root-held-record' if self.mode == 'hardware' else 'none-file-only',
+            'measurement_available': self.mode == 'hardware' and self.measurement,
+            'protection': {'limiter_db': -1.0, 'soft_clip': False, 'mains_highpass_hz': None, 'sub_highpass_hz': 20.0},
             'trial': self.trial, 'pending': pending[-4:]})
 
     def _revert(self):

@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from garage_audio import audio_container, audio_public, audio_tuning
 from garage_audio.audio_config import (AUDIT_NAME, DEFAULT, MAX_PENDING, MAX_PROPOSALS, OPERATION_SCHEMAS,
-                                       SCHEMAS, Configurations, compile_graph)
+                                       DEFAULT_PROTECTION, SCHEMAS, Configurations, compile_graph)
 from garage_audio.audio_container import Worker
 from garage_audio.audio_device import hardware_graph
 
@@ -124,6 +124,19 @@ class HardwareApply(unittest.TestCase):
 
     def test_play_cap_is_unchanged(self):
         self.assertEqual(audio_container.MAX_PLAY, 4 * 3600)
+
+    def test_readback_shows_switches_and_active_protection(self):
+        # What the dashboard Tuning panel displays; display only, nothing is decided from it.
+        state = self.store.execute('audio.config.get', {})
+        self.assertEqual((state['measurement_available'], state['protection']), (False, DEFAULT_PROTECTION))
+        protection = {'limiter_db': -3.0, 'soft_clip': True, 'mains_highpass_hz': 60.0, 'sub_highpass_hz': None}
+        self.policy(measurement=True, protection=protection)
+        state = self.store.execute('audio.config.get', {})
+        self.assertEqual((state['measurement_available'], state['hardware_apply_available']), (True, False))
+        self.assertEqual(state['protection'], protection)
+        self.policy(measurement=True, surprise=1)  # unusable policy: no switch on, no protection claimed
+        state = self.store.execute('audio.config.get', {})
+        self.assertEqual((state['measurement_available'], state['protection']), (False, None))
 
     # --- gate 1: the root policy switch -------------------------------------------------
 
@@ -590,6 +603,7 @@ class HardwareApply(unittest.TestCase):
             result = store.execute('audio.config.apply', args)
             self.assertEqual((result['revision'], result['trial'], result['hardware_apply_available']), (1, None, False))
             self.assertEqual(result['tuning_policy_status'], 'not_applicable')
+            self.assertEqual((result['measurement_available'], result['protection']), (False, DEFAULT_PROTECTION))
             self.assertNotIn('trial', json.loads(store.path.read_text()))
             self.assertIs(store.expire_trial(), False)
             with self.assertRaisesRegex(ValueError, 'no trial pending'): store.execute('audio.config.confirm', args)
