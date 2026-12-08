@@ -72,6 +72,8 @@ class Worker:
         if (qualification_policy or qualification_store) and mode not in ('scalar', 'standby'):
             raise PermissionError('qualification cannot be bypassed by changing audio mode')
         self.outputs = [3, 4]
+        from .audio_tuning import TUNING_POLICY
+        self.tuning_policy = TUNING_POLICY  # root-owned, read-only mount; absent = defaults
         if mode == 'hardware':
             from .audio_device import load_policy
             self.outputs = list(load_policy('/device-policy.json')['outputs'])
@@ -242,9 +244,21 @@ class Worker:
         graph = line_graph(output)
         loaded_configuration = None
         if self.mode in ('file', 'hardware'):
-            from .audio_config import compile_graph
+            from .audio_config import DEFAULT_PROTECTION, compile_graph
+            protection = DEFAULT_PROTECTION  # FILE mode: no root policy, default protection
+            if self.mode == 'hardware':
+                # Re-read on every start. A present but unusable policy refuses playback:
+                # it must never silently drop an owner-set protective high-pass.
+                from .audio_tuning import load_tuning
+                try:
+                    protection = load_tuning(self.tuning_policy)['protection']
+                except (PermissionError, ValueError, OSError):
+                    self.startup_failed = 'tuning_policy_invalid'
+                    self.halt('tuning_policy_invalid')
+                    self.startup_failed = 'tuning_policy_invalid'  # survives the caller's generic halt
+                    raise PermissionError('tuning_policy_invalid') from None
             with self.configurations.lock:
-                graph = compile_graph(self.configurations.state['configuration'], output)
+                graph = compile_graph(self.configurations.state['configuration'], output, protection)
                 loaded_configuration = dict(self.configurations.state['configuration'])
         if self.mode == 'hardware':
             from .audio_device import DeviceLease, hardware_graph

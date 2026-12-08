@@ -17,7 +17,7 @@ def corrected():
 
 class TransactionTests(unittest.TestCase):
     def test_invalid_correction_rejected(self):
-        for field, value in [('gain', .1), ('gain', -7), ('gain', True),
+        for field, value in [('gain', .1), ('gain', -12.1), ('gain', True),
                              ('freq', float('nan')), ('freq', 1001), ('q', 11)]:
             spec = corrected(); spec['correction']['left'][0][field] = value
             with self.subTest(field=field, value=value), self.assertRaises(ValueError): validate_spec(spec)

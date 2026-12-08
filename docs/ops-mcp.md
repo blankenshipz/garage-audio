@@ -84,7 +84,7 @@ keys, wrong types and out-of-range values stop startup.
 | `music_assistant.token_file` | none | MA long-lived token file |
 | `music_assistant.players` | `[]` | If non-empty, only these player ids may be controlled |
 | `camilladsp.host` / `.port` | `127.0.0.1` / `1234` | CamillaDSP websocket |
-| `camilladsp.channels` | unset | Pipeline channel index for `left`, `right` and `sub` |
+| `camilladsp.channels` | unset | 0-based pipeline output index for `left`, `right` and `sub`. The worker-compiled graph routes interface outputs 3/4/5, so the indexes are 2/3/4. An index that is not a destination of the live `route` mixer is refused (`channel_not_routed`) |
 | `camilladsp.backup_retention` | `50` | Number of DSP backups kept (5 to 1000) |
 | `room_correction.*` | see the [workflow](ops-mcp-room-correction.md) | Proposal bounds and smoothing |
 | `measurement.*` | see [measurement](ops-mcp-measurement.md#configuration) | Player/recorder argv, channels, loopback, measurement limits (tighten-only), REW backend |

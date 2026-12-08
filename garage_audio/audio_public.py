@@ -75,8 +75,8 @@ def _status(result):
                 any(type(v) is not int or not 1 <= v <= 12 for v in outputs) or len(set(outputs)) != len(outputs)):
             raise ValueError('Invalid output map')
     if 'headroom_db' in result and (type(result['headroom_db']) not in (int,float) or
-            not math.isfinite(result['headroom_db']) or not -60 <= result['headroom_db'] <= -6 or
-            (result['device_mode'] != 'file' and result['headroom_db'] != -6)):
+            not math.isfinite(result['headroom_db']) or not -60 <= result['headroom_db'] <= -6):
+        # Hardware may run any accepted headroom in the same -60..-6 range the worker enforces.
         raise ValueError('Unexpected headroom')
     for field in ('segment','watchdog_seconds','deadline_remaining'):
         if field in result and (type(result[field]) not in (int,float) or not math.isfinite(result[field]) or not 0<=result[field]<=86400):

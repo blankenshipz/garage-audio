@@ -15,10 +15,10 @@ suite = unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:]) if len(sys.a
 result = unittest.TextTestRunner(verbosity=2).run(suite)
 if not result.wasSuccessful():
     raise SystemExit(1)
-from garage_audio.audio_device import hardware_graph
+from garage_audio.audio_device import hardware_graph, with_limiter
 from garage_audio.audio_container import line_graph
 import yaml
-graph = hardware_graph(line_graph('/not-used.f32'), 'hw:CARD=UMC1820,DEV=0')
+graph = hardware_graph(with_limiter(line_graph('/not-used.f32')), 'hw:CARD=UMC1820,DEV=0')
 text = yaml.safe_dump(graph)
 config = Path('/tmp/umc-validate-only.yaml')
 config.write_text(text)

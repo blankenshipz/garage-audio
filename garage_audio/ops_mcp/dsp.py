@@ -15,11 +15,26 @@ NAME_PATTERN = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 OPS_PREFIX = 'ops_'
 
 
-def channel_index(ctx, channel):
+def channel_index(ctx, channel, config=None):
+    """Pipeline output index for ``channel``.
+
+    With the live ``config``: when it has the worker-compiled ``route`` mixer, the index
+    must be one of that mixer's destinations. A filter on an unrouted output would be
+    silently inert (e.g. the 0/1/2 map on a graph that routes outputs 3/4/5 as 2/3/4).
+    Graphs without a ``route`` mixer (legacy native installs) are not checked.
+    """
     index = ctx.config.channels.get(channel)
     if index is None:
         raise OpsError('channel_not_mapped', f'camilladsp.channels.{channel} is not configured; map left/right/sub '
                        'to pipeline output channel indexes first')
+    route = ((config or {}).get('mixers') or {}).get('route')
+    if isinstance(route, dict) and isinstance(route.get('mapping'), list):
+        routed = sorted(row.get('dest') for row in route['mapping']
+                        if isinstance(row, dict) and type(row.get('dest')) is int)
+        if index not in routed:
+            raise OpsError('channel_not_routed', f'camilladsp.channels.{channel} = {index} is not a destination of '
+                           f'the live route mixer (routed output indexes: {routed}); fix camilladsp.channels',
+                           routed=routed)
     return index
 
 
@@ -201,7 +216,7 @@ def update_peq(ctx, args):
         checked = safety.check_peq(policy, merged)
         filters[name] = {'type': 'Biquad', 'parameters': checked}
         if existing is None:
-            ensure_in_pipeline(config, name, channel_index(ctx, args['channel']))
+            ensure_in_pipeline(config, name, channel_index(ctx, args['channel'], config))
         return [name]
 
     return apply_config(ctx, 'dsp_update_peq', args.get('reason') or f'PEQ {name}', mutate)
@@ -213,7 +228,7 @@ def set_delay(ctx, args):
     name = f'{OPS_PREFIX}{channel}_delay'
 
     def mutate(config):
-        index = channel_index(ctx, channel)
+        index = channel_index(ctx, channel, config)
         config.setdefault('filters', {})[name] = {'type': 'Delay', 'parameters': {'delay': value, 'unit': 'ms',
                                                                                     'subsample': False}}
         ensure_in_pipeline(config, name, index)
@@ -228,7 +243,7 @@ def set_channel_gain(ctx, args):
     name = f'{OPS_PREFIX}{channel}_gain'
 
     def mutate(config):
-        index = channel_index(ctx, channel)
+        index = channel_index(ctx, channel, config)
         config.setdefault('filters', {})[name] = {'type': 'Gain', 'parameters': {'gain': value, 'inverted': False,
                                                                                    'scale': 'dB'}}
         ensure_in_pipeline(config, name, index)

@@ -111,6 +111,9 @@ class ConfigLoading(unittest.TestCase):
         self.assertFalse(config.allow_write)
         self.assertFalse(config.allow_playback)
         self.assertTrue(config.loopback_only())
+        # 0-based indexes of interface outputs 3/4/5, where the worker-compiled graph routes.
+        self.assertEqual(config.channels, {'left': 2, 'right': 3, 'sub': 4})
+        self.assertEqual(set(config.channels.values()), {2, 3, 4})
 
 
 class Credentials(unittest.TestCase):

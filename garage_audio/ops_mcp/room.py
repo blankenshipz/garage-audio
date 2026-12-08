@@ -555,7 +555,7 @@ def apply(ctx, args):
             raise SafetyError('proposal has more filters than allowed')
 
         def mutate(config):
-            index = dsp.channel_index(ctx, channel)
+            index = dsp.channel_index(ctx, channel, config)
             old = [n for n in (config.get('filters') or {}) if n.startswith(f'{RC_PREFIX}{channel}_')]
             dsp.remove_filters(config, old)
             names = []
@@ -575,12 +575,12 @@ def apply(ctx, args):
             for ch, value in delays.items():
                 name = f'{dsp.OPS_PREFIX}{ch}_delay'
                 filters[name] = {'type': 'Delay', 'parameters': {'delay': value, 'unit': 'ms', 'subsample': False}}
-                dsp.ensure_in_pipeline(config, name, dsp.channel_index(ctx, ch))
+                dsp.ensure_in_pipeline(config, name, dsp.channel_index(ctx, ch, config))
                 names.append(name)
             for ch, value in gains.items():
                 name = f'{dsp.OPS_PREFIX}{ch}_gain'
                 filters[name] = {'type': 'Gain', 'parameters': {'gain': value, 'inverted': False, 'scale': 'dB'}}
-                dsp.ensure_in_pipeline(config, name, dsp.channel_index(ctx, ch))
+                dsp.ensure_in_pipeline(config, name, dsp.channel_index(ctx, ch, config))
                 names.append(name)
             return names
     else:

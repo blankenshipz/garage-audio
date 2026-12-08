@@ -2,6 +2,10 @@
 
 FILE acceptance is software-only. Hardware mutation is deliberately unavailable until
 an independent exact-proposal human approval channel exists.
+
+Every compiled graph is cut-only (EQ_LIMITS, no positive gain anywhere) and ends in the
+protection limiter on every routed output; audio_device.hardware_graph refuses one that
+does not.
 """
 import copy
 import hashlib
@@ -12,9 +16,27 @@ import subprocess
 import threading
 from pathlib import Path
 
-COMPILER = 'layout-cut-peq-v2'
+COMPILER = 'layout-cut-peq-v3'
 DEFAULT = {'layout': 'stereo', 'left': 3, 'right': 4, 'sub': None,
            'crossover_hz': 80, 'headroom_db': -6}
+# The single source of the correction limits: EQ_SPEC (schema) and validate_spec are both
+# derived from it. The gain maximum is exactly 0, so no boost can be expressed.
+EQ_LIMITS = {'max_filters': 6, 'gain': (-12, 0), 'q': (.5, 10), 'freq': (20, 1000), 'sub_freq_max': 300}
+CROSSOVER_LIMITS = {'mains_highpass_hz': (40, 160), 'sub_lowpass_hz': (40, 200)}
+ALIGNMENT_LIMITS = {'trim_db': (-24, 0), 'delay_ms': (0, 20)}
+# Used when no root-owned tuning policy applies (FILE mode, offline compiles): the same
+# values audio_tuning.default_tuning() gives for an absent policy file.
+DEFAULT_PROTECTION = {'limiter_db': -1.0, 'soft_clip': False,
+                      'mains_highpass_hz': None, 'sub_highpass_hz': 20.0}
+PROTECTION_LIMITS = {'mains_highpass_hz': (20, 120), 'sub_highpass_hz': (10, 40)}
+# Optional top-level keys: absent in existing clients and in accepted v1/v2 state.
+OPTIONAL = ('correction', 'crossover', 'sub_alignment', 'mains_delay_ms')
+
+
+def _range(limits):
+    return {'type': 'number', 'minimum': limits[0], 'maximum': limits[1]}
+
+
 SPEC = {'type': 'object', 'additionalProperties': False, 'required': list(DEFAULT),
         'properties': {'layout': {'enum': ['stereo', 'powered-sub-2.1']},
                        **{k: {'type': 'integer', 'minimum': 1, 'maximum': 12} for k in ('left', 'right')},
@@ -22,16 +44,22 @@ SPEC = {'type': 'object', 'additionalProperties': False, 'required': list(DEFAUL
                        'crossover_hz': {'type': 'number', 'minimum': 40, 'maximum': 160},
                         'headroom_db': {'type': 'number', 'minimum': -60, 'maximum': -6}}}
 EQ_SPEC = {'type': 'object', 'additionalProperties': False, 'required': ['freq', 'q', 'gain'],
-           'properties': {'freq': {'type': 'number', 'minimum': 20, 'maximum': 1000},
-                          'q': {'type': 'number', 'minimum': .5, 'maximum': 10},
-                          'gain': {'type': 'number', 'minimum': -6, 'maximum': 0}}}
+           'properties': {key: _range(EQ_LIMITS[key]) for key in ('freq', 'q', 'gain')}}
 # Optional for compatibility with existing routing clients and accepted v1 state.
 # This is an electrical filter declaration, never measured-source provenance.
 SPEC['properties']['correction'] = {'type': 'object', 'additionalProperties': False,
     'required': ['left', 'right', 'sub'], 'properties': {
-        channel: {'type': 'array', 'maxItems': 4, 'items': copy.deepcopy(EQ_SPEC)}
+        channel: {'type': 'array', 'maxItems': EQ_LIMITS['max_filters'], 'items': copy.deepcopy(EQ_SPEC)}
         for channel in ('left', 'right', 'sub')}}
-SPEC['properties']['correction']['properties']['sub']['items']['properties']['freq']['maximum'] = 300
+SPEC['properties']['correction']['properties']['sub']['items']['properties']['freq']['maximum'] = EQ_LIMITS['sub_freq_max']
+# Split crossover (LR4 each side). Absent: both corners equal crossover_hz.
+SPEC['properties']['crossover'] = {'type': 'object', 'additionalProperties': False,
+    'required': list(CROSSOVER_LIMITS), 'properties': {k: _range(v) for k, v in CROSSOVER_LIMITS.items()}}
+# Sub level/time/polarity alignment and a mains delay; only with a routed sub. Cut-only trim.
+SPEC['properties']['sub_alignment'] = {'type': 'object', 'additionalProperties': False,
+    'required': ['trim_db', 'delay_ms', 'invert'], 'properties': {
+        **{k: _range(v) for k, v in ALIGNMENT_LIMITS.items()}, 'invert': {'type': 'boolean'}}}
+SPEC['properties']['mains_delay_ms'] = _range(ALIGNMENT_LIMITS['delay_ms'])
 IDENTITY = {'type': 'string', 'pattern': '^[a-f0-9]{64}$'}
 SCHEMAS = {'audio.config.get': ([], []), 'audio.config.propose': (['configuration'], []),
            **{f'audio.config.{op}': (['proposal_id'], []) for op in ('validate', 'apply', 'rollback')}}
@@ -44,14 +72,18 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
+def _finite(value, limits):
+    return type(value) in (int, float) and math.isfinite(value) and limits[0] <= value <= limits[1]
+
+
 def validate_spec(spec):
-    if not isinstance(spec, dict) or set(spec) - {'correction'} != set(DEFAULT): raise ValueError('exact configuration fields required')
+    if not isinstance(spec, dict) or set(spec) - set(OPTIONAL) != set(DEFAULT): raise ValueError('exact configuration fields required')
     if spec['layout'] not in ('stereo', 'powered-sub-2.1'): raise ValueError('unknown layout')
     for key in ('left', 'right'):
         if type(spec[key]) is not int or not 1 <= spec[key] <= 12: raise ValueError('invalid output')
     if spec['sub'] is not None and (type(spec['sub']) is not int or not 1 <= spec['sub'] <= 12): raise ValueError('invalid sub output')
     for key, lo, hi in [('crossover_hz', 40, 160), ('headroom_db', -60, -6)]:
-        if type(spec[key]) not in (int, float) or not math.isfinite(spec[key]) or not lo <= spec[key] <= hi: raise ValueError('invalid filter or level')
+        if not _finite(spec[key], (lo, hi)): raise ValueError('invalid filter or level')
     outputs = [spec['left'], spec['right']]
     if spec['layout'] == 'powered-sub-2.1':
         if spec['sub'] is None: raise ValueError('explicit powered sub output required')
@@ -63,15 +95,43 @@ def validate_spec(spec):
         if not isinstance(correction, dict) or set(correction) != {'left', 'right', 'sub'}:
             raise ValueError('exact correction channels required')
         for channel, filters in correction.items():
-            if not isinstance(filters, list) or len(filters) > 4: raise ValueError('maximum four cut filters per channel')
+            if not isinstance(filters, list) or len(filters) > EQ_LIMITS['max_filters']:
+                raise ValueError(f'maximum {EQ_LIMITS["max_filters"]} cut filters per channel')
             if channel == 'sub' and spec['sub'] is None and filters: raise ValueError('sub correction requires routed sub')
+            limits = dict(EQ_LIMITS, freq=(EQ_LIMITS['freq'][0], EQ_LIMITS['sub_freq_max'])) if channel == 'sub' else EQ_LIMITS
             for eq in filters:
                 if not isinstance(eq, dict) or set(eq) != {'freq', 'q', 'gain'}: raise ValueError('exact PEQ fields required')
-                for key, lo, hi in [('freq', 20, 300 if channel == 'sub' else 1000), ('q', .5, 10), ('gain', -6, 0)]:
-                    value = eq[key]
-                    if type(value) not in (int, float) or not math.isfinite(value) or not lo <= value <= hi:
-                        raise ValueError('invalid cut-only correction')
+                if not all(_finite(eq[key], limits[key]) for key in ('freq', 'q', 'gain')):
+                    raise ValueError('invalid cut-only correction')
+    if any(key in spec for key in ('crossover', 'sub_alignment', 'mains_delay_ms')) and spec['sub'] is None:
+        raise ValueError('crossover and alignment require a routed sub')
+    if 'crossover' in spec:
+        crossover = spec['crossover']
+        if not isinstance(crossover, dict) or set(crossover) != set(CROSSOVER_LIMITS) \
+                or not all(_finite(crossover[key], limits) for key, limits in CROSSOVER_LIMITS.items()):
+            raise ValueError('invalid crossover')
+    if 'sub_alignment' in spec:
+        alignment = spec['sub_alignment']
+        if not isinstance(alignment, dict) or set(alignment) != {'trim_db', 'delay_ms', 'invert'} \
+                or type(alignment['invert']) is not bool \
+                or not all(_finite(alignment[key], limits) for key, limits in ALIGNMENT_LIMITS.items()):
+            raise ValueError('invalid sub alignment')
+    if 'mains_delay_ms' in spec and not _finite(spec['mains_delay_ms'], ALIGNMENT_LIMITS['delay_ms']):
+        raise ValueError('invalid mains delay')
     return copy.deepcopy(spec)
+
+
+def validate_protection(protection):
+    """Exact protection settings (the tuning policy's ``protection`` object). No "off" for the limiter."""
+    from .audio_device import LIMITER_DB
+    if not isinstance(protection, dict) or set(protection) != set(DEFAULT_PROTECTION):
+        raise ValueError('exact protection fields required')
+    if not _finite(protection['limiter_db'], LIMITER_DB) or type(protection['soft_clip']) is not bool:
+        raise ValueError('invalid limiter protection')
+    for key, limits in PROTECTION_LIMITS.items():
+        if protection[key] is not None and not _finite(protection[key], limits):
+            raise ValueError('invalid protective high-pass')
+    return dict(protection)
 
 
 def default_configuration(outputs):
@@ -81,29 +141,63 @@ def default_configuration(outputs):
     return copy.deepcopy(DEFAULT)
 
 
-def compile_graph(spec, output):
+def compile_graph(spec, output, protection=DEFAULT_PROTECTION):
+    """Pipeline per output: headroom, route, crossover, protection high-pass, alignment,
+    cut-only correction, then the protection limiter as the last step on every routed output."""
     from .audio_container import line_graph
+    from .audio_device import with_limiter
     spec = validate_spec(spec)
+    protection = validate_protection(protection)
     graph = line_graph(output)
+    filters, pipeline = graph['filters'], graph['pipeline']
     graph['title'] = 'Garage declarative ' + spec['layout']
-    graph['filters']['headroom']['parameters']['gain'] = spec['headroom_db']
+    filters['headroom']['parameters']['gain'] = spec['headroom_db']
     mapping = [{'dest': spec[k]-1, 'sources': [{'channel': i, 'gain': 0}]} for i, k in enumerate(('left', 'right'))]
     if spec['sub'] is not None:
         mapping.append({'dest': spec['sub']-1, 'sources': [{'channel': i, 'gain': -6.020599913279624} for i in (0, 1)]})
     graph['mixers']['route']['mapping'] = mapping
-    if spec['sub'] is not None:
-        for name, kind in [('hp', 'Highpass'), ('lp', 'Lowpass')]:
-            graph['filters'][name] = {'type': 'Biquad', 'parameters': {'type': kind, 'freq': spec['crossover_hz'], 'q': math.sqrt(.5)}}
-        graph['pipeline'] += [{'type': 'Filter', 'channels': [spec['left']-1, spec['right']-1], 'names': ['hp', 'hp']},
-                               {'type': 'Filter', 'channels': [spec['sub']-1], 'names': ['lp', 'lp']}]
-    for channel, filters in spec.get('correction', {}).items():
+    mains = [spec['left']-1, spec['right']-1]
+    sub = None if spec['sub'] is None else spec['sub']-1
+
+    def biquad(kind, freq):
+        return {'type': 'Biquad', 'parameters': {'type': kind, 'freq': freq, 'q': math.sqrt(.5)}}
+
+    def step(channels, names):
+        pipeline.append({'type': 'Filter', 'channels': channels, 'names': names})
+
+    if sub is not None:
+        crossover = spec.get('crossover', {})
+        filters['hp'] = biquad('Highpass', crossover.get('mains_highpass_hz', spec['crossover_hz']))
+        filters['lp'] = biquad('Lowpass', crossover.get('sub_lowpass_hz', spec['crossover_hz']))
+        step(mains, ['hp', 'hp'])  # LR4: two cascaded Q 0.7071 sections
+        step([sub], ['lp', 'lp'])
+    if protection['mains_highpass_hz'] is not None:
+        filters['protect_main_hp'] = biquad('Highpass', protection['mains_highpass_hz'])
+        step(mains, ['protect_main_hp'])
+    if sub is not None and protection['sub_highpass_hz'] is not None:
+        filters['protect_sub_hp'] = biquad('Highpass', protection['sub_highpass_hz'])
+        step([sub], ['protect_sub_hp'])
+    if 'sub_alignment' in spec:
+        alignment, names = spec['sub_alignment'], ['sub_trim']
+        filters['sub_trim'] = {'type': 'Gain', 'parameters': {
+            'gain': alignment['trim_db'], 'inverted': alignment['invert'], 'scale': 'dB'}}
+        if alignment['delay_ms'] > 0:
+            filters['sub_delay'] = {'type': 'Delay', 'parameters': {
+                'delay': alignment['delay_ms'], 'unit': 'ms', 'subsample': False}}
+            names.append('sub_delay')
+        step([sub], names)
+    if spec.get('mains_delay_ms', 0) > 0:
+        filters['mains_delay'] = {'type': 'Delay', 'parameters': {
+            'delay': spec['mains_delay_ms'], 'unit': 'ms', 'subsample': False}}
+        step(mains, ['mains_delay'])
+    for channel, corrections in spec.get('correction', {}).items():
         names = []
-        for index, eq in enumerate(filters):
+        for index, eq in enumerate(corrections):
             name = f'{channel}_correction_{index}'
-            graph['filters'][name] = {'type': 'Biquad', 'parameters': {'type': 'Peaking', **eq}}
+            filters[name] = {'type': 'Biquad', 'parameters': {'type': 'Peaking', **eq}}
             names.append(name)
-        if names: graph['pipeline'].append({'type': 'Filter', 'channels': [spec[channel]-1], 'names': names})
-    return graph
+        if names: step([spec[channel]-1], names)
+    return with_limiter(graph, protection['limiter_db'], protection['soft_clip'])
 
 
 class Configurations:

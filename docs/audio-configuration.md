@@ -17,12 +17,37 @@ device policy (see [Powered sub on OUT5](#powered-sub-on-out5)).
 
 ## Runtime correction contract
 
-Compiler `layout-cut-peq-v2` retains the existing configuration fields and adds an
+Compiler `layout-cut-peq-v3` retains the existing configuration fields and adds an
 optional `correction` object with exactly `left`, `right`, `sub` arrays. Each has
-at most four `{freq,q,gain}` filters: 20–1000 Hz (sub: 20–300), Q 0.5–10,
-gain −6–0 dB. Boost, extra fields, nonfinite numbers and sub filters without a
-routed sub are rejected. Omission means no correction, preserving old clients
-and state. These are electrical declarations, not measurement provenance.
+at most six `{freq,q,gain}` filters: 20–1000 Hz (sub: 20–300), Q 0.5–10,
+gain −12–0 dB. These limits come from one table, `audio_config.EQ_LIMITS`; the
+gain maximum is exactly 0, so no boost can be expressed. Extra fields, nonfinite
+numbers and sub filters without a routed sub are rejected. Omission means no
+correction, preserving old clients and state. These are electrical declarations,
+not measurement provenance.
+
+Three more optional keys are valid only when a sub is routed; saved state without
+them still loads:
+
+| Key | Fields | Bounds |
+|---|---|---|
+| `crossover` | `mains_highpass_hz`, `sub_lowpass_hz` | 40–160 Hz and 40–200 Hz. Absent: both equal `crossover_hz`. LR4 each side |
+| `sub_alignment` | `trim_db`, `delay_ms`, `invert` | −24–0 dB, 0–20 ms, boolean |
+| `mains_delay_ms` | number | 0–20 ms |
+
+Every compiled graph applies, per output channel and in this order: headroom and
+the route mixer, the crossover, the protective high-pass filters, alignment
+(trim/delay), the cut-only correction filters, then the protection limiter
+`protect_limiter` as the last stage on every routed output. The protection values
+(limiter level −12…−0.1 dBFS, soft clip, optional mains high-pass, sub subsonic
+high-pass) come from the root-owned tuning policy in hardware mode and from the
+defaults (−1 dBFS, no mains high-pass, 20 Hz sub high-pass) in FILE mode or when
+the policy file is absent. The limiter cannot be disabled. It is CamillaDSP's
+`Limiter`, a memoryless clamp: it bounds the output level and distorts on overs;
+it is not a look-ahead limiter. `hardware_graph` refuses any graph whose final
+pipeline step is not that limiter on exactly the routed outputs
+(`speaker protection missing`). A tuning policy file that exists but is unusable
+refuses playback with reason `tuning_policy_invalid`.
 
 Use existing `audio.config.propose {configuration}` → `.validate {proposal_id}` →
 `.apply {proposal_id}`. The exact correction is included in proposal identity,
