@@ -37,6 +37,11 @@ STALL_KIND = 'guard_heartbeat_stall'
 DRIVER_TIMEOUT_KIND = 'driver_timeout'
 # Owner-decided classifications: written complete-or-nothing and never over an existing one.
 WRITE_ONCE_KINDS = (STALL_KIND, DRIVER_TIMEOUT_KIND)
+# Kernel OOM-killer bias for every container this module creates (the compose overlays use the
+# same value). Strongly protected, deliberately not -1000: a leaking container must remain
+# killable. The owner unit's OOMScoreAdjust= does not reach containers (they run in Docker's
+# own scopes) and the Docker daemon's own score is not inherited by them.
+CONTAINER_OOM_SCORE_ADJ = -800
 GUARD_INSPECT_TIMEOUT = 6  # seconds for the one batched `docker inspect` per guard pass
 GUARD_NS_TIMEOUT = 2  # seconds for the guard's namespace address probe (nsenter) per pass
 # The minimum may never be below one worst-case SUCCESSFUL pass (inspect + nsenter = 8 s)
@@ -323,7 +328,8 @@ class Carrier:
         identity = docker('create', '--name', self.name+'-'+suffix, '--label',
             'garage.audio.generation='+self.generation, '--network', network,
             '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-            '--pids-limit', '96', '--entrypoint', entry[0], *volumes, *extra, image, *entry[1:]).strip()
+            '--pids-limit', '96', '--oom-score-adj', str(CONTAINER_OOM_SCORE_ADJ),
+            '--entrypoint', entry[0], *volumes, *extra, image, *entry[1:]).strip()
         return identity
 
     def start(self, hook, link):
