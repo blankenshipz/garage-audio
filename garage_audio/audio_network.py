@@ -31,6 +31,12 @@ def docker(*args, timeout=4):
 HEARTBEAT_TOLERANCE_ENV = 'GARAGE_AUDIO_GUARD_HEARTBEAT_TOLERANCE'
 HEARTBEAT_TOLERANCE_DEFAULT = 12.0
 STALL_KIND = 'guard_heartbeat_stall'
+# A bounded subprocess call made by the lifecycle driver itself timed out while the guard was
+# alive and nothing was classified or revoked (host pressure). Recorded write-once by the driver
+# BEFORE teardown; retried only by the bounded Supervisor (see audio_recovery.classify_failure).
+DRIVER_TIMEOUT_KIND = 'driver_timeout'
+# Owner-decided classifications: written complete-or-nothing and never over an existing one.
+WRITE_ONCE_KINDS = (STALL_KIND, DRIVER_TIMEOUT_KIND)
 GUARD_INSPECT_TIMEOUT = 6  # seconds for the one batched `docker inspect` per guard pass
 GUARD_NS_TIMEOUT = 2  # seconds for the guard's namespace address probe (nsenter) per pass
 # The minimum may never be below one worst-case SUCCESSFUL pass (inspect + nsenter = 8 s)
@@ -84,12 +90,14 @@ def inspect_batch(identities, timeout=GUARD_INSPECT_TIMEOUT):
 def write_guard_failure(receipt, kind, **fields):
     """Record the initiating classification; returns False when it was not written.
 
-    A stall is write-once (hard link: complete content or nothing) and can never
-    replace an existing classification. A terminal/crash classification written by
-    the guard never replaces a stall already decided by the owner."""
+    A stall or driver timeout is write-once (hard link: complete content or nothing)
+    and can never replace an existing classification. A terminal/crash classification
+    written by the guard never replaces a stall already decided by the owner (the guard
+    was stopped first). It does replace a driver timeout, whose guard was still alive:
+    audio_recovery.verify_closed then refuses the retry."""
     path = Path(receipt)/'guard-failure.json'
     value = {'kind': kind, 'time': time.monotonic(), **fields}
-    if kind == STALL_KIND:
+    if kind in WRITE_ONCE_KINDS:
         temporary = path.with_name(path.name+'.next-'+uuid.uuid4().hex)
         temporary.write_text(json.dumps(value))
         temporary.chmod(0o600)
@@ -472,6 +480,28 @@ class Carrier:
         if self.guard is None or (self.guard.poll() is None and not self.stall_pending.is_set()):
             return True
         return self.guard_verdict.wait(GUARD_VERDICT_WAIT if timeout is None else timeout)
+
+    def record_driver_timeout(self):
+        """Driver side: record a driver timeout as the initiating classification, write-once,
+        BEFORE teardown. Returns False (the caller classifies terminal) unless the guard is
+        alive, no stall is pending, and no classification or revocation exists before and
+        after the write. The recorded monotonic time is kept for verify_closed."""
+        def undisturbed():
+            return not (self.closed or self.guard is None or self.guard.poll() is not None
+                        or self.stall_pending.is_set() or self.watcher_failed.is_set()
+                        or any((self.receipt/name).exists()
+                               for name in ('authority/revoked.json', 'guard-revoked.json')))
+        path = self.receipt/'guard-failure.json'
+        try:
+            if not undisturbed() or path.exists() or not write_guard_failure(self.receipt, DRIVER_TIMEOUT_KIND):
+                return False
+            value = json.loads(path.read_text())
+            if not undisturbed() or value.get('kind') != DRIVER_TIMEOUT_KIND:
+                return False
+            self.driver_timeout = value['time']
+        except (OSError, ValueError, KeyError, AttributeError):
+            return False
+        return True
 
     def terminate_guard(self):
         """Stop the owned guard process. Returns 'exited' if it was already gone before we

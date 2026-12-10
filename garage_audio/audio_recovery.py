@@ -1,7 +1,7 @@
 """Private lifecycle recovery: classified workload exits only, never authority renewal."""
-import argparse,errno,fcntl,json,math,os,socket,stat,subprocess,sys,time,uuid
+import argparse,errno,fcntl,json,math,os,signal,socket,stat,subprocess,sys,time,uuid
 from pathlib import Path
-from .audio_network import (HEARTBEAT_TOLERANCE_DEFAULT,HEARTBEAT_TOLERANCE_ENV,HEARTBEAT_TOLERANCE_MAX,
+from .audio_network import (DRIVER_TIMEOUT_KIND,HEARTBEAT_TOLERANCE_DEFAULT,HEARTBEAT_TOLERANCE_ENV,HEARTBEAT_TOLERANCE_MAX,
     HEARTBEAT_TOLERANCE_MIN,STALL_KIND,atomic,docker,heartbeat_tolerance)
 
 class WorkloadCrash(RuntimeError):
@@ -9,7 +9,7 @@ class WorkloadCrash(RuntimeError):
 
 # Classifications that may use the existing bounded Supervisor retry. Everything else
 # (including a guard that actually exited) is terminal.
-RECOVERABLE_KINDS=('owned_workload_crash',STALL_KIND)
+RECOVERABLE_KINDS=('owned_workload_crash',STALL_KIND,DRIVER_TIMEOUT_KIND)
 
 def guard_classification(receipt):
     """Safe, message-free projection of guard-failure.json for diagnostics."""
@@ -123,6 +123,19 @@ def preadmission(error,carrier):
         elif isinstance(current,(OSError,ValueError)):return False
     return transient or isinstance(error,(subprocess.SubprocessError,RuntimeError))
 
+def driver_timeout(error):
+    """A subprocess.TimeoutExpired is the error or in its __cause__/__context__ chain, and no
+    permission/OS/value error is anywhere in the error graph (those always stay terminal)."""
+    if any(isinstance(node,(PermissionError,OSError,ValueError)) for node in _chain(error)):return False
+    seen=set();todo=[error]
+    while todo:
+        current=todo.pop()
+        if current is None or id(current) in seen:continue
+        seen.add(id(current))
+        if isinstance(current,subprocess.TimeoutExpired):return True
+        todo.extend([current.__cause__,current.__context__])
+    return False
+
 def classify_failure(error,receipt,carrier):
     """'recoverable' | 'preadmission' | 'terminal' for a generation failure.
 
@@ -140,10 +153,28 @@ def classify_failure(error,receipt,carrier):
     # happens after registration. Teardown is proven by verify_closed before any retry. It keeps the
     # 'preadmission' label so exhaustion exits EX_TEMPFAIL (the unit retries under its start limit).
     if transient_network(error):return 'preadmission'
-    return 'preadmission' if preadmission(error,carrier) else 'terminal'
+    if preadmission(error,carrier):return 'preadmission'
+    # A bounded driver call that timed out after dependents registered (host memory/IO pressure),
+    # with the guard alive and nothing classified or revoked: the carrier records it write-once
+    # now, before teardown, so verify_closed can prove the stop. Anything else stays terminal.
+    record=getattr(carrier,'record_driver_timeout',None)
+    if guard is None and record is not None and driver_timeout(error) and record():return 'recoverable'
+    return 'terminal'
 
 def verify_closed(carrier):
     """Cleanup must have completed before releasing a generation for replacement."""
+    marker=getattr(carrier,'driver_timeout',None)
+    if marker is not None:
+        # The guard was alive when the driver recorded its timeout. The retry is allowed only if
+        # that record is still the classification, the guard ended by the owner's own stop and
+        # every revocation of this generation was that deliberate stop.
+        failure=_read_json(carrier.receipt/'guard-failure.json') or {}
+        try:reasons=[json.loads(line).get('reason') for line in (carrier.receipt/'revocations.jsonl').read_text().splitlines()]
+        except (OSError,ValueError,AttributeError):reasons=[]
+        if (failure.get('kind')!=DRIVER_TIMEOUT_KIND or failure.get('time')!=marker
+                or carrier.guard.returncode!=-signal.SIGTERM
+                or not reasons or any(reason!='operator_stop' for reason in reasons)):
+            raise PermissionError('driver timeout classification superseded')
     for identity in [*carrier.dependents,carrier.id]:
         if not identity:continue
         item=json.loads(docker('inspect',identity))[0]
@@ -247,9 +278,9 @@ STATE_HELP={
  'ready':('The generation passed the startup policy/OFF checks, stable receiver and pairing admission. '
   'Diagnostic only: it does not prove Spotify authentication, phone discovery or audibility.',
   'No action needed.'),
- 'backoff':('A recoverable failure (an owned workload crash or a guard heartbeat stall) closed the previous '
+ 'backoff':('A recoverable failure (an owned workload crash, a guard heartbeat stall or a driver timeout) closed the previous '
   'generation; the owner is waiting before the next bounded retry (5, 30, then 120 seconds).',
-  'Wait; the owner retries by itself. Do not restart it. If it keeps recurring, investigate the cause (for a stall: host memory/CPU/IO pressure).'),
+  'Wait; the owner retries by itself. Do not restart it. If it keeps recurring, investigate the cause (for a stall or driver timeout: host memory/CPU/IO pressure).'),
  'stopped':('The owner was stopped deliberately (service stop / signal) and the generation closed.',
   f'Start the owner with the service manager when ready: systemctl start {SERVICE}.'),
  'terminal':('A security, ownership, identity, lease, permission or unclassified failure closed the generation. '
@@ -258,7 +289,7 @@ STATE_HELP={
   f'confirm no generation containers are running, then start the owner once: systemctl start {SERVICE}.'),
  'exhausted':('Recoverable failures exceeded the bounded retry cap (3 retries per owner invocation; the cap never resets). '
   'The owner exited and does not retry on its own.',
-  'Fix the underlying cause first (for a stall: relieve host pressure or apply resource protection), '
+  'Fix the underlying cause first (for a stall or driver timeout: relieve host pressure or apply resource protection), '
   f'confirm no generation containers are running, then start the owner once: systemctl start {SERVICE}.'),
 }
 
