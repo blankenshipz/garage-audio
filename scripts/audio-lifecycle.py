@@ -128,6 +128,8 @@ def generation(config,stop,root,ready=None):
  except Exception as error:
   # A guard stall is classified by the owner-side watcher only AFTER it stops the guard; wait (bounded)
   # for that verdict so a stall is never misread as terminal. No verdict in time => terminal.
+  # A driver subprocess timeout (guard alive, nothing classified/revoked) is recorded write-once here,
+  # BEFORE the teardown below; verify_closed then proves the stop or the retry is refused.
   result=classify_failure(error,receipt,c)
   atomic(receipt/'driver-failure.json',{'class':type(error).__name__,'errno':getattr(error,'errno',None),'time':time.monotonic(),'recovery':result,'guard_exit':c.guard.poll() if c.guard else None,'guard_failure':guard_classification(receipt)})
  finally:

@@ -46,10 +46,10 @@ Each prints a standard `unittest` summary ending in `OK`. When this page was wri
 
 | File | Result |
 |---|---|
-| `tests/audio_recovery.py` | 32 tests, OK |
+| `tests/audio_recovery.py` | 37 tests, OK |
 | `tests/audio_transport_socket.py` | 6 tests, OK |
 | `tests/audio_capture_failure.py` | 6 tests, OK (1 skipped) |
-| `tests/audio_guard_heartbeat.py` | 50 tests, OK |
+| `tests/audio_guard_heartbeat.py` | 91 tests, OK |
 | `tests/ops_mcp_tools.py` | 14 tests, OK |
 | `tests/ops_mcp_config.py` | 13 tests, OK |
 | `tests/ops_mcp_safety.py` | 35 tests, OK |
