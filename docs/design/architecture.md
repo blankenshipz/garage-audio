@@ -260,6 +260,16 @@ stalled after a tolerance that defaults to 12 s and can be set between 10 and 30
 protects the unit from host memory pressure is
 `config/system/garage-audio-network.service.d-resource-protection.conf.example`.
 
+**Failure classes.** A generation failure is classified `recoverable` (an owned workload
+crash, a guard heartbeat stall, or a driver subprocess timeout recorded as `driver_timeout`
+under strict conditions), `preadmission` (infrastructure not ready, or a transient network
+error) or `terminal` (everything else: security, ownership, identity, lease, permission,
+device, policy, OOM kills, every other timeout). The first two use the same bounded retries
+(5, 30, 120 s); only exhausted `preadmission` exits 75 and is restarted by systemd.
+Containers are created with `oom_score_adj` -800 so that host memory pressure reaches them
+last; the unit's own `OOMScoreAdjust` cannot, because containers are not in its cgroup. See
+[audio-recovery](../audio-recovery.md#driver-timeout-recovery).
+
 **Two ways the unit is described as starting.** The base unit
 (`config/system/garage-audio-network.service`) runs
 `/usr/local/libexec/garage-audio-network/network-entry.py`, which calls

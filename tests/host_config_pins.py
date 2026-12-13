@@ -616,6 +616,62 @@ class MaReferenceTests(unittest.TestCase):
                 ma_reference.production_scope()
 
 
+class ContainerOomProtectionTests(unittest.TestCase):
+    """Containers of future generations are biased away from the kernel OOM killer, never exempt."""
+    VALUE = network.CONTAINER_OOM_SCORE_ADJ
+
+    def blocks(self, filename):
+        blocks, name = {}, None
+        for line in (ROOT / filename).read_text().splitlines():
+            if line.startswith('  ') and not line.startswith('   ') and line.rstrip().endswith(':'):
+                name = line.strip()[:-1]
+                blocks[name] = []
+            elif not line.startswith(' '):
+                name = None
+            elif name:
+                blocks[name].append(line.split(' #')[0].rstrip())
+        return blocks
+
+    def test_value_is_strong_but_not_exempt(self):
+        self.assertEqual(self.VALUE, -800)
+        self.assertGreater(self.VALUE, -1000)
+
+    def test_carrier_create_argv_keeps_every_security_option(self):
+        carrier = network.Carrier.__new__(network.Carrier)
+        carrier.name, carrier.generation = 'gaudio-net-fixture', 'fixture'
+        calls = []
+        with patch.object(network, 'docker', side_effect=lambda *argv, **_: calls.append(argv) or 'identity\n'):
+            self.assertEqual(carrier.own('carrier', ['sleep', 'infinity']), 'identity')
+        self.assertEqual(calls, [(
+            'create', '--name', 'gaudio-net-fixture-carrier', '--label', 'garage.audio.generation=fixture',
+            '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+            '--pids-limit', '96', '--oom-score-adj', '-800', '--entrypoint', 'sleep', network.IMAGE, 'infinity')])
+        for forbidden in ('--privileged', '--cap-add', '--user', '--pid', '--oom-kill-disable'):
+            self.assertNotIn(forbidden, calls[0])
+
+    def test_every_lifecycle_role_has_the_compose_key(self):
+        line = f'    oom_score_adj: {self.VALUE}'
+        overlay = self.blocks('compose.audio-network.yaml')
+        for role in ('music-assistant', 'audio-transport', 'audio-device', 'dashboard'):
+            self.assertEqual(overlay[role].count(line), 1, role)
+        self.assertEqual(self.blocks('compose.audio-boot.yaml')['audio-observer'].count(line), 1)
+        covered = {'music-assistant', 'audio-transport', 'audio-device', 'dashboard', 'audio-observer'}
+        self.assertEqual(covered, set(audio_boot.ROLES))
+
+    def test_overlays_do_not_weaken_isolation(self):
+        for filename in ('compose.audio-network.yaml', 'compose.audio-boot.yaml'):
+            text = (ROOT / filename).read_text()
+            for forbidden in ('privileged: true', 'cap_add', 'oom_kill_disable', 'pid: host', 'network_mode: host'):
+                self.assertNotIn(forbidden, text, filename)
+
+    def test_example_drop_in_protects_but_never_exempts_the_owner(self):
+        name = 'config/system/garage-audio-network.service.d-resource-protection.conf.example'
+        settings = [line for line in (ROOT / name).read_text().splitlines() if line and not line.startswith('#')]
+        self.assertIn('OOMScoreAdjust=-900', settings)
+        self.assertIn('ManagedOOMPreference=avoid', settings)
+        self.assertFalse([line for line in settings if line.startswith(('Restart', 'ExecStart', 'OOMPolicy'))])
+
+
 class ManifestGeneratorTests(unittest.TestCase):
     def setUp(self):
         self.gen = runpy.run_path(str(ROOT / 'scripts/gen-audio-boot-inputs.py'))

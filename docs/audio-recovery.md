@@ -54,8 +54,9 @@ refused/reset, wrappers that carry them (`__cause__`/`__context__`, aiohttp `os_
 resolution", "Name or service not known", "No address associated with hostname",
 "Connection refused", "Connection reset by peer"), and the exception class the policy
 script reports across `docker exec` (`ClientConnectorDNSError`, `ClientConnectorError`,
-`ServerDisconnectedError`, ...). A bare timeout, any permission error in the chain, other
-`OSError`/`ValueError` and every unknown error stay terminal. A recorded
+`ServerDisconnectedError`, ...). Any permission error in the chain, other
+`OSError`/`ValueError` and every unknown error stay terminal. A timeout is terminal too,
+with the single exception in "Driver timeout recovery" below. A recorded
 `guard-failure.json` with a non-recoverable kind is terminal regardless of any network-looking
 error in the chain. After a hardware worker acknowledgement, closure is proven against the
 guard failure's timestamp; with no `guard-failure.json` there is nothing to prove against, so
@@ -81,6 +82,91 @@ exits 1 itself from one whose custom signal handler deliberately exits 1.
 
 No recovery operation renews a grant, starts a qualification/recorder, calls Play,
 seeks, restores a track, or forces volume. No credential bytes enter receipts.
+
+## Driver timeout recovery
+
+The lifecycle driver makes bounded `docker`, `systemctl` and policy calls. On a host under
+memory, swap or I/O pressure one of them can exceed its timeout although nothing is wrong
+with ownership or identity. Such a timeout used to be terminal in every case. The rule now:
+
+- **Recoverable** only when all of these hold: a `subprocess.TimeoutExpired` is the error or
+  in its `__cause__`/`__context__` chain; it was raised by the driver **after dependents were
+  registered**; the guard process is alive and no stall is pending; nothing has been
+  classified (`guard-failure.json` absent) or revoked (`guard-revoked.json`,
+  `authority/revoked.json` absent); and no `PermissionError`, `OSError` or `ValueError` is
+  anywhere in the error graph.
+- The driver then records `guard-failure.json` with kind `driver_timeout`, write-once
+  (complete content or nothing, never over an existing classification), **before** teardown,
+  and re-checks the conditions after the write. If the record cannot be written or anything
+  changed meanwhile, the failure is terminal.
+- It is retried only by the existing bounded Supervisor: 5, 30, 120 seconds, at most three in
+  600 seconds, lifetime cap, then `exhausted`. No new delay, cap or restart path exists.
+- **Never without the `verify_closed` proof.** Besides the usual proof (every pinned container
+  stopped, worker closure acknowledged for that generation), the retry is refused unless the
+  `driver_timeout` record is still the classification with its original time, the guard ended
+  by the owner's own stop (its SIGTERM), and every revocation of the generation has reason
+  `operator_stop`. A guard that classified or revoked anything during teardown, exited by
+  itself or was killed therefore turns the failure terminal.
+- **Everything else stays terminal**: every other timeout (a plain `TimeoutError`, a timeout
+  with the guard gone, stalled or racing, or with anything classified or revoked), and every
+  permission, identity, namespace, lease, DAC/device, ownership and policy failure.
+- **Pre-admission is unchanged.** A timeout before any dependent is registered keeps its
+  `preadmission` classification, the same bounded retries and the exit 75 on exhaustion.
+
+`driver-failure.json` then shows `class: TimeoutExpired` with `recovery: recoverable`, and the
+status command shows `last guard failure: driver_timeout`. The same class with
+`recovery: terminal` means one of the conditions above did not hold (or the host runs a
+release older than this rule). The usual cause is host memory exhaustion; see
+"Out of memory" in [troubleshooting](guides/troubleshooting.md#out-of-memory-all-containers-exited-137).
+
+### Why systemd `Restart=` is not the safety net
+
+It would be simple to let systemd restart the owner after any failure. That is deliberately
+not done. The owner exits **1** for every terminal stop, and that one status covers the
+security, ownership and identity stops: a foreign MAC holder, a changed namespace or
+container identity, a lost lease, a permission or device-policy failure, cleanup that could
+not be proven. Restarting those blindly would repeatedly create generations (and, in
+hardware mode, repeat the startup sound risk below) against a condition a human has to look
+at. systemd cannot tell these apart from a harmless timeout; only the classification inside
+the owner can, which is why the bounded retry lives there.
+
+- Only exit **75** (`EX_TEMPFAIL`: pre-admission or transient-network failures, after the
+  owner's own bounded retries) is restarted by the unit, through `RestartForceExitStatus=75`
+  with `RestartSec=60` under `StartLimitBurst=4` / `StartLimitIntervalSec=1800`.
+- A `driver_timeout` that exhausts its retries exits **1**, like every exhausted recoverable
+  failure. Nothing restarts it. It needs an explicit owner start, once, after the cause is
+  fixed.
+- Do not add `Restart=always` or `Restart=on-failure` to the recovery drop-in, and do not wrap
+  the owner in a restart loop. (The base unit file still carries `Restart=on-failure`; that
+  known inconsistency is gap 9 in [install](operations/install.md#known-gaps). Check
+  `systemctl show garage-audio-network.service -p Restart` on your host.)
+
+### Resource protection and its limits
+
+Prevention is cheaper than recovery. Three independent layers exist, and none covers the
+others:
+
+| Layer | Where | Covers | Takes effect |
+| --- | --- | --- | --- |
+| Owner unit | `config/system/garage-audio-network.service.d-resource-protection.conf.example`: `MemoryMin`, `MemorySwapMax=0`, `OOMScoreAdjust=-900`, `ManagedOOMPreference=avoid`, `CPUWeight`, `IOWeight`, `Nice` | the owner, its guard and host helpers | copied by hand; cgroup settings after `daemon-reload`, `OOMScoreAdjust`/`Nice` at the next owner start |
+| Containers | `oom_score_adj: -800` in `compose.audio-network.yaml` (Music Assistant, transport, device worker, dashboard) and `compose.audio-boot.yaml` (observer); `--oom-score-adj -800` on the carrier's `docker create` (`audio_network.CONTAINER_OOM_SCORE_ADJ`) | every long-running container of a generation | only for containers created by the **next owner start after the release containing it is deployed** (and its Compose digests are pinned in the boot configuration). Running containers are not changed; no Docker restart is needed or wanted |
+| Other workloads | their own `MemoryMax=`/`MemoryHigh=` or container memory limits | whatever is actually consuming the memory | per workload |
+
+- The unit's `OOMScoreAdjust` does **not** cover the containers. They are started by the
+  container runtime and live in Docker's own scopes, outside the unit's cgroup and process
+  tree.
+- The Docker daemon's own OOM score is **not** inherited by containers. A container gets the
+  runtime default (0) unless it is created with an explicit value, which is what the Compose
+  key and the `docker create` flag do.
+- Neither value is -1000. -1000 exempts a process from the OOM killer entirely; a leak in an
+  exempt process can then only end with everything else killed or the host hung. -900 (owner)
+  and -800 (containers) mean "almost everything else goes first".
+- A negative `oom_score_adj` needs a rootful Docker daemon. The one-shot `audio-volume-init`
+  container is not covered (it exits within seconds). No capability, user, network,
+  privilege or device setting was changed for this.
+- This is a bias, not a guarantee. If the protected stack itself outgrows the host, it is
+  still killed; then the exits are terminal by design (an OOM kill of a container is never
+  classified recoverable).
 
 ## Heartbeat tolerance and stall recovery
 
@@ -122,7 +208,8 @@ out publishes nothing. The minimum of 10 s is above that 8 s worst-case successf
 so a healthy but slow pass can never be classified as a stall. 12 s allows one such slow pass plus scheduling delay under
 memory/swap pressure while a hung guardian is still detected within seconds. Do not raise it to hide a persistent fault;
 prefer `config/system/garage-audio-network.service.d-resource-protection.conf.example`
-(copy by hand; nothing installs it) to keep the units resident and scheduled.
+(copy by hand; nothing installs it) to keep the unit resident and scheduled; see
+"Resource protection and its limits" above for what it does not cover.
 
 Inspect state without side effects:
 
@@ -143,7 +230,7 @@ age from another boot is shown as unknown), plus a plain explanation of each sta
 | --- | --- | --- |
 | unknown | no `recovery-state.json` under the root (never ran, or removed) | check the service manager first |
 | starting / ready | a generation is being admitted / admitted (not playback proof) | none |
-| backoff | a recoverable failure; the Supervisor will retry on its own | wait; do not restart |
+| backoff | a recoverable failure (owned workload crash, guard heartbeat stall, driver timeout); the Supervisor will retry on its own | wait; do not restart |
 | stopped | deliberate stop | start the owner when wanted |
 | terminal | a security or ownership failure or unrecoverable cleanup | find the cause first; then `systemctl start` the owner |
 | exhausted | recoverable failures hit the retry or lifetime cap | fix the underlying load/fault, then `systemctl start` the owner |
@@ -237,8 +324,9 @@ expected old-source reproduction failure as well as the patched result.
 
 Cleanup now attempts every owned-helper stop, generation revocation, peer cleanup
 and lock release even when an earlier helper times out. Timed-out owned children
-receive a bounded kill/reap attempt; the initiating timeout remains terminal and
-cannot authorize a replacement generation. An unsuccessful close can be retried.
+receive a bounded kill/reap attempt; such a cleanup timeout remains terminal and
+cannot authorize a replacement generation (the later `driver_timeout` rule above concerns
+the initiating driver call, and still requires the complete `verify_closed` proof). An unsuccessful close can be retried.
 
 The private `recovery-state.json` diagnostic has schema 1, a fresh owner invocation
 ID, current admitted generation (null during startup), monotonic observation time,
@@ -266,7 +354,7 @@ guardian's authority expiry rules and complete ownership/lease checks are unchan
 and a healthy tick is still never published before those checks complete.
 
 Focused tests: `python3 -B -m unittest discover -s tests -p audio_guard_heartbeat.py -v`
-(heartbeat tolerance, stall classification/recovery, batched inspect and status; fakes only),
+(heartbeat tolerance, stall and driver-timeout classification/recovery, batched inspect and status; fakes only),
 `python3 -B -m unittest discover -s tests -p audio_review_fixes.py -v`,
 `python3 -B -m unittest discover -s tests -p audio_recovery.py -v`,
 `python3 -B -m unittest discover -s tests -p audio_readiness.py -v`, and

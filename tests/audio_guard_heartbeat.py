@@ -854,5 +854,674 @@ class StatusEffectiveTolerance(unittest.TestCase):
             self.assertEqual(recovery.collect_status(root, now=1)['tolerance']['effective_seconds'], 12.0)
 
 
+# ---- driver subprocess timeout (guard alive, nothing classified or revoked) ---------------
+TIMEOUT_MARKER = 'synthetic-private-argument'
+
+
+def driver_timeout_error():
+    """What a bounded driver subprocess call raises under host pressure."""
+    return subprocess.TimeoutExpired(['docker', 'inspect', TIMEOUT_MARKER], 4)
+
+
+class OwnedGuard(FakeGuard):
+    """FakeGuard that Carrier.close() can stop the way it stops the real Popen."""
+
+    def send_signal(self, sig):
+        self.terminate()
+
+
+def driver_carrier(testcase, guard='alive', receipt=None):
+    """Carrier shell past pre-admission (a dependent is registered) with a live guard by default."""
+    if receipt is None:
+        receipt = make_root(testcase)
+    else:
+        (receipt/'authority').mkdir(parents=True)
+    carrier = object.__new__(network.Carrier)
+    carrier.closed = False
+    carrier.receipt = receipt
+    carrier.registry = receipt/'registry.json'
+    carrier.generation = 'g'
+    carrier.guard = OwnedGuard() if guard == 'alive' else guard
+    carrier.client = carrier.capture = carrier.peer = carrier.lock = None
+    carrier.id = 'carrier'
+    carrier.dependents = ['registered-dependent']
+    carrier.worker_ack = None
+    carrier.stall_pending = threading.Event()
+    carrier.guard_verdict = threading.Event()
+    carrier.watcher_failed = threading.Event()
+    return carrier, receipt
+
+
+def stopped_inspect(*args, **kwargs):
+    """recovery.docker stand-in: every owned container is this generation's and stopped."""
+    return json.dumps([{'Id': args[1], 'Config': {'Labels': {'garage.audio.generation': 'g'}},
+                        'State': {'Running': False}}])
+
+
+def owner_stop(carrier, reasons=('operator_stop',), guard_exit='term'):
+    """The receipts a completed Carrier.close() leaves: guard stopped by the owner, one revocation."""
+    carrier.closed = True
+    if guard_exit == 'term':
+        carrier.guard.terminate()
+    else:
+        carrier.guard.returncode = guard_exit
+    with (carrier.receipt/'revocations.jsonl').open('a') as out:
+        for reason in reasons:
+            out.write(json.dumps({'reason': reason})+'\n')
+
+
+def classify(error, carrier, now=42.5):
+    with patch.object(network.time, 'monotonic', return_value=now):
+        return recovery.classify_failure(error, carrier.receipt, carrier)
+
+
+def verify(carrier):
+    with patch.object(recovery, 'docker', side_effect=stopped_inspect):
+        recovery.verify_closed(carrier)
+
+
+def chained(outer, cause=None, context=None):
+    outer.__cause__ = cause
+    outer.__context__ = context
+    return outer
+
+
+class DriverTimeoutPredicate(unittest.TestCase):
+    def test_timeout_directly_and_through_cause_or_context(self):
+        timeout = driver_timeout_error
+        deep = chained(RuntimeError('outer'), cause=chained(RuntimeError('middle'), context=timeout()))
+        cycle = chained(RuntimeError('a'), cause=timeout())
+        cycle.__cause__.__context__ = cycle
+        for name, error in [('direct', timeout()),
+                            ('cause', chained(RuntimeError('x'), cause=timeout())),
+                            ('context', chained(RuntimeError('x'), context=timeout())),
+                            ('cause then context', deep),
+                            ('timeout wrapping a runtime error', chained(timeout(), cause=RuntimeError('x'))),
+                            ('cycle', cycle)]:
+            with self.subTest(name):
+                self.assertIs(recovery.driver_timeout(error), True)
+
+    def test_permission_os_or_value_error_anywhere_in_the_chain_wins(self):
+        timeout = driver_timeout_error
+        blockers = {'PermissionError': lambda: PermissionError('x'), 'OSError': lambda: OSError('x'),
+                    'ValueError': lambda: ValueError('x'), 'FileNotFoundError': lambda: FileNotFoundError('x'),
+                    'TimeoutError': lambda: TimeoutError('x'),
+                    'JSONDecodeError': lambda: json.JSONDecodeError('x', '', 0)}
+        for label, blocker in blockers.items():
+            carried = RuntimeError('carried')
+            carried.reason = blocker()  # the non-chain edge _chain() also follows
+            shapes = [('blocker wraps timeout (cause)', chained(blocker(), cause=timeout())),
+                      ('blocker wraps timeout (context)', chained(blocker(), context=timeout())),
+                      ('timeout wraps blocker (cause)', chained(timeout(), cause=blocker())),
+                      ('timeout wraps blocker (context)', chained(timeout(), context=blocker())),
+                      ('blocker below the timeout', chained(RuntimeError('x'), cause=chained(
+                          timeout(), context=blocker()))),
+                      ('blocker beside the timeout', chained(RuntimeError('x'), cause=timeout(), context=blocker())),
+                      ('blocker carried as an attribute', chained(carried, cause=timeout()))]
+            for name, error in shapes:
+                with self.subTest(blocker=label, shape=name):
+                    self.assertIs(recovery.driver_timeout(error), False)
+
+    def test_other_exceptions_are_not_driver_timeouts(self):
+        for error in [RuntimeError('timed out'), RuntimeError(REVOKED), subprocess.SubprocessError('x'),
+                      subprocess.CalledProcessError(1, ['docker']), TimeoutError(), KeyError('x'),
+                      recovery.TransientNetworkError('x'), recovery.WorkloadCrash('owned_workload_crash'),
+                      chained(RuntimeError('x'), cause=RuntimeError('timed out')), PermissionError(), OSError(),
+                      ValueError()]:
+            with self.subTest(error=repr(error)):
+                self.assertIs(recovery.driver_timeout(error), False)
+
+
+class DriverTimeoutClassification(unittest.TestCase):
+    def assert_terminal_without_record(self, error, carrier, expected_failure=None):
+        root = carrier.receipt
+        before = (root/'guard-failure.json').read_text() if (root/'guard-failure.json').exists() else None
+        self.assertEqual(classify(error, carrier), 'terminal')
+        after = (root/'guard-failure.json').read_text() if (root/'guard-failure.json').exists() else None
+        self.assertEqual(after, before)
+        self.assertEqual(None if after is None else json.loads(after), expected_failure)
+        self.assertIsNone(getattr(carrier, 'driver_timeout', None))
+
+    def test_qualifying_timeout_is_recoverable_and_recorded_once_with_a_monotonic_time(self):
+        for name, error in [('direct', driver_timeout_error()),
+                            ('cause', chained(RuntimeError('x'), cause=driver_timeout_error())),
+                            ('context', chained(RuntimeError('x'), context=driver_timeout_error()))]:
+            with self.subTest(name):
+                carrier, root = driver_carrier(self)
+                self.assertEqual(classify(error, carrier, now=42.5), 'recoverable')
+                self.assertEqual(failure(root), {'kind': 'driver_timeout', 'time': 42.5})
+                self.assertEqual(network.DRIVER_TIMEOUT_KIND, 'driver_timeout')
+                self.assertEqual(carrier.driver_timeout, 42.5)
+                self.assertEqual(recovery.guard_classification(root), {'kind': 'driver_timeout'})
+                self.assertEqual((root/'guard-failure.json').stat().st_mode & 0o777, 0o600)
+                self.assertEqual([p.name for p in root.iterdir() if '.next-' in p.name], [])
+                # Recording stopped nothing: the guard is untouched and nothing was revoked.
+                self.assertEqual(carrier.guard.signals, [])
+                self.assertFalse((root/'authority/revoked.json').exists() or (root/'guard-revoked.json').exists())
+                # Written once: a second classification never rewrites it and is not a second retry.
+                self.assertEqual(classify(driver_timeout_error(), carrier, now=99), 'terminal')
+                self.assertEqual(failure(root), {'kind': 'driver_timeout', 'time': 42.5})
+                self.assertEqual(carrier.driver_timeout, 42.5)
+
+    def test_real_monotonic_clock_is_recorded(self):
+        carrier, root = driver_carrier(self)
+        before = network.time.monotonic()
+        self.assertEqual(recovery.classify_failure(driver_timeout_error(), root, carrier), 'recoverable')
+        self.assertTrue(before <= failure(root)['time'] <= network.time.monotonic())
+
+    def test_existing_guard_classification_is_terminal_and_kept(self):
+        for kind in ('terminal', 'dependent_identity_mismatch', 'unknown', None,
+                     'owned_workload_crash', network.STALL_KIND, network.DRIVER_TIMEOUT_KIND):
+            with self.subTest(kind=kind):
+                carrier, root = driver_carrier(self)
+                (root/'guard-failure.json').write_text(json.dumps({'kind': kind, 'time': 1}))
+                self.assert_terminal_without_record(driver_timeout_error(), carrier, {'kind': kind, 'time': 1})
+
+    def test_unreadable_existing_classification_is_terminal_and_kept(self):
+        carrier, root = driver_carrier(self)
+        (root/'guard-failure.json').write_text('{"kin')
+        self.assertEqual(classify(driver_timeout_error(), carrier), 'terminal')
+        self.assertEqual((root/'guard-failure.json').read_text(), '{"kin')
+        self.assertIsNone(getattr(carrier, 'driver_timeout', None))
+
+    def test_guard_exited_is_terminal(self):
+        for code in (0, 1, -signal.SIGTERM, -signal.SIGKILL):
+            with self.subTest(code=code):
+                carrier, root = driver_carrier(self, guard=OwnedGuard(returncode=code))
+                carrier.guard_verdict.set()  # the watcher saw the exit and released the driver
+                self.assert_terminal_without_record(driver_timeout_error(), carrier)
+
+    def test_stall_pending_watcher_failed_or_closing_is_terminal(self):
+        def stall(carrier):
+            carrier.stall_pending.set()
+            carrier.guard_verdict.set()
+
+        def watcher_failed(carrier):
+            carrier.watcher_failed.set()
+
+        def closing(carrier):
+            carrier.closed = True
+        for disturb in (stall, watcher_failed, closing):
+            with self.subTest(disturb.__name__):
+                carrier, root = driver_carrier(self)
+                disturb(carrier)
+                self.assert_terminal_without_record(driver_timeout_error(), carrier)
+
+    def test_stall_verdict_not_final_in_time_is_terminal(self):
+        carrier, root = driver_carrier(self)
+        carrier.stall_pending.set()
+        with patch.object(network, 'GUARD_VERDICT_WAIT', 0.01):
+            self.assert_terminal_without_record(driver_timeout_error(), carrier)
+
+    def test_existing_revocation_is_terminal(self):
+        for name in ('guard-revoked.json', 'authority/revoked.json'):
+            with self.subTest(name=name):
+                carrier, root = driver_carrier(self)
+                (root/name).write_text(json.dumps({'reason': 'operator_stop'}))
+                self.assert_terminal_without_record(driver_timeout_error(), carrier)
+
+    def test_revocation_or_guard_classification_racing_the_record_is_terminal(self):
+        original = network.write_guard_failure
+
+        def revoked_during_write(receipt, kind, **fields):
+            written = original(receipt, kind, **fields)
+            (Path(receipt)/'guard-revoked.json').write_text(json.dumps({'reason': 'lease_expired'}))
+            return written
+
+        def guard_exits_during_write(receipt, kind, **fields):
+            written = original(receipt, kind, **fields)
+            racing['carrier'].guard.returncode = 1
+            return written
+
+        def guard_classifies_after_write(receipt, kind, **fields):
+            original(receipt, kind, **fields)
+            return original(receipt, 'terminal')
+
+        def guard_classifies_first(receipt, kind, **fields):
+            original(receipt, 'terminal')
+            return original(receipt, kind, **fields)
+        racing = {}
+        for race, kind in ((revoked_during_write, 'driver_timeout'), (guard_exits_during_write, 'driver_timeout'),
+                           (guard_classifies_after_write, 'terminal'), (guard_classifies_first, 'terminal')):
+            with self.subTest(race.__name__):
+                carrier, root = driver_carrier(self)
+                racing['carrier'] = carrier
+                with patch.object(network, 'write_guard_failure', side_effect=race):
+                    self.assertEqual(classify(driver_timeout_error(), carrier), 'terminal')
+                self.assertEqual(failure(root)['kind'], kind)
+                self.assertIsNone(getattr(carrier, 'driver_timeout', None))
+
+    def test_record_write_failure_is_terminal(self):
+        carrier, root = driver_carrier(self)
+        with patch.object(network, 'write_guard_failure', side_effect=OSError('disk')):
+            self.assert_terminal_without_record(driver_timeout_error(), carrier)
+
+    def test_permission_os_or_value_error_with_the_timeout_is_terminal(self):
+        for blocker in (PermissionError, OSError, ValueError):
+            for name, error in [('wrapping (cause)', chained(blocker('x'), cause=driver_timeout_error())),
+                                ('wrapping (context)', chained(blocker('x'), context=driver_timeout_error())),
+                                ('wrapped (cause)', chained(driver_timeout_error(), cause=blocker('x'))),
+                                ('wrapped (context)', chained(driver_timeout_error(), context=blocker('x'))),
+                                ('below a wrapper', chained(RuntimeError('x'), cause=chained(
+                                    driver_timeout_error(), cause=blocker('x'))))]:
+                with self.subTest(blocker=blocker.__name__, shape=name):
+                    carrier, root = driver_carrier(self)
+                    self.assert_terminal_without_record(error, carrier)
+
+    def test_non_timeout_failures_with_a_live_guard_stay_terminal(self):
+        for error in (RuntimeError('timed out'), subprocess.CalledProcessError(1, ['docker']), KeyError('x'),
+                      TimeoutError(), PermissionError('x')):
+            with self.subTest(error=repr(error)):
+                carrier, root = driver_carrier(self)
+                self.assert_terminal_without_record(error, carrier)
+
+    def test_preadmission_timeout_keeps_its_previous_classification(self):
+        # Before any dependent registered a SubprocessError was, and still is, 'preadmission'
+        # (EX_TEMPFAIL on exhaustion): nothing is recorded and verify_closed gets no marker.
+        for error in (driver_timeout_error(), chained(RuntimeError('x'), cause=driver_timeout_error())):
+            carrier, root = driver_carrier(self)
+            carrier.dependents = []
+            self.assertEqual(classify(error, carrier), 'preadmission')
+            self.assertFalse((root/'guard-failure.json').exists())
+            self.assertIsNone(getattr(carrier, 'driver_timeout', None))
+        # ... including before the guard process exists at all.
+        carrier, root = driver_carrier(self, guard=None)
+        carrier.dependents = []
+        self.assertEqual(classify(driver_timeout_error(), carrier), 'preadmission')
+        self.assertFalse((root/'guard-failure.json').exists())
+
+
+class DriverTimeoutRegression(unittest.TestCase):
+    def test_bare_timeout_without_a_live_guard_is_not_recoverable(self):
+        carrier, root = driver_carrier(self, guard=None)  # dependents registered, guard never started
+        self.assertEqual(classify(driver_timeout_error(), carrier), 'terminal')
+        self.assertFalse((root/'guard-failure.json').exists())
+        carrier, root = driver_carrier(self, guard=OwnedGuard(returncode=1))
+        carrier.guard_verdict.set()
+        self.assertEqual(classify(driver_timeout_error(), carrier), 'terminal')
+        self.assertFalse((root/'guard-failure.json').exists())
+
+    def test_carrier_that_cannot_record_stays_terminal(self):
+        # The pre-change carrier shape (no record_driver_timeout): classification is unchanged.
+        root = make_root(self)
+        late = SimpleNamespace(dependents=['ma'], worker_ack=None, await_guard_verdict=lambda: True)
+        self.assertEqual(recovery.classify_failure(driver_timeout_error(), root, late), 'terminal')
+        refused = SimpleNamespace(dependents=['ma'], worker_ack=None, await_guard_verdict=lambda: True,
+                                  record_driver_timeout=lambda: False)
+        self.assertEqual(recovery.classify_failure(driver_timeout_error(), root, refused), 'terminal')
+        self.assertFalse((root/'guard-failure.json').exists())
+
+    def test_the_older_recoverable_predicate_is_unchanged_for_a_bare_timeout(self):
+        root = make_root(self)
+        self.assertFalse(recovery.recoverable(driver_timeout_error(), root))
+        for kind in ('owned_workload_crash', network.STALL_KIND, network.DRIVER_TIMEOUT_KIND):
+            (root/'guard-failure.json').write_text(json.dumps({'kind': kind, 'time': 1}))
+            self.assertFalse(recovery.recoverable(driver_timeout_error(), root))
+
+    def test_timeout_during_cleanup_still_forbids_replacement(self):
+        # A helper that times out while the owner closes makes close() raise: the generation
+        # function never reaches verify_closed, whatever was classified before.
+        carrier, root = driver_carrier(self, guard=OwnedGuard(dies='never'))
+        self.assertEqual(classify(driver_timeout_error(), carrier), 'recoverable')
+        with patch.object(network, 'revoke', return_value={'containers_stopped': {
+                'registered-dependent': True, 'carrier': True}, 'software_children_closed': None}):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                carrier.close()
+        with self.assertRaises(PermissionError):
+            verify(carrier)  # and the gate itself refuses: the guard did not end by our stop
+
+
+class DriverTimeoutWriter(unittest.TestCase):
+    def test_driver_timeout_is_write_once_and_never_replaces_a_classification(self):
+        root = make_root(self)
+        with patch.object(network.time, 'monotonic', return_value=5):
+            self.assertTrue(network.write_guard_failure(root, network.DRIVER_TIMEOUT_KIND))
+        with patch.object(network.time, 'monotonic', return_value=9):
+            self.assertFalse(network.write_guard_failure(root, network.DRIVER_TIMEOUT_KIND))
+            # the other write-once kind cannot replace it either
+            self.assertFalse(network.write_guard_failure(root, network.STALL_KIND, staleness=20, tolerance=12))
+        self.assertEqual(failure(root), {'kind': 'driver_timeout', 'time': 5})
+        self.assertEqual([p.name for p in root.iterdir() if '.next-' in p.name], [])
+        for kind in ('terminal', 'owned_workload_crash', network.STALL_KIND):
+            with self.subTest(existing=kind):
+                other = make_root(self)
+                (other/'guard-failure.json').write_text(json.dumps({'kind': kind, 'time': 1}))
+                self.assertFalse(network.write_guard_failure(other, network.DRIVER_TIMEOUT_KIND))
+                self.assertEqual(failure(other), {'kind': kind, 'time': 1})
+                self.assertEqual([p.name for p in other.iterdir() if '.next-' in p.name], [])
+
+    def test_a_later_guard_classification_replaces_it_and_the_retry_is_refused(self):
+        for kind in ('terminal', 'owned_workload_crash'):
+            with self.subTest(kind=kind):
+                carrier, root = driver_carrier(self)
+                self.assertEqual(classify(driver_timeout_error(), carrier), 'recoverable')
+                # Documented behaviour: the guard was still alive, so its own later verdict wins.
+                with patch.object(network.time, 'monotonic', return_value=50):
+                    self.assertTrue(network.write_guard_failure(root, kind))
+                self.assertEqual(failure(root), {'kind': kind, 'time': 50})
+                owner_stop(carrier)
+                with self.assertRaisesRegex(PermissionError, 'superseded'):
+                    verify(carrier)
+
+    def test_a_stall_is_still_never_replaced(self):
+        root = make_root(self)
+        self.assertTrue(network.write_guard_failure(root, network.STALL_KIND, staleness=20, tolerance=12))
+        self.assertFalse(network.write_guard_failure(root, 'terminal'))
+        self.assertFalse(network.write_guard_failure(root, network.DRIVER_TIMEOUT_KIND))
+        self.assertEqual(failure(root)['kind'], network.STALL_KIND)
+
+
+class DriverTimeoutVerifyClosed(unittest.TestCase):
+    def recorded(self):
+        carrier, root = driver_carrier(self)
+        self.assertEqual(classify(driver_timeout_error(), carrier, now=42.5), 'recoverable')
+        return carrier, root
+
+    def test_passes_when_record_intact_guard_stopped_by_owner_and_only_operator_stop(self):
+        carrier, root = self.recorded()
+        owner_stop(carrier)
+        verify(carrier)
+        self.assertEqual(carrier.guard.returncode, -signal.SIGTERM)
+        # a close that had to be retried leaves more than one deliberate revocation
+        carrier, root = self.recorded()
+        owner_stop(carrier, reasons=('operator_stop', 'operator_stop'))
+        verify(carrier)
+
+    def test_passes_through_the_real_close(self):
+        carrier, root = self.recorded()
+        inspected = []
+
+        def docker(*args, **kwargs):
+            inspected.append(args)
+            return stopped_inspect(*args)
+        with patch.object(network, 'docker', side_effect=docker), \
+                patch.object(network.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as stop:
+            carrier.close()
+        self.assertEqual(carrier.guard.signals, ['term'])
+        self.assertEqual([call.args[0][:2] for call in stop.call_args_list], [['docker', 'stop']]*2)
+        self.assertEqual([json.loads(line)['reason'] for line in (root/'revocations.jsonl').read_text().splitlines()],
+                         ['operator_stop'])
+        self.assertEqual(failure(root), {'kind': 'driver_timeout', 'time': 42.5})
+        verify(carrier)
+
+    def test_real_close_with_a_failed_container_stop_is_refused(self):
+        carrier, root = self.recorded()
+        with patch.object(network, 'docker', side_effect=stopped_inspect), \
+                patch.object(network.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, ['docker'])):
+            with self.assertRaises(RuntimeError):
+                carrier.close()
+        with self.assertRaises(PermissionError):
+            verify(carrier)  # reason carries '; stop-error:...': not the plain deliberate stop
+
+    def test_superseded_missing_or_altered_record_is_refused(self):
+        def replaced_by_guard(root):
+            (root/'guard-failure.json').write_text(json.dumps({'kind': 'terminal', 'time': 42.5}))
+
+        def another_time(root):
+            (root/'guard-failure.json').write_text(json.dumps({'kind': 'driver_timeout', 'time': 43}))
+
+        def no_time(root):
+            (root/'guard-failure.json').write_text(json.dumps({'kind': 'driver_timeout'}))
+
+        def missing(root):
+            (root/'guard-failure.json').unlink()
+
+        def torn(root):
+            (root/'guard-failure.json').write_text('{"kind": "driver_tim')
+
+        def not_an_object(root):
+            (root/'guard-failure.json').write_text('["driver_timeout"]')
+        for damage in (replaced_by_guard, another_time, no_time, missing, torn, not_an_object):
+            with self.subTest(damage.__name__):
+                carrier, root = self.recorded()
+                owner_stop(carrier)
+                damage(root)
+                with self.assertRaisesRegex(PermissionError, 'superseded'):
+                    verify(carrier)
+
+    def test_guard_not_ended_by_the_owners_stop_is_refused(self):
+        for code in (None, 0, 1, -signal.SIGKILL, -signal.SIGINT):
+            with self.subTest(code=code):
+                carrier, root = self.recorded()
+                owner_stop(carrier, guard_exit=code)
+                with self.assertRaisesRegex(PermissionError, 'superseded'):
+                    verify(carrier)
+
+    def test_any_revocation_other_than_the_deliberate_stop_is_refused(self):
+        cases = [(), ('independent_guard_lost',), ('operator_stop', 'lease_expired'),
+                 ('owner_lost', 'operator_stop'), ('operator_stop; stop-error:CalledProcessError',),
+                 (network.STALL_KIND, 'operator_stop'), ('driver_timeout',), (None,)]
+        for reasons in cases:
+            with self.subTest(reasons=reasons):
+                carrier, root = self.recorded()
+                owner_stop(carrier, reasons=reasons)
+                with self.assertRaisesRegex(PermissionError, 'superseded'):
+                    verify(carrier)
+
+    def test_missing_or_unreadable_revocation_log_is_refused(self):
+        def absent(root):
+            (root/'revocations.jsonl').unlink()
+
+        def torn(root):
+            (root/'revocations.jsonl').write_text(json.dumps({'reason': 'operator_stop'})+'\n{"reas')
+
+        def not_objects(root):
+            (root/'revocations.jsonl').write_text('["operator_stop"]\n')
+
+        def no_reason(root):
+            (root/'revocations.jsonl').write_text('{}\n')
+        for damage in (absent, torn, not_objects, no_reason):
+            with self.subTest(damage.__name__):
+                carrier, root = self.recorded()
+                owner_stop(carrier)
+                damage(root)
+                with self.assertRaisesRegex(PermissionError, 'superseded'):
+                    verify(carrier)
+
+    def test_container_stop_proof_still_applies(self):
+        carrier, root = self.recorded()
+        owner_stop(carrier)
+        running = json.dumps([{'Id': 'registered-dependent', 'Config': {'Labels': {'garage.audio.generation': 'g'}},
+                               'State': {'Running': True}}])
+        foreign = json.dumps([{'Id': 'registered-dependent', 'Config': {'Labels': {'garage.audio.generation': 'x'}},
+                               'State': {'Running': False}}])
+        for answer in (running, foreign):
+            with patch.object(recovery, 'docker', return_value=answer):
+                with self.assertRaisesRegex(PermissionError, 'not conclusively stopped'):
+                    recovery.verify_closed(carrier)
+
+    def test_worker_ack_must_be_observed_at_or_after_the_recorded_timeout(self):
+        carrier, root = self.recorded()  # initiating time 42.5
+        owner_stop(carrier)
+        ack = root/'worker-ack.json'
+        carrier.worker_ack = ack
+        closed = {'generation': 'g', 'state': 'off', 'owned_children': []}
+        for value in (dict(closed, observed=42.4), dict(closed, observed=0), closed,
+                      dict(closed, observed=50, state='playing'), dict(closed, observed=50, owned_children=['child']),
+                      dict(closed, observed=50, generation='other')):
+            with self.subTest(value=value):
+                ack.write_text(json.dumps(value))
+                with self.assertRaisesRegex(PermissionError, 'worker closure unproved'):
+                    verify(carrier)
+        for observed in (42.5, 50):
+            ack.write_text(json.dumps(dict(closed, observed=observed)))
+            verify(carrier)
+
+    def test_generations_without_a_driver_timeout_are_not_subject_to_the_extra_gate(self):
+        # A stall/crash generation has no marker: no guard exit code or revocation log is demanded.
+        root = make_root(self)
+        (root/'guard-failure.json').write_text(json.dumps({'kind': network.STALL_KIND, 'time': 1}))
+        carrier = SimpleNamespace(dependents=['registered-dependent'], id=None, worker_ack=None, receipt=root,
+                                  generation='g')
+        verify(carrier)
+
+
+class DriverTimeoutSupervisor(unittest.TestCase):
+    """Same shape as scripts/audio-lifecycle.py generation(): classify (records before teardown),
+    close, then verify_closed gates the result that the Supervisor may retry."""
+
+    def generation(self, state, receipts, close=owner_stop, error=driver_timeout_error):
+        def run():
+            receipt = state/('generation-%d' % (len(receipts)+1))
+            carrier, root = driver_carrier(self, receipt=receipt)
+            receipts.append(root)
+            raised = error()
+            result = classify(raised, carrier, now=len(receipts))
+            (root/'driver-failure.json').write_text(json.dumps(
+                {'class': type(raised).__name__, 'recovery': result, 'guard_exit': carrier.guard.poll(),
+                 'guard_failure': recovery.guard_classification(root), 'message': str(raised)}))
+            close(carrier)
+            if result in ('recoverable', 'preadmission'):
+                verify(carrier)
+            return result
+        return run
+
+    def test_driver_timeout_uses_the_existing_bounded_backoff_then_exhausts(self):
+        delays, receipts = [], []
+        stop = SimpleNamespace(is_set=lambda: False, wait=lambda delay: delays.append(delay) or False)
+        state = make_root(self)
+        supervisor = recovery.Supervisor(state, stop, lambda: 0)
+        result = supervisor.run(self.generation(state, receipts))
+        self.assertEqual((result, len(receipts), delays), ('exhausted', 4, [5, 30, 120]))
+        self.assertEqual((supervisor.retries, supervisor.last), (3, 'recoverable'))
+        self.assertEqual(recovery.Supervisor.delays, (5, 30, 120))
+        self.assertEqual(recovery.Supervisor.window, 600)
+        self.assertEqual([failure(root)['kind'] for root in receipts], ['driver_timeout']*4)
+        recorded = json.loads((state/'recovery-state.json').read_text())
+        self.assertEqual((recorded['state'], recorded['retries']), ('exhausted', 3))
+        self.assertEqual(recorded['last_failure']['guard_failure'], {'kind': 'driver_timeout'})
+        self.assertEqual(recorded['last_failure']['driver_class'], 'TimeoutExpired')
+        self.assertNotIn(TIMEOUT_MARKER, json.dumps(recorded))
+        self.assertNotIn('timed out', json.dumps(recorded))
+
+    def test_lifetime_cap_does_not_reset_after_the_window(self):
+        delays, receipts = [], []
+        now = iter([0, 700, 1400, 2100])
+        stop = SimpleNamespace(is_set=lambda: False, wait=lambda delay: delays.append(delay) or False)
+        state = make_root(self)
+        result = recovery.Supervisor(state, stop, lambda: next(now)).run(self.generation(state, receipts))
+        self.assertEqual((result, len(receipts), delays), ('exhausted', 4, [5, 30, 120]))
+
+    def test_cap_is_shared_with_the_other_recoverable_kinds(self):
+        # Two stall/crash retries already used: a driver timeout gets the one remaining retry.
+        delays, receipts, calls = [], [], []
+        state = make_root(self)
+        timeout = self.generation(state, receipts)
+        stop = SimpleNamespace(is_set=lambda: False, wait=lambda delay: delays.append(delay) or False)
+
+        def generation():
+            calls.append(1)
+            return 'recoverable' if len(calls) <= 2 else timeout()
+        self.assertEqual(recovery.Supervisor(state, stop, lambda: 0).run(generation), 'exhausted')
+        self.assertEqual((len(calls), len(receipts), delays), (4, 2, [5, 30, 120]))
+
+    def test_no_retry_without_verify_closed_success(self):
+        def guard_died(carrier):
+            owner_stop(carrier, guard_exit=1)
+
+        def foreign_revocation(carrier):
+            owner_stop(carrier, reasons=('independent_guard_lost', 'operator_stop'))
+
+        def guard_classified_during_teardown(carrier):
+            network.write_guard_failure(carrier.receipt, 'terminal')
+            owner_stop(carrier)
+
+        def never_revoked(carrier):
+            owner_stop(carrier, reasons=())
+        for close in (guard_died, foreign_revocation, guard_classified_during_teardown, never_revoked):
+            with self.subTest(close.__name__):
+                delays, receipts = [], []
+                stop = SimpleNamespace(is_set=lambda: False, wait=lambda delay: delays.append(delay) or False)
+                state = make_root(self)
+                supervisor = recovery.Supervisor(state, stop, lambda: 0)
+                with self.assertRaises(PermissionError):
+                    supervisor.run(self.generation(state, receipts, close=close))
+                self.assertEqual((len(receipts), delays, supervisor.retries), (1, [], 0))
+                recorded = json.loads((state/'recovery-state.json').read_text())
+                self.assertEqual((recorded['state'], recorded['reason']), ('terminal', 'generation_failed'))
+
+    def test_refusal_on_a_later_generation_stops_the_retries_already_running(self):
+        delays, receipts = [], []
+        state = make_root(self)
+
+        def close(carrier):
+            owner_stop(carrier, guard_exit='term' if len(receipts) < 2 else -signal.SIGKILL)
+        stop = SimpleNamespace(is_set=lambda: False, wait=lambda delay: delays.append(delay) or False)
+        with self.assertRaises(PermissionError):
+            recovery.Supervisor(state, stop, lambda: 0).run(self.generation(state, receipts, close=close))
+        self.assertEqual((len(receipts), delays), (2, [5]))
+
+    def test_terminal_timeout_is_never_retried(self):
+        delays, receipts = [], []
+        state = make_root(self)
+        stop = SimpleNamespace(is_set=lambda: False, wait=lambda delay: delays.append(delay) or False)
+        wrapped = lambda: chained(driver_timeout_error(), cause=PermissionError('x'))
+        result = recovery.Supervisor(state, stop, lambda: 0).run(self.generation(state, receipts, error=wrapped))
+        self.assertEqual((result, len(receipts), delays), ('terminal', 1, []))
+        self.assertFalse((receipts[0]/'guard-failure.json').exists())
+
+
+class DriverTimeoutStatus(unittest.TestCase):
+    def status(self, root):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(recovery.main(['status', '--root', str(root)]), 0)
+            text = out.getvalue()
+            out.truncate(0)
+            out.seek(0)
+            self.assertEqual(recovery.main(['status', '--root', str(root), '--json']), 0)
+        return text, json.loads(out.getvalue())
+
+    def test_backoff_and_exhausted_status_name_the_driver_timeout_without_message_text(self):
+        state = make_root(self)
+        receipts, during_backoff = [], []
+
+        def wait(delay):
+            during_backoff.append((delay, *self.status(state)))
+            return False
+        stop = SimpleNamespace(is_set=lambda: False, wait=wait)
+        generation = DriverTimeoutSupervisor.generation(self, state, receipts)
+        self.assertEqual(recovery.Supervisor(state, stop, lambda: 0).run(generation), 'exhausted')
+        self.assertEqual([delay for delay, _, _ in during_backoff], [5, 30, 120])
+        reports = [('backoff', retries, text, parsed)
+                   for retries, (_, text, parsed) in enumerate(during_backoff, 1)]
+        reports.append(('exhausted', 3, *self.status(state)))
+        for name, retries, text, parsed in reports:
+            with self.subTest(state=name, retries=retries):
+                self.assertEqual((parsed['state'], parsed['retries'], parsed['retries_remaining']),
+                                 (name, retries, 3-retries))
+                self.assertEqual(parsed['receipt'], 'generation-%d' % (retries if name == 'backoff' else 4))
+                self.assertEqual(parsed['guard_failure']['kind'], 'driver_timeout')
+                self.assertEqual(parsed['recorded_failure']['guard_failure'], {'kind': 'driver_timeout'})
+                self.assertEqual(parsed['driver_failure'], {'class': 'TimeoutExpired', 'recovery': 'recoverable',
+                                                            'guard_exit': None,
+                                                            'guard_failure': {'kind': 'driver_timeout'}})
+                self.assertIn('driver timeout', parsed['explanation']+parsed['restart_guidance'])
+                self.assertIn('state: '+name, text)
+                self.assertIn('last guard failure: driver_timeout', text)
+                self.assertIn('class=TimeoutExpired', text)
+                self.assertIn('driver timeout', text)
+                self.assertIn('host', parsed['restart_guidance'])
+                for rendered in (text, json.dumps(parsed)):
+                    self.assertNotIn(TIMEOUT_MARKER, rendered)
+                    self.assertNotIn('timed out', rendered)
+                    self.assertNotIn('message', rendered)
+                    self.assertNotIn('docker', rendered)
+        self.assertEqual(reports[0][3]['backoff_delay_seconds'], 5)
+        self.assertIn('Do not restart', reports[0][3]['restart_guidance'])
+        self.assertIn('systemctl start', reports[-1][3]['restart_guidance'])
+        # the message really was on disk next to the projected fields
+        self.assertIn(TIMEOUT_MARKER, (receipts[-1]/'driver-failure.json').read_text())
+
+    def test_help_text_for_both_states_names_the_driver_timeout(self):
+        explanation, guidance = recovery.STATE_HELP['backoff']
+        self.assertIn('driver timeout', explanation)
+        self.assertIn('driver timeout', guidance)
+        self.assertIn('driver timeout', recovery.STATE_HELP['exhausted'][1])
+        self.assertIn(network.DRIVER_TIMEOUT_KIND, recovery.RECOVERABLE_KINDS)
+        self.assertEqual(network.WRITE_ONCE_KINDS, (network.STALL_KIND, network.DRIVER_TIMEOUT_KIND))
+
+
+
 if __name__ == '__main__':
     unittest.main()

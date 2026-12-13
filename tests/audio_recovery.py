@@ -1,5 +1,5 @@
 """Synthetic control-plane integration, no Docker/ALSA/network/provider access."""
-import importlib.util,json,os,subprocess,tempfile,threading,unittest
+import importlib.util,json,os,signal,subprocess,tempfile,threading,unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -234,6 +234,88 @@ class PreadmissionRestart(unittest.TestCase):
   supervisor=recovery.Supervisor(self.root,stop,lambda:0)
   self.assertEqual(supervisor.run(lambda:calls.append(1) or 'preadmission'),'exhausted')
   self.assertEqual((len(calls),supervisor.last),(4,'preadmission'))
+
+class DriverTimeoutLifecycle(unittest.TestCase):
+ """The real generation() driver: a bounded driver call times out after dependents registered."""
+ setUp=Recovery.setUp
+ fixture=Lifecycle.fixture
+ def wired(self,guard_exit=-signal.SIGTERM,reasons=('operator_stop',),during_close=None):
+  call,events=self.fixture();seen={}
+  class Guard:
+   returncode=None
+   def poll(self):return self.returncode
+  class Carrier:
+   record_driver_timeout=network.Carrier.record_driver_timeout  # the real recorder on a synthetic carrier
+   def __init__(self,receipt):
+    receipt.mkdir();(receipt/'authority').mkdir();self.receipt=receipt;self.registry=receipt/'registry.json';self.generation='g';self.inode=1;self.address='192.0.2.1';self.dependents=[];self.id='carrier';self.worker_ack=None
+    self.guard=Guard();self.closed=False;self.stall_pending=threading.Event();self.watcher_failed=threading.Event();seen['carrier']=self
+   def await_guard_verdict(self,*_):return True
+   def start(self,*_):events.append('carrier-start')
+   def healthy(self):pass
+   def start_registered(self,role,**_):events.append('start:'+role);self.dependents.append(role)
+   def management(self,*_):pass
+   def ns(self,*_):pass
+   def write_registry(self):pass
+   def close(self):
+    seen['at_close']=recovery.guard_classification(self.receipt);seen['guard_at_close']=self.guard.poll()
+    if during_close:during_close(self)
+    self.closed=True;self.guard.returncode=guard_exit
+    (self.receipt/'revocations.jsonl').write_text(''.join(json.dumps({'reason':reason})+'\n' for reason in reasons))
+    events.append('closed')
+  def run(argv,**kwargs):
+   events.append(tuple(argv))
+   # The policy admission call is the first bounded driver subprocess after registration.
+   if argv[0]=='docker':raise subprocess.TimeoutExpired(argv,kwargs.get('timeout'))
+   return SimpleNamespace(returncode=0)
+  patch.object(lifecycle,'Carrier',Carrier).start()
+  patch.object(lifecycle.subprocess,'run',side_effect=run).start()
+  return call,events,seen
+ def test_wired_driver_timeout_is_recorded_before_teardown_and_recoverable(self):
+  call,events,seen=self.wired()
+  self.assertEqual(call(),'recoverable')
+  receipt=seen['carrier'].receipt
+  self.assertIn('start:dashboard',events);self.assertNotIn('start:audio-transport',events)
+  # Recorded while the guard was alive and BEFORE close() tore anything down.
+  self.assertEqual((seen['at_close'],seen['guard_at_close']),({'kind':'driver_timeout'},None))
+  recorded=json.loads((receipt/'guard-failure.json').read_text())
+  self.assertEqual((recorded['kind'],recorded['time']),('driver_timeout',seen['carrier'].driver_timeout))
+  # verify_closed ran after close: the stop proof is the last thing the driver did.
+  self.assertLess(events.index('closed'),len(events)-1);self.assertEqual(events[-1],('inspect','carrier'))
+  driver=json.loads((receipt/'driver-failure.json').read_text())
+  self.assertEqual((driver['class'],driver['recovery'],driver['guard_exit'],driver['guard_failure']),('TimeoutExpired','recoverable',None,{'kind':'driver_timeout'}))
+  text=(receipt/'driver-failure.json').read_text()
+  self.assertNotIn('timed out',text);self.assertNotIn('docker',text)
+ def test_wired_retry_is_refused_unless_the_stop_is_proved(self):
+  def guard_classifies(carrier):network.write_guard_failure(carrier.receipt,'terminal')
+  for kwargs in [{'guard_exit':1},{'guard_exit':-signal.SIGKILL},{'reasons':()},{'reasons':('independent_guard_lost','operator_stop')},{'during_close':guard_classifies}]:
+   with self.subTest(kwargs=str(kwargs)):
+    self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
+    call,events,seen=self.wired(**kwargs)
+    with self.assertRaisesRegex(PermissionError,'superseded'):call()
+    self.assertIn('closed',events);self.assertFalse(any(x==('inspect','carrier') for x in events[events.index('closed'):]))
+    self.assertEqual(json.loads((seen['carrier'].receipt/'driver-failure.json').read_text())['recovery'],'recoverable')
+    patch.stopall()
+ def test_wired_refusal_ends_the_supervisor_without_a_retry(self):
+  call,events,seen=self.wired(guard_exit=1);delays=[];calls=[]
+  stop=SimpleNamespace(is_set=lambda:False,wait=lambda delay:delays.append(delay) or False)
+  with self.assertRaises(PermissionError):recovery.Supervisor(self.root,stop,lambda:0).run(lambda:calls.append(1) or call())
+  self.assertEqual((len(calls),delays),(1,[]))
+  self.assertEqual(json.loads((self.root/'recovery-state.json').read_text())['state'],'terminal')
+ def test_wired_timeout_with_a_permission_error_stays_terminal(self):
+  call,events,seen=self.wired()
+  def denied(argv,**kwargs):
+   if argv[0]!='docker':return SimpleNamespace(returncode=0)
+   try:raise subprocess.TimeoutExpired(argv,15)
+   except subprocess.TimeoutExpired as error:raise PermissionError('fixture denial') from error
+  patch.object(lifecycle.subprocess,'run',side_effect=denied).start()
+  self.assertEqual(call(),'terminal')
+  self.assertFalse((seen['carrier'].receipt/'guard-failure.json').exists());self.assertEqual(seen['at_close'],None)
+ def test_wired_preadmission_timeout_keeps_its_classification(self):
+  # Before any dependent registered, with the unchanged fixture carrier: still 'preadmission', nothing recorded.
+  call,events=self.fixture(start_error=subprocess.TimeoutExpired(['nsenter','ip','link','set','ga-lan','up'],8))
+  self.assertEqual(call(),'preadmission');self.assertIn('closed',events)
+  self.assertFalse(any(str(x).startswith('start:') for x in events))
+  self.assertEqual(list(self.root.glob('*/guard-failure.json')),[])
 
 class TransientNetwork(unittest.TestCase):
  setUp=Recovery.setUp

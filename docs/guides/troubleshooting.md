@@ -64,7 +64,7 @@ The states it reports (`STATE_HELP` in the same file):
 |---|---|---|
 | `starting` | A generation is being created or admitted | Wait. Do not start a second owner |
 | `ready` | Policy, worker-off, receiver and pairing checks passed. Not proof of Spotify login, discovery or sound | Nothing |
-| `backoff` | A retryable failure closed the generation; the owner is waiting 5, 30 or 120 s | Wait. Do not restart it |
+| `backoff` | A retryable failure (owned workload crash, guard heartbeat stall, driver timeout) closed the generation; the owner is waiting 5, 30 or 120 s | Wait. Do not restart it |
 | `stopped` | Stopped deliberately | `systemctl start` when ready |
 | `terminal` | A security, ownership, identity, lease, permission or unclassified failure. Never retried by the owner | Fix the cause, confirm no generation containers run, start once |
 | `exhausted` | The three retries of this owner invocation are used up. The cap never resets | Fix the cause, then start once |
@@ -117,6 +117,7 @@ MCP equivalents, if an MCP server is still reachable:
 | State `terminal` with a permission error after reboot or USB replug | [Device node ownership](#device-node-ownership-after-reboot-or-replug) |
 | `USB identity/capabilities changed` or `UMC card missing or ambiguous` | [Device identity](#device-identity-failures) |
 | `guard_heartbeat_stall` | [Guard heartbeat stall](#guard-heartbeat-stall) |
+| Speakers vanished from Spotify, **all containers exited 137**, driver failure class `TimeoutExpired`, or guard failure `driver_timeout` | [Out of memory](#out-of-memory-all-containers-exited-137) |
 | Other guard revocation reasons | [Guard failures](#other-guard-failures) |
 | Boot configuration rejected | [Boot configuration errors](#boot-configuration-errors) |
 | Owner restarted during a package upgrade | [needrestart](#the-owner-was-restarted-by-a-package-upgrade) |
@@ -418,10 +419,127 @@ effective in *its own* environment (the unit's `Environment=` may differ).
   unit's environment. An invalid value makes the owner refuse to start.
 * The example drop-in
   `config/system/garage-audio-network.service.d-resource-protection.conf.example`
-  (`MemoryMin`, `MemorySwapMax=0`, `CPUWeight`, `IOWeight`, `Nice`). It is an example with
-  placeholder values; no script installs it.
+  (`MemoryMin`, `MemorySwapMax=0`, `OOMScoreAdjust=-900`, `ManagedOOMPreference=avoid`,
+  `CPUWeight`, `IOWeight`, `Nice`). It is an example with placeholder values; no script
+  installs it. It protects the owner and its guard, not the containers; see
+  [Out of memory](#out-of-memory-all-containers-exited-137).
 
 See "Heartbeat tolerance and stall recovery" in [audio-recovery.md](../audio-recovery.md).
+
+## Out of memory: all containers exited 137
+
+**Symptom.**
+
+* The Spotify Connect device disappeared from every phone.
+* `docker ps --all --filter label=garage.audio.generation` shows every container of the
+  generation `Exited (137)`. That is how the owner's own teardown ends them (SIGKILL after
+  the stop grace period), so 137 by itself does **not** say which process the kernel killed.
+* The status command reports `terminal` or `exhausted` and a line such as
+  `driver failure: class=TimeoutExpired, ...`. On a release with driver timeout recovery you
+  may instead see `last guard failure: driver_timeout` with state `backoff` (it is retrying;
+  leave it alone) or `exhausted` (three retries were not enough).
+* The kernel log has OOM kills, or the host was thrashing swap, around the same time.
+
+**Cause.** The host ran out of memory. A bounded `docker` or `systemctl` call made by the
+lifecycle driver timed out while the machine was swapping, or the kernel killed a
+container, the guard or the owner. Very often the stack is the victim and something else
+on a shared host is the cause.
+
+**Confirm** (all read-only):
+
+```sh
+systemctl status garage-audio-network.service --no-pager
+sudo python3 -B -m garage_audio.audio_recovery status --root <state-root>
+docker ps --all --filter label=garage.audio.generation
+# Kernel OOM kills and their victims, with timestamps to compare with the journal above.
+journalctl -k --since "-6 hours" --no-pager | grep -iE "oom-kill|out of memory|killed process"
+# Memory and swap now.
+free -m
+# Who is using it: processes by resident memory, then units/containers by cgroup.
+ps -eo pid,rss,comm --sort=-rss | head -15
+systemd-cgtop --order=memory --iterations=1 --batch | head -20
+docker stats --no-stream
+# Per container: was it the kernel (OOMKilled=true) or the teardown?
+docker inspect --format '{{.Name}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' \
+  $(docker ps --all --quiet --filter label=garage.audio.generation)
+```
+
+Read the result this way:
+
+| Finding | Meaning |
+|---|---|
+| `driver failure: class=TimeoutExpired, recovery=recoverable`, guard failure `driver_timeout`, state `backoff` | The owner is retrying by itself (5, 30, 120 s). Wait |
+| The same, state `exhausted` | Pressure outlasted the three retries. Fix the cause, then recover as below |
+| `class=TimeoutExpired, recovery=terminal` | The timeout did not meet the strict rule (guard gone or stalled, something already classified or revoked, a permission/OS/value error in the chain), or the host runs a release without the rule. Read `guard-failure.json` and `authority/revoked.json` before starting anything |
+| A container with `oom=true` | The kernel killed that container. Always terminal by design |
+| `systemctl status` shows the owner itself `signal=KILL` / `oom-kill` | The owner was the victim. Its receipts may be incomplete; check the containers as below |
+
+The rule itself is in "Driver timeout recovery" in [audio-recovery.md](../audio-recovery.md).
+
+**Safe recovery.**
+
+1. Find and relieve the cause first (stop or cap the process that used the memory, confirm
+   with `free -m` that memory and swap have recovered). Starting into the same pressure only
+   spends retries.
+2. Confirm that no generation container is running. This must print nothing:
+
+   ```sh
+   docker ps --quiet --filter label=garage.audio.generation --filter status=running
+   ```
+
+   If something is still running, run `sudo systemctl stop garage-audio-network.service`
+   and check again. Do not `docker stop`, `docker rm` or `docker start` them by hand
+   ([rule zero](#rule-zero)).
+3. Mind the [startup sound risk](../audio-recovery.md#startup-sound-risk-important-activation-prerequisite).
+4. Start the owner **once**:
+
+   ```sh
+   sudo systemctl start garage-audio-network.service
+   ```
+
+5. Watch it with the status command until `ready`. If it fails again, go back to step 1.
+
+Do not:
+
+* run `systemctl restart` in a loop, a `while` loop around `start`, or a timer or cron job
+  that starts the owner. A terminal state means a human should look; the owner already made
+  every retry that is safe.
+* add `Restart=always`/`on-failure` to the unit. Exit 1 also covers security, ownership and
+  identity stops, which must never be restarted automatically. Only exit 75 is.
+* **restart Docker** (`systemctl restart docker`) or reboot "to clear it". A daemon restart
+  kills every container on the host, tells you nothing, and is not needed for any of the
+  settings below.
+* change `oom_score_adj` of running containers by hand.
+
+**Prevention.** Three layers; none of them covers the others.
+
+* **The owner and its guard**: install the example drop-in
+  `config/system/garage-audio-network.service.d-resource-protection.conf.example`
+  (`OOMScoreAdjust=-900`, `ManagedOOMPreference=avoid`, `MemoryMin`, `MemorySwapMax=0`,
+  weights). Copy it by hand, replace the placeholders, `systemctl daemon-reload`. The OOM
+  score and `Nice` apply from the next owner start.
+* **The containers**: the unit's `OOMScoreAdjust` does not reach them (they run in Docker's
+  own scopes, outside the unit), and they do not inherit the Docker daemon's OOM score
+  either. From the release that adds it, every long-running container of a generation is
+  created with `oom_score_adj` -800 (`compose.audio-network.yaml`,
+  `compose.audio-boot.yaml`, and `--oom-score-adj` for the carrier in
+  `garage_audio/audio_network.py`). This takes effect **only at the next owner start after
+  that release is deployed** (with the new Compose digests in the boot configuration);
+  existing containers keep their old value until then. Verify on a running generation:
+
+  ```sh
+  docker inspect --format '{{.Name}} {{.HostConfig.OomScoreAdj}}' \
+    $(docker ps --quiet --filter label=garage.audio.generation)
+  ```
+
+* **Everything else on a shared host**: protection only decides who is killed first. Give
+  the workload that actually grows a limit of its own: `MemoryMax=`/`MemoryHigh=` on its
+  systemd unit, or `mem_limit`/`--memory` on its container. Check that swap is sized
+  sensibly; a host that thrashes for minutes before the OOM killer acts produces timeouts
+  long before it produces kills.
+
+Neither value is -1000 on purpose: a fully exempt process that leaks can only take the rest
+of the host down with it.
 
 ## Other guard failures
 
@@ -434,7 +552,8 @@ is gone, the carrier's pid, start time or namespace inode changed
 * A crash of `dashboard`, `audio-observer` or `audio-transport` with exit status 1 to 125,
   not OOM-killed, is recorded as `owned_workload_crash` and is `recoverable`.
 * A stop of `music-assistant` or `audio-device`, an OOM kill, a signal exit, or an exit
-  status 0 is **not** recoverable: the generation ends `terminal`.
+  status 0 is **not** recoverable: the generation ends `terminal`. For OOM kills see
+  [Out of memory](#out-of-memory-all-containers-exited-137).
 * A guard that actually exited (as opposed to stalling) is terminal.
 
 Read `guard-failure.json` (`kind`) and `authority/revoked.json` (`reason`), then the journal.

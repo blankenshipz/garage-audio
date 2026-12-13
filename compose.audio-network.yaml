@@ -1,15 +1,21 @@
 # UNACTIVATED. Trusted host operator generates these values for one admitted lifetime.
 # Compose creation alone is NOT admission: register IDs worker-first, verify namespace
 # joins, install dashboard on-link route, then start. Recreate ALL on generation change.
+# oom_score_adj -800: under host memory pressure the kernel kills unprotected processes
+# first. Not -1000, so a leaking container stays killable. Same value as the carrier
+# (audio_network.CONTAINER_OOM_SCORE_ADJ). Applies only to containers created after this
+# file is deployed (the next owner start); needs a rootful Docker daemon.
 services:
   music-assistant:
     restart: "no"
+    oom_score_adj: -800
     networks: !reset []
     network_mode: container:${GARAGE_AUDIO_CARRIER_ID:?owned current carrier required}
     labels:
       garage.audio.generation: ${GARAGE_AUDIO_NETWORK_GENERATION:?owned generation required}
   audio-transport:
     restart: "no"
+    oom_score_adj: -800
     networks: !reset []
     network_mode: container:${GARAGE_AUDIO_CARRIER_ID:?owned current carrier required}
     environment:
@@ -18,6 +24,7 @@ services:
       garage.audio.generation: ${GARAGE_AUDIO_NETWORK_GENERATION:?owned generation required}
   audio-device:
     restart: "no"
+    oom_score_adj: -800
     environment:
       GARAGE_AUDIO_NETWORK_LEASE: /network/authority.json
       GARAGE_AUDIO_NETWORK_GENERATION: ${GARAGE_AUDIO_NETWORK_GENERATION:?owned generation required}
@@ -27,6 +34,7 @@ services:
       garage.audio.generation: ${GARAGE_AUDIO_NETWORK_GENERATION:?owned generation required}
   dashboard:
     restart: "no"
+    oom_score_adj: -800
     networks: !override [audio-management]
     extra_hosts: !override
       - music-assistant:${GARAGE_AUDIO_LAN_LEASE:?current admitted DHCP address required}
