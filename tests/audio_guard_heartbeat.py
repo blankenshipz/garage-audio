@@ -343,8 +343,12 @@ class WatcherTerminal(unittest.TestCase):
                 recovery.verify_closed(carrier)
 
 
-def guard_fixture(testcase, mutate_record=None, mutate_inspect=None, docker_error=None):
-    """Run ONE guard_main pass against fake docker; returns (revoke mock, docker calls, root)."""
+def guard_fixture(testcase, mutate_record=None, mutate_inspect=None, docker_error=None, lease=None, prepare=None,
+                  local='192.0.2.1'):
+    """Run ONE guard_main pass against fake docker; returns (revoke mock, docker calls, root).
+
+    lease replaces the bound lease.json, prepare(root) runs after the receipts exist, local is the
+    address the namespace reports. revoke.failure_at_revoke holds guard-failure.json at each revoke."""
     root = make_root(testcase)
     expected = {'pid': 123, 'birth': 'b', 'inode': 7}
     record = {'receipt': str(root), 'generation': 'g', 'owner': dict(expected), 'dhcp': dict(expected),
@@ -356,8 +360,16 @@ def guard_fixture(testcase, mutate_record=None, mutate_inspect=None, docker_erro
     registry = root/'registry.json'
     registry.write_text(json.dumps(record))
     registry.chmod(0o600)
-    (root/'lease.json').write_text(json.dumps({'event': 'bound', 'ip': '192.0.2.1', 'received': 0, 'seconds': 1000}))
+    (root/'lease.json').write_text(json.dumps(lease or {'event': 'bound', 'ip': '192.0.2.1', 'received': 0,
+                                                        'seconds': 1000}))
+    if prepare:
+        prepare(root)
     calls = []
+    at_revoke = []
+
+    def recording_revoke(record, reason):
+        path = root/'guard-failure.json'
+        at_revoke.append(json.loads(path.read_text()) if path.exists() else None)
 
     def docker(*args, **kwargs):
         calls.append((args, kwargs))
@@ -384,8 +396,10 @@ def guard_fixture(testcase, mutate_record=None, mutate_inspect=None, docker_erro
     with patch.object(network.os, 'geteuid', return_value=0), patch.object(network, 'birth', return_value='b'), \
             patch.object(network, 'docker', side_effect=docker), patch.object(network.os, 'stat', side_effect=stat), \
             patch.object(network.time, 'monotonic', return_value=1), patch.object(network.time, 'sleep', side_effect=sleep), \
-            patch.object(network.subprocess, 'check_output', return_value='[{"addr_info":[{"local":"192.0.2.1"}]}]'), \
-            patch.object(network, 'revoke') as revoke:
+            patch.object(network.subprocess, 'check_output',
+                         return_value=json.dumps([{'addr_info': [{'local': local}]}])), \
+            patch.object(network, 'revoke', side_effect=recording_revoke) as revoke:
+        revoke.failure_at_revoke = at_revoke
         try:
             network.guard_main(registry)
         except Done:
@@ -875,7 +889,7 @@ def driver_carrier(testcase, guard='alive', receipt=None):
     if receipt is None:
         receipt = make_root(testcase)
     else:
-        (receipt/'authority').mkdir(parents=True)
+        (receipt/'authority').mkdir(parents=True, exist_ok=True)
     carrier = object.__new__(network.Carrier)
     carrier.closed = False
     carrier.receipt = receipt
@@ -1520,6 +1534,768 @@ class DriverTimeoutStatus(unittest.TestCase):
         self.assertIn('driver timeout', recovery.STATE_HELP['exhausted'][1])
         self.assertIn(network.DRIVER_TIMEOUT_KIND, recovery.RECOVERABLE_KINDS)
         self.assertEqual(network.WRITE_ONCE_KINDS, (network.STALL_KIND, network.DRIVER_TIMEOUT_KIND))
+
+
+# ---- DHCP lease loss (guard-classified lost/changed lease, persistent DHCP-outage mode) ---------
+LOST = 'lease_lost_or_address_changed'
+EXPIRED = 'lease_expired'
+LEASE_TIME = 7.0
+
+
+def lease(event='bound', ip='192.0.2.1', received=0, seconds=1000):
+    return {'event': event, 'ip': ip, 'received': received, 'seconds': seconds}
+
+
+class LeaseGuardClassification(unittest.TestCase):
+    """guard_main: what the guard records BEFORE its own revocation for each lease state."""
+
+    def assert_lease_failure(self, value, kind, reason, **kwargs):
+        revoke, calls, root, _ = guard_fixture(self, lease=value, **kwargs)
+        self.assertEqual(revoke.call_count, 1)
+        self.assertEqual(revoke.call_args.args[1], reason)
+        self.assertEqual(failure(root), {'kind': kind, 'time': 1})
+        # The classification existed before revoke stopped anything (verify_closed relies on it).
+        self.assertEqual(revoke.failure_at_revoke, [{'kind': kind, 'time': 1}])
+        self.assertEqual(calls, [])  # lease checks precede the batched inspect
+        self.assertFalse((root/'guard-heartbeat.json').exists())
+        self.assertFalse((root/'authority/authority.json').exists())
+        self.assertEqual((root/'guard-failure.json').stat().st_mode & 0o777, 0o600)
+        self.assertEqual([p.name for p in root.iterdir() if '.next-' in p.name], [])
+        return root
+
+    def test_lost_lease_events_are_dhcp_lease_lost(self):
+        for event in ('deconfig', 'leasefail', 'nak'):
+            for ip in ('192.0.2.1', '192.0.2.9'):  # the event decides before the address
+                with self.subTest(event=event, ip=ip):
+                    self.assert_lease_failure(lease(event, ip), network.DHCP_LEASE_LOST_KIND, LOST)
+        self.assertEqual(network.DHCP_LEASE_LOST_KIND, 'dhcp_lease_lost')
+
+    def test_expired_lease_is_dhcp_lease_lost_with_its_own_reason(self):
+        for seconds in (1, 0):  # monotonic 1 >= received+seconds
+            with self.subTest(seconds=seconds):
+                self.assert_lease_failure(lease(seconds=seconds), network.DHCP_LEASE_LOST_KIND, EXPIRED)
+
+    def test_rebound_to_another_address_is_dhcp_address_changed(self):
+        for event in ('bound', 'renew'):
+            with self.subTest(event=event):
+                self.assert_lease_failure(lease(event, '192.0.2.9'), network.DHCP_ADDRESS_CHANGED_KIND, LOST)
+        self.assertEqual(network.DHCP_ADDRESS_CHANGED_KIND, 'dhcp_address_changed')
+        self.assertEqual(network.LEASE_KINDS, ('dhcp_lease_lost', 'dhcp_address_changed'))
+
+    def test_valid_bound_or_renewed_lease_keeps_the_generation(self):
+        for event in ('bound', 'renew'):
+            with self.subTest(event=event):
+                revoke, calls, root, sleeps = guard_fixture(self, lease=lease(event, seconds=1.5))
+                revoke.assert_not_called()
+                self.assertEqual(sleeps, [1])
+                self.assertFalse((root/'guard-failure.json').exists())
+                self.assertEqual(json.loads((root/'authority/authority.json').read_text())['expires'], 1.5)
+
+    def test_other_guard_failures_stay_terminal(self):
+        def owner(record):
+            record['owner'].update(birth='x')
+
+        def dhcp(record):
+            record['dhcp'].update(birth='x')
+
+        def receiver(record):
+            record['receiver'].update(birth='x')
+
+        def label(items):
+            items[0]['Config']['Labels']['garage.audio.generation'] = 'other'
+            return items
+
+        def without_event(root):
+            (root/'lease.json').write_text(json.dumps({'ip': '192.0.2.1', 'received': 0, 'seconds': 1000}))
+
+        def torn(root):
+            (root/'lease.json').write_text('{"event": "bou')
+
+        def missing(root):
+            (root/'lease.json').unlink()
+        cases = [('owner_lost', {'mutate_record': owner}, 'owner_lost'),
+                 ('dhcp_lost', {'mutate_record': dhcp}, 'dhcp_lost'),
+                 ('receiver lost', {'mutate_record': receiver}, 'receiver_listener_owner_lost'),
+                 ('address_lost', {'local': '192.0.2.9'}, 'address_lost'),
+                 ('namespace', {'mutate_inspect': label}, 'namespace_generation_changed'),
+                 ('lease without event', {'prepare': without_event}, 'KeyError'),
+                 ('torn lease', {'prepare': torn}, 'JSONDecodeError'),
+                 ('missing lease', {'prepare': missing}, 'FileNotFoundError')]
+        for name, kwargs, reason in cases:
+            with self.subTest(name):
+                revoke, calls, root, _ = guard_fixture(self, **kwargs)
+                self.assertEqual(revoke.call_args.args[1], reason)
+                self.assertEqual(failure(root)['kind'], 'terminal')
+                self.assertEqual(revoke.failure_at_revoke[0]['kind'], 'terminal')
+
+    def test_lease_kinds_never_replace_an_existing_classification(self):
+        for existing in (network.STALL_KIND, network.DRIVER_TIMEOUT_KIND, 'terminal', 'owned_workload_crash',
+                         network.DHCP_LEASE_LOST_KIND, network.DHCP_ADDRESS_CHANGED_KIND):
+            for value, reason in ((lease('deconfig'), LOST), (lease(seconds=1), EXPIRED), (lease(ip='192.0.2.9'), LOST)):
+                with self.subTest(existing=existing, event=value['event'], reason=reason):
+                    prior = {'kind': existing, 'time': 0.5}
+                    revoke, calls, root, _ = guard_fixture(
+                        self, lease=value, prepare=lambda root: (root/'guard-failure.json').write_text(json.dumps(prior)))
+                    self.assertEqual(failure(root), prior)
+                    self.assertEqual(revoke.call_args.args[1], reason)  # the revocation itself is unchanged
+                    self.assertEqual([p.name for p in root.iterdir() if '.next-' in p.name], [])
+
+    def test_lease_failure_after_an_existing_revocation_is_terminal(self):
+        for value, reason in ((lease('nak'), LOST), (lease(seconds=1), EXPIRED), (lease(ip='192.0.2.9'), LOST)):
+            with self.subTest(event=value['event'], reason=reason):
+                revoke, calls, root, _ = guard_fixture(
+                    self, lease=value,
+                    prepare=lambda root: (root/'authority/revoked.json').write_text(json.dumps({'reason': 'operator_stop'})))
+                self.assertEqual(failure(root), {'kind': 'terminal', 'time': 1})
+                self.assertEqual(revoke.call_args.args[1], reason)
+                carrier, _ = lease_carrier(self, None, receipt=root)
+                self.assertEqual(classify(RuntimeError(REVOKED), carrier), 'terminal')
+                self.assertIsNone(getattr(carrier, 'lease_failure', None))
+
+    def test_lease_failure_is_a_runtime_error_whose_text_is_the_revocation_reason(self):
+        error = network.LeaseFailure(LOST, network.DHCP_ADDRESS_CHANGED_KIND)
+        self.assertIsInstance(error, RuntimeError)
+        self.assertEqual((str(error), error.kind), (LOST, 'dhcp_address_changed'))
+
+
+class LeaseWriter(unittest.TestCase):
+    def test_lease_kinds_are_write_once(self):
+        for kind in network.LEASE_KINDS:
+            with self.subTest(kind=kind):
+                root = make_root(self)
+                with patch.object(network.time, 'monotonic', return_value=5):
+                    self.assertTrue(network.write_guard_failure(root, kind))
+                with patch.object(network.time, 'monotonic', return_value=9):
+                    for other in (*network.LEASE_KINDS, network.STALL_KIND, network.DRIVER_TIMEOUT_KIND):
+                        self.assertFalse(network.write_guard_failure(root, other))
+                self.assertEqual(failure(root), {'kind': kind, 'time': 5})
+                self.assertEqual([p.name for p in root.iterdir() if '.next-' in p.name], [])
+
+    def test_lease_kinds_never_replace_stall_driver_timeout_or_terminal(self):
+        for existing in ('terminal', 'owned_workload_crash', network.STALL_KIND, network.DRIVER_TIMEOUT_KIND):
+            for kind in network.LEASE_KINDS:
+                with self.subTest(existing=existing, kind=kind):
+                    root = make_root(self)
+                    (root/'guard-failure.json').write_text(json.dumps({'kind': existing, 'time': 1}))
+                    self.assertFalse(network.write_guard_failure(root, kind))
+                    self.assertEqual(failure(root), {'kind': existing, 'time': 1})
+                    self.assertEqual([p.name for p in root.iterdir() if '.next-' in p.name], [])
+
+    def test_a_later_terminal_replaces_a_lease_kind_and_the_retry_is_refused(self):
+        # Like a driver timeout, a lease kind is not protected against the guard's own terminal; the
+        # replacement is caught by verify_closed (classification superseded).
+        for kind in network.LEASE_KINDS:
+            with self.subTest(kind=kind):
+                carrier, root = lease_carrier(self, kind)
+                self.assertIn(classify(RuntimeError(REVOKED), carrier), ('lease_outage', 'recoverable'))
+                self.assertTrue(network.write_guard_failure(root, 'terminal'))
+                lease_close(carrier)
+                with self.assertRaisesRegex(PermissionError, 'superseded'):
+                    verify(carrier)
+
+
+class ExitingGuard(OwnedGuard):
+    """A guard still finishing its own lease revocation: it exits by itself (status `code`) inside the
+    driver's bounded wait, optionally doing something first."""
+
+    def __init__(self, code=0, before_exit=None):
+        super().__init__()
+        self.code = code
+        self.before_exit = before_exit
+        self.waited = []
+
+    def wait(self, timeout=None):
+        self.waited.append(timeout)
+        if self.returncode is None and self.code is not None:
+            if self.before_exit:
+                self.before_exit()
+            self.returncode = self.code
+        return super().wait(timeout)
+
+
+def lease_carrier(testcase, kind, guard=None, receipt=None, recorded_at=LEASE_TIME):
+    """Carrier shell past pre-admission whose guard classified `kind` and exited by itself (status 0)."""
+    carrier, root = driver_carrier(testcase, guard=OwnedGuard(returncode=0) if guard is None else guard,
+                                   receipt=receipt)
+    if guard is None:
+        carrier.guard_verdict.set()  # the watcher saw the exit and released the driver
+    if kind is not None:
+        (root/'guard-failure.json').write_text(json.dumps({'kind': kind, 'time': recorded_at}))
+    return carrier, root
+
+
+def lease_close(carrier, reasons=None, kind=None):
+    """Receipts of the genuine sequence: the guard's own lease revocation first, then the watcher
+    seeing the guard exit and the owner's own close. The guard already exited by itself."""
+    if reasons is None:
+        reasons = (LOST, 'independent_guard_lost', 'operator_stop')
+    carrier.closed = True
+    with (carrier.receipt/'revocations.jsonl').open('a') as out:
+        for reason in reasons:
+            out.write(json.dumps({'reason': reason})+'\n')
+
+
+class LeaseClassification(unittest.TestCase):
+    def test_lost_lease_is_a_lease_outage_and_changed_address_is_recoverable(self):
+        for kind, expected in ((network.DHCP_LEASE_LOST_KIND, 'lease_outage'),
+                               (network.DHCP_ADDRESS_CHANGED_KIND, 'recoverable')):
+            with self.subTest(kind=kind):
+                carrier, root = lease_carrier(self, kind)
+                self.assertEqual(classify(RuntimeError(REVOKED), carrier), expected)
+                self.assertEqual(carrier.lease_failure, {'kind': kind, 'time': LEASE_TIME})
+                self.assertEqual(failure(root), {'kind': kind, 'time': LEASE_TIME})  # read, never rewritten
+                self.assertIsNone(getattr(carrier, 'driver_timeout', None))
+                self.assertEqual(carrier.guard.signals, [])  # the driver never signalled the guard
+
+    def test_the_driver_waits_bounded_for_a_guard_still_revoking(self):
+        guard = ExitingGuard()
+        carrier, root = lease_carrier(self, network.DHCP_LEASE_LOST_KIND, guard=guard)
+        self.assertEqual(classify(RuntimeError(REVOKED), carrier), 'lease_outage')
+        self.assertEqual(guard.waited, [network.LEASE_GUARD_EXIT_WAIT])
+        self.assertEqual(guard.signals, [])
+
+    def test_guard_that_does_not_exit_in_time_is_terminal(self):
+        guard = ExitingGuard(code=None)
+        carrier, root = lease_carrier(self, network.DHCP_LEASE_LOST_KIND, guard=guard)
+        self.assertEqual(classify(RuntimeError(REVOKED), carrier), 'terminal')
+        self.assertEqual((guard.waited, guard.signals), ([network.LEASE_GUARD_EXIT_WAIT], []))
+        self.assertIsNone(getattr(carrier, 'lease_failure', None))
+
+    def test_guard_exit_status_other_than_zero_is_terminal(self):
+        for code in (1, -signal.SIGTERM, -signal.SIGKILL):
+            for kind in network.LEASE_KINDS:
+                with self.subTest(code=code, kind=kind):
+                    carrier, root = lease_carrier(self, kind, guard=OwnedGuard(returncode=code))
+                    carrier.guard_verdict.set()
+                    self.assertEqual(classify(RuntimeError(REVOKED), carrier), 'terminal')
+                    self.assertIsNone(getattr(carrier, 'lease_failure', None))
+
+    def test_no_guard_or_a_failed_watcher_is_terminal(self):
+        carrier, root = lease_carrier(self, network.DHCP_LEASE_LOST_KIND)
+        carrier.guard = None
+        self.assertEqual(classify(RuntimeError(REVOKED), carrier), 'terminal')
+        carrier, root = lease_carrier(self, network.DHCP_LEASE_LOST_KIND)
+        carrier.watcher_failed.set()
+        self.assertEqual(classify(RuntimeError(REVOKED), carrier), 'terminal')
+        self.assertIsNone(getattr(carrier, 'lease_failure', None))
+
+    def test_record_mismatch_is_terminal(self):
+        def replaced(root):
+            (root/'guard-failure.json').write_text(json.dumps({'kind': 'terminal', 'time': 8}))
+
+        def other_lease_kind(root):
+            (root/'guard-failure.json').write_text(json.dumps({'kind': network.DHCP_ADDRESS_CHANGED_KIND, 'time': 8}))
+
+        def without_time(root):
+            (root/'guard-failure.json').write_text(json.dumps({'kind': network.DHCP_LEASE_LOST_KIND}))
+
+        def torn(root):
+            (root/'guard-failure.json').write_text('{"kind": "dhcp_lea')
+
+        def removed(root):
+            (root/'guard-failure.json').unlink()
+        for change in (replaced, other_lease_kind, without_time, torn, removed):
+            with self.subTest(change.__name__):
+                holder = {}
+                guard = ExitingGuard(before_exit=lambda: change(holder['root']))
+                carrier, root = lease_carrier(self, network.DHCP_LEASE_LOST_KIND, guard=guard)
+                holder['root'] = root
+                self.assertEqual(classify(RuntimeError(REVOKED), carrier), 'terminal')
+                self.assertIsNone(getattr(carrier, 'lease_failure', None))
+
+    def test_permission_os_or_value_error_in_the_chain_is_terminal(self):
+        for blocker in (PermissionError, OSError, ValueError, FileNotFoundError):
+            for name, error in [('cause', chained(RuntimeError(REVOKED), cause=blocker('x'))),
+                                ('context', chained(RuntimeError(REVOKED), context=blocker('x'))),
+                                ('deeper', chained(RuntimeError(REVOKED), cause=chained(RuntimeError('x'),
+                                                                                       context=blocker('x'))))]:
+                for kind in network.LEASE_KINDS:
+                    with self.subTest(blocker=blocker.__name__, shape=name, kind=kind):
+                        carrier, root = lease_carrier(self, kind)
+                        self.assertEqual(classify(error, carrier), 'terminal')
+                        self.assertIsNone(getattr(carrier, 'lease_failure', None))
+
+    def test_a_different_driver_error_is_terminal_even_if_it_looks_retryable(self):
+        import socket
+        for error in (RuntimeError('dependent start revoked'), RuntimeError(LOST), RuntimeError(EXPIRED),
+                      driver_timeout_error(), socket.gaierror(socket.EAI_AGAIN, 'Temporary failure in name resolution'),
+                      ConnectionRefusedError(), recovery.TransientNetworkError('x'),
+                      network.DhcpUnavailable('DHCP helper exited'), recovery.WorkloadCrash('owned_workload_crash'),
+                      subprocess.CalledProcessError(1, ['docker'])):
+            for kind in network.LEASE_KINDS:
+                with self.subTest(error=repr(error), kind=kind):
+                    carrier, root = lease_carrier(self, kind)
+                    self.assertEqual(classify(error, carrier), 'terminal')
+                    carrier.dependents = []  # not even before admission
+                    self.assertEqual(classify(error, carrier), 'terminal')
+                    self.assertIsNone(getattr(carrier, 'lease_failure', None))
+                    self.assertEqual(failure(root)['kind'], kind)
+
+    def test_carrier_without_the_recorder_is_terminal(self):
+        root = make_root(self)
+        (root/'guard-failure.json').write_text(json.dumps({'kind': network.DHCP_LEASE_LOST_KIND, 'time': 1}))
+        old = SimpleNamespace(dependents=['ma'], worker_ack=None, await_guard_verdict=lambda: True)
+        self.assertEqual(recovery.classify_failure(RuntimeError(REVOKED), root, old), 'terminal')
+        refused = SimpleNamespace(dependents=['ma'], worker_ack=None, await_guard_verdict=lambda: True,
+                                  record_lease_failure=lambda kind: False)
+        self.assertEqual(recovery.classify_failure(RuntimeError(REVOKED), root, refused), 'terminal')
+
+    def test_lease_kinds_are_not_plain_recoverable_kinds(self):
+        root = make_root(self)
+        for kind in network.LEASE_KINDS:
+            self.assertNotIn(kind, recovery.RECOVERABLE_KINDS)
+            (root/'guard-failure.json').write_text(json.dumps({'kind': kind, 'time': 1}))
+            self.assertFalse(recovery.recoverable(RuntimeError(REVOKED), root))
+
+    def test_dhcp_unavailable_predicate(self):
+        unavailable = network.DhcpUnavailable
+        cycle = chained(RuntimeError('a'), cause=unavailable('x'))
+        cycle.__cause__.__context__ = cycle
+        for error in (unavailable('DHCP helper exited'), unavailable('bounded DHCP admission timed out'),
+                      chained(RuntimeError('x'), cause=unavailable('x')),
+                      chained(RuntimeError('x'), context=unavailable('x')), cycle):
+            self.assertIs(recovery.dhcp_unavailable(error), True)
+        for error in (RuntimeError('DHCP helper exited'), RuntimeError('bounded DHCP admission timed out'),
+                      RuntimeError(REVOKED), network.LeaseFailure(LOST, network.DHCP_LEASE_LOST_KIND), OSError()):
+            self.assertIs(recovery.dhcp_unavailable(error), False)
+        self.assertTrue(issubclass(unavailable, RuntimeError))
+
+
+class LeaseVerifyClosed(unittest.TestCase):
+    def recorded(self, kind=network.DHCP_LEASE_LOST_KIND):
+        carrier, root = lease_carrier(self, kind)
+        self.assertIn(classify(RuntimeError(REVOKED), carrier), ('lease_outage', 'recoverable'))
+        return carrier, root
+
+    def test_accepts_the_genuine_pattern(self):
+        teardown = sorted(recovery.LEASE_TEARDOWN_REASONS)
+        cases = [(network.DHCP_LEASE_LOST_KIND, (LOST,)),
+                 (network.DHCP_LEASE_LOST_KIND, (LOST, 'independent_guard_lost', 'operator_stop')),
+                 (network.DHCP_LEASE_LOST_KIND, (EXPIRED, 'independent_guard_lost', 'operator_stop')),
+                 (network.DHCP_LEASE_LOST_KIND, (EXPIRED, 'operator_stop', 'operator_stop')),
+                 (network.DHCP_LEASE_LOST_KIND, (LOST, *teardown)),
+                 (network.DHCP_ADDRESS_CHANGED_KIND, (LOST, 'independent_guard_lost', 'operator_stop')),
+                 (network.DHCP_ADDRESS_CHANGED_KIND, (LOST, *teardown))]
+        for kind, reasons in cases:
+            with self.subTest(kind=kind, reasons=reasons):
+                carrier, root = self.recorded(kind)
+                lease_close(carrier, reasons)
+                verify(carrier)
+
+    def test_passes_through_the_real_close(self):
+        carrier, root = self.recorded()
+        lease_close(carrier, (LOST, 'independent_guard_lost'))
+        carrier.closed = False
+        with patch.object(network, 'docker', side_effect=stopped_inspect), \
+                patch.object(network.subprocess, 'run', return_value=SimpleNamespace(returncode=0)):
+            carrier.close()
+        self.assertEqual(carrier.guard.signals, [])  # already gone by itself: never signalled
+        self.assertEqual([json.loads(line)['reason'] for line in (root/'revocations.jsonl').read_text().splitlines()],
+                         [LOST, 'independent_guard_lost', 'operator_stop'])
+        verify(carrier)
+
+    def test_guard_exit_status_other_than_zero_is_refused(self):
+        for code in (None, 1, -signal.SIGTERM, -signal.SIGKILL):
+            with self.subTest(code=code):
+                carrier, root = self.recorded()
+                lease_close(carrier)
+                carrier.guard.returncode = code
+                with self.assertRaisesRegex(PermissionError, 'lease classification superseded'):
+                    verify(carrier)
+
+    def test_superseded_or_altered_classification_is_refused(self):
+        def replaced(root):
+            (root/'guard-failure.json').write_text(json.dumps({'kind': 'terminal', 'time': LEASE_TIME}))
+
+        def other_lease_kind(root):
+            (root/'guard-failure.json').write_text(json.dumps({'kind': network.DHCP_ADDRESS_CHANGED_KIND,
+                                                               'time': LEASE_TIME}))
+
+        def another_time(root):
+            (root/'guard-failure.json').write_text(json.dumps({'kind': network.DHCP_LEASE_LOST_KIND, 'time': 8}))
+
+        def missing(root):
+            (root/'guard-failure.json').unlink()
+
+        def torn(root):
+            (root/'guard-failure.json').write_text('{"kind": "dhcp_le')
+        for damage in (replaced, other_lease_kind, another_time, missing, torn):
+            with self.subTest(damage.__name__):
+                carrier, root = self.recorded()
+                lease_close(carrier)
+                damage(root)
+                with self.assertRaisesRegex(PermissionError, 'lease classification superseded'):
+                    verify(carrier)
+
+    def test_first_reason_must_be_the_guards_lease_reason(self):
+        cases = [(network.DHCP_LEASE_LOST_KIND, ('operator_stop', LOST)),
+                 (network.DHCP_LEASE_LOST_KIND, ('independent_guard_lost', LOST)),
+                 (network.DHCP_LEASE_LOST_KIND, ('owner_lost',)),
+                 (network.DHCP_LEASE_LOST_KIND, ('operator_stop',)),
+                 (network.DHCP_LEASE_LOST_KIND, (network.STALL_KIND, 'operator_stop')),
+                 # a changed address is never revoked as lease_expired
+                 (network.DHCP_ADDRESS_CHANGED_KIND, (EXPIRED, 'operator_stop'))]
+        for kind, reasons in cases:
+            with self.subTest(kind=kind, reasons=reasons):
+                carrier, root = self.recorded(kind)
+                lease_close(carrier, reasons)
+                with self.assertRaisesRegex(PermissionError, 'lease classification superseded'):
+                    verify(carrier)
+
+    def test_unexpected_later_reasons_are_refused(self):
+        for later in ('owner_lost', 'dhcp_lost', 'address_lost', 'namespace_generation_changed',
+                      'dependent_namespace_mismatch', network.STALL_KIND, network.DRIVER_TIMEOUT_KIND,
+                      'generation_already_revoked', LOST, EXPIRED, None, 7):
+            with self.subTest(later=later):
+                carrier, root = self.recorded()
+                lease_close(carrier, (LOST, 'independent_guard_lost', later, 'operator_stop'))
+                with self.assertRaisesRegex(PermissionError, 'lease classification superseded'):
+                    verify(carrier)
+
+    def test_stop_error_anywhere_is_refused(self):
+        for reasons in ((LOST+'; stop-error:CalledProcessError', 'operator_stop'),
+                        (LOST, 'independent_guard_lost; stop-error:TimeoutExpired'),
+                        (LOST, 'operator_stop; stop-error:RuntimeError')):
+            with self.subTest(reasons=reasons):
+                carrier, root = self.recorded()
+                lease_close(carrier, reasons)
+                with self.assertRaisesRegex(PermissionError, 'lease classification superseded'):
+                    verify(carrier)
+
+    def test_missing_or_unreadable_revocation_log_is_refused(self):
+        def torn(root):
+            (root/'revocations.jsonl').write_text(json.dumps({'reason': LOST})+'\n{"reas')
+
+        def not_objects(root):
+            (root/'revocations.jsonl').write_text(json.dumps([LOST])+'\n')
+        for damage in (lambda root: (root/'revocations.jsonl').unlink(), torn, not_objects):
+            carrier, root = self.recorded()
+            lease_close(carrier)
+            damage(root)
+            with self.assertRaisesRegex(PermissionError, 'lease classification superseded'):
+                verify(carrier)
+
+    def test_lease_kind_on_disk_not_recorded_by_the_driver_is_refused(self):
+        for kind in network.LEASE_KINDS:
+            with self.subTest(kind=kind):
+                # a shell without the driver's record (classification never went through record_lease_failure)
+                root = make_root(self)
+                (root/'guard-failure.json').write_text(json.dumps({'kind': kind, 'time': 1}))
+                (root/'revocations.jsonl').write_text(json.dumps({'reason': LOST})+'\n')
+                carrier = SimpleNamespace(dependents=['registered-dependent'], id=None, worker_ack=None, receipt=root,
+                                          generation='g')
+                with self.assertRaisesRegex(PermissionError, 'not recorded by the driver'):
+                    verify(carrier)
+                # ... nor a real carrier whose classification was terminal (guard did not exit by itself)
+                carrier, root = lease_carrier(self, kind, guard=OwnedGuard(returncode=1))
+                carrier.guard_verdict.set()
+                self.assertEqual(classify(RuntimeError(REVOKED), carrier), 'terminal')
+                lease_close(carrier)
+                with self.assertRaisesRegex(PermissionError, 'not recorded by the driver'):
+                    verify(carrier)
+
+    def test_malformed_driver_record_or_both_markers_are_refused(self):
+        for mutate in (lambda c: setattr(c, 'lease_failure', {'kind': network.DRIVER_TIMEOUT_KIND, 'time': LEASE_TIME}),
+                       lambda c: setattr(c, 'lease_failure', {'kind': network.DHCP_LEASE_LOST_KIND}),
+                       lambda c: setattr(c, 'lease_failure', [network.DHCP_LEASE_LOST_KIND]),
+                       lambda c: setattr(c, 'driver_timeout', LEASE_TIME)):
+            carrier, root = self.recorded()
+            lease_close(carrier)
+            mutate(carrier)
+            with self.assertRaisesRegex(PermissionError, 'lease classification superseded'):
+                verify(carrier)
+
+    def test_container_stop_and_worker_ack_proofs_still_apply(self):
+        carrier, root = self.recorded()
+        lease_close(carrier)
+        running = json.dumps([{'Id': 'registered-dependent', 'Config': {'Labels': {'garage.audio.generation': 'g'}},
+                               'State': {'Running': True}}])
+        with patch.object(recovery, 'docker', return_value=running):
+            with self.assertRaisesRegex(PermissionError, 'not conclusively stopped'):
+                recovery.verify_closed(carrier)
+        ack = root/'worker-ack.json'
+        carrier.worker_ack = ack
+        closed = {'generation': 'g', 'state': 'off', 'owned_children': []}
+        ack.write_text(json.dumps(dict(closed, observed=LEASE_TIME-0.1)))
+        with self.assertRaisesRegex(PermissionError, 'worker closure unproved'):
+            verify(carrier)
+        ack.write_text(json.dumps(dict(closed, observed=LEASE_TIME)))
+        verify(carrier)
+
+    def test_driver_timeout_gate_is_unchanged(self):
+        carrier, root = driver_carrier(self)
+        self.assertEqual(classify(driver_timeout_error(), carrier), 'recoverable')
+        self.assertIsNone(getattr(carrier, 'lease_failure', None))
+        owner_stop(carrier)
+        verify(carrier)
+        # the lease teardown pattern is not the driver timeout's
+        carrier, root = driver_carrier(self)
+        self.assertEqual(classify(driver_timeout_error(), carrier), 'recoverable')
+        owner_stop(carrier, reasons=(LOST, 'independent_guard_lost', 'operator_stop'))
+        with self.assertRaisesRegex(PermissionError, 'driver timeout classification superseded'):
+            verify(carrier)
+
+    def test_known_limitation_a_dependent_start_revocation_logged_first_is_refused(self):
+        # revoke() writes authority/revoked.json first and appends to revocations.jsonl last, so a
+        # driver-side start_registered() that sees the guard's revocation can log
+        # 'registered_start_failed' BEFORE the guard's own lease line. The gate then refuses the
+        # retry (fail closed: terminal, never a replacement). See the report for this branch.
+        carrier, root = self.recorded()
+        lease_close(carrier, ('registered_start_failed', LOST, 'independent_guard_lost', 'operator_stop'))
+        with self.assertRaisesRegex(PermissionError, 'lease classification superseded'):
+            verify(carrier)
+
+
+class LeaseSupervisor(unittest.TestCase):
+    """Same shape as scripts/audio-lifecycle.py generation(): classify (the guard already classified
+    and revoked by itself), report the error to the Supervisor, close, then verify_closed."""
+
+    def setUp(self):
+        self.state = make_root(self)
+        self.receipts, self.delays, self.published = [], [], []
+        self.stop = SimpleNamespace(is_set=lambda: False, wait=self.wait)
+        self.supervisor = recovery.Supervisor(self.state, self.stop, lambda: 0)
+        self.on_wait = None
+
+    def wait(self, delay):
+        self.delays.append(delay)
+        self.published.append(json.loads((self.state/'recovery-state.json').read_text()))
+        return bool(self.on_wait and self.on_wait(delay))
+
+    def generation(self, steps):
+        """steps: 'lost' | 'expired' | 'changed' | 'dhcp' | 'timeout' (no lease, DhcpUnavailable),
+        'other' (preadmission, not DHCP) | 'silent' (preadmission, no failed() report) | 'terminal'
+        | 'crash' (recoverable) | 'ready' (reaches ready, then an owned workload crash)."""
+        steps = list(steps)
+
+        def run():
+            step = steps.pop(0)
+            receipt = self.state/('generation-%d' % (len(self.receipts)+1))
+            if step in ('lost', 'expired', 'changed'):
+                kind = network.DHCP_ADDRESS_CHANGED_KIND if step == 'changed' else network.DHCP_LEASE_LOST_KIND
+                carrier, root = lease_carrier(self, None, receipt=receipt)
+                with patch.object(network.time, 'monotonic', return_value=len(self.receipts)+1):
+                    self.assertTrue(network.write_guard_failure(root, kind))
+                lease_close(carrier, (EXPIRED if step == 'expired' else LOST,), kind)
+                error = RuntimeError(REVOKED)
+            else:
+                carrier, root = driver_carrier(self, guard=None, receipt=receipt)
+                carrier.dependents = []
+                error = {'dhcp': network.DhcpUnavailable('DHCP helper exited'),
+                         'timeout': network.DhcpUnavailable('bounded DHCP admission timed out'),
+                         'other': subprocess.CalledProcessError(2, ['nsenter', 'ip', 'link', 'set', 'ga-lan', 'up']),
+                         'silent': network.DhcpUnavailable('DHCP helper exited'),
+                         'terminal': PermissionError('fixture denial'),
+                         'crash': RuntimeError(REVOKED),
+                         'ready': RuntimeError(REVOKED)}[step]
+                if step in ('crash', 'ready'):
+                    carrier.dependents = ['registered-dependent']
+                    carrier.guard = OwnedGuard(returncode=-signal.SIGTERM)
+                    carrier.guard_verdict.set()
+                    (root/'guard-failure.json').write_text(json.dumps({'kind': 'owned_workload_crash', 'time': 1}))
+                if step == 'ready':
+                    self.supervisor.ready('gen-%d' % (len(self.receipts)+1))
+            self.receipts.append(root)
+            result = recovery.classify_failure(error, root, carrier)
+            if step != 'silent':
+                self.supervisor.failed(error)
+            (root/'driver-failure.json').write_text(json.dumps(
+                {'class': type(error).__name__, 'recovery': result, 'guard_exit': carrier.guard.poll() if carrier.guard else None,
+                 'guard_failure': recovery.guard_classification(root), 'message': str(error)}))
+            carrier.closed = True
+            if carrier.guard is not None and step not in ('lost', 'expired', 'changed'):
+                lease_close(carrier, ('operator_stop',))
+            else:
+                lease_close(carrier, ('independent_guard_lost', 'operator_stop') if carrier.guard else ('operator_stop',))
+            if result in ('recoverable', 'preadmission', 'lease_outage'):
+                verify(carrier)
+            return result
+        return run
+
+    def run_steps(self, steps):
+        return self.supervisor.run(self.generation(steps))
+
+    def test_lost_lease_waits_for_dhcp_for_many_hours_then_ready_ends_the_mode(self):
+        outage = 80
+        result = self.run_steps(['lost'] + ['dhcp', 'timeout']*(outage//2) + ['ready', 'dhcp', 'dhcp', 'dhcp'])
+        waiting = [5, 30, 60, 120] + [300]*(outage-3)
+        self.assertEqual(self.delays, waiting + [5, 30, 120])
+        self.assertGreater(sum(waiting), 6*3600)
+        self.assertEqual((result, self.supervisor.last, self.supervisor.retries), ('exhausted', 'preadmission', 3))
+        self.assertIsNone(self.supervisor.outage_attempts)
+        for attempt, state in enumerate(self.published[:outage+1], 1):
+            self.assertEqual((state['state'], state['delay'], state['outage_attempts'], state['retries']),
+                             ('waiting_for_dhcp', waiting[attempt-1], attempt, 0))
+        self.assertEqual(self.published[0]['last_failure']['guard_failure'], {'kind': 'dhcp_lease_lost'})
+        self.assertEqual(self.published[0]['last_failure']['driver_recovery'], 'lease_outage')
+        self.assertEqual(self.published[1]['last_failure'], {'driver_class': 'DhcpUnavailable',
+                                                              'driver_recovery': 'preadmission'})
+        # after ready: the finite schedule, counted against the lifetime cap
+        self.assertEqual([(s['state'], s['retries']) for s in self.published[outage+1:]],
+                         [('backoff', 1), ('backoff', 2), ('backoff', 3)])
+        final = json.loads((self.state/'recovery-state.json').read_text())
+        self.assertEqual(final['state'], 'exhausted')
+        self.assertNotIn('outage_attempts', final)
+        for state in self.published:
+            self.assertNotIn('helper exited', json.dumps(state))
+
+    def test_ready_alone_ends_the_mode(self):
+        seen = []
+
+        def generation():
+            if not seen:
+                seen.append('lost')
+                return 'lease_outage'
+            self.supervisor.ready('gen-2')
+            seen.append(self.supervisor.outage_attempts)
+            self.supervisor.failed(network.DhcpUnavailable('x'))  # artificial: isolates ready's reset
+            return 'preadmission'
+        calls = iter([generation]*5)
+        self.assertEqual(self.supervisor.run(lambda: next(calls)()), 'exhausted')
+        self.assertEqual(seen, ['lost', None, None, None, None])
+        self.assertEqual(self.delays, [5, 5, 30, 120])
+
+    def test_starting_state_carries_the_outage_attempt(self):
+        starting = []
+        original = self.supervisor.publish
+
+        def publish(state, **fields):
+            if state == 'starting':
+                starting.append(fields.get('outage_attempts'))
+            original(state, **fields)
+        self.supervisor.publish = publish
+        self.assertEqual(self.run_steps(['lost', 'dhcp', 'dhcp', 'terminal']), 'terminal')
+        self.assertEqual(starting, [None, 1, 2, 3])
+
+    def test_lease_expiry_enters_the_same_mode(self):
+        self.assertEqual(self.run_steps(['expired', 'dhcp', 'dhcp', 'terminal']), 'terminal')
+        self.assertEqual(self.delays, [5, 30, 60])
+        self.assertEqual(self.published[0]['last_failure']['guard_failure'], {'kind': 'dhcp_lease_lost'})
+
+    def test_dhcp_unavailable_without_a_lost_lease_keeps_the_finite_retries(self):
+        for steps in (['dhcp']*4, ['timeout', 'dhcp', 'timeout', 'dhcp']):
+            with self.subTest(steps=steps):
+                self.setUp()
+                self.assertEqual(self.run_steps(steps), 'exhausted')
+                self.assertEqual((self.delays, self.supervisor.retries, self.supervisor.last),
+                                 ([5, 30, 120], 3, 'preadmission'))
+                self.assertEqual([s['state'] for s in self.published], ['backoff']*3)
+                self.assertIsNone(self.supervisor.outage_attempts)
+
+    def test_terminal_during_the_outage_ends_terminal_immediately(self):
+        self.assertEqual(self.run_steps(['lost', 'dhcp', 'dhcp', 'terminal', 'dhcp']), 'terminal')
+        self.assertEqual((len(self.receipts), self.delays), (4, [5, 30, 60]))
+        self.assertEqual(json.loads((self.state/'recovery-state.json').read_text())['state'], 'terminal')
+
+    def test_operator_stop_during_the_wait_returns_stopped(self):
+        for stop_at in (1, 2, 6):
+            with self.subTest(stop_at=stop_at):
+                self.setUp()
+                self.on_wait = lambda delay: len(self.delays) == stop_at
+                self.assertEqual(self.run_steps(['lost'] + ['dhcp']*10), 'stopped')
+                self.assertEqual(len(self.receipts), stop_at)
+                self.assertEqual(self.published[-1]['state'], 'waiting_for_dhcp')
+                self.assertEqual(json.loads((self.state/'recovery-state.json').read_text())['state'], 'stopped')
+
+    def test_operator_stop_through_a_real_event(self):
+        stop = threading.Event()
+        supervisor = recovery.Supervisor(self.state, stop, lambda: 0)
+        waits = []
+
+        def wait(delay):
+            waits.append(delay)
+            stop.set()
+            return True
+        with patch.object(stop, 'wait', side_effect=wait):
+            self.assertEqual(supervisor.run(lambda: 'lease_outage'), 'stopped')
+        self.assertEqual(waits, [5])
+
+    def test_changed_address_uses_the_finite_schedule(self):
+        self.assertEqual(self.run_steps(['changed']*4), 'exhausted')
+        self.assertEqual((self.delays, self.supervisor.retries, self.supervisor.last), ([5, 30, 120], 3, 'recoverable'))
+        self.assertEqual([s['state'] for s in self.published], ['backoff']*3)
+        self.assertEqual(self.published[0]['last_failure']['guard_failure'], {'kind': 'dhcp_address_changed'})
+        # and a changed address does not continue an outage either
+        self.setUp()
+        self.assertEqual(self.run_steps(['lost', 'dhcp', 'changed', 'dhcp', 'dhcp', 'dhcp']), 'exhausted')
+        self.assertEqual(self.delays, [5, 30, 5, 30, 120])
+
+    def test_other_preadmission_leaves_the_mode_and_follows_the_finite_rules(self):
+        for other in ('other', 'silent'):
+            with self.subTest(other=other):
+                self.setUp()
+                self.assertEqual(self.run_steps(['lost', 'dhcp', other, 'dhcp', 'dhcp', 'dhcp']), 'exhausted')
+                self.assertEqual(self.delays, [5, 30, 5, 30, 120])
+                self.assertEqual([s['state'] for s in self.published],
+                                 ['waiting_for_dhcp']*2 + ['backoff']*3)
+                self.assertEqual(self.supervisor.last, 'preadmission')
+
+    def test_recoverable_during_the_outage_leaves_the_mode(self):
+        self.assertEqual(self.run_steps(['lost', 'dhcp', 'crash', 'dhcp', 'dhcp', 'dhcp']), 'exhausted')
+        self.assertEqual(self.delays, [5, 30, 5, 30, 120])
+
+    def test_a_new_lost_lease_restarts_the_outage_schedule(self):
+        self.assertEqual(self.run_steps(['lost', 'dhcp', 'dhcp', 'lost', 'dhcp', 'terminal']), 'terminal')
+        self.assertEqual(self.delays, [5, 30, 60, 5, 30])
+        self.assertEqual(self.supervisor.retries, 0)
+
+    def test_outage_retries_do_not_use_the_lifetime_cap(self):
+        # two bounded retries used before the outage; afterwards the third is still available
+        self.assertEqual(self.run_steps(['crash', 'crash', 'lost'] + ['dhcp']*6 + ['crash', 'crash']), 'exhausted')
+        self.assertEqual(self.delays, [5, 30] + [5, 30, 60, 120, 300, 300, 300] + [120])
+
+    def test_refused_stop_proof_ends_the_outage_without_a_retry(self):
+        generation = self.generation(['lost', 'dhcp'])
+        original = lease_close
+
+        def foreign(carrier, reasons=None, kind=None):
+            original(carrier, ('owner_lost',) if reasons and LOST in reasons else reasons, kind)
+        with patch(__name__+'.lease_close', side_effect=foreign):
+            with self.assertRaisesRegex(PermissionError, 'superseded'):
+                self.supervisor.run(generation)
+        self.assertEqual((len(self.receipts), self.delays), (1, []))
+        self.assertEqual(json.loads((self.state/'recovery-state.json').read_text())['state'], 'terminal')
+
+    def test_status_reports_waiting_for_dhcp(self):
+        reports = []
+        self.on_wait = lambda delay: reports.append((delay, *DriverTimeoutStatus.status(self, self.state))) and False
+        self.assertEqual(self.run_steps(['lost', 'dhcp', 'dhcp', 'terminal']), 'terminal')
+        self.assertEqual([delay for delay, _, _ in reports], [5, 30, 60])
+        for attempt, (delay, text, parsed) in enumerate(reports, 1):
+            with self.subTest(attempt=attempt):
+                self.assertEqual((parsed['state'], parsed['dhcp_outage_attempts'], parsed['backoff_delay_seconds'],
+                                  parsed['retries'], parsed['retries_remaining']),
+                                 ('waiting_for_dhcp', attempt, delay, 0, 3))
+                self.assertIn('state: waiting_for_dhcp', text)
+                self.assertIn('dhcp outage attempts: %d' % attempt, text)
+                self.assertIn('DHCP', parsed['explanation'])
+                self.assertIn('do not restart it', parsed['restart_guidance'])
+                self.assertIn('systemctl stop', parsed['restart_guidance'])
+                self.assertTrue(any('heartbeat stops' in note for note in parsed['notes']))
+                for rendered in (text, json.dumps(parsed)):
+                    self.assertNotIn('helper exited', rendered)
+                    self.assertNotIn('message', rendered)
+        _, text, parsed = reports[0]
+        self.assertEqual(parsed['guard_failure']['kind'], 'dhcp_lease_lost')
+        self.assertEqual(parsed['recorded_failure']['guard_failure'], {'kind': 'dhcp_lease_lost'})
+        self.assertEqual(parsed['driver_failure']['recovery'], 'lease_outage')
+        self.assertIn('last guard failure: dhcp_lease_lost', text)
+        _, text, parsed = reports[1]
+        self.assertEqual((parsed['driver_failure']['class'], parsed['driver_failure']['recovery']),
+                         ('DhcpUnavailable', 'preadmission'))
+        # outside the mode no outage count is reported
+        _, parsed = DriverTimeoutStatus.status(self, self.state)
+        self.assertEqual(parsed['state'], 'terminal')
+        self.assertNotIn('dhcp_outage_attempts', parsed)
+
+    def test_help_text_for_waiting_for_dhcp(self):
+        explanation, guidance = recovery.STATE_HELP['waiting_for_dhcp']
+        self.assertIn('5, 30, 60, 120, then every 300 seconds', explanation)
+        self.assertIn('3-retry cap', explanation)
+        self.assertIn('do not restart it', guidance)
+        self.assertEqual(recovery.Supervisor.outage_delays, (5, 30, 60, 120, 300))
+        self.assertEqual(recovery.Supervisor.delays, (5, 30, 120))
+        self.assertIn('changed DHCP address', recovery.STATE_HELP['backoff'][0])
 
 
 
