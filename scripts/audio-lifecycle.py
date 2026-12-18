@@ -12,7 +12,7 @@ from garage_audio.audio_recovery import EX_TEMPFAIL,Supervisor,TransientNetworkE
 
 ROOT=pathlib.Path(__file__).parent
 
-def generation(config,stop,root,ready=None):
+def generation(config,stop,root,ready=None,failed=None):
  receipt=root/('generation-'+str(time.time_ns()));c=Carrier(receipt)
  host_route=None;advertisements=None;result='stopped';diagnostic_stop=threading.Event();diagnostic_thread=None
  try:
@@ -131,6 +131,7 @@ def generation(config,stop,root,ready=None):
   # A driver subprocess timeout (guard alive, nothing classified/revoked) is recorded write-once here,
   # BEFORE the teardown below; verify_closed then proves the stop or the retry is refused.
   result=classify_failure(error,receipt,c)
+  if failed:failed(error)  # the Supervisor keeps only whether the carrier found no DHCP lease
   atomic(receipt/'driver-failure.json',{'class':type(error).__name__,'errno':getattr(error,'errno',None),'time':time.monotonic(),'recovery':result,'guard_exit':c.guard.poll() if c.guard else None,'guard_failure':guard_classification(receipt)})
  finally:
   # Any cleanup failure propagates, preventing Supervisor from making a new generation.
@@ -144,7 +145,7 @@ def generation(config,stop,root,ready=None):
     try:c.close()
     finally:
      if host_route:run('ip','route','del',host_route[0]+'/32','dev',host_route[1])
-  if result in ('recoverable','preadmission'):verify_closed(c)
+  if result in ('recoverable','preadmission','lease_outage'):verify_closed(c)
  return 'stopped' if stop.is_set() else result
 
 def main():
@@ -156,9 +157,10 @@ def main():
   root=pathlib.Path('/var/lib/garage-audio-network');root.mkdir(mode=0o700,exist_ok=True)
   # Revalidate all frozen inputs and image IDs for EVERY generation.
   supervisor=Supervisor(root,stop)
-  result=supervisor.run(lambda:generation(load_config(),stop,root,supervisor.ready))
+  result=supervisor.run(lambda:generation(load_config(),stop,root,supervisor.ready,supervisor.failed))
   # Only exhausted pre-admission (carrier/DHCP/Docker not ready) is EX_TEMPFAIL, which
-  # the unit's RestartForceExitStatus retries; every other failure stays manual.
+  # the unit's RestartForceExitStatus retries; every other failure stays manual. The DHCP-outage
+  # mode never exhausts: it ends only by stop, a lease, or a result that follows these rules.
   if result!='stopped':raise SystemExit(EX_TEMPFAIL if supervisor.last=='preadmission' else 1)
  finally:os.close(lock)
 

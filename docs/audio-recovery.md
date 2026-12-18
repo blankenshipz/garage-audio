@@ -24,7 +24,8 @@ an exact registered same-generation dashboard, observer or transport container
 exiting with an application code 1–125 qualifies. It first checks carrier,
 lease, receiver and every other dependent's identity/birth/namespace. Receiver/MA
 or device-worker loss, namespace/identity changes, permission denial, unknown
-exceptions, OOM, signal exits, consent/recording expiry and lease loss are terminal.
+exceptions, OOM, signal exits, consent/recording expiry and `address_lost` are terminal.
+A lost DHCP lease is not: see "DHCP lease loss recovery" below.
 Neither a later exit 137 from guardian cleanup nor a generic failed systemd unit
 is evidence of a recoverable crash. Startup absence gets a bounded 60-second
 admission window; ambiguity/permission denial does not.
@@ -167,6 +168,24 @@ others:
 - This is a bias, not a guarantee. If the protected stack itself outgrows the host, it is
   still killed; then the exits are terminal by design (an OOM kill of a container is never
   classified recoverable).
+
+## DHCP lease loss recovery
+
+The carrier holds its own DHCP lease. The guard classifies a lease change before it
+revokes the generation, and the classification is write-once, like `driver_timeout`:
+
+| Guard kind | Trigger | Class | Retry |
+|---|---|---|---|
+| `dhcp_lease_lost` | `deconfig`, `leasefail` or `nak`, or `lease_expired` | `lease_outage` | `waiting_for_dhcp`: 5, 30, 60, 120, then every 300 s, no count limit |
+| `dhcp_address_changed` | `bound` or `renew` with a different IP | `recoverable` | the bounded 5/30/120 s retries |
+
+- While waiting, a new generation that cannot obtain a lease (`DhcpUnavailable`, before any
+  dependent) keeps the mode instead of ending it. It ends on `ready`, on operator stop, or
+  on any other result, which then follows its own rule.
+- `audio_recovery status` shows state `waiting_for_dhcp` and `dhcp outage attempts`.
+- A retry happens only after `verify_closed` proves the stop. `address_lost` and every
+  security, ownership, identity, DAC, policy or operator stop stay terminal.
+- The unlimited retries do not change the exit rules: only exit 75 is restarted by systemd.
 
 ## Heartbeat tolerance and stall recovery
 

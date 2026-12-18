@@ -304,9 +304,23 @@ generated for it (`compose.audio-network.yaml`, `GARAGE_AUDIO_LAN_LEASE`). A ren
 the **same** address does not end the generation.
 
 **What happens next.** A new generation takes a new lease and regenerates all of that, if
-the owner starts again. How this failure is classified (terminal or retryable) depends on
-the exception chain and the guard's recorded kind; it was not traced end to end for this
-page. Look at `driver-failure.json` `recovery` and at `audio_recovery status`.
+the owner starts again. The path is now traced:
+
+- **Lost lease** (`deconfig`, `leasefail` or `nak` from the DHCP client, or `lease_expired`):
+  the guard records kind `dhcp_lease_lost` before it revokes. The failure is classified as
+  `lease_outage`, and the Supervisor publishes `waiting_for_dhcp`. It retries with delays of
+  5, 30, 60, 120, then every 300 s, **without a count limit**. This includes the time when a
+  new generation cannot get a lease (`DhcpUnavailable`). The mode ends when the generation
+  is `ready`, on operator stop, or on any other result (which is then handled by its own
+  rule).
+- **Changed address** (`bound` or `renew` with a different IP): kind `dhcp_address_changed`,
+  retried by the existing bounded 5/30/120 s retries.
+- **Still terminal:** `address_lost` and every security, ownership, identity, DAC, policy
+  or operator stop.
+- A retry happens only after `verify_closed` proves the stop of the previous generation.
+
+Look at `driver-failure.json` `recovery` and at `audio_recovery status` (state
+`waiting_for_dhcp`, with `dhcp outage attempts`).
 
 **Advice (not tested on any installation):** give the carrier a fixed address with a DHCP
 reservation on your router, so the address does not change. For that you need the

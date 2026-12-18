@@ -1,8 +1,9 @@
 """Private lifecycle recovery: classified workload exits only, never authority renewal."""
 import argparse,errno,fcntl,json,math,os,signal,socket,stat,subprocess,sys,time,uuid
 from pathlib import Path
-from .audio_network import (DRIVER_TIMEOUT_KIND,HEARTBEAT_TOLERANCE_DEFAULT,HEARTBEAT_TOLERANCE_ENV,HEARTBEAT_TOLERANCE_MAX,
-    HEARTBEAT_TOLERANCE_MIN,STALL_KIND,atomic,docker,heartbeat_tolerance)
+from .audio_network import (DHCP_ADDRESS_CHANGED_KIND,DHCP_LEASE_LOST_KIND,DRIVER_TIMEOUT_KIND,HEARTBEAT_TOLERANCE_DEFAULT,
+    HEARTBEAT_TOLERANCE_ENV,HEARTBEAT_TOLERANCE_MAX,HEARTBEAT_TOLERANCE_MIN,LEASE_KINDS,STALL_KIND,DhcpUnavailable,
+    atomic,docker,heartbeat_tolerance)
 
 class WorkloadCrash(RuntimeError):
     pass
@@ -10,6 +11,13 @@ class WorkloadCrash(RuntimeError):
 # Classifications that may use the existing bounded Supervisor retry. Everything else
 # (including a guard that actually exited) is terminal.
 RECOVERABLE_KINDS=('owned_workload_crash',STALL_KIND,DRIVER_TIMEOUT_KIND)
+# Guard lease kinds: the first revocation must be the guard's own lease reason ...
+LEASE_REASONS={DHCP_LEASE_LOST_KIND:('lease_lost_or_address_changed','lease_expired'),
+    DHCP_ADDRESS_CHANGED_KIND:('lease_lost_or_address_changed',)}
+# ... and every later one only the teardown that follows it: the watcher seeing the guard exit,
+# the owner's own close, or a dependent start racing the revocation (audio_network.Carrier).
+LEASE_TEARDOWN_REASONS=frozenset(('independent_guard_lost','operator_stop','registered_start_failed',
+    'dependent_start_revoked','worker_start_revoked','app_generation_revoked'))
 
 def guard_classification(receipt):
     """Safe, message-free projection of guard-failure.json for diagnostics."""
@@ -34,14 +42,18 @@ def check_dependent(value,identity,expected,generation):
             and 1<=state['ExitCode']<=125):
         raise WorkloadCrash('owned_workload_crash')
 
-def recoverable(error,receipt):
+def revoked_error(error):
+    """Exactly the driver's own 'generation revoked' failure, with no nested permission/OS/value error."""
     # Never let a nested native permission/ownership error be hidden by a wrapper.
     seen=set();current=error
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         if isinstance(current,(PermissionError,OSError,ValueError)):return False
         current=current.__cause__ or current.__context__
-    if str(error)!='network generation permanently revoked':return False
+    return str(error)=='network generation permanently revoked'
+
+def recoverable(error,receipt):
+    if not revoked_error(error):return False
     try:value=json.loads((receipt/'guard-failure.json').read_text())
     except (OSError,ValueError):return False
     # A stalled-but-alive guard (host pressure) was stopped by the owner before the
@@ -136,18 +148,32 @@ def driver_timeout(error):
         todo.extend([current.__cause__,current.__context__])
     return False
 
+def dhcp_unavailable(error):
+    """The carrier could not obtain its DHCP lease (anywhere in the error graph)."""
+    return any(isinstance(node,DhcpUnavailable) for node in _chain(error))
+
 def classify_failure(error,receipt,carrier):
-    """'recoverable' | 'preadmission' | 'terminal' for a generation failure.
+    """'recoverable' | 'preadmission' | 'lease_outage' | 'terminal' for a generation failure.
 
     A guard stall is classified by the owner-side watcher only after it has stopped the guard, so
     the driver (which sees the guard gone first) waits, bounded, for that final verdict. If the
     verdict is not final in time the failure is terminal: never guess recoverable."""
     if not carrier.await_guard_verdict():return 'terminal'
     if recoverable(error,receipt):return 'recoverable'
-    # A recorded guard failure of a non-recoverable kind is final: no network-looking error in the
-    # chain may turn it into a retry.
     guard=_read_json(Path(receipt)/'guard-failure.json')
-    if guard is not None and guard.get('kind') not in RECOVERABLE_KINDS:return 'terminal'
+    kind=guard.get('kind') if guard is not None else None
+    # The guard classified the carrier's own DHCP lease loss before any revocation existed. Same
+    # strict gate as recoverable(); the guard must finish its own revocation and exit before
+    # teardown (record_lease_failure), and verify_closed proves that stop before any retry. A lost
+    # lease is waited for by the Supervisor's persistent DHCP-outage mode; a changed address uses
+    # the bounded retries.
+    if kind in LEASE_KINDS:
+        record=getattr(carrier,'record_lease_failure',None)
+        if not revoked_error(error) or record is None or not record(kind):return 'terminal'
+        return 'lease_outage' if kind==DHCP_LEASE_LOST_KIND else 'recoverable'
+    # A recorded guard failure of any other non-recoverable kind is final: no network-looking
+    # error in the chain may turn it into a retry.
+    if guard is not None and kind not in RECOVERABLE_KINDS:return 'terminal'
     # A positively identified transient resolver/connection failure is retried (bounded) even after
     # dependents registered: Music Assistant itself is a dependent, so DNS trouble at startup always
     # happens after registration. Teardown is proven by verify_closed before any retry. It keeps the
@@ -161,16 +187,36 @@ def classify_failure(error,receipt,carrier):
     if guard is None and record is not None and driver_timeout(error) and record():return 'recoverable'
     return 'terminal'
 
+def _revocation_reasons(receipt):
+    try:return [json.loads(line).get('reason') for line in (receipt/'revocations.jsonl').read_text().splitlines()]
+    except (OSError,ValueError,AttributeError):return []
+
 def verify_closed(carrier):
     """Cleanup must have completed before releasing a generation for replacement."""
     marker=getattr(carrier,'driver_timeout',None)
+    lease=getattr(carrier,'lease_failure',None)
+    receipt=Path(carrier.receipt) if getattr(carrier,'receipt',None) is not None else None
+    failure=(_read_json(receipt/'guard-failure.json') if receipt is not None else None) or {}
+    if marker is not None or lease is not None:reasons=_revocation_reasons(receipt)
+    if lease is not None:
+        # The guard classified a lost/changed lease and revoked by itself. The retry is allowed
+        # only if that record is still the classification, the guard exited on its own, the first
+        # log holds the guard's lease reason and every other entry is only the ensuing teardown (a
+        # dependent start or the watcher can log before the slow guard revocation appends its line).
+        kind=lease.get('kind') if isinstance(lease,dict) else None
+        if (marker is not None or kind not in LEASE_KINDS or failure.get('kind')!=kind
+                or failure.get('time')!=lease.get('time') or carrier.guard.returncode!=0
+                or not reasons or any(not isinstance(reason,str) or 'stop-error' in reason for reason in reasons)
+                or sum(reason in LEASE_REASONS[kind] for reason in reasons)!=1
+                or any(reason not in LEASE_TEARDOWN_REASONS and reason not in LEASE_REASONS[kind]
+                       for reason in reasons)):
+            raise PermissionError('lease classification superseded')
+    elif failure.get('kind') in LEASE_KINDS:
+        raise PermissionError('lease classification not recorded by the driver')
     if marker is not None:
         # The guard was alive when the driver recorded its timeout. The retry is allowed only if
         # that record is still the classification, the guard ended by the owner's own stop and
         # every revocation of this generation was that deliberate stop.
-        failure=_read_json(carrier.receipt/'guard-failure.json') or {}
-        try:reasons=[json.loads(line).get('reason') for line in (carrier.receipt/'revocations.jsonl').read_text().splitlines()]
-        except (OSError,ValueError,AttributeError):reasons=[]
         if (failure.get('kind')!=DRIVER_TIMEOUT_KIND or failure.get('time')!=marker
                 or carrier.guard.returncode!=-signal.SIGTERM
                 or not reasons or any(reason!='operator_stop' for reason in reasons)):
@@ -219,26 +265,49 @@ def latest_failure(root):
 class Supervisor:
     delays=(5,30,120)
     window=600
+    # Persistent DHCP-outage mode: unbounded, last delay repeated, separate from the lifetime cap.
+    outage_delays=(5,30,60,120,300)
     def __init__(self,root,stop,clock=time.monotonic):
         self.root=Path(root);self.stop=stop;self.clock=clock
         self.invocation=uuid.uuid4().hex;self.retries=0;self.generation=None;self.last=None
+        self.outage_attempts=None  # None: not in DHCP-outage mode
+        self.dhcp_unavailable=False
     def publish(self,state,**fields):
         atomic(self.root/'recovery-state.json',{'schema':1,'invocation':self.invocation,
             'state':state,'retries':self.retries,'generation':self.generation,
             'observed':time.monotonic(),**fields})
     def ready(self,generation):
         self.generation=generation
+        self.outage_attempts=None  # a generation that reached ready ends any DHCP-outage mode
         self.publish('ready')  # diagnostic only; never consumed as sound authority
+    def failed(self,error):
+        """Driver callback with the classified generation error (never its message)."""
+        self.dhcp_unavailable=dhcp_unavailable(error)
     def run(self,generation):
         attempts=[];total=0
         try:
             while not self.stop.is_set():
-                self.generation=None
-                self.publish('starting')
+                self.generation=None;self.dhcp_unavailable=False
+                self.publish('starting',**({} if self.outage_attempts is None else {'outage_attempts':self.outage_attempts}))
                 result=generation();self.last=result
                 if self.stop.is_set() or result=='stopped':
                     self.publish('stopped');return 'stopped'
                 failure=latest_failure(self.root)  # classification only, for operators
+                # The mode is entered only by a guard-classified lost lease. Such a generation had
+                # obtained its lease (which ends any earlier outage), so each one starts a new
+                # outage schedule. While in the mode, a carrier that cannot obtain a lease again
+                # (DhcpUnavailable before any dependent) keeps waiting. Any other result leaves
+                # the mode and follows the normal rules; a terminal result is never overridden.
+                if result=='lease_outage':self.outage_attempts=0
+                elif not (self.outage_attempts is not None and result=='preadmission' and self.dhcp_unavailable):
+                    self.outage_attempts=None
+                if self.outage_attempts is not None:
+                    delay=self.outage_delays[min(self.outage_attempts,len(self.outage_delays)-1)]
+                    self.outage_attempts+=1
+                    self.publish('waiting_for_dhcp',delay=delay,outage_attempts=self.outage_attempts,last_failure=failure)
+                    if self.stop.wait(delay):
+                        self.publish('stopped');return 'stopped'
+                    continue
                 if result not in ('recoverable','preadmission'):
                     self.publish('terminal',last_failure=failure);return 'terminal'
                 now=self.clock();attempts=[x for x in attempts if now-x<self.window]
@@ -278,9 +347,14 @@ STATE_HELP={
  'ready':('The generation passed the startup policy/OFF checks, stable receiver and pairing admission. '
   'Diagnostic only: it does not prove Spotify authentication, phone discovery or audibility.',
   'No action needed.'),
- 'backoff':('A recoverable failure (an owned workload crash, a guard heartbeat stall or a driver timeout) closed the previous '
+ 'backoff':('A recoverable failure (an owned workload crash, a guard heartbeat stall, a driver timeout or a changed DHCP address) closed the previous '
   'generation; the owner is waiting before the next bounded retry (5, 30, then 120 seconds).',
   'Wait; the owner retries by itself. Do not restart it. If it keeps recurring, investigate the cause (for a stall or driver timeout: host memory/CPU/IO pressure).'),
+ 'waiting_for_dhcp':('The carrier lost its DHCP lease (the guard revoked the generation and its stop was proved), '
+  'or cannot obtain one again. The owner keeps retrying without a count limit, waiting 5, 30, 60, 120, then every 300 seconds; '
+  'these retries do not use the 3-retry cap.',
+  'Check the router/DHCP server and the carrier link. The owner resumes by itself once a lease is obtained; '
+  f'do not restart it. To give up, stop it: systemctl stop {SERVICE}.'),
  'stopped':('The owner was stopped deliberately (service stop / signal) and the generation closed.',
   f'Start the owner with the service manager when ready: systemctl start {SERVICE}.'),
  'terminal':('A security, ownership, identity, lease, permission or unclassified failure closed the generation. '
@@ -328,6 +402,7 @@ def collect_status(root=DEFAULT_ROOT,now=None):
             generation=state.get('generation'),invocation=state.get('invocation'),
             state_age_seconds=_age(now,state.get('observed')))
         if 'delay' in state:report['backoff_delay_seconds']=state['delay']
+        if isinstance(state.get('outage_attempts'),int):report['dhcp_outage_attempts']=state['outage_attempts']
         if isinstance(state.get('last_failure'),dict):report['recorded_failure']=state['last_failure']
     receipt=latest_generation(root)
     if receipt is not None:
@@ -352,7 +427,7 @@ def collect_status(root=DEFAULT_ROOT,now=None):
         notes.append('Monotonic timestamps are ahead of this boot (host restarted since they were written); ages are not meaningful.')
         for key in ('state_age_seconds','heartbeat_age_seconds'):
             if isinstance(report.get(key),(int,float)) and report[key]<0:report[key]=None
-    if receipt is not None and report['state'] in ('terminal','exhausted','backoff','stopped'):
+    if receipt is not None and report['state'] in ('terminal','exhausted','backoff','waiting_for_dhcp','stopped'):
         notes.append('The heartbeat stops when a generation closes; its age is only live while state is starting/ready.')
     notes.append('Diagnostic only: this reads receipts and never proves the owner or its containers are running. '
                  f'Confirm with the service manager (systemctl status {SERVICE}).')
@@ -361,7 +436,7 @@ def collect_status(root=DEFAULT_ROOT,now=None):
 def format_status(report):
     lines=[f"state: {report['state']}",f"  {report['explanation']}"]
     for label,key in (('generation','generation'),('receipt','receipt'),('retries','retries'),('retries remaining','retries_remaining'),
-            ('state age (s)','state_age_seconds'),('heartbeat age (s)','heartbeat_age_seconds')):
+            ('dhcp outage attempts','dhcp_outage_attempts'),('state age (s)','state_age_seconds'),('heartbeat age (s)','heartbeat_age_seconds')):
         if report.get(key) is not None:lines.append(f'{label}: {report[key]}')
     failure=report.get('guard_failure')
     if failure:

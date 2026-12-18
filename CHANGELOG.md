@@ -38,6 +38,16 @@ require variables that used to have the author's values as defaults; see "Change
 
 ### Added
 
+- **DHCP lease loss recovery.** A lost carrier lease (`deconfig`, `leasefail`, `nak` or
+  `lease_expired`) is recorded write-once as guard kind `dhcp_lease_lost`, classified
+  `lease_outage` and retried by the Supervisor in a persistent `waiting_for_dhcp` mode: 5,
+  30, 60, 120, then every 300 s with no count limit, including while a new generation cannot
+  get a lease (`DhcpUnavailable`). The mode ends on `ready`, operator stop or any other
+  result. A changed address (`dhcp_address_changed`) uses the existing bounded 5/30/120 s
+  retries. Retry only after `verify_closed` proves the stop. `address_lost` and every
+  security, ownership, identity, DAC, policy and operator stop stay terminal.
+  `audio_recovery status` reports `dhcp outage attempts`.
+
 - **Driver timeout recovery.** A `subprocess.TimeoutExpired` raised by the lifecycle driver
   after dependents were registered (typically host memory or I/O pressure) is no longer
   always terminal. With the guard alive, nothing classified or revoked and no

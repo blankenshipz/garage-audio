@@ -227,21 +227,23 @@ the carrier container's pid, start time and namespace inode, the address on `ga-
 every registered dependent container. Any mismatch *revokes* the generation. The revocation
 reasons include `lease_lost_or_address_changed`, `lease_expired`, `address_lost`,
 `namespace_generation_changed` and `dependent_generation_changed`. **A changed DHCP address
-ends the generation by design.**
+ends the generation by design.** The guard records kind `dhcp_address_changed` (retried by
+the bounded retries) or `dhcp_lease_lost` (see `lease_outage` below) before it revokes.
 
 **Classification.** `garage_audio/audio_recovery.py` sorts every generation failure into
-one of three classes (`classify_failure`):
+one of four classes (`classify_failure`):
 
 | Class | What qualifies | What happens |
 |---|---|---|
 | `recoverable` | A crash with exit code 1 to 125 of `dashboard`, `audio-observer` or `audio-transport` (`check_dependent`), or a guard heartbeat stall (`guard_heartbeat_stall`) | Bounded retry |
 | `preadmission` | An infrastructure failure before any dependent container was registered, or a positively identified transient resolver/connection error at any point | Bounded retry; if retries run out the owner exits with status 75 |
-| `terminal` | Everything else, including any `PermissionError` in the exception chain, identity or ownership failures, and a guard failure of a non-recoverable kind | No retry. A person must fix the cause and start the owner |
+| `lease_outage` | A lost DHCP lease (guard kind `dhcp_lease_lost`: `deconfig`, `leasefail`, `nak` or `lease_expired`) | `waiting_for_dhcp`: retry after 5, 30, 60, 120, then every 300 s, no count limit, until `ready`, operator stop or another result |
+| `terminal` | Everything else, including `address_lost`, including any `PermissionError` in the exception chain, identity or ownership failures, and a guard failure of a non-recoverable kind | No retry. A person must fix the cause and start the owner |
 
 **Bounded retry.** `Supervisor` retries with delays of 5, 30 and 120 seconds. There are at
 most three retries per owner invocation and the cap never resets
 (`Supervisor.delays`, `Supervisor.run`). The published states are `starting`, `ready`,
-`backoff`, `stopped`, `terminal` and `exhausted` (`STATE_HELP`). Exit status 75 is retried
+`backoff`, `waiting_for_dhcp`, `stopped`, `terminal` and `exhausted` (`STATE_HELP`). Exit status 75 is retried
 by systemd only if the recovery drop-in is installed: it sets `RestartForceExitStatus=75`,
 `RestartSec=60`, `StartLimitBurst=4` and `StartLimitIntervalSec=1800`
 (`config/system/garage-audio-network.service.d-recovery.conf`).
