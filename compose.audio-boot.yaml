@@ -18,6 +18,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     pids_limit: 32
+    oom_score_adj: -800 # see compose.audio-network.yaml
     restart: "no"
     network_mode: container:${GARAGE_AUDIO_CARRIER_ID:?owned current carrier required}
     entrypoint: ["python", "-m", "garage_audio.audio_observer"]

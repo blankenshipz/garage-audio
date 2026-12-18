@@ -104,6 +104,43 @@ fakes only and has not been run on real hardware. It is off until the owner turn
     approval command to copy, trial countdown with Confirm and Revert, active protection.
     It has no approve button.
   - The 4-hour playback cap is unchanged and now has a test.
+- **DHCP lease loss recovery.** A lost carrier lease (`deconfig`, `leasefail`, `nak` or
+  `lease_expired`) is recorded write-once as guard kind `dhcp_lease_lost`, classified
+  `lease_outage` and retried by the Supervisor in a persistent `waiting_for_dhcp` mode: 5,
+  30, 60, 120, then every 300 s with no count limit, including while a new generation cannot
+  get a lease (`DhcpUnavailable`). The mode ends on `ready`, operator stop or any other
+  result. A changed address (`dhcp_address_changed`) uses the existing bounded 5/30/120 s
+  retries. Retry only after `verify_closed` proves the stop. `address_lost` and every
+  security, ownership, identity, DAC, policy and operator stop stay terminal.
+  `audio_recovery status` reports `dhcp outage attempts`.
+
+- **Driver timeout recovery.** A `subprocess.TimeoutExpired` raised by the lifecycle driver
+  after dependents were registered (typically host memory or I/O pressure) is no longer
+  always terminal. With the guard alive, nothing classified or revoked and no
+  permission/OS/value error in the chain, it is recorded write-once as `guard-failure.json`
+  kind `driver_timeout` before teardown and retried by the existing bounded Supervisor (5,
+  30, 120 s; same caps). The retry is refused unless `verify_closed` proves the stop,
+  including that the guard ended by the owner's own stop and every revocation was
+  `operator_stop`. Every other timeout and every permission, identity, lease, device and
+  policy failure stays terminal; pre-admission handling is unchanged; exhaustion still exits
+  1 and needs an explicit owner start (systemd restarts only exit 75).
+- **OOM protection for containers.** Every long-running container of a generation is now
+  created with `oom_score_adj` -800: the Compose key in `compose.audio-network.yaml` (Music
+  Assistant, transport, device worker, dashboard) and `compose.audio-boot.yaml` (observer),
+  and `--oom-score-adj -800` on the carrier's `docker create`. No capability, user, network
+  or privilege setting changed. **This takes effect only at the next owner start after the
+  new release is deployed** (the Compose digests in `/etc/garage-audio/audio-boot.json` and
+  the host copy of `audio_network.py` change with it); running containers are not altered
+  and Docker must not be restarted for it. Needs a rootful Docker daemon.
+- The example resource-protection drop-in gained `OOMScoreAdjust=-900` (strong protection,
+  deliberately not -1000) and `ManagedOOMPreference=avoid`, clearer sizing guidance, and a
+  statement of what it does not cover: the unit's OOM score does not reach containers (they
+  run in Docker's own scopes) and the Docker daemon's score is not inherited by them. It
+  remains an example that nothing installs.
+- Documentation: "Driver timeout recovery", "Why systemd `Restart=` is not the safety net"
+  and "Resource protection and its limits" in [audio-recovery](docs/audio-recovery.md); a new
+  [Out of memory](docs/guides/troubleshooting.md#out-of-memory-all-containers-exited-137)
+  troubleshooting section (symptom, confirmation, the one safe `systemctl start`, prevention).
 - Adopter documentation: a rewritten [README](README.md), a
   [documentation index](docs/README.md) that classifies every existing document, a
   [quickstart](docs/guides/quickstart.md) with three honest paths, an

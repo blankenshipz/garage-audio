@@ -31,6 +31,24 @@ def docker(*args, timeout=4):
 HEARTBEAT_TOLERANCE_ENV = 'GARAGE_AUDIO_GUARD_HEARTBEAT_TOLERANCE'
 HEARTBEAT_TOLERANCE_DEFAULT = 12.0
 STALL_KIND = 'guard_heartbeat_stall'
+# A bounded subprocess call made by the lifecycle driver itself timed out while the guard was
+# alive and nothing was classified or revoked (host pressure). Recorded write-once by the driver
+# BEFORE teardown; retried only by the bounded Supervisor (see audio_recovery.classify_failure).
+DRIVER_TIMEOUT_KIND = 'driver_timeout'
+# Guard-decided DHCP lease classifications (the carrier's own lease, before any revocation):
+# the lease is gone (deconfig/leasefail/nak or expired) or was re-bound to another address.
+# Retried only by the Supervisor after audio_recovery.verify_closed proves the guard's own stop.
+DHCP_LEASE_LOST_KIND = 'dhcp_lease_lost'
+DHCP_ADDRESS_CHANGED_KIND = 'dhcp_address_changed'
+# Also write-once (see write_guard_failure): they never replace a stall, driver timeout or terminal.
+LEASE_KINDS = (DHCP_LEASE_LOST_KIND, DHCP_ADDRESS_CHANGED_KIND)
+# Owner-decided classifications: written complete-or-nothing and never over an existing one.
+WRITE_ONCE_KINDS = (STALL_KIND, DRIVER_TIMEOUT_KIND)
+# Kernel OOM-killer bias for every container this module creates (the compose overlays use the
+# same value). Strongly protected, deliberately not -1000: a leaking container must remain
+# killable. The owner unit's OOMScoreAdjust= does not reach containers (they run in Docker's
+# own scopes) and the Docker daemon's own score is not inherited by them.
+CONTAINER_OOM_SCORE_ADJ = -800
 GUARD_INSPECT_TIMEOUT = 6  # seconds for the one batched `docker inspect` per guard pass
 GUARD_NS_TIMEOUT = 2  # seconds for the guard's namespace address probe (nsenter) per pass
 # The minimum may never be below one worst-case SUCCESSFUL pass (inspect + nsenter = 8 s)
@@ -43,6 +61,20 @@ GUARD_KILL_WAIT = 3
 # before it classifies failure itself (then terminal, fail-closed).
 GUARD_VERDICT_MARGIN = 2
 GUARD_VERDICT_WAIT = GUARD_TERMINATE_WAIT + GUARD_KILL_WAIT + GUARD_VERDICT_MARGIN
+# How long the driver waits for a guard that classified a lease failure to finish its own
+# revocation and exit, before teardown (which would otherwise signal it mid-revoke).
+LEASE_GUARD_EXIT_WAIT = 30
+
+
+class LeaseFailure(RuntimeError):
+    """Guard-side lease failure; str() is the unchanged revocation reason."""
+    def __init__(self, reason, kind):
+        super().__init__(reason)
+        self.kind = kind
+
+
+class DhcpUnavailable(RuntimeError):
+    """No DHCP lease could be obtained while starting the carrier (before any dependent)."""
 
 
 def heartbeat_tolerance(environ=None):
@@ -84,12 +116,14 @@ def inspect_batch(identities, timeout=GUARD_INSPECT_TIMEOUT):
 def write_guard_failure(receipt, kind, **fields):
     """Record the initiating classification; returns False when it was not written.
 
-    A stall is write-once (hard link: complete content or nothing) and can never
-    replace an existing classification. A terminal/crash classification written by
-    the guard never replaces a stall already decided by the owner."""
+    A stall, driver timeout or DHCP lease kind is write-once (hard link: complete content or nothing)
+    and can never replace an existing classification. A terminal/crash classification
+    written by the guard never replaces a stall already decided by the owner (the guard
+    was stopped first). It does replace a driver timeout, whose guard was still alive:
+    audio_recovery.verify_closed then refuses the retry."""
     path = Path(receipt)/'guard-failure.json'
     value = {'kind': kind, 'time': time.monotonic(), **fields}
-    if kind == STALL_KIND:
+    if kind in WRITE_ONCE_KINDS or kind in LEASE_KINDS:
         temporary = path.with_name(path.name+'.next-'+uuid.uuid4().hex)
         temporary.write_text(json.dumps(value))
         temporary.chmod(0o600)
@@ -179,10 +213,12 @@ def guard_main(registry):
             if record.get('receiver') and birth(record['receiver']['pid'])!=record['receiver']['birth']:
                 raise RuntimeError('receiver_listener_owner_lost')
             lease = json.loads(Path(record['receipt'], 'lease.json').read_text())
-            if lease['event'] not in ('bound', 'renew') or lease['ip'] != record['address']:
-                raise RuntimeError('lease_lost_or_address_changed')
+            if lease['event'] not in ('bound', 'renew'):
+                raise LeaseFailure('lease_lost_or_address_changed', DHCP_LEASE_LOST_KIND)
+            if lease['ip'] != record['address']:
+                raise LeaseFailure('lease_lost_or_address_changed', DHCP_ADDRESS_CHANGED_KIND)
             if time.monotonic() >= lease['received']+lease['seconds']:
-                raise RuntimeError('lease_expired')
+                raise LeaseFailure('lease_expired', DHCP_LEASE_LOST_KIND)
             # One batched inspect (carrier first, then dependents in registry order)
             # shortens the pass and the window between observations. Results are mapped
             # by exact Id; every per-container check below is unchanged.
@@ -223,7 +259,10 @@ def guard_main(registry):
             from .audio_recovery import WorkloadCrash
             # Preserve the initiating classification BEFORE revoke stops siblings.
             # Existing revocation (including deliberate stop) is never recoverable.
-            kind='owned_workload_crash' if isinstance(error,WorkloadCrash) and not (Path(record['receipt'])/'authority/revoked.json').exists() else 'terminal'
+            revoked=(Path(record['receipt'])/'authority/revoked.json').exists()
+            if isinstance(error,WorkloadCrash) and not revoked:kind='owned_workload_crash'
+            elif isinstance(error,LeaseFailure) and not revoked:kind=error.kind  # write-once
+            else:kind='terminal'
             write_guard_failure(record['receipt'], kind)
             revoke(record, str(error) if isinstance(error, RuntimeError) else type(error).__name__)
             return
@@ -315,7 +354,8 @@ class Carrier:
         identity = docker('create', '--name', self.name+'-'+suffix, '--label',
             'garage.audio.generation='+self.generation, '--network', network,
             '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-            '--pids-limit', '96', '--entrypoint', entry[0], *volumes, *extra, image, *entry[1:]).strip()
+            '--pids-limit', '96', '--oom-score-adj', str(CONTAINER_OOM_SCORE_ADJ),
+            '--entrypoint', entry[0], *volumes, *extra, image, *entry[1:]).strip()
         return identity
 
     def start(self, hook, link):
@@ -396,7 +436,7 @@ class Carrier:
             stdout=(self.receipt/'dhcp.stdout').open('w'), stderr=(self.receipt/'dhcp.stderr').open('w'))
         for _ in range(80):
             if self.client.poll() is not None:
-                raise RuntimeError('DHCP helper exited')
+                raise DhcpUnavailable('DHCP helper exited')
             path = self.receipt/'lease.json'
             if path.exists():
                 lease = json.loads(path.read_text())
@@ -404,7 +444,7 @@ class Carrier:
                     break
             time.sleep(.2)
         else:
-            raise RuntimeError('bounded DHCP admission timed out')
+            raise DhcpUnavailable('bounded DHCP admission timed out')
         self.address = str(ipaddress.IPv4Address(lease['ip']))
         subnet = ipaddress.IPv4Network('0.0.0.0/'+lease['mask']).prefixlen
         self.ns('ip', 'addr', 'add', self.address+'/'+str(subnet), 'dev', 'ga-lan')
@@ -472,6 +512,48 @@ class Carrier:
         if self.guard is None or (self.guard.poll() is None and not self.stall_pending.is_set()):
             return True
         return self.guard_verdict.wait(GUARD_VERDICT_WAIT if timeout is None else timeout)
+
+    def record_driver_timeout(self):
+        """Driver side: record a driver timeout as the initiating classification, write-once,
+        BEFORE teardown. Returns False (the caller classifies terminal) unless the guard is
+        alive, no stall is pending, and no classification or revocation exists before and
+        after the write. The recorded monotonic time is kept for verify_closed."""
+        def undisturbed():
+            return not (self.closed or self.guard is None or self.guard.poll() is not None
+                        or self.stall_pending.is_set() or self.watcher_failed.is_set()
+                        or any((self.receipt/name).exists()
+                               for name in ('authority/revoked.json', 'guard-revoked.json')))
+        path = self.receipt/'guard-failure.json'
+        try:
+            if not undisturbed() or path.exists() or not write_guard_failure(self.receipt, DRIVER_TIMEOUT_KIND):
+                return False
+            value = json.loads(path.read_text())
+            if not undisturbed() or value.get('kind') != DRIVER_TIMEOUT_KIND:
+                return False
+            self.driver_timeout = value['time']
+        except (OSError, ValueError, KeyError, AttributeError):
+            return False
+        return True
+
+    def record_lease_failure(self, kind):
+        """Driver side, BEFORE teardown: the guard classified a DHCP lease failure and revokes
+        by itself. Wait (bounded) for it to finish that revocation and exit on its own, so that
+        teardown never signals it mid-revoke; then keep the classification for verify_closed.
+        Returns False (the caller classifies terminal) on any mismatch or timeout."""
+        if self.guard is None or self.watcher_failed.is_set():
+            return False
+        try:
+            self.guard.wait(timeout=LEASE_GUARD_EXIT_WAIT)
+        except subprocess.TimeoutExpired:
+            return False
+        try:
+            value = json.loads((self.receipt/'guard-failure.json').read_text())
+            if self.guard.returncode != 0 or value.get('kind') != kind:
+                return False
+            self.lease_failure = {'kind': kind, 'time': value['time']}
+        except (OSError, ValueError, KeyError, AttributeError):
+            return False
+        return True
 
     def terminate_guard(self):
         """Stop the owned guard process. Returns 'exited' if it was already gone before we

@@ -3,26 +3,67 @@
 #   /etc/systemd/system/garage-audio-network.service.d/10-resource-protection.conf
 # (root 0644), then `systemctl daemon-reload`. It is independent of recovery.conf
 # (which only changes ExecStart/restart policy) and changes no safety check.
+# daemon-reload alone does not fully change a running owner: the cgroup settings
+# (MemoryMin, MemorySwapMax, the weights) are normally applied to the live cgroup
+# (confirm with `systemctl show`), but OOMScoreAdjust and Nice are process
+# attributes set when the unit's processes start, so they take effect at the next
+# owner start (`systemctl stop`, then `systemctl start`; plan it, it ends playback).
 #
-# Why: the carrier guard writes a heartbeat the owner watches. On a host under
-# memory or swap pressure the guard can be starved for longer than the heartbeat
-# tolerance (docs/audio-recovery.md). These settings keep the owner and its guard
-# resident and scheduled ahead of bulk work so a stall is unlikely; the bounded
-# `guard_heartbeat_stall` recovery is the backstop, not the plan.
+# Why: the carrier guard writes a heartbeat the owner watches, and the lifecycle
+# driver makes bounded `docker`/`systemctl` calls. On a host under memory or swap
+# pressure the guard can be starved for longer than the heartbeat tolerance, a
+# driver call can exceed its timeout, and the kernel OOM killer may pick the owner
+# or its guard (docs/audio-recovery.md). These settings keep the owner and its
+# guard resident, scheduled ahead of bulk work and near the end of the OOM
+# killer's list, so a failure is unlikely; the bounded `guard_heartbeat_stall` and
+# `driver_timeout` recoveries are the backstop, not the plan.
 #
-# Sizing: observe the lifecycle unit's real usage first, for example
-#   systemctl show garage-audio-network.service -p MemoryCurrent
-# and set MemoryMin to roughly 1.5x the steady-state peak. Over-reserving starves
-# other services; under-reserving defeats the purpose. Every value below is a
-# placeholder to be replaced, not a recommendation for any particular host.
+# What this does NOT cover:
+#   - The containers. They are children of the container runtime and live in
+#     Docker's own scopes, not in this unit's cgroup, so nothing in this file
+#     reaches them. They carry their own oom_score_adj (-800), set by the Compose
+#     overlays and by the carrier's `docker create`; that applies to containers
+#     created by the next owner start after the release that has it is deployed.
+#   - The Docker daemon. Its own OOM score (packaged units usually lower it) is
+#     not inherited by containers. Protecting the daemon does not protect them.
+#   - A host that is simply too small or shares memory with an unbounded workload.
+#     Cap that workload (its own MemoryMax=/MemoryHigh=, or a container memory
+#     limit); protection only decides who is killed first.
+#
+# Sizing: observe the lifecycle unit's real usage first, with a generation ready
+# and after it has run for a while, for example
+#   systemctl show garage-audio-network.service -p MemoryCurrent -p MemoryPeak
+# (MemoryPeak needs a recent systemd and kernel; otherwise sample MemoryCurrent a
+# few times). Then:
+#   - MemoryMin: roughly 1.5x the steady-state peak. It is a hard reservation:
+#     the kernel will not reclaim it even when the rest of the host is short, so
+#     over-reserving starves other services and under-reserving defeats the
+#     purpose. The sum of MemoryMin over all units must stay far below RAM.
+#   - CPUWeight/IOWeight: relative shares, only relevant under contention. A few
+#     times the default of 100 is enough; very large values starve the runtime
+#     the owner depends on.
+#   - OOMScoreAdjust, ManagedOOMPreference, MemorySwapMax: use as written.
+# Every <...> value below is a placeholder to be replaced, not a recommendation
+# for any particular host.
 #
 # Prerequisites: cgroup v2 (MemoryMin, MemorySwapMax, CPUWeight and IOWeight need
 # it). Verify with `systemctl show garage-audio-network.service -p MemoryMin`.
+# ManagedOOMPreference needs systemd 248 or newer and only matters where
+# systemd-oomd runs; an older systemd logs an unknown-key warning and ignores it.
 [Service]
 # Memory the kernel will not reclaim from this unit while it is in use.
 MemoryMin=<size, e.g. 128M>
 # Never swap this unit out: a swapped-out guard is the usual cause of long stalls.
 MemorySwapMax=0
+# Kernel OOM killer bias for the owner, its guard and helpers (-1000..1000, lower
+# is safer). -900 protects strongly: under memory exhaustion nearly every other
+# process is chosen first. Never use -1000: that exempts the unit completely, so
+# a leak in the owner itself could only be resolved by killing everything else
+# on the host or by a hang.
+OOMScoreAdjust=-900
+# Ask systemd-oomd (userspace, pressure based) to pick other cgroups first. It is
+# honoured because this unit's cgroup is root-owned. No effect without oomd.
+ManagedOOMPreference=avoid
 # Relative CPU/IO share against the default of 100; higher wins under contention.
 CPUWeight=<10..10000, e.g. 400>
 IOWeight=<1..10000, e.g. 400>
@@ -43,3 +84,7 @@ Nice=<-20..19, e.g. -5>
 #   [Service]
 #   # Soft protection: reclaimed only after unprotected cgroups are exhausted.
 #   MemoryLow=<size, e.g. 256M>
+#
+# It takes effect on the runtime's live cgroup after `systemctl daemon-reload`.
+# Do NOT restart Docker to apply anything in this file: a daemon restart stops
+# every container of the running generation.
