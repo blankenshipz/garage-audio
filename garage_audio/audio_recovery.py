@@ -201,13 +201,15 @@ def verify_closed(carrier):
     if lease is not None:
         # The guard classified a lost/changed lease and revoked by itself. The retry is allowed
         # only if that record is still the classification, the guard exited on its own, the first
-        # revocation was the guard's lease reason and every later one only the ensuing teardown.
+        # log holds the guard's lease reason and every other entry is only the ensuing teardown (a
+        # dependent start or the watcher can log before the slow guard revocation appends its line).
         kind=lease.get('kind') if isinstance(lease,dict) else None
         if (marker is not None or kind not in LEASE_KINDS or failure.get('kind')!=kind
                 or failure.get('time')!=lease.get('time') or carrier.guard.returncode!=0
                 or not reasons or any(not isinstance(reason,str) or 'stop-error' in reason for reason in reasons)
-                or reasons[0] not in LEASE_REASONS[kind]
-                or any(reason not in LEASE_TEARDOWN_REASONS for reason in reasons[1:])):
+                or sum(reason in LEASE_REASONS[kind] for reason in reasons)!=1
+                or any(reason not in LEASE_TEARDOWN_REASONS and reason not in LEASE_REASONS[kind]
+                       for reason in reasons)):
             raise PermissionError('lease classification superseded')
     elif failure.get('kind') in LEASE_KINDS:
         raise PermissionError('lease classification not recorded by the driver')

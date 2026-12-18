@@ -1927,10 +1927,9 @@ class LeaseVerifyClosed(unittest.TestCase):
                 with self.assertRaisesRegex(PermissionError, 'lease classification superseded'):
                     verify(carrier)
 
-    def test_first_reason_must_be_the_guards_lease_reason(self):
-        cases = [(network.DHCP_LEASE_LOST_KIND, ('operator_stop', LOST)),
-                 (network.DHCP_LEASE_LOST_KIND, ('independent_guard_lost', LOST)),
-                 (network.DHCP_LEASE_LOST_KIND, ('owner_lost',)),
+    def test_the_guards_lease_reason_must_be_recorded(self):
+        # ordering is not required (see the dependent-start test); presence is
+        cases = [(network.DHCP_LEASE_LOST_KIND, ('owner_lost',)),
                  (network.DHCP_LEASE_LOST_KIND, ('operator_stop',)),
                  (network.DHCP_LEASE_LOST_KIND, (network.STALL_KIND, 'operator_stop')),
                  # a changed address is never revoked as lease_expired
@@ -2035,15 +2034,35 @@ class LeaseVerifyClosed(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError, 'driver timeout classification superseded'):
             verify(carrier)
 
-    def test_known_limitation_a_dependent_start_revocation_logged_first_is_refused(self):
+    def test_a_dependent_start_revocation_logged_first_is_accepted(self):
         # revoke() writes authority/revoked.json first and appends to revocations.jsonl last, so a
-        # driver-side start_registered() that sees the guard's revocation can log
-        # 'registered_start_failed' BEFORE the guard's own lease line. The gate then refuses the
-        # retry (fail closed: terminal, never a replacement). See the report for this branch.
-        carrier, root = self.recorded()
-        lease_close(carrier, ('registered_start_failed', LOST, 'independent_guard_lost', 'operator_stop'))
-        with self.assertRaisesRegex(PermissionError, 'lease classification superseded'):
-            verify(carrier)
+        # driver-side start_registered() or the watcher can log before the guard's lease line.
+        cases = [('registered_start_failed', LOST, 'independent_guard_lost', 'operator_stop'),
+                 ('independent_guard_lost', EXPIRED, 'operator_stop'),
+                 ('dependent_start_revoked', 'independent_guard_lost', LOST, 'operator_stop'),
+                 ('registered_start_failed', 'independent_guard_lost', 'operator_stop', LOST)]
+        for reasons in cases:
+            with self.subTest(reasons=reasons):
+                carrier, root = self.recorded()
+                lease_close(carrier, reasons)
+                verify(carrier)
+
+    def test_log_without_a_lease_reason_is_refused(self):
+        for reasons in (('independent_guard_lost', 'operator_stop'), ('registered_start_failed',), ()):
+            with self.subTest(reasons=reasons):
+                carrier, root = self.recorded()
+                lease_close(carrier, reasons)
+                with self.assertRaisesRegex(PermissionError, 'lease classification superseded'):
+                    verify(carrier)
+
+    def test_unexpected_reason_around_the_lease_reason_is_refused(self):
+        for reasons in (('unexpected', LOST, 'operator_stop'), (LOST, 'unexpected', 'operator_stop'),
+                        ('registered_start_failed', LOST, 'unexpected'), ('operator_stop', 'stop-error', LOST)):
+            with self.subTest(reasons=reasons):
+                carrier, root = self.recorded()
+                lease_close(carrier, reasons)
+                with self.assertRaisesRegex(PermissionError, 'lease classification superseded'):
+                    verify(carrier)
 
 
 class LeaseSupervisor(unittest.TestCase):
