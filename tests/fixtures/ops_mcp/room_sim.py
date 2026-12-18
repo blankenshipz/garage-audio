@@ -13,7 +13,9 @@ from pathlib import Path
 
 import numpy as np
 
+from garage_audio import measurement_stimulus as stimulus
 from garage_audio.ops_mcp import measure_math as mm
+from garage_audio.ops_mcp.measure_io import WorkerCapture
 
 NFFT = 1 << 17
 
@@ -98,6 +100,13 @@ class SimulatedRoom:
         self.last_play = play
         if should_stop():
             return {'status': 'aborted'}
+        self._write(record_file, self.simulate(play, out_channels, capture_channels, preroll, tail))
+        self.recordings += 1
+        return {'status': 'ok', 'recorder_exit': 0}
+
+    def simulate(self, play, out_channels, capture_channels, preroll, tail):
+        """The recording a microphone in this room makes while ``play`` (frames x channels) is played."""
+        rate = self.rate
         start = int(round(preroll * rate)) + int(round(self.latency_ms / 1000.0 * rate))
         total = start + len(play) + int(round(tail * rate)) + rate
         rec = self._noise(total, capture_channels)
@@ -113,10 +122,7 @@ class SimulatedRoom:
         if self.loop is not None and self.loop[1] < capture_channels:
             out_ch, cap_ch = self.loop
             rec[start:start + len(play), cap_ch] += play[:, out_ch]
-        rec = np.clip(rec, -1.0, 1.0)
-        self._write(record_file, rec)
-        self.recordings += 1
-        return {'status': 'ok', 'recorder_exit': 0}
+        return np.clip(rec, -1.0, 1.0)
 
     def record(self, *, record_file, rate, capture_channels, seconds, should_stop, deadline):
         n = int(seconds * rate)
@@ -142,6 +148,79 @@ class BlockingCapture(SimulatedRoom):
             if time.monotonic() >= deadline:
                 return {'status': 'timeout'}
             time.sleep(0.01)
+
+
+class _SimRecorder:
+    """Stands in for the recorder child process of WorkerCapture."""
+
+    def __init__(self, values):
+        self.values, self.returncode = values, None
+
+    def poll(self):
+        return self.returncode
+
+
+class WorkerRoomCapture(WorkerCapture):
+    """The real worker-mode capture sequence against a FakeWorker, with the recorder child replaced
+    by this simulated room: when the recorder is stopped it "has recorded" what the fake worker was
+    told to play (its last program, rendered by measurement_stimulus like the real worker does,
+    after the worker's lead-in silence) through the room.
+    """
+
+    LEAD_IN_S = 0.5   # audio_measure.LEAD_IN_SECONDS
+
+    def __init__(self, room, worker, program, bypass_correction, events=None, **kwargs):
+        super().__init__(worker.call, ['simulated-recorder', '{file}'], program, bypass_correction, **kwargs)
+        self.room, self.worker = room, worker
+        self.events = events if events is not None else []
+        self.preroll = 0.5
+
+    def _spawn(self, argv, label, values, stderr_path):
+        self.events.append('recorder_start')
+        self.before = len(self.worker.programs)
+        proc = _SimRecorder(values)
+        self._children.append(proc)
+        return proc
+
+    def _terminate(self, proc, graceful):
+        if proc.returncode is not None:
+            return
+        proc.returncode = 0
+        self.events.append('recorder_stop' if graceful else 'recorder_killed')
+        if not graceful or len(self.worker.programs) == self.before:
+            return
+        program = self.worker.programs[-1]
+        raw = b''.join(stimulus.render(program, self.room.rate))
+        signal = np.frombuffer(raw, dtype='<f4').astype(float).reshape(-1, stimulus.CHANNELS)
+        play = np.vstack([np.zeros((int(self.LEAD_IN_S * self.room.rate), stimulus.CHANNELS)), signal])
+        peaks = {ch: 20.0 * math.log10(float(np.max(np.abs(play[:, ch]))))
+                 for ch in range(play.shape[1]) if np.any(play[:, ch])}
+        self.room.played.append({'peak_dbfs': peaks, 'seconds': len(play) / self.room.rate, 'frames': len(play)})
+        self.room.last_play = play
+        rec = self.room.simulate(play, stimulus.CHANNELS, int(proc.values['channels']), self.preroll, 1.0)
+        self.room._write(proc.values['file'], rec)
+        self.room.recordings += 1
+
+    def _signal(self, proc, sig):   # abort from another thread: nothing to signal in the simulation
+        proc.returncode = proc.returncode if proc.returncode is not None else -15
+
+
+def worker_harness(fakes, testcase, room=None, worker=None, measurement=None, **top):
+    """A worker-mode fakes.Harness: FakeWorker behind the worker client, the simulated room as the
+    microphone, the real WorkerCapture sequence in between."""
+    m = {'capture_channels': 1, 'mic_channel': 0, 'sweep_seconds': 2.0,
+         'record_argv': ['simulated-recorder', '{file}'], **(measurement or {})}
+    worker = worker if worker is not None else fakes.FakeWorker()
+    h = fakes.Harness(testcase, {'allow_write': True, 'allow_measure': True, 'measurement': m, **top},
+                      worker=worker, approvals=())
+    h.recovery_state('ready')
+    for player in h.ma.players:
+        player['state'] = 'idle'
+    h.room = room if room is not None else default_room()
+    h.events = []
+    h.ctx.measure_capture_factory = lambda program, bypass: WorkerRoomCapture(h.room, worker, program, bypass,
+                                                                               events=h.events)
+    return h
 
 
 def _fft_convolve(x, h):

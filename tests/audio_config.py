@@ -12,6 +12,11 @@ class ConfigurationTests(unittest.TestCase):
         graph = compile_graph(DEFAULT, '/unused.f32')
         self.assertEqual([r['dest'] for r in graph['mixers']['route']['mapping']], [2, 3])
         self.assertEqual(graph['filters']['headroom']['parameters']['gain'], -6)
+        # The protection limiter is always the last stage, on the routed outputs only.
+        self.assertEqual(graph['pipeline'][-1], {'type': 'Filter', 'channels': [2, 3], 'names': ['protect_limiter']})
+        sub = compile_graph(dict(DEFAULT, layout='powered-sub-2.1', sub=5), '/unused.f32')
+        self.assertEqual([r['dest'] for r in sub['mixers']['route']['mapping']], [2, 3, 4])
+        self.assertEqual(sub['pipeline'][-1]['channels'], [2, 3, 4])
         invalid = dict(DEFAULT, right=3)
         with self.assertRaises(ValueError): validate_spec(invalid)
 

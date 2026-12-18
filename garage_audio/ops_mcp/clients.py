@@ -1,4 +1,5 @@
-"""Stdlib clients for the supervisor/service manager, Docker (read-only), Music Assistant and CamillaDSP.
+"""Stdlib clients for the supervisor/service manager, Docker (read-only), Music Assistant, CamillaDSP and
+the device worker (through the dashboard).
 
 All clients are small and injectable: tool handlers receive them through
 ``Clients`` so tests substitute fakes. No client ever runs a shell, uses sudo or
@@ -6,12 +7,14 @@ returns credential bytes or raw upstream error bodies.
 """
 import base64
 import hashlib
+import http.cookiejar
 import json
 import os
 import re
 import socket
 import struct
 import subprocess
+import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -400,12 +403,107 @@ class CamillaClient:
         return self.query('GetProcessingLoad')
 
 
+# ---- device worker (through the dashboard) -----------------------------------------
+# Dashboard error codes that mean "the worker said no" (anything else: not reachable / not usable).
+WORKER_REJECTED = frozenset({'audio_operation_rejected', 'invalid_arguments'})
+MAX_WORKER_REPLY = 1024 * 1024
+
+
+class WorkerClient:
+    """The only DSP writer and measurement sound source in worker mode.
+
+    ``call(operation, args)`` logs in to the dashboard on loopback with the automation token,
+    then POSTs ``/api/operations``; the dashboard forwards ``audio.*`` operations to the device
+    worker's public socket. Enforcement (root policy, approval records, limits) is the worker's:
+    this client only carries requests. Refusals arrive as ``OpsError('worker_rejected')`` with the
+    worker's whitelisted ``reason`` code when it has one; everything else is ``worker_unavailable``.
+    """
+
+    def __init__(self, config, opener=None):
+        self.config = config
+        self.url = config.worker_url
+        self.opener = opener or urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), _NoRedirect(),
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        self.csrf = None
+        self._lock = threading.Lock()
+
+    def _unavailable(self, cause, operation=None):
+        return OpsError('worker_unavailable', 'the device worker could not be reached through the dashboard '
+                        '(worker.url); check that the dashboard and the audio worker are running and that '
+                        'worker.token_file holds the dashboard automation token', cause=cause, operation=operation)
+
+    def _post(self, path, body):
+        """(HTTP status, decoded envelope). Raises OSError/ValueError when there is no usable reply."""
+        request = urllib.request.Request(
+            self.url + path, json.dumps(body, allow_nan=False).encode(),
+            {'Content-Type': 'application/json', 'Origin': self.url, 'X-CSRF-Token': self.csrf or ''}, method='POST')
+        try:
+            with self.opener.open(request, timeout=self.config.worker_timeout) as response:
+                status, raw = response.status, response.read(MAX_WORKER_REPLY + 1)
+        except urllib.error.HTTPError as error:
+            status, raw = error.code, error.read(MAX_WORKER_REPLY + 1)
+        if len(raw) > MAX_WORKER_REPLY:
+            raise ValueError('oversized reply')
+        value = json.loads(raw)
+        if not isinstance(value, dict) or type(value.get('ok')) is not bool:
+            raise ValueError('not an envelope')
+        return status, value
+
+    def _login(self):
+        if not self.config.worker_token_file:
+            raise OpsError('worker_not_configured', 'worker.token_file is not configured')
+        token = read_private_secret(self.config.worker_token_file, 'dashboard automation token')
+        if not token or not token.isascii() or any(c.isspace() for c in token):
+            raise OpsError('worker_credential_invalid', 'worker.token_file does not contain a token')
+        self.csrf = None
+        status, value = self._post('/api/login', {'token': token})
+        csrf = (value.get('result') or {}).get('csrf') if value['ok'] else None
+        if status != 200 or not isinstance(csrf, str) or not csrf:
+            raise self._unavailable('login_refused')
+        self.csrf = csrf
+
+    def call(self, operation, args=None):
+        if not self.url:
+            raise OpsError('worker_not_configured', 'worker.url is not configured (legacy mode)')
+        with self._lock:
+            try:
+                for attempt in (0, 1):
+                    if not self.csrf:
+                        self._login()
+                    status, value = self._post('/api/operations', {'operation': operation, 'args': args or {}})
+                    if status in (401, 403) and attempt == 0:
+                        self.csrf = None  # the session expired or the dashboard restarted: log in once more
+                        continue
+                    break
+            except (OSError, ValueError, TypeError):
+                self.csrf = None
+                raise self._unavailable('no_reply', operation) from None
+        if value['ok']:
+            if not isinstance(value.get('result'), dict):
+                raise self._unavailable('invalid_reply', operation)
+            return value['result']
+        error = value.get('error') if isinstance(value.get('error'), dict) else {}
+        code = error.get('code') if isinstance(error.get('code'), str) else 'unknown'
+        code = code[:80] if re.fullmatch(r'[a-z0-9_.-]{1,80}', code) else 'unknown'
+        if code in WORKER_REJECTED:
+            reason = error.get('reason')
+            reason = reason if isinstance(reason, str) and re.fullmatch(r'[a-z0-9_]{1,64}', reason) else None
+            if reason is None and code == 'invalid_arguments':
+                reason = 'invalid_arguments'
+            raise OpsError('worker_rejected', f'the device worker refused {operation}'
+                           + (f' ({reason})' if reason else ''), operation=operation, reason=reason)
+        raise self._unavailable(code, operation)
+
+
 @dataclass
 class Clients:
     system: Any
     ma: Any
     camilla: Any
+    worker: Any = None
 
 
 def default_clients(config):
-    return Clients(system=SystemClient(config), ma=MAClient(config), camilla=CamillaClient(config))
+    return Clients(system=SystemClient(config), ma=MAClient(config), camilla=CamillaClient(config),
+                   worker=WorkerClient(config))

@@ -14,7 +14,7 @@ class ToolsTests(unittest.TestCase):
         class Application:
             def execute(self, operation, args): return {'operation':operation,'args':args}
         tools = configuration_tools(Application())
-        self.assertEqual(len(tools),5)
+        self.assertEqual(len(tools),7)  # get, propose, validate, apply, rollback, confirm, revert
         for tool in tools:
             operation=tool.name.replace('_','.',2)  # audio_config_get -> audio.config.get
             self.assertEqual(tool.params_json_schema,OPERATION_SCHEMAS[operation])

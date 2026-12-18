@@ -41,6 +41,7 @@ id).
 | [7](#7-frozen-inputs-and-boot-configuration) | Root-owned frozen inputs and `/etc/garage-audio/audio-boot.json` | [UNVERIFIED] |
 | [8](#8-owner-unit-and-drop-ins) | systemd unit, recovery drop-in, release directory | Layout undocumented |
 | [9](#9-first-start) | First start | Makes sound; read first |
+| [10](#10-agent-tuning-optional) | Agent tuning: tuning policy, approvals, sub, ops server (optional) | [UNVERIFIED] |
 
 ## 0. Prerequisites
 
@@ -306,6 +307,9 @@ sudo python3 scripts/bootstrap-container-audio.py --apply --serial <SERIAL> \
 # add --sub-output to admit a powered sub on OUT5 (policy outputs 3, 4, 5)
 ```
 
+With `--sub-output` the first Play already uses the `powered-sub-2.1` graph (80 Hz LR4
+crossover). Read [step 10d](#10d-channel-map-and-the-sub) before you choose it.
+
 What the flags mean, from the code:
 
 * `--frozen-inventory` and `--candidate-sha256`: the script only checks that the file's
@@ -547,6 +551,169 @@ When it does not work, which is the expected outcome of a first attempt:
 reference host is described in [docker-rollback.md](../docker-rollback.md), which is
 itself headed "procedure not yet release-verified".
 
+## 10. Agent tuning (optional)
+
+**[UNVERIFIED]** Nothing in this step has been run on real hardware. Skip it if you only
+want to listen: without it the stack plays music as before, an agent can still read
+status and prepare proposals, and every hardware apply and measurement is refused.
+
+This step lets an agent, through the ops MCP server, play measurement sweeps and apply a
+cut-only correction. The device worker enforces it from two root-owned places, which it
+mounts read-only (`compose.audio-hardware.yaml`):
+
+| Host path | Owner and mode | What it is |
+|---|---|---|
+| `/etc/garage-audio/tuning/tuning.json` | root:root 0644, directory root:root 0755 | The tuning policy: switches, caps and protection |
+| `/var/lib/garage-audio/approvals/` | root:root 0755, files 0644 | Human approval records. Not secrets |
+
+Do every part with the amplifier at minimum and playback paused. Background:
+[ops MCP](../ops-mcp.md), [audio configuration](../audio-configuration.md#hardware-apply).
+
+### 10a. Images and frozen inputs
+
+The worker modules for tuning are in the audio image, and `compose.audio-hardware.yaml`
+carries the two mounts. If you built the images and froze the inputs from this release
+in steps 2 and 7, there is nothing more to do. If you are updating an older install,
+follow
+[host configuration migration](host-config-migration.md#agent-tuning-what-an-existing-host-needs).
+
+### 10b. Tuning policy
+
+```sh
+sudo install -d -o root -g root -m 0755 /etc/garage-audio/tuning
+sudo install -o root -g root -m 0644 config/audio-tuning.example.json /etc/garage-audio/tuning/tuning.json
+sudoedit /etc/garage-audio/tuning/tuning.json
+sudo python3 scripts/check-host-config --tuning /etc/garage-audio/tuning/tuning.json
+```
+
+Create the directory even if you leave tuning off, so that Docker does not have to
+create the mount source itself. Keys to decide:
+
+| Key | Example default | Meaning |
+|---|---|---|
+| `hardware_apply` | `false` | `true` lets an approved proposal be applied to hardware |
+| `measurement` | `false` | `true` lets an approved measurement signal play |
+| `confirm_seconds` | `900` | Trial length. An applied configuration that is not confirmed in this time is reverted |
+| `measurement_max_dbfs` | `-18.0` | Upper limit for any measurement level. The worker's own hard cap is −12 dBFS |
+| `protection.limiter_db` | `-1.0` | Level of the final limiter on every routed output. It is a clipper, not a look-ahead limiter |
+| `protection.soft_clip` | `false` | Soft instead of hard clamp |
+| `protection.mains_highpass_hz` | `null` | Protective high-pass for the mains. Leave `null` until you know your speakers' tuning |
+| `protection.sub_highpass_hz` | `20.0` | Subsonic high-pass for the sub |
+
+An absent file means tuning is disabled and the default protection applies. A file that
+exists but is unusable (wrong owner, writable by group or others, bad JSON, unknown key,
+value out of range) **refuses playback** with reason `tuning_policy_invalid`, so run the
+check after every edit. The worker reads the policy when it needs it; whether an edit
+needs a restart of the owner was not tested. Restart it if in doubt.
+
+### 10c. Approvals directory and the agent's account
+
+`scripts/approve-audio-change` creates `/var/lib/garage-audio/approvals` (root:root 0755)
+on first use. To have the mount source in place before the first start:
+
+```sh
+sudo install -d -o root -g root -m 0755 /var/lib/garage-audio/approvals
+```
+
+The command refuses to run unless it is root **and** the script, the library it imports
+and every directory above them are root-owned and not writable by group or others. Run it
+from a root-owned release copy, never from a checkout the agent's account can edit. For
+the layout in step 8, add to the release directory:
+
+```text
+/opt/garage-audio/releases/<release>/
+  scripts/approve-audio-change
+  garage_audio/__init__.py  host_config.py  audio_tuning.py
+```
+
+and run `sudo /opt/garage-audio/releases/<release>/scripts/approve-audio-change list`
+once to see that it accepts its location.
+
+> **Warning: approval is only independent if the agent cannot become root.** The account
+> that runs the ops MCP server and the agent (`<ops-user>`) must not be root, must have no
+> `sudo` rights (with or without a password it can supply), and must **not be in the
+> `docker` group**: Docker socket access is root-equivalent. It must also have no write
+> access to `/etc/garage-audio/tuning`, the approvals directory or the release copy. If
+> any of these is not true, the agent can write its own approval and the human step
+> protects nothing. Check with `id <ops-user>` and `sudo -l -U <ops-user>`.
+
+A consequence: the ops tool `get_containers` needs the Docker socket, so leave it
+unavailable on a host where you rely on approval.
+
+### 10d. Channel map and the sub
+
+The layout follows the root-owned device policy, not a proposal. To add a powered sub on
+output 5, change `"outputs": [3, 4]` to `[3, 4, 5]` in
+`/etc/garage-audio/docker-device.json` (root, 0444), or write the policy with
+`--sub-output` in step 5. The default layout then becomes `powered-sub-2.1` with an 80 Hz
+LR4 crossover, and the next Play uses it.
+
+Before the first Play with a sub:
+
+* sub gain at minimum;
+* the sub's own low-pass at maximum or bypassed;
+* phase at 0;
+* auto-standby off, if it has one.
+
+If a saved accepted configuration with the stereo layout exists, it no longer matches the
+policy and the worker fails closed at start. Propose the 2.1 layout and have it approved
+through the apply path (10f), or have the owner remove the saved state. See
+[Powered sub on OUT5](../audio-configuration.md#powered-sub-on-out5).
+
+### 10e. Ops server configuration
+
+In your private copy of [`config/ops-mcp.example.json`](../../config/ops-mcp.example.json)
+(all keys: [ops-mcp.md](../ops-mcp.md#configuration)):
+
+| Key | Value |
+|---|---|
+| `worker.url` | The dashboard on host loopback, `http://127.0.0.1:8098`. This switches on worker mode |
+| `worker.token_file` | A file holding the dashboard automation token (the token from step 3, in a separate copy), owned by `<ops-user>`, mode 0600. Do not put the token in the configuration, in client settings or in chat |
+| `allow_write`, `allow_measure` | `true` |
+| `camilladsp.channels` | `{"left": 2, "right": 3, "sub": 4}` |
+| `measurement.record_argv` | The recorder for your microphone. Templates are in the example file |
+| `measurement.mic`, `measurement.capture_channels`, `measurement.mic_channel` | Your microphone: kind, channel count the recorder writes, and the 0-based channel the mic is on |
+| `measurement.calibration.import_dir` | The only directory calibration files may be imported from |
+
+`measurement.play_argv` is unused in worker mode: the worker plays the signal. Whether
+the ops account can reach the dashboard on loopback with that token on your host is
+inferred from `compose.dashboard.yaml`, not tested.
+
+**Microphone access.** `<ops-user>` needs read access to the microphone's ALSA capture
+node (usually membership of the `audio` group). Do not change the ownership or mode of
+the UMC1820's playback or control nodes; step 5 set them for the worker. For a USB
+calibrated mic, install both calibration files (0° and 90°) as described in
+[measurement](../ops-mcp-measurement.md#umik-style-workflow-usb-calibrated-mic).
+
+A unit file to start from is `config/system/garage-audio-ops-mcp.service.example`.
+
+### 10f. Each tuning session
+
+A person does this in a host shell, not the agent:
+
+```sh
+cd /opt/garage-audio/releases/<release>
+sudo scripts/approve-audio-change measure --minutes 30 --max-dbfs -18
+# for each correction, with the id shown on the dashboard Tuning panel:
+sudo scripts/approve-audio-change apply <proposal id>
+sudo scripts/approve-audio-change list      # what is valid now
+sudo scripts/approve-audio-change revoke    # delete every record
+```
+
+* A `measure` record lasts at most 30 minutes; an `apply` record is for one proposal,
+  one use, at most 15 minutes.
+* Compare the proposal id with the dashboard's **Tuning** panel, not with what the agent
+  reports. The web UI has no approve button.
+* An applied correction is a trial of `confirm_seconds`. Confirm it (dashboard or agent)
+  to keep it; otherwise the worker reverts. Confirm is not an approval.
+* Apply, revert and expiry stop playback. Press Play again.
+* The 4-hour playback cap is unchanged.
+
+Commission in the order given in
+[measure, improve, verify](../guides/measure-improve-verify.md#commissioning-order-l1-to-l7).
+Refusal codes are explained in
+[troubleshooting](../guides/troubleshooting.md#tuning-approval-trial-and-measurement-refusals).
+
 ## Known gaps
 
 Things that are broken, missing or unknown for a fresh host. Each is stated where it
@@ -568,6 +735,8 @@ applies above; this is the list in one place.
 | 12 | No images are published | Everything is a local build | Compose files |
 | 13 | Minimum Docker, Compose, distribution and kernel versions | Unknown | Not stated in the repository |
 | 14 | No uninstall procedure | Manual cleanup | Not in the repository |
+| 15 | Agent tuning (step 10) has only been exercised with fakes | The worker-run measurement signal, the approval records across the two mounts, the dead-man and the protection limiter are unproven on hardware | [ops-mcp.md](../ops-mcp.md#known-limits-and-open-risks) |
+| 16 | The release layout in step 8 does not include `scripts/approve-audio-change` and its library | The approval command must be copied into a root-owned tree by hand (step 10c) | `scripts/approve-audio-change` |
 
 Resolved since v0.1.0: the per-install values (USB serial, parent interface, carrier MAC,
 install root) are configuration rather than source edits; `config/audio-boot-inputs.json`

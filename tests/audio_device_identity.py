@@ -11,7 +11,7 @@ import types
 import unittest
 from unittest.mock import patch
 from garage_audio.audio_device import (CAPABILITIES, SUB_OUTPUTS, DeviceLease, device_environment,
-                                       hardware_graph, identity, load_policy, validate_inventory)
+                                       hardware_graph, identity, load_policy, validate_inventory, with_limiter)
 from garage_audio.audio_container import line_graph
 
 # Clearly synthetic per-install serial; the real one lives only in the host's root policy.
@@ -142,14 +142,16 @@ class IdentityTests(unittest.TestCase):
                 lease.verify()
 
     def test_hardware_graph_fixed_map_clock_and_no_default_fallback(self):
-        graph = hardware_graph(line_graph('/not-opened.f32'), 'hw:CARD=UMC1820,DEV=0')
+        graph = hardware_graph(with_limiter(line_graph('/not-opened.f32')), 'hw:CARD=UMC1820,DEV=0')
         self.assertEqual(graph['devices']['playback'], {'type': 'Alsa', 'channels': 12,
             'device': 'hw:CARD=UMC1820,DEV=0', 'format': 'S24_3_LE'})
         self.assertTrue(graph['devices']['enable_rate_adjust'])
         self.assertEqual(graph['filters']['headroom']['parameters']['gain'], -6)
         self.assertEqual([x['dest'] for x in graph['mixers']['route']['mapping']], [2, 3])
         with self.assertRaises(ValueError):
-            hardware_graph(line_graph('/not-opened.f32'), 'default')
+            hardware_graph(with_limiter(line_graph('/not-opened.f32')), 'default')
+        with self.assertRaisesRegex(PermissionError, 'speaker protection missing'):
+            hardware_graph(line_graph('/not-opened.f32'), 'hw:CARD=UMC1820,DEV=0')
 
     def test_policy_admits_exact_stereo_or_out5_sub_layout_only(self):
         base = {'version': 1, 'identity': IDENTITY, 'capabilities': CAPABILITIES, 'device_uid': 1002, 'device_gid': 1003}

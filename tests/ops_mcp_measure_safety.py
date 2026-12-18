@@ -36,8 +36,8 @@ except ImportError:
     sim = None
 
 MEASURE_TOOLS = ('measure_noise_check', 'measure_level_check', 'measure_sweep')
-CONFIRM = {'measure_level_check': {'channel': 'left', 'user_confirmed': True},
-           'measure_sweep': {'channel': 'left', 'user_confirmed': True}, 'measure_noise_check': {}}
+CONFIRM = {'measure_level_check': {'channel': 'left'},
+           'measure_sweep': {'channel': 'left'}, 'measure_noise_check': {}}
 
 
 def config_with(measurement, **top):
@@ -76,16 +76,46 @@ class Gate(unittest.TestCase):
         self.assertEqual(DEFAULT['measurement']['backend'], 'builtin')
 
     @unittest.skipIf(sim is None, 'numpy (measurement extra) not installed')
-    def test_audible_steps_need_user_confirmation(self):
+    def test_audible_steps_need_a_human_approval_record_not_an_argument(self):
         h = sim.harness(fakes, self)
+        h.revoke()
         for name in ('measure_level_check', 'measure_sweep'):
-            for confirmed in (False, None):
-                args = {'channel': 'left', 'user_confirmed': confirmed} if confirmed is not None else {'channel': 'left'}
-                with self.subTest(tool=name, confirmed=confirmed), self.assertRaises(OpsError) as caught:
-                    tools.call(h.ctx, name, args)
-                expected = 'confirmation_required' if confirmed is not None else 'invalid_argument'  # schema: required
-                self.assertEqual(caught.exception.code, expected)
+            # The agent cannot assert consent: the old argument is not even part of the schema.
+            with self.subTest(tool=name, case='argument'), self.assertRaises(OpsError) as caught:
+                tools.call(h.ctx, name, {'channel': 'left', 'user_confirmed': True})
+            self.assertEqual(caught.exception.code, 'invalid_argument')
+            with self.subTest(tool=name, case='no record'), self.assertRaises(OpsError) as caught:
+                tools.call(h.ctx, name, {'channel': 'left'})
+            self.assertEqual(caught.exception.code, 'approval_required')
+            self.assertEqual(caught.exception.details['command'], 'sudo scripts/approve-audio-change measure')
         self.assertEqual(h.room.played, [])
+        # A dsp record is not a measurement approval; an expired measure record is none either.
+        h.approve('dsp')
+        h.approve('measure', minutes=5, now=time.time() - 3600)
+        with self.assertRaises(OpsError) as caught:
+            tools.call(h.ctx, 'measure_sweep', {'channel': 'left'})
+        self.assertEqual(caught.exception.code, 'approval_required')
+        self.assertEqual(h.room.played, [])
+        h.approve('measure')
+        tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'sweep_seconds': 1.5})
+        self.assertEqual(len(h.room.played), 1)
+        tools.call(h.ctx, 'measure_noise_check', {})   # plays nothing: no approval needed
+        h.revoke()
+        tools.call(h.ctx, 'measure_noise_check', {})
+
+    @unittest.skipIf(sim is None, 'numpy (measurement extra) not installed')
+    def test_approval_level_cap_applies_on_top_of_the_configured_cap(self):
+        h = sim.harness(fakes, self, room=sim.default_room(noise_dbfs=-40.0),
+                        measurement={'limits': {'sweep_level_max_dbfs': -12.0}})
+        h.revoke()
+        h.approve('measure', max_level_dbfs=-30.0)
+        result = tools.call(h.ctx, 'measure_level_check', {'channel': 'left'})
+        self.assertLessEqual(max(s['level_dbfs'] for s in result['steps']), -30.0)
+        for played in h.room.played:
+            self.assertLessEqual(max(played['peak_dbfs'].values()), -30.0 + 0.01)
+        with self.assertRaises(OpsError) as caught:
+            tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'level_dbfs': -20.0})
+        self.assertEqual(caught.exception.code, 'safety_limit')
 
 
 @unittest.skipIf(sim is None, 'numpy (measurement extra) not installed')
@@ -94,7 +124,7 @@ class Levels(unittest.TestCase):
         h = sim.harness(fakes, self)
         for level in (-3.0, 0.0):
             with self.subTest(level=level), self.assertRaises(OpsError) as caught:
-                tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'user_confirmed': True, 'level_dbfs': level})
+                tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'level_dbfs': level})
             self.assertEqual(caught.exception.code, 'safety_limit')
         self.assertEqual(h.room.played, [])
 
@@ -102,17 +132,17 @@ class Levels(unittest.TestCase):
         h = sim.harness(fakes, self)
         policy = h.config.measure_policy
         with self.assertRaises(OpsError) as caught:
-            tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'user_confirmed': True,
+            tools.call(h.ctx, 'measure_sweep', {'channel': 'left',
                                                 'level_dbfs': policy.start_level_dbfs + 1})
         self.assertEqual(caught.exception.code, 'safety_limit')
-        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'user_confirmed': True, 'sweep_seconds': 1.5})
+        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'sweep_seconds': 1.5})
         self.assertEqual(result['settings']['level_dbfs'], policy.start_level_dbfs)
         self.assertLessEqual(max(h.room.played[-1]['peak_dbfs'].values()), policy.start_level_dbfs + 0.01)
 
     def test_start_level_cannot_be_raised(self):
         h = sim.harness(fakes, self)
         with self.assertRaises(OpsError) as caught:
-            tools.call(h.ctx, 'measure_level_check', {'channel': 'left', 'user_confirmed': True,
+            tools.call(h.ctx, 'measure_level_check', {'channel': 'left',
                                                       'start_level_dbfs': h.config.measure_policy.start_level_dbfs + 3})
         self.assertEqual(caught.exception.code, 'safety_limit')
         self.assertEqual(h.room.played, [])
@@ -132,7 +162,7 @@ class Levels(unittest.TestCase):
 
     def test_quiet_room_stops_at_target_snr(self):
         h = sim.harness(fakes, self)
-        result = tools.call(h.ctx, 'measure_level_check', {'channel': 'left', 'user_confirmed': True})
+        result = tools.call(h.ctx, 'measure_level_check', {'channel': 'left'})
         self.assertEqual(result['stop_reason'], 'target_snr')
         self.assertTrue(result['ok'])
         levels = self.assert_steps_safe(h, result)
@@ -140,25 +170,25 @@ class Levels(unittest.TestCase):
 
     def test_noisy_room_steps_up_gradually(self):
         h = sim.harness(fakes, self, room=sim.default_room(noise_dbfs=-52.0, loop=(3, 1)))
-        result = tools.call(h.ctx, 'measure_level_check', {'channel': 'left', 'user_confirmed': True})
+        result = tools.call(h.ctx, 'measure_level_check', {'channel': 'left'})
         levels = self.assert_steps_safe(h, result)
         self.assertGreater(len(levels), 2, result)
         self.assertIn(result['stop_reason'], ('target_snr', 'level_cap', 'max_steps'))
         # A later sweep may use the confirmed level but not more.
         allowed = result['chosen_level_dbfs']
         with self.assertRaises(OpsError):
-            tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'user_confirmed': True, 'level_dbfs': allowed + 1})
-        sweep = tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'user_confirmed': True, 'sweep_seconds': 1.5})
+            tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'level_dbfs': allowed + 1})
+        sweep = tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'sweep_seconds': 1.5})
         self.assertEqual(sweep['settings']['level_dbfs'], allowed)
 
     def test_hot_mic_stops_for_headroom(self):
         # -40 dBFS tone, -6 dB speaker, +43 dB mic gain: about -3 dBFS at the mic, inside the -6 dBFS headroom limit.
         h = sim.harness(fakes, self, room=sim.default_room(mic_gain_db=43.0, loop=(3, 1)))
-        result = tools.call(h.ctx, 'measure_level_check', {'channel': 'left', 'user_confirmed': True})
+        result = tools.call(h.ctx, 'measure_level_check', {'channel': 'left'})
         self.assertEqual(result['stop_reason'], 'capture_headroom')
         self.assertTrue(result['ok'])
         clipping = sim.harness(fakes, self, room=sim.default_room(mic_gain_db=60.0, loop=(3, 1)))
-        clipped = tools.call(clipping.ctx, 'measure_level_check', {'channel': 'left', 'user_confirmed': True})
+        clipped = tools.call(clipping.ctx, 'measure_level_check', {'channel': 'left'})
         self.assertEqual(clipped['stop_reason'], 'capture_clipped')
         self.assertEqual(clipped['chosen_level_dbfs'], h.config.measure_policy.start_level_dbfs - 12.0)
         self.assertFalse(clipped['ok'])
@@ -168,7 +198,7 @@ class Levels(unittest.TestCase):
     def test_tightened_cap_is_honoured(self):
         h = sim.harness(fakes, self, room=sim.default_room(noise_dbfs=-40.0, loop=(3, 1)),
                         measurement={'limits': {'sweep_level_max_dbfs': -34.0}})
-        result = tools.call(h.ctx, 'measure_level_check', {'channel': 'left', 'user_confirmed': True})
+        result = tools.call(h.ctx, 'measure_level_check', {'channel': 'left'})
         self.assertEqual(result['level_cap_dbfs'], -34.0)
         self.assertLessEqual(max(s['level_dbfs'] for s in result['steps']), -34.0)
         self.assertEqual(result['stop_reason'], 'level_cap')
@@ -185,7 +215,7 @@ class Levels(unittest.TestCase):
 class SweepLimits(unittest.TestCase):
     def test_sub_upper_frequency_is_capped(self):
         h = sim.harness(fakes, self)
-        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'sub', 'user_confirmed': True, 'sweep_seconds': 2})
+        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'sub', 'sweep_seconds': 2})
         cap = h.config.measure_policy.sub_sweep_max_hz
         self.assertEqual(result['settings']['freq_max_hz'], cap)
         self.assertTrue(any('sub sweep upper frequency limited' in n for n in result['notes']))
@@ -201,10 +231,10 @@ class SweepLimits(unittest.TestCase):
         h = sim.harness(fakes, self)
         for args in ({'freq_min_hz': 5}, {'freq_max_hz': 23000}, {'sweep_seconds': 25}):
             with self.subTest(args=args), self.assertRaises(OpsError) as caught:
-                tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'user_confirmed': True, **args})
+                tools.call(h.ctx, 'measure_sweep', {'channel': 'left', **args})
             self.assertEqual(caught.exception.code, 'safety_limit')
         with self.assertRaises(OpsError) as caught:
-            tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'user_confirmed': True, 'freq_min_hz': 100,
+            tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'freq_min_hz': 100,
                                                 'freq_max_hz': 300})
         self.assertEqual(caught.exception.code, 'invalid_argument')
         self.assertEqual(h.room.played, [])
@@ -212,7 +242,7 @@ class SweepLimits(unittest.TestCase):
     def test_max_duration_refused_before_playing(self):
         h = sim.harness(fakes, self, measurement={'limits': {'max_duration_seconds': 8.0, 'sweep_seconds_max': 8.0}})
         with self.assertRaises(OpsError) as caught:
-            tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'user_confirmed': True, 'sweep_seconds': 8})
+            tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'sweep_seconds': 8})
         self.assertEqual(caught.exception.code, 'safety_limit')
         self.assertIn('max_duration_seconds', caught.exception.message)
         self.assertEqual(h.room.played, [])
@@ -220,7 +250,7 @@ class SweepLimits(unittest.TestCase):
     def test_level_check_respects_duration_budget(self):
         h = sim.harness(fakes, self, room=sim.default_room(noise_dbfs=-30.0, loop=(3, 1)),
                         measurement={'limits': {'max_duration_seconds': 4.0, 'sweep_seconds_max': 4.0}})
-        result = tools.call(h.ctx, 'measure_level_check', {'channel': 'left', 'user_confirmed': True})
+        result = tools.call(h.ctx, 'measure_level_check', {'channel': 'left'})
         self.assertEqual(result['stop_reason'], 'max_duration')
         self.assertLess(len(result['steps']), measure.MAX_LEVEL_STEPS)
 
@@ -229,7 +259,7 @@ class SweepLimits(unittest.TestCase):
 class Preflight(unittest.TestCase):
     def refused(self, h, code):
         with self.assertRaises(OpsError) as caught:
-            tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'user_confirmed': True})
+            tools.call(h.ctx, 'measure_sweep', {'channel': 'left'})
         self.assertEqual(caught.exception.code, code, caught.exception.message)
         self.assertEqual(h.room.played, [])
         return caught.exception
@@ -263,7 +293,7 @@ class Preflight(unittest.TestCase):
         error = self.refused(h, 'sink_unavailable')
         self.assertEqual(error.details['exit_status'], 3)
         ok = sim.harness(fakes, self, measurement={'sink_check_argv': [sys.executable, '-c', 'pass']})
-        tools.call(ok.ctx, 'measure_sweep', {'channel': 'left', 'user_confirmed': True, 'sweep_seconds': 1.5})
+        tools.call(ok.ctx, 'measure_sweep', {'channel': 'left', 'sweep_seconds': 1.5})
 
     def test_unconfigured_player(self):
         h = sim.harness(fakes, self)
@@ -282,7 +312,7 @@ class Preflight(unittest.TestCase):
         self.assertIn('cannot be confirmed that nothing else is playing', error.message)
         self.assertEqual(error.details['cause'], 'ma_unreachable')
         with self.assertRaises(OpsError) as caught:  # the level check (audible) is refused the same way
-            tools.call(h.ctx, 'measure_level_check', {'channel': 'left', 'user_confirmed': True})
+            tools.call(h.ctx, 'measure_level_check', {'channel': 'left'})
         self.assertEqual(caught.exception.code, 'ma_unreachable')
         self.assertEqual(h.room.played, [])
 
@@ -292,7 +322,7 @@ class Preflight(unittest.TestCase):
         def not_configured(*_args, **_kwargs):
             raise OpsError('ma_not_configured', 'music_assistant.token_file is not configured')
         h.ma.call = not_configured
-        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'user_confirmed': True, 'sweep_seconds': 1.5})
+        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'sweep_seconds': 1.5})
         self.assertTrue(any('Music Assistant is not configured' in n for n in result['notes']))
         self.assertEqual(len(h.room.played), 1)
 
@@ -325,7 +355,7 @@ class AcousticReference(unittest.TestCase):
         h = self.harness()
         start = h.config.measure_policy.start_level_dbfs
         confirm_level(h, 'right', -12.0)
-        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'right', 'user_confirmed': True, 'sweep_seconds': 1.5})
+        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'right', 'sweep_seconds': 1.5})
         self.assertEqual(result['settings']['level_dbfs'], -12.0)
         peaks = h.room.played[-1]['peak_dbfs']
         self.assertLessEqual(peaks[0], start + 0.01)       # the reference chirp on the left output
@@ -335,7 +365,7 @@ class AcousticReference(unittest.TestCase):
         h = self.harness()
         confirm_level(h, 'right', -12.0)
         confirm_level(h, 'left', -30.0)
-        tools.call(h.ctx, 'measure_sweep', {'channel': 'right', 'user_confirmed': True, 'sweep_seconds': 1.5})
+        tools.call(h.ctx, 'measure_sweep', {'channel': 'right', 'sweep_seconds': 1.5})
         peaks = h.room.played[-1]['peak_dbfs']
         self.assertLessEqual(peaks[0], -30.0 + 0.01)
         self.assertGreater(peaks[0], -31.0)
@@ -345,7 +375,7 @@ class AcousticReference(unittest.TestCase):
         confirm_level(h, 'left', -20.0)
         h.clock.advance(h.config.measure_policy.level_ttl_seconds + 1)
         confirm_level(h, 'right', -12.0)
-        tools.call(h.ctx, 'measure_sweep', {'channel': 'right', 'user_confirmed': True, 'sweep_seconds': 1.5})
+        tools.call(h.ctx, 'measure_sweep', {'channel': 'right', 'sweep_seconds': 1.5})
         self.assertLessEqual(h.room.played[-1]['peak_dbfs'][0], h.config.measure_policy.start_level_dbfs + 0.01)
 
 
@@ -372,7 +402,7 @@ class SubOnlyOutputs(unittest.TestCase):
     def test_sum_sweep_including_the_sub_output_is_capped(self):
         h = sim.harness(fakes, self)
         cap = h.config.measure_policy.sub_sweep_max_hz
-        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'sum', 'user_confirmed': True, 'sweep_seconds': 2})
+        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'sum', 'sweep_seconds': 2})
         self.assertEqual(result['settings']['freq_max_hz'], cap)
         self.assertTrue(any('sum sweep upper frequency limited' in n and 'sub-only output' in n
                             for n in result['notes']))
@@ -383,7 +413,7 @@ class SubOnlyOutputs(unittest.TestCase):
     def test_sum_without_sub_only_output_is_not_capped(self):
         h = sim.harness(fakes, self, measurement={'channel_map': {'left': [0], 'right': [1], 'sub': [0, 1],
                                                                   'sum': [0, 1]}})
-        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'sum', 'user_confirmed': True, 'sweep_seconds': 2})
+        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'sum', 'sweep_seconds': 2})
         self.assertGreater(result['settings']['freq_max_hz'], h.config.measure_policy.sub_sweep_max_hz)
 
     def test_level_check_tone_on_sum_and_dedicated_sub_is_low(self):
@@ -391,10 +421,10 @@ class SubOnlyOutputs(unittest.TestCase):
         cap = h.config.measure_policy.sub_sweep_max_hz
         for channel in ('sum', 'sub'):
             with self.subTest(channel=channel):
-                out = tools.call(h.ctx, 'measure_level_check', {'channel': channel, 'user_confirmed': True})
+                out = tools.call(h.ctx, 'measure_level_check', {'channel': channel})
                 self.assertLessEqual(out['tone_hz'], cap / 2)
                 self.assertLess(spectrum_above(h.room.last_play, 2, cap * 1.5), -40)
-        left = tools.call(h.ctx, 'measure_level_check', {'channel': 'left', 'user_confirmed': True})
+        left = tools.call(h.ctx, 'measure_level_check', {'channel': 'left'})
         self.assertEqual(left['tone_hz'], 1000.0)
 
     def test_timing_reference_must_not_include_a_sub_only_output(self):
@@ -413,7 +443,7 @@ class SubOnlyOutputs(unittest.TestCase):
         h = sim.harness(fakes, self, measurement={'loopback': None, 'capture_channels': 1})
         h.config.measurement['timing_reference'] = 'sum'
         cap = h.config.measure_policy.sub_sweep_max_hz
-        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'right', 'user_confirmed': True, 'sweep_seconds': 1.5})
+        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'right', 'sweep_seconds': 1.5})
         self.assertLessEqual(result['timing']['reference_band_hz'][1], cap)
         self.assertTrue(math.isfinite(result['timing']['arrival_ms']))
         self.assertIsNotNone(h.room.last_play)
@@ -427,13 +457,13 @@ class LevelExpiry(unittest.TestCase):
         self.start = self.h.config.measure_policy.start_level_dbfs
 
     def level_check(self, **extra):
-        out = tools.call(self.h.ctx, 'measure_level_check', {'channel': 'left', 'user_confirmed': True, **extra})
+        out = tools.call(self.h.ctx, 'measure_level_check', {'channel': 'left', **extra})
         self.assertGreater(out['chosen_level_dbfs'], self.start, out)  # the noisy room needs more than the start
         self.assertEqual(out['confirmation']['valid_for_seconds'], self.h.config.measure_policy.level_ttl_seconds)
         return out['chosen_level_dbfs']
 
     def sweep_level(self, **extra):
-        out = tools.call(self.h.ctx, 'measure_sweep', {'channel': 'left', 'user_confirmed': True, 'sweep_seconds': 1.5,
+        out = tools.call(self.h.ctx, 'measure_sweep', {'channel': 'left', 'sweep_seconds': 1.5,
                                                        **extra})
         return out['settings']['level_dbfs']
 
@@ -480,7 +510,7 @@ class LevelExpiry(unittest.TestCase):
         self.assertEqual(self.sweep_level(calibration_id=cal), again)
         played = len(self.h.room.played)
         with self.assertRaises(OpsError) as caught:  # a level check bound to an unknown calibration is refused
-            tools.call(self.h.ctx, 'measure_level_check', {'channel': 'left', 'user_confirmed': True,
+            tools.call(self.h.ctx, 'measure_level_check', {'channel': 'left',
                                                            'calibration_id': cal[:-8] + ('0' * 8 if cal[-8:] != '0' * 8
                                                                                          else '1' * 8)})
         self.assertEqual(caught.exception.code, 'not_found')
@@ -517,14 +547,14 @@ class LevelExpiry(unittest.TestCase):
         sid = tools.call(h.ctx, 'measure_session_start', {'positions': 4, 'channels': ['left']})['session_id']
         tools.call(h.ctx, 'measure_session_confirm_placement', {'session_id': sid, 'position_id': 'P0'})
         tools.call(h.ctx, 'measure_noise_check', {'session_id': sid, 'seconds': 1, 'accept_noisy': True})
-        out = tools.call(h.ctx, 'measure_level_check', {'channel': 'left', 'session_id': sid, 'user_confirmed': True})
+        out = tools.call(h.ctx, 'measure_level_check', {'channel': 'left', 'session_id': sid})
         stored = tools.call(h.ctx, 'measure_session_status', {'session_id': sid})['levels']['left']
         self.assertEqual(stored['level_dbfs'], out['chosen_level_dbfs'])
         self.assertIn('snapshot', stored)
         measure.runtime(h.ctx).levels.clear()  # e.g. a restarted server: only the session file remains
         h.clock.advance(h.config.measure_policy.level_ttl_seconds + 1)
         with self.assertRaises(OpsError) as caught:
-            tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'session_id': sid, 'user_confirmed': True,
+            tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'session_id': sid,
                                                 'sweep_seconds': 1.5, 'level_dbfs': out['chosen_level_dbfs']})
         self.assertIn('expired', caught.exception.message)
 
@@ -586,11 +616,11 @@ class AbortAndWatchdog(unittest.TestCase):
     def test_abort_stops_only_our_children_promptly(self):
         h = self.process_harness()
         bystander = self.unrelated()
-        worker, out = self.run_in_thread(h, {'channel': 'left', 'user_confirmed': True, 'sweep_seconds': 4})
+        worker, out = self.run_in_thread(h, {'channel': 'left', 'sweep_seconds': 4})
         player = self.wait_for(self.player_pid)
         recorder = int(self.recorder_pid.read_text())
         with self.assertRaises(OpsError) as caught:  # one measurement at a time
-            tools.call(h.ctx, 'measure_sweep', {'channel': 'right', 'user_confirmed': True})
+            tools.call(h.ctx, 'measure_sweep', {'channel': 'right'})
         self.assertEqual(caught.exception.code, 'busy')
         started = time.monotonic()
         result = tools.call(h.ctx, 'measure_abort', {})
@@ -608,7 +638,7 @@ class AbortAndWatchdog(unittest.TestCase):
 
     def test_abort_from_another_server_process(self):
         h = self.process_harness()
-        worker, out = self.run_in_thread(h, {'channel': 'left', 'user_confirmed': True, 'sweep_seconds': 4})
+        worker, out = self.run_in_thread(h, {'channel': 'left', 'sweep_seconds': 4})
         player = self.wait_for(self.player_pid)
         other = sim.harness(fakes, self, state_dir=str(h.state_dir))  # a second server on the same state dir
         with self.assertRaises(OpsError) as caught:  # the cross-process lock
@@ -629,7 +659,7 @@ class AbortAndWatchdog(unittest.TestCase):
         measure.WATCHDOG_SLACK_S = 0.3
         self.addCleanup(setattr, measure, 'WATCHDOG_SLACK_S', original)
         h = self.process_harness()
-        worker, out = self.run_in_thread(h, {'channel': 'left', 'user_confirmed': True, 'sweep_seconds': 1.5})
+        worker, out = self.run_in_thread(h, {'channel': 'left', 'sweep_seconds': 1.5})
         player = self.wait_for(self.player_pid)
         worker.join(20)
         self.assertFalse(worker.is_alive())
@@ -641,7 +671,7 @@ class AbortAndWatchdog(unittest.TestCase):
                                                   'record_argv': sleeper_argv('/dev/null')})
         h.ctx.measure_capture = None
         with self.assertRaises(OpsError) as caught:
-            tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'user_confirmed': True, 'sweep_seconds': 1.5})
+            tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'sweep_seconds': 1.5})
         self.assertEqual(caught.exception.code, 'playback_failed')
         self.assertIsNone(measure.runtime(h.ctx).active)
 

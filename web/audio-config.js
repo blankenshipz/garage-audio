@@ -1,10 +1,156 @@
 // Shared UI/MCP/agent operations. A button is NOT hardware authorization.
 const node=(tag,text)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;return el;};
+// Mirrors garage_audio/audio_config.py EQ_LIMITS (tests/audio_config_protection.py keeps them equal).
+// The worker is the authority; these only label the form. Gain maximum 0: no boost can be expressed.
+export const EQ_LIMITS={max_filters:6,gain:[-12,0],q:[0.5,10],freq:[20,1000],sub_freq_max:300};
+export const OPTIONAL_KEYS=['correction','crossover','sub_alignment','mains_delay_ms'];
+const SUB_ONLY=['crossover','sub_alignment','mains_delay_ms'];
+// Form fields plus the optional keys of the accepted configuration, so changing routing
+// from the form never silently drops an accepted correction, crossover or alignment.
+// Sub-only keys (and sub correction filters) are dropped when the new layout has no sub.
+export function buildConfiguration(values,current){
+  const stereo=values.layout==='stereo',configuration={};
+  for(const key of ['layout','left','right','sub','crossover_hz','headroom_db'])configuration[key]=key==='layout'?values.layout:key==='sub'&&stereo?null:Number(values[key]);
+  for(const key of OPTIONAL_KEYS){
+    if(current?.[key]===undefined||stereo&&SUB_ONLY.includes(key))continue;
+    configuration[key]=JSON.parse(JSON.stringify(current[key]));
+    if(key==='correction'&&stereo)configuration[key].sub=[];
+  }
+  return configuration;
+}
+export function formatValue(value){return value===null||value===undefined?'none':typeof value==='object'?JSON.stringify(value):String(value);}
+export const limitsText=()=>`Correction is cut-only: at most ${EQ_LIMITS.max_filters} filters per channel, gain ${EQ_LIMITS.gain[0]} to ${EQ_LIMITS.gain[1]} dB, Q ${EQ_LIMITS.q[0]} to ${EQ_LIMITS.q[1]}, ${EQ_LIMITS.freq[0]} to ${EQ_LIMITS.freq[1]} Hz (sub up to ${EQ_LIMITS.sub_freq_max} Hz). A protection limiter is always the last stage on every routed output.`;
+// ---- Tuning: what the device worker will accept, what waits for a human, what is on trial ----
+// Display and two requests (confirm, revert). The worker decides everything from two root-owned
+// inputs this page cannot write: the tuning policy and the approval records. There is no approve
+// button here on purpose: a human approves in a host shell, as root.
+export const APPROVE_SCRIPT='sudo scripts/approve-audio-change';
+const PROPOSAL_ID=/^[0-9a-f]{64}$/;
+// Only a well-formed id is ever turned into a command line for a root shell.
+export const approveCommand=id=>PROPOSAL_ID.test(String(id))?`${APPROVE_SCRIPT} apply ${id}`:null;
+export function formatRemaining(seconds){
+  const total=Math.max(0,Math.ceil(Number(seconds)||0));
+  return `${Math.floor(total/60)}:${String(total%60).padStart(2,'0')}`;
+}
+const hz=value=>value===null||value===undefined?'none':`${value} Hz`;
+export function protectionLines(protection){
+  if(!protection)return [['Protection','Unknown: the tuning policy is unusable, so Play is refused until root fixes it.']];
+  return [
+    ['Output limiter',`${protection.limiter_db} dBFS, ${protection.soft_clip?'soft':'hard'} clip, last stage on every routed output. It is a clipper, not a look-ahead limiter: it distorts on overs.`],
+    ['Mains protection high-pass',hz(protection.mains_highpass_hz)],
+    ['Sub subsonic high-pass',hz(protection.sub_highpass_hz)]];
+}
+export function policyLines(state){
+  const status=state?.tuning_policy_status,off='disabled by root policy';
+  if(status==='not_applicable')return [['Root tuning policy','Not read on this FILE binding. Nothing here reaches speakers.']];
+  if(status==='invalid')return [['Root tuning policy','Unusable (wrong owner, mode or content). Hardware apply and measurement are disabled and Play is refused (tuning_policy_invalid) until root fixes the file.']];
+  if(status!=='absent'&&status!=='present')return [['Root tuning policy','Not reported by this worker. Nothing is assumed to be enabled.']];
+  return [
+    ['Root tuning policy',status==='absent'?'No policy file: everything below is off and default protection applies.':'Present.'],
+    ['Hardware apply (cut-only)',state.hardware_apply_available===true?'enabled':off],
+    ['Worker-run measurement',state.measurement_available===true?'enabled':off]];
+}
+const diffRows=diff=>Object.entries(diff&&typeof diff==='object'?diff:{}).map(([key,value])=>[key.replaceAll('_',' '),`${formatValue(value?.before)} → ${formatValue(value?.after)}`]);
+// Pure view model of an audio.config.get result; the panel below only draws it.
+export function tuningView(state){
+  if(!state||state.configuration_readback_available===false)return {available:false,policy:[],protection:[],pending:[],trial:null,revertible:null,applyAvailable:false};
+  const rootHeld=state.approval_requirement==='root-held-record',trial=state.trial&&typeof state.trial==='object'?state.trial:null;
+  const pending=(Array.isArray(state.pending)?state.pending:[]).filter(item=>item&&typeof item.proposal_id==='string').map(item=>({proposal_id:item.proposal_id,rows:diffRows(item.diff),command:rootHeld?approveCommand(item.proposal_id):null}));
+  return {available:true,policy:policyLines(state),protection:protectionLines(state.protection),pending,
+    trial:trial?{proposal_id:String(trial.proposal_id),seconds:Number(trial.seconds_remaining)||0}:null,
+    // After a confirm the worker still allows one approval-free step back to the earlier configuration.
+    revertible:!trial&&rootHeld&&state.previous&&typeof state.proposal_id==='string'?state.proposal_id:null,
+    applyAvailable:rootHeld&&state.hardware_apply_available===true&&!trial};
+}
+// Whitelisted worker refusal codes (garage_audio/audio_public.py REJECTION_REASONS) in plain words.
+export const REFUSALS={
+  approval_required:'The worker found no valid approval record for this exact proposal. A human runs the command shown in Tuning in a host shell; nothing in this page can approve.',
+  hardware_apply_disabled:'Hardware apply is disabled by the root tuning policy.',
+  measurement_disabled:'Worker-run measurement is disabled by the root tuning policy.',
+  tuning_policy_invalid:'The root tuning policy file is unusable; root must fix it.',
+  trial_pending:'A configuration trial is pending. Confirm or revert it first.',
+  no_trial_pending:'No trial is pending for this proposal.',
+  trial_expired:'The trial expired and the worker already reverted to the earlier configuration.',
+  nothing_to_revert:'There is nothing to revert for this proposal.',
+  stale_proposal:'The proposal is stale: the accepted configuration changed. Propose again.',
+  unknown_proposal:'The worker no longer knows this proposal (restart or eviction). Propose and validate again.',
+  not_validated:'Validate the exact proposal before applying it.',
+  validation_failed:'CamillaDSP rejected the compiled graph.',
+  outputs_differ_from_policy:'The proposed outputs differ from the root-owned device policy.'};
+export const refusalText=error=>(Object.hasOwn(REFUSALS,error?.reason??'')?REFUSALS[error.reason]:null)||error?.message||'The request failed.';
+export class TuningPanel {
+  // perform(action) runs one request under the owner's busy lock and reports failures there.
+  constructor(api,{perform,now=()=>Date.now()}) {
+    this.api=api;this.perform=perform;this.now=now;this.view=tuningView(null);this.key=null;this.deadline=null;this.disabled=true;this.buttons=[];
+    this.el=node('section');this.el.className='tuning-panel';this.el.id='tuning';
+    this.policy=node('dl');this.protection=node('dl');this.trial=node('div');this.trial.className='tuning-trial';this.pending=node('div');
+    this.countdown=node('p');this.countdown.setAttribute('role','timer');
+    this.note=node('p');this.note.className='hint';this.note.setAttribute('role','status');
+    this.el.append(node('h3','Tuning'),node('p','What the device worker accepts right now. An agent can propose and, after a human approval, apply a cut-only correction; it cannot approve. Approval is a short-lived record that a human writes as root in a host shell. This page has no approve button, and Confirm is not an approval.'),
+      node('h4','Root policy'),this.policy,node('h4','Trial'),this.trial,node('h4','Proposals waiting for a human'),this.pending,node('h4','Active protection'),this.protection,this.note);
+    this.render();
+  }
+  setState(state){
+    const view=tuningView(state),key=JSON.stringify({...view,trial:view.trial?.proposal_id??null});
+    this.view=view;this.deadline=view.trial?this.now()+view.trial.seconds*1000:null;
+    // An unchanged reread only resyncs the countdown, so a selected command line or a focused button survives the poll.
+    if(key===this.key){if(view.trial)this.countdown.textContent=this.countdownText(this.remaining());return;}
+    this.key=key;this.render();
+  }
+  setDisabled(value){this.disabled=value;for(const button of this.buttons)button.disabled=value;}
+  remaining(){return this.deadline===null?null:Math.max(0,(this.deadline-this.now())/1000);}
+  // Called once a second by the owner. True when the local countdown just reached zero: reread then.
+  tick(){
+    if(this.deadline===null)return false;
+    const left=this.remaining();this.countdown.textContent=this.countdownText(left);
+    if(left>0)return false;
+    this.deadline=null;return true;
+  }
+  countdownText(left){return left>0?`Reverts automatically in ${formatRemaining(left)} unless confirmed.`:'Trial window over. The worker reverts by itself; reading the result…';}
+  button(text,action,className){const button=node('button',text);button.type='button';if(className)button.className=className;button.disabled=this.disabled;button.onclick=()=>this.perform(action);this.buttons.push(button);return button;}
+  list(target,rows){target.replaceChildren();for(const [label,value] of rows)target.append(node('dt',label),node('dd',value));}
+  async copy(pre,result){
+    try{await globalThis.navigator.clipboard.writeText(pre.textContent);result.textContent='Command copied. Compare the id with this panel before running it.';}
+    catch{try{const selection=globalThis.getSelection(),range=document.createRange();range.selectNodeContents(pre);selection.removeAllRanges();selection.addRange(range);}catch{/* selection is a convenience only */}result.textContent='Clipboard unavailable in this browser. The command is selected: use your device’s Copy action.';}
+  }
+  render(){
+    const view=this.view;this.buttons=[];
+    if(!view.available){this.list(this.policy,[]);this.list(this.protection,[]);this.trial.replaceChildren(node('p','Unknown. Unlock and read the configuration; nothing is assumed.'));this.pending.replaceChildren();return;}
+    this.list(this.policy,view.policy);this.list(this.protection,view.protection);
+    this.trial.replaceChildren();
+    if(view.trial){
+      const id=view.trial.proposal_id,identity=node('p',`On trial: proposal ${id}`);identity.className='tuning-id';
+      this.countdown.textContent=this.countdownText(this.remaining());
+      this.trial.append(identity,this.countdown,
+        this.button('Confirm: keep this configuration',()=>this.api.operation('audio.config.confirm',{proposal_id:id}),'primary'),
+        this.button('Revert now',()=>this.api.operation('audio.config.revert',{proposal_id:id}),'danger-button'),
+        node('p','Confirm only stops the automatic revert of a change a human already approved. Revert needs no approval. Apply, revert and expiry all stop playback: press Play again afterwards.'));
+    } else {
+      this.trial.append(node('p','No configuration is on trial.'));
+      if(view.revertible){const id=view.revertible;this.trial.append(this.button('Revert the last applied change',()=>this.api.operation('audio.config.revert',{proposal_id:id}),'danger-button'),node('p','Returns once to the configuration before the last apply. Stops playback; needs no approval.'));}
+    }
+    this.pending.replaceChildren();
+    if(!view.pending.length)this.pending.append(node('p','None. A validated proposal for the current revision appears here.'));
+    for(const item of view.pending){
+      const card=node('article'),identity=node('p',item.proposal_id),diff=node('dl');card.className='tuning-proposal';identity.className='tuning-id';
+      this.list(diff,item.rows);card.append(node('strong','Proposal id'),identity,diff);
+      if(item.command){
+        const pre=node('pre',item.command),result=node('p'),copy=node('button','Copy command');pre.tabIndex=0;pre.setAttribute('aria-label','Approval command for a root shell on the audio host');
+        result.className='hint';result.setAttribute('role','status');copy.type='button';copy.onclick=()=>this.copy(pre,result);
+        card.append(node('p','To approve exactly this change, a human runs in a host shell, from the root-owned release copy of garage-audio (never from a checkout an agent can edit):'),pre,copy,result,
+          node('p','Compare the id with the one shown here, not with what an agent told you. The record is one-use and short-lived.'));
+        if(view.applyAvailable)card.append(this.button('Apply (the worker checks the approval record)',()=>this.api.operation('audio.config.apply',{proposal_id:item.proposal_id})));
+      }
+      this.pending.append(card);
+    }
+    this.setDisabled(this.disabled);
+  }
+}
 export class AudioConfigPanel {
   constructor(api,{host}) {
     this.api=api;this.authenticated=false;this.pending=false;this.proposal=null;this.state=null;
     host.className='card audio-config-panel';host.id='audio-configuration';
-    host.append(node('h2','Audio configuration'),node('p','Inspect routing and propose a crossover. Apply is available only on an explicitly declared virtual FILE binding. Hardware changes require verified wiring and independent exact-proposal human authority; chat or this form cannot grant it.'));
+    host.append(node('h2','Audio configuration'),node('p','Inspect routing and propose a crossover. The Accept button below works only on an explicitly declared virtual FILE binding. On hardware a change needs the root policy switch and a root-held approval record for the exact proposal id (see Tuning below); chat, an agent or this form cannot grant it.'));
     this.feedback=node('p','Unlock to inspect configuration.');this.feedback.setAttribute('role','status');
     this.readback=node('div');this.readback.className='metadata';
     this.form=node('form');this.form.className='audio-config-fields';
@@ -17,7 +163,7 @@ export class AudioConfigPanel {
     }
     this.inputs.layout.onchange=()=>{this.inputs.sub.disabled=this.inputs.layout.value==='stereo';};
     this.propose=node('button','Create exact proposal');this.propose.type='submit';this.form.append(this.propose);
-    this.form.onsubmit=e=>{e.preventDefault();this.run(async()=>{const configuration={};for(const [key,input] of Object.entries(this.inputs))configuration[key]=key==='layout'?input.value:key==='sub'&&this.inputs.layout.value==='stereo'?null:Number(input.value);this.proposal=await api.operation('audio.config.propose',{configuration});this.showProposal();});};
+    this.form.onsubmit=e=>{e.preventDefault();this.run(async()=>{const configuration=buildConfiguration(Object.fromEntries(Object.entries(this.inputs).map(([key,input])=>[key,input.value])),this.state?.configuration);this.proposal=await api.operation('audio.config.propose',{configuration});this.showProposal();});};
     this.card=node('section');this.card.className='audio-config-proposal';this.card.hidden=true;
     this.diff=node('dl');this.identity=node('p');this.identity.className='hint';this.validation=node('p');
     this.validate=node('button','Validate exact proposal');this.apply=node('button','Accept for next Play');
@@ -26,12 +172,23 @@ export class AudioConfigPanel {
     this.card.append(node('h3','Exact configuration proposal'),this.identity,this.diff,this.validation,this.validate,this.apply);
     this.reload=node('button','Read configuration');this.reload.onclick=()=>this.run(()=>this.refresh());
     this.rollback=node('button','Propose rollback');this.rollback.onclick=()=>this.run(async()=>{this.proposal=await api.operation('audio.config.propose',{configuration:this.state.previous});this.proposal.rollback=true;this.showProposal();});
-    host.append(this.feedback,this.reload,this.readback,this.form,this.card,this.rollback,node('p','Accepting a FILE graph never starts playback. Loaded state is separate from acceptance; no physical or acoustic verification is inferred. Stop speaker output remains available in the top bar, independently of this panel and chat. AI inference remains OFF.'));
+    this.tuning=new TuningPanel(api,{perform:action=>this.run(async()=>{await action();this.proposal=null;await this.refresh();})});
+    // One-second tick for the trial countdown; a quiet reread every fifth tick so proposals made by an
+    // agent and the worker's own revert show up without a click. The poll never touches the form.
+    this.ticks=0;setInterval(()=>{const expired=this.tuning.tick();if(expired||++this.ticks%5===0)this.poll();},1000);
+    host.append(this.feedback,this.reload,this.readback,this.form,node('p',limitsText()),this.card,this.rollback,this.tuning.el,node('p','Accepting a FILE graph never starts playback. Loaded state is separate from acceptance; no physical or acoustic verification is inferred. Stop speaker output remains available in the top bar, independently of this panel and chat. AI inference remains OFF.'));
     this.controls();
   }
-  setAuthenticated(value){const changed=value!==this.authenticated;this.authenticated=value;if(!value){this.state=null;this.proposal=null;this.readback.replaceChildren();this.card.hidden=true;}this.controls();if(changed&&value)this.run(()=>this.refresh());}
-  async run(action){if(this.pending||!this.authenticated)return;this.pending=true;this.controls();try{await action();this.feedback.textContent='Configuration readback current. No playback started.';}catch(error){this.feedback.textContent=error.message+' No configuration success is inferred. Reload if the proposal is stale.';}finally{this.pending=false;this.controls();}}
-  async refresh(){this.state=await this.api.operation('audio.config.get');const state=this.state;this.readback.replaceChildren();if(state.configuration_readback_available===false){this.proposal=null;this.card.hidden=true;this.readback.append(node('strong','Configuration unknown'),node('p',state.unavailable_reason),node('p',`Observed status only: ${state.observed_status?.device_mode||'unknown'} / ${state.observed_status?.state||'unknown'}. No desired, accepted or loaded graph is assumed.`));for(const input of Object.values(this.inputs))input.value='';this.controls();return;}for(const [label,value] of [['Binding',`${state.binding.kind} · ${state.binding.wiring}`],['Accepted revision',state.revision],['Desired / accepted for next Play',JSON.stringify(state.accepted_for_next_play)],['Loaded',state.loaded?JSON.stringify(state.loaded):'Not running'],['Load evidence',state.load_verification],['Physically verified','No']]){this.readback.append(node('strong',label),node('p',String(value)));}for(const [key,input] of Object.entries(this.inputs))input.value=state.configuration[key]??'';this.inputs.layout.onchange();this.showProposal();}
-  showProposal(){this.card.hidden=!this.proposal;if(!this.proposal)return;const p=this.proposal;this.identity.textContent=`Proposal ${p.proposal_id} · base revision ${p.base_revision}`;this.diff.replaceChildren();for(const [key,value] of Object.entries(p.diff)){this.diff.append(node('dt',key.replaceAll('_',' ')),node('dd',`${value.before??'none'} → ${value.after??'none'}`));}this.validation.textContent=`Validated: ${p.validated?'yes (Camilla software only)':'no'} · Authority: ${p.approval_requirement}`;this.controls();}
-  controls(){const disabled=!this.authenticated||this.pending,configurationDisabled=disabled||this.state?.configuration_readback_available===false;for(const control of this.form.elements)control.disabled=configurationDisabled;this.inputs.sub.disabled=configurationDisabled||this.inputs.layout.value==='stereo';this.reload.disabled=disabled;this.validate.disabled=configurationDisabled||!this.proposal;this.apply.disabled=configurationDisabled||!this.proposal?.validated||this.state?.binding.kind!=='file';this.rollback.disabled=configurationDisabled||!this.state?.previous;}
+  setAuthenticated(value){const changed=value!==this.authenticated;this.authenticated=value;if(!value){this.state=null;this.proposal=null;this.readback.replaceChildren();this.card.hidden=true;this.tuning.setState(null);}this.controls();if(changed&&value)this.run(()=>this.refresh());}
+  async run(action){if(this.pending||!this.authenticated)return;this.pending=true;this.controls();try{await action();this.feedback.textContent='Configuration readback current. No playback started.';}catch(error){this.feedback.textContent=refusalText(error)+' No configuration success is inferred. Reload if the proposal is stale.';}finally{this.pending=false;this.controls();}}
+  async poll(){
+    if(!this.authenticated||this.pending||this.polling||globalThis.document?.hidden)return;
+    this.polling=true;
+    try{const state=await this.api.operation('audio.config.get');if(this.authenticated&&!this.pending)this.tuning.setState(state);}
+    catch{/* the next explicit read reports the failure; a quiet poll claims nothing */}
+    finally{this.polling=false;}
+  }
+  async refresh(){this.state=await this.api.operation('audio.config.get');const state=this.state;this.tuning.setState(state);this.readback.replaceChildren();if(state.configuration_readback_available===false){this.proposal=null;this.card.hidden=true;this.readback.append(node('strong','Configuration unknown'),node('p',state.unavailable_reason),node('p',`Observed status only: ${state.observed_status?.device_mode||'unknown'} / ${state.observed_status?.state||'unknown'}. No desired, accepted or loaded graph is assumed.`));for(const input of Object.values(this.inputs))input.value='';this.controls();return;}for(const [label,value] of [['Binding',`${state.binding.kind} · ${state.binding.wiring}`],['Accepted revision',state.revision],['Desired / accepted for next Play',JSON.stringify(state.accepted_for_next_play)],['Loaded',state.loaded?JSON.stringify(state.loaded):'Not running'],['Load evidence',state.load_verification],['Physically verified','No']]){this.readback.append(node('strong',label),node('p',String(value)));}for(const [key,input] of Object.entries(this.inputs))input.value=state.configuration[key]??'';this.inputs.layout.onchange();this.showProposal();}
+  showProposal(){this.card.hidden=!this.proposal;if(!this.proposal)return;const p=this.proposal;this.identity.textContent=`Proposal ${p.proposal_id} · base revision ${p.base_revision}`;this.diff.replaceChildren();for(const [key,value] of Object.entries(p.diff)){this.diff.append(node('dt',key.replaceAll('_',' ')),node('dd',`${formatValue(value.before)} → ${formatValue(value.after)}`));}this.validation.textContent=`Validated: ${p.validated?'yes (Camilla software only)':'no'} · Authority: ${p.approval_requirement}`;this.controls();}
+  controls(){const disabled=!this.authenticated||this.pending,configurationDisabled=disabled||this.state?.configuration_readback_available===false;for(const control of this.form.elements)control.disabled=configurationDisabled;this.inputs.sub.disabled=configurationDisabled||this.inputs.layout.value==='stereo';this.reload.disabled=disabled;this.validate.disabled=configurationDisabled||!this.proposal;this.apply.disabled=configurationDisabled||!this.proposal?.validated||this.state?.binding.kind!=='file';this.rollback.disabled=configurationDisabled||!this.state?.previous;this.tuning?.setDisabled(disabled);}
 }

@@ -15,8 +15,8 @@ need a subwoofer, microphone or agent just to listen.
 | Host | Linux amd64 with systemd and root access, Docker Engine, a Docker Compose new enough for the `!reset` and `!override` tags used in `compose.audio.yaml` and `compose.audio-network.yaml`, persistent storage, a trusted LAN and SSH access. |
 | Audio interface | The implemented device policy targets one Behringer UMC1820, identified by USB vendor and product (compiled into `garage_audio/audio_device.py`) **and the serial number** you configure in the root-owned device policy. Another UMC1820 needs only its serial and commissioning; another DAC model needs source edits. Arbitrary USB audio is not plug-and-play. |
 | Speakers and amplification | A compatible amplifier and passive speakers, or suitable powered speakers, with correctly matched line-level connections and accessible physical volume/mute controls. |
-| Optional subwoofer | A powered sub with a compatible line/LFE input and a separately commissioned output. Plan the main high-pass/sub low-pass crossover before enabling 2.1. |
-| Optional measurement kit | A calibrated microphone, its matching calibration file and repeatable placement. REW text import supports measurements made externally; automated capture has additional hardware and approval prerequisites. |
+| Optional subwoofer | A powered sub with a compatible line/LFE input on interface output 5. Listing output 5 in the root-owned device policy switches the layout to 2.1 with an 80 Hz LR4 crossover; the crossover, sub trim, delay and polarity can then be changed by an approved proposal. Plan the crossover and set the sub's own controls (gain at minimum, low-pass open, phase 0) before enabling 2.1. |
+| Optional measurement kit | A calibrated microphone, its matching calibration file and repeatable placement. A USB calibrated microphone (UMIK-style, with its 0° and 90° calibration files) or an analogue mic on an interface input both work. REW text import supports measurements made externally; automated capture has additional hardware and approval prerequisites. |
 
 The browser/MCP workspace, room records and REW analysis are not tied to the author's
 speaker models. **The hardware output policy is device-specific.** Treat the current
@@ -39,7 +39,13 @@ as a generic sound-card autodetector.
    the project's demonstrated route; qualify a different provider before relying on it.
 5. **Prepare your DSP configuration.** Inspect the active routing and headroom;
    prepare a stereo or 2.1 proposal, review its diff and validation, and retain
-   the previous configuration. Current hardware apply restrictions still apply.
+   the previous configuration. Applying it to hardware is off by default. It needs the
+   root-owned tuning policy switch and, for each proposal, a human approval record
+   written with `sudo scripts/approve-audio-change apply <proposal id>`. The agent's
+   account must have no `sudo` and no Docker access, or that approval means nothing.
+   An applied change is a trial that reverts by itself unless confirmed, and it stops
+   playback: press Play again. Corrections are cut-only (no boost). See
+   [how a change reaches the speakers](measure-improve-verify.md#how-a-change-reaches-the-speakers).
 6. **Measure before correcting.** Create a room/listening plan, import measurements,
    analyze and propose conservative cuts. Only call a change an improvement after
    matching new measurements, not because its predicted curve looks better. See
@@ -83,9 +89,11 @@ For the commissioned Spotify Connect path, the listening experience is:
 4. Close and reopen Spotify to return to the same receiver. After a reconnect with
    stale playback state, Pause then Play creates a fresh playback transition.
 
-There is no daily terminal command, Music Assistant session button or expiring
-calibration approval to renew. Provider onboarding is a one-time setup concern;
-measurement permissions are separate from normal playback.
+Ordinary listening needs no daily terminal command, Music Assistant session button or
+approval. Provider onboarding is a one-time setup concern. The short-lived approvals
+(`sudo scripts/approve-audio-change ...`) are needed only while an agent measures or
+applies a correction; they are separate from normal playback. The 4-hour limit on one
+playback session is unchanged by any of this.
 
 For the reference fixed-level stereo setup, the amplifier knob is the primary
 volume control; Spotify supplies optional digital attenuation. Start with the
@@ -98,7 +106,7 @@ The reference system uses a UMC1820, Fosi V3 amplification and Klipsch R-28F mai
 an R-12SW powered sub is the intended 2.1 addition. These are the author's equipment,
 not requirements. Stereo OUT3/OUT4 has user-reported working Spotify playback. With the
 device policy set to `outputs: [3, 4, 5]`, the Docker hardware worker also feeds the sub's
-line/LFE input from OUT5 with an 80 Hz LR4 crossover (see
+line/LFE input from OUT5 with an 80 Hz LR4 crossover and a protection limiter on every output (see
 [Powered sub on OUT5](../audio-configuration.md#powered-sub-on-out5)); level and phase are
 not acoustically verified. The observed Linux playback PCM is 12-channel S24_3LE/48 kHz;
 historical 20-channel software templates do not establish the physical jack map.

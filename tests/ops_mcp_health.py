@@ -53,6 +53,27 @@ class Status(unittest.TestCase):
             self.assertIn(needle, text)
         self.assertIn('Investigate host memory pressure before restarting anything.', result['next_steps'])
 
+    def test_worker_mode_is_healthy_without_camilladsp_and_says_why(self):
+        """Step 6: the DSP websocket is private to the worker; an unreachable DSP is not a fault there."""
+        worker = fakes.FakeWorker()
+        h = fakes.Harness(self, camilla=fakes.FakeCamilla(reachable=False), worker=worker)
+        h.recovery_state('ready', generation='g1', retries=0)
+        status = tools.call(h.ctx, 'get_status', {})
+        self.assertEqual(status['mode'], 'worker')
+        self.assertEqual(status['camilladsp']['dsp_evidence'], 'private_by_design')
+        self.assertTrue(status['worker']['reachable'])
+        self.assertEqual(h.camilla.events, [])                     # never probed
+        diagnosis = tools.call(h.ctx, 'diagnose', {})
+        self.assertTrue(diagnosis['healthy'], diagnosis['summary'])
+        self.assertEqual(diagnosis['dsp_evidence'], 'private_by_design')
+        self.assertIn('device worker answers', diagnosis['summary'])
+        worker.reachable = False
+        diagnosis = tools.call(h.ctx, 'diagnose', {})
+        self.assertFalse(diagnosis['healthy'])
+        self.assertIn('did not answer', diagnosis['summary'])
+        self.assertTrue(any('worker.url' in step for step in diagnosis['next_steps']))
+        self.assertNotIn('dsp_evidence', tools.call(fakes.Harness(self).ctx, 'diagnose', {}))
+
     def test_heartbeat_reads_newest_receipt(self):
         h = fakes.Harness(self)
         h.recovery_state('ready', generation='g1')

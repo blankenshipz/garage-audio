@@ -167,6 +167,50 @@ class DeviceLease:
             self.fd = None
 
 
+LIMITER = 'protect_limiter'
+LIMITER_DB = (-12.0, -0.1)
+
+
+def with_limiter(graph, limiter_db=-1.0, soft_clip=False):
+    """Append the speaker-protection limiter as the final step on every routed output.
+
+    CamillaDSP's Limiter is a memoryless clamp at clip_limit dBFS (it distorts on overs;
+    it is not a look-ahead limiter). It has no "off": the level must be inside LIMITER_DB.
+    """
+    if type(limiter_db) not in (int, float) or not LIMITER_DB[0] <= limiter_db <= LIMITER_DB[1] \
+            or type(soft_clip) is not bool:
+        raise ValueError('limiter level from -12 to -0.1 dBFS required; it cannot be disabled')
+    graph['filters'][LIMITER] = {'type': 'Limiter', 'parameters': {
+        'clip_limit': float(limiter_db), 'soft_clip': soft_clip}}
+    graph['pipeline'].append({'type': 'Filter', 'names': [LIMITER],
+                              'channels': [row['dest'] for row in graph['mixers']['route']['mapping']]})
+    return graph
+
+
+def _protected(graph, destinations):
+    """True only when the limiter is the final, unbypassed pipeline step on every routed output."""
+    limiter = graph['filters'].get(LIMITER)
+    if not isinstance(limiter, dict) or limiter.get('type') != 'Limiter':
+        return False
+    parameters = limiter.get('parameters')
+    if not isinstance(parameters, dict) or set(parameters) != {'clip_limit', 'soft_clip'} \
+            or type(parameters['soft_clip']) is not bool:
+        return False
+    level = parameters['clip_limit']
+    if type(level) not in (int, float) or not LIMITER_DB[0] <= level <= LIMITER_DB[1]:
+        return False
+    pipeline = graph['pipeline']
+    if any(isinstance(step, dict) and step.get('bypassed') for step in pipeline):
+        return False
+    last = pipeline[-1] if pipeline else None
+    # Nothing (filter, mixer or processor) may follow the limiter, so nothing can add
+    # level behind it. Exactly one reference keeps "which filter is last" unambiguous.
+    return (isinstance(last, dict) and set(last) == {'type', 'names', 'channels'}
+            and last['type'] == 'Filter' and last['names'] == [LIMITER]
+            and isinstance(last['channels'], list) and sorted(last['channels']) == sorted(destinations)
+            and sum(step.get('names', []).count(LIMITER) for step in pipeline if isinstance(step, dict)) == 1)
+
+
 def hardware_graph(graph, alsa, outputs=STEREO_OUTPUTS):
     if alsa != 'hw:CARD=UMC1820,DEV=0':
         raise ValueError('no default DAC or alternate target')
@@ -181,6 +225,8 @@ def hardware_graph(graph, alsa, outputs=STEREO_OUTPUTS):
     gain = graph['filters']['headroom']['parameters']['gain']
     if type(gain) not in (int, float) or not -60 <= gain <= -6:
         raise ValueError('hardware headroom must remain at least 6dB')
+    if not _protected(graph, [o - 1 for o in outputs]):
+        raise PermissionError('speaker protection missing')
     graph['title'] = 'Garage identity-bound UMC declarative ' + label
     graph['devices']['playback'] = {'type': 'Alsa', 'channels': 12, 'device': alsa, 'format': 'S24_3_LE'}
     graph['devices'].update(enable_rate_adjust=True, capture_samplerate=48000,

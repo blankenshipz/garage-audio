@@ -5,6 +5,8 @@ import os
 import tempfile
 from pathlib import Path
 
+from garage_audio import audio_config, audio_tuning
+from garage_audio import measurement_stimulus as stimulus
 from garage_audio.ops_mcp.clients import Clients
 from garage_audio.ops_mcp.config import DEFAULT, Config, _merge
 from garage_audio.ops_mcp.context import Context
@@ -184,19 +186,202 @@ class FakeCamilla:
         return 7.5
 
 
-class Harness:
-    """Temporary state dir + status root, config from a dict, fakes wired into a Context."""
+WORKER_CONFIGURATION = {'layout': 'powered-sub-2.1', 'left': 3, 'right': 4, 'sub': 5,
+                        'crossover_hz': 80, 'headroom_db': -6}
 
-    def __init__(self, testcase, overrides=None, system=None, ma=None, camilla=None):
+
+class FakeWorker:
+    """The device worker as the ops server sees it through the dashboard: ``call(operation, args)``.
+
+    Keeps the worker's rules that matter to the ops server (real ``audio_config.validate_spec`` and
+    ``measurement_stimulus.validate_program``; policy switch, per-proposal approval, trial, one
+    measurement at a time) and refuses with the reason codes of ``audio_public.REJECTION_REASONS``.
+    A "human approval" is ``approve(worker_proposal_id)`` / ``measure_grant = True``.
+    """
+
+    def __init__(self, mode='hardware', configuration=None):
+        self.mode = mode
+        self.reachable = True
+        self.state, self.readiness, self.device_mode = 'off', 'waiting_for_play', mode
+        self.revision = 1
+        self.configuration = copy.deepcopy(configuration or WORKER_CONFIGURATION)
+        self.previous = self.proposal_id = self.trial = None
+        self.proposals = {}
+        self.hardware_apply, self.policy_status = True, 'present'
+        self.approved = set()
+        self.measurement, self.measure_grant, self.measure_cap = True, True, -12.0
+        self.outcome = ('complete', 'measurement_complete', False)   # (state, reason, clipped) of the next run
+        self.polls_running = 1          # status polls answered 'running' before the run ends
+        self.interval_refusals = 0      # refuse this many starts with measurement_interval first
+        self.run = None
+        self.last = {'state': 'idle', 'run_id': None, 'reason': None, 'clipped': False}
+        self.programs, self.bypass, self.calls = [], [], []
+        self.runs = 0
+
+    def approve(self, proposal_id):
+        self.approved.add(proposal_id)
+
+    def _refuse(self, operation, reason):
+        raise OpsError('worker_rejected', f'the device worker refused {operation} ({reason})',
+                       operation=operation, reason=reason)
+
+    def _get(self):
+        pending = [{'proposal_id': i, 'diff': r['diff']} for i, r in self.proposals.items()
+                   if r['validated'] and r['base_revision'] == self.revision]
+        return copy.deepcopy({
+            'revision': self.revision, 'configuration': self.configuration, 'previous': self.previous,
+            'proposal_id': self.proposal_id, 'configuration_readback_available': True,
+            'hardware_apply_available': self.mode == 'hardware' and self.hardware_apply,
+            'tuning_policy_status': self.policy_status if self.mode == 'hardware' else 'not_applicable',
+            'approval_requirement': 'root-held-record' if self.mode == 'hardware' else 'none-file-only',
+            'measurement_available': self.mode == 'hardware' and self.measurement,
+            'protection': {'limiter_db': -1.0, 'soft_clip': False, 'mains_highpass_hz': None, 'sub_highpass_hz': 20.0},
+            'trial': self.trial, 'pending': pending[-4:]})
+
+    def _revert(self):
+        self.configuration, self.previous, self.proposal_id, self.trial = self.previous, None, None, None
+        self.revision += 1
+
+    def expire_trial(self):
+        """What the worker's dead-man does when nobody confirmed."""
+        if self.trial is not None:
+            self._revert()
+
+    def call(self, operation, args=None):
+        args = args or {}
+        self.calls.append(operation)
+        if not self.reachable:
+            raise OpsError('worker_unavailable', 'the device worker could not be reached through the dashboard',
+                           cause='audio_unavailable', operation=operation)
+        if operation == 'audio.status':
+            return {'state': self.state, 'readiness': self.readiness, 'device_mode': self.device_mode,
+                    'device_open': self.state != 'off', 'physical_verified': False}
+        if operation == 'audio.config.get':
+            return self._get()
+        if operation == 'audio.config.propose':
+            try:
+                spec = audio_config.validate_spec(args['configuration'])
+            except ValueError:
+                self._refuse(operation, 'invalid_arguments')
+            diff = {k: {'before': self.configuration.get(k), 'after': spec.get(k)}
+                    for k in sorted(set(spec) | set(self.configuration)) if spec.get(k) != self.configuration.get(k)}
+            identity = audio_config.digest({'base_revision': self.revision, 'configuration': spec})
+            self.proposals.setdefault(identity, {'configuration': spec, 'validated': False,
+                                                 'base_revision': self.revision, 'diff': diff})
+            return {'proposal_id': identity, 'base_revision': self.revision, 'configuration': spec, 'diff': diff,
+                    'validated': self.proposals[identity]['validated']}
+        if operation in ('audio.config.validate', 'audio.config.apply'):
+            record = self.proposals.get(args['proposal_id'])
+            if record is None:
+                self._refuse(operation, 'unknown_proposal')
+            if record['base_revision'] != self.revision:
+                self._refuse(operation, 'stale_proposal')
+            if operation == 'audio.config.validate':
+                record['validated'] = True
+                return self._get()
+            if self.mode == 'hardware':
+                if self.policy_status == 'invalid':
+                    self._refuse(operation, 'tuning_policy_invalid')
+                if not self.hardware_apply:
+                    self._refuse(operation, 'hardware_apply_disabled')
+            if not record['validated']:
+                self._refuse(operation, 'not_validated')
+            if self.trial is not None:
+                self._refuse(operation, 'trial_pending')
+            if self.mode == 'hardware':
+                if args['proposal_id'] not in self.approved:
+                    self._refuse(operation, 'approval_required')
+                self.approved.discard(args['proposal_id'])   # an approval is used once
+                self.trial = {'proposal_id': args['proposal_id'], 'seconds_remaining': 600.0}
+            self.previous, self.configuration = self.configuration, copy.deepcopy(record['configuration'])
+            self.proposal_id = args['proposal_id']
+            self.revision += 1
+            return self._get()
+        if operation == 'audio.config.confirm':
+            if self.trial is None or self.trial['proposal_id'] != args['proposal_id']:
+                self._refuse(operation, 'no_trial_pending')
+            self.trial = None
+            return self._get()
+        if operation == 'audio.config.revert':
+            if self.previous is None or args['proposal_id'] != self.proposal_id:
+                self._refuse(operation, 'nothing_to_revert')
+            self._revert()
+            return self._get()
+        if operation == 'audio.measure.status':
+            if self.run is not None:
+                if self.run['polls'] > 0:
+                    self.run['polls'] -= 1
+                    return {'state': 'running', 'run_id': self.run['run_id'], 'reason': 'measurement_running',
+                            'clipped': False}
+                state, reason, clipped = self.outcome
+                self._end(state, reason, clipped)
+            return dict(self.last)
+        if operation == 'audio.measure.abort':
+            if self.run is not None:
+                self._end('aborted', 'measurement_aborted', False)
+            return dict(self.last)
+        if operation == 'audio.measure.start':
+            if self.mode == 'hardware' and not self.measurement:
+                self._refuse(operation, 'measurement_disabled')
+            if self.mode == 'hardware' and not self.measure_grant:
+                self._refuse(operation, 'approval_required')
+            try:
+                program = stimulus.validate_program(args['program'], self.measure_cap)
+            except ValueError as error:
+                self._refuse(operation, 'level_above_cap' if 'above the allowed' in str(error)
+                             else 'invalid_arguments')
+            if self.run is not None:
+                self._refuse(operation, 'measurement_running')
+            if self.state == 'playing':
+                self._refuse(operation, 'playback_active')
+            if self.state != 'off':
+                self._refuse(operation, 'playback_paused')
+            if self.interval_refusals > 0:
+                self.interval_refusals -= 1
+                self._refuse(operation, 'measurement_interval')
+            if self.configuration['sub'] is None and stimulus.uses_sub(program):
+                self._refuse(operation, 'no_sub_routed')
+            self.runs += 1
+            self.programs.append(program)
+            self.bypass.append(args['bypass_correction'])
+            correction = ('none' if not any((self.configuration.get('correction') or {}).values())
+                          else 'bypassed' if args['bypass_correction'] else 'active')
+            self.run = {'run_id': f'{self.runs:032x}', 'polls': self.polls_running}
+            self.state = 'measuring'
+            return {'run_id': self.run['run_id'], 'seconds': round(0.75 + stimulus.program_seconds(program), 3),
+                    'config_revision': self.revision, 'correction': correction,
+                    'program_sha256': stimulus.program_sha256(program)}
+        raise AssertionError(f'unexpected worker operation {operation}')
+
+    def _end(self, state, reason, clipped):
+        self.last = {'state': state, 'run_id': self.run['run_id'], 'reason': reason, 'clipped': clipped}
+        self.run, self.state = None, 'off'
+
+
+class Harness:
+    """Temporary state dir + status root, config from a dict, fakes wired into a Context.
+
+    ``approvals`` lists the human approval records present at the start (legacy mode needs
+    ``measure`` for audible measurement and ``dsp`` for DSP writes); pass ``()`` for none.
+    ``worker`` (a FakeWorker) switches the configuration to worker mode.
+    """
+
+    def __init__(self, testcase, overrides=None, system=None, ma=None, camilla=None, worker=None,
+                 approvals=('measure', 'dsp')):
         temp = tempfile.TemporaryDirectory()
         testcase.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.state_dir = self.root / 'state'
         self.status_root = self.root / 'status'
         self.status_root.mkdir()
-        data = {'state_dir': str(self.state_dir),
+        self.approvals_dir = self.root / 'approvals'
+        self.approvals_dir.mkdir()
+        os.chmod(self.approvals_dir, 0o755)
+        data = {'state_dir': str(self.state_dir), 'approvals_dir': str(self.approvals_dir),
                 'supervisor': {'status_root': str(self.status_root), 'min_action_interval_seconds': 120},
                 'camilladsp': {'channels': {'left': 0, 'right': 1, 'sub': 2}}}
+        if worker is not None:
+            data['worker'] = {'url': 'http://127.0.0.1:8098', 'token_file': str(self.root / 'dashboard-token')}
         for key, value in (overrides or {}).items():
             if isinstance(value, dict) and isinstance(data.get(key), dict):
                 data[key] = {**data[key], **value}
@@ -206,8 +391,26 @@ class Harness:
         self.system = system or FakeSystem()
         self.ma = ma or FakeMA()
         self.camilla = camilla or FakeCamilla()
+        self.worker = worker
         self.clock = Clock()
-        self.ctx = Context(self.config, Clients(system=self.system, ma=self.ma, camilla=self.camilla), self.clock)
+        self.ctx = Context(self.config, Clients(system=self.system, ma=self.ma, camilla=self.camilla,
+                                                worker=worker), self.clock)
+        # The records are root-owned on a real host; tests own their temporary directory.
+        self.ctx.approvals_owner_uid = os.getuid()
+        for action in approvals:
+            self.approve(action)
+
+    def approve(self, action, minutes=20, now=None, **fields):
+        """Write a human approval record, as scripts/approve-audio-change would."""
+        if action == 'measure':
+            fields.setdefault('max_level_dbfs', audio_tuning.MEASUREMENT_HARD_CAP_DBFS)
+        record = audio_tuning.new_record(action, minutes, now=now, **fields)
+        audio_tuning.write_record(self.approvals_dir, record, owner_uid=os.getuid())
+        return record
+
+    def revoke(self):
+        for path in self.approvals_dir.iterdir():
+            path.unlink()
 
     def recovery_state(self, state, **extra):
         (self.status_root / 'recovery-state.json').write_text(json.dumps({'schema': 1, 'state': state, **extra}))
@@ -239,3 +442,26 @@ def synthetic_response(peaks=(), dips=(), f_lo=15.0, f_hi=20000.0, per_octave=48
             db += height * math.exp(-0.5 * (math.log2(f / f0) / width) ** 2)
         out.append((f, db))
     return out
+
+
+def crossover_filtered(points, highpass_hz=None, lowpass_hz=None):
+    """``points`` through an ideal 4th-order Linkwitz-Riley high-pass and/or low-pass (-6 dB at the corner)."""
+    import math
+    out = []
+    for f, db in points:
+        if highpass_hz:
+            db -= 20.0 * math.log10(1.0 + (highpass_hz / f) ** 4)
+        if lowpass_hz:
+            db -= 20.0 * math.log10(1.0 + (f / lowpass_hz) ** 4)
+        out.append((f, db))
+    return out
+
+
+def highpassed_main(peaks=(), dips=(), corner_hz=80.0, f_lo=20.0, f_hi=20000.0):
+    """A flat main speaker behind an LR4 high-pass (what a 2.1 crossover leaves), plus optional modes."""
+    return crossover_filtered(synthetic_response(peaks=peaks, dips=dips, f_lo=f_lo, f_hi=f_hi), highpass_hz=corner_hz)
+
+
+def lowpassed_sub(peaks=(), dips=(), corner_hz=80.0, f_lo=20.0, f_hi=200.0):
+    """A flat subwoofer behind an LR4 low-pass, plus optional modes."""
+    return crossover_filtered(synthetic_response(peaks=peaks, dips=dips, f_lo=f_lo, f_hi=f_hi), lowpass_hz=corner_hz)

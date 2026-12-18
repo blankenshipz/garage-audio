@@ -80,7 +80,8 @@ export function audioReadiness(s){
   awaiting_source:'Fresh Play received; waiting for source corroboration.',
   waiting_for_play:'Receiver observed; waiting for a fresh Spotify Play.',
   playing:'Software output playing. Listening and audibility are not verified.',
-  paused:'Software output paused.'};
+  paused:'Software output paused.',
+  measuring:'Measurement signal running. Press Play in Spotify or Stop to end it.'};
  const stage=s?.device_mode==='standby'?'standby':s?.readiness;
  return `${stages[stage]||'Runtime playback readiness has not been verified.'} Phone discovery visibility is not verified here. Playback starts in Spotify → Garage Speakers.`;
 }

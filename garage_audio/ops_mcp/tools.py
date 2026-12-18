@@ -14,6 +14,10 @@ Access levels:
 - ``measure``  plays measurement signals through the stack / records the measurement
                microphone; needs allow_write AND allow_measure.
 - ``stop``     measure_abort: only stops what this server started; always allowed.
+
+These flags are the operator's coarse switches. They are not consent: an audible measurement or a
+DSP change additionally needs a root-held approval record written by a human on the host
+(approval.py); in worker mode the device worker enforces that, not this server.
 """
 import logging
 from dataclasses import dataclass
@@ -50,6 +54,8 @@ CHANNEL = {'type': 'string', 'enum': list(CHANNELS)}
 PER_CHANNEL = lambda low, high: obj({c: {'type': 'number', 'minimum': low, 'maximum': high} for c in CHANNELS},  # noqa: E731
                                     minProperties=2)
 ID = {'type': 'string', 'pattern': r'^[0-9]{8}T[0-9]{6}\.[0-9]{6}Z-[0-9a-f]{8}$'}
+WORKER_ID = {'type': 'string', 'pattern': r'^[0-9a-f]{64}$',
+             'description': 'worker_proposal_id returned by room_apply_correction (64 hex characters).'}
 TARGET = obj({'tilt_db_per_octave': {'type': 'number', 'minimum': -3, 'maximum': 3},
               'bass_shelf_db': {'type': 'number', 'minimum': -12, 'maximum': 12},
               'bass_shelf_hz': {'type': 'number', 'minimum': 20, 'maximum': 500}})
@@ -153,30 +159,43 @@ TOOLS = [
     Tool('ma_ungroup_player', PLAYBACK, 'Remove a player from its group.', obj({'player_id': PLAYER}, ['player_id']),
          music.ungroup),
     # 4 CamillaDSP -------------------------------------------------------------------
-    Tool('dsp_get_config', READ, 'Active CamillaDSP configuration and any existing limit violations.', obj(),
+    Tool('dsp_get_config', READ, 'Active CamillaDSP configuration and any existing limit violations. Worker mode: '
+         'the websocket is private_by_design; returns the worker\'s accepted configuration instead.', obj(),
          dsp.active_config),
-    Tool('dsp_get_filters', READ, 'CamillaDSP filters, mixers and pipeline summary with the left/right/sub channel map.',
+    Tool('dsp_get_filters', READ, 'CamillaDSP filters, mixers and pipeline summary with the left/right/sub channel '
+         'map. Worker mode: private_by_design; returns the worker\'s accepted configuration.',
          obj(), dsp.filters_and_pipeline),
-    Tool('dsp_get_levels', READ, 'Signal levels (dBFS), peaks, clipped-sample count, load, main volume and mute.',
+    Tool('dsp_get_levels', READ, 'Signal levels (dBFS), peaks, clipped-sample count, load, main volume and mute. '
+         'Worker mode: private_by_design; returns the worker status.',
          obj(), dsp.levels),
-    Tool('dsp_set_main_volume', WRITE, 'Set CamillaDSP main volume in dB (never above limits.volume_ceiling_db). '
-         'Backs up first.', obj({'volume_db': {'type': 'number', 'minimum': -100, 'maximum': 0}, 'reason': REASON},
-                                ['volume_db']), dsp.set_main_volume),
-    Tool('dsp_set_mute', WRITE, 'Mute or unmute CamillaDSP main output. Muting needs allow_write; unmuting '
-         'also needs allow_playback (it can make sound). Backs up first.',
+    Tool('dsp_set_main_volume', WRITE, 'LEGACY websocket path (refused in worker mode). Set CamillaDSP main volume '
+         'in dB (never above limits.volume_ceiling_db). Raising it needs a human "dsp" approval record; lowering '
+         'does not. Backs up first.', obj({'volume_db': {'type': 'number', 'minimum': -100, 'maximum': 0},
+                                          'reason': REASON}, ['volume_db']), dsp.set_main_volume),
+    Tool('dsp_set_mute', WRITE, 'LEGACY websocket path (refused in worker mode). Mute or unmute CamillaDSP main '
+         'output. Muting needs allow_write only; unmuting also needs allow_playback and a human "dsp" approval '
+         'record (it can make sound). Backs up first.',
          obj({'muted': {'type': 'boolean'}, 'reason': REASON}, ['muted']), dsp.set_main_mute),
-    Tool('dsp_update_peq', WRITE, 'Change freq/Q/gain of a Biquad Peaking filter, or create one on a mapped channel. '
+    Tool('dsp_confirm_change', WRITE, 'LEGACY websocket path. Keep the unconfirmed DSP configuration change(s). '
+         'Every dsp_*/room_apply_correction configuration write is a trial: without this call within '
+         'limits.confirm_seconds the configuration from before the first unconfirmed write is restored.',
+         obj(), dsp.confirm_change),
+    Tool('dsp_update_peq', WRITE, 'LEGACY websocket path (refused in worker mode; needs a human "dsp" approval '
+         'record). Change freq/Q/gain of a Biquad Peaking filter, or create one on a mapped channel. '
          'Validated against hard and configured limits; backup first.',
          obj({'filter': {'type': 'string', 'pattern': r'^[A-Za-z0-9_-]{1,64}$'}, 'channel': CHANNEL,
               'freq': NUM, 'q': NUM, 'gain': NUM, 'reason': REASON}, ['filter']), dsp.update_peq),
-    Tool('dsp_set_channel_delay', WRITE, 'Set delay (ms) on left/right/sub via an ops_<channel>_delay filter. Backup first.',
+    Tool('dsp_set_channel_delay', WRITE, 'LEGACY websocket path (refused in worker mode; needs a human "dsp" '
+         'approval record). Set delay (ms) on left/right/sub via an ops_<channel>_delay filter. Backup first.',
          obj({'channel': CHANNEL, 'delay_ms': NUM, 'reason': REASON}, ['channel', 'delay_ms']), dsp.set_delay),
-    Tool('dsp_set_channel_gain', WRITE, 'Set level trim (dB) on left/right/sub via an ops_<channel>_gain filter. '
+    Tool('dsp_set_channel_gain', WRITE, 'LEGACY websocket path (refused in worker mode; needs a human "dsp" '
+         'approval record). Set level trim (dB) on left/right/sub via an ops_<channel>_gain filter. '
          'Backup first.', obj({'channel': CHANNEL, 'gain_db': NUM, 'reason': REASON}, ['channel', 'gain_db']),
          dsp.set_channel_gain),
     Tool('dsp_list_backups', READ, 'Automatic DSP backups (newest first).',
          obj({'limit': {'type': 'integer', 'minimum': 1, 'maximum': 200}}), dsp.list_backups),
-    Tool('dsp_restore_backup', WRITE, 'Restore a DSP backup. The restore is validated against limits and itself backed '
+    Tool('dsp_restore_backup', WRITE, 'LEGACY websocket path (refused in worker mode; needs a human "dsp" approval '
+         'record). Restore a DSP backup. The restore is validated against limits and itself backed '
          'up first; a backup with unbounded filters, processors or pipeline steps, or values outside '
          'the hard caps, is refused. '
          'restore_volume also restores main volume/mute (ceiling enforced; an unmuted '
@@ -195,7 +214,9 @@ TOOLS = [
          'bass shelf). Returns the deviation curve and worst deviations.',
          obj(CORRECTION, ['measurement_id']), room.compare_to_target),
     Tool('room_propose_peq', LOCAL, 'Propose cut-biased PEQ filters for a measurement (bounded boost, filter count and '
-         'range). Stored as a proposal; does not change DSP.',
+         'range). Stored as a proposal; does not change DSP. Worker mode: fitted inside the worker limits (cut-only, '
+         'at most 6 filters per channel, gain -12..0 dB, Q 0.5-10, 20-1000 Hz, sub up to 300 Hz); a max_boost_db '
+         'above 0 or more than 6 filters is refused there.',
          obj({**CORRECTION, 'channel': CHANNEL, 'max_filters': {'type': 'integer', 'minimum': 1, 'maximum': 10},
               'max_boost_db': {'type': 'number', 'minimum': 0, 'maximum': 6}}, ['measurement_id']), room.propose_peq),
     Tool('room_propose_alignment', LOCAL, 'Propose mains+sub delay and level alignment from measure_sweep results '
@@ -206,8 +227,29 @@ TOOLS = [
               'levels_db': PER_CHANNEL(-200, 200)}), room.propose_alignment),
     Tool('room_preview_yaml', READ, 'CamillaDSP YAML fragment for a proposal (filters and pipeline steps).',
          obj({'proposal_id': ID}, ['proposal_id']), room.preview_yaml),
-    Tool('room_apply_correction', WRITE, 'Apply a stored proposal to CamillaDSP (re-validated; backup first; replaces '
-         'earlier ops_rc_* filters for that channel).', obj({'proposal_id': ID}, ['proposal_id']), room.apply),
+    Tool('room_apply_correction', WRITE, 'Apply a stored proposal. Worker mode: sends the accepted configuration '
+         'with this change to the device worker (propose, validate, apply). Cut-only; refused if the proposal '
+         'was fitted on a measurement taken with the correction active. Without a human approval it returns '
+         'status "awaiting_human_approval" with the worker proposal id, the diff and the exact '
+         'approve-audio-change command for the user; call it again after they ran it. On success the change is '
+         'a trial (trial_expires_in_seconds) that the worker reverts unless room_confirm_correction is called. '
+         'Apply, revert and trial expiry all stop playback; the user presses Play again. '
+         'Legacy mode: writes to CamillaDSP (needs a human "dsp" approval record; re-validated; backup first; '
+         'replaces earlier ops_rc_* filters for that channel; keep it with dsp_confirm_change).',
+         obj({'proposal_id': ID}, ['proposal_id']), room.apply),
+    Tool('room_confirm_correction', WRITE, 'Worker mode: keep the configuration that is on trial '
+         '(audio.config.confirm). This is not an approval (a human approved the apply); it only stops the '
+         'automatic revert. Call it after listening / a verification sweep, with the user\'s agreement.',
+         obj({'proposal_id': WORKER_ID}, ['proposal_id']), room.confirm_correction),
+    Tool('room_revert_correction', WRITE, 'Worker mode: return to the configuration before the last apply '
+         '(audio.config.revert), during the trial or once after a confirm. Needs no approval; playback is halted '
+         'and the earlier configuration loads at the next Play.',
+         obj({'proposal_id': WORKER_ID}, ['proposal_id']), room.revert_correction),
+    Tool('tuning_status', READ, 'What may be changed now and what waits for a human: mode (worker/legacy), whether '
+         'the root policy allows hardware apply and worker-run measurement, the active protection (limiter, '
+         'high-passes), the configuration trial and its remaining time, proposals awaiting human approval with '
+         'the exact approve-audio-change command, valid approval grants, and the running measurement. The '
+         'dashboard Tuning panel shows the same proposal ids to the human.', obj(), room.tuning_status),
     # 6 Room model and measurement plan ---------------------------------------------
     Tool('room_profile_get', READ, 'The stored room profile (dimensions, speakers, listening positions, seating, '
          'obstacles, notes; metres) and which fields are still missing.', obj(), room_model.get_profile),
@@ -227,7 +269,10 @@ TOOLS = [
          obj(PLAN), measure_session.plan_tool),
     # 7 Measurement ------------------------------------------------------------------
     Tool('measure_status', READ, 'Measurement readiness: measurement extra installed, backend, player/recorder '
-         'configured, channels, loopback/timing reference, level limits, confirmed levels, running measurement.',
+         'configured, channels, loopback/timing reference, level limits, confirmed levels, running measurement. '
+         'Also the microphone (measurement.mic): kind (usb_calibrated / interface_input), capture_channels and '
+         'mic_channel, the calibration active per orientation (0 / 90 degrees), whether SPL is estimated '
+         '(spl_basis) and, when a required calibration is missing, the next tool to call.',
          obj(), measure.status),
     Tool('measure_list_devices', READ, 'List capture devices via the configured read-only commands (e.g. arecord -l, '
          'pw-record --list-targets).', obj(), measure.list_devices),
@@ -236,7 +281,8 @@ TOOLS = [
          'contents), path (a file name inside the operator-configured measurement.calibration.import_dir; nothing '
          'else on the server is readable), or calibration_id + orientation (activate a stored calibration). A '
          'calibration with a known orientation becomes the active one for it (activate=false to only store it) and '
-         'is then applied automatically to measurements with the mic in that orientation.',
+         'is then applied automatically to measurements with the mic in that orientation. A UMIK-style mic has '
+         'two files (0 and 90 degrees): import both and measure with the one matching how the mic points.',
          obj({'text': {'type': 'string', 'minLength': 1, 'maxLength': 262144},
               'path': {'type': 'string', 'minLength': 1, 'maxLength': 255},
               'calibration_id': ID,
@@ -277,26 +323,37 @@ TOOLS = [
     Tool('measure_level_check', MEASURE, 'AUDIBLE: short test tones on one channel, starting gentle and rising in '
          'capped steps until the target SNR or the mic headroom is reached (never above the level cap). The '
          'confirmed level expires (limits.level_ttl_seconds) and is bound to the main volume, mute, routing, '
-         'capture device and calibration_id (default: the session\'s). Tell the user first; user_confirmed=true '
-         'only after they agreed.',
-         obj({'channel': MCHANNEL, 'session_id': ID, 'user_confirmed': {'type': 'boolean'},
+         'capture device and calibration_id (default: the session\'s). Tell the user first. Consent is a '
+         'human approval record, not an argument: without one the call returns approval_required with the '
+         'approve-audio-change command for the user. A usb_calibrated microphone is refused with '
+         'calibration_required until the calibration file for the mic orientation in use is installed (see '
+         'measure_calibration_status; a session started without one must be restarted with '
+         'measure_session_start replace=true). With an SPL estimate the steps stop at measurement.mic.max_spl_db '
+         '(reason max_spl); that estimate is nominal_unverified, not a calibrated sound level.',
+         obj({'channel': MCHANNEL, 'session_id': ID,
               'start_level_dbfs': {'type': 'number', 'minimum': -90, 'maximum': 0},
-              'calibration_id': ID}, ['channel', 'user_confirmed']),
+              'calibration_id': ID}, ['channel']),
          measure_session.level_check_tool),
     Tool('measure_sweep', MEASURE, 'AUDIBLE: one log sweep on one channel through the stack (CamillaDSP limits '
          'apply), analysed (response, phase, group delay, arrival time, SNR, clipping), quality-checked and stored '
-         'with REW-importable exports. Level is limited to the level-check result. Tell the user first; '
-         'user_confirmed=true only after they agreed.',
-         obj({'channel': MCHANNEL, 'session_id': ID, 'user_confirmed': {'type': 'boolean'},
+         'with REW-importable exports. Level is limited to the level-check result. Tell the user first. Consent '
+         'is a human approval record, not an argument (approval_required names the command). Worker mode: the '
+         'device worker plays the sweep; bypass_correction=true (default) measures without the correction '
+         'filters and is the only valid basis for a new correction, false measures the corrected system for '
+         'verification. A usb_calibrated microphone is refused with calibration_required without the '
+         'calibration for its orientation. Stored points are relative dB; exports are shifted to estimated SPL '
+         'only when an SPL basis exists (nominal_unverified). A USB mic and the DAC run on separate clocks: '
+         'magnitude is valid, phase and timing are low confidence.',
+         obj({'channel': MCHANNEL, 'session_id': ID, 'bypass_correction': {'type': 'boolean'},
               'level_dbfs': {'type': 'number', 'minimum': -90, 'maximum': 0},
               'freq_min_hz': {'type': 'number', 'minimum': 5, 'maximum': 24000},
               'freq_max_hz': {'type': 'number', 'minimum': 5, 'maximum': 24000},
               'sweep_seconds': {'type': 'number', 'minimum': 1, 'maximum': 60},
               'smoothing': {'type': 'string', 'enum': list(SMOOTHING)},
               'calibration_id': ID, 'label': {'type': 'string', 'maxLength': 100}},
-             ['channel', 'user_confirmed']), measure_session.sweep_tool),
-    Tool('measure_abort', STOP, 'Stop the running measurement now (only the player/recorder this server started). '
-         'Always allowed.', obj(), measure.abort),
+             ['channel']), measure_session.sweep_tool),
+    Tool('measure_abort', STOP, 'Stop the running measurement now (only the player/recorder this server started; '
+         'in worker mode also the worker\'s measurement run, never music). Always allowed.', obj(), measure.abort),
     Tool('measure_average', LOCAL, 'Average 2-16 stored measurements (power = level average, position independent; '
          'vector = complex average of peak-referenced phase; refused unless every input has high-confidence '
          'loopback timing, or allow_low_confidence=true, which flags the result) into a new history measurement.',
@@ -367,7 +424,8 @@ def describe(config):
             description += f' ({gate_message(tool)}; calls are refused server-side)'
         out.append({'name': tool.name, 'description': description, 'inputSchema': tool.schema,
                     'access': tool.access, 'enabled': on,
-                    'annotations': {'readOnlyHint': tool.access in (READ, LOCAL),
+                    # LOCAL tools write this server's state directory, so they are not read-only.
+                    'annotations': {'readOnlyHint': tool.access == READ,
                                     'destructiveHint': tool.access in (WRITE, PLAYBACK, MEASURE),
                                     'idempotentHint': tool.access == READ,
                                     'openWorldHint': tool.name in OPEN_WORLD}})
@@ -387,6 +445,8 @@ def call(ctx, name, arguments):
     try:
         result = tool.handler(ctx, args)
     except OpsError as error:
+        if error.code == 'busy':
+            error.details.setdefault('hint', 'measure_abort')  # the way out of a stuck or unwanted measurement
         if tool.access in (WRITE, PLAYBACK, MEASURE, STOP):
             LOG.info('write tool %s failed: %s', name, error.code)
         raise

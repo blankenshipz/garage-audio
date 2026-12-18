@@ -652,9 +652,202 @@ class SessionPinnedSweep(NoSockets):
         self.assertIn(pinned, _listed(h.ctx))
         call('measure_session_confirm_placement', session_id=sid, position_id='P0')
         self.assertEqual(call('measure_noise_check', session_id=sid, seconds=1)['verdict'], 'ok')
-        self.assertTrue(call('measure_level_check', channel='left', session_id=sid, user_confirmed=True)['ok'])
-        swept = call('measure_sweep', channel='left', session_id=sid, user_confirmed=True, sweep_seconds=1.5)
+        self.assertTrue(call('measure_level_check', channel='left', session_id=sid)['ok'])
+        swept = call('measure_sweep', channel='left', session_id=sid, sweep_seconds=1.5)
         self.assertEqual(h.ctx.history.get(swept['measurement_id'])['calibration_id'], pinned)
+
+
+# ---- calibrated USB microphone: both files, required calibration -----------------------------------
+UMIK_HEADER = '"Sens Factor =-1.378dB, SERNO: 7001234"'   # header shape of a vendor file; made-up serial
+
+
+def umik_file(offset=0.0, header=UMIK_HEADER):
+    """A UMIK-style file body (the vendor ships <serial>.txt for 0 degrees and <serial>_90deg.txt)."""
+    return (header + '\n' if header else '') + cal_text(header=False, offset=offset)
+
+
+USB_MIC = {'mic': {'kind': 'usb_calibrated'}}
+
+
+def import_both(ctx):
+    zero = tools.call(ctx, 'measure_import_calibration', {'text': umik_file(), 'name': '7001234.txt',
+                                                          'orientation': '0'})
+    ninety = tools.call(ctx, 'measure_import_calibration', {'text': umik_file(offset=0.5),
+                                                            'name': '7001234_90deg.txt'})
+    return zero, ninety
+
+
+class UsbCalibratedFiles(NoSockets):
+    def test_each_file_activates_for_its_own_orientation(self):
+        h = self.harness({'measurement': USB_MIC})
+        zero, ninety = import_both(h.ctx)
+        self.assertEqual((zero['orientation'], ninety['orientation']), ('0', '90'))   # 90 from the file name
+        self.assertEqual(zero['activated'], {'0': zero['calibration_id']})
+        self.assertEqual(ninety['activated'], {'90': ninety['calibration_id']})
+        self.assertEqual(measure_cal.active_id(h.ctx, '0'), zero['calibration_id'])
+        self.assertEqual(measure_cal.active_id(h.ctx, '90'), ninety['calibration_id'])
+        for out in (zero, ninety):
+            self.assertEqual(out['sensitivity_factor_db'], -1.378)
+            self.assertEqual(out['serial'], '700-1234')
+
+    def test_the_unmarked_file_is_not_guessed_to_be_zero_degrees(self):
+        h = self.harness({'measurement': USB_MIC})
+        out = tools.call(h.ctx, 'measure_import_calibration', {'text': umik_file(), 'name': '7001234.txt'})
+        self.assertEqual(out['orientation'], 'unknown')
+        self.assertEqual(out['activated'], {})
+
+    def test_status_reports_mic_kind_calibration_per_orientation_and_spl_basis(self):
+        h = self.harness({'measurement': USB_MIC})
+        mic = tools.call(h.ctx, 'measure_status', {})['mic']
+        self.assertEqual((mic['kind'], mic['require_calibration'], mic['ready']), ('usb_calibrated', True, False))
+        self.assertEqual(mic['calibration'], {'0': None, '90': None})
+        self.assertIsNone(mic['spl_basis'])
+        self.assertIn('measure_calibration_status', mic['next_step'])
+        zero, ninety = import_both(h.ctx)
+        mic = tools.call(h.ctx, 'measure_status', {})['mic']
+        self.assertTrue(mic['ready'])
+        self.assertNotIn('next_step', mic)
+        self.assertEqual(mic['calibration']['0']['calibration_id'], zero['calibration_id'])
+        self.assertEqual(mic['calibration']['90']['calibration_id'], ninety['calibration_id'])
+        self.assertEqual(mic['calibration']['90']['sensitivity_factor_db'], -1.378)
+        self.assertIsNone(mic['spl_basis'])                      # no dbfs_at_94db_spl configured
+        self.assertIn('dbfs_at_94db_spl', mic['spl_note'])
+        h = self.harness({'measurement': {'mic': {'kind': 'usb_calibrated', 'dbfs_at_94db_spl': -18.0}}})
+        import_both(h.ctx)
+        mic = tools.call(h.ctx, 'measure_status', {})['mic']
+        self.assertEqual(mic['spl_basis'], 'nominal_unverified')
+        self.assertEqual(mic['calibration']['0']['spl_basis'], 'nominal_unverified')
+        self.assertIn('not verified', mic['spl_note'])
+        # A file without a sensitivity line gives no SPL basis for its orientation.
+        tools.call(h.ctx, 'measure_import_calibration', {'text': umik_file(header=None), 'name': 'plain 90deg'})
+        mic = tools.call(h.ctx, 'measure_status', {})['mic']
+        self.assertIsNone(mic['spl_basis'])
+        self.assertIsNone(mic['calibration']['90']['spl_basis'])
+        self.assertEqual(mic['calibration']['0']['spl_basis'], 'nominal_unverified')
+
+    def test_interface_input_is_ready_without_calibration(self):
+        h = self.harness()
+        mic = tools.call(h.ctx, 'measure_status', {})['mic']
+        self.assertEqual((mic['kind'], mic['require_calibration'], mic['ready']), ('interface_input', False, True))
+
+
+@unittest.skipIf(sim is None, 'numpy (measurement extra) not installed')
+class RequiredCalibration(NoSockets):
+    def make(self, mic=None, **measurement):
+        h = sim.harness(fakes, self, measurement={'mic': mic or USB_MIC['mic'], 'sweep_seconds': 1.5,
+                                                  **measurement})
+        self.call = lambda tool, **args: tools.call(h.ctx, tool, args)  # noqa: E731
+        return h
+
+    def session(self, **args):
+        self.call('room_profile_update', set=PROFILE)
+        view = self.call('measure_session_start', positions=4, channels=['left'], **args)
+        sid = view['session_id']
+        self.call('measure_session_confirm_placement', session_id=sid, position_id='P0')
+        self.assertEqual(self.call('measure_noise_check', session_id=sid, seconds=1)['verdict'], 'ok')
+        return sid, view
+
+    def test_sweep_and_level_check_refused_without_calibration(self):
+        h = self.make()
+        for tool in ('measure_sweep', 'measure_level_check'):
+            error = self.refused('calibration_required', self.call, tool, channel='left')
+            self.assertIn('measure_calibration_status', error.message)       # names the next tool
+            self.assertEqual(error.details['hint'], 'measure_calibration_status')
+            self.assertIn('measure_import_calibration', error.details['next_tools'])
+            self.assertEqual(error.details['orientation'], '90')
+        self.assertEqual(h.room.played, [])                                  # nothing audible happened
+        self.assertEqual(h.room.recordings, 0)
+        self.assertEqual(self.call('measure_noise_check', seconds=1)['verdict'], 'ok')   # silent step: allowed
+
+    def test_refusal_comes_before_the_request_for_human_approval(self):
+        h = sim.harness(fakes, self, measurement={'mic': USB_MIC['mic']})
+        for path in h.approvals_dir.iterdir():
+            path.unlink()
+        self.refused('calibration_required', tools.call, h.ctx, 'measure_sweep', {'channel': 'left'})
+
+    def test_interface_input_is_allowed_without_calibration(self):
+        h = self.make(mic={'kind': 'interface_input'})
+        out = self.call('measure_sweep', channel='left')
+        self.assertFalse(out['calibration_applied'])
+        self.assertEqual(out['settings']['mic_kind'], 'interface_input')
+        self.assertEqual(len(h.room.played), 1)
+
+    def test_require_calibration_can_be_switched_either_way(self):
+        self.make(mic={'kind': 'usb_calibrated', 'require_calibration': False})
+        self.assertFalse(self.call('measure_sweep', channel='left')['calibration_applied'])
+        self.make(mic={'kind': 'interface_input', 'require_calibration': True})
+        self.refused('calibration_required', self.call, 'measure_sweep', channel='left')
+
+    def test_default_orientation_uses_its_own_file(self):
+        h = self.make()
+        zero, ninety = import_both(h.ctx)
+        out = self.call('measure_sweep', channel='left')                     # default orientation: 90
+        self.assertEqual(h.ctx.history.get(out['measurement_id'])['calibration_id'], ninety['calibration_id'])
+        h = self.make(calibration={'default_orientation': '0'})
+        zero, ninety = import_both(h.ctx)
+        out = self.call('measure_sweep', channel='left')
+        self.assertEqual(h.ctx.history.get(out['measurement_id'])['calibration_id'], zero['calibration_id'])
+
+    def test_only_the_other_orientation_installed_is_refused(self):
+        h = self.make()
+        zero = tools.call(h.ctx, 'measure_import_calibration', {'text': umik_file(), 'name': '7001234.txt',
+                                                                'orientation': '0'})
+        self.refused('calibration_required', self.call, 'measure_sweep', channel='left')
+        # Passing the 0-degree file for a mic pointing up is refused as well.
+        error = self.refused('calibration_required', self.call, 'measure_sweep', channel='left',
+                             calibration_id=zero['calibration_id'])
+        self.assertEqual(error.details['calibration_orientation'], '0')
+        self.assertEqual(h.room.played, [])
+
+    def test_session_at_90_degrees_sweeps_with_the_90_degree_file(self):
+        h = self.make()
+        zero, ninety = import_both(h.ctx)
+        sid, view = self.session()
+        self.assertEqual(view['calibration_id'], ninety['calibration_id'])
+        self.assertTrue(self.call('measure_level_check', channel='left', session_id=sid)['ok'])
+        swept = self.call('measure_sweep', channel='left', session_id=sid)
+        record = h.ctx.history.get(swept['measurement_id'])
+        self.assertEqual(record['calibration_id'], ninety['calibration_id'])
+        self.assertTrue(swept['calibration_applied'])
+
+    def test_session_at_0_degrees_sweeps_with_the_0_degree_file(self):
+        h = self.make()
+        zero, ninety = import_both(h.ctx)
+        sid, view = self.session(mic_orientation='0')
+        self.assertEqual(view['calibration_id'], zero['calibration_id'])
+        swept = self.call('measure_sweep', channel='left', session_id=sid)
+        self.assertEqual(h.ctx.history.get(swept['measurement_id'])['calibration_id'], zero['calibration_id'])
+
+    def test_session_without_its_orientation_file_is_refused_and_told_to_restart(self):
+        h = self.make()
+        tools.call(h.ctx, 'measure_import_calibration', {'text': umik_file(), 'name': '7001234.txt',
+                                                         'orientation': '0'})
+        sid, view = self.session()                                           # 90 degrees: no file for it
+        self.assertIsNone(view['calibration_id'])
+        self.assertIn('calibration_required', view['warning'])
+        for tool in ('measure_level_check', 'measure_sweep'):
+            error = self.refused('calibration_required', self.call, tool, channel='left', session_id=sid)
+            self.assertIn('measure_session_start', error.details['next_tools'])
+            self.assertIn('replace=true', error.message)
+        self.assertEqual(h.room.played, [])
+        # Installing the file is not enough for the running session (it pinned "none"); a new one works.
+        tools.call(h.ctx, 'measure_import_calibration', {'text': umik_file(offset=0.5),
+                                                         'name': '7001234_90deg.txt'})
+        self.refused('calibration_required', self.call, 'measure_sweep', channel='left', session_id=sid)
+        sid, view = self.session(replace=True)
+        self.assertTrue(self.call('measure_sweep', channel='left', session_id=sid)['calibration_applied'])
+
+    def test_missing_sensitivity_line_is_a_warning_not_a_refusal(self):
+        self.make(mic={'kind': 'usb_calibrated', 'dbfs_at_94db_spl': -18.0})
+        self.call('measure_import_calibration', text=umik_file(header=None), name='plain 90deg')
+        out = self.call('measure_sweep', channel='left')
+        self.assertTrue(out['calibration_applied'])
+        self.assertTrue(any('no sensitivity line' in note for note in out['notes']), out['notes'])
+        self.assertIsNone(out['spl_basis'])
+        self.assertNotIn('spl_estimate_db', out)
+        check = self.call('measure_level_check', channel='left')
+        self.assertTrue(any('no sensitivity line' in note for note in check['notes']))
+        self.assertIsNone(check['spl_basis'])
 
 
 # ---- overall fetch deadline (slow-drip server) ---------------------------------------------------

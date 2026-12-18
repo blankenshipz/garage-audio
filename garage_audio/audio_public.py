@@ -6,13 +6,18 @@ import re
 import socket
 import struct
 import time
-from . import audio_config
+from . import audio_config, audio_measure
 
 SCHEMAS = {op:([],[]) for op in ('audio.status','audio.stop','audio.pause')}
 OPERATION_SCHEMAS = {op:{'type':'object','properties':{},'required':[],
                          'additionalProperties':False} for op in SCHEMAS}
 SCHEMAS.update(audio_config.SCHEMAS)
 OPERATION_SCHEMAS.update(audio_config.OPERATION_SCHEMAS)
+SCHEMAS.update(audio_measure.SCHEMAS)
+OPERATION_SCHEMAS.update(audio_measure.OPERATION_SCHEMAS)
+# Operations that carry an ``arguments`` object and return the worker's result as is.
+ARGUMENT_SCHEMAS = {**audio_config.SCHEMAS, **audio_measure.SCHEMAS}
+MEASURE_STATES = ('idle', 'running', 'complete', 'aborted', 'failed')
 MAX_REPLY = 16384
 TIMEOUT = 2.0
 PUBLIC_SOCKET = '/run/garage-audio/public/control.sock'
@@ -22,9 +27,46 @@ STATUS_FIELDS = frozenset(('state','reason','generation','device_mode','device_o
     'device_verified','observer_available','receiver_available','standby','qualification_terminal','readiness'))
 
 
+# Worker refusals a caller can act on, as stable codes. The worker's own text never leaves
+# this module; any other refusal stays an unexplained 'audio_operation_rejected'.
+# tests/ops_mcp_worker.py checks every text against the worker sources.
+REJECTION_REASONS = {
+    'human approval required': 'approval_required',
+    'hardware apply disabled by root policy': 'hardware_apply_disabled',
+    'measurement disabled by root policy': 'measurement_disabled',
+    'tuning policy invalid': 'tuning_policy_invalid',
+    'pause playback first': 'playback_active',
+    'playback is paused; stop it first': 'playback_paused',
+    'playback is starting': 'playback_starting',
+    'measurement already running': 'measurement_running',
+    'network generation unavailable': 'network_unavailable',
+    'no sub is routed; channel 2 is unavailable': 'no_sub_routed',
+    'configuration trial pending; confirm or revert it first': 'trial_pending',
+    'no trial pending for this proposal': 'no_trial_pending',
+    'configuration trial expired; reverted': 'trial_expired',
+    'nothing to revert for this proposal': 'nothing_to_revert',
+    'stale proposal': 'stale_proposal',
+    'unknown proposal': 'unknown_proposal',
+    'validate exact proposal before apply': 'not_validated',
+    'Camilla validation failed; retained private diagnostics': 'validation_failed',
+    'proposed outputs differ from the root-owned device policy': 'outputs_differ_from_policy',
+}
+REJECTION_PATTERNS = (
+    (re.compile(r'wait [0-9.]+ s between measurement runs'), 'measurement_interval'),
+    (re.compile(r'level -?[0-9.e+-]+ dBFS is above the allowed -?[0-9.e+-]+ dBFS'), 'level_above_cap'),
+)
+
+
+def rejection_reason(text):
+    """The stable code for a worker refusal text, or None."""
+    if not isinstance(text,str): return None
+    if text in REJECTION_REASONS: return REJECTION_REASONS[text]
+    return next((code for pattern,code in REJECTION_PATTERNS if pattern.fullmatch(text)),None)
+
+
 class AudioFailure(Exception):
-    def __init__(self,code,message):
-        self.code,self.message,self.requirements = code,message,[
+    def __init__(self,code,message,reason=None):
+        self.code,self.message,self.reason,self.requirements = code,message,reason,[
             'Inspect the private Docker audio worker and public socket readiness; no silence or device success is inferred']
 
 
@@ -44,7 +86,7 @@ def _object(pairs):
 
 
 def _status(result):
-    if (result.get('state') not in ('off','paused','playing')
+    if (result.get('state') not in ('off','paused','playing','measuring')
             or result.get('device_mode') not in ('file','hardware','standby')
             or type(result.get('device_open')) is not bool
             or type(result.get('physical_verified')) is not bool):
@@ -59,7 +101,7 @@ def _status(result):
         raise ValueError('Invalid standby status')
     if 'readiness' in result and result['readiness'] not in (
             'standby','network_unavailable','observation_unavailable','receiver_unavailable',
-            'awaiting_source','waiting_for_play','playing','paused'):
+            'awaiting_source','waiting_for_play','playing','paused','measuring'):
         raise ValueError('Invalid readiness')
     if 'reason' in result and (not isinstance(result['reason'],str) or not re.fullmatch(r'[a-z0-9_.-]{1,80}',result['reason'])):
         raise ValueError('Invalid reason code')
@@ -75,8 +117,8 @@ def _status(result):
                 any(type(v) is not int or not 1 <= v <= 12 for v in outputs) or len(set(outputs)) != len(outputs)):
             raise ValueError('Invalid output map')
     if 'headroom_db' in result and (type(result['headroom_db']) not in (int,float) or
-            not math.isfinite(result['headroom_db']) or not -60 <= result['headroom_db'] <= -6 or
-            (result['device_mode'] != 'file' and result['headroom_db'] != -6)):
+            not math.isfinite(result['headroom_db']) or not -60 <= result['headroom_db'] <= -6):
+        # Hardware may run any accepted headroom in the same -60..-6 range the worker enforces.
         raise ValueError('Unexpected headroom')
     for field in ('segment','watchdog_seconds','deadline_remaining'):
         if field in result and (type(result[field]) not in (int,float) or not math.isfinite(result[field]) or not 0<=result[field]<=86400):
@@ -87,13 +129,33 @@ def _status(result):
     return {key:value for key,value in result.items() if key in STATUS_FIELDS}
 
 
+def _measure(operation, result):
+    """Shape check of a worker measurement reply (the worker is the authority, not this)."""
+    if operation == 'audio.measure.start':
+        if (set(result) != {'run_id','seconds','config_revision','correction','program_sha256'}
+                or not isinstance(result['run_id'],str) or not re.fullmatch(r'[a-f0-9]{32}',result['run_id'])
+                or type(result['seconds']) not in (int,float) or not math.isfinite(result['seconds']) or not 0<result['seconds']<=60
+                or type(result['config_revision']) is not int or result['config_revision']<0
+                or result['correction'] not in ('active','bypassed','none')
+                or not isinstance(result['program_sha256'],str) or not re.fullmatch(r'[a-f0-9]{64}',result['program_sha256'])):
+            raise ValueError('Invalid measurement start reply')
+        return result
+    if (set(result) != {'state','run_id','reason','clipped'} or result['state'] not in MEASURE_STATES
+            or type(result['clipped']) is not bool
+            or (result['run_id'] is None) != (result['state'] == 'idle')
+            or (result['run_id'] is not None and (not isinstance(result['run_id'],str) or not re.fullmatch(r'[a-f0-9]{32}',result['run_id'])))
+            or (result['reason'] is not None and (not isinstance(result['reason'],str) or not re.fullmatch(r'[a-z0-9_.-]{1,80}',result['reason'])))):
+        raise ValueError('Invalid measurement status reply')
+    return result
+
+
 def request(operation, arguments=None):
     if operation not in SCHEMAS:
         raise ValueError('Public audio operation unavailable')
     path = os.environ.get('GARAGE_AUDIO_CONTROL_SOCKET',PUBLIC_SOCKET)
     if not isinstance(path,str) or not path.startswith('/') or len(path.encode()) > 103:
         raise AudioFailure('audio_configuration_invalid','Public audio socket configuration invalid')
-    timeout = 15.0 if operation in audio_config.SCHEMAS else TIMEOUT
+    timeout = 15.0 if operation in ARGUMENT_SCHEMAS else TIMEOUT
     deadline = time.monotonic() + timeout
     try:
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
@@ -108,7 +170,7 @@ def request(operation, arguments=None):
             if remaining <= 0: raise TimeoutError
             client.settimeout(remaining)
             frame = {'operation':operation}
-            if operation in audio_config.SCHEMAS: frame['arguments'] = arguments or {}
+            if operation in ARGUMENT_SCHEMAS: frame['arguments'] = arguments or {}
             client.sendall(json.dumps(frame,separators=(',',':')).encode()+b'\n')
             data = bytearray()
             while b'\n' not in data:
@@ -127,10 +189,12 @@ def request(operation, arguments=None):
                 raise ValueError('Invalid envelope')
             if reply['ok'] is False:
                 if set(reply) != {'ok','error'}: raise ValueError('Invalid error envelope')
-                raise AudioFailure('audio_operation_rejected','Public audio operation rejected by worker')
+                raise AudioFailure('audio_operation_rejected','Public audio operation rejected by worker',
+                                   rejection_reason(reply['error']))
             if set(reply) != {'ok','result'} or not isinstance(reply['result'],dict):
                 raise ValueError('Invalid success envelope')
             result = reply['result']
+            if operation in audio_measure.SCHEMAS: return _measure(operation,result)
             return result if operation in audio_config.SCHEMAS else _status(result)
     except AudioFailure:
         raise

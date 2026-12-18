@@ -50,7 +50,7 @@ ROOM_DIMS = {'length': 5.0, 'width': 3.7, 'height': 2.6}
 
 
 def sweep(h, channel, **args):
-    return tools.call(h.ctx, 'measure_sweep', {'channel': channel, 'user_confirmed': True, **args})
+    return tools.call(h.ctx, 'measure_sweep', {'channel': channel, **args})
 
 
 def points(h, measurement_id):
@@ -213,7 +213,7 @@ class Quality(unittest.TestCase):
                 inv = mm.inverse_filter(mm.log_sweep(f1, f2, seconds, 48000, -30.0), f1, f2, seconds, 48000)
                 self.assertTrue(np.isfinite(inv).all())
         h = sim.harness(fakes, self, room=sim.default_room(loop=(3, 1)))
-        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'user_confirmed': True, 'sweep_seconds': 1.5,
+        result = tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'sweep_seconds': 1.5,
                                                      'freq_min_hz': 100.0, 'freq_max_hz': 400.0})
         self.assertTrue(math.isfinite(result['timing']['arrival_ms']))
 
@@ -306,6 +306,174 @@ class Calibration(unittest.TestCase):
         self.assertEqual([c['calibration_id'] for c in listed], [out['calibration_id']])
 
 
+UMIK_CAL = {'sensitivity_factor_db': -1.378, 'points': [[10.0, 0.0], [1000.0, 0.0], [20000.0, 0.0]]}
+NOMINAL_MIC = {'kind': 'usb_calibrated', 'dbfs_at_94db_spl': -18.0, 'max_spl_db': 85.0}
+
+
+def umik_text(sens='-1.378'):
+    head = f'"Sens Factor ={sens}dB, SERNO: 7001234"\n' if sens is not None else ''
+    return head + '10\t0.0\n100\t0.0\n1000\t0.0\n10000\t0.0\n20000\t0.0\n'
+
+
+class SplArithmetic(unittest.TestCase):
+    """spl_db = capture_dbfs - (dbfs_at_94db_spl + sensitivity_factor_db) + 94 (stdlib; sign unverified)."""
+
+    def test_offset_and_estimate(self):
+        self.assertAlmostEqual(measure.spl_offset(NOMINAL_MIC, UMIK_CAL), 94.0 + 18.0 + 1.378)
+        # A capture at the nominal reference level of this microphone reads 94 dB SPL.
+        self.assertAlmostEqual(measure.spl_estimate(-18.0 - 1.378, NOMINAL_MIC, UMIK_CAL), 94.0)
+        self.assertAlmostEqual(measure.spl_estimate(-40.0, NOMINAL_MIC, UMIK_CAL), -40.0 + 19.378 + 94.0, places=2)
+        zero_sens = {**UMIK_CAL, 'sensitivity_factor_db': 0.0}
+        self.assertAlmostEqual(measure.spl_estimate(-18.0, NOMINAL_MIC, zero_sens), 94.0)
+
+    def test_no_basis_without_both_numbers(self):
+        self.assertIsNone(measure.spl_offset({**NOMINAL_MIC, 'dbfs_at_94db_spl': None}, UMIK_CAL))
+        self.assertIsNone(measure.spl_offset(NOMINAL_MIC, {**UMIK_CAL, 'sensitivity_factor_db': None}))
+        self.assertIsNone(measure.spl_offset(NOMINAL_MIC, None))
+        self.assertIsNone(measure.spl_estimate(-20.0, NOMINAL_MIC, None))
+        self.assertIsNone(measure.sweep_spl(NOMINAL_MIC, None, -30.0, [0.0, 1.0]))
+
+    def test_tone_estimate_removes_the_calibration_curve(self):
+        cal = {'sensitivity_factor_db': 0.0, 'points': [[10.0, 2.0], [20000.0, 2.0]]}
+        self.assertAlmostEqual(measure.spl_estimate(-18.0, NOMINAL_MIC, cal, 1000.0), 92.0)
+
+    def test_sweep_view_is_one_offset_on_the_transfer_curve(self):
+        spl = measure.sweep_spl(NOMINAL_MIC, UMIK_CAL, -30.0, [-8.0, -6.0, -7.0])
+        self.assertEqual(spl['spl_basis'], 'nominal_unverified')
+        self.assertAlmostEqual(spl['response_offset_db'], -30.0 + 113.378, places=3)
+        self.assertAlmostEqual(spl['spl_estimate_db'], -7.0 - 30.0 + 113.378, places=2)
+
+    def test_export_column_header_wording(self):
+        self.assertEqual(measure.export_column_header(None), 'Freq(Hz) dB Phase(degrees)')
+        self.assertEqual(measure.export_column_header({'spl_basis': 'nominal_unverified'}),
+                         'Freq(Hz) SPL(dB) Phase(degrees)')
+
+
+@unittest.skipIf(sim is None, 'numpy (measurement extra) not installed')
+class SplEstimate(unittest.TestCase):
+    def make(self, mic, room=None, **measurement):
+        h = sim.harness(fakes, self, room=room, measurement={'mic': mic, 'sweep_seconds': 1.5, **measurement})
+        tools.call(h.ctx, 'measure_import_calibration', {'text': umik_text(), 'name': 'mic 90deg'})
+        return h
+
+    def noisy(self):
+        # Loud background: the target SNR is out of reach, so only a limit can end the level check.
+        return sim.default_room(noise_dbfs=-55.0, loop=(3, 1))
+
+    def test_level_check_stops_at_max_spl(self):
+        mic = {'kind': 'usb_calibrated', 'dbfs_at_94db_spl': -18.0, 'max_spl_db': 70.0}
+        h = self.make(mic, room=self.noisy(), target_snr_db=80.0)
+        out = tools.call(h.ctx, 'measure_level_check', {'channel': 'left'})
+        self.assertEqual(out['stop_reason'], 'max_spl')
+        self.assertEqual((out['spl_basis'], out['max_spl_db']), ('nominal_unverified', 70.0))
+        estimates = [step['spl_estimate_db'] for step in out['steps']]
+        self.assertGreater(len(estimates), 1)                      # it did step up first
+        self.assertEqual(estimates, sorted(estimates))
+        self.assertTrue(all(step['spl_basis'] == 'nominal_unverified' for step in out['steps']))
+        self.assertLessEqual(estimates[-1], 70.0 + 0.5)            # never meaningfully past the limit
+        self.assertGreaterEqual(estimates[-1], 70.0 - 0.5)
+        self.assertLessEqual(out['spl_estimate_db'], 70.0 + 0.01)
+        self.assertLess(out['chosen_level_dbfs'], h.config.measure_policy.sweep_level_max_dbfs)
+        self.assertEqual(out['confirmation']['level_dbfs'], out['chosen_level_dbfs'])
+        # The arithmetic of one step: tone level (dBFS RMS) -> SPL.
+        first = out['steps'][0]
+        self.assertAlmostEqual(first['spl_estimate_db'], first['tone_dbfs'] + 18.0 + 1.378 + 94.0, places=1)
+        # The same room without an SPL reference runs on to the level cap.
+        h = self.make({'kind': 'usb_calibrated'}, room=self.noisy(), target_snr_db=80.0)
+        free = tools.call(h.ctx, 'measure_level_check', {'channel': 'left'})
+        self.assertNotEqual(free['stop_reason'], 'max_spl')
+        self.assertIsNone(free['spl_basis'])
+        self.assertNotIn('spl_estimate_db', free['steps'][0])
+        self.assertGreater(free['chosen_level_dbfs'], out['chosen_level_dbfs'])
+
+    def test_a_first_tone_above_max_spl_is_backed_off(self):
+        mic = {'kind': 'usb_calibrated', 'dbfs_at_94db_spl': -18.0, 'max_spl_db': 60.0}
+        h = self.make(mic, room=self.noisy(), target_snr_db=80.0)
+        out = tools.call(h.ctx, 'measure_level_check', {'channel': 'left'})
+        self.assertEqual((out['stop_reason'], len(out['steps'])), ('max_spl', 1))
+        over = out['steps'][0]['spl_estimate_db'] - 60.0
+        self.assertGreater(over, 0.0)
+        self.assertAlmostEqual(out['chosen_level_dbfs'], out['steps'][0]['level_dbfs'] - over, places=1)
+        self.assertAlmostEqual(out['spl_estimate_db'], 60.0, places=1)
+
+    def export(self, h, result):
+        detail = tools.call(h.ctx, 'measure_get', {'measurement_id': result['measurement_id']})
+        directory = Path(detail['artifacts']['directory'])
+        lines = (directory / 'response-rew.txt').read_text().split('\n')
+        head = [line for line in lines if line.startswith('*')]
+        rows = [[float(v) for v in line.split()] for line in lines if line and not line.startswith('*')]
+        frd = [[float(v) for v in line.split()] for line in (directory / 'response.frd').read_text().split('\n')
+               if line]
+        return head, rows, frd, json.loads((directory / 'measurement.json').read_text())
+
+    def test_export_says_db_without_an_spl_basis(self):
+        h = sim.harness(fakes, self, measurement={'sweep_seconds': 1.5})
+        result = sweep(h, 'left')
+        head, rows, frd, meta = self.export(h, result)
+        self.assertEqual(head[-1], '* Freq(Hz) dB Phase(degrees)')
+        self.assertFalse(any('SPL' in line for line in head))
+        self.assertIsNone(result['spl_basis'])
+        self.assertIsNone(meta['spl'])
+        _freqs, dbs, record = points(h, result['measurement_id'])
+        self.assertIsNone(record['spl'])
+        self.assertAlmostEqual(rows[10][1], dbs[10], places=2)     # exported as measured: relative dB
+        self.assertEqual(rows, frd)
+
+    def test_export_says_spl_only_with_an_spl_basis(self):
+        h = self.make({'kind': 'usb_calibrated', 'dbfs_at_94db_spl': -18.0})
+        result = sweep(h, 'left')
+        head, rows, frd, meta = self.export(h, result)
+        self.assertEqual(head[-1], '* Freq(Hz) SPL(dB) Phase(degrees)')
+        self.assertTrue(any('nominal_unverified' in line for line in head))
+        self.assertEqual(result['spl_basis'], 'nominal_unverified')
+        offset = result['spl']['response_offset_db']
+        self.assertAlmostEqual(offset, result['settings']['level_dbfs'] + 113.378, places=2)
+        _freqs, dbs, record = points(h, result['measurement_id'])
+        self.assertEqual(record['spl']['spl_basis'], 'nominal_unverified')
+        self.assertEqual(meta['spl']['response_offset_db'], offset)
+        # Stored points stay relative (what the EQ fit and alignment use); only the files are shifted.
+        self.assertIn('digital transfer', record['units'])
+        for i in (0, 50, len(rows) - 1):
+            self.assertAlmostEqual(rows[i][1], dbs[i] + offset, places=2)
+        self.assertEqual(rows, frd)
+        self.assertAlmostEqual(result['spl_estimate_db'], sorted(dbs)[len(dbs) // 2] + offset, delta=0.5)
+
+    def test_ten_channel_interface_capture_with_the_mic_on_the_last_input(self):
+        room = sim.default_room(mic_channel=9)
+        h = sim.harness(fakes, self, room=room, measurement={
+            'capture_channels': 10, 'mic_channel': 9, 'loopback': None, 'sweep_seconds': 1.5})
+        result = sweep(h, 'right')
+        self.assertEqual(result['quality']['status'], 'ok', result['quality'])
+        self.assertEqual(tools.call(h.ctx, 'measure_status', {})['mic_channel'], 9)
+        wrong = sim.harness(fakes, self, room=sim.default_room(mic_channel=9), measurement={
+            'capture_channels': 10, 'mic_channel': 3, 'loopback': None, 'sweep_seconds': 1.5})
+        self.assertEqual(sweep(wrong, 'right')['quality']['status'], 'redo')   # an empty input is noticed
+
+
+@unittest.skipIf(sim is None, 'numpy (measurement extra) not installed')
+class WorkerModeUsbMic(unittest.TestCase):
+    def test_separate_clocks_are_noted_on_usb_results_only(self):
+        h = sim.worker_harness(fakes, self, measurement={'mic': {'kind': 'usb_calibrated'}})
+        h.worker.measure_grant = True
+        with self.assertRaises(OpsError) as caught:
+            sweep(h, 'left')
+        self.assertEqual(caught.exception.code, 'calibration_required')
+        self.assertEqual(h.worker.programs, [])                    # the worker was never asked to play
+        tools.call(h.ctx, 'measure_import_calibration', {'text': umik_text(), 'name': 'mic 90deg'})
+        result = sweep(h, 'left')
+        self.assertTrue(any('separate clocks' in note for note in result['notes']), result['notes'])
+        self.assertEqual(result['timing']['timing_confidence'], 'low')
+        self.assertIn('separate', result['timing']['clocks'])
+        self.assertEqual(result['settings']['mic_kind'], 'usb_calibrated')
+        record = h.ctx.history.get(result['measurement_id'])
+        self.assertIn('separate clocks', record['notes'])
+        plain = sim.worker_harness(fakes, self)
+        plain.worker.measure_grant = True
+        other = sweep(plain, 'left')
+        self.assertFalse(any('separate clocks' in note for note in other['notes']))
+        self.assertNotIn('clocks', other['timing'])
+
+
 class FakeRew:
     """Fake REW REST API. In blocking mode the measure command returns only when the measurement is
     done (after ``measure_seconds``) or cancelled; measurements are numbered from 1."""
@@ -392,7 +560,7 @@ class RewBackend(unittest.TestCase):
         self.assertAlmostEqual(sim.peak_near(freqs, dbs, 60.0)[1], 83.0, delta=0.1)
         for tool in ('measure_noise_check', 'measure_level_check'):
             with self.subTest(tool=tool), self.assertRaises(OpsError) as caught:
-                tools.call(h.ctx, tool, {'channel': 'left', 'user_confirmed': True} if 'level' in tool else {})
+                tools.call(h.ctx, tool, {'channel': 'left'} if 'level' in tool else {})
             self.assertEqual(caught.exception.code, 'not_supported')
 
     def test_rew_abort_cancels(self):
@@ -481,8 +649,8 @@ out = {"tools": len(tools.describe(cfg)), "status": tools.call(ctx, "measure_sta
 out["modes"] = len(tools.call(ctx, "room_modes", {"dimensions_m": {"length": 5, "width": 4, "height": 2.5}})["axial_modes"])
 out["prompt"] = bool(content.get_prompt("guided-room-measurement")["text"])
 errors = {}
-for name, args in (("measure_sweep", {"channel": "left", "user_confirmed": True}),
-                   ("measure_level_check", {"channel": "left", "user_confirmed": True}),
+for name, args in (("measure_sweep", {"channel": "left"}),
+                   ("measure_level_check", {"channel": "left"}),
                    ("measure_noise_check", {})):
     try:
         tools.call(ctx, name, args)

@@ -7,4 +7,8 @@ services:
       - ./garage_audio/audio_child.py:/app/garage_audio/audio_child.py:ro
       - ./garage_audio/audio_device.py:/app/garage_audio/audio_device.py:ro
       - ./garage_audio/host_config.py:/app/garage_audio/host_config.py:ro
+      - ./garage_audio/audio_config.py:/app/garage_audio/audio_config.py:ro
+      - ./garage_audio/audio_tuning.py:/app/garage_audio/audio_tuning.py:ro
+      - ./garage_audio/audio_measure.py:/app/garage_audio/audio_measure.py:ro
+      - ./garage_audio/measurement_stimulus.py:/app/garage_audio/measurement_stimulus.py:ro
       - ./garage_audio/audio_observer.py:/app/garage_audio/audio_observer.py:ro

@@ -22,7 +22,7 @@ from .mcp_server import Adapter
 SCOPE = 'garage:read'
 TOOLS = ('garage_status', 'garage_capabilities', 'garage_diagnostics')
 READINESS = ('standby', 'network_unavailable', 'observation_unavailable',
-             'receiver_unavailable', 'awaiting_source', 'waiting_for_play', 'playing', 'paused')
+             'receiver_unavailable', 'awaiting_source', 'waiting_for_play', 'playing', 'paused', 'measuring')
 audit = logging.getLogger('garage.remote.audit')
 request_audit = ContextVar('remote_request_audit', default=None)
 
@@ -92,7 +92,7 @@ def projection(response):
     output = {'deployment_mode': result.get('deployment_mode') if result.get('deployment_mode') in ('docker', 'legacy-native') else 'unknown',
               'audio_available': audio.get('available') is True,
               'physical_audio_verified': False}
-    for key, allowed in [('state', ('off', 'playing', 'paused')),
+    for key, allowed in [('state', ('off', 'playing', 'paused', 'measuring')),
                          ('device_mode', ('file', 'hardware', 'standby')),
                          ('readiness', READINESS)]:
         output[key] = readback.get(key) if readback.get(key) in allowed else 'unknown'

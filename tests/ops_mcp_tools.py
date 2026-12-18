@@ -20,7 +20,7 @@ ROOT = Path(__file__).parents[1]
 
 class Registry(unittest.TestCase):
     def test_every_tool_has_strict_schema_and_description(self):
-        self.assertEqual(len(tools.TOOLS), 60)
+        self.assertEqual(len(tools.TOOLS), 64)
         for tool in tools.TOOLS:
             with self.subTest(tool=tool.name):
                 self.assertRegex(tool.name, r'^[a-z][a-z0-9_]{2,63}$')
@@ -35,7 +35,9 @@ class Registry(unittest.TestCase):
         names = set(tools.BY_NAME)
         for expected in ('get_status', 'diagnose', 'get_recent_logs', 'recover_audio_stack', 'ma_list_players',
                          'ma_search', 'ma_play_media', 'dsp_get_levels', 'dsp_update_peq', 'dsp_restore_backup',
-                         'room_import_measurement', 'room_propose_peq', 'room_apply_correction'):
+                         'room_import_measurement', 'room_propose_peq', 'room_apply_correction',
+                         'room_confirm_correction', 'room_revert_correction', 'tuning_status',
+                         'dsp_confirm_change'):
             self.assertIn(expected, names)
 
     def test_describe_flags_access(self):
@@ -46,6 +48,13 @@ class Registry(unittest.TestCase):
         self.assertFalse(described['ma_play_media']['enabled'])            # playback still needs its own flag
         self.assertIn('allow_playback', described['ma_play_media']['description'])
         self.assertTrue(described['get_status']['annotations']['readOnlyHint'])
+        # Only READ tools are read-only: LOCAL tools write the state directory, STOP/WRITE act.
+        for tool in tools.TOOLS:
+            self.assertEqual(described[tool.name]['annotations']['readOnlyHint'], tool.access == tools.READ,
+                             tool.name)
+        self.assertFalse(described['room_import_measurement']['annotations']['readOnlyHint'])
+        self.assertFalse(described['measure_abort']['annotations']['readOnlyHint'])
+        self.assertTrue(described['tuning_status']['annotations']['readOnlyHint'])
         self.assertTrue(described['recover_audio_stack']['annotations']['destructiveHint'])
 
     def test_unknown_tool_and_bad_arguments(self):
@@ -94,7 +103,8 @@ class Content(unittest.TestCase):
         h = fakes.Harness(self)
         h.recovery_state('ready')
         uris = [r['uri'] for r in content.list_resources()]
-        self.assertEqual(uris, ['garage-audio://status', 'garage-audio://dsp/config', 'garage-audio://measurements',
+        self.assertEqual(uris, ['garage-audio://status', 'garage-audio://dsp/config',
+                                'garage-audio://tuning/status', 'garage-audio://measurements',
                                 'garage-audio://room/profile', 'garage-audio://measure/plan',
                                 'garage-audio://measure/session'])
         self.assertEqual(content.read_resource(h.ctx, 'garage-audio://status')['recovery']['state'], 'ready')
