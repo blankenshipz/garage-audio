@@ -113,7 +113,19 @@ The result is a version 2 policy like this one:
 A UMC1820 set up with only `--serial <SERIAL>` gets a version 1 policy. Existing version 1
 policies keep working and need no change.
 
-Policy limits: 2 to 32 channels, 44100 to 192000 Hz, two or three outputs.
+Policy limits: 2 to 32 channels, 44100 to 192000 Hz, two to four outputs.
+
+**Four outputs need a `layout`**, because four socket numbers do not say which ones drive
+tweeters. Pass `--outputs` and `--layout` to the bootstrap script, in this order:
+
+| `--layout` | Order of the four `--outputs` |
+|---|---|
+| `2.2` | main left, main right, sub 1, sub 2 |
+| `bi-amp` | **tweeter** left, **tweeter** right, woofer left, woofer right |
+
+The policy then has, for example, `"outputs": [1, 2, 3, 4], "layout": "bi-amp"`. Check the
+wiring before you write it: a wrong layout can send bass to a tweeter and destroy it. What each
+layout plays is in [audio configuration](audio-configuration.md).
 
 ## Serial number or USB port?
 

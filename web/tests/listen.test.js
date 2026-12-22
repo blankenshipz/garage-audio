@@ -17,6 +17,26 @@ test('2.1 shows the subwoofer output, its crossover and reported headroom',()=>{
   assert.equal(rows(SUB21.status,{...SUB21.config,configuration:single}).Crossover,'80 Hz');
   assert.doesNotMatch(wiringSummary(SUB21.status),/no subwoofer/i);assert.match(wiringSummary(SUB21.status),/subwoofer on output 5/);
 });
+test('four outputs are labelled by role, and never guessed',()=>{
+  const status={...STEREO.status,outputs:[1,2,3,4]},labels=(extra)=>rows(status,{...STEREO.config,...extra});
+  const dual={schema:2,layout:'2.2',outputs:{main_left:1,main_right:2,sub_1:3,sub_2:4},headroom_db:-6,crossover_hz:80};
+  assert.equal(topology(status,{configuration:dual}).title,'Stereo + two subwoofers (2.2)');
+  let table=labels({configuration:dual});
+  assert.equal(table['Left speaker'],'Output 1');assert.equal(table['Subwoofer 2'],'Output 4');assert.equal(table.Crossover,'80 Hz');
+  table=labels({configuration:{schema:2,layout:'bi-amp',outputs:{high_left:1,high_right:2,low_left:3,low_right:4},headroom_db:-6,crossover:{tweeter_highpass_hz:2500}}});
+  assert.equal(table['Left tweeter'],'Output 1');assert.equal(table['Right woofer'],'Output 4');assert.equal(table['Left speaker'],undefined);
+  assert.equal(table.Crossover,'Tweeters above 2500 Hz · woofers below 2500 Hz');
+  table=rows(status,null);assert.equal(table['Outputs in use'],'1, 2, 3, 4');assert.equal(table['Left speaker'],undefined);
+  // The role form of 2.1 reads like the older one.
+  assert.equal(topology(SUB21.status,{configuration:{schema:2,layout:'2.1',outputs:{main_left:3,main_right:4,sub_1:5},headroom_db:-9,crossover_hz:80}}).title,'Stereo + powered subwoofer (2.1)');
+});
+test('an unconfigured bi-amp policy is not shown as stereo and does not invite Play',()=>{
+  const placeholder={status:{...STEREO.status,outputs:[3,4]},config:{...STEREO.config,configuration_required:true,policy_layout:'bi-amp'}};
+  const table=rows(placeholder.status,placeholder.config);
+  assert.match(topology(placeholder.status,placeholder.config).title,/not set up/);
+  assert.equal(table['Left speaker'],undefined);assert.equal(table['Layout in the device policy'],'bi-amp');
+  assert.equal(soundHint({...placeholder.status,reason:'speaker_layout_unconfigured'}).sound,false);
+});
 test('standby is discovery-only and claims no wiring',()=>{
   const view=topology(STANDBY.status,STANDBY.config);
   assert.match(view.title,/Discovery-only standby/);assert.deepEqual(view.rows,[]);assert.deepEqual(playbackFacts(STANDBY.status),[]);

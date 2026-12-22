@@ -149,8 +149,18 @@ Required keys: `layout`, `outputs`, `headroom_db`. `schema` is optional and must
 - The tuning policy may add `protection.tweeter_highpass_hz` (800–8000) to raise the tweeter
   floor. A configuration below the floor does not compile, so it is neither validated nor played.
   The policy's mains high-pass applies to the `low_*` outputs.
-- **`2.2` and `bi-amp` run in FILE mode only for now.** The device policy admits two or three
-  outputs. A bare list of four sockets does not say which ones drive tweeters.
+- In hardware mode, `2.2` and `bi-amp` need a version 2 device policy with four `outputs` and a
+  matching `layout` ([hardware profiles](hardware-profiles.md)). A proposal with another layout is
+  refused with `layout_differs_from_policy`.
+- With a `2.2` policy, the default before the first apply is playable: −6 dB headroom, 80 Hz
+  crossover, both subs fed L+R. With a `bi-amp` policy **Play is refused**
+  (`speaker_layout_unconfigured`) until a configuration with an explicit
+  `crossover.tweeter_highpass_hz` is applied; no tweeter corner is guessed.
+  `audio.config.get` reports `policy_layout` and `configuration_required`.
+- With a `bi-amp` policy, `hardware_graph` also checks the finished graph: the first filter step
+  on both tweeter outputs must be a high-pass at 800 Hz or above, else
+  `tweeter protection missing`.
+- Four-output playback has been tested with fakes only, not on real hardware.
 
 Every compiled graph applies, per output channel and in this order: headroom and
 the route mixer, the crossover, the protective high-pass filters, alignment
@@ -195,7 +205,7 @@ license-completeness or novel-acoustic-algorithm claim.
 ## Powered sub on OUT5
 
 The root-owned policy mounted at `/device-policy.json` (host
-`/etc/garage-audio/docker-device.json`) admits exactly two layouts
+`/etc/garage-audio/docker-device.json`), in its UMC1820 form (version 1), admits exactly two layouts
 (`audio_device.load_policy`):
 
 | `outputs` | Hardware graph |
@@ -207,7 +217,7 @@ Headroom stays −6 dB in both. Until an approved apply, the worker's hardware
 configuration starts from the policy (`audio_config.default_configuration`), not from
 a proposal. Status `outputs` reports the loaded route.
 
-At worker start, a saved hardware configuration whose route differs from the policy is renamed
+At worker start, a saved hardware configuration whose route or layout differs from the policy is renamed
 to `accepted-configuration.json.superseded-<revision>`. An unreadable or invalid one, or one
 with another binding, becomes `accepted-configuration.json.invalid-<unix time>`. The worker then
 starts from the policy default, **including its −6 dB headroom and without the old correction and

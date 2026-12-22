@@ -112,7 +112,7 @@ def output_list(text):
         raise argparse.ArgumentTypeError('comma-separated output numbers required, e.g. 1,2') from None
 
 
-DESCRIPTION = ('profile', 'vendor', 'product', 'card_id', 'channels', 'format', 'rate', 'outputs')
+DESCRIPTION = ('profile', 'vendor', 'product', 'card_id', 'channels', 'format', 'rate', 'outputs', 'layout')
 
 
 def expected_policy(args):
@@ -141,6 +141,8 @@ def expected_policy(args):
                                              override=args.profile)
     outputs = args.outputs
     if args.sub_output:
+        if args.layout is not None:
+            raise ValueError('--sub-output and --layout exclude each other; list four outputs with --outputs')
         if outputs is not None:
             raise ValueError('--sub-output and --outputs exclude each other')
         if profile.sub_outputs is None:
@@ -148,7 +150,8 @@ def expected_policy(args):
         outputs = list(profile.sub_outputs)
     overrides = {'channels': args.channels, 'format': args.format, 'samplerate': args.rate}
     policy = profile.to_policy_dict(found, DEVICE_UID, DEVICE_GID, outputs,
-                                    {key: item for key, item in overrides.items() if item is not None})
+                                    {key: item for key, item in overrides.items() if item is not None},
+                                    layout=args.layout)
     return validate_policy({**policy, 'profile_id': profile.id})
 
 
@@ -183,7 +186,11 @@ def main():
     parser.add_argument('--channels', type=int, help='playback channel count of the alternate setting to use')
     parser.add_argument('--format', help='ALSA sample format of that alternate setting, e.g. S32_LE')
     parser.add_argument('--rate', type=int, help='device sample rate in Hz')
-    parser.add_argument('--outputs', type=output_list, help='2 or 3 outputs: left,right[,sub], numbered from 1')
+    parser.add_argument('--outputs', type=output_list,
+                        help='2 to 4 outputs, numbered from 1: left,right[,sub], or four in the --layout order')
+    parser.add_argument('--layout', choices=hardware_profile.POLICY_LAYOUTS[4],
+                        help='required with four outputs; 2.2: main left,main right,sub 1,sub 2; '
+                             'bi-amp: TWEETER left,TWEETER right,woofer left,woofer right')
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--inspect', action='store_true', help='print the attached USB sound cards and exit')
     source.add_argument('--serial', help='USB serial of THIS interface (1-64 letters, digits or - _ . :)')

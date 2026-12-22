@@ -32,11 +32,14 @@ MAX_BYTES = 16384
 SLUG = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
 IDENTITY_KEYS = ('vendor', 'product', 'serial', 'binding', 'alsa_card', 'pcm')
 # Device policy version 2 (the root-owned docker-device.json). Narrower than a profile:
-# one device, two or three outputs, and only what the audio pipeline can drive.
+# one device, two to four outputs, and only what the audio pipeline can drive.
 POLICY_KEYS = ('version', 'identity', 'capabilities', 'device_uid', 'device_gid', 'outputs')
 POLICY_CHANNELS = (2, 32)
 POLICY_RATES = (44100, 192000)
-POLICY_OUTPUTS = (2, 3)
+POLICY_OUTPUTS = (2, 3, 4)
+# Speaker layouts by output count, in routing order (audio_config.LAYOUTS; a test compares them).
+# Four sockets alone do not say which ones drive tweeters, so root has to declare the layout.
+POLICY_LAYOUTS = {2: ('2.0',), 3: ('2.1',), 4: ('2.2', 'bi-amp')}
 
 
 def alsa_to_camilla_format(fmt):
@@ -81,9 +84,9 @@ def _outputs(value, key, channels, minimum=2):
 
 def validate_policy_v2(value):
     """The one version 2 device policy schema (pure): used to write policies and to load them."""
-    if not isinstance(value, dict) or set(value) - {'profile_id'} != set(POLICY_KEYS):
+    if not isinstance(value, dict) or set(value) - {'profile_id', 'layout'} != set(POLICY_KEYS):
         raise ValueError('device policy version 2: keys ' + ', '.join(POLICY_KEYS)
-                         + ' (and optional profile_id) required')
+                         + ' (and optional profile_id, layout) required')
     if type(value['version']) is not int or value['version'] != 2:
         raise ValueError('version: 2 required')
     validate_device_identity(value['identity'])
@@ -101,10 +104,23 @@ def validate_policy_v2(value):
     if not isinstance(value['outputs'], list):
         raise ValueError('outputs: list required')
     if len(_outputs(value['outputs'], 'outputs', channels)) not in POLICY_OUTPUTS:
-        raise ValueError('outputs: 2 or 3 outputs required')
+        raise ValueError('outputs: 2, 3 or 4 outputs required')
+    layouts = POLICY_LAYOUTS[len(value['outputs'])]
+    if 'layout' in value:
+        if not isinstance(value['layout'], str) or value['layout'] not in layouts:
+            raise ValueError(f"layout: {' or '.join(layouts)} required with {len(value['outputs'])} outputs")
+    elif len(layouts) > 1:
+        raise ValueError(f"layout: required with four outputs ({' or '.join(layouts)})")
     if 'profile_id' in value:
         _text(value['profile_id'], 'profile_id', SLUG)
     return value
+
+
+def policy_layout(policy):
+    """Speaker layout of a validated device policy of either version; None without a policy."""
+    if policy is None:
+        return None
+    return policy.get('layout') or POLICY_LAYOUTS[len(policy['outputs'])][0]
 
 
 @dataclass(frozen=True)
@@ -246,12 +262,14 @@ class HardwareProfile:
     def camilla_format(self):
         return alsa_to_camilla_format(self.playback.format)
 
-    def to_policy_dict(self, identity, device_uid=1002, device_gid=1003, outputs=None, capabilities=None):
-        """Valid device policy version 2 for one actual device (same keys as version 1).
+    def to_policy_dict(self, identity, device_uid=1002, device_gid=1003, outputs=None, capabilities=None,
+                       layout=None):
+        """Valid device policy version 2 for one actual device.
 
         identity: vendor, product, alsa_card and pcm of the device, plus its serial or an
         explicit binding. Fields the profile fixes may be omitted; supplied ones win.
         capabilities: overrides for the profile's channels, format or samplerate.
+        layout: the speaker layout; required with four outputs (POLICY_LAYOUTS).
         The result always passes validate_policy_v2; anything else raises ValueError.
         """
         if not isinstance(identity, dict) or set(identity) - set(IDENTITY_KEYS):
@@ -265,7 +283,8 @@ class HardwareProfile:
             'capabilities': {'channels': self.playback.channels, 'format': self.playback.format,
                              'samplerate': self.playback.rate, **(capabilities or {})},
             'device_uid': device_uid, 'device_gid': device_gid,
-            'outputs': list(self.outputs if outputs is None else outputs)})
+            'outputs': list(self.outputs if outputs is None else outputs),
+            **({} if layout is None else {'layout': layout})})
 
 
 _REQUIRED = {HardwareProfile: {'schema', 'id', 'name', 'status', 'match', 'playback', 'outputs'},

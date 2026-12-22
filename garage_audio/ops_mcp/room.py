@@ -781,7 +781,7 @@ def _worker_refusal(error):
                                  'unknown_proposal': 'the worker does not know this proposal (it restarted or the '
                                                      'id is wrong); call room_apply_correction again'}[reason],
                         reason=reason)
-    if reason in ('validation_failed', 'outputs_differ_from_policy', 'invalid_arguments'):
+    if reason in ('validation_failed', 'outputs_differ_from_policy', 'layout_differs_from_policy', 'invalid_arguments'):
         return OpsError('config_invalid_for_worker', 'the device worker rejected the proposed configuration',
                         reason=reason)
     return error

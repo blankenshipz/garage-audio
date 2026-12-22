@@ -230,7 +230,7 @@ Refusals: `hardware_apply_disabled` (the owner's policy switch is off or policy 
 `trial_pending` (confirm or revert the earlier trial first), `trial_expired`,
 `verification_only_measurement`, `worker_rejected` with a reason such as
 `stale_proposal` (the configuration changed; propose again) or
-`outputs_differ_from_policy`.
+`outputs_differ_from_policy` or `layout_differs_from_policy`.
 
 What the worker adds to every graph, whatever the proposal says: the root policy's
 protection (`mains_highpass_hz`, `sub_highpass_hz`) and, last on every routed output,

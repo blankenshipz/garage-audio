@@ -20,6 +20,7 @@ export const REASON_HINTS={
   child_start_failed:'Audio output could not start. Press Play in Spotify again. '+RESTART,
   child_launch_observation_expired:'Audio output took too long to start. Press Play in Spotify again.',
   owned_child_exited:'Audio processing stopped unexpectedly. Press Play in Spotify again. '+RESTART,
+  speaker_layout_unconfigured:'Play is refused because the speaker layout is not set up yet. Apply a configuration for the layout in the device policy first.',
   tuning_policy_invalid:'Play is refused because the tuning policy file on the audio host is unusable. Ask the host administrator to fix it.',
   device_identity_or_dsp_guard_lost:'The audio interface check failed. Make sure the interface is connected and powered, then press Play in Spotify.',
   device_monitor_lost:'The audio interface stopped being monitored. Make sure it is connected and powered, then press Play in Spotify.',
@@ -39,7 +40,7 @@ export const REASON_HINTS={
   scalar_launch_revoked:'The qualification run was cancelled. Restart the audio service to listen again.',
   worker_exit:'The audio service is shutting down. Wait for it to restart, then press Play in Spotify.',
   worker_closed:'The audio service is shutting down. Wait for it to restart, then press Play in Spotify.'};
-const REASON_LINKS={tuning_policy_invalid:TUNING,capture_connect_failed:DIAGNOSTICS,output_start_failed:DIAGNOSTICS,child_start_failed:DIAGNOSTICS,owned_child_exited:DIAGNOSTICS};
+const REASON_LINKS={tuning_policy_invalid:TUNING,speaker_layout_unconfigured:TUNING,capture_connect_failed:DIAGNOSTICS,output_start_failed:DIAGNOSTICS,child_start_failed:DIAGNOSTICS,owned_child_exited:DIAGNOSTICS};
 const reasonHint=reason=>Object.hasOwn(REASON_HINTS,reason??'')?REASON_HINTS[reason]:null;
 export function isStandby(status){return status?.device_mode==='standby';}
 // One sentence or two with an action. `sound` marks hints that ask for a Play, where the loudness note belongs.
@@ -56,7 +57,7 @@ export function soundHint(status){
     case 'playing':return status.receiver_volume===0?hint('Playing, but the Spotify volume is 0%. Raise it slowly in Spotify.'):hint('Playing. No sound? Check that your amplifier is on, then raise its volume slowly.');
     case 'paused':return hint('Paused? '+PLAY,true);
     case 'measuring':return hint('A measurement signal is playing, so keep the amplifier low. Press Stop to end it, or Play in Spotify to take over.');
-    case 'waiting_for_play':{const blocked=status.reason==='tuning_policy_invalid';return hint(reasonHint(status.reason)||'Paused? '+PLAY,!blocked,REASON_LINKS[status.reason]||null);}
+    case 'waiting_for_play':{const blocked=['tuning_policy_invalid','speaker_layout_unconfigured'].includes(status.reason);return hint(reasonHint(status.reason)||'Paused? '+PLAY,!blocked,REASON_LINKS[status.reason]||null);}
     default:return hint('Playback readiness is not reported. '+PLAY,true,DIAGNOSTICS);
   }
 }
@@ -73,29 +74,43 @@ export function sourceLabel(status){
 const finite=value=>typeof value==='number'&&Number.isFinite(value);
 const same=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((value,i)=>value===b[i]);
 const db=value=>`${value<0?'−':''}${Math.abs(value)} dB`;
+// Role-based configurations: role -> label, in routing order (garage_audio/audio_config.py LAYOUTS).
+const ROLES={main_left:'Left speaker',main_right:'Right speaker',high_left:'Left tweeter',high_right:'Right tweeter',low_left:'Left woofer',low_right:'Right woofer',sub_1:'Subwoofer 1',sub_2:'Subwoofer 2'};
+const LAYOUT_NAMES={'2.0':'stereo','2.1':'powered-sub-2.1'};
+const TITLES={stereo:'Stereo (2.0) · full range','powered-sub-2.1':'Stereo + powered subwoofer (2.1)','2.2':'Stereo + two subwoofers (2.2)','bi-amp':'Bi-amplified stereo (separate tweeter and woofer outputs)',unconfigured:'Speaker layout not set up · Play is refused'};
 // Loaded configuration while running, else the one accepted for the next Play. Ignored when its
 // outputs disagree with the live status, so a stale read never labels the wrong sockets.
 function currentConfiguration(status,state){
   if(!state||state.configuration_readback_available===false)return null;
   const configuration=state.loaded||state.configuration;if(!configuration)return null;
-  const outputs=[configuration.left,configuration.right,...(configuration.sub===null||configuration.sub===undefined?[]:[configuration.sub])];
-  return status.outputs&&!same(outputs,status.outputs)?null:{...configuration,outputs};
+  const roles=configuration.outputs&&typeof configuration.outputs==='object'?Object.keys(ROLES).filter(role=>Object.hasOwn(configuration.outputs,role)):null;
+  const outputs=roles?roles.map(role=>configuration.outputs[role]):[configuration.left,configuration.right,...(configuration.sub===null||configuration.sub===undefined?[]:[configuration.sub])];
+  const layout=Object.hasOwn(LAYOUT_NAMES,configuration.layout)?LAYOUT_NAMES[configuration.layout]:configuration.layout;
+  return status.outputs&&!same(outputs,status.outputs)?null:{...configuration,layout,outputs,roles};
 }
 export function topology(status,state=null){
   if(!status)return {layout:'unknown',title:'Speaker layout not reported',rows:[]};
   if(isStandby(status))return {layout:'standby',title:'Discovery-only standby · no speaker output is open',rows:[]};
   const configuration=currentConfiguration(status,state),outputs=status.outputs||configuration?.outputs||[];
-  const layout=configuration?.layout||(outputs.length===3?'powered-sub-2.1':outputs.length===2?'stereo':'unknown');
+  // A placeholder configuration (bi-amp before its first setup) says nothing true about the wiring.
+  const layout=state?.configuration_required===true&&!state.loaded?'unconfigured':configuration?.layout||(outputs.length===3?'powered-sub-2.1':outputs.length===2?'stereo':'unknown');
   const rows=[['Device',status.device_mode==='file'?'Virtual file output · no speakers connected':status.device_mode==='hardware'?'Audio interface':'Not reported']];
-  if(outputs.length>=2)rows.push(['Left speaker',`Output ${outputs[0]}`],['Right speaker',`Output ${outputs[1]}`]);
-  if(layout==='powered-sub-2.1'){
+  if(layout==='unconfigured'){if(state.policy_layout)rows.push(['Layout in the device policy',String(state.policy_layout)]);}
+  // Four sockets without their roles may include tweeters: list them, never guess which is which.
+  else if(outputs.length===4)rows.push(...(configuration?.roles?configuration.roles.map((role,i)=>[ROLES[role],`Output ${outputs[i]}`]):[['Outputs in use',outputs.join(', ')]]));
+  else if(outputs.length>=2)rows.push(['Left speaker',`Output ${outputs[0]}`],['Right speaker',`Output ${outputs[1]}`]);
+  if(layout==='bi-amp'){
+    const split=configuration.crossover;
+    if(finite(split?.tweeter_highpass_hz))rows.push(['Crossover',`Tweeters above ${split.tweeter_highpass_hz} Hz · woofers below ${split.woofer_lowpass_hz??split.tweeter_highpass_hz} Hz`]);
+  }
+  if(layout==='powered-sub-2.1'||layout==='2.2'){
     if(outputs.length===3)rows.push(['Subwoofer',`Output ${outputs[2]}`]);
     const split=configuration?.crossover;
     rows.push(['Crossover',split?`Speakers above ${split.mains_highpass_hz} Hz · subwoofer below ${split.sub_lowpass_hz} Hz`:finite(configuration?.crossover_hz)?`${configuration.crossover_hz} Hz`:'Not reported']);
   }
   const headroom=finite(status.headroom_db)?status.headroom_db:configuration?.headroom_db;
   if(finite(headroom))rows.push(['Headroom',db(headroom)]);
-  return {layout,title:layout==='stereo'?'Stereo (2.0) · full range':layout==='powered-sub-2.1'?'Stereo + powered subwoofer (2.1)':'Speaker layout not reported',rows};
+  return {layout,title:Object.hasOwn(TITLES,layout)?TITLES[layout]:'Speaker layout not reported',rows};
 }
 export function wiringSummary(status,state=null){
   const view=topology(status,state),outputs=view.rows.filter(([,value])=>/^Output \d+$/.test(value)).map(([label,value])=>`${label.toLowerCase()} on ${value.toLowerCase()}`);
