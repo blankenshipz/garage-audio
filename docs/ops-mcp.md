@@ -426,6 +426,7 @@ defaults to `auto`, which means restart if the unit is active, otherwise start.
 | `ready` | allowed. The plan notes that a restart interrupts current playback |
 | `starting`, or unit activating/deactivating/reloading | refused unless `force=true` |
 | `backoff` | refused unless `force=true`. The supervisor is already retrying, and a restart resets its bounded retry accounting |
+| `waiting_for_dhcp` | refused unless `force=true`. The supervisor has no DHCP lease (check the router/DHCP server) and retries by itself without a count limit; a restart leaves the DHCP-outage mode, so later lease failures fall back to the bounded retries |
 | `terminal` / `exhausted` | refused unless `force=true`. The supervisor stopped retrying on purpose; the refusal includes the recorded explanation and guidance. Find and fix the cause first, then use `force=true` |
 | unknown / unavailable | allowed. The service-manager state is the only evidence |
 
@@ -470,7 +471,7 @@ in `state_dir`.
 | `dsp_restore_backup` | write | Legacy only (`dsp` record). Restore a backup (validated and backed up) |
 | `room_import_measurement` | local | Import a REW text frequency-response export |
 | `room_list_measurements` | read | Measurement history |
-| `room_compare_to_target` | read | Deviation from a target curve |
+| `room_compare_to_target` | read | Deviation from a target curve, with the absolute target and measured curves for a plot |
 | `room_propose_peq` | local | Cut-biased PEQ proposal. Worker mode: cut-only, at most 6 filters, −12 to 0 dB |
 | `room_propose_alignment` | local | Mains and sub delay and level alignment |
 | `room_preview_yaml` | read | CamillaDSP YAML fragment for a proposal |
@@ -493,7 +494,7 @@ in `state_dir`.
 | `measure_level_check` | measure | Stepwise level check with a short tone (audible; needs a `measure` approval record) |
 | `measure_sweep` | measure | Log-sweep measurement of one channel (audible; needs a `measure` approval record). `bypass_correction` defaults to `true` (fitting); `false` verifies |
 | `measure_abort` | stop | Stop the running measurement (only this server's children) |
-| `measure_get` | read | A stored measurement with files and optional re-smoothing |
+| `measure_get` | read | A stored measurement with decay times, distortion, plot metadata and files |
 | `measure_average` | local | Power or vector average of stored measurements |
 | `measure_session_start` | local | Start a guided measurement session (plan + state machine) |
 | `measure_session_status` | read | Session progress and the exact next step |

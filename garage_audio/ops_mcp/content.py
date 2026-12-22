@@ -55,7 +55,9 @@ PROMPTS = {
         'text': (
             'Diagnose the garage audio stack. Symptom: {symptom}.\n'
             '1. Call diagnose and read its findings and next_steps.\n'
-            '2. If the owner state is backoff, wait: the supervisor retries by itself. If terminal or exhausted, read '
+            '2. If the owner state is backoff, wait: the supervisor retries by itself. If waiting_for_dhcp, also wait: '
+            'the owner retries by itself until it gets a lease; check the router/DHCP server and do not restart. '
+            'If terminal or exhausted, read '
             'get_recent_logs (errors_only=true) for the owner and explain the cause before any restart (a restart '
             'there needs force=true and should follow a fix).\n'
             '3. Check dsp_get_levels for signal and clipping, and ma_list_players for the player state and volume.\n'

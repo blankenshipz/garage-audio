@@ -121,8 +121,8 @@ TOOLS = [
          obj({'action': {'type': 'string', 'enum': ['auto', 'start', 'restart']}, 'force': {'type': 'boolean'}}),
          lambda ctx, a: recovery.plan(ctx, a.get('action', 'auto'), a.get('force', False))),
     Tool('recover_audio_stack', WRITE, "Start or restart the owner unit through the service manager (the supervisor's "
-         'sanctioned recovery path; never touches containers). Refused during backoff/starting, an in-progress '
-         'job or terminal/exhausted (fix the cause first) unless force=true; rate-limited even with force.',
+         'sanctioned recovery path; never touches containers). Refused during backoff/waiting_for_dhcp/starting, '
+         'an in-progress job or terminal/exhausted (fix the cause first) unless force=true; rate-limited even with force.',
          obj({'action': {'type': 'string', 'enum': ['auto', 'start', 'restart']}, 'force': {'type': 'boolean'}}),
          recovery.recover),
     # 3 Music Assistant --------------------------------------------------------------
@@ -312,7 +312,8 @@ TOOLS = [
               'url': {'type': 'string', 'minLength': 9, 'maxLength': 2048, 'pattern': r'^https://\S+$'},
               'activate': {'type': 'boolean'}}, ['model']), measure_cal.fetch),
     Tool('measure_get', READ, 'One stored measurement: settings, timing (source/confidence), quality, octave '
-         'summary, exported files (.frd, REW .txt, impulse WAV); include_points for the full curve.',
+         'summary, decay times and harmonic distortion (built-in sweeps), plot metadata, exported files (.frd, '
+         'REW .txt, impulse WAV); include_points for the full curve.',
          obj({'measurement_id': ID, 'include_points': {'type': 'boolean'}}, ['measurement_id']),
          measure.get_measurement),
     Tool('measure_noise_check', MEASURE, 'Record ~3 s of background noise from the measurement mic (plays nothing) '
@@ -335,9 +336,10 @@ TOOLS = [
               'calibration_id': ID}, ['channel']),
          measure_session.level_check_tool),
     Tool('measure_sweep', MEASURE, 'AUDIBLE: one log sweep on one channel through the stack (CamillaDSP limits '
-         'apply), analysed (response, phase, group delay, arrival time, SNR, clipping), quality-checked and stored '
-         'with REW-importable exports. Level is limited to the level-check result. Tell the user first. Consent '
-         'is a human approval record, not an argument (approval_required names the command). Worker mode: the '
+         'apply), analysed (response, phase, group delay, arrival time, SNR, clipping, decay times, harmonic '
+         'distortion), quality-checked and stored with REW-importable exports. '
+         'Level is limited to the level-check result. Tell the user first. Consent is a human '
+         'approval record, not an argument (approval_required names the command). Worker mode: the '
          'device worker plays the sweep; bypass_correction=true (default) measures without the correction '
          'filters and is the only valid basis for a new correction, false measures the corrected system for '
          'verification. A usb_calibrated microphone is refused with calibration_required without the '
