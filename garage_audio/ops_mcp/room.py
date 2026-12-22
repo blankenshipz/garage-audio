@@ -360,18 +360,34 @@ def _kind(channel):
     return 'sub' if channel == 'sub' else 'main'
 
 
+COMPARE_GRID_PER_OCTAVE = 12
+
+
+def describe_target(target):
+    """(name, description) of a target curve, derived from its parameters."""
+    names, parts = [], []
+    if target['tilt_db_per_octave']:
+        names.append('tilt')
+        parts.append(f'{target["tilt_db_per_octave"]:+g} dB/octave tilt around 1 kHz')
+    if target['bass_shelf_db']:
+        names.append('bass_shelf')
+        parts.append(f'{target["bass_shelf_db"]:+g} dB bass shelf, half gain at {target["bass_shelf_hz"]:g} Hz')
+    return '+'.join(names) or 'flat', ' and '.join(parts) or 'flat'
+
+
 def compare_to_target(ctx, args):
     record = ctx.history.get(args['measurement_id'])
     points = _points(record)
     kind = _kind(record.get('channel'))
     s = _settings(ctx, args, points, kind)
-    grid = log_grid(s['f_lo'], s['f_hi'], 12)
-    measured = smooth(interpolate(points, grid), s['smoothing'], 12)
+    grid = log_grid(s['f_lo'], s['f_hi'], COMPARE_GRID_PER_OCTAVE)
+    measured = smooth(interpolate(points, grid), s['smoothing'], COMPARE_GRID_PER_OCTAVE)
     goal = [target_db(f, **s['target']) for f in grid]
     reference = reference_level(points, s['target'], kind)
     offset = reference['level_db']
     deviation = [round(m - g - offset, 2) for m, g in zip(measured, goal)]
     worst = sorted(range(len(grid)), key=lambda i: -abs(deviation[i]))[:5]
+    name, description = describe_target(s['target'])
     return {'measurement_id': args['measurement_id'], 'channel': record.get('channel'),
             'range_hz': [round(s['f_lo'], 1), round(s['f_hi'], 1)], 'target': s['target'],
             'range_clipped': s['range_clipped'],
@@ -379,6 +395,12 @@ def compare_to_target(ctx, args):
             'reference_band_hz': reference['band_hz'], 'rms_deviation_db': round(rms(deviation), 2),
             'largest_deviations': [{'freq_hz': round(grid[i], 1), 'deviation_db': deviation[i]} for i in sorted(worst)],
             'curve': [{'freq_hz': round(f, 1), 'deviation_db': d} for f, d in zip(grid, deviation)],
+            # Absolute curves for a plot, in the units of the stored measurement: deviation = measured - target.
+            'target_name': name, 'target_description': description,
+            'target_curve': [{'freq_hz': round(f, 1), 'target_db': round(offset + g, 2)} for f, g in zip(grid, goal)],
+            'measured_curve': [{'freq_hz': round(f, 1), 'measured_db': round(m, 2)} for f, m in zip(grid, measured)],
+            'curve_units': record.get('units') or 'dB, relative (level reference of the source)',
+            'smoothing_octaves': s['smoothing'], 'grid_points_per_octave': COMPARE_GRID_PER_OCTAVE,
             'note': 'Positive deviation = louder than target (cut candidates); negative = dips (often room nulls '
                     'that EQ cannot fix). 0 dB is the passband level (reference_method), not the median of this '
                     "range; range_clipped marks an edge moved inward to stay out of the speaker's roll-off."}

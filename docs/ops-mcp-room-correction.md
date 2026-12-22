@@ -97,6 +97,13 @@ with `measurement_range`.
 * Negative deviation means a dip. Dips are often room nulls (cancellation) that EQ
   cannot fix. Boosting them wastes amplifier headroom and can stress drivers.
 
+**Plotting the comparison.** Besides the deviation (`curve`), the result has the absolute curves on
+the same grid (`grid_points_per_octave`: 12): `target_curve` (`target_db` = `reference_offset_db` +
+the target shape) and `measured_curve` (`measured_db`, smoothed by `smoothing_octaves`), both in
+`curve_units`. Measured minus target is the deviation. `target_name` is `flat`, `tilt`,
+`bass_shelf` or `tilt+bass_shelf`, and `target_description` gives the values. `reference_method`
+says how the target was placed on the measurement; the measured curve itself is not shifted.
+
 ## 4. Propose PEQ (cut-biased)
 
 `room_propose_peq` with `measurement_id`, and optionally `max_filters`,

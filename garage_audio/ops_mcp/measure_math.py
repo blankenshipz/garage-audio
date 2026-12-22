@@ -8,7 +8,8 @@ Method (Farina): an exponential (log) sine sweep is played, the recording is con
 with the time-reversed sweep weighted by a 6 dB/octave envelope (the inverse filter).
 The linear impulse response appears at a fixed index after the recording position of
 the sweep; harmonic distortion products land *before* it and are excluded by the peak
-search window. The frequency response is the FFT of the windowed impulse response,
+search window; ``harmonic_distortion`` reads them there.
+The frequency response is the FFT of the windowed impulse response,
 divided by the response of the method itself (sweep deconvolved with its own inverse)
 so band-edge ripple from fades does not appear as a speaker/room feature.
 """
@@ -25,6 +26,12 @@ PRE_WINDOW_MS = 50.0  # keeps the band-limited pre-ringing at 20-30 Hz (10 ms co
 GRID_PER_OCTAVE = 48
 OCTAVE_CENTRES = (16.0, 31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0)
 MAX_LATENCY_S = 1.0   # search window for an impulse peak after the expected position
+DECAY_MAX_S = 4.0          # longest stretch after the peak used for decay times
+DECAY_HEADROOM_DB = 10.0   # a decay fit must end this far above the band's noise (ISO 3382)
+DECAY_MIN_BT = 8.0         # bandwidth x decay time below which the octave filter itself shapes the decay
+DECAY_FILTER_PAD_S = 0.5
+THD_BAND_HZ = (100.0, 1000.0)   # summary band for distortion
+THD_NOISE_MARGIN_DB = 6.0       # a harmonic counts only this far above the noise in its window
 REF_SEARCH_S = 0.2    # reference-chirp peak search half-width around the main arrival (~68 m)
 
 
@@ -310,6 +317,194 @@ def sweep_snr(mic, rate, f1, f2, seconds, sweep_start, noise_slice):
     return out
 
 
+# ---- decay times ----------------------------------------------------------------------------
+def octave_band_filter(x, rate, centre):
+    """Zero-phase octave band-pass (FFT, third-order Butterworth magnitude, zero-padded: no wrap-around)."""
+    nfft = _nfft(len(x) + int(DECAY_FILTER_PAD_S * rate))
+    freqs = np.fft.rfftfreq(nfft, 1.0 / rate)
+    detune = math.sqrt(2.0) * (freqs / centre - centre / np.maximum(freqs, 1e-6))  # +-1 at the band edges
+    gain = 1.0 / np.sqrt(1.0 + np.minimum(np.abs(detune), 1e6) ** 6)
+    return np.fft.irfft(np.fft.rfft(x, nfft) * gain, nfft)[:len(x)]
+
+
+def _decay_fit(level_db, rate, top, bottom):
+    """RT60 (s) extrapolated from a straight line through ``level_db`` between ``top`` and ``bottom``, or None."""
+    above, below = np.nonzero(level_db <= top)[0], np.nonzero(level_db <= bottom)[0]
+    if not len(above) or not len(below) or below[0] - above[0] < 8:
+        return None
+    index = np.arange(above[0], below[0] + 1)
+    slope = float(np.polyfit(index / rate, level_db[index], 1)[0])
+    return -60.0 / slope if slope < 0 and math.isfinite(slope) else None
+
+
+def _band_decay(energy, rate, centre):
+    """Decay metrics of one band from its squared response (index 0 = the impulse peak), or None."""
+    block = max(1, int(max(0.005, 1.0 / centre) * rate))
+    count = len(energy) // block
+    if count < 20:
+        return None
+    envelope = energy[:count * block].reshape(count, block).mean(axis=1)
+    top_i = int(np.argmax(envelope))
+    top = float(envelope[top_i])
+    if not top > 0 or not math.isfinite(top):
+        return None
+    noise = max(float(np.mean(envelope[-max(2, count // 10):])), top * 1e-12)
+    spread = 10.0 * math.log10(top / noise)
+    out = {'edt_s': None, 't20_s': None, 't30_s': None, 'decay_range_db': round(spread, 1), 'filter_limited': None}
+    # Knee: where the envelope first comes within 5 dB of the noise. A line through the decay above it is
+    # extended to the noise level (Lundeby); the integration stops there.
+    near = np.nonzero(envelope[top_i:] <= noise * 10.0 ** 0.5)[0]
+    knee = top_i + (int(near[0]) if len(near) else count - top_i)
+    cross, tail = float(knee), 0.0
+    if knee - top_i >= 3:
+        slope, start = np.polyfit(np.arange(top_i, knee), 10.0 * np.log10(np.maximum(envelope[top_i:knee], 1e-300)), 1)
+        if slope < 0:
+            cross = min(max((10.0 * math.log10(noise) - start) / slope, knee), count)
+            tail = noise * block * 10.0 / (math.log(10.0) * -slope)  # energy of the decay beyond the cut
+    stop = max(1, min(count * block, int(cross * block)))
+    remaining = np.cumsum((energy[:stop] - noise)[::-1])[::-1] + tail
+    if not remaining[0] > 0:
+        return out
+    curve = 10.0 * np.log10(np.maximum(remaining / remaining[0], 1e-15))
+    fits = {}
+    for key, upper, lower in (('edt_s', 0.0, -10.0), ('t20_s', -5.0, -25.0), ('t30_s', -5.0, -35.0)):
+        if spread >= -lower + DECAY_HEADROOM_DB:
+            value = _decay_fit(curve, rate, upper, lower)
+            if value is not None:
+                fits[key] = value
+                out[key] = round(value, 3)
+    main = fits.get('t30_s', fits.get('t20_s'))
+    if main is not None:
+        out['filter_limited'] = bool(main * centre / math.sqrt(2.0) < DECAY_MIN_BT)
+    return out
+
+
+def decay_times(ir, peak_index, rate, centres=OCTAVE_CENTRES, *, f1=None, f2=None, end=None):
+    """Schroeder decay times per octave band: {centre: {edt_s, t20_s, t30_s, decay_range_db, filter_limited}}.
+
+    A band is None when it is not completely inside the sweep ``f1``..``f2`` or has no usable data; a
+    single time is None when the band does not decay far enough above its noise (fit depth plus
+    ``DECAY_HEADROOM_DB``). ``end``: index where the recording stops contributing fully (later samples
+    of a deconvolution carry only part of the noise). Never raises on short, silent or noisy input.
+    """
+    out = {str(centre): None for centre in centres}
+    ir = np.asarray(ir, dtype=np.float64)
+    peak_index = int(peak_index)
+    stop = min(len(ir) if end is None else int(end), len(ir), peak_index + int(DECAY_MAX_S * rate))
+    if not 0 <= peak_index < len(ir) or stop - peak_index < int(0.05 * rate):
+        return out
+    pre = min(peak_index, int(PRE_WINDOW_MS * rate / 1000.0))
+    segment = ir[peak_index - pre:stop].copy()
+    if not np.all(np.isfinite(segment)):
+        return out
+    if pre > 1:
+        segment[:pre // 2] *= 0.5 - 0.5 * np.cos(np.pi * np.arange(pre // 2) / (pre // 2))
+    for centre in centres:
+        lo, hi = centre / math.sqrt(2.0), centre * math.sqrt(2.0)
+        if hi > 0.5 * rate or (f1 is not None and lo < f1 / 1.02) or (f2 is not None and hi > f2 * 1.02):
+            continue
+        band = octave_band_filter(segment, rate, centre)[pre:]
+        edge = int(1.5 / centre * rate)  # the cut at the end of the recording rings in the filter
+        out[str(centre)] = _band_decay(band[:max(0, len(band) - edge)] ** 2, rate, centre)
+    return out
+
+
+# ---- harmonic distortion --------------------------------------------------------------------
+def _window_power(ir, centre, before, after, rate, grid):
+    """1/3-octave mean power at each ``grid`` frequency of ir[centre-before:centre+after], tapered, or None."""
+    start, stop = centre - before, centre + after
+    if start < 0 or stop > len(ir):
+        return None
+    segment = ir[start:stop].copy()
+    rise, fall = max(2, before // 2), max(2, after // 4)
+    segment[:rise] *= 0.5 - 0.5 * np.cos(np.pi * np.arange(rise) / rise)
+    segment[-fall:] *= 0.5 + 0.5 * np.cos(np.pi * np.arange(fall) / fall)
+    nfft = max(1 << 16, _nfft(len(segment)))
+    spectrum = np.fft.rfft(segment, nfft)
+    return 10.0 ** (smooth_power(np.fft.rfftfreq(nfft, 1.0 / rate), spectrum, grid, 1.0 / 3.0) / 10.0)
+
+
+def harmonic_distortion(ir, peak_index, rate, f1, f2, seconds, *, method=None, mid_band=THD_BAND_HZ):
+    """H2 and H3 relative to the fundamental, from the harmonic impulses ahead of the linear one.
+
+    ``ir`` must be the full deconvolution of a recording with the ``f1``..``f2`` sweep of ``seconds``.
+    Harmonic n arrives dt_n = seconds * ln(n) / ln(f2/f1) early. After deconvolution its spectrum at n*f
+    is already the level of harmonic n of an excitation at f, so H_n(f) = |IR_n(n*f)| / |IR_1(f)|, with
+    the same window for both so that room decay counts equally. ``method``: (ir, peak index) of the sweep
+    deconvolved with its own inverse; what it leaves ahead of its peak (short sweeps, low bands) then counts
+    as noise instead of distortion. Never raises on short or noisy input: values that cannot be measured
+    are None, with ``h2/h3_floor_percent`` as the smallest value that would have been reported.
+    """
+    result = {'bands': [], 'summary': {'band_hz': None, 'bands_evaluated': 0, 'bands_measured': 0,
+                                       'median_thd_percent': None, 'max_thd_percent': None, 'max_thd_freq_hz': None}}
+    ir = np.asarray(ir, dtype=np.float64)
+    peak_index = int(peak_index)
+    if not (0 <= peak_index < len(ir) and 0 < f1 < f2 and seconds > 0) or not np.all(np.isfinite(ir)):
+        return result
+    guard = 2.0 ** (1.0 / 3.0)            # fades and the method's own residue sit at the band edges
+    low, high = f1 * guard, min(f2, 0.49 * rate) / 2.0 ** (1.0 / 6.0)
+    grid = np.array([1000.0 * 2.0 ** (k / 3.0) for k in range(-20, 15)])
+    grid = grid[(grid >= low) & (grid <= high / 2.0)]
+    if not len(grid):
+        return result
+    rate_const = seconds / math.log(f2 / f1)
+    noise_end = len(ir) - int(math.ceil(seconds * rate))   # later samples see only part of the recording
+    measured = {}
+    for n in (2, 3):
+        ahead = rate_const * math.log(n)
+        before = int(min(0.05, 0.4 * rate_const * math.log((n + 1) / n)) * rate)
+        after = int(min(0.2, 0.75 * rate_const * math.log(n / (n - 1))) * rate)
+        if before < 8 or after < 16:
+            continue
+        harmonic = _window_power(ir, peak_index - int(round(ahead * rate)), before, after, rate, grid * n)
+        linear = _window_power(ir, peak_index, before, after, rate, grid)
+        # Background noise: windows of the same length at the end of the recording, after the room decay.
+        size = before + after
+        first = max(peak_index + int(0.5 * rate), noise_end - 4 * size)
+        noise = [_window_power(ir, start + before, before, after, rate, grid * n)
+                 for start in range(first, noise_end - size + 1, size)]
+        noise = [item for item in noise if item is not None]
+        if harmonic is None or linear is None or not noise:
+            continue
+        linear, floor = np.maximum(linear, 1e-30), np.mean(noise, axis=0)
+        if method is not None:
+            residue = _window_power(method[0], method[1] - int(round(ahead * rate)), before, after, rate, grid * n)
+            if residue is not None:   # it scales with the speaker's response where it lands, at n*f
+                floor = floor + residue * _window_power(ir, peak_index, before, after, rate, grid * n)
+        measured[n] = (harmonic / linear, floor / linear)
+    rows = []
+    for i, freq in enumerate(grid):
+        row, total = {'freq_hz': round(float(freq), 1)}, 0.0
+        for n in (2, 3):
+            ratio = limit = None
+            if n in measured and n * freq <= high:
+                power, floor = (float(values[i]) for values in measured[n])
+                limit = floor * 10.0 ** (THD_NOISE_MARGIN_DB / 10.0)
+                if power > limit:
+                    ratio = power
+                    total += power
+            row[f'h{n}_db'] = None if ratio is None else round(10.0 * math.log10(ratio), 1)
+            row[f'h{n}_percent'] = None if ratio is None else round(100.0 * math.sqrt(ratio), 3)
+            row[f'h{n}_floor_percent'] = None if limit is None else round(100.0 * math.sqrt(limit), 3)
+        row['thd_percent'] = round(100.0 * math.sqrt(total), 3) if total > 0 else None
+        rows.append(row)
+    result['bands'] = rows
+    evaluated = [row for row in rows if row['h2_floor_percent'] is not None or row['h3_floor_percent'] is not None]
+    inside = [row for row in evaluated if mid_band[0] / 1.01 <= row['freq_hz'] <= mid_band[1] * 1.01]
+    if len(inside) < 3:   # a subwoofer or otherwise narrow sweep: use everything it can tell
+        inside = evaluated
+    if inside:
+        known = [row for row in inside if row['thd_percent'] is not None]
+        summary = result['summary']
+        summary.update(band_hz=[inside[0]['freq_hz'], inside[-1]['freq_hz']], bands_evaluated=len(inside),
+                       bands_measured=len(known))
+        if known:
+            worst = max(known, key=lambda row: row['thd_percent'])
+            summary.update(median_thd_percent=round(float(np.median([row['thd_percent'] for row in known])), 3),
+                           max_thd_percent=worst['thd_percent'], max_thd_freq_hz=worst['freq_hz'])
+    return result
+
+
 def analyze_sweep(recording, *, rate, mic_channel, layout, sweep, inverse, f1, f2, seconds, window_ms,
                   smoothing, noise_slice, loop_channel=None, ref=None, identity=None, clip_dbfs=-0.5,
                   max_latency_s=None):
@@ -380,6 +575,10 @@ def analyze_sweep(recording, *, rate, mic_channel, layout, sweep, inverse, f1, f
         'grid': grid, 'magnitude_db': mag_db, 'phase_rad': phase, 'group_delay_ms': group_ms,
         'impulse': ir_window, 'impulse_peak_offset': peak_i - max(0, peak_i - int(0.05 * rate)),
         'timing': timing, 'snr_by_octave_db': snr,
+        # From the full deconvolution: the stored window starts only 50 ms before the peak, after H2 and H3.
+        'decay': decay_times(ir, peak_i, rate, f1=f1, f2=f2, end=len(mic)),
+        'distortion': harmonic_distortion(ir, peak_i, rate, f1, f2, seconds,
+                                          method=(deconvolve(sweep, inverse), n_sweep - 1)),
         'capture': capture_stats(mic), 'clipped_samples': clipped_count(mic, clip_dbfs),
         'noise': {**noise_report(mic[noise_slice], rate, f1, f2), 'short_estimate': short_noise},
     })

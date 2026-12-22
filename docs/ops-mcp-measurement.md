@@ -230,7 +230,7 @@ Without it the server starts and every other tool works; `measure_noise_check`,
 | `measurement.require_owner_ready` | `true` | Refuse unless the owner reports `ready` |
 | `measurement.sweep_seconds`, `.sweep_min_hz`, `.sweep_max_hz` | `6`, `20`, `20000` | Default sweep |
 | `measurement.target_snr_db` / `.min_snr_db` | `35` / `20` | Level-check target; below the minimum a sweep must be redone |
-| `measurement.smoothing` | `1/48` | Stored response smoothing (`none`, `1/1` … `1/48`); `measure_get` can re-smooth |
+| `measurement.smoothing` | `1/48` | Stored response smoothing (`none`, `1/1` … `1/48`); `measure_get` returns the curve as stored (points only with `include_points`) and reports its smoothing in `plot`; it does not re-smooth |
 | `measurement.retention` | `100` | Measurement file sets kept (oldest removed first) |
 | `measurement.limits.*` | see below | Safety limits; can only be tightened |
 | `measurement.rew.url` / `.timeout_seconds` | `null` / `60` | REW API base URL, e.g. `http://127.0.0.1:4735` (no credentials, path or query) |
@@ -340,7 +340,8 @@ structure and hardware protection in place, and start with the DSP main volume l
 * **Outputs:** impulse response (WAV), frequency response with fractional-octave power
   smoothing, phase and group delay, arrival time, noise floor and SNR per octave band,
   capture peak/RMS/clipped samples, a quality verdict (`ok` / `warn` / `redo` with reasons:
-  clipping, no signal, low SNR, no clear impulse (mic disconnected/noise only), DC offset).
+  clipping, no signal, low SNR, no clear impulse (mic disconnected/noise only), DC offset,
+  high distortion), decay times and harmonic distortion (next two sections).
 * **Timing:**
   * With `measurement.loopback` (an output of the interface wired back to an input), the
     arrival time is measured against the loopback channel: **absolute**,
@@ -360,10 +361,71 @@ structure and hardware protection in place, and start with the DSP main volume l
   SPL basis exists (see "UMIK-style workflow").
 * **Files** (per measurement, under `state_dir/measurement-files/<id>/`, directory 0700,
   files 0600, written atomically): `measurement.json` (channel, position, session,
-  calibration, settings, timing, quality, stack state, timestamp), `response.frd`,
+  calibration, settings, timing, quality, decay, distortion, stack state, timestamp), `response.frd`,
   `response-rew.txt` (REW-importable text), `impulse.wav` (mono 32-bit PCM, peak-normalised). The response also
   enters the measurement history, so `room_compare_to_target` and `room_propose_peq` take its
   `measurement_id`. Bounded by `measurement.retention`.
+
+### Decay times (`decay`)
+
+`measure_sweep` and `measure_get` return one entry per octave band (16 Hz to 16 kHz), from
+the backward-integrated (Schroeder) energy of the band-filtered impulse response:
+
+| Field | Meaning |
+|---|---|
+| `t20_s`, `t30_s` | Time for a 60 dB decay, extrapolated from the −5…−25 dB and −5…−35 dB parts |
+| `edt_s` | The same from the first 10 dB: the early decay, closest to what is heard |
+| `decay_range_db` | Band level at the peak above the band's noise |
+| `filter_limited` | `true`: the band is too narrow for a decay this short, so the octave filter shapes the value. Treat it as an upper bound |
+
+A band is `null` when it is not completely inside the sweep. A single time is `null` when the
+decay does not reach 10 dB below the end of its fit range before the noise (EDT needs 20 dB of
+range, T20 35 dB, T30 45 dB). The integration stops where the decay meets the noise.
+
+Limits: this is the decay at one microphone position from one directional speaker, not a
+standard reverberation-time measurement. Below about 100 Hz a small room has a few separate
+modes instead of a diffuse decay, so expect these values to vary by 25 % or more between
+positions; EDT varies most.
+
+### Harmonic distortion (`distortion`)
+
+The sweep separates the 2nd and 3rd harmonic from the linear response: harmonic *n* arrives
+`T·ln(n)/ln(f2/f1)` seconds early. `bands` lists, per 1/3 octave of the **fundamental**
+frequency `freq_hz`, `h2_db`/`h2_percent`, `h3_db`/`h3_percent` (level at 2f or 3f relative to
+the level at f, at the microphone) and `thd_percent` (H2 and H3 combined; higher harmonics are
+not included). `summary` gives the median and maximum THD over 100–1000 Hz, or over whatever
+the sweep covers if that is less than three bands there (a sub), with `band_hz`,
+`bands_evaluated` and `bands_measured`.
+
+* `null` means "not measurable", not "zero". `h2_floor_percent` and `h3_floor_percent` are the
+  smallest values that would have been reported: 6 dB above the background noise plus the residue
+  of the sweep method itself. The median and maximum use only the measured bands. A harmonic above
+  the end of the sweep is `null` with a `null` floor, so the top octave has no H2 and `thd_percent`
+  is H2 alone above a third of the sweep's end.
+* The value covers the whole chain: amplifier, speaker, microphone and interface. It holds for
+  this sweep level only; distortion normally rises with level.
+* The room colours f and its harmonics differently: a null at f raises the percentage, a mode at
+  2f too. Read the median, not a single band. The microphone calibration curve is not applied to
+  these ratios.
+* Short sweeps put the harmonics close together, so in a reverberant room the decay of one
+  reaches into the next. Use 4 s or more when distortion matters.
+
+A median above **5 %** adds the quality warning `high_distortion` (at least three bands and half of
+the evaluated ones must be measured): lower the sweep level, then check the speaker, its amplifier
+and the microphone gain. Ordinary speakers at a sensible level stay around or below 1 % in this
+range, and 5 % usually means overload or a fault. Subwoofers can exceed it at the lowest
+frequencies without being faulty. It never asks for a redo by itself.
+
+REW sweeps, averages, imports, measurements whose files were pruned and older measurements have no
+`decay` or `distortion`.
+
+### Plot metadata (`plot`)
+
+`measure_get` describes the stored curve for anything that draws it; the stored data is unchanged:
+`units` with `units_kind` (always `relative_db`), `estimated_spl` (`offset_db` to add for estimated
+SPL and its `spl_basis`, or `null`), `smoothing` / `smoothing_octaves`, `grid_points_per_octave`
+(48), `freq_range_hz`, `points`, `level_reference` (the curve is not normalised) and
+`calibration_applied` with `calibration_id`. `null` means unknown, e.g. the smoothing of a REW export.
 
 ## Microphone calibration
 
@@ -745,7 +807,7 @@ Design if it is ever built:
 | `measure_level_check` | measure | Stepwise tone level check (audible; needs a human `measure` approval record) |
 | `measure_sweep` | measure | Log-sweep measurement of one channel (audible; needs a human `measure` approval record). `bypass_correction` (default `true`) |
 | `measure_abort` | stop | Stop the running measurement (always enabled) |
-| `measure_get` | read | Stored measurement, files, optional re-smoothing |
+| `measure_get` | read | Stored measurement, decay, distortion, plot metadata, files; `include_points` for the curve |
 | `measure_average` | local | Power/vector average of stored measurements |
 | `measure_session_start` / `_status` / `_confirm_placement` / `_advance` / `_finish` / `_cancel` | local/read | Guided session |
 
@@ -758,6 +820,10 @@ Design if it is ever built:
   modes within 3 % in frequency and 1 dB in level; calibration flattening; exports; narrow
   (two-octave) sweeps; REW backend against a fake (blocking mode restore, cancel on abort and
   deadline, 1-based indices, protocol overrides); behaviour without numpy.
+* `tests/ops_mcp_measure_metrics.py`: decay times of synthetic noise decays with a known RT60
+  (T20/T30 within 20 %; at 63 and 125 Hz the mean of 12 decays), H2/H3 of a known quadratic and
+  cubic nonlinearity (within 1 dB of theory without a room), a linear system that reports none,
+  nulls, storage, the `high_distortion` warning and plot metadata.
 * `tests/ops_mcp_worker.py`: worker mode against a fake worker (preflight without a
   CamillaDSP client, capture sequencing, abort, a failed run discarded, the removed
   confirmation argument rejected by the schema, `approval_required` without a record). No real worker,

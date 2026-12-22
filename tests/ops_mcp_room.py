@@ -79,6 +79,29 @@ class Compare(unittest.TestCase):
         self.assertLess(abs(near(200)), 1.5)
         self.assertEqual(len(result['largest_deviations']), 5)
 
+    def test_absolute_curves_and_plot_metadata(self):
+        h = fakes.Harness(self)
+        mid = imported(h)['measurement_id']
+        cases = (({}, 'flat'), ({'tilt_db_per_octave': -0.5}, 'tilt'), ({'bass_shelf_db': 4.0}, 'bass_shelf'),
+                 ({'tilt_db_per_octave': -0.5, 'bass_shelf_db': 4.0, 'bass_shelf_hz': 80.0}, 'tilt+bass_shelf'))
+        for target, name in cases:
+            with self.subTest(target=name):
+                result = tools.call(h.ctx, 'room_compare_to_target', {
+                    'measurement_id': mid, 'target': target, 'smoothing_octaves': 1 / 3})
+                self.assertEqual(result['target_name'], name)
+                self.assertTrue(result['target_description'])
+                self.assertEqual(result['smoothing_octaves'], 1 / 3)
+                self.assertEqual(result['grid_points_per_octave'], 12)
+                self.assertTrue(result['curve_units'])
+                self.assertEqual(len(result['curve']), len(result['target_curve']))
+                self.assertEqual(len(result['curve']), len(result['measured_curve']))
+                for d, t, m in zip(result['curve'], result['target_curve'], result['measured_curve']):
+                    self.assertEqual({d['freq_hz']}, {t['freq_hz'], m['freq_hz']})
+                    self.assertAlmostEqual(m['measured_db'] - t['target_db'], d['deviation_db'], delta=0.021)
+                    # The grid frequency is rounded in the result, so allow for it here.
+                    self.assertAlmostEqual(t['target_db'], result['reference_offset_db']
+                                           + room.target_db(t['freq_hz'], **result['target']), delta=0.05)
+
     def test_out_of_range_measurement(self):
         h = fakes.Harness(self)
         mid = imported(h, fakes.synthetic_response(f_lo=1000.0))['measurement_id']
