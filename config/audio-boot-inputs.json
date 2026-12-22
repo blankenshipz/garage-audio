@@ -20,7 +20,7 @@
     "config/system/garage-audio-network.service": "ca396c9071ecd129c6a8533d6edef5f699139d371aca056d225d2d63bbea60b6",
     "config/wireplumber-container-bluetooth.lua": "4fe5bf659d48ee903695cea12f2b51c4607be27d5acddccaf1eb8dd58097eb7e",
     "config/wireplumber-container.lua": "7e4a369115cff9e8c2117cc8bea91b1a52609739ef9fc94b0b9698ea02cf8e4d",
-    "docs/audio-boot.md": "dfcc302767120d0e52da8d736771ccd95a8c9afae669d9f4e3b367d0af484562",
+    "docs/audio-boot.md": "5acab1e3b38550ff35547a6d5f3d53f4cbd913daa1f6e58beaef6d9111a49a96",
     "docs/audio-scalar-qualification.md": "1f605e7818b52e42d17d267384d3547c6a51664b7d17aa3d167e75c018093b14",
     "docs/container-audio.md": "4d4a0d278150f9565175a00855f89812286326864196e8949ba82b3bd03ecff5",
     "garage_audio/audio_boot.py": "b3a4a8147d0e737976cb191beb9f18de752dce2025f15f20258ff33978c77b5e",

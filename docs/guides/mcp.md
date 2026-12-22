@@ -44,7 +44,116 @@ ops server: see
 A ready-to-edit client file with both stdio entries is
 [`config/mcp-client.example.json`](../../config/mcp-client.example.json). Its outer
 `mcpServers` object is the convention several MCP clients use, not something this
-repository defines; adapt it to your client.
+repository defines; adapt it to your client. `garage-audio mcp-config` prints the Garage Audio
+entry in the form your client expects.
+
+## Generating a client entry
+
+```sh
+garage-audio mcp-config [--client claude-code|claude-desktop|cursor] [--transport stdio|http]
+```
+
+Without arguments it prints the stdio entry for Claude Code. `garage-audio mcp config` is the
+same command. All options are in [the command's reference](cli.md#mcp-config). It prints JSON
+and changes no file: merge the entry into the client's file yourself.
+
+| Client | File | stdio entry | HTTP entry |
+|---|---|---|---|
+| `claude-code` | `.mcp.json` in your project | `"type": "stdio"`, `command`, `args`, `env` | `"type": "http"`, `url`, `headers` |
+| `claude-desktop` | `claude_desktop_config.json` (Settings, Developer, Edit Config) | `command`, `args`, `env` | Runs the third-party `mcp-remote` package through `npx`, which needs Node.js |
+| `cursor` | `~/.cursor/mcp.json` | `command`, `args`, `env` | `url`, `headers` |
+
+The entries were checked against the code, not by connecting each client. On Windows,
+`"command": "sh"` and a bare `npx` do not work as they are for Claude Desktop.
+
+**stdio.** `garage-audio mcp-config --script /absolute/path/to/garage-audio/scripts/dashboard-mcp`
+prints:
+
+```json
+{
+  "mcpServers": {
+    "garage-audio": {
+      "type": "stdio",
+      "command": "sh",
+      "args": [
+        "/absolute/path/to/garage-audio/scripts/dashboard-mcp"
+      ],
+      "env": {
+        "GARAGE_HOST": "<user>@<audio-host>",
+        "GARAGE_MCP_CONTAINER": "garage-audio-dashboard"
+      }
+    }
+  }
+}
+```
+
+The `claude-desktop` and `cursor` entries are the same without `type`. Fill in the SSH target
+with `--ssh-host`, and pass `--container garage-audio-next-dashboard` for the full stack.
+
+**HTTP.** `garage-audio mcp-config --transport http` prints:
+
+```json
+{
+  "mcpServers": {
+    "garage-audio": {
+      "type": "http",
+      "url": "https://<garage-audio-host>:<port>/mcp",
+      "headers": {
+        "Authorization": "Bearer ${GARAGE_AUDIO_MCP_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+Leave `${GARAGE_AUDIO_MCP_TOKEN}` as it is. A project's `.mcp.json` is normally committed, so the
+token does not belong in it: Claude Code fills the variable in from its own environment. Export
+it in the shell that starts Claude Code, from a private file on that machine:
+
+```sh
+export GARAGE_AUDIO_MCP_TOKEN="$(cat /absolute/path/to/mcp-http-token)"
+```
+
+`cursor` gets the same without `type` and with `Bearer <YOUR_BEARER_TOKEN>` as the value: its
+file is in your home directory, not in a project, so the token goes there. Claude Desktop's file
+is per user too, but only starts local programs, so its entry is a bridge:
+
+```json
+{
+  "mcpServers": {
+    "garage-audio": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://<garage-audio-host>:<port>/mcp",
+        "--header",
+        "Authorization:${AUTH_HEADER}"
+      ],
+      "env": {
+        "AUTH_HEADER": "Bearer <YOUR_BEARER_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+Leave `${AUTH_HEADER}` as it is: the bridge fills it in from `env`. For a plain `http://`
+address that is not loopback, the command adds `--allow-http` to the bridge; the token then
+crosses the network unencrypted, so prefer an SSH tunnel or a TLS proxy.
+
+| Placeholder | Replace with |
+|---|---|
+| `<user>@<audio-host>` | The SSH target, or pass `--ssh-host` |
+| `/absolute/path/to/garage-audio/scripts/dashboard-mcp` | The script in a checkout on the client's machine, or pass `--script`. Run from a checkout, the command fills in its own |
+| `https://<garage-audio-host>:<port>/mcp` | The server's address, or pass `--url`. Through an SSH tunnel: `http://127.0.0.1:8770/mcp` |
+| `<YOUR_BEARER_TOKEN>` | The [HTTP bearer token](#over-http), only in the client's own private file (`claude-desktop`, `cursor`). The command has no option for it |
+
+For the [ops server over HTTP](#ops-mcp-over-http), use
+`--transport http --name garage-audio-ops --url http://127.0.0.1:8766/mcp` and that server's
+token. For Claude Code, if you use both servers over HTTP, give the variable another name in
+one of the entries, because their tokens differ. The command does not print the ops server's
+stdio entry; it is [below](#stdio-client-entry).
 
 ## Garage Audio MCP
 

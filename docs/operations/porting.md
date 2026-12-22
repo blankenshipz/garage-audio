@@ -11,10 +11,10 @@ Read this first:
 * **Nobody has done this port.** Everything below is derived from reading the code. No
   step was executed on a second host, and nothing was run on audio hardware.
 * **The per-install values are configuration.** The USB serial, the macvlan parent
-  interface, the carrier MAC and the install root are read from root-owned files under
+  interface, the carrier MAC, the carrier image and the install root are read from root-owned files under
   `/etc/garage-audio/` and validated by `garage_audio/host_config.py`. Nothing has a
-  default. What is still a code edit: the carrier image id, a different audio interface
-  model, and the fixed uids and gids.
+  default. What is still a code edit: a different audio interface model in a version 1
+  device policy, and the fixed uids and gids.
 * **Search by symbol name, not by line number.** Line numbers move.
 * This page does not print the author's own values. Errors from the validators name the
   key and never echo the value.
@@ -34,7 +34,7 @@ earlier, compiled-in version), [architecture](../design/architecture.md),
 |---|---|---|---|
 | 1 | [Install root and Music Assistant paths](#install-root-and-music-assistant-paths) | `install_root` and `ma_settings` in `/etc/garage-audio/audio-boot.json`; `.env` | Configuration |
 | 2 | [USB serial and the hardware model](#usb-serial-and-the-hardware-model) | `identity.serial` in `/etc/garage-audio/docker-device.json`; model in `garage_audio/audio_device.py` | Configuration |
-| 3 | [Network: parent interface, carrier MAC, carrier image](#network-parent-interface-carrier-mac-carrier-image) | `parent_interface` and `carrier_mac` in `/etc/garage-audio/audio-boot.json`; `IMAGE` in `garage_audio/audio_network.py` | Interface and MAC: configuration. Carrier image: code edit |
+| 3 | [Network: parent interface, carrier MAC, carrier image](#network-parent-interface-carrier-mac-carrier-image) | `parent_interface`, `carrier_mac` and `carrier_image` in `/etc/garage-audio/audio-boot.json` | Configuration |
 | 4 | [Fixed uids and gids 1000 to 1003](#fixed-uids-and-gids-1000-to-1003) | Compose files, `Dockerfile.audio`, several modules | Host preparation; not parametrised |
 | 5 | [Images: build and pin](#images-build-and-pin) | `Dockerfile.*`, `/etc/garage-audio/audio-boot.json` | Procedure |
 | 6 | [amd64 only](#amd64-only) | `Dockerfile.dashboard`, `vendor/dsp/` | Not portable without new vendored binaries |
@@ -50,10 +50,11 @@ as the owner, needs no network and no Docker, and never prints values.
 ## The boot configuration at a glance
 
 `/etc/garage-audio/audio-boot.json` is root-owned, mode 0600, strict JSON (duplicate keys
-and `NaN`/`Infinity`, including overflowing literals such as `1e999`, are refused) and has **exactly** ten keys
+and `NaN`/`Infinity`, including overflowing literals such as `1e999`, are refused) and has **exactly** eleven required keys
 (`host_config.BOOT_KEYS`): `project`, `compose`, `environment`, `images`, `hook`,
 `receiver_binary_sha256`, `ma_settings`, `install_root`, `parent_interface`,
-`carrier_mac`. Start from
+`carrier_mac`, `carrier_image`. One more key is optional: `ma_enrollment`, `"disabled"`
+(the default) or `"enabled"`. Start from
 [`config/audio-boot.example.json`](../../config/audio-boot.example.json); its placeholder
 values are all rejected, so a copied example cannot start the owner by accident.
 
@@ -119,10 +120,12 @@ loader, same checks) and substitutes `install_root` + `/state/ma-enrollment` for
 (`garage_audio.ma_enrollment_installer`) requires `--root` and checks it with
 `validate_enrollment_root`: `enrollment_root: must be <install_root>/state/ma-enrollment`.
 
-Why this matters even if you do not want the enrollment UI: `scripts/audio-lifecycle.py`
-writes `/etc/garage-audio/ma-enrollment/network-endpoint.json` and runs
-`systemctl start garage-ma-enrollment-admission.service` with `check=True` in every
-generation. See [install, known gaps](install.md#known-gaps).
+You need this only if the boot configuration has `"ma_enrollment": "enabled"`. Then
+`scripts/audio-lifecycle.py` writes `/etc/garage-audio/ma-enrollment/network-endpoint.json`
+and starts `garage-ma-enrollment-admission.service` once per generation. That unit is
+`config/system/garage-ma-enrollment-admission.service`; you render and install it by hand
+([install, step 8](install.md#8-owner-unit-and-drop-ins)). When the key is absent or
+`"disabled"`, the owner touches neither.
 
 The enrollment installer and the admission builder accept only
 `http://music-assistant:8095` or `http://<private IPv4>:8095` as the Music Assistant
@@ -260,9 +263,9 @@ needs a 48 kHz policy. The worker always runs as uid 1002.
 
 ## Network: parent interface, carrier MAC, carrier image
 
-`Carrier.start(hook, link)` in `garage_audio/audio_network.py` receives
-`(parent_interface, carrier_mac)` from `host_config.carrier_link` and validates both
-before any container or link exists. It then creates the macvlan with
+`Carrier.start(hook, link, image)` in `garage_audio/audio_network.py` receives
+`(parent_interface, carrier_mac)` from `host_config.carrier_link` and the image from
+`host_config.carrier_image`, and validates all three before any container or link exists. It then creates the macvlan with
 `ip link add link <parent_interface> name ga-lan netns <pid> address <carrier_mac> type
 macvlan mode bridge`.
 
@@ -308,25 +311,30 @@ capture filter. If you make a DHCP reservation for the carrier (advice, untested
 [troubleshooting](../guides/troubleshooting.md#the-address-changed-dhcp)), this is the
 address to reserve. Keep it stable: changing it gives the carrier a new lease.
 
-### Carrier image (still a code edit)
+### Carrier image
 
-The constant `IMAGE` in `garage_audio/audio_network.py` is a local Docker image id (`sha256:` plus 64 hexadecimal digits).
-`Carrier.own` passes it to `docker create` for the carrier container, which only runs
-`sleep infinity` with `--network none`, read-only, all capabilities dropped.
+`carrier_image` in `/etc/garage-audio/audio-boot.json` (`validate_carrier_image`) names the
+image of the carrier container, which only runs `sleep infinity` with `--network none`,
+read-only, all capabilities dropped (`Carrier.own`). It takes one of two forms:
 
-An image id is only meaningful on the machine where that image was built or loaded. The
-id in the source refers to an earlier audio image on the author's host
-(`config/audio-boot-inputs.json` calls it `base_audio_image`). **On any other machine
-`docker create` will fail** because the image does not exist.
+* a local image id: `sha256:` plus 64 lower-case hexadecimal digits;
+* a registry reference pinned by digest: `<repository>@sha256:<64 hexadecimal digits>`.
 
-**To port:** build your images ([install, step 2](install.md#2-build-the-three-images)),
-then set `IMAGE` to the id of an image that exists locally and contains `sleep`. Using
-your own audio image is the obvious choice, but that is an inference: the repository
-does not say which properties the carrier image must have beyond what `Carrier.own`
-uses. The same id also appears in `config/audio-boot-inputs.json`,
-`config/audio-runtime.lock.json` and `scripts/audio-runtime-inventory.py`, where it
-describes the author's cached build (item 8); those do not need to match for the owner to
-run.
+| Failure | Message |
+|---|---|
+| Not a string | `carrier_image: string required (see docs/operations/host-config-migration.md)` |
+| A tag, with or without a digest, or another shape | `carrier_image: sha256:<64 lowercase hex> or <repository>@sha256:<64 lowercase hex> required; a tag is not a pin` |
+| All zeros, or a placeholder repository name | `carrier_image: placeholder value; set the real carrier image` |
+| Longer than any valid reference | `carrier_image: bounded image reference required` |
+| Valid, but not on this host | `carrier image not present locally; build or load the configured carrier_image first` |
+
+The last check (`Carrier.require_local_image`) runs before any container, namespace or link
+exists. The owner never pulls, so build, load or pull the image first.
+
+**To port:** build your images ([install, step 2](install.md#2-build-the-three-images)) and
+use the id of one that contains `sleep`. Your own audio image is the obvious choice, but
+that is an inference: the repository does not say which properties the carrier image must
+have beyond what `Carrier.own` uses.
 
 The DHCP client, `tcpdump` and `nft` are **host** binaries run with `nsenter` inside the
 carrier's namespace. They do not come from the carrier image.
@@ -390,7 +398,8 @@ The pinning rule is:
    * `DASHBOARD_IMAGE`, `AUDIO_IMAGE` and `MA_PATCHED_IMAGE` in the frozen environment
      file, because `Boot.create` compares each role's resolved `image` with the boot
      configuration and raises `role image/restart differs from frozen plan` otherwise;
-   * `IMAGE` in `audio_network.py`, if you use your audio image as the carrier image.
+   * `carrier_image` in the boot configuration, if you use your audio image as the carrier
+     image.
 4. Any rebuild produces a new id. Update all three, recompute the sha256 of the
    environment file in the boot configuration, and restart the owner.
 
@@ -430,7 +439,7 @@ sha256sum config/audio-boot-inputs.json            # the value you pass to the i
 
 CI runs `--check`, so the manifest in the repository matches the tree at every commit.
 Pinning per-install values in configuration means a normal port edits **none** of the
-listed files. If you do change one (the carrier `IMAGE`, a different interface model),
+listed files. If you do change one (for example for a different interface model),
 run `--write`, review the diff, and pass the new manifest sha256 to the installer. Treat
 the manifest as what it is meant to be: a statement, by you, of exactly which bytes you
 reviewed. The top-level keys `base_audio_image` and `base_ma_image` are not read by the

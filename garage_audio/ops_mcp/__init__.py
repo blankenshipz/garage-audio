@@ -7,5 +7,6 @@ operator can switch writes, playback or measurement off, or require approval, in
 The speaker-safety limits in ``safety`` hold with any configuration.
 """
 
-VERSION = '0.1.0'
+from .. import __version__ as VERSION
+
 SERVER_NAME = 'garage-audio-ops'

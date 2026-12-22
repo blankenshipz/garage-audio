@@ -24,6 +24,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPCookieProcessor, ProxyHandler
 
+from . import __version__
 from .agent_runtime import RUN_SECONDS
 from .capability_registry import BOUNDS, PLAY_CAP_SECONDS, REGISTRY, CapabilityError, obj
 from .control_bridge import ControlBridge
@@ -278,7 +279,10 @@ def fast_mcp(name, instructions, list_tools, call_tool, **settings):
             return types.CallToolResult(content=[types.TextContent(type='text', text=json.dumps(envelope, indent=2))],
                                         structuredContent=envelope, isError=envelope.get('ok') is not True)
 
-    return RegistryMCP(name, instructions=instructions, **settings)
+    server = RegistryMCP(name, instructions=instructions, **settings)
+    # FastMCP takes no version argument; without this, clients are told the SDK's version as ours.
+    server._mcp_server.version = __version__
+    return server
 
 
 def build_server(tools=None, **settings):

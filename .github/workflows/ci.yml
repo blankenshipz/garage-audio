@@ -102,6 +102,7 @@ jobs:
             tests/calibration_lifecycle.py
             tests/calibration_lifecycle_transport.py
             tests/measurement_hardware.py
+            tests/version_consistency.py
           )
           unset GARAGE_TEST_HOST GARAGE_TEST_REMOTE_STATE GARAGE_TEST_LAN_IP GARAGE_MA_STATE_DIR \
             GARAGE_BROWSER_EXECUTABLE GARAGE_REMOTE_ROOT GARAGE_HOST

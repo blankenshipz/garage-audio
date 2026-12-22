@@ -2,7 +2,7 @@
 
 Notable changes to Garage Audio. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are the ones in
-`pyproject.toml` and the Git tags.
+`garage_audio/_version.py` and the Git tags.
 
 This file was first written after 0.1.0 was tagged. The 0.1.0 entry is reconstructed from
 the Git history and the three merged pull requests; it summarises rather than lists every
@@ -171,14 +171,14 @@ server with direct control" above.
 
 ### Breaking: redeploying an existing host
 
-- `/etc/garage-audio/audio-boot.json` now has exactly ten keys. Three are new and
-  required: `install_root`, `parent_interface` and `carrier_mac`; `ma_settings` must equal
-  `install_root` + `/state/ma/settings.json`. The new code refuses a seven-key file and the
-  old code refuses a ten-key one. A running host is unaffected until it is redeployed.
+- `/etc/garage-audio/audio-boot.json` now has eleven required keys. Four are new:
+  `install_root`, `parent_interface`, `carrier_mac` and `carrier_image`; `ma_settings` must
+  equal `install_root` + `/state/ma/settings.json`. The new code refuses a seven-key file and
+  the old code refuses the new one. A running host is unaffected until it is redeployed.
   Follow the ordered sequence in
   [host configuration migration](docs/operations/host-config-migration.md): stop the
   owner, install the new release (and the network helper, if you refresh it), install the
-  ten-key file, run `check-host-config --installed`, then start. Keep the seven-key file
+  new file, run `check-host-config --installed`, then start. Keep the seven-key file
   and the previous helper for rollback. Leave the installed enrollment bootstrap and unit
   alone; replacing them is optional and documented separately. Rebuild the audio image.
 - `scripts/bootstrap-container-audio.py` requires `--serial SERIAL` or `--policy PATH`.
@@ -312,6 +312,13 @@ server with direct control" above.
 - [Host configuration migration](docs/operations/host-config-migration.md) guide.
 - `tests/host_config_pins.py`: synthetic tests for the validators, the boot schema, the
   device policy, the manifest generator, the checker and the enrollment endpoint check.
+- `config/system/garage-ma-enrollment-admission.service`: the enrollment admission unit the
+  owner starts is now in the repository. It must be rendered and installed by hand
+  ([install, step 8](docs/operations/install.md#8-owner-unit-and-drop-ins)).
+- `garage-audio mcp-config` (also `garage-audio mcp config`) prints the MCP client entry for
+  Claude Code, Claude Desktop or Cursor, over stdio or HTTP. It writes no file and never takes
+  a token. See [connecting MCP clients](docs/guides/mcp.md#generating-a-client-entry).
+- `system_status`, the ops MCP status and the MCP servers now report the Garage Audio version.
 
 ### Changed
 
@@ -369,7 +376,7 @@ server with direct control" above.
   - `scripts/dashboard-stage` requires `garage_audio/host_config.py`;
     `tests/compose.audio-source.yaml` mounts it beside `audio_device.py`.
   - The host-configuration migration guide now has an ordered
-    stop / install release / install ten-key boot config / verify / start sequence, a
+    stop / install release / install new boot config / verify / start sequence, a
     matching rollback, and a separate optional procedure for replacing the enrollment
     bootstrap (not part of the supported redeploy).
 - The Music Assistant endpoint accepted by the enrollment installer and admission builder
@@ -393,18 +400,23 @@ server with direct control" above.
   and enrollment overlays.
 - `scripts/publication-check.py` and `MANIFEST.in` include the four new root-level
   community files and Markdown under `.github/`.
+- **The carrier image is `carrier_image` in the boot configuration**, no longer a literal in
+  the source: a local image id or a registry reference pinned by digest. The owner refuses to
+  start if the image is absent and never pulls it.
+- **Enrollment is opt-in.** The owner starts the enrollment units only when the boot
+  configuration has `"ma_enrollment": "enabled"`; it used to do so in every generation. A host
+  that uses enrollment must add the key.
+- The owner's count of three retries resets after a generation has stayed ready for 6 hours.
+  It used to last for the whole owner invocation.
+- The version is defined once, in `garage_audio/_version.py`; `pyproject.toml` reads it.
 
 ### Known issues
 
 Documented in the [install procedure](docs/operations/install.md#known-gaps):
 
-- The carrier image id (`IMAGE` in `garage_audio/audio_network.py`) is still a literal in
-  the source.
 - How `garage_audio` becomes importable for the guard (`python -m
   garage_audio.audio_network`) and for `audio-lifecycle.py` in a release directory is
   not settled: neither unit sets `WorkingDirectory` or `PYTHONPATH`.
-- `scripts/audio-lifecycle.py` starts a systemd unit,
-  `garage-ma-enrollment-admission.service`, that is not in the repository.
 - No images are published. CI does not run the Python tests and does not build
   `Dockerfile.audio` or `Dockerfile.ma`.
 

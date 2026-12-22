@@ -55,6 +55,8 @@ TESTS = (
     'ops_mcp_measure_metrics.py',  # most of it is skipped without numpy; CI also runs it with numpy
     'cli_doctor.py',
     'cli_init.py',
+    'version_consistency.py',
+    'cli_mcp_config.py',
 )
 # Variables that switch the live checks on. Never pass them through.
 LIVE_VARIABLES = ('GARAGE_TEST_HOST', 'GARAGE_TEST_REMOTE_STATE', 'GARAGE_TEST_LAN_IP',
