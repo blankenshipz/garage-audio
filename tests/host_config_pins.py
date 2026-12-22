@@ -9,6 +9,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import stat
@@ -28,6 +29,8 @@ SERIAL = 'SYNTHETIC0001'
 NIC = 'synth0'
 MAC = '02:00:00:00:00:01'
 INSTALL = '/srv/garage-audio-fixture'
+IMAGE = 'sha256:' + 'c' * 64
+REGISTRY_IMAGE = 'registry.example/garage/audio@sha256:' + 'd' * 64
 
 
 def boot_config(**changes):
@@ -40,6 +43,7 @@ def boot_config(**changes):
         'ma_settings': INSTALL + '/state/ma/settings.json',
         'parent_interface': NIC,
         'carrier_mac': MAC,
+        'carrier_image': IMAGE,
         'receiver_binary_sha256': 'a' * 64,
         'images': {role: 'sha256:' + 'b' * 64 for role in audio_boot.ROLES},
     }
@@ -103,6 +107,59 @@ class InterfaceTests(unittest.TestCase):
         for value in bad:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 hc.validate_interface(value)
+
+
+class CarrierImageTests(unittest.TestCase):
+    def test_valid_local_id_or_registry_digest(self):
+        for value in (IMAGE, REGISTRY_IMAGE, 'audio@sha256:' + '1' * 64,
+                      'localhost:5000/garage/audio-base@sha256:' + '0' * 63 + '1'):
+            with self.subTest(value=value):
+                self.assertEqual(hc.validate_carrier_image(value), value)
+                self.assertEqual(hc.carrier_image(boot_config(carrier_image=value)), value)
+                self.assertEqual(hc.boot_pins(boot_config(carrier_image=value))['carrier_image'], value)
+
+    def test_invalid_without_echo(self):
+        digest = 'c' * 64
+        bad = NOT_STRINGS + [
+            '', digest, 'sha256:', 'sha256:' + 'c' * 63, 'sha256:' + 'c' * 65, 'sha256:' + 'C' * 64,
+            'sha512:' + digest, ' ' + IMAGE, IMAGE + '\n', 'sha256:' + 'g' * 64,
+            'garage/audio', 'garage/audio:latest', 'garage/audio:1.0@sha256:' + digest,  # tags are not pins
+            'garage/audio@sha256:' + 'C' * 64, 'garage/audio@sha256:' + 'c' * 63, '@sha256:' + digest,
+            'Garage/audio@sha256:' + digest, 'garage//audio@sha256:' + digest, '--privileged@sha256:' + digest,
+            '<repo>@sha256:' + digest, 'sha256:<carrier-image-id>', 'CHANGEME', 'changeme@sha256:' + digest,
+            'sha256:' + '0' * 64, 'garage/audio@sha256:' + '0' * 64, 'a' * 400 + '@sha256:' + digest]
+        for value in bad:
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, '^carrier_image: ') as caught:
+                hc.validate_carrier_image(value)
+            if isinstance(value, str) and len(value) > 7:
+                self.assertNotIn(value, str(caught.exception))
+
+
+class MaEnrollmentModeTests(unittest.TestCase):
+    def test_optional_and_disabled_by_default(self):
+        config = boot_config()
+        self.assertNotIn('ma_enrollment', config)
+        self.assertIn('ma_enrollment', hc.OPTIONAL_BOOT_KEYS)
+        self.assertNotIn('ma_enrollment', hc.BOOT_KEYS)
+        self.assertIs(audio_boot.validate_config(config), config)
+        self.assertEqual(hc.boot_pins(config)['ma_enrollment'], 'disabled')
+        self.assertIs(hc.ma_enrollment_enabled(config), False)
+
+    def test_explicit_values(self):
+        for value, enabled in (('disabled', False), ('enabled', True)):
+            config = boot_config(ma_enrollment=value)
+            with self.subTest(value=value):
+                self.assertIs(audio_boot.validate_config(config), config)
+                self.assertEqual(hc.boot_pins(config)['ma_enrollment'], value)
+                self.assertIs(hc.ma_enrollment_enabled(config), enabled)
+
+    def test_invalid(self):
+        for value in NOT_STRINGS + ['', 'Enabled', 'true', 'on', ' enabled', 'enabled\n', '<enabled>']:
+            config = boot_config(ma_enrollment=value)
+            for check in (audio_boot.validate_config, hc.boot_pins, hc.ma_enrollment_enabled):
+                with self.subTest(value=value, check=check.__name__), \
+                        self.assertRaisesRegex(ValueError, '^ma_enrollment: '):
+                    check(config)
 
 
 class PathTests(unittest.TestCase):
@@ -209,11 +266,11 @@ class BootConfigTests(unittest.TestCase):
 
     def test_previous_schema_names_all_new_keys(self):
         config = boot_config()
-        for key in ('install_root', 'parent_interface', 'carrier_mac'):
+        for key in ('install_root', 'parent_interface', 'carrier_mac', 'carrier_image'):
             del config[key]
         with self.assertRaises(ValueError) as caught:
             audio_boot.validate_config(config)
-        for key in ('install_root', 'parent_interface', 'carrier_mac', 'host-config-migration.md'):
+        for key in ('install_root', 'parent_interface', 'carrier_mac', 'carrier_image', 'host-config-migration.md'):
             self.assertIn(key, str(caught.exception))
 
     def test_unknown_key_and_wrong_project(self):
@@ -224,7 +281,8 @@ class BootConfigTests(unittest.TestCase):
     def test_invalid_pins(self):
         cases = [('install_root', v) for v in (None, '', 'relative', '/srv/a/../b', '<INSTALL_ROOT>', '/')] \
             + [('parent_interface', v) for v in (None, '', 'lo', 'ga-lan', 'x' * 16, '<PARENT_INTERFACE>')] \
-            + [('carrier_mac', v) for v in (None, '', '01:00:5e:00:00:01', '<CARRIER_MAC>', '02:00:00:00:00:00')]
+            + [('carrier_mac', v) for v in (None, '', '01:00:5e:00:00:01', '<CARRIER_MAC>', '02:00:00:00:00:00')] \
+            + [('carrier_image', v) for v in (None, '', 'garage/audio:latest', 'sha256:<carrier-image-id>', 'sha256:' + '0' * 64)]
         for key, value in cases:
             config = boot_config(**{key: value})
             with self.subTest(key=key, value=value), self.assertRaises(ValueError) as caught:
@@ -271,7 +329,8 @@ class BootConfigTests(unittest.TestCase):
 
     def test_examples_are_rejected(self):
         example = json.loads((ROOT / 'config/audio-boot.example.json').read_text())
-        self.assertEqual(set(example), hc.BOOT_KEYS)
+        self.assertEqual(set(example), hc.BOOT_KEYS | hc.OPTIONAL_BOOT_KEYS)
+        self.assertEqual(example['ma_enrollment'], 'disabled')
         with self.assertRaises(ValueError):
             audio_boot.validate_config(example)
 
@@ -367,6 +426,12 @@ class BootstrapTests(unittest.TestCase):
                    'device_uid': 1002, 'device_gid': 1003, 'outputs': audio_device.STEREO_OUTPUTS}
         self.assertEqual(json.dumps(written), HEAD_POLICY)
 
+    def test_sysusers_names_the_control_group_and_the_dac_user(self):
+        lines = self.script['SYSUSER'].splitlines()
+        self.assertIn('g garage-control 1003', lines)
+        self.assertEqual(len([line for line in lines if line.startswith('u garage-dac 1002:1002 ')]), 1)
+        self.assertEqual(len([line for line in lines if line and not line.startswith('#')]), 2)
+
     def test_rule_refuses_injection(self):
         for serial in ('X", MODE="0666', 'X*', 'X?', '<SERIAL>', ''):
             with self.subTest(serial=serial), self.assertRaises(ValueError):
@@ -402,8 +467,101 @@ class CarrierTests(unittest.TestCase):
             for link in (('lo', MAC), ('ga-lan', MAC), (NIC, '01:00:5e:00:00:01'), (NIC, None), (None, MAC),
                          ('<PARENT_INTERFACE>', MAC), (NIC, '<CARRIER_MAC>')):
                 with self.subTest(link=link), self.assertRaises(ValueError):
-                    carrier.start('/nonexistent-hook', link)
+                    carrier.start('/nonexistent-hook', link, IMAGE)
         self.assertFalse(hasattr(network, 'MAC'))
+
+    def test_no_built_in_image(self):
+        self.assertFalse(hasattr(network, 'IMAGE'))
+        self.assertIsNone(network.Carrier.image)
+        self.assertIsNone(re.search(r'[0-9a-f]{64}', (ROOT / 'garage_audio/audio_network.py').read_text()))
+
+    def test_missing_or_invalid_image_refused_before_docker(self):
+        carrier = object.__new__(network.Carrier)
+        carrier.id, carrier.name, carrier.generation = 'carrier-id', 'fixture', 'fixture'
+        with patch.object(network, 'docker', side_effect=AssertionError('no docker without an image')), \
+                patch.object(network, 'run', side_effect=AssertionError('no ip command without an image')):
+            for call in (lambda: carrier.own('carrier', ['true']), lambda: carrier.add('worker', ['true']),
+                         lambda: carrier.app('network'), lambda: carrier.start('/nonexistent-hook', (NIC, MAC))):
+                with self.assertRaisesRegex(ValueError, '^carrier image required$'):
+                    call()
+            for image in ('garage/audio:latest', 'sha256:' + '0' * 64):
+                with self.subTest(image=image), self.assertRaisesRegex(ValueError, '^carrier_image: '):
+                    carrier.start('/nonexistent-hook', (NIC, MAC), image)
+
+    def start(self, image, inspected):
+        carrier = object.__new__(network.Carrier)
+        carrier.name, carrier.generation, carrier.id = 'fixture', 'fixture', None
+        calls = []
+
+        def docker(*args, **_):
+            calls.append(args)
+            if args[:2] == ('image', 'inspect'):
+                if isinstance(inspected, Exception):
+                    raise inspected
+                return inspected
+            raise StopIteration('reached ' + args[0])
+        with tempfile.TemporaryDirectory() as directory:
+            hook = Path(directory) / 'hook'
+            hook.write_text('')
+            hook.chmod(0o700)
+            with patch.object(network, 'docker', side_effect=docker), \
+                    patch.object(network, 'run', side_effect=AssertionError('no ip command')):
+                try:
+                    carrier.start(hook, (NIC, MAC), image)
+                except Exception as error:
+                    return error, calls
+        self.fail('start returned')
+
+    def test_absent_image_refused_before_any_container(self):
+        absent = subprocess.CalledProcessError(1, ['docker', 'image', 'inspect'])
+        for image, inspected in ((IMAGE, absent), (REGISTRY_IMAGE, absent), (IMAGE, '\n'),
+                                 (IMAGE, 'sha256:' + 'e' * 64 + '\n')):
+            with self.subTest(image=image, inspected=str(inspected)):
+                error, calls = self.start(image, inspected)
+                self.assertIs(type(error), PermissionError)
+                self.assertIn('carrier image not present locally', str(error))
+                self.assertNotIn(image, str(error))
+                self.assertEqual(calls, [('image', 'inspect', '--format', '{{.Id}}', image)])
+
+    def test_present_image_is_inspected_then_created(self):
+        # A registry reference resolves to a different local ID; only a local ID must match exactly.
+        for image, inspected in ((IMAGE, IMAGE + '\n'), (REGISTRY_IMAGE, IMAGE + '\n')):
+            with self.subTest(image=image):
+                error, calls = self.start(image, inspected)
+                self.assertEqual(str(error), 'reached create')
+                self.assertEqual([call[0] for call in calls], ['image', 'create'])
+                self.assertIn(image, calls[1])
+
+
+class LifecycleUnitTests(unittest.TestCase):
+    UNIT = 'config/system/garage-audio-network.service'
+    ADMISSION = 'config/system/garage-ma-enrollment-admission.service'
+
+    def settings(self, name):
+        return [line for line in (ROOT / name).read_text().splitlines() if line and not line.startswith('#')]
+
+    def test_base_unit_never_restarts_and_the_drop_in_retries_only_tempfail(self):
+        base = [line for line in self.settings(self.UNIT) if line.startswith('Restart')]
+        self.assertEqual(base, ['Restart=no'])
+        self.assertNotIn('Restart=on-failure', (ROOT / self.UNIT).read_text())
+        drop_in = [line for line in self.settings(self.UNIT + '.d-recovery.conf') if line.startswith('Restart')]
+        self.assertEqual(drop_in, ['RestartForceExitStatus=75', 'RestartSec=60'])
+
+    def test_enrollment_admission_unit_is_a_started_on_demand_oneshot(self):
+        settings = self.settings(self.ADMISSION)
+        for line in ('Type=oneshot', 'Restart=no', 'WorkingDirectory=@BOOTSTRAP@',
+                     'AssertPathExists=/etc/garage-audio/ma-enrollment/network-endpoint.json'):
+            self.assertIn(line, settings)
+        self.assertNotIn('[Install]', settings)
+        self.assertNotIn('RemainAfterExit=yes', settings)
+        self.assertIn(f"'{Path(self.ADMISSION).name}'", (ROOT / 'scripts/audio-lifecycle.py').read_text())
+
+    def test_enrollment_admission_unit_is_tracked(self):
+        if not (ROOT / '.git').exists():
+            self.skipTest('not a git checkout')
+        done = subprocess.run(['git', 'ls-files', '--error-unmatch', self.ADMISSION], cwd=ROOT,
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 class EnrollmentTests(unittest.TestCase):
@@ -641,11 +799,11 @@ class ContainerOomProtectionTests(unittest.TestCase):
         carrier.name, carrier.generation = 'gaudio-net-fixture', 'fixture'
         calls = []
         with patch.object(network, 'docker', side_effect=lambda *argv, **_: calls.append(argv) or 'identity\n'):
-            self.assertEqual(carrier.own('carrier', ['sleep', 'infinity']), 'identity')
+            self.assertEqual(carrier.own('carrier', ['sleep', 'infinity'], image=IMAGE), 'identity')
         self.assertEqual(calls, [(
             'create', '--name', 'gaudio-net-fixture-carrier', '--label', 'garage.audio.generation=fixture',
             '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-            '--pids-limit', '96', '--oom-score-adj', '-800', '--entrypoint', 'sleep', network.IMAGE, 'infinity')])
+            '--pids-limit', '96', '--oom-score-adj', '-800', '--entrypoint', 'sleep', IMAGE, 'infinity')])
         for forbidden in ('--privileged', '--cap-add', '--user', '--pid', '--oom-kill-disable'):
             self.assertNotIn(forbidden, calls[0])
 
@@ -723,8 +881,9 @@ class CheckHostConfigTests(unittest.TestCase):
             done = self.run_check('--boot-config', str(root / 'boot.json'), '--device-policy', str(root / 'policy.json'),
                                   '--env', str(root / '.env'))
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            for value in (SERIAL, MAC, NIC, INSTALL):
+            for value in (SERIAL, MAC, NIC, INSTALL, IMAGE):
                 self.assertNotIn(value, done.stdout + done.stderr)
+            self.assertIn('carrier_image pinned by local image ID, ma_enrollment disabled', done.stdout)
             (root / '.env').write_text('GARAGE_MA_STATE_DIR=/srv/elsewhere/state/ma\n')
             done = self.run_check('--boot-config', str(root / 'boot.json'), '--env', str(root / '.env'))
             self.assertEqual(done.returncode, 1)

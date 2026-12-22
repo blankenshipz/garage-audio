@@ -10,8 +10,9 @@ User=root
 Group=root
 UMask=0077
 ExecStart=/usr/bin/python3 -I /usr/local/libexec/garage-audio-network/network-entry.py
-Restart=on-failure
-RestartSec=3
+# Every failure stays stopped for the operator. The recovery.conf drop-in retries only
+# EX_TEMPFAIL (RestartForceExitStatus=75, RestartSec=60).
+Restart=no
 TimeoutStopSec=45
 # Owner finally closes worker first; independent guards survive until this completes.
 KillMode=mixed
