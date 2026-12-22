@@ -12,7 +12,9 @@ import {SpeakersPanel} from './speakers.js';
 import {ChatPanel} from './chat.js';
 import {SetupPanel} from './setup.js';
 import {AudioConfigPanel} from './audio-config.js';
+import {TonePanel} from './presets.js';
 import {CalibrationRunPanel} from './calibration-run.js';
+import {ReportPanel} from './measure-report.js';
 import {sessionAccess,operatorOnly,chatAvailable,deploymentMode,loginErrorText,VIEWER_NOTE} from './access.js';
 const $=id=>document.getElementById(id), api=new GarageAPI();
 const speakersPanel=new SpeakersPanel(api,{onUnauthorized:()=>renewSession()});
@@ -21,7 +23,9 @@ let journey=null;
 let chatPanel=null;
 let setupPanel=null;
 let audioConfigPanel=null;
+let tonePanel=null;
 let calibrationRunPanel=null;
+let reportPanel=null;
 let proofPanel=null,roomContext={room:null,profile:null};
 const jobsPanel=new JobsPanel(api,{onState:updateJourney});
 function updateJourney(){if(!journey)return;const fresh=jobsPanel.stale?null:{...status,human_approval_available:jobsPanel.readiness?.human_approval_available,camilla_file_available:jobsPanel.fileReadiness?.available};journey.update({authenticated,status:fresh,session,...roomContext,proof:proofPanel?.proof,job:jobsPanel.job,cancelPending:jobsPanel.pending.has('cancel')});}
@@ -53,7 +57,9 @@ function setControls(){
   speakersPanel.setAuthenticated(authenticated);
   if(chat)chatPanel?.setStatus(status?.agent);chatPanel?.setAuthenticated(chat);
   setupPanel?.setAccess({authenticated,canMutate:access.canMutate,accessMode:access.accessMode});
+  tonePanel?.setAccess({authenticated,canMutate:access.canMutate});
   audioConfigPanel?.setAuthenticated(authenticated);
+  reportPanel?.setAuthenticated(authenticated);
   calibrationRunPanel?.setContext({authenticated,capabilities,bindingKind:audioBinding});
   if(!authenticated){sessionStorage.removeItem('garage-fit-session');roomContext={room:null,profile:null};}
   roomPanel.setContext({authenticated,capabilities,busy});
@@ -304,10 +310,13 @@ const fileOnly=disclose($('jobs'),'file-only-experiments','Acquisition jobs · a
 // Listen is the everyday entry; chat, external agents and technical controls are secondary.
 const chatHost=make('section');chatHost.id='chat-home';$('stage-connect').prepend(chatHost);
 const configHost=make('section');configHost.dataset.docker='';$('stage-tune').append(configHost);
-audioConfigPanel=new AudioConfigPanel(api,{host:configHost,onState:state=>{speakersPanel.setConfiguration(state);const kind=state?.binding?.kind||null;if(kind!==audioBinding){audioBinding=kind;setControls();}}});
+const toneHost=make('section');toneHost.dataset.docker='';$('listen-facts').after(toneHost);
+// After a change the configuration form rereads too, so it never proposes from the replaced configuration.
+tonePanel=new TonePanel(api,{host:toneHost,onUnauthorized:()=>renewSession(),onChanged:()=>audioConfigPanel.run(()=>audioConfigPanel.refresh())});
+audioConfigPanel=new AudioConfigPanel(api,{host:configHost,onState:state=>{speakersPanel.setConfiguration(state);tonePanel.setState(state);const kind=state?.binding?.kind||null;if(kind!==audioBinding){audioBinding=kind;setControls();}}});
 const nativeTune=make('p','card','This server runs in native mode. Its output controls are in Advanced.');nativeTune.dataset.legacy='';$('stage-tune').append(nativeTune);
 chatPanel=new ChatPanel(api,{host:chatHost,onUnauthorized:()=>renewSession()});
-$('stage-advanced').append($('connect'));$('stage-calibration').append(fileOnly);
+$('stage-advanced').append($('connect'));const reportHost=make('section');$('stage-calibration').append(reportHost,fileOnly);reportPanel=new ReportPanel({host:reportHost});
 $('journey-summary').hidden=true;
 const stopBar=document.querySelector('.speaker-stop-bar');
 new ResizeObserver(()=>document.documentElement.style.setProperty('--speaker-bar-height',`${stopBar.getBoundingClientRect().height}px`)).observe(stopBar);

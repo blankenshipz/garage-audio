@@ -82,6 +82,7 @@ test('Docker mode shows no control that can never be used',{skip},async()=>{
     /^improve\/Save recommendation/,           // an analyzed proposal and a baseline
     /^(import-submit|before-select|after-select)$/, // a measurement session (created below)
     /^correction-(analyze|propose)$/,          // a selected session
+    /^tone-switch$/,                           // an earlier sound to switch back to
     /^audio-config-sub$/];                     // the 2.1 layout to be chosen
   const found={},defects={};
   for(const [name,fixture] of Object.entries({STEREO,SUB21,STANDBY})){

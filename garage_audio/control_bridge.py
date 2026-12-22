@@ -23,7 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from . import audio_config, dsp_model, ma_enrollment, measurement_stimulus
+from . import audio_config, dsp_model, listening_presets, ma_enrollment, measurement_stimulus
 from .audio_recovery import collect_status
 from .capability_registry import (ACCESS_LEVELS, BOUNDS, BRIDGE, CATEGORIES, CHANNELS, OPERATION, PLAY_CAP_SECONDS,
                                   READ, REGISTRY, CapabilityError)
@@ -393,8 +393,9 @@ class ControlBridge:
 
     @staticmethod
     def _bare(spec):
-        """No correction and an empty correction are the same sound."""
-        return {k: v for k, v in spec.items() if k != 'correction' or any(v.values())}
+        """No correction, a null one and an empty one are the same sound."""
+        return {k: v for k, v in spec.items() if k != 'correction' or
+                (any(v.values()) if isinstance(v, dict) else v is not None)}
 
     @staticmethod
     def _require_sub(spec):
@@ -465,7 +466,7 @@ class ControlBridge:
         return {**{k: state.get(k) for k in ('revision', 'configuration', 'previous', 'loaded', 'runtime_state',
                                             'protection', 'trial', 'binding', 'tuning_policy_status', 'reset_reason',
                                             'policy_layout', 'configuration_required')},
-                'direct_changes': {'available': blocked is None, 'blocked_by': blocked},
+                'tone': self._tone(state), 'direct_changes': {'available': blocked is None, 'blocked_by': blocked},
                 'limits': {k: list(v) for k, v in BOUNDS.items()}, 'physically_verified': False}
 
     def do_dsp_revert(self):
@@ -478,6 +479,16 @@ class ControlBridge:
             return {'reverted': True, 'revision': result['revision'], 'configuration': result['configuration'],
                     'playback_stopped': True, 'takes_effect': 'next Play'}
 
+    def _tone(self, state):
+        """Which listening preset the active and the previous configuration are. ``tone_only``: a swap
+        between the two changes the correction EQ and nothing else."""
+        active, previous = state['configuration'], state.get('previous')
+        if not isinstance(previous, dict): previous = None
+        return {'active': listening_presets.identify(active),
+                'previous': listening_presets.identify(previous) if previous else None,
+                'tone_only': bool(previous) and list(self._difference(self._bare(previous), self._bare(active)))
+                == ['correction']}
+
     @staticmethod
     def _difference(before, after):
         return {k: {'before': before.get(k), 'after': after.get(k)} for k in sorted(set(before) | set(after))
@@ -489,7 +500,7 @@ class ControlBridge:
             active, other = state['configuration'], state.get('previous')
             if action == 'status':
                 return {'active': active, 'other': other, 'comparable': bool(other), 'loudness_matched': False,
-                        'diff': self._difference(other, active) if other else {}}
+                        'diff': self._difference(other, active) if other else {}, 'tone': self._tone(state)}
             self._editable(state)
             if not other:
                 raise CapabilityError('nothing_to_compare', 'There is no earlier configuration to compare with',
@@ -519,23 +530,35 @@ class ControlBridge:
                              'The device cannot reproduce this preset: ', 'Edit the preset, or set the DSP directly')
 
     def do_audio_preset_list(self):
-        presets = [{'id': 'flat', 'name': 'No correction EQ; crossover and levels stay as they are'}]
+        presets = [{**preset, 'kind': 'builtin'} for preset in listening_presets.list_public()]
         for record in self._run('profiles.list'):
-            presets.append({'id': record['id'], 'name': record['profile']['name'],
+            presets.append({'id': record['id'], 'name': record['profile']['name'], 'kind': 'saved',
                             'verified_acoustically': record.get('verified_acoustically', False)})
         return {'presets': presets}
 
     def do_audio_preset_apply(self, preset):
-        if preset == 'flat':
-            return self._change(lambda spec, _: {k: v for k, v in spec.items() if k != 'correction'})
+        notes = []  # what in the preset has no effect on this layout
+        builtin = listening_presets.get(preset)
+        if builtin is not None:
+            def convert(spec, protection):
+                try:
+                    spec, found = listening_presets.apply(builtin, spec, protection)
+                except listening_presets.PresetIncompatible as error:
+                    raise CapabilityError('preset_not_supported', f'The device cannot reproduce this preset: {error}',
+                                          ['Choose another preset, or set the DSP directly'],
+                                          problems=error.problems) from None
+                notes.extend(found)
+                return spec
+            return {**self._change(convert), 'preset': preset, 'notes': notes}
         if not re.fullmatch('[a-f0-9]{32}', preset):
-            raise CapabilityError('unknown_preset', 'No such preset', ['Use an id from audio_preset_list, or "flat"'])
+            raise CapabilityError('unknown_preset', 'No such preset',
+                                  ['Use an id from audio_preset_list: a built-in one ("builtin:*" or "flat") or a '
+                                   '32-character saved preset id'])
         record = self._run('profiles.get', {'id': preset})
         if record.get('candidate_stale'):
             raise CapabilityError('preset_stale', 'The measurements behind this preset changed', ['Create it again'])
-        notes = []
         result = self._change(lambda spec, protection: self._preset_spec(record['profile'], spec, protection, notes))
-        return {**result, 'notes': notes}  # what in the preset has no effect on this layout
+        return {**result, 'preset': preset, 'notes': notes}
 
     # ---- measurement and correction ----------------------------------------------------
     def do_measurement_status(self):
