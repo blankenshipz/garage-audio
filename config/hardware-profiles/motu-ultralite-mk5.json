@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "id": "motu-ultralite-mk5",
+  "name": "MOTU UltraLite-mk5",
+  "status": "community",
+  "match": {"vendor": "07fd", "product": "000b", "alsa_card": "UltraLitemk5", "pcm": 0},
+  "playback": {"channels": 10, "format": "S24_3LE", "rate": 48000},
+  "outputs": [1, 2],
+  "sub_outputs": [1, 2, 3],
+  "capture_optional": true,
+  "notes": "Not tested by the maintainers. Confirm the channel count, format and output wiring before use."
+}

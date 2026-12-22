@@ -27,6 +27,7 @@ import time
 import uuid
 
 from . import measurement_stimulus as stimulus
+from .audio_device import alsa_device, capabilities
 
 SCHEMAS = {'audio.measure.start': (['program', 'bypass_correction'], []),
            'audio.measure.status': ([], []), 'audio.measure.abort': ([], [])}
@@ -40,7 +41,7 @@ TAIL_SECONDS = 0.25  # silence last, so buffered stimulus is played out before t
 DEADLINE_GRACE = 3.0
 MIN_INTERVAL = 2.0  # seconds between the end of one run and the start of the next
 STARTUP_WINDOW = 0.2  # a DSP child that exits this soon failed to start
-ALSA = 'hw:CARD=UMC1820,DEV=0'
+ALSA = alsa_device()  # version 1 device; a loaded policy names its own
 CORRECTION_FILTER = re.compile(r'(left|right|sub)_correction_\d+')
 # A halt for one of these reasons is a deliberate stop, not a fault.
 ABORT_REASONS = frozenset({'measurement_aborted', 'measurement_preempted_by_play', 'public_silence_only',
@@ -55,15 +56,16 @@ def correction_state(spec, bypass_correction):
     return 'bypassed' if bypass_correction else 'active'
 
 
-def measurement_graph(spec, output, protection=None, bypass_correction=False):
+def measurement_graph(spec, output, protection=None, bypass_correction=False, channels=None):
     """The production graph with a 3-channel stimulus input (logical left, right, sub).
 
     Each routed output is fed only from its own logical input at 0 dB; everything after the
     route mixer is exactly what ``audio_config.compile_graph`` emits, limiter last. The same
     mono signal on all three inputs equals what production derives from a mono source.
     """
-    from .audio_config import DEFAULT_PROTECTION, compile_graph
-    graph = compile_graph(spec, output, DEFAULT_PROTECTION if protection is None else protection)
+    from .audio_config import CHANNELS, DEFAULT_PROTECTION, compile_graph
+    graph = compile_graph(spec, output, DEFAULT_PROTECTION if protection is None else protection,
+                          CHANNELS if channels is None else channels)
     pipeline = graph['pipeline']
     if pipeline[0].get('names') != ['headroom'] or pipeline[1] != {'type': 'Mixer', 'name': 'route'}:
         raise ValueError('unexpected compiled graph shape')
@@ -84,14 +86,16 @@ def measurement_graph(spec, output, protection=None, bypass_correction=False):
     return graph
 
 
-def hardware_measurement_graph(graph, outputs):
+def hardware_measurement_graph(graph, outputs, policy=None):
     """Bind a measurement graph to the device through the same checks as playback
     (output map, headroom, limiter last). The stimulus is generated at the device rate and
     paced by the device through the pipe, so the music path's rate adjust and resampler
     (which would bend a sweep's frequency) are off."""
     from .audio_device import hardware_graph
+    if capabilities(policy)['samplerate'] != stimulus.RATE:
+        raise ValueError(f'measurement needs a {stimulus.RATE} Hz device policy')
     title = graph['title']
-    graph = hardware_graph(graph, ALSA, outputs)
+    graph = hardware_graph(graph, alsa_device(policy), outputs, policy=policy)
     graph['title'] = title + ' identity-bound'
     devices = graph['devices']
     devices['enable_rate_adjust'] = False
@@ -220,10 +224,10 @@ class Measurements:
         name = f'{worker.generation}-measure-{index}'
         # FILE renders overwrite one file per worker generation (a render is about 2 MB/s).
         output = worker.evidence / f'{worker.generation}-measure.f32'
-        graph = measurement_graph(spec, output, protection, bypass_correction)
+        graph = measurement_graph(spec, output, protection, bypass_correction, worker.channels)
         if worker.mode == 'hardware':
             # Reject an uncommissioned route before any approval is spent or device opened.
-            graph = hardware_measurement_graph(graph, worker.outputs)
+            graph = hardware_measurement_graph(graph, worker.outputs, worker.device_policy)
             # One use, recorded durably BEFORE any sound. Up to audio_tuning.MAX_USES per record.
             used = approvals.consume(record['nonce'])
             if used is None:

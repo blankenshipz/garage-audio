@@ -20,7 +20,7 @@ Version 0.1.0. MIT licensed, with separately licensed components under `vendor/`
 | **Works on the reference host** | Spotify Connect stereo playback on UMC1820 outputs 3 and 4 | Reported by the author. Nobody else has reproduced it |
 | **Works as software, no hardware needed** | The synthetic tests; the web tests; the ops MCP server in read-only mode, including its room model and correction-proposal math; the image builds | Tests in `tests/` and `web/tests/`; CI runs the synthetic subset and the web tests, and builds the dashboard, audio and Music Assistant images |
 | **Implemented but unverified on real hardware** | [Agent tuning](#agent-tuning): worker-run measurement sweeps, microphone capture (including a USB calibrated mic), applying a DSP configuration to hardware with a human approval record, the automatic revert, the protection limiter; room-correction results; the powered sub on output 5 (level and phase); calibration-file download | The documentation for each says so. See [measure, improve, verify](docs/guides/measure-improve-verify.md) |
-| **Not supported** | Any audio interface model other than the Behringer UMC1820 without source edits (another UMC1820 needs only its serial in the device policy); the legacy native generation A; arm64; non-Linux hosts; installing from published images (none exist) | [Quickstart, path 3](docs/guides/quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) |
+| **Not supported** | Audio interfaces other than the Behringer UMC1820 on real hardware (another USB DAC can be [described in the device policy](docs/operations/porting.md#to-use-a-different-interface), tested with synthetic devices only); the legacy native generation A; arm64; non-Linux hosts; installing from published images (none exist) | [Quickstart, path 3](docs/guides/quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) |
 | **Source only, not deployed** | The remote read-only MCP connector; the embedded chat (inference is disabled in code) | [remote-mcp.md](docs/remote-mcp.md), [agent-sdk.md](docs/agent-sdk.md) |
 
 **Docker is the supported stack.** The Docker "network owner" stack (generation B) is the
@@ -445,7 +445,7 @@ casually, is in the [quickstart](docs/guides/quickstart.md#do-not-run-the-whole-
 * an install of the lock file and the built wheel, `pip check`, and
   `scripts/publication-runtime-check.py`;
 * the web tests;
-* `python scripts/run-synthetic-tests --web --require-isolation`: the 21 standard-library
+* `python scripts/run-synthetic-tests --web --require-isolation`: the 23 standard-library
   test files and the web tests, each without network access;
 * the four `tests/ops_mcp_measure_*.py` files, with `numpy==2.2.6`, also without network
   access;

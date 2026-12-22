@@ -35,6 +35,8 @@ PROTECTION_LIMITS = {'mains_highpass_hz': (20, 120), 'sub_highpass_hz': (10, 40)
 # Optional top-level keys: absent in existing clients and in accepted v1/v2 state.
 OPTIONAL = ('correction', 'crossover', 'sub_alignment', 'mains_delay_ms')
 MAX_PROPOSALS = 64
+CHANNELS = 12  # outputs of the virtual FILE device; hardware uses the device policy's count
+MAX_CHANNELS = 32  # widest device a policy can declare (hardware_profile.POLICY_CHANNELS)
 MAX_PENDING = 4  # validated proposals listed by audio.config.get (bounded reply)
 MAX_TRIAL_SECONDS = 3600  # audio_tuning.CONFIRM_SECONDS upper bound; clamps a saved trial
 TRIAL_KEYS = frozenset({'proposal_id', 'nonce', 'expires_unix'})
@@ -48,8 +50,8 @@ def _range(limits):
 
 SPEC = {'type': 'object', 'additionalProperties': False, 'required': list(DEFAULT),
         'properties': {'layout': {'enum': ['stereo', 'powered-sub-2.1']},
-                       **{k: {'type': 'integer', 'minimum': 1, 'maximum': 12} for k in ('left', 'right')},
-                       'sub': {'anyOf': [{'type': 'null'}, {'type': 'integer', 'minimum': 1, 'maximum': 12}]},
+                       **{k: {'type': 'integer', 'minimum': 1, 'maximum': MAX_CHANNELS} for k in ('left', 'right')},
+                       'sub': {'anyOf': [{'type': 'null'}, {'type': 'integer', 'minimum': 1, 'maximum': MAX_CHANNELS}]},
                        'crossover_hz': {'type': 'number', 'minimum': 40, 'maximum': 160},
                         'headroom_db': {'type': 'number', 'minimum': -60, 'maximum': -6}}}
 EQ_SPEC = {'type': 'object', 'additionalProperties': False, 'required': ['freq', 'q', 'gain'],
@@ -86,12 +88,12 @@ def _finite(value, limits):
     return type(value) in (int, float) and math.isfinite(value) and limits[0] <= value <= limits[1]
 
 
-def validate_spec(spec):
+def validate_spec(spec, channels=CHANNELS):
     if not isinstance(spec, dict) or set(spec) - set(OPTIONAL) != set(DEFAULT): raise ValueError('exact configuration fields required')
     if spec['layout'] not in ('stereo', 'powered-sub-2.1'): raise ValueError('unknown layout')
     for key in ('left', 'right'):
-        if type(spec[key]) is not int or not 1 <= spec[key] <= 12: raise ValueError('invalid output')
-    if spec['sub'] is not None and (type(spec['sub']) is not int or not 1 <= spec['sub'] <= 12): raise ValueError('invalid sub output')
+        if type(spec[key]) is not int or not 1 <= spec[key] <= channels: raise ValueError('invalid output')
+    if spec['sub'] is not None and (type(spec['sub']) is not int or not 1 <= spec['sub'] <= channels): raise ValueError('invalid sub output')
     for key, lo, hi in [('crossover_hz', 40, 160), ('headroom_db', -60, -6)]:
         if not _finite(spec[key], (lo, hi)): raise ValueError('invalid filter or level')
     outputs = [spec['left'], spec['right']]
@@ -146,19 +148,19 @@ def validate_protection(protection):
 
 def default_configuration(outputs):
     """Before any approved apply, the root-owned device policy selects the layout."""
-    if outputs == [3, 4, 5]:
-        return dict(DEFAULT, layout='powered-sub-2.1', sub=5)
-    return copy.deepcopy(DEFAULT)
+    if len(outputs) not in (2, 3): raise ValueError('2 or 3 policy outputs required')
+    spec = dict(DEFAULT, left=outputs[0], right=outputs[1])
+    return spec if len(outputs) == 2 else dict(spec, layout='powered-sub-2.1', sub=outputs[2])
 
 
-def compile_graph(spec, output, protection=DEFAULT_PROTECTION):
+def compile_graph(spec, output, protection=DEFAULT_PROTECTION, channels=CHANNELS):
     """Pipeline per output: headroom, route, crossover, protection high-pass, alignment,
     cut-only correction, then the protection limiter as the last step on every routed output."""
     from .audio_container import line_graph
     from .audio_device import with_limiter
-    spec = validate_spec(spec)
+    spec = validate_spec(spec, channels)
     protection = validate_protection(protection)
-    graph = line_graph(output)
+    graph = line_graph(output, channels)
     filters, pipeline = graph['filters'], graph['pipeline']
     graph['title'] = 'Garage declarative ' + spec['layout']
     filters['headroom']['parameters']['gain'] = spec['headroom_db']
@@ -236,8 +238,10 @@ class Configurations:
         self.trial_deadline = None  # monotonic; set only while a trial is pending
         if self.path.exists():
             saved = json.loads(self.path.read_text())
-            validate_spec(saved['configuration'])
-            if saved.get('previous') is not None: validate_spec(saved['previous'])
+            # The device policy may name another device by now. Its limits apply on propose and
+            # Play; a saved route that no longer fits must not stop the worker from starting.
+            validate_spec(saved['configuration'], MAX_CHANNELS)
+            if saved.get('previous') is not None: validate_spec(saved['previous'], MAX_CHANNELS)
             if saved['binding'] != self.binding: raise ValueError('saved binding changed')
             self.state = saved
         self.proposals = {}
@@ -345,7 +349,7 @@ class Configurations:
                 'correction_verification': 'electrical-declaration-only-not-acoustic-proof'})
 
     def propose(self, spec):
-        spec = validate_spec(spec)
+        spec = validate_spec(spec, self.worker.channels)
         proposal = {'base_revision': self.state['revision'], 'configuration': spec,
                     'compiler_revision': COMPILER, 'binding': self.binding, 'capability_revision': 1,
                      'diff': {k: {'before': self.state['configuration'].get(k), 'after': spec.get(k)}
@@ -407,7 +411,7 @@ class Configurations:
                 self._require_policy_outputs(proposal['configuration'])
             path = self.worker.evidence / (identity + '.yaml')
             # JSON is a strict YAML subset and needs no additional worker dependency.
-            path.write_text(json.dumps(compile_graph(proposal['configuration'], self.worker.evidence / 'configuration-validation.f32', protection), allow_nan=False))
+            path.write_text(json.dumps(compile_graph(proposal['configuration'], self.worker.evidence / 'configuration-validation.f32', protection, self.worker.channels), allow_nan=False))
             # Pinned container executable, no shell, client paths or DSP fragments.
             result = subprocess.run(['/opt/garage-audio/dsp/camilladsp', '--check', str(path)],
                                     capture_output=True, timeout=10,

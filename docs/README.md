@@ -32,6 +32,7 @@ files were not all read end to end for this index.
 | Document | What it is |
 |---|---|
 | [guides/building-your-own-system.md](guides/building-your-own-system.md) | Planning hardware, sources and the path from wiring to DSP |
+| [hardware-profiles.md](hardware-profiles.md) | Using your own USB DAC: built-in hardware profiles, inspecting a device, the version 2 device policy, adding a profile |
 | [guides/why-not-an-avr.md](guides/why-not-an-avr.md) | Motivation and the tradeoff against a conventional receiver |
 | [guides/agent-workflows.md](guides/agent-workflows.md) | What to ask an MCP-connected agent, and what stays with you |
 | [guides/measure-improve-verify.md](guides/measure-improve-verify.md) | The intended measurement and correction workflow, with its limits |

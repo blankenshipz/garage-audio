@@ -25,6 +25,8 @@ COPY LICENSE THIRD_PARTY_NOTICES.md /app/
 RUN pip install --no-cache-dir -r requirements.lock
 COPY garage_audio /app/garage_audio
 COPY profiles /app/profiles
+# Built-in hardware profiles; the audio image inherits them from this one.
+COPY config/hardware-profiles /app/config/hardware-profiles
 COPY web /app/web
 USER 1000:1000
 EXPOSE 8098

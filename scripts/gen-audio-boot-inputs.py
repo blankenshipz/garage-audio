@@ -56,6 +56,7 @@ FILES = (
     'garage_audio/audio_tuning.py',
     'garage_audio/audio_qualification.py',
     'garage_audio/audio_zero_check.py',
+    'garage_audio/hardware_profile.py',
     'garage_audio/host_config.py',
     'garage_audio/measurement_stimulus.py',
     'scripts/apply-ma-volume-patch.py',
