@@ -348,20 +348,21 @@ Look at `driver-failure.json` `recovery` and at `audio_recovery status` (state
 
 **Advice (not tested on any installation):** give the carrier a fixed address with a DHCP
 reservation on your router, so the address does not change. For that you need the
-carrier's MAC address. This page does not print it, because it is the author's value:
+carrier's MAC address. It is `carrier_mac` in the root-only boot configuration:
 
 ```sh
-# From the source: the constant named MAC, just below IMAGE.
-grep -n '^MAC *=' garage_audio/audio_network.py
+# From the boot configuration, as root:
+sudo python3 -c 'import json; print(json.load(open("/etc/garage-audio/audio-boot.json"))["carrier_mac"])'
 
 # Or from a running generation, as root (the carrier container is named gaudio-net-<id>-carrier):
 pid=$(docker inspect --format '{{.State.Pid}}' "$(docker ps -q --filter name=-carrier)")
 sudo nsenter -t "$pid" -n ip link show ga-lan
 ```
 
-Note that this MAC is a fixed constant, the same for every installation of this source.
-Two installations on one LAN would collide. If that applies to you, see
-[porting](../operations/porting.md#network-parent-interface-carrier-mac-carrier-image).
+Each installation sets its own `carrier_mac`, and it stays the same until you change it there.
+Two installations on one LAN need different values, or they collide; a changed value gets a new
+lease, so a reservation must follow it. The rules for the value are in
+[porting](../operations/porting.md#carrier_mac-validate_mac).
 
 **What not to bookmark.** The dashboard is published on the *host's* address
 (`GARAGE_LAN_IP`, port 8098), not on the carrier's lease. Nothing you use day to day

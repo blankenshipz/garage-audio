@@ -62,11 +62,19 @@ def run_mcp_config(args, host):
     return 0
 
 
+class RefuseToken(argparse.Action):
+    """Stops at once: argparse would otherwise repeat the token in its "unrecognized arguments" message."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        parser.error('there is no option for the bearer token, because arguments end up in shell history and '
+                     'process lists')
+
+
 def add_mcp_config(commands, name):
     command = commands.add_parser(
         name, help='print an MCP client entry for this system', allow_abbrev=False,
         description='Print the JSON entry that connects an MCP client to Garage Audio. Writes no file. Values it '
-                    'cannot know are <placeholders>, and so is the HTTP bearer token: there is no option for it, '
+                    'cannot know are <placeholders>. There is no option for the HTTP bearer token, '
                     'because arguments end up in shell history and process lists.',
         epilog='The JSON goes to standard output, the file to merge it into is named on standard error. '
                'Exit status: 0 on success, 2 on a usage error.')
@@ -82,6 +90,7 @@ def add_mcp_config(commands, name):
     command.add_argument('--script', metavar='PATH', help='stdio: scripts/dashboard-mcp on the client machine '
                          '(default: the one in this checkout)')
     command.add_argument('--url', metavar='URL', help='http: endpoint, such as https://HOST:PORT/mcp')
+    command.add_argument('--token', nargs='?', action=RefuseToken, help=argparse.SUPPRESS)
     command.set_defaults(run=run_mcp_config)
 
 

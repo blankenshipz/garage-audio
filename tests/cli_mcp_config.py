@@ -17,6 +17,7 @@ SCRIPT = '/absolute/path/to/garage-audio/scripts/dashboard-mcp'
 SSH = '<user>@<audio-host>'
 URL = 'https://<garage-audio-host>:<port>/mcp'
 BEARER = 'Bearer <YOUR_BEARER_TOKEN>'
+TOKEN_REFERENCE = 'Bearer ${GARAGE_AUDIO_MCP_TOKEN}'
 STDIO = {'command': 'sh', 'args': [SCRIPT],
          'env': {'GARAGE_HOST': SSH, 'GARAGE_MCP_CONTAINER': 'garage-audio-dashboard'}}
 REMOTE = {'url': URL, 'headers': {'Authorization': BEARER}}
@@ -24,7 +25,7 @@ EXPECTED = {
     ('claude-code', 'stdio'): {'type': 'stdio', **STDIO},
     ('cursor', 'stdio'): STDIO,
     ('claude-desktop', 'stdio'): STDIO,
-    ('claude-code', 'http'): {'type': 'http', **REMOTE},
+    ('claude-code', 'http'): {'type': 'http', 'url': URL, 'headers': {'Authorization': TOKEN_REFERENCE}},
     ('cursor', 'http'): REMOTE,
     ('claude-desktop', 'http'): {
         'command': 'npx', 'args': ['-y', 'mcp-remote', URL, '--header', 'Authorization:${AUTH_HEADER}'],
@@ -99,6 +100,18 @@ class OutputTests(Case):
             self.assertEqual(err.count('\n'), 1)
             self.assertEqual('bearer token' in err, transport == 'http')
 
+    def test_claude_code_token_comes_from_the_environment(self):
+        # A project's .mcp.json is normally committed, so nothing may suggest writing the token there.
+        code, out, err = self.cli('mcp-config', '--client', 'claude-code', '--transport', 'http')
+        self.assertEqual(code, 0)
+        self.assertNotIn('YOUR_BEARER_TOKEN', out)
+        self.assertIn('export GARAGE_AUDIO_MCP_TOKEN', err)
+        self.assertNotIn('Put the real bearer token', err)
+        for client in ('claude-desktop', 'cursor'):
+            _, out, err = self.cli('mcp-config', '--client', client, '--transport', 'http')
+            self.assertIn(BEARER, out)
+            self.assertNotIn('GARAGE_AUDIO_MCP_TOKEN', out + err)
+
     def test_same_path_and_container_rule_as_the_server(self):
         source = (ROOT / 'garage_audio/mcp_server.py').read_text()
         path = re.search(r"^MCP_PATH = '(.+)'$", source, re.MULTILINE).group(1)
@@ -118,6 +131,10 @@ class OverrideTests(Case):
             self.assertEqual(server['env'], {'GARAGE_HOST': 'op@audio.example',
                                              'GARAGE_MCP_CONTAINER': 'garage-audio-next-dashboard'})
             self.assertEqual(server['args'], ['/opt/x/dashboard-mcp'])
+
+    def test_ssh_hosts(self):
+        for host in ('audio', 'op@192.0.2.10', 'op@[2001:db8::1]', 'op_1@audio-1.example', SSH, 'op@<audio-host>'):
+            self.assertEqual(self.server('--ssh-host', host)['env']['GARAGE_HOST'], host)
 
     def test_script_path(self):
         self.assertEqual(self.server('--script', 'scripts/dashboard-mcp')['args'],
@@ -145,8 +162,18 @@ class UsageTests(Case):
         self.refused('--client', 'other')
         self.refused('--transport', 'sse')
         self.assertEqual(self.cli('mcp')[0], 2)
-        for argv in (['--token', 'x'], ['--transport', 'http', '--token', 'x'], ['--trans', 'http']):
-            self.refused(*argv)
+        self.refused('--trans', 'http')
+
+    def test_token_option_is_refused_without_repeating_it(self):
+        secret = 'synthetic-secret'
+        for argv in (['--token', secret], ['--token=' + secret], ['--token', '-' + secret], ['--token'],
+                     ['--token', 'Bearer', secret], ['--transport', 'http', '--token', secret]):
+            err = self.refused(*argv)
+            self.assertNotIn(secret, err)
+            self.assertIn('no option for the bearer token', err)
+            self.assertEqual(self.cli('mcp', 'config', *argv)[:2], (2, ''))
+            self.assertNotIn(secret, self.cli('mcp', 'config', *argv)[2])
+        self.assertNotIn('--token', self.cli('mcp-config', '--help')[1])
 
     def test_options_of_the_other_transport(self):
         self.assertIn('--url', self.refused('--url', 'https://audio.example/mcp'))
@@ -158,7 +185,8 @@ class UsageTests(Case):
             self.refused('--name', name)
         for container in ('', 'a b', 'a;b', '$(x)', 'a\n'):
             self.refused('--container', container)
-        for host in ('', '-oProxyCommand=x', 'a b', 'a\n'):
+        for host in ('', '-oProxyCommand=x', '-host', 'op@-host', 'a b', 'a\n', 'a;b', '$(x)', 'a/b',
+                     'op@aud\u00edo', '\u0661', '<', '<>', 'op@<audio host>', 'op@<audio-host'):
             self.refused('--ssh-host=' + host)
         self.refused('--script', '')
 

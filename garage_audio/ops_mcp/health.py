@@ -71,7 +71,8 @@ def worker_reachability(ctx):
 
 
 def overall_status(ctx):
-    status = {'server': {'name': SERVER_NAME, 'version': VERSION}, 'recovery': recovery_status(ctx), 'owner_unit': unit_state(ctx), 'containers': containers(ctx),
+    status = {'server': {'name': SERVER_NAME, 'version': VERSION}, 'recovery': recovery_status(ctx),
+              'owner_unit': unit_state(ctx), 'containers': containers(ctx),
               'music_assistant': ma_reachability(ctx), 'camilladsp': camilla_reachability(ctx),
               'mode': 'worker' if ctx.config.worker_mode else 'legacy',
               'write_enabled': ctx.config.allow_write,

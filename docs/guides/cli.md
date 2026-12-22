@@ -141,15 +141,17 @@ look like: [connecting MCP clients](mcp.md#generating-a-client-entry).
 | `--client` | Both | `claude-code` (default), `claude-desktop` or `cursor` |
 | `--transport` | Both | `stdio` (default) runs `scripts/dashboard-mcp` over SSH; `http` connects to a URL with a bearer token |
 | `--name NAME` | Both | Server name in the client. 1 to 64 letters, digits, `_` or `-`; default `garage-audio` |
-| `--ssh-host USER@HOST` | stdio | SSH target of the audio host. Default: the placeholder `<user>@<audio-host>` |
+| `--ssh-host USER@HOST` | stdio | SSH target of the audio host. ASCII letters, digits and `_.@:[]-`; the user and host must not start with `-`. Default: the placeholder `<user>@<audio-host>` |
 | `--container NAME` | stdio | Dashboard container. Default `garage-audio-dashboard`; with the full stack it is `garage-audio-next-dashboard` |
 | `--script PATH` | stdio | `scripts/dashboard-mcp` on the machine that runs the client. Default: the one in this checkout, or a placeholder path when there is none. A relative path is made absolute |
 | `--url URL` | http | The endpoint. Default: the placeholder `https://<garage-audio-host>:<port>/mcp`. Credentials, a query or a fragment in it are refused |
 
 An option for the other transport is a usage error. **There is no option for the token**,
-because arguments end up in shell history and process lists: an HTTP entry always contains
-`<YOUR_BEARER_TOKEN>`. Replace it in the client's own file, and keep that file private and
-out of version control.
+because arguments end up in shell history and process lists. The HTTP entry for `claude-code`
+contains `${GARAGE_AUDIO_MCP_TOKEN}`: export that variable where you start Claude Code, and
+keep the token out of `.mcp.json`, which is normally committed. The entries for
+`claude-desktop` and `cursor` contain `<YOUR_BEARER_TOKEN>`: replace it in the client's own
+file, and keep that file private and out of version control.
 
 ## `scripts/install.sh`
 

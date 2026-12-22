@@ -1,7 +1,8 @@
 """MCP client entries for `garage-audio mcp-config`. Standard library only; reads and writes no file.
 
-Entries never hold a credential: over stdio SSH authenticates the caller, and an HTTP entry carries a
-placeholder that the operator replaces in their own private file.
+Entries never hold a credential: over stdio SSH authenticates the caller. Over HTTP, Claude Code's entry
+refers to an environment variable, because a project's .mcp.json is normally committed; the per-user files
+of the other clients get a placeholder that the operator replaces.
 """
 import os
 from pathlib import Path
@@ -14,8 +15,11 @@ SSH_HOST = '<user>@<audio-host>'
 URL = 'https://<garage-audio-host>:<port>/mcp'      # the path is mcp_server.MCP_PATH
 SCRIPT = '/absolute/path/to/garage-audio/scripts/dashboard-mcp'
 AUTHORIZATION = 'Bearer <YOUR_BEARER_TOKEN>'
+TOKEN_VARIABLE = 'GARAGE_AUDIO_MCP_TOKEN'           # Claude Code expands ${NAME} in headers
 WRAPPER = Path(__file__).resolve().parents[1] / 'scripts' / 'dashboard-mcp'
 NAME_PATTERN = re.compile(r'[A-Za-z0-9_-]{1,64}')
+# ASCII only, <placeholders> allowed; neither the target nor its host part may look like an ssh option.
+SSH_HOST_PATTERN = re.compile(r'(?!-)(?!.*@-)(?:[A-Za-z0-9_.@:\[\]-]|<[A-Za-z0-9_-]+>)+')
 CONTAINER_PATTERN = re.compile(r'[A-Za-z0-9_.-]+')  # what scripts/dashboard-mcp accepts
 CLIENTS = {
     'claude-desktop': 'claude_desktop_config.json (Claude Desktop: Settings, Developer, Edit Config)',
@@ -52,7 +56,7 @@ def stdio_server(client, ssh_host, container, script):
         ssh_host = SSH_HOST
     if container is None:
         container = DEFAULT_CONTAINER
-    if not ssh_host or ssh_host.startswith('-') or any(c.isspace() or not c.isprintable() for c in ssh_host):
+    if not SSH_HOST_PATTERN.fullmatch(ssh_host):
         raise ValueError('--ssh-host must be an SSH target such as USER@HOST')
     if not CONTAINER_PATTERN.fullmatch(container):
         raise ValueError('--container may only contain letters, digits, "_", "." and "-"')
@@ -74,8 +78,9 @@ def http_server(client, url):
         return {'command': 'npx', 'args': ['-y', 'mcp-remote', url, '--header', 'Authorization:${AUTH_HEADER}',
                                            *(['--allow-http'] if plain else [])],
                 'env': {'AUTH_HEADER': AUTHORIZATION}}
-    entry = {'url': url, 'headers': {'Authorization': AUTHORIZATION}}
-    return {'type': 'http', **entry} if client == 'claude-code' else entry
+    if client == 'claude-code':
+        return {'type': 'http', 'url': url, 'headers': {'Authorization': f'Bearer ${{{TOKEN_VARIABLE}}}'}}
+    return {'url': url, 'headers': {'Authorization': AUTHORIZATION}}
 
 
 def client_config(client, transport, name=DEFAULT_NAME, ssh_host=None, container=None, script=None, url=None):
@@ -93,6 +98,9 @@ def client_config(client, transport, name=DEFAULT_NAME, ssh_host=None, container
 
 def hint(client, transport):
     text = f'Merge this into {CLIENTS[client]} and replace every placeholder value.'
-    if transport == 'http':
+    if transport == 'http' and client == 'claude-code':
+        text += f' Do not write the bearer token into it: export {TOKEN_VARIABLE} in the environment that ' \
+                'starts Claude Code, which fills it in.'
+    elif transport == 'http':
         text += ' Put the real bearer token only in that file: keep it private and out of version control.'
     return text
