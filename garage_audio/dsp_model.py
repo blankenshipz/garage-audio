@@ -42,7 +42,10 @@ def incompatibility(code, channel, field, value, limit, reason, filter_index=Non
 
 
 def _number(value):
-    return type(value) in (int, float) and math.isfinite(value)
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:  # an integer beyond the float range
+        return False
 
 
 def _tidy(value):

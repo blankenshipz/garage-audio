@@ -6,10 +6,9 @@ PYTHONPATH, exactly like `PYTHONPATH=. python3 -B tests/<name>.py`. When `unshar
 create an unprivileged user+network namespace, each file runs inside one with only a
 loopback interface, so nothing can reach another machine even by mistake.
 
-This is a convenience for contributors. It is not the whole test suite and it is not
-wired into CI. The list below is explicit on purpose: never replace it with a glob, because
-tests/ also holds live checks that contact a real audio host when their environment
-variables are set. See CONTRIBUTING.md.
+CI and contributors run this. It is not the whole test suite. The list below is explicit on
+purpose: never replace it with a glob, because tests/ also holds live checks that contact a real
+audio host when their environment variables are set. See CONTRIBUTING.md.
 
 Exit status: 0 if every selected file passed, 1 if any failed, 2 on a usage error.
 """
@@ -31,6 +30,7 @@ TESTS = (
     'audio_config_protection.py',
     'audio_config_hardware_apply.py',
     'dsp_model.py',
+    'dsp_topologies.py',
     'audio_device_identity.py',
     'host_config_pins.py',
     'audio_tuning.py',

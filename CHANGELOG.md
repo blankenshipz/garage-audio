@@ -39,7 +39,9 @@ fakes only and has not been run on real hardware. It is off until the owner turn
   server through `garage_audio/dsp_model.py`.
 - A saved configuration that is unusable or no longer matches the policy outputs is set aside
   at start instead of stopping the worker; `audio.config.get` reports `reset_reason`. The
-  policy default then applies, at −6 dB headroom and without the old correction.
+  policy default then applies, at −6 dB headroom and without the old correction. This includes a
+  saved trial with no previous configuration, which used to stop the worker at every start.
+- Integers beyond the floating-point range are refused like any other out-of-range value.
 
 ### Breaking: ops MCP consent and the websocket path
 

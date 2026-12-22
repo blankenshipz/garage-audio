@@ -15,6 +15,7 @@ import json
 import math
 import os
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -147,7 +148,8 @@ def digest(value):
 
 
 def _finite(value, limits):
-    return type(value) in (int, float) and math.isfinite(value) and limits[0] <= value <= limits[1]
+    # The comparison alone refuses NaN and infinities; math.isfinite would overflow on a huge integer.
+    return type(value) in (int, float) and limits[0] <= value <= limits[1]
 
 
 def _check_output(value, message='invalid output'):
@@ -423,7 +425,6 @@ class Configurations:
         self.proposals = {}
         trial = self.state.get('trial')
         if trial is not None:
-            if self.state.get('previous') is None: raise ValueError('saved trial has no previous configuration')
             if worker.mode != 'hardware' or not self._trial_valid(trial):
                 # Unreadable trial bookkeeping can never extend a trial: treat it as expired.
                 self._expire_at_start()
@@ -442,6 +443,10 @@ class Configurations:
             if saved.get('previous') is not None: saved['previous'] = validate_spec(saved['previous'])
             if saved['binding'] != self.binding: raise ValueError('saved binding changed')
             if type(saved['revision']) is not int or saved['revision'] < 0: raise ValueError('invalid saved revision')
+            if not isinstance(saved.get('proposal_id'), (str, type(None))): raise ValueError('invalid saved proposal')
+            # Such a trial could be neither kept (unconfirmed) nor reverted.
+            if saved.get('trial') is not None and saved.get('previous') is None:
+                raise ValueError('saved trial has no previous configuration')
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             pass
         else:
@@ -466,7 +471,7 @@ class Configurations:
     def _trial_valid(trial):
         return (isinstance(trial, dict) and set(trial) == TRIAL_KEYS
                 and all(type(trial[key]) is str for key in ('proposal_id', 'nonce'))
-                and type(trial['expires_unix']) in (int, float) and math.isfinite(trial['expires_unix']))
+                and _finite(trial['expires_unix'], (0, sys.float_info.max)))
 
     def _expire_at_start(self):
         with self.lock:

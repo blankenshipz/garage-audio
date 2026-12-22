@@ -484,6 +484,7 @@ class HardwareApply(unittest.TestCase):
         self.clock.advance(3600)
         self.assertIs(restarted.expire_trial(), True)
         for broken in ({'proposal_id': 'a' * 64}, 'yes', {'proposal_id': 'a' * 64, 'nonce': 'b' * 32, 'expires_unix': None},
+                       {'proposal_id': 'a' * 64, 'nonce': 'b' * 32, 'expires_unix': 10 ** 400},
                        {'proposal_id': 'a' * 64, 'nonce': 'b' * 32, 'expires_unix': float('inf')}):
             with self.subTest(trial=broken):
                 path = self.worker.evidence / 'accepted-configuration.json'
@@ -493,8 +494,10 @@ class HardwareApply(unittest.TestCase):
                 self.assertEqual(self.fresh().state['configuration'], DEFAULT)
         state.update(previous=None, trial={'proposal_id': 'a' * 64, 'nonce': 'b' * 32, 'expires_unix': NOW})
         path.write_text(json.dumps(state))
-        with self.assertRaises(ValueError): self.fresh()
-        path.unlink()
+        store = self.fresh()  # set aside, not a crash at every start
+        self.assertEqual(store.state['configuration'], DEFAULT)
+        self.assertEqual(store.reset_reason, 'configuration_reset_invalid')
+        self.assertFalse(path.exists())
 
     def test_expiry_survives_a_storage_fault_and_a_busy_lock(self):
         self.applied(confirm_seconds=60)
@@ -624,7 +627,9 @@ class HardwareApply(unittest.TestCase):
                  *(json.dumps(value).encode() for value in (
                      dict(good, configuration=dict(DEFAULT, headroom_db=0)), dict(good, configuration=None),
                      dict(good, previous={'layout': 'stereo'}), dict(good, binding={'kind': 'file'}),
-                     dict(good, revision='../2'), dict(good, revision=True), {k: v for k, v in good.items() if k != 'binding'}))]
+                     dict(good, revision='../2'), dict(good, revision=True),
+                     dict(good, proposal_id=float('nan')), dict(good, configuration=dict(DEFAULT, headroom_db=-10 ** 400)),
+                     dict(good, previous=None, trial={'proposal_id': 'a' * 64, 'nonce': 'b' * 32, 'expires_unix': NOW + 60}), {k: v for k, v in good.items() if k != 'binding'}))]
         for index, data in enumerate(cases):
             with self.subTest(data=data[:60]):
                 path.write_bytes(data)
