@@ -51,7 +51,9 @@ NUM = {'type': 'number'}
 REASON = {'type': 'string', 'maxLength': 200, 'description': 'Short reason, stored with the automatic backup.'}
 PLAYER = {'type': 'string', 'minLength': 1, 'maxLength': 256, 'description': 'Music Assistant player_id.'}
 CHANNEL = {'type': 'string', 'enum': list(CHANNELS)}
-PER_CHANNEL = lambda low, high: obj({c: {'type': 'number', 'minimum': low, 'maximum': high} for c in CHANNELS},  # noqa: E731
+# Room proposals also take the worker's speaker roles (2.2, bi-amp); refused outside worker mode.
+SPEAKERS = tuple(CHANNELS) + room.ROLES
+PER_CHANNEL = lambda low, high: obj({c: {'type': 'number', 'minimum': low, 'maximum': high} for c in SPEAKERS},  # noqa: E731
                                     minProperties=2)
 ID = {'type': 'string', 'pattern': r'^[0-9]{8}T[0-9]{6}\.[0-9]{6}Z-[0-9a-f]{8}$'}
 WORKER_ID = {'type': 'string', 'pattern': r'^[0-9a-f]{64}$',
@@ -217,11 +219,13 @@ TOOLS = [
          'range). Stored as a proposal; does not change DSP. Worker mode: fitted inside the worker limits (cut-only, '
          'at most 6 filters per channel, gain -12..0 dB, Q 0.5-10, 20-1000 Hz, sub up to 300 Hz); a max_boost_db '
          'above 0 or more than 6 filters is refused there.',
-         obj({**CORRECTION, 'channel': CHANNEL, 'max_filters': {'type': 'integer', 'minimum': 1, 'maximum': 10},
+         obj({**CORRECTION, 'channel': {'type': 'string', 'enum': list(SPEAKERS)}, 'max_filters': {'type': 'integer', 'minimum': 1, 'maximum': 10},
               'max_boost_db': {'type': 'number', 'minimum': 0, 'maximum': 6}}, ['measurement_id']), room.propose_peq),
     Tool('room_propose_alignment', LOCAL, 'Propose mains+sub delay and level alignment from measure_sweep results '
          '(measurement_ids: arrival times, DSP delays active while measuring removed), distances, impulse peak '
-         'times and/or measured levels. Stored as a proposal; does not change DSP.',
+         'times and/or measured levels. Stored as a proposal; does not change DSP. Worker mode: every speaker '
+         'gets its own cut-only trim and delay; name roles (e.g. sub_1, high_left) to set the speakers of a 2.2 or '
+         'bi-amp layout apart.',
          obj({'measurement_ids': {'type': 'array', 'items': ID, 'minItems': 2, 'maxItems': 3, 'uniqueItems': True},
               'distances_m': PER_CHANNEL(0.1, 30), 'impulse_peaks_ms': PER_CHANNEL(-1000, 1000),
               'levels_db': PER_CHANNEL(-200, 200)}), room.propose_alignment),

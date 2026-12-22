@@ -43,7 +43,7 @@ CamillaDSP's websocket is not used on the Docker stack and must not be published
 * **Limits.** Correction is cut-only: at most 6 filters per channel, −12 to 0 dB, no
   boost. The sub is on output 5 when the device policy routes `[3, 4, 5]`, with the
   `crossover` (default LR4 at 80 Hz), `sub_alignment` (`trim_db`, `delay_ms`, `invert`)
-  and `mains_delay_ms` keys. Protection (`limiter_db`, `soft_clip`, `mains_highpass_hz`,
+  and `mains_alignment` (`left`, `right`) keys. Protection (`limiter_db`, `soft_clip`, `mains_highpass_hz`,
   `sub_highpass_hz`) comes from the root policy. The limiter is a clipper, not a
   look-ahead limiter; it does not replace sensible amplifier gain.
 * **Microphone.** For a USB calibrated mic install both calibration files (0° and 90°)

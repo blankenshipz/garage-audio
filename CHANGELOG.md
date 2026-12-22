@@ -31,6 +31,12 @@ fakes only and has not been run on real hardware. It is off until the owner turn
   compiles exactly as before. `2.2` and `bi-amp` are FILE-only until the device policy can
   admit them. `bi-amp` needs an explicit tweeter high-pass at or above the policy floor.
 - `mains_alignment`: trim and delay per main speaker.
+- Room alignment in worker mode sets every speaker on its own instead of averaging the mains,
+  works without a sub, and cuts the mains when the sub is the quietest speaker. PEQ and alignment
+  proposals accept speaker roles.
+- `profile.to_worker_spec` converts a saved profile to a worker configuration with a diff. What the
+  worker cannot express is listed by field, never clamped or dropped. Shared with the ops MCP
+  server through `garage_audio/dsp_model.py`.
 - A saved configuration that is unusable or no longer matches the policy outputs is set aside
   at start instead of stopping the worker; `audio.config.get` reports `reset_reason`. The
   policy default then applies, at −6 dB headroom and without the old correction.

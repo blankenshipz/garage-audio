@@ -13,13 +13,12 @@ root policy switch on and a human approval record for exactly that proposal, and
 trial that reverts by itself unless ``room_confirm_correction`` is called in time.
 """
 import cmath
-import copy
 import json
 import math
 import re
 import statistics
 
-from .. import audio_config, calibration
+from .. import audio_config, calibration, dsp_model
 from . import approval, dsp, safety
 from .backups import Journal
 from .config import CHANNELS
@@ -28,6 +27,8 @@ from .errors import OpsError, SafetyError
 GRID_PER_OCTAVE = 48
 RC_PREFIX = 'ops_rc_'
 PROPOSAL_DIR = 'room-proposals'
+# Speaker roles of the worker's role-based layouts, accepted next to CHANNELS in worker mode.
+ROLES = tuple(dict.fromkeys(role for roles in audio_config.LAYOUTS.values() for role in roles))
 
 
 def proposals(ctx):
@@ -357,7 +358,7 @@ def _settings(ctx, args, points, kind):
 
 
 def _kind(channel):
-    return 'sub' if channel == 'sub' else 'main'
+    return 'sub' if str(channel).startswith('sub') else 'main'
 
 
 COMPARE_GRID_PER_OCTAVE = 12
@@ -409,12 +410,13 @@ def compare_to_target(ctx, args):
 def propose_peq(ctx, args):
     record = ctx.history.get(args['measurement_id'])
     channel = args.get('channel') or record.get('channel')
-    if channel not in CHANNELS:
+    if channel not in CHANNELS and not (ctx.config.worker_mode and channel in ROLES):
         if channel == 'sum':
             raise OpsError('invalid_argument', 'this is a "sum" (all speakers) measurement: EQ filters are per '
                            'channel, so pass channel=left, right or sub explicitly if this curve should drive that '
                            "channel's EQ (usually measure each channel separately instead)")
-        raise OpsError('invalid_argument', 'channel must be left, right or sub')
+        raise OpsError('invalid_argument', 'channel must be left, right or sub'
+                       + ('' if ctx.config.worker_mode else ' (speaker roles need worker mode)'))
     points = _points(record)
     kind = _kind(channel)
     s = _settings(ctx, args, points, kind)
@@ -505,6 +507,9 @@ def propose_alignment(ctx, args):
         peaks, timing = measured_peaks(ctx, args['measurement_ids'])
     if not (distances or peaks or levels):
         raise OpsError('invalid_argument', 'provide measurement_ids, distances_m, impulse_peaks_ms and/or levels_db')
+    named = {name for values in (distances, peaks, levels) for name in values or {}}
+    if not ctx.config.worker_mode and named - set(CHANNELS):
+        raise OpsError('invalid_argument', 'speaker roles need worker mode; use left, right and sub')
     result = alignment(distances, peaks, levels)
     if timing is not None:
         result['timing'] = timing
@@ -596,8 +601,8 @@ def preview_yaml(ctx, args):
         return {'proposal_id': args['proposal_id'], 'kind': proposal['kind'], 'yaml': to_yaml(change) + '\n',
                 'unmapped_channels': [],
                 'note': 'Worker mode: this is the change room_apply_correction folds into the accepted worker '
-                        'configuration (correction replaces that channel; alignment becomes the sub trim/delay and '
-                        'one common mains delay). The exact diff is returned by room_apply_correction.'}
+                        'configuration (correction replaces that channel; alignment becomes a trim and delay per '
+                        'speaker). The exact diff is returned by room_apply_correction.'}
     fragment = _fragment(ctx, proposal)
     unmapped = sorted({ch for ch in CHANNELS if ctx.config.channels.get(ch) is None
                        and any(f'_{ch}_' in n for n in fragment['filters'])})
@@ -608,27 +613,22 @@ def preview_yaml(ctx, args):
 
 
 # ---- worker mode: the device worker is the only writer -----------------------------------
+def _compatible(problems):
+    """Raise the first incompatibility in words, with all of them (by field) in the details."""
+    if not problems:
+        return
+    message = '; '.join(p['reason'] for p in problems[:3])
+    if len(problems) > 3:
+        message += f'; and {len(problems) - 3} more'
+    if any(p['code'] in (dsp_model.LIMIT, dsp_model.MALFORMED) for p in problems):
+        raise SafetyError(message, incompatibilities=problems)
+    raise OpsError('invalid_argument', message, incompatibilities=problems)
+
+
 def worker_filters(channel, filters):
     """Proposal filters as the worker's cut-only correction list, or a refusal. Never clamps."""
-    limits = audio_config.EQ_LIMITS
-    freq_max = limits['sub_freq_max'] if channel == 'sub' else limits['freq'][1]
-    if len(filters) > limits['max_filters']:
-        raise SafetyError(f"the worker accepts at most {limits['max_filters']} correction filters per channel",
-                          maximum=limits['max_filters'])
-    out = []
-    for item in filters:
-        freq, q, gain = (item.get(key) for key in ('freq', 'q', 'gain'))
-        if not all(type(v) in (int, float) and math.isfinite(v) for v in (freq, q, gain)):
-            raise SafetyError('proposal filter values must be finite numbers')
-        if gain > 0:
-            raise SafetyError(f'the worker correction is cut-only: gain {gain} dB at {freq} Hz is a boost; propose '
-                              'again with max_boost_db=0', parameter='gain', maximum=0)
-        if not (limits['gain'][0] <= gain and limits['q'][0] <= q <= limits['q'][1]
-                and limits['freq'][0] <= freq <= freq_max):
-            raise SafetyError(f'filter {freq} Hz / Q {q} / {gain} dB is outside the worker correction limits '
-                              f"(gain {limits['gain'][0]}..0 dB, Q {limits['q'][0]}..{limits['q'][1]}, "
-                              f"{limits['freq'][0]}..{freq_max} Hz for {channel})")
-        out.append({'freq': freq, 'q': q, 'gain': gain})
+    out, problems = dsp_model.check_filters(channel, filters)
+    _compatible(problems)
     return out
 
 
@@ -682,59 +682,15 @@ def fitting_basis(ctx, record, current=None):
 
 def _worker_spec(ctx, proposal, current):
     """The accepted worker configuration with this proposal folded in. Returns (spec, notes)."""
-    spec = copy.deepcopy(current['configuration'])
-    notes = []
+    base, protection = current['configuration'], current.get('protection')
     if proposal.get('kind') == 'peq':
-        channel = proposal['channel']
-        if channel == 'sub' and spec.get('sub') is None:
-            raise OpsError('invalid_argument', 'the accepted worker configuration routes no sub')
-        correction = spec.setdefault('correction', {'left': [], 'right': [], 'sub': []})
-        correction[channel] = worker_filters(channel, proposal['filters'])
-        return spec, notes
-    if proposal.get('kind') != 'alignment':
+        result = dsp_model.peq_to_worker_spec(proposal['channel'], proposal['filters'], base, protection)
+    elif proposal.get('kind') == 'alignment':
+        result = dsp_model.alignment_to_worker_spec(proposal.get('delay_ms'), proposal.get('gain_db'), base, protection)
+    else:
         raise OpsError('unreadable', 'unknown proposal kind')
-    if spec.get('sub') is None:
-        raise OpsError('invalid_argument', 'alignment needs a routed sub: the worker only aligns the sub against '
-                       'the mains (sub trim/delay, one common mains delay)')
-    limits = audio_config.ALIGNMENT_LIMITS
-    delays, gains = proposal.get('delay_ms') or {}, proposal.get('gain_db') or {}
-
-    def mains(values):
-        found = [values[ch] for ch in ('left', 'right') if ch in values]
-        return sum(found) / len(found) if found else None
-
-    existing = spec.get('sub_alignment') or {'trim_db': 0.0, 'delay_ms': 0.0, 'invert': False}
-    sub_alignment = dict(existing)
-    if delays:
-        main_delay, sub_delay = mains(delays), delays.get('sub')
-        if main_delay is None or sub_delay is None:
-            raise OpsError('invalid_argument', 'worker alignment needs delays for the sub and at least one main')
-        shift = min(main_delay, sub_delay)
-        main_delay, sub_delay = round(main_delay - shift, 3), round(sub_delay - shift, 3)
-        for name, value in (('mains', main_delay), ('sub', sub_delay)):
-            if not limits['delay_ms'][0] <= value <= limits['delay_ms'][1]:
-                raise SafetyError(f'{name} delay {value} ms is outside the worker limit '
-                                  f"{limits['delay_ms'][0]}..{limits['delay_ms'][1]} ms")
-        sub_alignment['delay_ms'] = sub_delay
-        spec['mains_delay_ms'] = main_delay
-        if 'left' in delays and 'right' in delays and abs(delays['left'] - delays['right']) > 0.01:
-            notes.append(f"left and right differ by {abs(delays['left'] - delays['right']):.3f} ms; the worker has "
-                         'one common mains delay, so their mean is used and that difference is not corrected')
-    if gains:
-        main_gain, sub_gain = mains(gains), gains.get('sub')
-        if main_gain is None or sub_gain is None:
-            raise OpsError('invalid_argument', 'worker alignment needs level trims for the sub and at least one main')
-        trim = round(sub_gain - main_gain, 2)
-        if not limits['trim_db'][0] <= trim <= limits['trim_db'][1]:
-            raise SafetyError(f'the sub would need {trim} dB relative to the mains; the worker only trims the sub '
-                              f"down ({limits['trim_db'][0]}..0 dB). Lower the sub at its own amplifier or accept "
-                              'the level difference')
-        sub_alignment['trim_db'] = trim
-        if 'left' in gains and 'right' in gains and abs(gains['left'] - gains['right']) > 0.05:
-            notes.append('left and right level trims differ; the worker has no per-main trim, so that difference '
-                         'is not corrected')
-    spec['sub_alignment'] = sub_alignment
-    return spec, notes
+    _compatible(result['incompatibilities'])
+    return result['spec'], result['notes']
 
 
 POLICY_HELP = ('The owner switches agent tuning on in the root-owned tuning policy '

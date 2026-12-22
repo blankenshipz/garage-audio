@@ -30,6 +30,7 @@ TESTS = (
     'audio_guard_heartbeat.py',
     'audio_config_protection.py',
     'audio_config_hardware_apply.py',
+    'dsp_model.py',
     'audio_device_identity.py',
     'host_config_pins.py',
     'audio_tuning.py',

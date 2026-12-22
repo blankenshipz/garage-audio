@@ -110,6 +110,15 @@ valid only when a sub is routed:
 | `mains_delay_ms` | number | 0–20 ms |
 | `mains_alignment` | `left` and `right`, each `trim_db`, `delay_ms` | −24–0 dB, 0–20 ms. Not together with `mains_delay_ms` |
 
+`garage_audio/dsp_model.py` converts saved profiles (`profile.to_worker_spec`) and room proposals
+into these configurations. It returns the configuration and a diff, or the list of values the
+worker cannot express. It changes nothing by itself. Differences from the profile's own graph:
+
+- A muted sub becomes a stereo layout, which plays the mains **full range** (the profile's graph
+  high-passes them at `crossover_hz`). It is refused if the base configuration routes a sub.
+- A muted or inverted main is refused, as is anything outside the limits above.
+- Headroom, outputs and layout come from the base configuration.
+
 The layout names `2.0` and `2.1` are accepted as synonyms of `stereo` and `powered-sub-2.1`.
 
 ### Role-based topologies

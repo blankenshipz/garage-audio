@@ -60,7 +60,7 @@ a browser against a real dashboard. `python3 -m unittest discover -s tests -p '*
 ### The safe set
 
 ```sh
-python3 scripts/run-synthetic-tests            # 15 standard-library test files
+python3 scripts/run-synthetic-tests            # 22 standard-library test files
 python3 scripts/run-synthetic-tests --web      # plus node --test web/tests/*.test.js
 python3 scripts/run-synthetic-tests --list     # show the list
 python3 scripts/run-synthetic-tests ops_mcp_room.py --verbose   # one file

@@ -429,7 +429,7 @@ casually, is in the [quickstart](docs/guides/quickstart.md#do-not-run-the-whole-
 * an install of the lock file and the built wheel, `pip check`, and
   `scripts/publication-runtime-check.py`;
 * the web tests;
-* `python scripts/run-synthetic-tests --web --require-isolation`: the 21 standard-library
+* `python scripts/run-synthetic-tests --web --require-isolation`: the 22 standard-library
   test files and the web tests, each without network access;
 * the four `tests/ops_mcp_measure_*.py` files, with `numpy==2.2.6`, also without network
   access;

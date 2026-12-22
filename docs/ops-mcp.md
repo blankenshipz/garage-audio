@@ -127,8 +127,8 @@ The worker compiles the graph itself and accepts only what `audio_config` allows
   before it reaches the worker, and `room_propose_peq` forces `max_boost_db` to 0.
 * **Sub on output 5.** With the device policy's `outputs: [3, 4, 5]` the layout is
   `powered-sub-2.1`: optional `crossover` (default LR4 at 80 Hz), `sub_alignment`
-  (`trim_db`, `delay_ms`, `invert`; all three keys) and one common `mains_delay_ms`.
-  These keys are refused without a routed sub.
+  (`trim_db`, `delay_ms`, `invert`; all three keys). These keys are refused without a
+  routed sub. `mains_alignment` sets `trim_db` and `delay_ms` per main, with or without one.
 * **Protection** comes from the root policy (`protection.limiter_db`, `soft_clip`,
   `mains_highpass_hz`, `sub_highpass_hz`) and cannot be changed by a proposal.
   The limiter is the last stage on every routed output. **It is a clipper** (a hard or

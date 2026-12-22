@@ -158,10 +158,22 @@ as a proposal. Distance-based delay ignores the sub's own processing latency. Co
 the crossover region by measurement (step 8). Polarity is not changed by this tool.
 
 In worker mode an alignment proposal becomes worker configuration keys, not filters:
-`sub_alignment` (`trim_db` cut-only, `delay_ms`, `invert`) and **one** common
-`mains_delay_ms` (the worker has no per-main delay). The crossover is the
-configuration's `crossover` key (default LR4 at 80 Hz, sub on output 5); it is not set
-by this tool. All three need a routed sub. Worker-mode timing is acoustic and low
+a trim and a delay for every speaker (`mains_alignment` and `sub_alignment`, or `alignment`
+by role in a [role-based configuration](audio-configuration.md#role-based-topologies)).
+
+* The proposal must cover every routed speaker. A single main value is used for both mains,
+  with a note. `2.0` needs no sub.
+* Every trim is a cut. If the sub is the quietest speaker, both mains are trimmed down to it.
+* A value outside −24–0 dB or 0–20 ms is refused, never clamped. The error lists each
+  `channel`, `field`, `value` and `limit` in `incompatibilities`.
+* `left`, `right` and `sub` name channels. In `2.2` and `bi-amp`, where a channel drives two
+  speakers, both move together. Name the roles (`sub_1`, `high_left`, …) to set them apart.
+  A measurement always plays the whole channel, so it cannot separate those two speakers.
+* Trims replace the ones already set. Take `levels_db` with the current trims at 0, or subtract
+  the current trims from the readings first.
+
+The crossover is the configuration's `crossover` key (default LR4 at 80 Hz); it is not set
+by this tool. Worker-mode timing is acoustic and low
 confidence (no loopback; a USB mic runs on its own clock), so treat a measured delay as
 a starting point and check the summation at the crossover by sweep. See
 [audio configuration](audio-configuration.md) for the keys.
