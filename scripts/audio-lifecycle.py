@@ -5,18 +5,30 @@ deployed external-normal-r20 sequencing, with bounded classified recovery added.
 """
 import json,pathlib,subprocess,time,signal,os,threading
 from garage_audio.audio_boot import Boot,load_config
-from garage_audio.host_config import carrier_link
+from garage_audio.host_config import carrier_image,carrier_link,ma_enrollment_enabled
 from garage_audio.audio_network import Carrier,atomic,docker,run
 from garage_audio.audio_receiver import ReceiverEndpoint,ReceiverOwnershipError,PairingAdvertisements,pairing_instances,verify_pairing_instances
 from garage_audio.audio_recovery import EX_TEMPFAIL,Supervisor,TransientNetworkError,policy_failure_transient,classify_failure,guard_classification,owner_lock,verify_closed
 
 ROOT=pathlib.Path(__file__).parent
+ENROLLMENT_ADMISSION_UNIT='garage-ma-enrollment-admission.service'
+ENROLLMENT_UNIT='garage-ma-enrollment.service'
+
+def enrollment_unit_loaded():
+ """Whether systemd has a usable admission unit (read-only query; starts nothing)."""
+ state=subprocess.check_output(['systemctl','show','-p','LoadState','--value',ENROLLMENT_ADMISSION_UNIT],text=True,timeout=5)
+ return state.strip()=='loaded'
 
 def generation(config,stop,root,ready=None,failed=None):
+ enrollment=ma_enrollment_enabled(config)
+ # Outside the try on purpose: a missing unit is an operator error, so it must end the owner
+ # (exit 1) and never be classified as a retryable pre-admission failure.
+ if enrollment and not enrollment_unit_loaded():
+  raise RuntimeError('ma_enrollment is enabled but '+ENROLLMENT_ADMISSION_UNIT+' is not loaded')
  receipt=root/('generation-'+str(time.time_ns()));c=Carrier(receipt)
  host_route=None;advertisements=None;result='stopped';diagnostic_stop=threading.Event();diagnostic_thread=None
  try:
-  c.start(config['hook'],carrier_link(config));b=Boot(c,config);network=b.create()
+  c.start(config['hook'],carrier_link(config),image=carrier_image(config));b=Boot(c,config);network=b.create()
   worker=json.loads(docker('inspect',b.roles['audio-device']))[0]
   host=worker['HostConfig'];mounts=worker['Mounts']
   standby=worker['Config']['Cmd']==['--mode','standby']
@@ -87,8 +99,9 @@ def generation(config,stop,root,ready=None,failed=None):
    if stop.is_set():return 'stopped'
    c.start_registered(b.roles[role],shared_namespace=True)
   atomic(receipt/'boot-ready.json',{'generation':c.generation,'roles':b.roles,'sound_authority':False})
-  atomic(pathlib.Path('/etc/garage-audio/ma-enrollment/network-endpoint.json'),{'generation':c.generation,'registry':str(c.registry),'endpoint':'http://'+c.address+':8095'})
-  subprocess.run(['systemctl','start','garage-ma-enrollment-admission.service'],check=True)
+  if enrollment:
+   atomic(pathlib.Path('/etc/garage-audio/ma-enrollment/network-endpoint.json'),{'generation':c.generation,'registry':str(c.registry),'endpoint':'http://'+c.address+':8095'})
+   subprocess.run(['systemctl','start',ENROLLMENT_ADMISSION_UNIT],check=True)
   receiver=ReceiverEndpoint(config['receiver_binary_sha256']);observed=None;deadline=time.monotonic()+60;pairing=[];pairing_check=0;candidate=None;stable_since=None;pairing_baseline=[];ready_published=False
   while not stop.is_set():
    c.healthy();pid=json.loads(docker('inspect',b.roles['music-assistant']))[0]['State']['Pid']
@@ -140,7 +153,8 @@ def generation(config,stop,root,ready=None,failed=None):
   try:
    if advertisements:advertisements.close()
   finally:
-   try:subprocess.run(['systemctl','stop','garage-ma-enrollment-admission.service','garage-ma-enrollment.service'],check=True,timeout=20)
+   try:
+    if enrollment:subprocess.run(['systemctl','stop',ENROLLMENT_ADMISSION_UNIT,ENROLLMENT_UNIT],check=True,timeout=20)
    finally:
     try:c.close()
     finally:

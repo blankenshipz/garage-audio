@@ -14,6 +14,8 @@
   "ma_settings": "<INSTALL_ROOT>/state/ma/settings.json",
   "parent_interface": "<PARENT_INTERFACE>",
   "carrier_mac": "<CARRIER_MAC>",
+  "carrier_image": "sha256:<carrier-image-id>",
+  "ma_enrollment": "disabled",
   "receiver_binary_sha256": "<sha256-of-the-soloist-receiver-binary>",
   "images": {
     "audio-device": "sha256:<audio-image-id>",

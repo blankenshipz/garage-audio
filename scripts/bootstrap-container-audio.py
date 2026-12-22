@@ -32,9 +32,11 @@ def rule(expected):
     alphanumeric and cannot break out of the quoted ATTRS{serial}=="..." match."""
     return RULE_TEMPLATE % identity(expected['serial'])
 # udev only applies OWNER:= for a resolvable account: without a passwd entry for
-# UID 1002 it logs "Failed to resolve user" and skips the rule at every boot.
+# UID 1002 it logs "Failed to resolve user" and skips the rule at every boot. GID 1003
+# (GROUP:=, the control sockets) gets a named group for the same reason.
 SYSUSERS = Path('/etc/sysusers.d/garage-audio.conf')
-SYSUSER = '''# Garage audio: resolvable owner for the UMC udev rule (container device worker UID).
+SYSUSER = '''# Garage audio: resolvable owner/group for the UMC udev rule (container device worker UID/GID).
+g garage-control 1003
 u garage-dac 1002:1002 "Garage audio DAC worker" - /usr/sbin/nologin
 '''
 

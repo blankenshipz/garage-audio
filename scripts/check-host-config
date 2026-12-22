@@ -17,8 +17,12 @@ anywhere and be owned by you; ownership/mode are reported as notes. With --insta
 (run as root on the host), the runtime loaders are used, including their root-ownership,
 mode and size checks.
 
-Not checked here (they need root, Docker or the release tree): image IDs exist locally,
-frozen compose/environment/hook files match their sha256, the USB device is present.
+The boot check covers carrier_image (a local image ID or a registry digest, never a tag) and
+the optional ma_enrollment switch, and reports the form of the first and the state of the second.
+
+Not checked here (they need root, Docker, systemd or the release tree): images (including
+carrier_image) exist locally, the enrollment admission unit is loaded, frozen
+compose/environment/hook files match their sha256, the USB device is present.
 
 Exit status: 0 if every given file passes, 1 if any fails, 2 on a usage error.
 See docs/operations/host-config-migration.md.
@@ -75,6 +79,12 @@ def check_tuning(path, installed):
             raise ValueError('tuning policy file not found')
         return policy
     return audio_tuning.validate_tuning(host_config.strict_json(path.read_text()))
+
+
+def boot_summary(pins):
+    # Reference form and switch state only: the image reference itself is never printed.
+    form = 'local image ID' if pins['carrier_image'].startswith('sha256:') else 'registry digest'
+    return f"carrier_image pinned by {form}, ma_enrollment {pins['ma_enrollment']}"
 
 
 def tuning_summary(policy):
@@ -153,6 +163,8 @@ def main(argv=None):
         if label == 'boot config':
             pins = result
         print(f'ok   {label} {path}')
+        if label == 'boot config':
+            print(f'     {boot_summary(result)}')
         if label == 'tuning policy':
             print(f'     {tuning_summary(result)}')
         if not args.installed:

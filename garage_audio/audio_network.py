@@ -16,7 +16,7 @@ import uuid
 import threading
 import fcntl
 import stat
-from .host_config import validate_interface, validate_mac
+from .host_config import validate_carrier_image, validate_interface, validate_mac
 
 
 def docker(*args, timeout=4):
@@ -274,9 +274,9 @@ def guard_main(registry):
                'healthy': True, 'tick': time.monotonic(), 'expires': lease['received']+lease['seconds']}, mode=0o444)
         time.sleep(.2)
 
-IMAGE = 'sha256:ece60bd70b5dbfe21d20254988c25485d9b1229d24c44955e9ab52b663865d7a'
-# The macvlan parent interface and the carrier MAC are per-install values from the root
-# boot configuration (host_config.carrier_link); nothing here defaults or discovers them.
+# The macvlan parent interface, the carrier MAC and the carrier image are per-install values
+# from the root boot configuration (host_config.carrier_link and carrier_image); nothing here
+# defaults or discovers them.
 MAC_RELEASE_WAIT = 20  # seconds for a stopped prior carrier's namespace to be released
 
 
@@ -292,7 +292,9 @@ def atomic(path, value, mode=0o600):
 
 
 class Carrier:
-    def __init__(self, receipt):
+    image = None  # set by __init__/start(); there is no built-in image
+
+    def __init__(self, receipt, image=None):
         if os.geteuid() != 0:
             raise PermissionError('trusted host administrator only')
         # Invalid operator tuning fails closed before any lock, receipt or container exists.
@@ -312,6 +314,7 @@ class Carrier:
         self.guard = self.client = self.capture = None
         self.id = self.peer = None
         self.parent = self.mac = None  # set and validated by start()
+        self.image = image  # validated by start()
         self.registry = self.receipt/'registry.json'
         self.closed = False
         # Watcher -> driver hand-off (see watch_guard / await_guard_verdict).
@@ -350,7 +353,25 @@ class Carrier:
                 holders.append(entry.name)
         return holders
 
-    def own(self, suffix, entry, network='none', volumes=(), image=IMAGE, extra=()):
+    def resolve_image(self, image=None):
+        image = image or self.image
+        if not image:
+            raise ValueError('carrier image required')
+        return image
+
+    def require_local_image(self, image):
+        """Refuse before any side effect: 'docker create' would otherwise try to pull."""
+        message = 'carrier image not present locally; build or load the configured carrier_image first'
+        try:
+            identity = docker('image', 'inspect', '--format', '{{.Id}}', image).strip()
+        except subprocess.CalledProcessError:
+            raise PermissionError(message) from None
+        # A timeout is host pressure, not an absent image: it propagates to the usual classification.
+        if not identity or (image.startswith('sha256:') and identity != image):
+            raise PermissionError(message)
+
+    def own(self, suffix, entry, network='none', volumes=(), image=None, extra=()):
+        image = self.resolve_image(image)
         identity = docker('create', '--name', self.name+'-'+suffix, '--label',
             'garage.audio.generation='+self.generation, '--network', network,
             '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
@@ -358,14 +379,17 @@ class Carrier:
             '--entrypoint', entry[0], *volumes, *extra, image, *entry[1:]).strip()
         return identity
 
-    def start(self, hook, link):
-        """link: (parent_interface, carrier_mac) from the root boot configuration."""
+    def start(self, hook, link, image=None):
+        """link: (parent_interface, carrier_mac), image: carrier_image; both from the root boot
+        configuration."""
         # Validated before any container, namespace or link exists; no default, no discovery.
         parent, mac = link
         self.parent, self.mac = validate_interface(parent), validate_mac(mac)
+        self.image = validate_carrier_image(self.resolve_image(image))
         hook=Path(hook).resolve()
         if not hook.is_file() or not os.access(hook,os.X_OK):
             raise PermissionError('executable immutable DHCP hook required before namespace creation')
+        self.require_local_image(self.image)
         self.id = self.own('carrier', ['sleep', 'infinity'])
         docker('start', self.id)
         value = json.loads(docker('inspect', self.id))[0]
@@ -647,7 +671,8 @@ class Carrier:
             revoke(self.record,'registered_start_failed');raise
         return identity
 
-    def add(self, suffix, command, volumes=(), image=IMAGE, extra=()):
+    def add(self, suffix, command, volumes=(), image=None, extra=()):
+        image = self.resolve_image(image)
         if self.guard.poll() is not None or (self.receipt/'guard-revoked.json').exists():
             raise RuntimeError('lease guardian unavailable; no dependent start')
         identity = self.own(suffix, command, network='container:'+self.id, volumes=volumes, image=image, extra=extra)
@@ -682,7 +707,8 @@ class Carrier:
             raise RuntimeError('worker start revoked')
         return identity
 
-    def app(self, network, volumes=(), image=IMAGE, entry=('sleep', 'infinity')):
+    def app(self, network, volumes=(), image=None, entry=('sleep', 'infinity')):
+        image = self.resolve_image(image)
         # Immutable alias injected by trusted operator, never caller URL/IP or LAN fallback.
         if self.guard.poll() is not None or (self.receipt/'authority/revoked.json').exists():
             raise RuntimeError('no app on revoked generation')
