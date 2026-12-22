@@ -80,7 +80,10 @@ fakes only and has not been run on real hardware. It is off until the owner turn
   commands that start the dashboard alone. `scripts/install.sh` runs `init` and then the
   preinstall checks from a checkout.
 - `garage-audio status` and `doctor` report a setup mode: `setup_required`,
-  `config_invalid`, `dac_missing`, `configured` or `ready`.
+  `config_invalid`, `dac_missing`, `configured`, `ready` or `unknown`.
+- Documentation: [the `garage-audio` command](docs/guides/cli.md), a first-run path in the
+  quickstart that starts with the dashboard when there is no DAC, and "Start with
+  `garage-audio doctor`" in the troubleshooting guide.
 - Agent tuning on the worker path
   ([README](README.md#agent-tuning), [ops-mcp.md](docs/ops-mcp.md)):
   - A root-owned tuning policy, `/etc/garage-audio/tuning/tuning.json`
@@ -189,6 +192,10 @@ fakes only and has not been run on real hardware. It is off until the owner turn
 
 ### Changed
 
+- **The owner's base unit has `Restart=no`** instead of `Restart=on-failure`, so systemd
+  retries only exit status 75, through the recovery drop-in. A host with the earlier
+  `garage-audio-network.service` keeps the old behaviour until the new file is installed.
+  The documentation now says so.
 - **Compose files no longer default to the author's paths and address.**
   `GARAGE_MA_STATE_DIR`, `GARAGE_MUSIC_DIR`, `GARAGE_DASHBOARD_DATA_DIR`,
   `GARAGE_DASHBOARD_AUTH_DIR`, `GARAGE_LAN_IP`, `GARAGE_APP_AUTHORITIES` and, for the

@@ -151,6 +151,24 @@ class FullTests(Case):
             self.assertEqual(self.answered()[0], 2, text)
         self.assertIsNone(self.snapshot())
 
+    def test_unknown_home_and_foreign_examples_are_reported(self):
+        code, _, err = self.init(output='~no-such-user-here/setup')
+        self.assertEqual(code, 2)
+        self.assertIn('--output', err)
+        source = self.root / 'other'
+        for name in host_setup.SOURCES:
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            (source / name).write_bytes((ROOT / name).read_bytes())
+        self.assertEqual(self.init('--source', str(source), '--dry-run')[0], 0)
+        for name in (host_setup.BOOT_EXAMPLE, host_setup.ENV_EXAMPLE):
+            kept = (source / name).read_bytes()
+            (source / name).write_text('{}')
+            code, _, err = self.init('--source', str(source))
+            self.assertEqual(code, 2, name)
+            self.assertIn('do not match this version', err)
+            (source / name).write_bytes(kept)
+        self.assertIsNone(self.snapshot())
+
     def test_refuses_system_directories(self):
         link = self.root / 'link'
         link.symlink_to('/etc')
@@ -201,6 +219,18 @@ class OverwriteTests(Case):
         (self.output / 'audio-boot.json').symlink_to(self.answers)
         self.assertEqual(self.answered('--force')[0], 2)
         self.assertEqual(json.loads(self.answers.read_text()), ANSWERS)
+
+    def test_refusal_does_not_print_credentials(self):
+        self.output.mkdir()
+        (self.output / 'deployment.env').write_text('MY_TOKEN=synthetic-one\nexport DB_PASSWORD = synthetic-two\n'
+                                                    'GARAGE_MA_TOKEN_FILE=/kept/path\n')
+        (self.output / 'tuning.json').write_text('{\n  "api_key": "synthetic-three"\n}\n')
+        for extra in ([], ['--json']):
+            code, out, err = self.answered(*extra)
+            self.assertEqual(code, 1)
+            self.assertNotIn('synthetic-', out + err)
+            self.assertIn('MY_TOKEN=<redacted>', out + err)
+            self.assertIn('/kept/path', out + err)
 
     def test_both_modes_share_a_directory(self):
         self.answered()

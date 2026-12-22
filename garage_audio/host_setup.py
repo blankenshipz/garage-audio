@@ -44,6 +44,10 @@ UNSET_VARIABLES = ('DASHBOARD_IMAGE', 'AUDIO_IMAGE', 'MA_PATCHED_IMAGE', 'GARAGE
                    'GARAGE_MA_TOKEN_FILE')
 
 
+# A refusal shows a diff of the existing file, which may be one a person put credentials in.
+SECRET_LINE = re.compile(r'(?im)^([-+ ]\s*(?:export\s+)?"?[\w.-]*(?:token|secret|password|passwd|api_?key)"?\s*[=:]\s*)\S.*$')
+
+
 class SetupError(ValueError):
     """Bad input or an unusable directory. The message is meant for the user."""
 
@@ -142,6 +146,9 @@ def find_source(explicit=None):
 def env_values(text):
     """{name: value} of the active lines of an example environment file."""
     return dict(re.findall(r'^([A-Z][A-Z0-9_]*)=(.*)$', text, re.M))
+
+
+EXAMPLES_MISMATCH = 'the example files in {source} do not match this version of garage-audio; use its own checkout'
 
 
 def example_defaults(source):
@@ -348,7 +355,10 @@ When you are ready for audio, run `garage-audio init`.
 
 # --- writing --------------------------------------------------------------------------
 def output_directory(value):
-    path = Path(value).expanduser().absolute()
+    try:
+        path = Path(value).expanduser().absolute()
+    except RuntimeError:
+        raise SetupError('--output: no home directory for that ~ path; give the full path') from None
     resolved = path.resolve()
     if resolved == Path('/') or resolved.parts[1] == 'etc':
         raise SetupError('--output: candidates are never written to / or below /etc; choose another directory')
@@ -402,7 +412,7 @@ def compare(output, files, manifest):
                                     f'{name} (existing)', f'{name} (new)', lineterm='')
         found.append({'name': name, 'action': 'replace', 'generated': name in manifest,
                       'edited': name in manifest and manifest[name] != hashlib.sha256(old).hexdigest(),
-                      'diff': '\n'.join(diff) or 'only line endings or undecodable bytes differ'})
+                      'diff': SECRET_LINE.sub(r'\1<redacted>', '\n'.join(diff)) or 'only line endings or undecodable bytes differ'})
     return found
 
 
@@ -435,7 +445,10 @@ def prepare(output=DEFAULT_OUTPUT, answers=None, source=None, dashboard_only=Fal
     """Plan and, unless refused or a dry run, write the candidates. Returns a printable report."""
     source, output = find_source(source), output_directory(output)
     answers = dict(validate_answers(answers or {}))
-    defaults = example_defaults(source)
+    try:
+        defaults = example_defaults(source)
+    except (KeyError, ValueError):
+        raise SetupError(EXAMPLES_MISMATCH.format(source=source)) from None
     if not dashboard_only:
         defaults['parent_interface'] = INTERFACE_PLACEHOLDER
     if prompt:
@@ -444,7 +457,10 @@ def prepare(output=DEFAULT_OUTPUT, answers=None, source=None, dashboard_only=Fal
     if not dashboard_only and 'carrier_mac' not in answers:
         assumed['carrier_mac'] = recorded_mac(output) or generate_mac()
     answers = {**assumed, **answers}
-    files, review = (dashboard_plan if dashboard_only else full_plan)(source, defaults, answers)
+    try:
+        files, review = (dashboard_plan if dashboard_only else full_plan)(source, defaults, answers)
+    except (KeyError, ValueError):
+        raise SetupError(EXAMPLES_MISMATCH.format(source=source)) from None
     manifest = read_manifest(output)
     changes = compare(output, files, manifest)
     refused = [item['name'] for item in changes

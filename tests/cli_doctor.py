@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -499,6 +500,19 @@ class StatusTests(Case):
             self.write(BOOT, boot_config(), 0o600)
             self.assertEqual(self.report()['mode'], 'unknown')
 
+    def test_failed_probe_does_not_crash_status(self):
+        self.write(BOOT, boot_config(), 0o600)
+        for name in ('sound_cards', 'load_boot'):
+            with patch.object(doctor, name, side_effect=RuntimeError):
+                self.assertEqual(self.status()['mode'], 'unknown')
+                self.assertIn('mode: unknown', self.cli('status')[1])
+
+    def test_undecodable_usb_serial(self):
+        self.add_card()
+        (self.root / 'sys/devices/usb1/1-1/serial').write_bytes(b'\xff\xfeABC\n')
+        self.assertTrue(self.status()['usb_dac']['present'])
+        self.assertStatus('audio-devices', 'pass')
+
     def test_recovery_state(self):
         self.assertFalse(self.status()['recovery']['available'])
         path = self.write('var/lib/garage-audio-network/recovery-state.json',
@@ -513,6 +527,20 @@ class StatusTests(Case):
 
 class RealProbeTests(unittest.TestCase):
     """The default Host's helpers, on this process only."""
+
+    def test_closed_pipe_and_interrupt_leave_no_traceback(self):
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            done = subprocess.run([sys.executable, '-B', '-m', 'garage_audio.cli', 'version'], cwd=ROOT,
+                                  stdin=subprocess.DEVNULL, stdout=writer, stderr=subprocess.PIPE, timeout=30)
+        finally:
+            os.close(writer)
+        self.assertEqual((done.returncode, done.stderr), (141, b''))
+        err = io.StringIO()
+        with patch.object(cli, 'version', side_effect=KeyboardInterrupt), contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(['version']), 130)
+        self.assertIn('interrupted', err.getvalue())
 
     def test_probe_deadline(self):
         import threading

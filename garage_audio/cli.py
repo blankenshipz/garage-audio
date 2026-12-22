@@ -2,11 +2,12 @@
 
 Every subcommand is read-only except `init`, which writes candidates into one directory.
 Exit status: 0 on success, 1 when `doctor` finds a failed check or `init` refuses to
-replace a file, 2 on a usage error or an invalid value.
+replace a file, 2 on a usage error or an invalid value, 130 when interrupted.
 """
 import argparse
 import importlib.metadata
 import json
+import os
 import sys
 
 VERSION = '0.1.0'  # pyproject.toml [project] version, for running from a checkout
@@ -108,7 +109,17 @@ def build_parser():
 
 def main(argv=None, host=None):
     args = build_parser().parse_args(argv)
-    return args.run(args, host)
+    try:
+        code = args.run(args, host)
+        sys.stdout.flush()
+        return code
+    except KeyboardInterrupt:
+        print('\ngarage-audio: interrupted', file=sys.stderr)
+        return 130
+    except BrokenPipeError:
+        # The reader (head, less) left. Keep the flush at exit from failing again.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 141  # as if ended by SIGPIPE, so that a cut-off report never looks like success
 
 
 if __name__ == '__main__':

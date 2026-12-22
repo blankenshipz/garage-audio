@@ -311,8 +311,8 @@ def sound_cards(host):
         usb_id = (host.text(f'/proc/asound/card{number}/usbid') or '').strip()
         if device is not None:
             try:
-                usb_id = usb_id or ':'.join((device / key).read_text().strip() for key in ('idVendor', 'idProduct'))
-                serial = (device / 'serial').read_text().strip()
+                usb_id = usb_id or ':'.join((device / key).read_text(errors='replace').strip() for key in ('idVendor', 'idProduct'))
+                serial = (device / 'serial').read_text(errors='replace').strip()
                 if len(serial) >= 4:
                     host.sensitive.add(serial)
             except OSError:
@@ -690,15 +690,18 @@ CHECKS = (
 )
 
 
+def run_check(identifier, check, host, options):
+    try:
+        return check(host, options)
+    except Exception as error:  # noqa: BLE001 - one broken probe must not hide the others
+        return result(identifier, WARN, 'this check could not finish', f'Unexpected {type(error).__name__}.',
+                      'Report it with the output of: garage-audio doctor --json', TROUBLESHOOTING_DOC)
+
+
 def run_checks(host=None, config=None, phase=None):
     host = host or Host()
-    options, found = {'config': config, 'phase': phase}, []
-    for identifier, check in CHECKS:
-        try:
-            found.append(check(host, options))
-        except Exception as error:  # noqa: BLE001 - one broken probe must not hide the others
-            found.append(result(identifier, WARN, 'this check could not finish', f'Unexpected {type(error).__name__}.',
-                                'Report it with the output of: garage-audio doctor --json', TROUBLESHOOTING_DOC))
+    options = {'config': config, 'phase': phase}
+    found = [run_check(identifier, check, host, options) for identifier, check in CHECKS]
     # Redact last: a later check may learn a value that an earlier one printed.
     # id, status and docs are fixed strings that callers match on.
     found = [{key: item[key] if key in ('id', 'status', 'docs') else host.redact(item[key]) for key in item}
@@ -769,11 +772,11 @@ def setup_mode(checks):
 
 def collect_status(host=None):
     host = host or Host()
-    checks = {item['id']: item for item in (check_boot_config(host, {}), check_audio_devices(host, {}),
-                                            check_device_policy(host, {}))}
+    checks = {identifier: run_check(identifier, check, host, {}) for identifier, check in CHECKS
+              if identifier in ('boot-config', 'audio-devices', 'device-policy')}
     mode = setup_mode(checks)
-    state = checks['boot-config']['evidence']['state']
-    dacs = usb_dacs(checks['audio-devices']['evidence']['cards'])
+    state = checks['boot-config']['evidence'].get('state', 'unknown')
+    dacs = usb_dacs(checks['audio-devices']['evidence'].get('cards'))
     explanation, steps = STATUS_HELP[mode]
     steps = list(steps)
     missing = [name for name, absent in (('boot_config', state == 'missing'), ('usb_dac', not dacs),

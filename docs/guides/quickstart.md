@@ -15,6 +15,35 @@ except where a step says so explicitly.
 Placeholders used below: `192.0.2.10` (your audio host's LAN address), `<user>@<audio-host>`
 (an SSH target), `/srv/garage-audio` (an install root), `<SERIAL>` (a USB serial number).
 
+## First run on a new host
+
+From a checkout, as an ordinary user, with Python 3.13 or newer:
+
+```sh
+scripts/install.sh --dry-run            # 1. see what would be written
+scripts/install.sh --venv .venv         # 2. install the command, write candidates, check the host
+.venv/bin/garage-audio doctor --phase preinstall   # 3. again, after each fix
+.venv/bin/garage-audio status           # how far this host is
+```
+
+Step 2 asks for the install root, network interface and LAN address (Enter keeps the
+default), writes candidates to `./garage-audio-setup`, and installs nothing in `/etc`. It
+exits with status 1 if a check failed, for example because Docker is missing; the candidates
+are written anyway. Follow each `fix:` line, then read `garage-audio-setup/NEXT-STEPS.md`.
+The rest is [path 3](#path-3-the-full-audio-stack-is-a-porting-job).
+
+**No DAC yet? Start with the dashboard.** It uses no sound device:
+
+```sh
+.venv/bin/garage-audio init --dashboard-only --lan-ip 192.0.2.10   # use this host's real address
+```
+
+This writes `dashboard.env` and prints the commands that build and start the dashboard. You
+run them yourself; they need Docker and have not been tried yet. Attach the DAC when you
+want sound.
+
+All commands and options: [the `garage-audio` command](cli.md).
+
 ## Path 1: look, don't touch
 
 **Prerequisites:** `git`, Python 3.13 or newer (`requires-python = ">=3.13"` in
@@ -301,7 +330,7 @@ configuration and the environment file into `./garage-audio-setup`, then checks 
 uses no root, installs nothing in `/etc` and starts nothing; no DAC is needed. Try it with
 `--dry-run` first, and see `scripts/install.sh --help` for the options. Then follow
 `NEXT-STEPS.md` in that directory. `--venv DIR` also installs the `garage-audio` command
-there. `garage-audio status` shows how far the host is.
+there. `garage-audio status` shows how far the host is. See [the `garage-audio` command](cli.md).
 
 ### If you intend to port it
 
