@@ -25,6 +25,16 @@ sweeps and apply a cut-only correction through the device worker, gated by a roo
 policy and a human approval record, with an automatic revert. All of it is tested with
 fakes only and has not been run on real hardware. It is off until the owner turns it on.
 
+### Speaker topologies
+
+- Role-based configurations (`2.0`, `2.1`, `2.2`, `bi-amp`) next to the existing form, which
+  compiles exactly as before. `2.2` and `bi-amp` are FILE-only until the device policy can
+  admit them. `bi-amp` needs an explicit tweeter high-pass at or above the policy floor.
+- `mains_alignment`: trim and delay per main speaker.
+- A saved configuration that is unusable or no longer matches the policy outputs is set aside
+  at start instead of stopping the worker; `audio.config.get` reports `reset_reason`. The
+  policy default then applies, at −6 dB headroom and without the old correction.
+
 ### Breaking: ops MCP consent and the websocket path
 
 - **The `user_confirmed` argument is removed** from every ops MCP tool that had it

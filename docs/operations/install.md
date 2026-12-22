@@ -599,6 +599,7 @@ create the mount source itself. Keys to decide:
 | `protection.soft_clip` | `false` | Soft instead of hard clamp |
 | `protection.mains_highpass_hz` | `null` | Protective high-pass for the mains. Leave `null` until you know your speakers' tuning |
 | `protection.sub_highpass_hz` | `20.0` | Subsonic high-pass for the sub |
+| `protection.tweeter_highpass_hz` | not set (800) | Optional. Raises the lowest tweeter high-pass a `bi-amp` configuration may use, up to 8000 |
 
 An absent file means tuning is disabled and the default protection applies. A file that
 exists but is unusable (wrong owner, writable by group or others, bad JSON, unknown key,
@@ -656,8 +657,8 @@ Before the first Play with a sub:
 * auto-standby off, if it has one.
 
 If a saved accepted configuration with the stereo layout exists, it no longer matches the
-policy and the worker fails closed at start. Propose the 2.1 layout and have it approved
-through the apply path (10f), or have the owner remove the saved state. See
+policy. The worker sets the file aside at start and uses the 2.1 default, without the old
+correction and at −6 dB headroom, so turn the amplifier down first. See
 [Powered sub on OUT5](../audio-configuration.md#powered-sub-on-out5).
 
 ### 10e. Ops server configuration
