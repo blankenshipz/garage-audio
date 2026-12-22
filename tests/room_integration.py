@@ -43,7 +43,7 @@ def photo_fixture():
 
 
 async def journey():
-    with tempfile.TemporaryDirectory(prefix='room-integration-',dir='/private/tmp/opencode') as tmp:
+    with tempfile.TemporaryDirectory(prefix='room-integration-') as tmp:
         root = Path(tmp); auth = root/'auth'; auth.mkdir(mode=0o700)
         reference = auth/'token'
         reference.write_text('isolated-room-'+os.urandom(24).hex()); reference.chmod(0o600)

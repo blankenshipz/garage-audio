@@ -71,7 +71,7 @@ class AdapterUnits(unittest.TestCase):
     def test_response_projection_rejects_nested_payloads_and_nonfinite_numbers(self):
         for extra in ({'reason':{'secret':'not forwarded'}},{'receiver_volume':{'grant':'not forwarded'}},
                       {'watchdog_seconds':float('inf')},{'outputs':[1,1]},
-                      {'device_mode':'hardware','outputs':[1,2]}):
+                      {'device_mode':'hardware','outputs':[1,2],'policy_channels':12,'policy_outputs':[3,4]}):
             frame=json.dumps({'ok':True,'result':{**STATUS,**extra}}).encode()+b'\n'
             with self.assertRaises(audio_public.AudioFailure): self.invoke([frame])
         result,_=self.invoke([json.dumps({'ok':True,'result':{**STATUS,'raw_grant':'not forwarded'}}).encode()+b'\n'])
@@ -80,15 +80,20 @@ class AdapterUnits(unittest.TestCase):
         self.assertEqual(result['outputs'],[1,2])
 
     def test_hardware_output_maps_are_reviewed_layouts_only(self):
+        policy={'device_mode':'hardware','policy_channels':12,'policy_outputs':[3,4,5]}
         for outputs in ([3,4],[3,4,5]):
-            frame=json.dumps({'ok':True,'result':{**STATUS,'device_mode':'hardware','outputs':outputs}}).encode()+b'\n'
-            self.assertEqual(self.invoke([frame])[0]['outputs'],outputs)
+            frame=json.dumps({'ok':True,'result':{**STATUS,**policy,'outputs':outputs}}).encode()+b'\n'
+            result=self.invoke([frame])[0]
+            self.assertEqual(result['outputs'],outputs)
+            self.assertNotIn('policy_channels',result);self.assertNotIn('policy_outputs',result)
         for outputs in ([3,5],[4,3,5],[3,4,6]):
-            frame=json.dumps({'ok':True,'result':{**STATUS,'device_mode':'hardware','outputs':outputs}}).encode()+b'\n'
+            frame=json.dumps({'ok':True,'result':{**STATUS,**policy,'outputs':outputs}}).encode()+b'\n'
             with self.subTest(outputs=outputs), self.assertRaises(audio_public.AudioFailure): self.invoke([frame])
+        frame=json.dumps({'ok':True,'result':{**STATUS,**policy,'policy_outputs':[3,4],'outputs':[3,4,5]}}).encode()+b'\n'
+        with self.assertRaises(audio_public.AudioFailure): self.invoke([frame])
 
     def test_extra_caller_fields_and_no_native_fallback(self):
-        with tempfile.TemporaryDirectory(dir='/private/tmp/opencode') as root:
+        with tempfile.TemporaryDirectory() as root:
             app=Application(root,broker=lambda _: self.fail('Native fallback forbidden'))
             try:
                 with patch.dict(os.environ,{'GARAGE_DEPLOYMENT_MODE':'docker'}):
