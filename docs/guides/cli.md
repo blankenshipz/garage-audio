@@ -1,0 +1,149 @@
+# The `garage-audio` command
+
+It checks a host, says how far its setup is, and writes configuration candidates for you to
+review. It needs only Python 3.13 or newer, without the project's dependencies. It does not
+install, start or stop the audio stack: that is the
+[install procedure](../operations/install.md).
+
+| Command | What it does | Writes |
+|---|---|---|
+| `garage-audio version` | Prints the package version | Nothing |
+| `garage-audio doctor` | Checks the host and says how to fix what is missing | Nothing |
+| `garage-audio status` | Shows the setup mode, the next steps and the audio service's last recorded state | Nothing |
+| `garage-audio init` | Writes configuration candidates | One directory, `./garage-audio-setup` by default |
+
+Every command has `--help`.
+
+## Getting the command
+
+From a checkout, `scripts/install.sh --venv .venv` creates a virtual environment, installs
+the command as `.venv/bin/garage-audio`, and then runs the steps
+[below](#scriptsinstallsh). In an environment you already have:
+
+```sh
+python3 -m pip install --no-deps -e .
+```
+
+Without installing anything:
+
+```sh
+PYTHONPATH=. python3 -B -m garage_audio.cli doctor
+```
+
+## `doctor`
+
+```sh
+garage-audio doctor                       # readable report
+garage-audio doctor --phase preinstall    # before anything is installed
+sudo "$(command -v garage-audio)" doctor  # also reads the root-only configuration
+garage-audio doctor --json                # for scripts and agents
+```
+
+It looks at Python, Docker and Compose, sound cards, the boot configuration, the device
+policy, Music Assistant and MCP addresses if this environment names any, group membership
+and free space. It opens no sound device and never reads credential files. MAC and IP
+addresses, USB serials and home directory names are masked in its output.
+
+| Result | Meaning |
+|---|---|
+| `pass` | Checked and fine |
+| `warn` | Worth a look; may be fine for your setup |
+| `fail` | Must be fixed. Only this changes the exit status |
+| `skip` | Not checked. Not the same as fine |
+
+Everything except `pass` comes with a reason, a fix and a documentation page.
+
+| Option | Effect |
+|---|---|
+| `--phase preinstall` | Skips the service checks |
+| `--phase installed` | A missing boot configuration is a failure, not a warning |
+| `--phase running` | As `installed`, and a configured service that does not answer is a failure |
+| `--config PATH` | Checks this boot configuration instead of `GARAGE_AUDIO_BOOT_CONFIG` or `/etc/garage-audio/audio-boot.json` |
+| `--json` | Prints one JSON object |
+
+The JSON object has `ok`, `mode`, `summary` (the number of each result) and `checks`. Each
+check has `id`, `status`, `summary`, `evidence`, `reason`, `fix` and `docs`.
+
+## `status` and setup modes
+
+`garage-audio status [--json]` exits with 0 in every mode; read `mode` to tell them apart.
+It shows the last state the audio service recorded, which does not prove that the service is
+running.
+
+### Setup modes
+
+| Mode | Meaning | Next |
+|---|---|---|
+| `setup_required` | There is no boot configuration | `garage-audio doctor --phase preinstall`, then `garage-audio init` |
+| `config_invalid` | The service would refuse the boot configuration: its contents, owner or mode | `garage-audio doctor` names the problem |
+| `dac_missing` | There is a boot configuration, but no USB DAC is attached | Attach it, or use the dashboard alone |
+| `configured` | Both are there, but something is missing or could not be checked, for example without root | Follow the printed steps |
+| `ready` | Boot configuration, device policy and supported DAC are in place. Not proof that the service runs or that you hear anything | [First start](../operations/install.md#9-first-start), which can make sound |
+| `unknown` | A check could not finish | `garage-audio doctor` |
+
+## `init`
+
+```sh
+garage-audio init --dry-run
+garage-audio init --lan-ip 192.0.2.10 --parent-interface <PARENT_INTERFACE>
+```
+
+It fills in the tracked examples and writes `audio-boot.json`, `deployment.env`,
+`docker-device.json`, `tuning.json`, `answers.json` and `NEXT-STEPS.md`. It needs a checkout
+for the examples, but no root and no DAC, and refuses to write below `/etc`. **The result is
+not ready to install:** image IDs, file hashes and the release name stay as placeholders, and
+`NEXT-STEPS.md` lists them.
+
+On a terminal it asks for missing values. Otherwise, and with `--answers` or `--json`, it
+uses the documented defaults and lists them as assumed.
+
+| Option | Effect |
+|---|---|
+| `--output DIR` | Where to write |
+| `--dry-run` | Shows what would be written; writes nothing |
+| `--dashboard-only` | See [below](#without-a-dac-the-dashboard-alone) |
+| `--install-root`, `--parent-interface`, `--lan-ip`, `--carrier-mac` | The values of this host. Without a carrier MAC, one is generated and reused by later runs |
+| `--answers FILE` | Reads those values from a JSON object with the keys `install_root`, `parent_interface`, `lan_ip` and `carrier_mac`. Options win over the file |
+| `--force` | Replaces files that `init` wrote earlier, including your edits to them. Files it did not write are never replaced |
+| `--json` | Prints JSON and asks nothing |
+| `--source DIR` | The checkout to take the examples from |
+
+If an existing file differs, `init` shows the difference, changes nothing and exits with 1.
+Values on lines that look like a token, password or API key are masked in that output.
+
+### Without a DAC: the dashboard alone
+
+```sh
+garage-audio init --dashboard-only --lan-ip 192.0.2.10   # use this host's real address
+```
+
+This writes `dashboard.env` and `DASHBOARD-NEXT-STEPS.md`, and prints the commands that build
+the image, create the state directories and the access token, and start only the dashboard.
+It runs none of them. They need Docker and `sudo`, and have not been tried yet. The dashboard
+gets no sound device, cannot play anything, and shows audio and Music Assistant as
+unavailable until the full stack runs.
+
+## `scripts/install.sh`
+
+```sh
+scripts/install.sh [--venv DIR] [--dry-run] [INIT OPTIONS]
+```
+
+From a checkout, it runs `garage-audio init` and then `garage-audio doctor --phase
+preinstall`. It never uses `sudo` and starts nothing. `--venv DIR` also installs the command
+into a virtual environment there. `--dry-run` writes nothing and skips the checks. All other
+options go to `init`. `PYTHON` selects the interpreter.
+
+Its exit status is that of the first step that failed. A 1 from the checks still leaves the
+candidates written.
+
+## Exit status
+
+| Status | `doctor` | `status`, `version` | `init` |
+|---|---|---|---|
+| 0 | No check failed; warnings do not count | Success, in every setup mode | Written, unchanged or dry run |
+| 1 | At least one check failed | | Existing files differ and were left alone |
+| 2 | Usage error | Usage error | Usage error, invalid value or a directory it cannot use |
+
+Any command exits with 130 when interrupted and 141 when its output is cut off by a closed
+pipe.

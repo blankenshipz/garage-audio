@@ -80,7 +80,20 @@ It ships read-only. Its tools have been tested against fakes, not against a seco
 installation. See [quickstart, path 2](docs/guides/quickstart.md#path-2-the-ops-mcp-server-against-your-own-music-assistant-or-camilladsp)
 and [ops-mcp.md](docs/ops-mcp.md).
 
-### 3. The full stack is a porting job
+### 3. Check a host and prepare its configuration
+
+From a checkout, with Python 3.13 or newer and no root:
+
+```sh
+scripts/install.sh --dry-run     # show what it would write
+scripts/install.sh               # write candidates to ./garage-audio-setup, then check the host
+```
+
+This installs nothing in `/etc` and starts nothing. No DAC is needed; `--dashboard-only`
+prepares the dashboard alone. The [`garage-audio` command](docs/guides/cli.md) behind it has
+`doctor`, `status`, `init` and `version`.
+
+### 4. The full stack is a porting job
 
 The hardware path admits exactly one UMC1820, the one whose serial is in the root-owned
 device policy. The install root, the network interface and the carrier MAC come from the
@@ -318,7 +331,10 @@ Rule zero: the generation's containers are `restart: "no"` on purpose. **Never
 `docker start` or `docker rm -f` them.** Recover only by starting or restarting the owner
 unit, `garage-audio-network.service`, and know that doing so can resume playback audibly.
 
-Read-only first look, on the audio host:
+Start with `garage-audio doctor`: it is read-only and gives a fix for each problem it finds
+([how](docs/guides/troubleshooting.md#start-with-garage-audio-doctor)).
+
+Then a read-only first look, on the audio host:
 
 ```sh
 systemctl status garage-audio-network --no-pager

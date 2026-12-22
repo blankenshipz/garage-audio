@@ -33,6 +33,24 @@ any role whose restart policy is not `no`).
   [audio-recovery.md](../audio-recovery.md).
 * Do not loop restarts on a `terminal` state. Find the cause first.
 
+## Start with `garage-audio doctor`
+
+```sh
+garage-audio doctor                                 # as yourself
+sudo "$(command -v garage-audio)" doctor            # also reads the root-only files
+garage-audio doctor --phase running                 # a configured service that does not answer is a failure
+```
+
+It is read-only: it starts nothing, opens no sound device and prints no secrets. Every line
+that is not `[PASS]` says why, and has a `fix:` to try and a `docs:` page to read. Work on
+the `[FAIL]` lines first. `[WARN]` may be fine for your setup, and `[SKIP]` means the check
+did not run, not that it passed. The last line names the
+[setup mode](cli.md#setup-modes).
+
+`doctor` checks prerequisites and configuration. It does not show whether the owner or its
+containers run, or whether you can hear anything; for that, continue below. If the command
+is not installed, see [running it from a checkout](cli.md#getting-the-command).
+
 ## First look (read-only)
 
 On the audio host:
@@ -275,15 +293,13 @@ Assistant or the resolver is still starting, that fails.
   `StartLimitIntervalSec=1800`. With it, an exit 75 is retried after 60 s, at most 4
   starts in 30 minutes.
 * Without that drop-in, nothing in the repository tells systemd to treat 75 specially.
-* **Discrepancy to be aware of:** the drop-in's comment says "`Restart=no` is retained for
-  every application/security exit (status 1)", but the base unit in this repository
-  (`config/system/garage-audio-network.service`) sets `Restart=on-failure` with
-  `RestartSec=3`, and the drop-in does not override `Restart=`. Read literally, the two
-  shipped files together would also restart the owner after a terminal exit 1 (limited by
-  the start limit). `Restart=no` is the intent, not what the files do: this is gap 9 in
-  [install](../operations/install.md#known-gaps), and the unit files are being corrected
-  separately. This was derived from reading the files, not from a running system. Check with
+* The base unit (`config/system/garage-audio-network.service`) has `Restart=no`, and the
+  drop-in keeps it. A terminal exit 1 therefore stays stopped until you start the owner.
+* Earlier versions of the base unit had `Restart=on-failure`, which also restarted exit 1. If
+  yours is an older install, check with
   `systemctl show garage-audio-network.service -p Restart -p RestartForceExitStatus -p StartLimitBurst`.
+  `Restart` should be `no`; otherwise install the current base unit. This was derived from
+  reading the files, not from a running system.
 
 **What to do.**
 
@@ -529,9 +545,8 @@ Do not:
   that starts the owner. A terminal state means a human should look; the owner already made
   every retry that is safe.
 * add `Restart=always`/`on-failure` to the unit. Exit 1 also covers security, ownership and
-  identity stops, which must never be restarted automatically. Only exit 75 is meant to be.
-  (The shipped base unit already has `Restart=on-failure`; see the discrepancy under
-  [DNS and transient network errors](#dns-and-transient-network-errors-at-startup).)
+  identity stops, which must never be restarted automatically. Only exit 75 is, by
+  the recovery drop-in; the shipped base unit has `Restart=no`.
 * **restart Docker** (`systemctl restart docker`) or reboot "to clear it". A daemon restart
   kills every container on the host, tells you nothing, and is not needed for any of the
   settings below.
