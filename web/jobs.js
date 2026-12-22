@@ -1,5 +1,6 @@
 import {GarageAPI,ApiError} from './api.js';
 import {sourceLabel} from './calibration-run.js';
+import {operatorOnly} from './access.js';
 const terminal=new Set(['completed','failed','cancelled','revoked','expired','interrupted','invalidated']);
 export function confidentialOrigin(hostname){return hostname==='127.0.0.1'||hostname==='localhost';}
 export function humanReadiness(status){return {human_approval_available:status?.human_approval_available===true,reason:typeof status?.human_approval_unavailable_reason==='string'?status.human_approval_unavailable_reason:null};}
@@ -79,7 +80,9 @@ export class JobsPanel {
     catch(e){if(generation===this.generation){this.error=[e.message,...(e.requirements||[])].join('\n');this.stale=true;}}
     finally{this.pending.delete(key);this.render();}
   }
-  button(label,key,enabled,fn){const b=this.el('button',key==='cancel'||key==='revoke'?'danger-button':'',label);b.dataset.jobAction=key;b.disabled=!enabled||this.pending.has(key);b.onclick=()=>this.action(key,fn);return b;}
+  button(label,key,enabled,fn){const b=this.el('button',key==='cancel'||key==='revoke'?'danger-button':'',label);b.dataset.jobAction=key;b.disabled=!enabled||this.pending.has(key);b.onclick=()=>this.action(key,fn);if(key==='cancel'||key==='execute')operatorOnly(b);
+    // Execution needs a human approval. A server that cannot take one never shows the button.
+    if(key==='execute')b.hidden=!enabled&&this.readiness?.human_approval_available!==true;return b;}
   render(){
     this.onState?.();
     const c=this.context||{},host=this.$('job-activity'),history=this.$('job-history'),request=this.$('job-request');host.replaceChildren();history.replaceChildren();request.replaceChildren();
@@ -102,7 +105,7 @@ export class JobsPanel {
     const form=this.el('form','job-request-form');form.id='job-request-form';form.append(this.el('p','eyebrow','PREPARE WITHOUT SOUND'));
     for(const [name,values] of [['position',p.positions],['channel',p.channels]]){const label=this.el('label','',name==='position'?'Planned position':'Planned channel'),select=this.el('select');select.name=name;for(const value of values){const option=this.el('option','',value);option.value=value;select.append(option);}label.append(select);form.append(label);}
     const adapterLabel=this.el('label','','Acquisition adapter'),adapter=this.el('select');adapter.name='adapter';
-    for(const [value,text] of [['file-null','Synthetic FILE / null'],['hardware','Calibrated hardware capture']]){const option=this.el('option','',text);option.value=value;option.disabled=value==='hardware'&&this.hardwareReadiness?.hardware_capture_available!==true;adapter.append(option);}adapterLabel.append(adapter);form.append(adapterLabel);
+    for(const [value,text] of [['file-null','Synthetic FILE / null'],...(this.hardwareReadiness?.hardware_capture_available===true?[['hardware','Calibrated hardware capture']]:[])]){const option=this.el('option','',text);option.value=value;adapter.append(option);}adapterLabel.append(adapter);form.append(adapterLabel);
     form.append(this.el('p','hint',this.hardwareReadiness?.hardware_capture_available===true?'Hardware metadata admitted. Preparing is not consent; separate exact-manifest attended approval remains required.':`Hardware capture unavailable: ${(this.hardwareReadiness?.requirements||['Refresh to read microphone and commissioned-output admission']).join('; ')}. FILE jobs remain synthetic.`));
     const b=this.el('button','primary','Prepare synthetic file/null job');b.disabled=this.pending.has('request')||this.context.busy;b.dataset.jobAction='request';form.append(b);
     adapter.onchange=()=>{b.textContent=adapter.value==='hardware'?'Prepare attended hardware manifest':'Prepare synthetic file/null job';};

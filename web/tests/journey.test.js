@@ -1,8 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {STAGES,stageForTarget,stageGuidance} from '../journey.js';
-test('chat-first stages retain deep links and separate setup from advanced controls',()=>{
-  assert.deepEqual(STAGES,['connect','setup','check','calibration','improve','verify','advanced']);assert.equal(stageForTarget('jobs'),'calibration');assert.equal(stageForTarget('profiles'),'improve');assert.equal(stageForTarget('diagnostics'),'advanced');assert.equal(stageForTarget('arbitrary'),null);
+test('Listen is first, chat is last, and every older deep link still resolves',()=>{
+  assert.deepEqual(STAGES,['listen','setup','tune','improve','check','calibration','verify','advanced','connect']);
+  for(const [target,stage] of Object.entries({jobs:'calibration',profiles:'improve',diagnostics:'advanced',connect:'connect',tuning:'tune','audio-configuration':'tune','ma-enrollment':'setup','calibration-lifecycle':'verify'}))assert.equal(stageForTarget(target),stage);
+  for(const unknown of ['arbitrary','constructor',''])assert.equal(stageForTarget(unknown),null);
 });
 test('room and import deep links reveal the correct existing stage',()=>{assert.equal(stageForTarget('room-workspace'),'check');assert.equal(stageForTarget('measurement-import'),'calibration');});
 test('stage guidance never equates copying or navigation with agent connection',()=>{

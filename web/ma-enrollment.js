@@ -2,7 +2,7 @@
 const KEY='garage.ma.pending-request';
 const VALID_ID=/^[A-Za-z0-9_-]{16,64}$/;
 export function enrollmentRequestID(){return Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');}
-const REASONS={ma_credential_required:'Music Assistant is not connected yet.',ma_installer_unavailable:'Private credential installation is unavailable. Setup must be prepared before connecting.',ma_enrollment_origin_required:'Connect is available only on the configured trusted home Wi-Fi dashboard.',ma_enrollment_session_required:'Unlock the dashboard normally before connecting.',csrf_rejected:'Your dashboard session needs refreshing before connecting.',ma_authentication_failed:'Music Assistant did not accept that username and password.',ma_scope_required:'That account lacks the required Music Assistant permissions.',ma_unavailable:'Music Assistant is unavailable.',ma_enrollment_busy:'Another connection request is in progress. Check connection status before trying again.',ma_enrollment_rate_limited:'Too many connection attempts. Wait before trying again.',invalid_enrollment_request:'Check the username and password lengths before connecting.'};
+const REASONS={ma_credential_required:'Music Assistant is not connected yet.',ma_installer_unavailable:'Private credential installation is unavailable. Setup must be prepared before connecting.',ma_enrollment_origin_required:'Connect is available only on the configured trusted home Wi-Fi dashboard.',ma_enrollment_session_required:'Connect needs the view-only home Wi-Fi session. Press Lock changes, then connect.',csrf_rejected:'Your dashboard session needs refreshing before connecting.',ma_authentication_failed:'Music Assistant did not accept that username and password.',ma_scope_required:'That account lacks the required Music Assistant permissions.',ma_unavailable:'Music Assistant is unavailable.',ma_enrollment_busy:'Another connection request is in progress. Check connection status before trying again.',ma_enrollment_rate_limited:'Too many connection attempts. Wait before trying again.',invalid_enrollment_request:'Check the username and password lengths before connecting.'};
 export function enrollmentReady(status){return status?.state==='ready'&&status.scope_verified===true&&VALID_ID.test(status.enrollment_id||'');}
 export function enrollmentValidation(username,password){
   if(!username)return {field:'ma-username',message:'Enter your existing Music Assistant username before connecting.'};
@@ -55,13 +55,18 @@ export class MAEnrollmentPanel {
    clearCredentials(){this.el('ma-username').value='';this.el('ma-password').value='';this.validation=null;}
   remember(id){this.requestID=id;try{if(id)this.storage.setItem(KEY,id);else this.storage.removeItem(KEY);}catch{/* Memory remains conservative for this session. */}}
   setAuthenticated(value){this.authenticated=value;if(!value){this.clearCredentials();this.status=null;}this.render();if(value)this.refresh();}
+  setAccessMode(value){if(value===this.accessMode)return;this.accessMode=value;this.clearCredentials();this.render();}
+  // The server accepts enrollment only from the home-network session, never from a token session.
+  wrongSession(){return this.authenticated&&this.accessMode==='token'&&!enrollmentReady(this.status);}
   acceptStatus(status){this.status=status;if(enrollmentReady(status))this.remember(null);this.render();}
   render(){
-    const blocked=!this.authenticated||this.pending||!!this.requestID||enrollmentReady(this.status)||this.status?.code==='ma_enrollment_interrupted'||this.status?.state!=='setup_required';
+    const blocked=!this.authenticated||this.wrongSession()||this.pending||!!this.requestID||enrollmentReady(this.status)||this.status?.code==='ma_enrollment_interrupted'||this.status?.state!=='setup_required';
     for(const id of ['ma-username','ma-password','ma-enrollment-connect'])this.el(id).disabled=blocked;
     this.el('ma-status-refresh').disabled=!this.authenticated||this.pending;
     this.el('ma-enrollment-cancel').disabled=!this.authenticated;
-    const message=!this.authenticated?'Unlock to read connection status.':this.validation?.message|| (this.pending?'Connecting · do not submit another request. Cancel clears login fields; it cannot undo a request already sent.':enrollmentText(this.status,!!this.requestID));
+    // Hidden, not greyed out, when this session or server can never use it.
+    const form=this.el('ma-enrollment-form');if(form)form.hidden=enrollmentReady(this.status)||this.wrongSession()||this.status?.code==='ma_installer_unavailable';
+    const message=!this.authenticated?'Unlock to read connection status.':this.validation?.message|| (this.pending?'Connecting · do not submit another request. Cancel clears login fields; it cannot undo a request already sent.':enrollmentText(this.status,!!this.requestID)+(this.wrongSession()&&!this.requestID?' Connect from the home Wi-Fi address without unlocking; if you unlocked there, press Lock changes first.':''));
     this.el('ma-enrollment-status').textContent=message;
     this.el('ma-enrollment-feedback').textContent=this.feedbackActive?message:'';
     for(const id of ['ma-username','ma-password']){this.el(id).setAttribute('aria-invalid',String(this.validation?.field===id));this.el(id+'-error').textContent=this.validation?.field===id?this.validation.message:'';}
@@ -83,6 +88,6 @@ export class MAEnrollmentPanel {
       const code=e.code;
       if(Object.hasOwn(REASONS,code)&&!['ma_enrollment_busy'].includes(code)){this.remember(null);this.status={state:code==='ma_installer_unavailable'?'unavailable':'setup_required',code};}
       else this.status={state:'unavailable',code:'ma_enrollment_interrupted'};
-    }finally{username='';password='';this.clearCredentials();this.pending=false;this.render();if(this.authenticated)revealEnrollmentElement(this.el('ma-enrollment-feedback'));try{await this.onReadback();}catch{/* Do not relabel enrollment from an unrelated setup failure. */}}
+    }finally{username='';password='';this.clearCredentials();this.pending=false;this.render();if(this.authenticated)revealEnrollmentElement(this.el(enrollmentReady(this.status)?'ma-enrollment-status':'ma-enrollment-feedback'));try{await this.onReadback();}catch{/* Do not relabel enrollment from an unrelated setup failure. */}}
   }
 }

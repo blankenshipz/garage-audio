@@ -6,33 +6,30 @@ These synthetic tests do not establish connected hardware or live browser accept
 
 ## Intended journey
 
-The dashboard now displays **one active stage** at a time. Existing section/form
-IDs remain, but integration tests must navigate the matching stage before clicking
-controls. Sidebar anchors retain `#connect` (Chat), `#check` (Rooms),
-`#calibration` (Measure), `#improve` (Profiles), `#verify` (Evidence), and add
-`#setup` and `#advanced`. They expose `aria-current="step"` and support Arrow keys/Home/End; Enter/Tab
-remain native. Navigation changes no server state and does not recreate forms.
-Chat is the default entry. It calls actual `agent.session.create/list/get`,
-`agent.run` and `agent.cancel` typed operations. Server-held messages persist;
-browser storage contains only the conversation ID, never credentials or content.
-Inference remains disabled: saved user messages do not generate canned assistant
-responses, provider calls, tool execution or sound authority. Setup surfaces actual
-device/credential prerequisites and allows display-name and bounded disabled-agent
-configuration changes through `setup.*` / `agent.config.*`. Provider keys are not
-accepted by these forms. Setup/manual controls remain useful without AI.
+The dashboard shows **one page at a time**: Listen (default, `#listen`), Setup
+(`#setup`), Tune (`#tune`, `#improve`), Measure (`#check`, `#calibration`, `#verify`)
+and Advanced (`#advanced`). Section and form IDs are stable; tests must navigate to
+the page before using its controls. Links expose `aria-current="step"` and support
+arrow keys, Home and End. Navigation changes no server state.
 
-The old deterministic journey summary is hidden, not a chat reply. Job cancellation
-remains in the preserved advanced FILE workspace. `#speakers-stop` is in a sticky
-bar outside every workspace; it is not gated by chat, setup or dashboard busy state.
-Dashboard authentication still applies. A request acknowledgement is not hardware
-silence proof, and local rendering is not physical phone/Safari acceptance.
-Docker mode reads `audio.status` and sends `audio.stop` through the shared typed
-operation boundary; it never creates a legacy speaker session. Only explicit
-server-reported `legacy-native` mode exposes the old diagnostic controls. Stop
-errors/readback are visible beside the independent Stop button. Setup distinguishes
-FILE-worker readiness from physical device verification. Everyday wiring is
-full-range stereo OUT3/4 with no subwoofer path; legacy offline profile editing
-is retained in the secondary profile workspace.
+- `listen.js` is the pure view model: layout, state, hints and countdown. Every worker
+  halt reason needs an entry in `REASON_HINTS`; `tests/listen.test.js` enforces it.
+- `access.js` maps the session to locked, viewer or operator. Mark a control that a
+  viewer cannot use with `operatorOnly(node)`; CSS hides it. The server is what
+  enforces the rule.
+- `data-legacy` content shows only when the server reports `legacy-native`;
+  `data-docker` content is hidden there.
+- Remove or hide a control this server can never enable. Disable only what is waiting
+  for something the user can supply.
+- `#speakers-stop` sits in a sticky bar outside every page and is never gated by a
+  busy state. After an expired session renews, Stop alone is repeated once.
+- Chat (`#connect`) appears only for `agent.inference_enabled: true`. Browser storage
+  holds only its conversation ID.
+
+`tests/browser.test.js` drives real Chromium against the real server with a synthetic
+audio worker. It is skipped unless `GARAGE_BROWSER_EXECUTABLE` is set; the command is
+at the top of the file.
+
 `setup.spotify.*` adds the direct official Soloist begin/reconfigure, owned-flow
 read/submit/cancel and literal advertised-name forms. Reload reads server status
 and the retained app-owned flow ID; no raw MA flow IDs or credentials are stored.
@@ -132,7 +129,6 @@ The copyable agent task brief is only a safe template for the user's own MCP cli
 not LLM inference, embedded chat, a verified agent connection or sound consent.
 Configuration details are secondary to the copy action, with manual-copy fallback.
 
-The primary navigation is **Chat / Setup / Rooms / Measure / Profiles / Evidence / Advanced**.
 Advanced provides a token-free SSH MCP configuration and clipboard/manual selection
 fallback for trusted-LAN HTTP. Copying never claims agent connection. Rooms reads
 published capabilities and separates dashboard authentication from unavailable DSP,
@@ -159,8 +155,7 @@ results show aggregate and per-position grid/native-band target-fit predictions,
 including the valid no-useful-cut / leave-unchanged outcome. Electrical validation
 alone does not demonstrate target fit or acoustic improvement.
 
-Existing output/playback/profile tools remain under **Advanced controls & profile
-library**; legacy sessions and REW imports remain supported. The detailed legacy
+Player and native output tools are in Advanced → **Output and players**, profiles in Tune; legacy sessions and REW imports remain supported. The detailed legacy
 journey below describes these retained controls, not the primary agent flow.
 
 1. Open the authorized trusted-LAN or private SSH-tunneled URL. The locked dashboard reports unknown state,
@@ -169,7 +164,7 @@ journey below describes these retained controls, not the primary agent flow.
 2. Read actual status and separate DSP availability, MA authentication/player list,
    and unverified interface/microphone/transport states. When the broker is absent,
    controls are disabled and its real requirements appear in System notes.
-3. Use mute/level/sub trim only when DSP readback is available. Every action waits
+3. On a `legacy-native` server, use mute/level/sub trim only when DSP readback is available. Every action waits
    for server acknowledgement and a fresh status readback. No unmute, playback
    start, sweep or attended-authority flow exists. Pause is server-target guarded.
 4. Inspect/import a strict profile JSON, prepare cut-only electrical edits offline,
@@ -202,8 +197,7 @@ than assuming the browser host can reach the remote loopback port. Profile data
 is imported, not seeded. Sound-producing playback remains locked. The current
 player-list API does not identify the commissioned target; any selected-player
 pause still requires server-side target validation. No acoustic delay proposals.
-Published play/play_url operations remain safety-locked; their UI prerequisites
-are visible, but no sound or URL request is dispatched. Sub trim is explicitly
+Published play/play_url operations remain safety-locked and have no controls here. Sub trim is explicitly
 marked unknown when the backend does not supply an actual readback.
 
 All imported filenames and strings enter `textContent`/DOM properties, not HTML.

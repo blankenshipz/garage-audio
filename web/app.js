@@ -13,8 +13,9 @@ import {ChatPanel} from './chat.js';
 import {SetupPanel} from './setup.js';
 import {AudioConfigPanel} from './audio-config.js';
 import {CalibrationRunPanel} from './calibration-run.js';
+import {sessionAccess,operatorOnly,chatAvailable,deploymentMode,loginErrorText,VIEWER_NOTE} from './access.js';
 const $=id=>document.getElementById(id), api=new GarageAPI();
-const speakersPanel=new SpeakersPanel(api);
+const speakersPanel=new SpeakersPanel(api,{onUnauthorized:()=>renewSession()});
 const trustedLAN=document.body.dataset.trustedLan==='true';
 let journey=null;
 let chatPanel=null;
@@ -24,6 +25,7 @@ let calibrationRunPanel=null;
 let proofPanel=null,roomContext={room:null,profile:null};
 const jobsPanel=new JobsPanel(api,{onState:updateJourney});
 function updateJourney(){if(!journey)return;const fresh=jobsPanel.stale?null:{...status,human_approval_available:jobsPanel.readiness?.human_approval_available,camilla_file_available:jobsPanel.fileReadiness?.available};journey.update({authenticated,status:fresh,session,...roomContext,proof:proofPanel?.proof,job:jobsPanel.job,cancelPending:jobsPanel.pending.has('cancel')});}
+let access=sessionAccess(null),audioBinding=null;
 let authenticated=false, busy=false, status=null, profiles=[], sessions=[], session=null, selectedProfile=null;
 let playbackError=null, actionError=null, players=[],maAuthenticated=false;
 let capabilities=null, capabilitiesError=null;
@@ -32,13 +34,26 @@ const finite=value=>typeof value==='number'&&Number.isFinite(value);
 const make=(tag,className,value)=>{const el=document.createElement(tag);if(className)el.className=className;if(value!==undefined)el.textContent=value;return el;};
 function toast(message,error=false){const box=$('action-status');box.textContent=message;box.classList.toggle('error',error);box.hidden=false;}
 function errorText(e){return [e.message,...(e.requirements||[])].join('\n');}
-function lock(){authenticated=false;status=null;profiles=[];sessions=[];session=null;sessionSelection.clear();players=[];maAuthenticated=false;selectedProfile=null;playbackError=null;actionError=null;document.querySelectorAll('form').forEach(form=>form.reset());$('login-panel').hidden=trustedLAN;$('sign-out').hidden=true;$('token').value='';$('sub-trim').value='';$('connection-dot').classList.remove('online');text('connection-label',trustedLAN?'LAN session unavailable':'Locked');text('status-json','No status available.');text('last-read','No readback yet');renderStatus();renderProfiles();renderSessions();renderSession();renderPlayers();renderPlot($('electrical-plot'),[],'No profile loaded');}
+function lock(){authenticated=false;access=sessionAccess(null);status=null;profiles=[];sessions=[];session=null;sessionSelection.clear();players=[];maAuthenticated=false;selectedProfile=null;playbackError=null;actionError=null;document.querySelectorAll('form').forEach(form=>form.reset());$('login-panel').hidden=trustedLAN;renderAccess();$('token').value='';$('sub-trim').value='';$('connection-dot').classList.remove('online');text('connection-label',trustedLAN?'LAN session unavailable':'Locked');text('status-json','No status available.');text('last-read','No readback yet');renderStatus();renderProfiles();renderSessions();renderSession();renderPlayers();renderPlot($('electrical-plot'),[],'No profile loaded');}
+// Hiding is a convenience; the server refuses every operator action from a view-only session.
+function renderAccess(){
+  document.body.dataset.access=access.level;
+  const mode=authenticated?deploymentMode(status):null;if(mode)document.body.dataset.deployment=mode;else delete document.body.dataset.deployment;
+  const viewer=access.level==='viewer',label=$('access-label');
+  label.hidden=!authenticated;label.textContent=viewer?'View only':'Changes unlocked';
+  $('unlock-button').hidden=!(viewer||!authenticated&&trustedLAN)||!$('login-panel').hidden;
+  $('sign-out').hidden=access.level!=='operator';$('sign-out').textContent=trustedLAN?'Lock changes':'Lock';
+  $('login-cancel').hidden=!viewer;text('login-title',viewer?'Unlock for changes':'Unlock the dashboard');
+}
+function showUnlock(){$('login-panel').hidden=false;text('login-error','');renderAccess();$('login-panel').scrollIntoView({block:'center'});$('token').focus({preventScroll:true});}
 function setControls(){
+  renderAccess();
+  const chat=authenticated&&chatAvailable(status);journey?.setChatAvailable(chat);
   speakersPanel.setAuthenticated(authenticated);
-  chatPanel?.setAuthenticated(authenticated);
-  setupPanel?.setAuthenticated(authenticated);
+  chatPanel?.setAuthenticated(chat);
+  setupPanel?.setAccess({authenticated,canMutate:access.canMutate,accessMode:access.accessMode});
   audioConfigPanel?.setAuthenticated(authenticated);
-  calibrationRunPanel?.setContext({authenticated,capabilities});
+  calibrationRunPanel?.setContext({authenticated,capabilities,bindingKind:audioBinding});
   if(!authenticated){sessionStorage.removeItem('garage-fit-session');roomContext={room:null,profile:null};}
   roomPanel.setContext({authenticated,capabilities,busy});
   proofPanel?.setContext({authenticated,session,...roomContext});
@@ -55,11 +70,12 @@ function setControls(){
   ['profile-edit-submit','peq-submit'].forEach(id=>$(id).disabled=!authenticated||busy||!selectedProfile);
   ['channel-fields','peq-fields'].forEach(id=>$(id).disabled=!authenticated||busy||!selectedProfile);
   $('peq-remove').disabled=!authenticated||busy||!selectedProfile||$('peq-form').elements.index.value==='';
-  document.querySelectorAll('#profile-list button').forEach(button=>{button.disabled=!authenticated||busy||(button.dataset.apply==='true'&&!status?.dsp?.available);});
+  document.querySelectorAll('#profile-list button').forEach(button=>{button.disabled=!authenticated||busy;});
    if(typeof profileButton!=='undefined')profileButton.disabled=!authenticated||busy;
    document.querySelectorAll('[data-workflow-op]').forEach(button=>{const op=button.dataset.workflowOp;button.disabled=!authenticated||busy||!capabilities?.operations?.[op]||(op!=='calibration.plan'&&(!session?.workflow_version||session?.state==='cancelled'))||(op==='calibration.propose'&&!canPropose(session))||(op==='calibration.analyze'&&!qualifiedSlots(session).complete);});
+  $('player-controls').hidden=!players.length;
   $('player-select').disabled=!authenticated||busy||!players.length;
-  document.querySelectorAll('[data-playback]').forEach(button=>{button.disabled=!authenticated||busy||button.dataset.playback!=='pause'||!$('player-select').value;button.title=button.dataset.playback==='pause'?'Pause selected player; server verifies garage target':'Locked: trusted attended authority is not implemented';});
+  document.querySelectorAll('[data-playback]').forEach(button=>{button.disabled=!authenticated||busy||!$('player-select').value;});
 }
 function renderStatus(){
   if(!authenticated){capabilities=null;capabilitiesError=null;}
@@ -67,30 +83,29 @@ function renderStatus(){
   const dsp=status?.dsp, read=dsp?.readback?.result || dsp?.readback;
   text('volume-value',dsp?.available&&finite(read?.volume_db)?read.volume_db.toFixed(1):'—');
   text('dsp-state',dsp?.available?'Available':'Not verified');
+  const audio=status?.audio,docker=deploymentMode(status)==='docker',device=audio?.readback?.device_mode;
   text('mute-state',dsp?.available&&typeof read?.muted==='boolean'?(read.muted?'Output muted · verified readback':'Output unmuted · verified readback'):'Mute state unknown · not a silence guarantee');
   text('master-requirement',dsp?.available?'Master ceiling −20 dB. Actions require server validation and readback; no automatic unmute.':dsp?.error?errorText(dsp.error):'Unlock to read actual DSP state. Unmute is never automatic.');
-  text('health-dsp',dsp?.available?'Readback available':dsp?.error?'Unavailable':'Unknown');
-  text('health-hardware','Not reported');text('health-mic','Not reported');
+  text('health-dsp',docker?(audio?.available?'Audio service answering':'Audio service unavailable'):dsp?.available?'Readback available':dsp?.error?'Unavailable':'Unknown');
+  text('health-hardware',docker&&device?({hardware:'Hardware output',file:'Virtual file output',standby:'Discovery-only standby'}[device]||'Not reported'):'Not reported');text('health-mic','Not reported');
   text('health-ma',maAuthenticated?(players.length?'Authenticated · players listed':'Authenticated · no players'):playbackError?.code==='ma_credential_required'?'Credential required':status?.playback?.configured?'Configured · not verified':'Not verified');
   text('playback-state',players.length?'Players listed':'Not ready');
-  text('playback-requirement',`${playbackError?errorText(playbackError):'Player listing is not a playback-ready guarantee.'} Play, media URL playback and next remain locked: independent trusted attended authority and physical commissioning are required.`);
-  text('track-title','Now-playing not reported');text('track-artist','No track or transport state has been verified.');
+  text('playback-requirement',playbackError?errorText(playbackError):players.length?'Start music in Spotify. Only the configured garage player can be paused here.':'No players reported.');
   if(dsp?.available&&finite(read?.volume_db)&&!busy){$('volume').value=read.volume_db;text('volume-draft',`${read.volume_db} dB target`);}
   if(dsp?.available&&finite(read?.sub_trim))$('sub-trim').value=read.sub_trim;else $('sub-trim').value='';
   document.querySelector('.sub-row p').textContent=dsp?.available&&finite(read?.sub_trim)?`Actual trim ${read.sub_trim} dB`:'Actual trim not reported · input is a target';
-  $('ma-link').hidden=true;
   renderDiagnostics();setControls();
 }
 function renderDiagnostics(){
   const list=$('diagnostic-list');list.replaceChildren();
-  const entries=[status?.dsp?.error,playbackError,actionError].filter(Boolean);
+  const entries=[status?.audio?.error||status?.dsp?.error,playbackError,actionError].filter(Boolean);
   if(!authenticated)entries.push({code:'locked',message:'Unlock to inspect private status.',requirements:[]});
-  if(authenticated)entries.push({code:'uncalibrated',message:'Acoustic performance has not been verified.',requirements:['Interface and microphone discovery, measured alignment and attended commissioning remain prerequisites.']},{code:'playback_unverified',message:'Track state is not provided by this API.',requirements:['Use Spotify → Garage Speakers for ordinary playback. Player listing does not verify playback readiness.']});
+  if(authenticated)entries.push({code:'uncalibrated',message:'Acoustic performance has not been verified.',requirements:['Interface and microphone discovery, measured alignment and attended commissioning remain prerequisites.']});
   for(const entry of entries){const row=make('div','diagnostic'),body=make('div');row.append(make('span','code',entry.code));body.append(make('strong','',entry.message));for(const requirement of entry.requirements||[])body.append(make('p','',requirement));row.append(body);list.append(row);}
 }
 async function readback(){
   let next;try{next=await api.status();}catch(e){status=null;text('volume-value','—');text('status-json','Current state unavailable; previous readback is stale.');text('connection-label','Readback unavailable');$('connection-dot').classList.remove('online');renderStatus();throw e;}status=next;text('status-json',JSON.stringify(next,null,2));text('last-read',`Readback ${new Date().toLocaleTimeString()}`);
-  text('connection-label',trustedLAN?'Home LAN':'Private session');$('connection-dot').classList.add('online');renderStatus();
+  text('connection-label',access.accessMode==='trusted-lan'?'Home LAN':'Private session');$('connection-dot').classList.add('online');renderStatus();
 }
 async function refreshAll(){
   await readback();
@@ -106,14 +121,14 @@ async function refreshAll(){
 async function run(label,fn){
   if(busy)return;busy=true;actionError=null;setControls();toast(`${label}…`);
   try{await fn();if(authenticated)await readback();toast(authenticated?`${label}: server acknowledged; fresh status received.`:'Dashboard locked.');}
-  catch(e){if(e.status===401){lock();if(trustedLAN){await init();toast('LAN session renewed. Retry your action; nothing was automatically repeated.',true);}else toast('Session expired. Unlock to continue.',true);}else{actionError=e;if(authenticated){try{await readback();}catch{status=null;renderStatus();}}toast(errorText(e),true);renderDiagnostics();}}
+  catch(e){if(e.status===401){await renewSession();toast(authenticated?'Your session ended, so this is view only again. Nothing was repeated; unlock to retry.':'Session expired. Unlock to continue.',true);}else{actionError=e;if(authenticated){try{await readback();}catch{status=null;renderStatus();}}toast(errorText(e),true);renderDiagnostics();}}
   finally{busy=false;setControls();}
 }
 function renderProfiles(){
   const list=$('profile-list');list.replaceChildren();
   if(!profiles.length){list.append(make('p','empty',authenticated?'No saved profiles. Import a validated profile JSON to start; no settings are assumed active.':'Unlock to read the profile library. No profile is assumed active.'));selectedProfile=null;}
   for(const p of profiles){const row=make('div','profile-item'),body=make('div');body.append(make('h3','',p.profile.name),make('p','',`${p.profile.crossover_hz} Hz crossover · offline preparation`),make('span','badge','ACOUSTICALLY UNVERIFIED'));const select=make('button','',p.id===selectedProfile?.id?'Selected':'Inspect & preview');select.onclick=()=>run('Load profile',async()=>{selectedProfile=await api.operation('profiles.get',{id:p.id});const preview=await api.operation('profiles.preview',{id:p.id});renderPlot($('electrical-plot'),Object.entries(preview.channels).map(([label,c])=>({label,points:c.points})),'Electrical-only filter magnitude; not acoustic response');renderProfiles();});row.append(body,select);list.append(row);}
-  if(selectedProfile){const apply=make('button','','Apply selected profile');apply.dataset.apply='true';apply.disabled=!status?.dsp?.available||busy;apply.onclick=()=>run('Apply profile',async()=>{await api.operation('profiles.apply',{id:selectedProfile.id});});list.append(apply);}
+  if(selectedProfile&&deploymentMode(status)==='legacy-native'){const apply=make('button','','Apply selected profile');apply.dataset.apply='true';operatorOnly(apply);apply.disabled=!status?.dsp?.available||busy;apply.onclick=()=>run('Apply profile',async()=>{await api.operation('profiles.apply',{id:selectedProfile.id});});list.append(apply);}
   text('profile-readback',selectedProfile?JSON.stringify(selectedProfile.profile,null,2):'Select a profile to inspect its actual channel settings.');
   populateEditor();
   setControls();
@@ -141,8 +156,19 @@ async function compare(){
    if(before&&after){await run('Compare measurements',async()=>{const comparison=await api.operation('measurements.compare',{session_id:session.id,before_id:before,after_id:after});renderPlot($('measured-plot'),[{label:`Before · ${evidenceLabel(comparison.before)}`,points:comparison.before.points},{label:`After · ${evidenceLabel(comparison.after)}`,points:comparison.after.points}],'Imported before/after magnitude responses · source labels apply');if(!comparison.comparable_metadata)actionError=new ApiError({code:'setup_mismatch',message:'Measurement metadata differs. The curves are not a controlled before/after proof.',requirements:[comparison.warning]});renderDiagnostics();});}
    else{const file=session?.files.find(f=>f.id===(before||after));renderPlot($('measured-plot'),file?[{label:`${before?'Before':'After'} · ${evidenceLabel(file)}`,points:file.points}]:[],file?evidenceLabel(file):'No imported response selected');}
 }
-$('login-form').onsubmit=async event=>{event.preventDefault();if(busy)return;busy=true;text('login-error','');const input=$('token'),token=input.value;input.value='';event.target.querySelector('button').disabled=true;try{await api.login(token);authenticated=true;$('login-panel').hidden=true;$('sign-out').hidden=false;await refreshAll();}catch(e){if(!authenticated||e.status===401){lock();text('login-error',errorText(e));}else{actionError=e;renderDiagnostics();toast(errorText(e),true);}}finally{busy=false;event.target.querySelector('button').disabled=false;setControls();}};
-$('sign-out').onclick=()=>run('Lock dashboard',async()=>{await api.logout();lock();});
+$('login-form').onsubmit=async event=>{
+  event.preventDefault();if(busy)return;busy=true;text('login-error','');
+  const input=$('token'),token=input.value,submit=event.target.querySelector('button[type=submit]');input.value='';submit.disabled=true;
+  try{
+    let opened;try{opened=await api.login(token);}catch(e){text('login-error',loginErrorText(e));input.focus();return;}  // an existing view-only session stays open
+    adopt(opened);
+    try{await refreshAll();}catch(e){if(e.status===401){await renewSession();return;}actionError=e;renderDiagnostics();toast(errorText(e),true);}
+  }finally{busy=false;submit.disabled=false;setControls();}
+};
+$('sign-out').onclick=()=>run('Lock',async()=>{await api.logout();lock();if(trustedLAN)await init();});
+$('unlock-button').onclick=showUnlock;
+$('login-cancel').onclick=()=>{$('token').value='';text('login-error','');$('login-panel').hidden=true;renderAccess();$('unlock-button').focus();};
+$('login-transport').hidden=location.protocol!=='http:'||['127.0.0.1','localhost'].includes(location.hostname);
 $('refresh').onclick=()=>run('Refresh',refreshAll);
 $('volume').oninput=()=>text('volume-draft',`${$('volume').value} dB target`);
 $('volume-form').onsubmit=event=>{event.preventDefault();run('Set master level',()=>api.operation('dsp.volume',{db:Number($('volume').value)}));};
@@ -153,8 +179,8 @@ $('sub-trim').required=true;
 document.querySelectorAll('input[type=number],input[type=range]').forEach(input=>input.step='any');
 $('sub-form').onsubmit=event=>{event.preventDefault();run('Set subwoofer trim',()=>api.operation('dsp.sub_trim',{db:Number($('sub-trim').value)}));};
 $('player-select').onchange=setControls;
-document.querySelectorAll('[data-playback]').forEach(button=>button.onclick=()=>run('Pause playback',async()=>{await api.operation('playback.pause',{player_id:$('player-select').value});players=await api.operation('playback.status');renderPlayers();}));
-$('session-select').onchange=async()=>{try{if(await loadSession($('session-select').value)){actionError=null;toast(session?'Selected session read back from the server.':'No session selected.');renderDiagnostics();}}catch(e){if(e.status===401)lock();else{actionError=e;renderDiagnostics();}toast(errorText(e),true);}};
+document.querySelectorAll('[data-playback]').forEach(button=>button.onclick=()=>run('Pause player',async()=>{await api.operation('playback.pause',{player_id:$('player-select').value});players=await api.operation('playback.status');renderPlayers();}));
+$('session-select').onchange=async()=>{try{if(await loadSession($('session-select').value)){actionError=null;toast(session?'Selected session read back from the server.':'No session selected.');renderDiagnostics();}}catch(e){if(e.status===401)await renewSession();else{actionError=e;renderDiagnostics();}toast(errorText(e),true);}};
 $('session-form').onsubmit=event=>{event.preventDefault();const values=Object.fromEntries(new FormData(event.target));run('Create session',async()=>{const created=await api.operation('sessions.create',{name:values.name,metadata:{position:values.position,notes:values.notes,orientation:values.orientation,timing_reference:values.timing_reference,channel:values.channel,profile:values.profile}});sessions=await api.operation('sessions.list');await loadSession(created.id);renderSessions();});};
 text('import-limit','UTF-8 text · up to 256 KiB / 20,000 numeric rows. Originals and SHA256 provenance are preserved.');
 $('import-form').elements.kind.onchange=setControls;
@@ -203,9 +229,8 @@ function renderWorkflow(){
 text('mcp-config',JSON.stringify(MCP_CONFIG,null,2));
 const configDetails=make('details','mcp-setup-details');configDetails.append(make('summary','','Review MCP configuration'));$('mcp-config').before(configDetails);configDetails.append($('mcp-config'));configDetails.before($('copy-mcp'));
 $('copy-mcp').onclick=async()=>{try{await navigator.clipboard.writeText(JSON.stringify(MCP_CONFIG,null,2));text('copy-result','Configuration copied. Agent connection has not been verified.');}catch{configDetails.open=true;const selection=window.getSelection(),range=document.createRange();range.selectNodeContents($('mcp-config'));selection.removeAllRanges();selection.addRange(range);text('copy-result','Clipboard unavailable on this HTTP browser. Configuration selected: use your device’s Copy action.');}};
-const advanced=make('details','advanced-shell'),advancedSummary=make('summary','','Advanced controls & profile library');advanced.id='advanced-controls';advancedSummary.append(make('span','','Output · playback · manual offline preparation'));advanced.append(advancedSummary);$('overview').before(advanced);advanced.append($('overview'),$('profiles'));$('diagnostics').after(advanced);
+const advanced=make('details','advanced-shell'),advancedSummary=make('summary','','Output and players');advanced.id='advanced-controls';advancedSummary.append(make('span','','Music Assistant players and service health'));advanced.append(advancedSummary);$('overview').before(advanced);advanced.append($('overview'),$('profiles'));$('diagnostics').after(advanced);
 $('open-profiles').onclick=()=>{advanced.open=true;};
-document.querySelector('.brand').href='#connect';
 const briefCard=make('div','card agent-brief'),briefTitle=make('h3','','Give your agent a safe starting brief');briefCard.append(make('p','eyebrow','YOU SET THE GOAL'),briefTitle,make('p','','Copy this task into your own connected MCP agent. It asks for preparation and evidence, not permission to make sound.'));
 const briefText=make('details'),briefSummary=make('summary','','Review the task brief'),briefPre=make('pre','',AGENT_TASK_BRIEF);briefPre.id='agent-task-brief';briefText.append(briefSummary,briefPre);const briefCopy=make('button','','Copy safe task brief');briefCopy.id='copy-task-brief';const briefResult=make('p','hint');briefResult.id='brief-copy-result';briefResult.setAttribute('role','status');briefCard.append(briefText,briefCopy,briefResult);$('connect').append(briefCard);
 briefCopy.onclick=async()=>{try{await navigator.clipboard.writeText(AGENT_TASK_BRIEF);briefResult.textContent='Brief copied. No agent connection or sound approval is implied.';}catch{briefText.open=true;const selection=window.getSelection(),range=document.createRange();range.selectNodeContents(briefPre);selection.removeAllRanges();selection.addRange(range);briefResult.textContent='Clipboard unavailable here. Brief selected: use your device’s Copy action.';}};
@@ -231,7 +256,7 @@ function renderWorkflowRecords(){
   host.append(make('p','',`${p.target} · ${p.sample_rate} Hz · ${p.orientation}° calibration · ${p.positions.join(', ')} · ${p.channels.join(', ')}`));
   host.append(make('p','hint',`Specification only: ${p.sweep.duration_seconds}s sweep at ${p.sweep.level_dbfs} dBFS; ≤${p.maximum_total_seconds}s total. Digital level is not calibrated acoustic SPL.`));
    const later=make('details');later.append(make('summary','','Capture requirements · needed later for sound'));const prerequisites=make('ul');for(const requirement of p.prerequisites)prerequisites.append(make('li','',requirement));later.append(prerequisites);host.append(later);
-   const actions=make('div','control-row');for(const [op,label] of [['calibration.analyze','Analyze fitting imports'],['calibration.propose','Prepare recommendation'],['calibration.cancel','Cancel plan · retain originals']]){const button=make('button','',label);button.dataset.workflowOp=op;button.disabled=busy||!capabilities?.operations?.[op]||session.state==='cancelled'||(op==='calibration.propose'&&!canPropose(session))||(op==='calibration.analyze'&&!qualifiedSlots(session).complete);button.onclick=()=>{if(op==='calibration.cancel'&&!confirm('Cancel this plan? Originals are retained; cancellation cannot be undone.'))return;run(label,async()=>{const id=session.id;await api.operation(op,{id});await loadSession(id);});};actions.append(button);}host.append(actions);
+   const actions=make('div','control-row');for(const [op,label] of [['calibration.analyze','Analyze fitting imports'],['calibration.propose','Prepare recommendation'],['calibration.cancel','Cancel plan · retain originals']]){const button=make('button','',label);button.dataset.workflowOp=op;operatorOnly(button);button.disabled=busy||!capabilities?.operations?.[op]||session.state==='cancelled'||(op==='calibration.propose'&&!canPropose(session))||(op==='calibration.analyze'&&!qualifiedSlots(session).complete);button.onclick=()=>{if(op==='calibration.cancel'&&!confirm('Cancel this plan? Originals are retained; cancellation cannot be undone.'))return;run(label,async()=>{const id=session.id;await api.operation(op,{id});await loadSession(id);});};actions.append(button);}host.append(actions);
   for(const [kind,record] of [['Analysis',session.analysis],['Proposal',session.proposal]]){if(!record||session.derived_results_superseded)continue;host.append(make('h3','workflow-result-title',kind),make('span','badge evidence-label',evidenceLabel(record)));if(record.method)host.append(make('p','hint',record.method));if(record.warnings?.length){host.append(make('p','hint',record.warnings[0]));const warnings=make('details');warnings.append(make('summary','',`All limitations (${record.warnings.length})`));for(const warning of record.warnings)warnings.append(make('p','hint',warning));host.append(warnings);}
     if(kind==='Proposal')for(const [channel,data] of Object.entries(record.channels)){host.append(make('h3','workflow-result-title',`${channel} · predicted target fit`));const lines=fitSummary(data);for(const line of lines.slice(0,2))host.append(make('p','hint',line));const fit=make('details');fit.append(make('summary','','Per-position fit & validation'));for(const line of lines.slice(2))fit.append(make('p','hint',line));host.append(fit);}
     for(const [channel,data] of Object.entries(record.channels)){const box=make('details','workflow-result');box.append(make('summary','',`${channel} · ${kind==='Analysis'?'normalized magnitude details':'offline filters & electrical prediction'}`));if(kind==='Analysis'){box.append(make('p','hint',`Positions: ${data.positions.join(', ')} · normalized magnitude, not calibrated SPL`));const plot=make('div','plot');box.append(plot);renderPlot(plot,[{label:`${record.source} · normalized ${channel}`,points:data.points}],`${record.source==='synthetic'?'SYNTHETIC':'Imported'} magnitude analysis · no delay or phase inference`);}else{box.append(make('p','hint',`${data.peq.length} cut-only filters · ${record.reserved_headroom_db} dB reserved headroom · ${data.validation_passed?'electrical validation passed':'electrical validation not passed'} · NOT APPLIED`));const filters=make('ul');for(const eq of data.peq)filters.append(make('li','',`${eq.freq} Hz · ${eq.gain} dB · Q ${eq.q}`));box.append(filters);const plot=make('div','plot');box.append(plot);renderPlot(plot,[{label:'Electrical PEQ + reserved headroom',points:data.electrical_points}],'Electrical prediction only · not measured room response');}host.append(box);}
@@ -247,17 +272,16 @@ disclose(document.querySelector('.authority-card'),'job-authority-details','Sepa
 disclose(document.querySelector('.job-history-card'),'job-history-details','Browse job history');
 const measurementWorkspace=disclose($('calibration'),'measurement-workspace','Measurement plan & import workspace');measurementWorkspace.open=true;
 const roomHost=make('section','card room-workspace');roomHost.id='room-workspace';$('check').append(roomHost);
-const roomPanel=new RoomPanel(api,{host:roomHost,onUnauthorized:()=>lock(),onImport:({annotation,channel})=>{const f=$('import-form');f.elements.position.value=annotation.id;f.elements.orientation.value=annotation.orientation;if(channel)f.elements.channel.value=channel;f.elements.kind.value='response';f.elements.source.value='measured';$('measurement-import').open=true;journey.activate('calibration',{target:'measurement-import',reveal:true,focus:'heading'});toast(`${annotation.label}: stable ID set for import. ${annotation.mic_height_m} m / ${annotation.orientation}°. Select an existing session; calibration provenance remains required.`);}});
+const roomPanel=new RoomPanel(api,{host:roomHost,onUnauthorized:()=>renewSession(),onImport:({annotation,channel})=>{const f=$('import-form');f.elements.position.value=annotation.id;f.elements.orientation.value=annotation.orientation;if(channel)f.elements.channel.value=channel;f.elements.kind.value='response';f.elements.source.value='measured';$('measurement-import').open=true;journey.activate('calibration',{target:'measurement-import',reveal:true,focus:'heading'});toast(`${annotation.label}: stable ID set for import. ${annotation.mic_height_m} m / ${annotation.orientation}°. Select an existing session; calibration provenance remains required.`);}});
 roomPanel.onChange=context=>{roomContext=context;proofPanel?.setContext({authenticated,session,...roomContext});updateJourney();};
 roomPanel.onPlan=({name,positions,orientation})=>run('Create profile measurement plan',async()=>{const created=await api.operation('calibration.plan',{name:name.slice(0,120),positions,orientation,channels:['left','right','sub'],target:'laptop-rew',sample_rate:48000});sessions=await api.operation('sessions.list');renderSessions();await loadSession(created.id);journey.activate('calibration',{focus:'heading'});});
 const quickCopies=make('div','agent-quick-actions');quickCopies.append($('copy-mcp'),$('copy-task-brief'));document.querySelector('#connect .section-heading').after(quickCopies);
 journey=new Journey({onCancel:job=>{if(job)jobsPanel.action('cancel',()=>api.operation('jobs.cancel',{id:job.id}));}});
 const lifecycleHost=make('section');$('stage-verify').prepend(lifecycleHost);calibrationRunPanel=new CalibrationRunPanel(api,{host:lifecycleHost});
-document.querySelector('.authority-card>p.hint:last-child').textContent='Hardware capture needs calibrated-mic admission, commissioned routing and separate exact-manifest attended authority. Hardware correction apply remains unavailable.';
+document.querySelector('.authority-card>p.hint:last-child').textContent='Hardware capture needs calibrated-mic admission, commissioned routing and separate exact-manifest attended authority. Hardware correction is applied from Tune after a host-side approval.';
 $('stage-advanced').append($('technical-diagnostics'));
 // Quiet preparation is the main product; hardware and external-agent setup are secondary.
-text('connect-title','Prepare your listening room');document.querySelector('#connect .subtitle').textContent='Choose a goal. Bring in REW exports. Review a recommendation and its evidence — without making sound.';
-const choose=make('a','primary browse-link','Choose my room →');choose.href='#check';document.querySelector('#connect .section-heading').after(choose);
+text('connect-title','Use your own agent');document.querySelector('#connect .subtitle').textContent='Connect an MCP client you already run. It can prepare and read; it cannot approve sound.';
 const mcpCard=$('mcp-config').closest('.card'),external=make('details','stage-disclosure');external.append(make('summary','','Use my own agent · SSH MCP'));mcpCard.before(external);external.append(mcpCard,briefCard,quickCopies);
 text('check-title','Your room & listening goal');const readiness=make('details','stage-disclosure');readiness.append(make('summary','','System status — needed later for sound'));const checkCard=$('workflow-checks').closest('.card');checkCard.before(readiness);readiness.append(checkCard);$('check').insertBefore(roomHost,readiness);
 text('calibration-title','Bring in your measurements');text('improve-title','Review your recommendation');text('verify-title','Compare independent imported evidence');
@@ -274,22 +298,36 @@ function renderCandidateForm(){
   const save=make('button','primary','Save recommendation as offline candidate');save.disabled=!authenticated||busy||!session?.proposal_available||!baselineSelect.value;baselineSelect.onchange=()=>save.disabled=!session?.proposal_available||busy||!baselineSelect.value;
   save.onclick=()=>run('Save offline candidate',async()=>{await api.operation('candidates.save',{baseline_id:baselineSelect.value,proposal_session_id:session.id,name:`${session.name.slice(0,80)} · candidate`});profiles=await api.operation('profiles.list');renderProfiles();renderCandidateForm();await proofPanel?.refresh();});host.append(save,make('p','hint','No useful cut? Leaving the fixed baseline unchanged is a valid outcome. Candidate predictions are not measured benefit.'));
 }
-const verifyContent=$('verify').querySelector('.card');verifyContent.replaceChildren();verifyContent.id='proof-workspace';proofPanel=new ProofPanel(api,{host:verifyContent,onChange:()=>updateJourney(),onUnauthorized:()=>lock()});
+const verifyContent=$('verify').querySelector('.card');verifyContent.replaceChildren();verifyContent.id='proof-workspace';proofPanel=new ProofPanel(api,{host:verifyContent,onChange:()=>updateJourney(),onUnauthorized:()=>renewSession()});
 const fileOnly=disclose($('jobs'),'file-only-experiments','Acquisition jobs · adapter, QC & authority');fileOnly.open=false;
-// Chat is the everyday entry; external agents and technical controls are secondary.
+// Listen is the everyday entry; chat, external agents and technical controls are secondary.
 const chatHost=make('section');chatHost.id='chat-home';$('stage-connect').prepend(chatHost);
-const configHost=make('section');$('stage-setup').append(configHost);
-audioConfigPanel=new AudioConfigPanel(api,{host:configHost});
-chatPanel=new ChatPanel(api,{host:chatHost,onUnauthorized:()=>lock()});
+const configHost=make('section');configHost.dataset.docker='';$('stage-tune').append(configHost);
+audioConfigPanel=new AudioConfigPanel(api,{host:configHost,onState:state=>{speakersPanel.setConfiguration(state);const kind=state?.binding?.kind||null;if(kind!==audioBinding){audioBinding=kind;setControls();}}});
+const nativeTune=make('p','card','This server runs in native mode. Its output controls are in Advanced.');nativeTune.dataset.legacy='';$('stage-tune').append(nativeTune);
+chatPanel=new ChatPanel(api,{host:chatHost,onUnauthorized:()=>renewSession()});
 $('stage-advanced').append($('connect'));$('stage-calibration').append(fileOnly);
 $('journey-summary').hidden=true;
-const speakerCard=$('speakers-title').closest('section');$('stage-setup').prepend(speakerCard);
-const stopBar=make('div','speaker-stop-bar');stopBar.append(make('span','','Speaker output'),$('speakers-stop'));document.querySelector('.masthead').after(stopBar);
-const stopFeedback=make('p','hint','Stop is independent of chat. Software readback is not physical silence proof.');stopFeedback.id='speaker-stop-feedback';stopFeedback.setAttribute('role','status');stopBar.append(stopFeedback);
+const stopBar=document.querySelector('.speaker-stop-bar');
 new ResizeObserver(()=>document.documentElement.style.setProperty('--speaker-bar-height',`${stopBar.getBoundingClientRect().height}px`)).observe(stopBar);
 const setupHost=make('section');setupHost.id='app-setup';$('stage-setup').prepend(setupHost);
 const homeReadiness=make('p','hint','Setup status not yet read. Open Setup to inspect device and credential prerequisites.');homeReadiness.id='chat-setup-status';chatHost.querySelector('.chat-shortcuts').after(homeReadiness);
 setupPanel=new SetupPanel(api,{host:setupHost,onStatus:state=>{homeReadiness.textContent=!state?'Setup status unavailable. Direct setup controls remain in Setup.':state.prerequisites?.length?'Setup needs attention: '+state.prerequisites.map(p=>`${p.component} · ${p.code.replaceAll('_',' ')}`).join('; ')+'. Open Setup for details.':'Setup references ready. Physical sound and phone playback are not inferred.';}});
 renderCandidateForm();
-async function init(){renderWorkflow();try{await api.resume();authenticated=true;$('login-panel').hidden=true;$('sign-out').hidden=trustedLAN;await refreshAll();}catch(e){if(e.status===401||e.status===403)lock();else{lock();text('login-error',errorText(e));}}}
+for(const stage of ['setup','tune','improve','check','calibration','verify','advanced']){
+  const note=make('div','viewer-note'),unlock=make('button','','Unlock for changes');unlock.type='button';unlock.onclick=showUnlock;
+  note.append(make('p','',stage==='setup'?VIEWER_NOTE+' Connecting Music Assistant works without unlocking.':VIEWER_NOTE),unlock);$('stage-'+stage).prepend(note);
+}
+operatorOnly($('session-form').closest('details'),$('measurement-import'),$('plan-preparation'),importCTA,$('profile-edit'),$('peq-form'),profileImport,candidateHost,$('job-request-details'),$('journey-cancel-job'));
+function adopt(opened){access=sessionAccess(opened);authenticated=true;$('login-panel').hidden=true;setControls();}
+// One renewal at a time. On the home network this opens a view-only session; elsewhere it locks.
+let renewal=null;
+function renewSession(){return renewal??=(async()=>{lock();try{adopt(await api.resume());refreshAll().catch(e=>{actionError=e;renderDiagnostics();});}catch{/* locked: the unlock form or button is showing */}})().finally(()=>{renewal=null;});}
+async function init(){
+  renderWorkflow();
+  try{adopt(await api.resume());}
+  catch(e){lock();if(e.status!==401&&e.status!==403){const message=errorText(e);text('login-error',message);if(trustedLAN)toast(message,true);}return;}
+  // A failed first read must not lock the page: Stop stays usable.
+  try{await refreshAll();}catch(e){if(e.status===401)lock();else{actionError=e;renderDiagnostics();toast(errorText(e),true);}}
+}
 init();
