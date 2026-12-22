@@ -6,7 +6,9 @@ export class ApiError extends Error {
     this.code = error?.code || 'connection_unavailable';
     this.requirements = Array.isArray(error?.requirements) ? error.requirements : [];
     // Optional whitelisted worker refusal code (never worker text), e.g. 'approval_required'.
-    this.reason = typeof error?.reason === 'string' ? error.reason : null;
+    // The shared tools report it inside details.
+    const reason = error?.reason ?? error?.details?.reason;
+    this.reason = typeof reason === 'string' ? reason : null;
     this.status = status;
     this.retryAfter = null; // seconds, from Retry-After on a throttled response
   }

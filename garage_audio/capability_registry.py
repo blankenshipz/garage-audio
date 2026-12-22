@@ -328,9 +328,12 @@ def _build():
                   'sub_lowpass_hz': _number('sub_lowpass_hz')}, minProperties=1),
              safety=f"Shared corner and mains high-pass {_span('crossover_hz', 'Hz')}, sub low-pass "
              f"{_span('sub_lowpass_hz', 'Hz')}. {APPLY_NOTE}"),
-        live(READ, 'audio_preset_list', 'Presets that audio_preset_apply accepts.'),
-        live(TUNE, 'audio_preset_apply', 'Apply a stored preset (profile id from audio_preset_list) or "flat", '
-             'which removes all correction EQ. A preset the device cannot reproduce exactly is refused with the '
+        live(READ, 'audio_preset_list', 'Presets that audio_preset_apply accepts: the built-in listening presets '
+             '(kind builtin, with their filters) and the saved profiles (kind saved).'),
+        live(TUNE, 'audio_preset_apply', 'Apply any preset id from audio_preset_list. A built-in listening preset '
+             '("builtin:warm-garage", "builtin:late-night", "builtin:vocal-clarity") replaces only the correction EQ, '
+             'also a measured one; "flat" removes all correction EQ. A saved profile (32-character id) also sets '
+             'levels, delays and crossover. A preset the device cannot reproduce exactly is refused with the '
              'reasons; nothing is silently dropped.',
              obj({'preset': _text(32, description='A 32-character preset id, or "flat".')}, ('preset',)),
              safety=EQ_NOTE + APPLY_NOTE),

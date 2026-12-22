@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {STAGES,stageForTarget,stageGuidance} from '../journey.js';
 test('Listen is first, chat is last, and every older deep link still resolves',()=>{
   assert.deepEqual(STAGES,['listen','setup','tune','improve','check','calibration','verify','advanced','connect']);
-  for(const [target,stage] of Object.entries({jobs:'calibration',profiles:'improve',diagnostics:'advanced',connect:'connect',tuning:'tune','audio-configuration':'tune','ma-enrollment':'setup','calibration-lifecycle':'verify'}))assert.equal(stageForTarget(target),stage);
+  for(const [target,stage] of Object.entries({jobs:'calibration',profiles:'improve',diagnostics:'advanced',connect:'connect',tone:'listen',tuning:'tune','audio-configuration':'tune','ma-enrollment':'setup','calibration-lifecycle':'verify'}))assert.equal(stageForTarget(target),stage);
   for(const unknown of ['arbitrary','constructor',''])assert.equal(stageForTarget(unknown),null);
 });
 test('room and import deep links reveal the correct existing stage',()=>{assert.equal(stageForTarget('room-workspace'),'check');assert.equal(stageForTarget('measurement-import'),'calibration');});

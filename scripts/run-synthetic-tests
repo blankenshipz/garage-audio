@@ -31,6 +31,7 @@ TESTS = (
     'audio_config_hardware_apply.py',
     'dsp_model.py',
     'dsp_topologies.py',
+    'listening_presets.py',
     'audio_device_identity.py',
     'audio_device_policy.py',
     'host_config_pins.py',

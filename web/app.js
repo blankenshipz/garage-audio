@@ -12,6 +12,7 @@ import {SpeakersPanel} from './speakers.js';
 import {ChatPanel} from './chat.js';
 import {SetupPanel} from './setup.js';
 import {AudioConfigPanel} from './audio-config.js';
+import {TonePanel} from './presets.js';
 import {CalibrationRunPanel} from './calibration-run.js';
 import {sessionAccess,operatorOnly,chatAvailable,deploymentMode,loginErrorText,VIEWER_NOTE} from './access.js';
 const $=id=>document.getElementById(id), api=new GarageAPI();
@@ -21,6 +22,7 @@ let journey=null;
 let chatPanel=null;
 let setupPanel=null;
 let audioConfigPanel=null;
+let tonePanel=null;
 let calibrationRunPanel=null;
 let proofPanel=null,roomContext={room:null,profile:null};
 const jobsPanel=new JobsPanel(api,{onState:updateJourney});
@@ -53,6 +55,7 @@ function setControls(){
   speakersPanel.setAuthenticated(authenticated);
   if(chat)chatPanel?.setStatus(status?.agent);chatPanel?.setAuthenticated(chat);
   setupPanel?.setAccess({authenticated,canMutate:access.canMutate,accessMode:access.accessMode});
+  tonePanel?.setAccess({authenticated,canMutate:access.canMutate});
   audioConfigPanel?.setAuthenticated(authenticated);
   calibrationRunPanel?.setContext({authenticated,capabilities,bindingKind:audioBinding});
   if(!authenticated){sessionStorage.removeItem('garage-fit-session');roomContext={room:null,profile:null};}
@@ -304,7 +307,10 @@ const fileOnly=disclose($('jobs'),'file-only-experiments','Acquisition jobs · a
 // Listen is the everyday entry; chat, external agents and technical controls are secondary.
 const chatHost=make('section');chatHost.id='chat-home';$('stage-connect').prepend(chatHost);
 const configHost=make('section');configHost.dataset.docker='';$('stage-tune').append(configHost);
-audioConfigPanel=new AudioConfigPanel(api,{host:configHost,onState:state=>{speakersPanel.setConfiguration(state);const kind=state?.binding?.kind||null;if(kind!==audioBinding){audioBinding=kind;setControls();}}});
+const toneHost=make('section');toneHost.dataset.docker='';$('listen-facts').after(toneHost);
+// After a change the configuration form rereads too, so it never proposes from the replaced configuration.
+tonePanel=new TonePanel(api,{host:toneHost,onUnauthorized:()=>renewSession(),onChanged:()=>audioConfigPanel.run(()=>audioConfigPanel.refresh())});
+audioConfigPanel=new AudioConfigPanel(api,{host:configHost,onState:state=>{speakersPanel.setConfiguration(state);tonePanel.setState(state);const kind=state?.binding?.kind||null;if(kind!==audioBinding){audioBinding=kind;setControls();}}});
 const nativeTune=make('p','card','This server runs in native mode. Its output controls are in Advanced.');nativeTune.dataset.legacy='';$('stage-tune').append(nativeTune);
 chatPanel=new ChatPanel(api,{host:chatHost,onUnauthorized:()=>renewSession()});
 $('stage-advanced').append($('connect'));$('stage-calibration').append(fileOnly);
