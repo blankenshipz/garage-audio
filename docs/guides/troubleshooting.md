@@ -64,9 +64,10 @@ The states it reports (`STATE_HELP` in the same file):
 |---|---|---|
 | `starting` | A generation is being created or admitted | Wait. Do not start a second owner |
 | `ready` | Policy, worker-off, receiver and pairing checks passed. Not proof of Spotify login, discovery or sound | Nothing |
-| `backoff` | A retryable failure (owned workload crash, guard heartbeat stall, driver timeout) closed the generation; the owner is waiting 5, 30 or 120 s | Wait. Do not restart it |
+| `backoff` | A retryable failure (owned workload crash, guard heartbeat stall, driver timeout, changed DHCP address) closed the generation; the owner is waiting 5, 30 or 120 s | Wait. Do not restart it |
+| `waiting_for_dhcp` | The DHCP lease was lost, or cannot be obtained again. The owner retries after 5, 30, 60, 120, then every 300 s, without a count limit | Check the router and the network link. Do not restart it |
 | `stopped` | Stopped deliberately | `systemctl start` when ready |
-| `terminal` | A security, ownership, identity, lease, permission or unclassified failure. Never retried by the owner | Fix the cause, confirm no generation containers run, start once |
+| `terminal` | A security, ownership, identity, permission or unclassified failure, `address_lost`, or a lease failure whose guard record or stop could not be proved. Never retried by the owner | Fix the cause, confirm no generation containers run, start once |
 | `exhausted` | The three retries of this owner invocation are used up. The cap never resets | Fix the cause, then start once |
 | `unknown` | No `recovery-state.json` under that root | Check that the root is right and that the owner has ever run |
 
@@ -80,7 +81,7 @@ Files you may find there, and who writes them:
 
 | File | Content |
 |---|---|
-| `driver-failure.json` | Exception class name, errno, and the `recovery` classification (`recoverable`, `preadmission`, `terminal`). No message text (`scripts/audio-lifecycle.py`) |
+| `driver-failure.json` | Exception class name, errno, and the `recovery` classification (`recoverable`, `preadmission`, `lease_outage`, `terminal`). No message text (`scripts/audio-lifecycle.py`) |
 | `guard-failure.json`, `guard-revoked.json`, `authority/revoked.json` | Why the guard ended the generation (`kind` or `reason`) |
 | `guard-heartbeat.json` | Time of the guard's last full pass |
 | `lease.json`, `lease-events.jsonl` | The DHCP lease and its history (`scripts/bootstrap-audio-network.py`) |
@@ -111,7 +112,7 @@ MCP equivalents, if an MCP server is still reachable:
 | Speakers visible, status `playing`, still silent | [Playing according to software, silent in the room](#playing-according-to-software-silent-in-the-room) |
 | Speakers missing from Spotify | [Device missing from Spotify](#device-missing-from-spotify) |
 | Owner fails at boot with a name-resolution or connection error | [DNS and transient network errors at startup](#dns-and-transient-network-errors-at-startup) |
-| Everything stopped after the router handed out a different address | [The address changed (DHCP)](#the-address-changed-dhcp) |
+| Playback paused for a while after the router handed out a different address, or state `waiting_for_dhcp` | [The address changed (DHCP)](#the-address-changed-dhcp) |
 | `Address already in use`, or `dedicated carrier MAC still owned after bounded wait` | [Carrier MAC still held](#carrier-mac-still-held) |
 | `bounded DHCP admission timed out` or `DHCP helper exited` | [No DHCP lease](#no-dhcp-lease) |
 | State `terminal` with a permission error after reboot or USB replug | [Device node ownership](#device-node-ownership-after-reboot-or-replug) |
@@ -278,9 +279,9 @@ Assistant or the resolver is still starting, that fails.
   (`config/system/garage-audio-network.service`) sets `Restart=on-failure` with
   `RestartSec=3`, and the drop-in does not override `Restart=`. Read literally, the two
   shipped files together would also restart the owner after a terminal exit 1 (limited by
-  the start limit). [audio-recovery.md](../audio-recovery.md) speaks of retaining
-  `Restart=no`, so the unit on the reference host probably differs from the shipped base
-  unit. This was derived from reading the files, not from a running system. Check with
+  the start limit). `Restart=no` is the intent, not what the files do: this is gap 9 in
+  [install](../operations/install.md#known-gaps), and the unit files are being corrected
+  separately. This was derived from reading the files, not from a running system. Check with
   `systemctl show garage-audio-network.service -p Restart -p RestartForceExitStatus -p StartLimitBurst`.
 
 **What to do.**
@@ -302,7 +303,8 @@ Tests: `tests/audio_recovery.py`.
 (`garage_audio/audio_network.py`, `guard_main`).
 
 **Cause.** The carrier namespace takes its own DHCP lease with its own MAC address. The
-guard treats a different address as the end of the generation, by design: Music
+guard closes the generation when the address changes, by design, and the owner then retries
+with a new one. The old generation cannot simply continue at the new address: Music
 Assistant's stream and web-server publish address was written for that lease
 (`audio_boot.Boot.network_settings`), and the dashboard's `music-assistant` host alias was
 generated for it (`compose.audio-network.yaml`, `GARAGE_AUDIO_LAN_LEASE`). A renewal with
@@ -524,7 +526,9 @@ Do not:
   that starts the owner. A terminal state means a human should look; the owner already made
   every retry that is safe.
 * add `Restart=always`/`on-failure` to the unit. Exit 1 also covers security, ownership and
-  identity stops, which must never be restarted automatically. Only exit 75 is.
+  identity stops, which must never be restarted automatically. Only exit 75 is meant to be.
+  (The shipped base unit already has `Restart=on-failure`; see the discrepancy under
+  [DNS and transient network errors](#dns-and-transient-network-errors-at-startup).)
 * **restart Docker** (`systemctl restart docker`) or reboot "to clear it". A daemon restart
   kills every container on the host, tells you nothing, and is not needed for any of the
   settings below.
@@ -570,10 +574,13 @@ is gone, the carrier's pid, start time or namespace inode changed
 
 * A crash of `dashboard`, `audio-observer` or `audio-transport` with exit status 1 to 125,
   not OOM-killed, is recorded as `owned_workload_crash` and is `recoverable`.
+* A lost lease (`dhcp_lease_lost`) and a changed address (`dhcp_address_changed`) are retried
+  too; `address_lost` is terminal. See [The address changed (DHCP)](#the-address-changed-dhcp).
 * A stop of `music-assistant` or `audio-device`, an OOM kill, a signal exit, or an exit
   status 0 is **not** recoverable: the generation ends `terminal`. For OOM kills see
   [Out of memory](#out-of-memory-all-containers-exited-137).
-* A guard that actually exited (as opposed to stalling) is terminal.
+* A guard that exited without recording one of these retryable kinds (as opposed to stalling)
+  is terminal.
 
 Read `guard-failure.json` (`kind`) and `authority/revoked.json` (`reason`), then the journal.
 

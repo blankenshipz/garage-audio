@@ -37,12 +37,19 @@ closure acknowledgement must be OFF/no children for that generation. Failure
 of cleanup or its proof prevents replacement. Inputs are revalidated each time.
 At most three retries per owner invocation: 5, 30, 120 seconds, at most three in
 600 seconds. The lifetime cap never resets after a quiet period. Exhaustion exits
-nonzero and requires an explicit owner start; systemd `Restart=no` is retained.
+nonzero and is meant to require an explicit owner start (see the `Restart=` note below).
+A lost DHCP lease is retried separately and does not use this cap; see "DHCP lease loss
+recovery" below.
 Pre-admission infrastructure failures (carrier namespace, macvlan, DHCP or Docker
 not ready, before any dependent is registered and with no ownership/permission error
 in the chain) use the same bounded retries; on exhaustion the owner exits 75
 (EX_TEMPFAIL), which the unit retries via `RestartForceExitStatus=75` under a start
-limit. Exit 1 is never restarted. The carrier waits (bounded) for a just-stopped prior
+limit. Exit 1 is not meant to be restarted, and the drop-in's comment says `Restart=no` is
+retained, but the shipped files do not do that: the base unit
+(`config/system/garage-audio-network.service`) sets `Restart=on-failure` and the drop-in does
+not override it, so systemd would also restart exit 1, after `RestartSec=60` and under the
+same start limit. This is gap 9 in [install](operations/install.md#known-gaps); the unit
+files are being corrected separately. The carrier waits (bounded) for a just-stopped prior
 generation's namespace to release the dedicated MAC instead of failing on
 `RTNETLINK: Address already in use`; a foreign MAC holder still fails.
 Transient resolver or connection-startup failures use the same three bounded retries and
@@ -110,7 +117,10 @@ with ownership or identity. Such a timeout used to be terminal in every case. Th
   itself or was killed therefore turns the failure terminal.
 - **Everything else stays terminal**: every other timeout (a plain `TimeoutError`, a timeout
   with the guard gone, stalled or racing, or with anything classified or revoked), and every
-  permission, identity, namespace, lease, DAC/device, ownership and policy failure.
+  permission, identity, namespace, DAC/device, ownership and policy failure. Lease failures
+  have their own rule: a lost lease is `lease_outage` and a changed address is `recoverable`.
+  They are terminal only for `address_lost` or when the strict proof fails (see "DHCP lease
+  loss recovery" below).
 - **Pre-admission is unchanged.** A timeout before any dependent is registered keeps its
   `preadmission` classification, the same bounded retries and the exit 75 on exhaustion.
 
@@ -122,24 +132,28 @@ release older than this rule). The usual cause is host memory exhaustion; see
 
 ### Why systemd `Restart=` is not the safety net
 
-It would be simple to let systemd restart the owner after any failure. That is deliberately
-not done. The owner exits **1** for every terminal stop, and that one status covers the
+It would be simple to let systemd restart the owner after any failure. The design
+deliberately avoids that, although the shipped base unit does not yet match it (last item
+below). The owner exits **1** for every terminal stop, and that one status covers the
 security, ownership and identity stops: a foreign MAC holder, a changed namespace or
-container identity, a lost lease, a permission or device-policy failure, cleanup that could
-not be proven. Restarting those blindly would repeatedly create generations (and, in
+container identity, `address_lost`, a lease failure whose stop could not be proven, a
+permission or device-policy failure, cleanup that could not be proven.
+Restarting those blindly would repeatedly create generations (and, in
 hardware mode, repeat the startup sound risk below) against a condition a human has to look
 at. systemd cannot tell these apart from a harmless timeout; only the classification inside
 the owner can, which is why the bounded retry lives there.
 
 - Only exit **75** (`EX_TEMPFAIL`: pre-admission or transient-network failures, after the
-  owner's own bounded retries) is restarted by the unit, through `RestartForceExitStatus=75`
-  with `RestartSec=60` under `StartLimitBurst=4` / `StartLimitIntervalSec=1800`.
+  owner's own bounded retries) is meant to be restarted by the unit, through
+  `RestartForceExitStatus=75` with `RestartSec=60` under `StartLimitBurst=4` /
+  `StartLimitIntervalSec=1800`.
 - A `driver_timeout` that exhausts its retries exits **1**, like every exhausted recoverable
-  failure. Nothing restarts it. It needs an explicit owner start, once, after the cause is
-  fixed.
+  failure. Nothing is meant to restart it. It needs an explicit owner start, once, after the
+  cause is fixed.
 - Do not add `Restart=always` or `Restart=on-failure` to the recovery drop-in, and do not wrap
-  the owner in a restart loop. (The base unit file still carries `Restart=on-failure`; that
-  known inconsistency is gap 9 in [install](operations/install.md#known-gaps). Check
+  the owner in a restart loop. (The shipped base unit still carries `Restart=on-failure`, and
+  the drop-in does not override it, so with these files systemd would restart exit 1 as well.
+  That is gap 9 in [install](operations/install.md#known-gaps), being corrected separately. Check
   `systemctl show garage-audio-network.service -p Restart` on your host.)
 
 ### Resource protection and its limits
@@ -183,9 +197,14 @@ revokes the generation, and the classification is write-once, like `driver_timeo
   dependent) keeps the mode instead of ending it. It ends on `ready`, on operator stop, or
   on any other result, which then follows its own rule.
 - `audio_recovery status` shows state `waiting_for_dhcp` and `dhcp outage attempts`.
+- The strict proof: the driver's error is exactly the generation revocation, with no
+  permission, OS or value error nested in it; the guard finishes its own revocation and exits
+  with status 0 within 30 s; its record is unchanged; and the revocation log holds only the
+  guard's lease reason and the teardown that follows it. Otherwise the failure is terminal.
 - A retry happens only after `verify_closed` proves the stop. `address_lost` and every
   security, ownership, identity, DAC, policy or operator stop stay terminal.
-- The unlimited retries do not change the exit rules: only exit 75 is restarted by systemd.
+- The unlimited retries do not change the exit rules: only exit 75 is meant to be restarted by
+  systemd (see the `Restart=` discrepancy above).
 
 ## Heartbeat tolerance and stall recovery
 
@@ -212,10 +231,10 @@ ownership pass; the owner's watcher compares its age against a tolerance.
   or the watcher start); any unexpected watcher error is a terminal revocation.
 - The stall is written once. It is never written over an existing terminal
   classification, `guard-revoked.json` or `authority/revoked.json`, and a late write
-  by the stalled guardian cannot replace it. Owner/DHCP/receiver loss, lease or
-  address change, namespace or generation change, ownership mismatch,
+  by the stalled guardian cannot replace it. Loss of the owner, DHCP client or
+  receiver process, `address_lost`, namespace or generation change, ownership mismatch,
   permission/OS/value errors, a deliberate stop and an existing revocation remain
-  terminal.
+  terminal. A lost lease or changed address follows "DHCP lease loss recovery" above.
 
 `GARAGE_AUDIO_GUARD_HEARTBEAT_TOLERANCE` sets the tolerance in seconds (a number
 from 10 to 300, default **12**). It is read once when the carrier is constructed; an
@@ -249,13 +268,15 @@ age from another boot is shown as unknown), plus a plain explanation of each sta
 | --- | --- | --- |
 | unknown | no `recovery-state.json` under the root (never ran, or removed) | check the service manager first |
 | starting / ready | a generation is being admitted / admitted (not playback proof) | none |
-| backoff | a recoverable failure (owned workload crash, guard heartbeat stall, driver timeout); the Supervisor will retry on its own | wait; do not restart |
+| backoff | a recoverable failure (owned workload crash, guard heartbeat stall, driver timeout, changed DHCP address); the Supervisor will retry on its own | wait; do not restart |
+| waiting_for_dhcp | the DHCP lease was lost or cannot be obtained again; retried without a count limit | check the router and link; do not restart |
 | stopped | deliberate stop | start the owner when wanted |
 | terminal | a security or ownership failure or unrecoverable cleanup | find the cause first; then `systemctl start` the owner |
 | exhausted | recoverable failures hit the retry or lifetime cap | fix the underlying load/fault, then `systemctl start` the owner |
 
 Restart only with `systemctl stop`/`start` on the owner, never by manipulating
-containers directly. Terminal and exhausted exits require an explicit start.
+containers directly. Terminal and exhausted exits are meant to require an explicit
+start (see the `Restart=` discrepancy above).
 
 ## Startup sound risk: important activation prerequisite
 
@@ -310,8 +331,9 @@ release directory. A unit drop-in changes **only** ExecStart to:
 /usr/bin/python3 -B /opt/garage-audio/releases/<committed-sha>/audio-lifecycle.py
 ```
 
-Retain WorkingDirectory/PYTHONPATH, `Restart=no`, logs and the existing unit
-ownership. Allow enough graceful stop time for existing bounded guardian cleanup
+Retain WorkingDirectory/PYTHONPATH, logs and the existing unit ownership. `Restart=no` is
+intended, but the shipped base unit sets `Restart=on-failure` (gap 9, above).
+Allow enough graceful stop time for existing bounded guardian cleanup
 and enrollment stop. Reload the unit and start only that owner. No blanket
 container restart policy, Docker pull, host reboot or other workload change.
 Verify installed hashes against the frozen inventory, unit state, new boot/input

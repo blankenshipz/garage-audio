@@ -18,7 +18,7 @@ Version 0.1.0. MIT licensed, with separately licensed components under `vendor/`
 | | What | Evidence |
 |---|---|---|
 | **Works on the reference host** | Spotify Connect stereo playback on UMC1820 outputs 3 and 4 | Reported by the author. Nobody else has reproduced it |
-| **Works as software, no hardware needed** | The synthetic tests; the web tests; the ops MCP server in read-only mode, including its room model and correction-proposal math; the dashboard image build | Tests in `tests/` and `web/tests/`; CI builds the dashboard image |
+| **Works as software, no hardware needed** | The synthetic tests; the web tests; the ops MCP server in read-only mode, including its room model and correction-proposal math; the image builds | Tests in `tests/` and `web/tests/`; CI runs the synthetic subset and the web tests, and builds the dashboard, audio and Music Assistant images |
 | **Implemented but unverified on real hardware** | [Agent tuning](#agent-tuning): worker-run measurement sweeps, microphone capture (including a USB calibrated mic), applying a DSP configuration to hardware with a human approval record, the automatic revert, the protection limiter; room-correction results; the powered sub on output 5 (level and phase); calibration-file download | The documentation for each says so. See [measure, improve, verify](docs/guides/measure-improve-verify.md) |
 | **Not supported** | Any audio interface model other than the Behringer UMC1820 without source edits (another UMC1820 needs only its serial in the device policy); the legacy native generation A; arm64; non-Linux hosts; installing from published images (none exist) | [Quickstart, path 3](docs/guides/quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) |
 | **Source only, not deployed** | The remote read-only MCP connector; the embedded chat (inference is disabled in code) | [remote-mcp.md](docs/remote-mcp.md), [agent-sdk.md](docs/agent-sdk.md) |
@@ -155,8 +155,9 @@ The audio path in short:
 
 A root service, the **lifecycle owner**, creates all of this as one *generation*, a guard
 process re-verifies it five times a second, and any change tears the generation down.
-Failures are classified as recoverable, pre-admission or terminal; only the first two are
-retried, at most three times.
+Failures are classified as recoverable, pre-admission, lease outage or terminal. The first
+two are retried at most three times; a lost DHCP lease is retried without a count limit
+until a lease is obtained again; terminal failures are not retried by the owner.
 
 Details with code citations, and a glossary of the project's vocabulary:
 [docs/design/architecture.md](docs/design/architecture.md).
@@ -334,7 +335,7 @@ documented.
 | Visible in Spotify, shows playing, no sound; status reason `capture_connect_failed` | The device worker could not connect to the PipeWire socket (a permission race, fixed in this release) | [architecture 6.1](docs/design/architecture.md#61-visible-in-spotify-shows-playing-no-sound-the-pipewire-socket-permission-race) |
 | Pressed Play, nothing happens, readiness `waiting_for_play` | Admission needs a fresh "playing" transition; a stale state after reconnect is ignored. Pause, then Play | [spotify-only-quickstart.md](docs/spotify-only-quickstart.md) |
 | Owner fails at boot with a name-resolution error | Music Assistant or the resolver was not ready. Classified transient and retried, then exit 75 | [architecture 6.2](docs/design/architecture.md#62-name-resolution-failure-at-boot-the-transient-network-retry) |
-| Everything stopped after the router changed the address | A changed DHCP address ends the generation by design. A DHCP reservation for the carrier's MAC address on the router avoids it (a suggestion; not tested here) | [architecture 5](docs/design/architecture.md#5-supervisor-guard-and-recovery) |
+| Playback paused for a while after the router changed the address | A changed DHCP address closes the generation, and the owner builds a new one with the new address: at most three retries, after 5, 30 and 120 s. (A lost lease is retried without a count limit, state `waiting_for_dhcp`.) A DHCP reservation for the carrier's MAC address on the router avoids it (a suggestion; not tested here) | [architecture 5](docs/design/architecture.md#5-supervisor-guard-and-recovery) |
 | State `terminal` with a permission error after a reboot or USB replug | The UMC1820 device nodes are not owned `1002:1003` mode 0600 | [`skills/garage-audio/SKILL.md`](skills/garage-audio/SKILL.md) |
 | Ops MCP `dsp_*` write tools return `not_available_worker_mode` (or `camilladsp_unreachable` without `worker.url`) | Expected in the Docker topology: the CamillaDSP websocket is inside a container with no network. Do not publish it. Set `worker.url` and use the `room_*` correction tools | [ops-mcp.md](docs/ops-mcp.md#two-modes-worker-docker-stack-and-legacy) |
 | A correction or sweep is refused with `hardware_apply_disabled`, `measurement_disabled`, `approval_required` or similar | The root tuning policy is off or absent, or no valid human approval record exists | [troubleshooting](docs/guides/troubleshooting.md#tuning-approval-trial-and-measurement-refusals) |
@@ -428,10 +429,17 @@ casually, is in the [quickstart](docs/guides/quickstart.md#do-not-run-the-whole-
 * an install of the lock file and the built wheel, `pip check`, and
   `scripts/publication-runtime-check.py`;
 * the web tests;
-* a `Dockerfile.dashboard` build with the same runtime check inside the image.
+* `python scripts/run-synthetic-tests --web --require-isolation`: the 21 standard-library
+  test files and the web tests, each without network access;
+* the four `tests/ops_mcp_measure_*.py` files, with `numpy==2.2.6`, also without network
+  access;
+* a `Dockerfile.dashboard` build with the same runtime check inside the image;
+* a `Dockerfile.audio` build on top of that dashboard image, with an import check of its
+  modules, and a `Dockerfile.ma` build.
 
-CI does **not** run the Python tests in `tests/`, does not build `Dockerfile.audio` or
-`Dockerfile.ma`, and never opens an audio device.
+CI does **not** run the rest of `tests/` (files that need the other pinned dependencies,
+Docker, root or a real audio host). That includes `tests/ops_mcp_http.py`, which is stale:
+it still expects 60 ops MCP tools. CI never opens an audio device.
 
 To run the packaging check locally:
 

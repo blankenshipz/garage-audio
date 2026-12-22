@@ -51,7 +51,7 @@ Each prints a standard `unittest` summary ending in `OK`. When this page was wri
 | `tests/audio_capture_failure.py` | 6 tests, OK (1 skipped) |
 | `tests/audio_guard_heartbeat.py` | 144 tests, OK |
 | `tests/ops_mcp_tools.py` | 14 tests, OK |
-| `tests/ops_mcp_config.py` | 13 tests, OK |
+| `tests/ops_mcp_config.py` | 15 tests, OK |
 | `tests/ops_mcp_safety.py` | 35 tests, OK |
 | `tests/ops_mcp_recovery.py` | 9 tests, OK |
 
@@ -75,11 +75,11 @@ Expected: `pass 84`, `fail 0` (observed with Node 24; CI runs the same command o
 
 ### Do not run the whole `tests/` directory blindly
 
-`tests/` holds 124 Python files and 7 Playwright `.cjs` files. They are not one suite:
+`tests/` holds 131 Python files and 7 Playwright `.cjs` files. They are not one suite:
 
 | Kind | Examples | What it needs |
 |---|---|---|
-| Standard library only | the eight files above; `ops_mcp_health.py`, `ops_mcp_dsp.py`, `ops_mcp_music.py`, `ops_mcp_room.py`, `audio_device_identity.py`, `host_config_pins.py`, `audio_tuning.py`, `audio_config_protection.py`, `audio_config_hardware_apply.py`, `measurement_stimulus.py`, `audio_measure.py`, `dashboard_packaging.py` | Python 3.13 |
+| Standard library only | the eight files above; `ops_mcp_health.py`, `ops_mcp_dsp.py`, `ops_mcp_music.py`, `ops_mcp_room.py`, `audio_device_identity.py`, `host_config_pins.py`, `audio_tuning.py`, `audio_config_protection.py`, `audio_config_hardware_apply.py`, `ops_mcp_worker.py`, `measurement_stimulus.py`, `audio_measure.py`, `dashboard_packaging.py` | Python 3.13 |
 | Needs the pinned dependencies | `application.py`, `remote_mcp.py`, `remote_oauth.py`, `mcp_client.py`, most `measurement_*.py` and `room_*.py` | `pip install -r requirements.lock` (see path 2). Not run while writing this page |
 | Needs `numpy` | `ops_mcp_measure_engine.py`, `ops_mcp_measure_safety.py`, `ops_mcp_measure_session.py`, `ops_mcp_measure_calibration.py`, `test_active_control.py` | The `measurement` extra. These passed here with a newer numpy than the pinned 2.2.6 |
 | Needs a CamillaDSP binary, Docker, or root | `measurement_camilla.py`, `audio_config_render.py`, `spotify_socket_guard.py`, `policy_namespace.py`, `run_audio_container_file.py`, `audio_container_journey.py` | Varies. Classified by reading, not by running |
@@ -95,6 +95,10 @@ SSH connections and run `sudo` on the target. Other files (`audio_network_live.p
 reviewed for this page; do not run them on a machine you care about without reading them.
 
 `python3 -m unittest discover -s tests -p '*.py'` is therefore **not** recommended.
+
+CI runs only the `scripts/run-synthetic-tests` list, the web tests and the four
+`ops_mcp_measure_*.py` files (with `numpy==2.2.6`). Everything else in `tests/` is not run
+in CI, including `ops_mcp_http.py`, which is stale: it still expects 60 tools.
 
 ### Read the recovery status command
 
@@ -196,7 +200,7 @@ A stdio client entry (the form documented in [ops-mcp.md](../ops-mcp.md#running-
 The outer `mcpServers` wrapper is the convention used by several MCP clients, not something
 this repository defines; adapt it to your client.
 
-All 60 tools are listed to the agent even when disabled, and each description starts with
+All 64 tools are listed to the agent even when disabled, and each description starts with
 `[read-only]`, `[local state only]`, `[WRITE]`, `[PLAYBACK]`, `[MEASURE]` or `[STOP]`.
 Good first calls: `get_ops_config`, `get_status`, `diagnose`, `check_music_assistant`,
 `ma_list_players`.
@@ -264,7 +268,8 @@ build (below), and the worker's `file` mode used by the tests.
 
 ### What you can build today without hardware
 
-CI builds the dashboard image with this command (`.github/workflows/ci.yml`):
+CI builds the dashboard image with this command, tagged `garage-dashboard:ci`
+(`.github/workflows/ci.yml`):
 
 ```sh
 docker build --platform linux/amd64 -f Dockerfile.dashboard -t garage-dashboard:dev .
@@ -272,7 +277,9 @@ docker build --platform linux/amd64 -f Dockerfile.dashboard -t garage-dashboard:
 
 Not run for this page (no Docker available). The build downloads the Python base image and
 packages. `Dockerfile.audio` takes the dashboard image as its `BASE_IMAGE` build argument
-and `Dockerfile.ma` patches Music Assistant 2.10.5; neither is built in CI.
+and `Dockerfile.ma` patches Music Assistant 2.10.5. CI builds both too, the audio image on top
+of the dashboard image it has just built, and checks that the audio image's modules import. It
+opens no audio device and does not start the stack.
 
 To run the dashboard you also need a private token file and state directories; see
 [dashboard.md](../dashboard.md). `scripts/dashboard-stage --deploy` creates the token on the
