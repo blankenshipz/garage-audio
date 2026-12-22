@@ -48,9 +48,10 @@ function renderAccess(){
 function showUnlock(){$('login-panel').hidden=false;text('login-error','');renderAccess();$('login-panel').scrollIntoView({block:'center'});$('token').focus({preventScroll:true});}
 function setControls(){
   renderAccess();
-  const chat=authenticated&&chatAvailable(status);journey?.setChatAvailable(chat);
+  // One failed status read must not close a conversation in the middle of a reply.
+  const chat=authenticated&&(status?chatAvailable(status):!!journey?.chat);journey?.setChatAvailable(chat);
   speakersPanel.setAuthenticated(authenticated);
-  chatPanel?.setAuthenticated(chat);
+  if(chat)chatPanel?.setStatus(status?.agent);chatPanel?.setAuthenticated(chat);
   setupPanel?.setAccess({authenticated,canMutate:access.canMutate,accessMode:access.accessMode});
   audioConfigPanel?.setAuthenticated(authenticated);
   calibrationRunPanel?.setContext({authenticated,capabilities,bindingKind:audioBinding});
@@ -314,7 +315,7 @@ const setupHost=make('section');setupHost.id='app-setup';$('stage-setup').prepen
 const homeReadiness=make('p','hint','Setup status not yet read. Open Setup to inspect device and credential prerequisites.');homeReadiness.id='chat-setup-status';chatHost.querySelector('.chat-shortcuts').after(homeReadiness);
 setupPanel=new SetupPanel(api,{host:setupHost,onStatus:state=>{homeReadiness.textContent=!state?'Setup status unavailable. Direct setup controls remain in Setup.':state.prerequisites?.length?'Setup needs attention: '+state.prerequisites.map(p=>`${p.component} · ${p.code.replaceAll('_',' ')}`).join('; ')+'. Open Setup for details.':'Setup references ready. Physical sound and phone playback are not inferred.';}});
 renderCandidateForm();
-for(const stage of ['setup','tune','improve','check','calibration','verify','advanced']){
+for(const stage of ['setup','tune','improve','check','calibration','verify','advanced','connect']){
   const note=make('div','viewer-note'),unlock=make('button','','Unlock for changes');unlock.type='button';unlock.onclick=showUnlock;
   note.append(make('p','',stage==='setup'?VIEWER_NOTE+' Connecting Music Assistant works without unlocking.':VIEWER_NOTE),unlock);$('stage-'+stage).prepend(note);
 }

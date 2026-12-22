@@ -21,7 +21,7 @@ Version 0.1.0. MIT licensed, with separately licensed components under `vendor/`
 | **Works as software, no hardware needed** | The synthetic tests; the web tests; the ops MCP server in read-only mode, including its room model and correction-proposal math; the image builds | Tests in `tests/` and `web/tests/`; CI runs the synthetic subset and the web tests, and builds the dashboard, audio and Music Assistant images |
 | **Implemented but unverified on real hardware** | [Agent tuning](#agent-tuning): worker-run measurement sweeps, microphone capture (including a USB calibrated mic), applying a DSP configuration to hardware with a human approval record, the automatic revert, the protection limiter; room-correction results; the powered sub on output 5 (level and phase); calibration-file download | The documentation for each says so. See [measure, improve, verify](docs/guides/measure-improve-verify.md) |
 | **Not supported** | Any audio interface model other than the Behringer UMC1820 without source edits (another UMC1820 needs only its serial in the device policy); the legacy native generation A; arm64; non-Linux hosts; installing from published images (none exist) | [Quickstart, path 3](docs/guides/quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) |
-| **Source only, not deployed** | The remote read-only MCP connector; the embedded chat (inference is disabled in code) | [remote-mcp.md](docs/remote-mcp.md), [agent-sdk.md](docs/agent-sdk.md) |
+| **Source only, not deployed** | The remote read-only MCP connector; the on-platform agent (tested with scripted providers only) | [remote-mcp.md](docs/remote-mcp.md), [agent-sdk.md](docs/agent-sdk.md) |
 
 **Docker is the supported stack.** The Docker "network owner" stack (generation B) is the
 only supported deployment, and everything on the adopter path describes it. The native
@@ -364,8 +364,9 @@ Full list: [docs/guides/troubleshooting.md](docs/guides/troubleshooting.md).
   the agent's account if you rely on approval. See the
   [ops MCP security model](docs/ops-mcp.md#security-model).
 * **Never publish or proxy the CamillaDSP websocket.**
-* **Credentials** live in private files with mode 0600. Keep them out of Git, `.env`, chat
-  and MCP arguments.
+* **Credentials** live in private files with mode 0600. Keep them out of Git, chat
+  and MCP arguments. An AI provider key can also go in `.env`, which Git ignores; keep that
+  file at mode 0600 too.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 

@@ -1,102 +1,70 @@
-# Official Agents SDK: build-only integration
+# The on-platform agent
 
-Pinned `openai-agents==0.23.1`, Pillow `12.3.0`. Official reference:
-https://openai.github.io/openai-agents-python/running_agents/ and
-https://openai.github.io/openai-agents-python/sessions/.
+The dashboard has its own agent. It answers in the Chat page, runs every tool in
+[agent tools](agent-tools.md) except `agent_ask`, and applies changes directly: no host
+approval and no confirmation step. The speaker-safety limits stay (limiter, cut-only EQ,
+-12 dBFS measurement ceiling, 4-hour play cap). The code uses only the Python standard
+library (`garage_audio/agent_runtime.py`, `garage_audio/agent_harness.py`).
 
-**Production inference and vision are disabled unconditionally**, even with ambient
-OpenAI credentials. No enable environment variable, API key input, external
-photo upload, SDK cloud conversation or trace export is supported in this release.
-ChatGPT subscription authorization does not authorize billed application API calls.
-Future enablement requires a separately reviewed release, explicit spend/privacy
-authorization and secure credential provisioning; no credential discovery is performed.
+Tested with scripted loopback servers only, not with a real model or real speakers.
 
-## Application adapter contract
+## Choose a provider
 
-Construct `application.agent_harness = Store(application.root)` from
-`garage_audio.agent_harness`. Merge exported `SCHEMAS` and `OPERATION_SCHEMAS` into
-strict shared validation/capabilities. Dispatch
-`application.agent_harness.execute(operation, args, application)` under existing
-Application thread/process locks; wrap returned raw values in the normal envelope.
-Catch `AgentFailure` with existing domain exceptions (`code,message,requirements`).
-No new authentication or unauthenticated route: retain HTTP Host/Origin, auth/CSRF
-and SSH MCP controls. On process teardown call `close()` for the anchored store.
+| Provider | Set | Default model |
+| --- | --- | --- |
+| `anthropic` (Messages API) | `ANTHROPIC_API_KEY` | `claude-opus-5-6` |
+| `openai` (Chat Completions) | `OPENAI_API_KEY` | `gpt-4.1-mini` |
+| `openai_compatible` (Ollama, vLLM, LM Studio) | `GARAGE_AGENT_BASE_URL` and `GARAGE_AGENT_MODEL` | none |
 
-| Operation | Required | Optional | Result |
-|---|---|---|---|
-| agent.status | — | — | honest `inference_disabled` capabilities |
-| agent.session.create | — | name,room_id | private persistent session |
-| agent.session.get | id | — | current session and pending untrusted proposals |
-| agent.session.list | — | — | persistent sessions, newest first |
-| agent.config.get | — | — | saved provider configuration; always disabled |
-| agent.config.set | provider,model,credential_ref,max_turns,timeout_seconds | — | saved configuration; never enables inference |
-| agent.run | id,expected_version,message | — | stores local user message; `state:inference_disabled`, `last_result.state:inference_disabled`; **no assistant reply** |
-| agent.cancel | id,expected_version | — | cancelled session, proposals cleared |
+Set the variables in `.env`, or put the key alone in `agent-token` (mode 600, owned by the
+dashboard user) in `GARAGE_DASHBOARD_AUTH_DIR`. Then recreate the dashboard container.
 
-IDs are generated 32-char hex. Names 1–120 chars, messages 1–8000; stale edits
-return `version_conflict`. Private root/agent-sessions JSON has no-follow anchored
-directory/file access, atomic fsync+replace, 0600 files; max128 sessions, 128 history
-items and 256KiB/record. No originals/photos or secrets are read into SDK tools.
+- `GARAGE_AGENT_API_KEY` or `GARAGE_AGENT_TOKEN_FILE` holds a key for whichever provider is
+  chosen, and wins over the two vendor variables.
+- `GARAGE_AGENT_PROVIDER` overrides the detection. Without it a base URL selects
+  `openai_compatible`, and vendor keys are then never sent to that server. Otherwise the
+  provider that has a key is used; with both keys, the one saved in Setup, else Anthropic.
+- A server on a private address works without a key. A public one needs a key and HTTPS.
+- Setup can save provider, model, steps and wait time. The environment wins over it.
+- The model must support tool calls. The prompt and tool list are long, so give a local model
+  a context window of 32K tokens or more.
 
-Configuration accepts provider `openai`, model identifier (1–80 alphanumeric/dot/
-underscore/hyphen characters), fixed `credential_ref:"application-agent"`, max_turns
-1–8 and timeout_seconds1–30. No key, arbitrary URL/path, enable flag or paid fallback.
-The server-owned optional reference is `GARAGE_AGENT_TOKEN_FILE`; setup checks only
-private-file metadata, and this release never reads its value or contacts a provider.
-Runs retain generated ID, disabled state, creation time, `provider_called:false` and
-a policy event alongside user-only messages. The UI must render this as a system
-status, not an assistant reply. Cancellation is versioned and preserves history.
+Messages, tool results and room data go to the provider you choose, and it may bill you.
+Room photos are never sent.
 
-`setup.status {}` returns `{config,device,credentials,agent,backend,
-ordinary_playback_authority,prerequisites,inference_enabled:false,sound_authority:false,
-raw_dsp_exposed:false}`. `credentials.music_assistant` and `.agent` contain only
-`{reference,available,code}`; missing/invalid credentials and missing/unverified device
-are structured prerequisites, never paths or values. Broker reachability does not
-prove physical device verification. `setup.config.get {}` / `setup.config.set
-{display_name}` persist the app display name (1–80 chars), not hardware/sound grants.
-All operations use the existing authenticated HTTP/MCP envelope `{ok,result,error}`.
+## Limits of one run
 
-UI sequence: show disabled-state banner and manual/MCP alternative; session create
-and reload are genuine local operations. Do not render canned/model-looking chat
-as inference. Manual room annotation review uses `rooms.annotate` then an explicit
-user action `rooms.confirm`, profiles use `listening_profiles.create` after review.
-Model output, imported notes, or a text claim “user approved” never grants this
-confirmation, measurement provenance, DSP application or sound authority.
+16 model requests, 16 tool calls, 10 minutes, 16,000 output tokens per reply (Anthropic and
+OpenAI), 24,000 characters per tool result. Four runs at a time, one per conversation. No lock
+is held while the provider or a tool works. Cancel stops a silent provider at once; a tool that
+has started finishes first, and changes already made stay.
 
-## SDK-ready seam and isolated tests
+## Operations
 
-`build_agent(application)` builds an actual SDK Agent with a `DisabledModel`, one
-typed `function_tool` read boundary, and strict Pydantic `RoomAdvice` output.
-Read allowlist: rooms.list/get and listening_profiles.list/get/guide, through the
-same Application.execute validation. No generic mutation, confirmation, approval,
-shell, network, arbitrary filesystem, photo bytes, device or sound tool exists.
-Output supports multiple typed annotation and listening-profile suggestions. Image
-coordinates are not distances; pending output is untrusted, never applied. Domain
-validation and optimistic versions still apply when a user manually submits edits.
+| Operation | Arguments | Result |
+| --- | --- | --- |
+| `agent.status` | | `state` (`ready`, `agent_not_configured`, ...), provider, model, what to do |
+| `agent.config.get` / `agent.config.set` | provider, model, credential_ref, max_turns (1-16), timeout_seconds (1-300) | saved choice, active choice, what the environment sets |
+| `agent.session.create` | optional name, room_id | new conversation |
+| `agent.session.list` | | conversations without their messages, newest first |
+| `agent.session.get` | id | one conversation |
+| `agent.run` | id, expected_version, message | the conversation after the reply; waits for the whole run |
+| `agent.cancel` | id, expected_version | stops the active run |
+| `agent_ask` | message, optional session_id | `{session_id, state, reply, tool_calls}` |
 
-`LocalSession` implements the official SDK Session protocol over the same records.
-`_run_isolated_fixture` is a test-only library seam, never operation/config/HTTP/MCP
-dispatch. It uses actual Runner with a supplied scripted Model, max4 turns/default
-(bounded1–8), timeout5s/default (≤30), cancellation propagation, sanitized failure
-states, history rollback on failure, and both global/per-run disabled tracing.
-Tests must block outbound sockets and supply scripted Models defined only in tests.
-No synthetic fixture is installed as a production model/provider or exposed via UI.
-Synthetic outputs are marked `synthetic:true`, `confirmation_required:true`.
+`agent.run` without a provider answers `agent_not_configured` and saves nothing. A run that fails
+later keeps the message and the finished tool calls, and `last_error` says why.
 
-This validates SDK orchestration only, **not live LLM or vision acceptance**. Real
-SSH MCP, desktop LAN UI, physical-phone and sound/hardware evidence are separate.
+`POST /api/chat/stream` takes the `agent.run` arguments from an operator session and answers with
+server-sent events: `run_start`, `delta` (`text`), `tool_call` (`id`, `name`, `summary`),
+`tool_result` (`id`, `name`, `ok`, `error`), then one `done` (`session`) or `error` (`error`,
+`session`). A request refused before it starts gets the usual JSON envelope. Closing the page does
+not stop the run.
 
-The configurable chat integration is `agent_runtime.run_configured`: its immutable
-server policy denies **before** credential resolution, provider/client construction,
-SDK runner or tools. A future reviewed policy change would use the real pinned
-OpenAI Responses provider and `stream_loop`, not a canned responder. Streaming runs
-have bounded turns/time, token budget, ≤16 allowlisted calls, ≤512 events/64KiB,
-immediate SDK cancellation and disabled tracing; supplied scripted Models test the
-actual streaming core. Tools call shared `Application.execute`, preserve strict
-schemas/versions and cannot start playback, raise volume, apply DSP, execute sound
-jobs, confirm human approval, send photos or invoke shell/network. Stop/pause remain
-manual shared operations independent of inference. Quiet room/profile/plan tools
-are separately allowlisted; untrusted user/tool strings never change server policy.
+Conversations are private files in `agent-sessions` in the dashboard state directory: 128
+conversations, and a new message is refused once one is larger than 1 MiB or 384 items.
+
+## Record storage
 
 Legacy session/profile records now use anchored no-follow private directories/files,
 unique exclusive temp files, file+directory fsync and hard-link rejection. Detailed

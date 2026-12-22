@@ -94,15 +94,13 @@ async def journey():
                     room = await mcp('room_create',{'name':'LOCAL synthetic integration room'})
                     rid = room['id']
                     agent_status = success('agent.status',{})
-                    assert agent_status['state'] == 'inference_disabled'
-                    assert not agent_status['provider_photo_upload'] and not agent_status['tracing_enabled']
+                    assert agent_status['state'] == 'agent_not_configured' and not agent_status['inference_enabled']
+                    assert not agent_status['provider_photo_upload']
                     session = await mcp('garage_operation',{'operation':'agent.session.create','args':{'room_id':rid}})
-                    disabled = success('agent.run',{'id':session['id'],'expected_version':session['version'],'message':'Do not send private photos externally'})
-                    assert disabled['state'] == 'inference_disabled' and not disabled['inference_enabled']
-                    assert all(item['role'] == 'user' for item in disabled['items'])
-                    assert disabled['last_result']['state'] == 'inference_disabled'
-                    assert (await mcp('garage_operation',{'operation':'agent.session.get','args':{'id':session['id']}})) == disabled
-                    assert http_call('agent.cancel',{'id':session['id'],'expected_version':session['version']})['error']['code'] == 'version_conflict'
+                    refused = http_call('agent.run',{'id':session['id'],'expected_version':session['version'],'message':'Do not send private photos externally'})
+                    assert refused['error']['code'] == 'agent_not_configured'
+                    assert (await mcp('garage_operation',{'operation':'agent.session.get','args':{'id':session['id']}})) == session
+                    assert http_call('agent.cancel',{'id':session['id'],'expected_version':session['version']+1})['error']['code'] == 'version_conflict'
                     assert success('rooms.get',{'id':rid}) == room
                     uploaded = success('rooms.photo_upload',{'id':rid,'expected_version':room['version'],'data_base64':photo_fixture()})
                     # Descriptor spelling is part of the domain implementation; obtain

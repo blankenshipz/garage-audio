@@ -48,7 +48,7 @@ authority is established. FILE correction acceptance never starts sound.
 Ordinary Spotify listening is not an expiring measurement session: provider setup
 and secure keys are one-time human-owned onboarding, while bounded sound/test
 grants are separate. Test cancellation/expiry must not disable everyday playback.
-Stop/pause and status remain useful without inference; model inference is disabled.
+Stop/pause and status never depend on the on-platform agent.
 No raw DSP proxy, arbitrary shell tool or new public listener is introduced.
 
 Use the supported MCP SDK stdio server through authenticated SSH; no additional
@@ -276,22 +276,11 @@ On `version_conflict`, reload and reconcile the user's edit; never overwrite bli
 Archives retain private state. Uploads discard originals/EXIF and invalidate map
 confirmation. No filesystem paths, external photo URLs or raw commands are accepted.
 
-The official OpenAI Agents SDK harness is a separately documented application
-component in [SDK configuration](agent-sdk.md). **This release makes no model or
-vision calls, even with ambient API credentials.** No fake chat is presented.
-Local scripted-model SDK tests are isolated unit proof, not live LLM acceptance.
-MCP remains agent-neutral and usable independently with local/manual room flows.
-Included ChatGPT coding quota is not an application API billing credential.
-SDK local-session operations are available through `garage_operation` using the
-exact `agent.*` schemas in [SDK configuration](agent-sdk.md). `agent.run` records
-the user's local message and an honest disabled-state result, never an assistant
-answer. Strict `agent.config.get/set` now saves bounded provider/model configuration
-with a fixed server-owned credential reference, but cannot enable inference;
-key/path/URL/enable fields are rejected. `agent.session.list` supports reconnect.
-`setup.status` and `setup.config.get/set` expose structured prerequisites and the
-app display name without credential values or new sound authority. Status/capabilities
-include `result.agent` with SDK/version, disabled inference/tracing/photo sharing
-and manual/MCP availability. There are no new approval or sound tools.
+The dashboard also has its own agent; see [the on-platform agent](agent-sdk.md). It is on
+once an AI provider key or a local OpenAI-compatible server is configured. MCP works without
+it. Through `garage_operation`, `agent_ask` hands a request to that agent, and `agent.run` with
+the other `agent.*` operations gives access to saved conversations. `agent.status` says whether
+it is ready and what is missing. No operation accepts or returns a key.
 
 ## Legacy safe operations
 

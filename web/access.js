@@ -7,8 +7,9 @@ export function sessionAccess(session){
 // Marks controls a viewer session cannot use. style.css hides them while body[data-access="viewer"].
 export function operatorOnly(...nodes){for(const node of nodes)node?.setAttribute?.('data-operator','');return nodes[0];}
 export const VIEWER_NOTE='Unlock with the access token to change settings.';
-// Chat is offered only when the server itself reports that inference is enabled.
-export function chatAvailable(status){return status?.agent?.inference_enabled===true;}
+// Chat is offered when the server has an agent, also before a provider key is set: the page then
+// says what to configure.
+export function chatAvailable(status){return typeof status?.agent?.inference_enabled==='boolean';}
 export function deploymentMode(status){return ['docker','legacy-native'].includes(status?.deployment_mode)?status.deployment_mode:null;}
 export function loginErrorText(error){
   if(error?.code==='login_throttled'){

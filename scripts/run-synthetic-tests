@@ -34,6 +34,8 @@ TESTS = (
     'host_config_pins.py',
     'audio_tuning.py',
     'capability_registry.py',
+    'agent_harness.py',
+    'agent_runtime.py',
     'measurement_stimulus.py',
     'audio_measure.py',
     'dashboard_packaging.py',

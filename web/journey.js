@@ -1,5 +1,5 @@
 import {nextStep} from './workflow.js';
-// 'connect' is Chat: last, and reachable only while the server reports inference enabled.
+// 'connect' is Chat: last, and reachable only while the server reports an agent.
 export const STAGES=['listen','setup','tune','improve','check','calibration','verify','advanced','connect'];
 export const LABELS={listen:'Listen',setup:'Setup',tune:'Tune · Configuration',improve:'Tune · Profiles',check:'Measure · Rooms',calibration:'Measure · Measurements',verify:'Measure · Evidence',advanced:'Advanced',connect:'Chat'};
 const TARGETS={'speakers-title':'listen','app-setup':'setup','ma-enrollment':'setup','spotify-setup':'setup','audio-configuration':'tune',tuning:'tune',

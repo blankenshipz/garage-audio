@@ -403,7 +403,7 @@ credentials/service produce structured errors without disclosing credential byte
 See [agent access](agents.md) for the actual live initialize/list/status → quiet
 mutation → MCP and HTTP/UI readback acceptance. Source inspection is not that proof.
 
-Inference remains disabled even with ambient provider credentials. Setup expiry,
+The on-platform agent is off until a provider is configured ([agent-sdk.md](agent-sdk.md)). Setup expiry,
 test shutdown and chat cancellation must not revoke enrolled daily Spotify use;
 restart must not restore sound, stale grants or prior playback automatically.
 

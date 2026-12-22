@@ -89,7 +89,7 @@ reference and is not supported; see
 | [../API_CONTRACT.md](../API_CONTRACT.md) | The typed operation contract of the dashboard application |
 | [../API_CONTRACT_ROOM.md](../API_CONTRACT_ROOM.md) | Room and listening-profile operations |
 | [measurement-jobs.md](measurement-jobs.md) | Executable measurement jobs. Titled "file/null only" |
-| [agent-sdk.md](agent-sdk.md) | The embedded Agents SDK integration. Build-only; inference is disabled |
+| [agent-sdk.md](agent-sdk.md) | The on-platform agent: providers, limits, operations and streaming |
 | [remote-mcp.md](remote-mcp.md) | Remote read-only MCP connector. Headed "source only, unactivated"; its authentication sections are superseded by the next file |
 | [remote-oauth.md](remote-oauth.md) | OAuth resource-server design for the remote connector. Headed "source only, unactivated" |
 | [architecture-roadmap.md](architecture-roadmap.md) | Dated review and roadmap for the Docker-first design (October 2026) |

@@ -18,7 +18,7 @@ commits; it is harness configuration, not application configuration.
 | Bounded acquisition | `measurement.hardware.status`, `jobs.*` | generic status, measurement job tools | job readiness/progress/cancel | Real ALSA adapter; fixture tests, no qualified live microphone |
 | Capture import | `calibration.capture.import` | `calibration_import_capture` | job/import workflow | Qualified measured capture only; not synthetic promotion |
 | Correction lifecycle | `calibration.correction.prepare/get/apply/rollback/verify` | five `calibration_correction_*` tools | improve/verify controls | Local paired/software proof; hardware apply authority absent |
-| Inference | `agent.*` disabled-state operations | generic operation | honest disabled state | No model/vision calls, no paid fallback |
+| Inference | `agent.*` operations, `/api/chat/stream` | generic operation | live agent status and streaming chat | Off without a configured provider; no room photos are sent |
 
 This map describes source entry points, not end-to-end deployed proof. Query exact
 schemas and readiness; methods may refuse actions safely. The dashboard MCP server in

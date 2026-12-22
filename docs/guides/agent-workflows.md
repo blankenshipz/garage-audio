@@ -79,12 +79,10 @@ render into a room measurement. The hardware apply path is implemented and teste
 fakes and file renders only; end-to-end acoustic correction on real speakers remains
 unproven. The useful planning, import and analysis work does not depend on it.
 
-## The embedded chat tab is not an assistant
+## The built-in agent
 
-The embedded OpenAI Agents SDK scaffold currently has inference disabled
-(`garage_audio/agent_runtime.py`: "The release policy is code-owned and has no
-environment/configuration enable switch"). Use an external MCP client for this
-assistance, or use the manual dashboard without an agent.
+The Chat page has its own agent. It needs an AI provider key or a local OpenAI-compatible
+server; see [the on-platform agent](../agent-sdk.md). An external MCP client works without it.
 
 ## Agent instructions shipped with the repository
 

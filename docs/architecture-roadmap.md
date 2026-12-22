@@ -32,10 +32,9 @@ fresh-install availability/reproducibility claims remain separate and truthful.
   Measure → Improve → Verify; this source now has chat-primary and direct setup.
   Production still retains its original image. Rooms/photos/annotations, independent
   listening profiles, REW imports, analysis and offline proposals already exist.
-* `agent_harness.py`/`agent_runtime.py` use the official OpenAI Agents SDK, bounded
-  local sessions and shared typed tools/streaming/cancellation. Inference is unconditionally
-  disabled. `agent.run` records a message and an honest disabled result, not an
-  assistant answer. The deterministic measurement prompt is not model inference.
+* `agent_harness.py`/`agent_runtime.py` run the on-platform agent against a configured provider
+  ([agent-sdk.md](agent-sdk.md)). This replaced the earlier Agents SDK scaffold, in which
+  inference was disabled; later mentions of disabled inference here are historical.
 * Hardware microphone capture and correction application are not implemented by
   the room workflow. FILE/null jobs and research remain explicitly synthetic;
   electrical predictions are never measured acoustic improvement.

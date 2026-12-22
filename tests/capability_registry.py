@@ -188,7 +188,7 @@ class Dashboard:
         self.results = {'audio.status': {'state': 'playing', 'readiness': 'playing', 'deadline_remaining': 1234.5,
                                          'device_open': True, 'outputs': [3, 4]},
                         'audio.stop': {'state': 'off'}, 'audio.pause': {'state': 'paused'},
-                        'agent.status': {'inference_enabled': False}, **results}
+                        'agent.status': {'inference_enabled': False, 'state': 'agent_not_configured'}, **results}
 
     def __call__(self, operation, args):
         self.calls.append((operation, copy.deepcopy(args)))
@@ -402,8 +402,8 @@ class System(BridgeCase):
                          [{'index': 1, 'id': 'Interface', 'name': 'USB-Audio - Interface'}])
         self.assertIsNone(self.ok(self.bridge(sound_cards=self.root / 'none'), 'alsa_status')['cards'])
 
-    def test_agent_ask_refuses_cleanly_while_inference_is_off(self):
-        self.refused(self.bridge(), 'agent_ask', 'inference_disabled', message='hello')
+    def test_agent_ask_refuses_cleanly_without_a_provider(self):
+        self.refused(self.bridge(), 'agent_ask', 'agent_not_configured', message='hello')
         self.assertEqual([op for op, _ in self.dashboard.calls], ['agent.status'])  # no session was created
 
     def test_passthrough_forwards_exact_arguments(self):

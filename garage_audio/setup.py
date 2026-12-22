@@ -59,7 +59,9 @@ def execute(operation,args,application):
         audio = {'available':False,'readback':None,'error':{'code':'device_unavailable'}}
         device = {'available':False,'verified':False,'code':'device_unavailable'}
     ma = reference_status('MA_TOKEN_FILE','music-assistant')
-    agent = reference_status('GARAGE_AGENT_TOKEN_FILE','application-agent')
+    agent_status = application.agent_harness.status()
+    agent = {'reference':'application-agent','available':agent_status['inference_enabled'],
+             'code':None if agent_status['inference_enabled'] else agent_status['state']}
     try:
         spotify = {'ok':True,'result':spotify_setup.execute('setup.spotify.status',{},application),'error':None}
     except spotify_setup.SetupFailure as error:
@@ -77,8 +79,8 @@ def execute(operation,args,application):
     return {'config':config,'device':device,'audio':audio,'spotify_setup':spotify,'spotify_readiness':readiness,
             'ma_enrollment':ma_enrollment.status(),
             'deployment_mode':audio_public.deployment_mode(),'credentials':{'music_assistant':ma,'agent':agent},
-            'agent':application.agent_harness.status(),'backend':'music-assistant',
-            'ordinary_playback_authority':'spotify','inference_enabled':False,
+            'agent':agent_status,'backend':'music-assistant',
+            'ordinary_playback_authority':'spotify','inference_enabled':agent_status['inference_enabled'],
             'prerequisites':[{'code':entry['code'],'component':name} for name,entry in
                 [('device',device),('music_assistant',ma)] if entry['code']],
             'sound_authority':False,'raw_dsp_exposed':False}

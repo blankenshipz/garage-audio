@@ -104,9 +104,23 @@ test('Docker mode shows no control that can never be used',{skip},async()=>{
   await page.evaluate(`(()=>{const s=document.querySelector('#correction-before');s.selectedIndex=1;s.onchange();})()`);await enabled('correction-analyze');
   await page.close();
 });
-test('Chat stays hidden and old #connect links open Listen',{skip},async()=>{
+test('Chat stays hidden while locked and old #connect links open Listen',{skip},async()=>{
   worker(STEREO);const page=await open('127.0.0.1',{hash:'#connect'});
   assert.equal(await page.evaluate(`document.querySelector('#nav-chat').hidden&&document.querySelector('#stage-connect').hidden&&!document.querySelector('#stage-listen').hidden`),true);await page.close();
+});
+test('Chat explains a missing key, then streams a reply, cancels and keeps its history',{skip},async()=>{
+  worker(STEREO);const page=await operator(),log=`document.querySelector('#chat-messages').innerText`;
+  await page.goto('connect');await page.until(`/Configure an AI provider key to enable agent replies/.test(document.querySelector('#chat-policy-text').innerText)`);
+  assert.equal(await page.evaluate(`document.querySelector('#chat-save').disabled`),true);await page.shot('chat-unconfigured');
+  writeFileSync(path.join(directory,'agent.json'),JSON.stringify({ANTHROPIC_API_KEY:'synthetic-0123456789'}));
+  await page.click('#refresh');await page.until(`/^Agent ready \\(anthropic \\/ claude-opus-5-6\\)/.test(document.querySelector('#chat-policy-text').innerText)&&!document.querySelector('#chat-save').disabled`);
+  const send=message=>page.evaluate(`(()=>{document.querySelector('#chat-message').value=${JSON.stringify(message)};document.querySelector('#chat-form').requestSubmit();})()`);
+  await send('Which rooms?');await page.until(`/Done: room_list[^]*You have/.test(${log})&&!/yet/.test(${log})&&!document.querySelector('#chat-cancel').hidden`,'partial reply');await page.shot('chat-streaming');
+  await page.until(`/You have no rooms yet\\./.test(${log})&&document.querySelector('#chat-cancel').hidden`);
+  await page.until(`!document.querySelector('#chat-save').disabled`);await send('wait');await page.until(`/Waiting/.test(${log})&&!document.querySelector('#chat-cancel').hidden`);await page.click('#chat-cancel');
+  await page.until(`/Last run cancelled/.test(document.querySelector('#chat-run-state').innerText)`);
+  await page.click('#chat-reload');await page.until(`/Which rooms[^]*Done: room_list[^]*no rooms yet[^]*wait[^]*stopped early[^]*Waiting/.test(${log})`,'history');await page.shot('chat-history');
+  await page.goto('setup');await page.click('#setup-refresh');await page.until(`/Agent ready/.test(document.querySelector('#setup-readiness').innerText)`);await page.shot('setup-agent');await page.close();rmSync(path.join(directory,'agent.json'));
 });
 test('viewer: reads and Stop work, changes are hidden, and the token unlocks them',{skip},async()=>{
   worker(STEREO);forbidden.length=0;const page=await open('192.168.1.10');

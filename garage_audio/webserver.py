@@ -150,10 +150,11 @@ class Server(ThreadingHTTPServer):
         return session,f'garage_session={sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_SECONDS}'
 
     def server_close(self):
-        super().server_close()
-        # The SDK store pins a private directory descriptor; release it on HTTP
-        # teardown. No model/provider or sound operation is involved.
         harness = getattr(getattr(self,'app',None),'agent_harness',None)
+        # Agent runs end first: closing waits for every request handler, and a run may take minutes.
+        if hasattr(harness,'cancel_all'): harness.cancel_all()
+        super().server_close()
+        # The agent store pins a private directory descriptor; release it after the last handler.
         try:
             jobs = getattr(getattr(self,'app',None),'jobs',None)
             if jobs is not None: jobs.invalidate_all('application_shutdown')
@@ -362,6 +363,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200,{'ok':True,'result':{'logged_out':True},'error':None},['garage_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict','garage_speakers_v1=; Max-Age=0; Path=/api/speakers; HttpOnly; SameSite=Strict']);return
         if self.path.startswith('/api/speakers/'):
             self.speaker_post(body,session);return
+        if self.path == '/api/chat/stream':
+            if session['role']=='viewer': self.operator_required();return
+            self.chat_stream(body);return
         if self.path != '/api/operations':
             self.error(404,'not_found','Unknown endpoint');return
         if set(body) != {'operation','args'}:
@@ -369,6 +373,36 @@ class Handler(BaseHTTPRequestHandler):
         if session['role']=='viewer' and not (isinstance(body['operation'],str) and body['operation'] in VIEWER_OPERATIONS):
             self.operator_required();return
         self.send(200,self.server.app.execute(body['operation'],body['args']))
+
+    def chat_stream(self, args):
+        """agent.run as server-sent events: run_start, delta, tool_call, tool_result, then done or
+        error. A request refused before it starts gets the ordinary JSON envelope. A browser that
+        goes away does not stop the run; agent.cancel does.
+        """
+        streaming = connected = ended = False
+
+        def write(event):
+            nonlocal connected, ended
+            ended = ended or event['type'] in ('done','error')
+            if not connected: return
+            data = {k:v for k,v in event.items() if k != 'type'}
+            frame = ': ping\n\n' if event['type'] == 'ping' else f"event: {event['type']}\ndata: {json.dumps(data,allow_nan=False)}\n\n"
+            try: self.wfile.write(frame.encode());self.wfile.flush()
+            except (OSError,ValueError): connected = False
+
+        def on_event(event):
+            nonlocal streaming, connected
+            if not streaming:
+                streaming = connected = True
+                try:
+                    self.send_response(200);self.send_header('Content-Type','text/event-stream; charset=utf-8')
+                    self.send_header('X-Accel-Buffering','no');self.security_headers();self.end_headers()
+                except (OSError,ValueError): connected = False
+            write(event)
+
+        result = self.server.app.execute('agent.run',args,on_event)
+        if not streaming: self.send(200,result)
+        elif not ended: write({'type':'error','error':result['error'] or {'code':'service_unavailable','message':'The agent run could not complete','requirements':[]}})
 
     def ma_enroll_post(self):
         """Human browser-only credential boundary, checked BEFORE body processing.

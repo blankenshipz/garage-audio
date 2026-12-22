@@ -145,11 +145,8 @@ synthetic electrical software proof, not room improvement or hardware proof.
 Stop bypasses app persistence and long worker command locks. Staging/fsync cannot
 delay Stop's state transition; its generation prevents a later interrupted commit.
 
-Inference stays unconditionally OFF before credential lookup/provider creation.
-Named tools are implemented; an actual model-agent journey still requires separate
-provider/budget authorization; the app now enters the guarded runner outside its
-global persistence lock, and the unconditional gate prevents all provider work. No canned reply is
-presented as a model result. This remains a private alpha, not a portability,
+The [on-platform agent](agent-sdk.md) runs outside the application's persistence lock and is
+off until a provider is configured. This remains a private alpha, not a portability,
 license-completeness or novel-acoustic-algorithm claim.
 
 ## Powered sub on OUT5

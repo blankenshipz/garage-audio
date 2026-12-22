@@ -763,9 +763,18 @@ class ControlBridge:
     def do_agent_ask(self, message, session_id=None):
         status = self._run('agent.status')
         if status.get('inference_enabled') is not True:
-            raise CapabilityError('inference_disabled', 'The on-platform agent is not enabled',
-                                  ['Call the other tools directly; they give the same control'])
+            raise CapabilityError(status.get('state') or 'agent_not_configured',
+                                  status.get('reason') or 'The on-platform agent is not configured',
+                                  [*status.get('requirements', []), 'The other tools give the same control directly'])
         session = (self._run('agent.session.get', {'id': session_id}) if session_id
-                   else self._run('agent.session.create', {}))
-        result = self._run('agent.run', {'id': session['id'], 'expected_version': session['version'], 'message': message})
-        return {'session_id': session['id'], 'result': result}
+                   else self._run('agent.session.create', {'name': 'Agent request'}))
+        try:
+            record = self._run('agent.run', {'id': session['id'], 'expected_version': session['version'],
+                                             'message': message})
+        except CapabilityError as error:
+            error.details['session_id'] = session['id']
+            raise
+        last, run = record['items'][-1], record['runs'][-1]
+        return {'session_id': record['id'], 'state': record['state'],
+                'reply': last['content'] if last['role'] == 'assistant' else None,
+                'tool_calls': [{'name': c['name'], 'ok': c['ok'], 'error': c['error']} for c in run['tool_calls']]}

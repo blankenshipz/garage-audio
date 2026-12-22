@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPCookieProcessor, ProxyHandler
 from mcp.server.fastmcp import FastMCP
 from jsonschema import Draft202012Validator
+from .agent_runtime import RUN_SECONDS
 from .application import SCHEMAS, OPERATION_SCHEMAS, object_schema, private_token
 
 ROOM_TOOLS = {
@@ -66,10 +67,10 @@ class Adapter:
         self.opener = build_opener(ProxyHandler({}),HTTPCookieProcessor(http.cookiejar.CookieJar()))
         self.csrf = None
 
-    def post(self,path,body):
+    def post(self,path,body,timeout=20):
         req = Request(self.url+path,json.dumps(body,allow_nan=False).encode(),
                       {'Content-Type':'application/json','Origin':self.url,'X-CSRF-Token':self.csrf or ''})
-        with self.opener.open(req,timeout=20) as response:
+        with self.opener.open(req,timeout=timeout) as response:
             return json.load(response)
 
     def call(self,operation,args):
@@ -77,7 +78,9 @@ class Adapter:
             if not self.csrf:
                 token = private_token(os.environ['GARAGE_APP_TOKEN_FILE'])
                 self.csrf = self.post('/api/login',{'token':token})['result']['csrf']
-            return self.post('/api/operations',{'operation':operation,'args':args})
+            # An agent run may use all of its own time limit before it answers.
+            timeout = RUN_SECONDS+30 if operation in ('agent.run','agent_ask') else 20
+            return self.post('/api/operations',{'operation':operation,'args':args},timeout)
         except Exception:
             self.csrf = None
             return {'ok':False,'result':None,'error':{'code':'application_unavailable','message':'Authenticated shared application unavailable','requirements':['Start application service and configure private GARAGE_APP_TOKEN_FILE and loopback GARAGE_APP_URL']}}

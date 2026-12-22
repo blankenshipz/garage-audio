@@ -361,7 +361,8 @@ plain-JavaScript UI in `web/` and a typed JSON API (`API_CONTRACT.md`,
   plain HTTP. See [dashboard.md](../dashboard.md).
 * **No device access.** The dashboard container has no Docker socket and no sound device.
   It has only the public control socket described above.
-* **Embedded chat.** The chat tab is a scaffold with inference disabled
+* **On-platform agent.** The Chat page runs an agent once a provider is configured. The
+  dashboard then sends messages and tool results to that provider
   (`garage_audio/agent_runtime.py`).
 
 ## 8. MCP servers
@@ -483,7 +484,7 @@ This table was moved from the top-level README.
 | Audio graph | PipeWire, WirePlumber, ALSA | Private stream routing and explicit Linux device access |
 | DSP | CamillaDSP and its Python client | Channel routing, headroom, crossover/filter graphs and offline renders |
 | Deployment | Docker Compose, Linux host device policy and service tooling | Separate application/audio roles and persistent private state |
-| Embedded agent scaffold | OpenAI Agents SDK | Local session/tool plumbing; **model and vision inference are disabled** |
+| On-platform agent | Standard library HTTP | Anthropic, OpenAI or an OpenAI-compatible server; off until configured |
 
 Versions are pinned in `requirements.txt` (Python packages), `compose.yaml` (Music Assistant
 2.10.5), `Dockerfile.dashboard` (Python base image and CamillaDSP 4.1.3) and

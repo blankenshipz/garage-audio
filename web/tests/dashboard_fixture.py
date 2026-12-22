@@ -10,10 +10,34 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from garage_audio import audio_public  # noqa: E402
+from garage_audio.agent_runtime import Call, Reply  # noqa: E402
 from garage_audio.application import Application  # noqa: E402
 from garage_audio.webserver import Server, serve_until_signal  # noqa: E402
 
 LAN = '192.168.1.10'
+
+
+class AgentEnvironment:
+    def __init__(self, path):
+        self.path = path
+
+    def get(self, name, default=None):
+        return json.loads(self.path.read_text()).get(name, default) if self.path.exists() else default
+
+
+def scripted(settings):
+    """A stand-in for the AI provider: one tool call, then an answer in slow pieces."""
+    def provider(items, final, run):
+        if items[-1]['role'] == 'tool':
+            for word in 'You have no rooms yet.'.split(' '):
+                run.text(word + ' ')
+                run.wait(.15)
+            return Reply(run.partial)
+        if items[-1]['content'] == 'wait':
+            run.text('Waiting')
+            run.wait(60)
+        return Reply(calls=[Call('call1', 'room_list', {})])
+    return provider
 
 
 def main():
@@ -31,7 +55,11 @@ def main():
         raise audio_public.AudioFailure('audio_operation_rejected', 'Synthetic worker refuses this')
 
     audio_public.request = worker
-    server = Server(('127.0.0.1', 0), Application(root / 'app'), token, Path(__file__).resolve().parents[1],
+    app = Application(root / 'app')
+    # Real environment keys are ignored; the file agent.json switches the scripted agent on.
+    app.agent_harness.environ = AgentEnvironment(root / 'agent.json')
+    app.agent_harness.provider_factory = scripted
+    server = Server(('127.0.0.1', 0), app, token, Path(__file__).resolve().parents[1],
                     ['placeholder:1'])
     port = server.server_address[1]
     # Loopback-only listener: the browser maps the LAN address here (--host-resolver-rules).

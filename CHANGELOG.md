@@ -40,6 +40,18 @@ fakes only and has not been run on real hardware. It is off until the owner turn
   are unchanged. The older approval-gated operations are unchanged too.
 - Tested with fakes only; not run on real hardware.
 
+### Added: a working on-platform agent
+
+- The Chat page now runs an agent that controls the system with the shared tools and applies
+  changes directly. It works with Anthropic, OpenAI, or a local OpenAI-compatible server, and
+  is off until one is configured. See [the on-platform agent](docs/agent-sdk.md).
+- Replies stream with live tool activity (`POST /api/chat/stream`), conversations keep their
+  history across turns and restarts, and a run can be cancelled. `agent_ask` runs the same agent.
+- The disabled OpenAI Agents SDK scaffold is gone. `openai-agents` is still in the requirements
+  but nothing imports it.
+- `agent.session.list` no longer includes the messages; read one with `agent.session.get`.
+- Tested with scripted loopback providers only, not with a real model.
+
 ### Breaking: ops MCP consent and the websocket path
 
 - **The `user_confirmed` argument is removed** from every ops MCP tool that had it
