@@ -1,6 +1,8 @@
-"""The `garage-audio` command. Standard library only; every subcommand here is read-only.
+"""The `garage-audio` command. Standard library only.
 
-Exit status: 0 on success, 1 when `doctor` finds a failed check, 2 on a usage error.
+Every subcommand is read-only except `init`, which writes candidates into one directory.
+Exit status: 0 on success, 1 when `doctor` finds a failed check or `init` refuses to
+replace a file, 2 on a usage error or an invalid value.
 """
 import argparse
 import importlib.metadata
@@ -8,19 +10,6 @@ import json
 import sys
 
 VERSION = '0.1.0'  # pyproject.toml [project] version, for running from a checkout
-
-INIT_GUIDE = """\
-Setting up Garage Audio on this host. This command only shows the steps; it changes nothing.
-
-  1. Check the host:                garage-audio doctor --phase preinstall
-  2. Choose the per-install values: install root, wired network interface, carrier MAC, DAC
-  3. Build the images and create the state directories
-  4. Write /etc/garage-audio/audio-boot.json        (from config/audio-boot.example.json)
-     and   /etc/garage-audio/docker-device.json     (written by the device bootstrap)
-  5. Check the result as root:      garage-audio doctor --phase installed
-
-No DAC is needed for steps 1 to 3. Every step is described in docs/operations/install.md.
-"""
 
 
 def version():
@@ -50,8 +39,20 @@ def run_status(args, host):
 
 
 def run_init(args, host):
-    print(INIT_GUIDE, end='')
-    return 0
+    from . import host_setup
+    interactive = not args.answers and not args.json and sys.stdin is not None and sys.stdin.isatty()
+    try:
+        answers = host_setup.read_answers(args.answers) if args.answers else {}
+        answers.update({key: getattr(args, key) for key in host_setup.VALIDATORS if getattr(args, key) is not None})
+        report = host_setup.prepare(args.output, answers, source=args.source, dashboard_only=args.dashboard_only,
+                                    force=args.force, dry_run=args.dry_run,
+                                    prompt=host_setup.ask if interactive else None)
+    except (host_setup.SetupError, OSError) as error:
+        print(f'garage-audio init: {error}', file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2) if args.json else host_setup.format_report(report),
+          file=sys.stdout if report['ok'] or args.json else sys.stderr)
+    return 0 if report['ok'] else 1
 
 
 def build_parser():
@@ -77,7 +78,30 @@ def build_parser():
     command.add_argument('--json', action='store_true', help='print JSON')
     command.set_defaults(run=run_status)
 
-    command = commands.add_parser('init', help='show the setup steps for this host (changes nothing)')
+    command = commands.add_parser(
+        'init', help='write configuration candidates for review', allow_abbrev=False,
+        description='Write configuration candidates, filled in from the examples, into a directory for review. '
+                    'Needs no root and no DAC, installs nothing and starts nothing. Asks for missing values only on '
+                    'a terminal; otherwise it uses the documented defaults and says which.',
+        epilog='The same answers give the same files. A generated carrier MAC is recorded in answers.json and reused '
+               'by later runs into the same directory. Exit status: 0 on success, 1 if existing files differ and '
+               'were left alone, 2 on an invalid value.')
+    command.add_argument('--output', metavar='DIR', default='garage-audio-setup',
+                         help='where to write (default: ./garage-audio-setup)')
+    command.add_argument('--dashboard-only', action='store_true',
+                         help='write only what the dashboard needs and print the commands that start it, without a DAC')
+    command.add_argument('--install-root', metavar='PATH', help='install root on the audio host')
+    command.add_argument('--parent-interface', metavar='NAME', help='wired network interface of the audio host')
+    command.add_argument('--lan-ip', metavar='IP', help='LAN address of the audio host')
+    command.add_argument('--carrier-mac', metavar='MAC',
+                         help='locally administered MAC for the carrier (default: generate one)')
+    command.add_argument('--answers', metavar='FILE',
+                         help='JSON object with install_root, parent_interface, lan_ip and carrier_mac, all optional; '
+                              'asks nothing. Options win over the file')
+    command.add_argument('--force', action='store_true', help='replace files this command wrote earlier')
+    command.add_argument('--dry-run', action='store_true', help='show what would be written; write nothing')
+    command.add_argument('--json', action='store_true', help='print JSON and ask nothing')
+    command.add_argument('--source', metavar='DIR', help='checkout with the example files (default: found by itself)')
     command.set_defaults(run=run_init)
     return parser
 

@@ -170,12 +170,6 @@ class CommandTests(Case):
         for argv in ([], ['nonsense'], ['doctor', '--phase', 'later'], ['status', '--nonsense']):
             self.assertEqual(self.cli(*argv)[0], 2, argv)
 
-    def test_init_is_a_guide_and_writes_nothing(self):
-        code, out, _ = self.cli('init')
-        self.assertEqual(code, 0)
-        self.assertIn('changes nothing', out)
-        self.assertEqual(list(self.root.rglob('*')), [])
-
     def test_doctor_exit_codes(self):
         self.assertEqual(self.cli('doctor')[0], 0)  # fresh host: warnings only
         self.host.programs.clear()
@@ -184,7 +178,7 @@ class CommandTests(Case):
     def test_doctor_json_shape(self):
         code, out, _ = self.cli('doctor', '--json')
         report = json.loads(out)
-        self.assertEqual((code, set(report)), (0, {'ok', 'checks', 'summary'}))
+        self.assertEqual((code, set(report)), (0, {'ok', 'mode', 'checks', 'summary'}))
         self.assertEqual([item['id'] for item in report['checks']], [name for name, _ in doctor.CHECKS])
         self.assertEqual(set(report['summary']), {'pass', 'warn', 'fail', 'skip'})
         self.assertEqual(sum(report['summary'].values()), len(report['checks']))
@@ -475,14 +469,35 @@ class StatusTests(Case):
 
     def test_modes(self):
         self.write(BOOT, boot_config(), 0o600)
-        self.assertEqual(self.status()['mode'], 'no_dac_attached')
+        report = self.status()
+        self.assertEqual((report['mode'], report['setup']['missing']), ('dac_missing', ['usb_dac', 'device_policy']))
+        self.assertIn('--dashboard-only', ' '.join(report['next_steps']))
+        self.assertIn('setup: dac_missing.', self.cli('doctor')[1])
         self.add_card()
-        self.assertEqual(self.status()['mode'], 'configured')
+        report = self.status()  # still no device policy
+        self.assertEqual((report['mode'], report['setup']['missing']), ('configured', ['device_policy']))
+        self.assertIn('step 5', ' '.join(report['next_steps']))
+        self.write(POLICY, device_policy())
+        report = self.status()
+        self.assertEqual((report['mode'], report['next_steps'], report['setup']['complete']), ('ready', [], True))
+        self.assertEqual(self.report()['mode'], 'ready')
         self.host.denied = {str(self.root / BOOT)}
         self.assertEqual(self.status()['boot_config'], {'exists': True, 'state': 'unreadable'})
+        self.assertEqual(self.status()['mode'], 'configured')
         self.host.denied = set()
         self.write(BOOT, '{}', 0o600)
         self.assertEqual(self.status()['mode'], 'config_invalid')
+
+    def test_unsupported_dac_is_not_ready(self):
+        self.write(BOOT, boot_config(), 0o600)
+        self.write(POLICY, device_policy())
+        self.add_card(name='Other', usb_id='1234:0002')
+        self.assertEqual(self.status()['mode'], 'configured')
+
+    def test_failed_probe_is_unknown(self):
+        with patch.object(doctor, 'sound_cards', side_effect=RuntimeError):
+            self.write(BOOT, boot_config(), 0o600)
+            self.assertEqual(self.report()['mode'], 'unknown')
 
     def test_recovery_state(self):
         self.assertFalse(self.status()['recovery']['available'])

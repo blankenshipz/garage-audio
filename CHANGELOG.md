@@ -73,8 +73,14 @@ fakes only and has not been run on real hardware. It is off until the owner turn
 ### Added
 
 - `garage-audio` command with `doctor` (read-only host checks with a fix for each finding,
-  `--json`, `--phase`), `status`, `version` and `init` (shows the setup steps; writes
-  nothing yet).
+  `--json`, `--phase`), `status`, `version` and `init`.
+- `garage-audio init` writes configuration candidates from the examples into a directory
+  for review. It needs no root and no DAC, installs nothing, and never replaces a file
+  without `--force`. `--dashboard-only` writes a dashboard environment file and prints the
+  commands that start the dashboard alone. `scripts/install.sh` runs `init` and then the
+  preinstall checks from a checkout.
+- `garage-audio status` and `doctor` report a setup mode: `setup_required`,
+  `config_invalid`, `dac_missing`, `configured` or `ready`.
 - Agent tuning on the worker path
   ([README](README.md#agent-tuning), [ops-mcp.md](docs/ops-mcp.md)):
   - A root-owned tuning policy, `/etc/garage-audio/tuning/tuning.json`

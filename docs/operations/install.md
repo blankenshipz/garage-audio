@@ -81,6 +81,10 @@ The values that bind an installation to a host are configuration, read from root
 files and validated by `garage_audio/host_config.py`. Decide them now; you write them in
 steps 5 and 7. Formats and error messages are in [porting](porting.md).
 
+`scripts/install.sh` (or `garage-audio init`) writes candidates with these values filled in
+and generates a carrier MAC if you give none. It installs nothing: review the files, then
+use them in steps 3 and 7. Hashes, image ids and the serial stay as placeholders.
+
 | Value | Goes into | Written in |
 |---|---|---|
 | `install_root`, for example `/srv/garage-audio` | `/etc/garage-audio/audio-boot.json`; `ma_settings` is derived from it, and `.env` must agree | Step 3 (`.env`), step 7 |

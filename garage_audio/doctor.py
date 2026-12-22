@@ -431,7 +431,7 @@ def check_device_policy(host, options):
         text, info = host.read(host.path(name), MAX_POLICY_BYTES)
     except FileNotFoundError:
         return result('device-policy', WARN, 'no device policy', f'{name} does not exist, so the stack cannot use a DAC.',
-                      'With the DAC attached, follow step 5 (device bootstrap) of the install guide.')
+                      'With the DAC attached, follow step 5 (device bootstrap) of the install guide.', state='missing')
     except PermissionError:
         return result('device-policy', SKIP, 'not readable by this account', 'Its contents were not checked.',
                       f'Run as root: {AS_ROOT}')
@@ -704,7 +704,8 @@ def run_checks(host=None, config=None, phase=None):
     found = [{key: item[key] if key in ('id', 'status', 'docs') else host.redact(item[key]) for key in item}
              for item in found]
     counts = {status: sum(item['status'] == status for item in found) for status in STATUSES}
-    return {'ok': not counts[FAIL], 'checks': found, 'summary': counts}
+    return {'ok': not counts[FAIL], 'mode': setup_mode({item['id']: item for item in found}),
+            'checks': found, 'summary': counts}
 
 
 def format_report(report):
@@ -714,16 +715,23 @@ def format_report(report):
         if item['status'] != PASS:
             lines += [f"    why: {item['reason']}", f"    fix: {item['fix']}", f"    docs: {item['docs']}"]
     lines.append(', '.join(f'{count} {status}' for status, count in report['summary'].items()))
+    lines.append(f"setup: {report['mode']}. {STATUS_HELP[report['mode']][0]}")
     return '\n'.join(lines)
 
 
 # --- status -------------------------------------------------------------------------------
+DASHBOARD_FIRST = 'To see the dashboard first, without a DAC: garage-audio init --dashboard-only'
 STATUS_HELP = {
     'setup_required': ('This host is not set up yet.',
-                       ['Run: garage-audio doctor', 'Run: garage-audio init']),
+                       ['Check the host: garage-audio doctor --phase preinstall',
+                        'Write configuration candidates to review: garage-audio init', DASHBOARD_FIRST]),
     'config_invalid': ('The boot configuration would be refused.', ['Run: garage-audio doctor']),
-    'no_dac_attached': ('The host is configured, but no USB DAC is attached.', []),
-    'configured': ('A boot configuration is installed and a USB DAC is attached.', []),
+    'dac_missing': ('The host is configured, but no USB DAC is attached.', [DASHBOARD_FIRST]),
+    'configured': ('The host is configured and a USB DAC is attached, but something is missing or could not be '
+                   'checked.', []),
+    'ready': ('The boot configuration, the device policy and the USB DAC are in place. This does not show that the '
+              'audio service is running.', []),
+    'unknown': ('The setup state could not be determined.', ['Run: garage-audio doctor']),
 }
 RECOVERY_KEYS = ('state', 'explanation', 'restart_guidance', 'retries', 'retries_remaining', 'state_age_seconds',
                  'backoff_delay_seconds')
@@ -743,18 +751,40 @@ def recovery_status(host):
             'note': 'Last recorded state only; it does not prove the service is running.'}
 
 
+def setup_mode(checks):
+    """One of STATUS_HELP, from the boot-config, audio-devices and device-policy results."""
+    boot = checks['boot-config']['evidence'].get('state')
+    cards = checks['audio-devices']['evidence'].get('cards')
+    if boot == 'missing':
+        return 'setup_required'
+    if boot in ('invalid', 'ownership'):
+        return 'config_invalid'
+    if boot is None or cards is None:
+        return 'unknown'
+    if not usb_dacs(cards):
+        return 'dac_missing'
+    complete = all(checks[name]['status'] == PASS for name in ('boot-config', 'audio-devices', 'device-policy'))
+    return 'ready' if complete else 'configured'
+
+
 def collect_status(host=None):
     host = host or Host()
-    state, _, _ = load_boot(host, {})
-    cards = sound_cards(host)
-    dacs = usb_dacs(cards)
-    mode = ('setup_required' if state == 'missing' else 'config_invalid' if state in ('invalid', 'ownership')
-            else 'configured' if dacs else 'no_dac_attached')
+    checks = {item['id']: item for item in (check_boot_config(host, {}), check_audio_devices(host, {}),
+                                            check_device_policy(host, {}))}
+    mode = setup_mode(checks)
+    state = checks['boot-config']['evidence']['state']
+    dacs = usb_dacs(checks['audio-devices']['evidence']['cards'])
     explanation, steps = STATUS_HELP[mode]
     steps = list(steps)
+    missing = [name for name, absent in (('boot_config', state == 'missing'), ('usb_dac', not dacs),
+                                         ('device_policy', checks['device-policy']['evidence'].get('state') == 'missing')) if absent]
     if not dacs:
-        steps.append('Connect and power on a USB DAC.')
-    return {'mode': mode, 'explanation': explanation, 'next_steps': steps,
+        steps.append('When you want sound, attach a USB DAC. ' + checks['audio-devices']['fix'])
+    if mode == 'configured':
+        steps += dict.fromkeys(item['fix'] for item in checks.values() if item['status'] != PASS)
+    return {'mode': mode, 'explanation': explanation, 'next_steps': host.redact(steps),
+            'setup': {'complete': mode == 'ready', 'missing': missing,
+                      'dashboard_without_dac': 'garage-audio init --dashboard-only', 'docs': INSTALL_DOC},
             'boot_config': {'exists': state != 'missing', 'state': state},
             'usb_dac': {'present': bool(dacs), 'devices': host.redact([card['id'] for card in dacs])},
             'recovery': host.redact(recovery_status(host))}
