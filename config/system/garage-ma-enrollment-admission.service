@@ -1,0 +1,48 @@
+# Optional. Started by audio-lifecycle.py once per generation, only when the boot
+# configuration has "ma_enrollment": "enabled"; never enabled at boot (no [Install]).
+# Install as /etc/systemd/system/garage-ma-enrollment-admission.service (root 0644) with
+# @BOOTSTRAP@ replaced by the WorkingDirectory of the installed garage-ma-enrollment.service.
+# Unrendered, systemd refuses the unit and the owner stops before creating a container.
+#
+# Admits the dashboard process of the CURRENT generation: endpoint and generation from the
+# owner's network-endpoint.json, container from that generation's boot-ready.json, image ID
+# from the root boot configuration. source-manifest.json is the frozen full app source map
+# (root 0600), installed by the operator; see docs/ma-enrollment-deploy.md.
+[Unit]
+Description=Garage per-generation MA enrollment admission (root builder, no credentials)
+After=docker.service
+Before=garage-ma-enrollment.service
+# Assert, not Condition: a missing input must fail the start, not skip it silently.
+AssertPathExists=/etc/garage-audio/ma-enrollment/network-endpoint.json
+AssertPathExists=/etc/garage-audio/ma-enrollment/source-manifest.json
+
+[Service]
+# No RemainAfterExit: every generation's start must run the builder again.
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+UnsetEnvironment=PYTHONPATH PYTHONHOME PYTHONSTARTUP
+WorkingDirectory=@BOOTSTRAP@
+ExecStart=/usr/bin/python3 -B -c "\
+import json, sys; from pathlib import Path; \
+from garage_audio import host_config, ma_enrollment_admission as admission; \
+base = '/etc/garage-audio/ma-enrollment/'; \
+endpoint = json.loads(Path(base + 'network-endpoint.json').read_text()); \
+ready = json.loads(Path(endpoint['registry']).with_name('boot-ready.json').read_text()); \
+ready['generation'] == endpoint['generation'] or sys.exit('generation mismatch'); \
+sys.argv[1:] = ['--container', ready['roles']['dashboard'], \
+'--image-id', host_config.read_boot_config()['images']['dashboard'], \
+'--manifest', base + 'source-manifest.json', \
+'--ma-endpoint', endpoint['endpoint'], \
+'--output', base + 'admission.json']; \
+admission.main()"
+# The installer reads admission.json only at start. --no-block: it is ordered after this unit.
+ExecStartPost=/usr/bin/systemctl --no-block restart garage-ma-enrollment.service
+TimeoutStartSec=45
+Restart=no
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/etc/garage-audio/ma-enrollment
+StandardOutput=null
+StandardError=journal

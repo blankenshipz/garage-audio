@@ -9,8 +9,9 @@ offending value is never echoed (it may be a host identifier).
 Where each value lives (see docs/operations/host-config-migration.md):
 
 * ``/etc/garage-audio/audio-boot.json`` (root-owned, mode 0600, exact schema):
-  ``install_root``, ``parent_interface``, ``carrier_mac``; ``ma_settings`` must equal
-  ``install_root + '/state/ma/settings.json'``.
+  ``install_root``, ``parent_interface``, ``carrier_mac``, ``carrier_image``; ``ma_settings``
+  must equal ``install_root + '/state/ma/settings.json'``. Optional: ``ma_enrollment``
+  (``disabled``, the default, or ``enabled``).
 * ``/etc/garage-audio/docker-device.json`` (root-owned device policy):
   ``identity.serial`` (validated by :func:`validate_serial`).
 
@@ -28,7 +29,9 @@ import stat
 BOOT_CONFIG = Path('/etc/garage-audio/audio-boot.json')
 MIGRATION_DOC = 'docs/operations/host-config-migration.md'
 BOOT_KEYS = frozenset({'project', 'compose', 'environment', 'images', 'hook', 'ma_settings',
-                       'receiver_binary_sha256', 'install_root', 'parent_interface', 'carrier_mac'})
+                       'receiver_binary_sha256', 'install_root', 'parent_interface', 'carrier_mac',
+                       'carrier_image'})
+OPTIONAL_BOOT_KEYS = frozenset({'ma_enrollment'})
 PROJECT = 'garage-audio-next'
 
 # Obvious template values. Comparison is case-insensitive. Anything containing <, >, a
@@ -43,6 +46,13 @@ PATH_PLACEHOLDERS = frozenset({'changeme', 'change_me', 'replaceme', 'replace_me
 SERIAL = re.compile(r'[A-Za-z0-9]{1,32}')
 MAC = re.compile(r'[0-9a-f]{2}(?::[0-9a-f]{2}){5}')
 INTERFACE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,14}')
+IMAGE_ID = re.compile(r'sha256:([0-9a-f]{64})')
+# [registry[:port]/]name[/name...]@sha256:<digest>; a tag is never accepted, even with a digest.
+IMAGE_DIGEST = re.compile(r'((?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?/)?'
+                          r'[a-z0-9]+(?:(?:\.|__?|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:\.|__?|-+)[a-z0-9]+)*)*)'
+                          r'@sha256:([0-9a-f]{64})')
+MAX_IMAGE_LENGTH = 255 + len('@sha256:') + 64
+MA_ENROLLMENT_MODES = ('disabled', 'enabled')
 PATH_COMPONENT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9._-]{0,63}')
 # Carrier-internal names created inside the private namespace and loopback.
 RESERVED_INTERFACES = frozenset({'lo'})
@@ -103,6 +113,31 @@ def validate_interface(value, key='parent_interface'):
         raise ValueError(f'{key}: loopback or carrier-internal interface refused')
     if _placeholder(value):
         raise ValueError(f'{key}: placeholder value; set the wired LAN interface of this host')
+    return value
+
+
+def validate_carrier_image(value, key='carrier_image'):
+    """Carrier container image: an exact local image ID or a registry reference pinned by digest."""
+    if type(value) is not str:
+        raise ValueError(f'{key}: string required (see {MIGRATION_DOC})')
+    if len(value) > MAX_IMAGE_LENGTH:
+        raise ValueError(f'{key}: bounded image reference required')
+    local, pinned = IMAGE_ID.fullmatch(value), IMAGE_DIGEST.fullmatch(value)
+    if not local and not pinned:
+        raise ValueError(f'{key}: sha256:<64 lowercase hex> or <repository>@sha256:<64 lowercase hex> '
+                         'required; a tag is not a pin')
+    digest = local.group(1) if local else pinned.group(2)
+    if digest == '0' * 64 or (pinned and any(part in PATH_PLACEHOLDERS for part in pinned.group(1).split('/'))):
+        raise ValueError(f'{key}: placeholder value; set the real carrier image')
+    return value
+
+
+def validate_ma_enrollment(value, key='ma_enrollment'):
+    """Whether the lifecycle owner drives the MA enrollment units: 'disabled' or 'enabled'."""
+    if type(value) is not str:
+        raise ValueError(f'{key}: string required (see {MIGRATION_DOC})')
+    if value not in MA_ENROLLMENT_MODES:
+        raise ValueError(f"{key}: 'disabled' or 'enabled' required")
     return value
 
 
@@ -220,10 +255,12 @@ def strict_json(text):
 
 
 def validate_boot_keys(config):
-    """Exact boot schema: names every missing or unknown key (values never echoed)."""
+    """Exact boot schema (BOOT_KEYS required, OPTIONAL_BOOT_KEYS allowed): names every missing
+    or unknown key (values never echoed)."""
     if not isinstance(config, dict):
         raise ValueError('exact network-only boot schema required: JSON object expected')
-    missing, unknown = sorted(BOOT_KEYS - set(config)), sorted(set(config) - BOOT_KEYS)
+    missing = sorted(BOOT_KEYS - set(config))
+    unknown = sorted(set(config) - BOOT_KEYS - OPTIONAL_BOOT_KEYS)
     if missing:
         raise ValueError('exact network-only boot schema required: missing key(s) '
                          + ', '.join(missing) + f' (see {MIGRATION_DOC})')
@@ -241,16 +278,30 @@ def boot_pins(config):
     paths = derived_paths(config['install_root'])
     validate_interface(config['parent_interface'])
     validate_mac(config['carrier_mac'])
+    validate_carrier_image(config['carrier_image'])
+    if 'ma_enrollment' in config:
+        validate_ma_enrollment(config['ma_enrollment'])
     if type(config['ma_settings']) is not str or config['ma_settings'] != paths['ma_settings']:
         raise PermissionError('existing retained MA data only: ma_settings must equal '
                               'install_root + /state/ma/settings.json')
     return {**paths, 'parent_interface': config['parent_interface'],
-            'carrier_mac': config['carrier_mac']}
+            'carrier_mac': config['carrier_mac'], 'carrier_image': config['carrier_image'],
+            'ma_enrollment': config.get('ma_enrollment', 'disabled')}
 
 
 def carrier_link(config):
     """(parent_interface, carrier_mac) for audio_network.Carrier.start."""
     return (validate_interface(config['parent_interface']), validate_mac(config['carrier_mac']))
+
+
+def carrier_image(config):
+    """Pinned carrier image reference for audio_network.Carrier.start."""
+    return validate_carrier_image(config['carrier_image'])
+
+
+def ma_enrollment_enabled(config):
+    """True only when the boot configuration explicitly enables MA enrollment."""
+    return validate_ma_enrollment(config.get('ma_enrollment', 'disabled')) == 'enabled'
 
 
 def read_boot_config(path=BOOT_CONFIG):

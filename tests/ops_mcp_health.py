@@ -53,6 +53,24 @@ class Status(unittest.TestCase):
             self.assertIn(needle, text)
         self.assertIn('Investigate host memory pressure before restarting anything.', result['next_steps'])
 
+    def test_diagnose_waiting_for_dhcp(self):
+        h = fakes.Harness(self)
+        h.recovery_state('waiting_for_dhcp', outage_attempts=3, delay=120)
+        result = tools.call(h.ctx, 'diagnose', {})
+        self.assertFalse(result['healthy'])
+        self.assertIn("'waiting_for_dhcp'", result['summary'])
+        self.assertIn('waiting for a DHCP lease (router/DHCP outage)', result['summary'])
+        step = 'Check the router/DHCP server and the carrier link; do not restart the owner.'
+        self.assertIn(step, result['next_steps'])
+        for active in ('inactive', 'failed'):
+            with self.subTest(active=active):
+                h = fakes.Harness(self, system=fakes.FakeSystem(active=active))
+                h.recovery_state('waiting_for_dhcp', outage_attempts=3, delay=120)
+                result = tools.call(h.ctx, 'diagnose', {})
+                self.assertIn('owner exited while waiting for DHCP. Treat as stopped', result['summary'])
+                self.assertNotIn('keeps retrying by itself', result['summary'])
+                self.assertNotIn(step, result['next_steps'])
+
     def test_worker_mode_is_healthy_without_camilladsp_and_says_why(self):
         """Step 6: the DSP websocket is private to the worker; an unreachable DSP is not a fault there."""
         worker = fakes.FakeWorker()

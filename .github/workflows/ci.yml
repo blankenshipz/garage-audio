@@ -5,6 +5,7 @@ permissions:
 jobs:
   publication:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,8 +25,80 @@ jobs:
         with:
           node-version: '22'
       - run: node --test web/tests/*.test.js
+  python-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Allow unprivileged network namespaces
+        run: |
+          # Ubuntu 24.04 can restrict these through AppArmor; the tests use them to cut off the network.
+          key=kernel.apparmor_restrict_unprivileged_userns
+          if sysctl -n "$key" >/dev/null 2>&1; then sudo sysctl -w "$key=0"; fi
+      # The script holds the allowlist. Never replace it with discovery: tests/ also holds live checks.
+      - name: Synthetic tests (standard library only)
+        run: python scripts/run-synthetic-tests --web --require-isolation
+  python-dependency-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install numpy==2.2.6 # same pin as the measurement extra in pyproject.toml
+      - name: numpy imports (the tests skip silently without it)
+        run: python -c 'import numpy'
+      - name: Allow unprivileged network namespaces
+        run: |
+          # Ubuntu 24.04 can restrict these through AppArmor; the tests use them to cut off the network.
+          key=kernel.apparmor_restrict_unprivileged_userns
+          if sysctl -n "$key" >/dev/null 2>&1; then sudo sysctl -w "$key=0"; fi
+      # tests/ops_mcp_http.py is excluded because it is stale: it expects 60 tools, the server lists 64.
+      # Once it is fixed, add it back here together with `pip install -r requirements.lock`, which it needs.
+      - name: Synthetic tests that need pinned dependencies
+        env:
+          PYTHONPATH: .
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          # Explicit allowlist of files read and confirmed synthetic. Never use a glob or discovery:
+          # tests/ also holds live checks that contact a real audio host.
+          tests=(
+            tests/ops_mcp_measure_engine.py
+            tests/ops_mcp_measure_safety.py
+            tests/ops_mcp_measure_session.py
+            tests/ops_mcp_measure_calibration.py
+          )
+          unset GARAGE_TEST_HOST GARAGE_TEST_REMOTE_STATE GARAGE_TEST_LAN_IP GARAGE_MA_STATE_DIR \
+            GARAGE_BROWSER_EXECUTABLE GARAGE_REMOTE_ROOT GARAGE_HOST
+          if ! unshare -rn true; then
+            echo '::error::unshare -rn is not available; refusing to run without isolation'
+            exit 1
+          fi
+          isolate=(unshare -rn sh -c 'ip link set lo up 2>/dev/null; exec "$@"' sh)
+          failed=0
+          for test in "${tests[@]}"; do
+            if [ ! -f "$test" ]; then
+              echo "::error::listed test file is missing: $test"
+              failed=1
+              continue
+            fi
+            echo "== $test"
+            if ! timeout 300 "${isolate[@]}" python -B "$test"; then
+              echo "::error::failed: $test"
+              failed=1
+            fi
+          done
+          exit "$failed"
   dashboard-image:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Capacity admission
@@ -40,3 +113,28 @@ jobs:
             -e PYTHONPATH=/app \
             -v "$PWD/scripts/publication-runtime-check.py:/check.py:ro" \
             garage-dashboard:ci python /check.py --source-layout /app
+  audio-images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Capacity admission
+        run: |
+          available=$(df -Pk /var/lib/docker | awk 'NR==2 {print $4}')
+          test "$available" -ge 6291456 # 2GiB reserve plus 4GiB image/build headroom
+      - run: docker build --platform linux/amd64 -f Dockerfile.dashboard -t garage-dashboard:ci .
+      - run: >-
+          docker build --platform linux/amd64 -f Dockerfile.audio
+          --build-arg BASE_IMAGE=garage-dashboard:ci -t garage-audio:ci .
+      - name: Audio image modules import (no devices, no network)
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,size=64m \
+            garage-audio:ci python -c 'import importlib
+          for name in ("container", "config", "qualification", "observer", "device", "tuning", "measure",
+                       "child", "boot_wait", "zero_check", "scalar", "receiver", "boot", "network"):
+              importlib.import_module("garage_audio.audio_" + name)
+          importlib.import_module("garage_audio.host_config")
+          importlib.import_module("garage_audio.measurement_stimulus")'
+      # Pulls the digest-pinned Music Assistant base from ghcr.io.
+      - run: docker build --platform linux/amd64 -f Dockerfile.ma -t garage-ma:ci .

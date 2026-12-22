@@ -91,6 +91,9 @@ WORKER_MAX_LATENCY_S = 8.0       # impulse search window: pre-roll + worker lead
 WINDOW_MS = 500.0
 NOISY_FLOOR_DBFS = -45.0
 SILENT_DBFS = -110.0
+HIGH_THD_PERCENT = 5.0   # median H2+H3 over 100-1000 Hz; hi-fi speakers at a sane level stay around or below 1 %
+MIN_THD_BANDS = 3        # and at least half of the evaluated bands above the noise, or there is no verdict
+GRID_PER_OCTAVE = 48     # stored curves; the same as measure_math and room
 MAX_LEVEL_STEPS = 8
 STALE_TMP_S = 600.0
 MAX_RECORDING_BYTES = 64 * 1024 * 1024
@@ -1027,7 +1030,7 @@ def sweep(ctx, args, session=None):
                   grid=grid, mags=mags, phase=[float(p) for p in result['phase_rad']],
                   group_delay=[float(g) for g in result['group_delay_ms']], impulse=result['impulse'],
                   impulse_offset=result['impulse_peak_offset'], rate=rate, timing=result['timing'],
-                  quality=quality, cal=cal, metrics={
+                  quality=quality, cal=cal, decay=result['decay'], distortion=result['distortion'], metrics={
                       'raw_arrival_ms': result['raw_arrival_ms'], 'snr_by_octave_db': result['snr_by_octave_db'],
                       'capture': result['capture'], 'clipped_samples': result['clipped_samples'],
                       'noise': result['noise'], 'ir_peak_to_tail_db': result['ir_peak_to_tail_db']})
@@ -1085,6 +1088,14 @@ def assess(result, m):
         warnings.append({'code': 'dc_offset', 'message': 'large DC offset on the microphone input'})
     if (result.get('noise') or {}).get('short_estimate'):
         warnings.append({'code': 'noise_estimate_short', 'message': 'little pre-roll silence; SNR is approximate'})
+    thd = (result.get('distortion') or {}).get('summary') or {}
+    median_thd, known = thd.get('median_thd_percent'), thd.get('bands_measured') or 0
+    if median_thd is not None and median_thd > HIGH_THD_PERCENT and known >= MIN_THD_BANDS \
+            and 2 * known >= thd['bands_evaluated']:
+        low, high = thd['band_hz']
+        warnings.append({'code': 'high_distortion', 'message': f'harmonic distortion {median_thd:.1f} % (median H2+H3, '
+                         f'{low:g}-{high:g} Hz) is above {HIGH_THD_PERCENT:g} %: lower the sweep level and measure '
+                         'again; if it stays high, check the speaker, its amplifier and the microphone gain'})
     status = 'redo' if issues else ('warn' if warnings else 'ok')
     return {'status': status, 'issues': issues, 'warnings': warnings}
 
@@ -1127,7 +1138,7 @@ def _prune_artifacts(root, keep, retention):
 
 
 def _store(ctx, mm, *, channel, args, session, settings, stack, notes, grid, mags, phase, group_delay, impulse,
-           impulse_offset, rate, timing, quality, cal, metrics, worker=None, spl=None):
+           impulse_offset, rate, timing, quality, cal, metrics, worker=None, spl=None, decay=None, distortion=None):
     m = ctx.config.measurement
     label = args.get('label') or f'{channel} {session.get("position_id") or ""}'.strip()
     artifact_id = new_id(ctx.clock)
@@ -1160,7 +1171,8 @@ def _store(ctx, mm, *, channel, args, session, settings, stack, notes, grid, mag
                                 if cal else None),
                 'timing': timing, 'quality': quality, 'stack': stack, 'notes': notes, 'units': units,
                 'export_units': export_units, 'spl': spl,
-                'worker': worker, 'impulse': impulse_info, 'metrics': metrics, 'measured_at': round(ctx.clock(), 3),
+                'worker': worker, 'impulse': impulse_info, 'metrics': metrics,
+                'decay': decay, 'distortion': distortion, 'measured_at': round(ctx.clock(), 3),
                 'group_delay_ms': [round(g, 4) for g in group_delay],
                 'files': ['response-rew.txt', 'response.frd'] + (['impulse.wav'] if impulse_info else [])}
         atomic_write_json(temp / 'measurement.json', meta)
@@ -1180,7 +1192,9 @@ def _store(ctx, mm, *, channel, args, session, settings, stack, notes, grid, mag
             'units': units, 'spl_basis': spl['spl_basis'] if spl else None,
             **({'spl_estimate_db': spl['spl_estimate_db'], 'spl': spl} if spl else {}),
             'summary': summarize(grid, mags), 'snr_by_octave_db': metrics.get('snr_by_octave_db'),
-            'capture': metrics.get('capture'), 'calibration_applied': bool(cal), 'notes': notes,
+            'capture': metrics.get('capture'),
+            **({'decay': decay} if decay else {}), **({'distortion': distortion} if distortion else {}),
+            'calibration_applied': bool(cal), 'notes': notes,
             'files': str(root / artifact_id), 'next': 'measure_get for details; room_compare_to_target / '
                                                       'room_propose_peq with measurement_id; '
                                                       'room_propose_alignment with measurement_ids.'}
@@ -1213,12 +1227,40 @@ def summarize(grid, mags):
     return {'freq_range_hz': [round(grid[0], 2), round(grid[-1], 2)], 'points': len(grid), 'octave_levels_db': out}
 
 
+def plot_metadata(record):
+    """What a plot of the stored ``points`` needs to say about itself. Describes; changes nothing stored."""
+    points, spl = record['points'], record.get('spl')
+    source = record.get('source', 'rew_import')
+    smoothing = per_octave = calibration_applied = None   # None = unknown
+    if source == 'builtin':
+        smoothing, smoothing_note = (record.get('settings') or {}).get('smoothing'), 'fractional-octave power smoothing'
+        reference = '0 dB = capture level equals play level (digital transfer); not normalised to a target or passband'
+    elif source.endswith('_average'):
+        smoothing_note = 'as in the averaged measurements (see inputs)'
+        reference = 'the level reference of the averaged measurements (see inputs); not normalised'
+    else:   # REW sweeps and imports: the engine applies no smoothing of its own to these
+        smoothing_note, reference = 'unknown: as exported by REW', 'the level reference of REW; not normalised here'
+    if source in ('builtin', 'rew'):
+        calibration_applied = record.get('calibration_id') is not None
+    if source != 'rew_import':
+        per_octave = GRID_PER_OCTAVE
+    return {'units': record.get('units') or 'dB, relative (level reference of the source)', 'units_kind': 'relative_db',
+            # Add offset_db to the stored points to draw estimated SPL; None without an SPL basis.
+            'estimated_spl': {'offset_db': spl['response_offset_db'], 'spl_basis': spl['spl_basis']} if spl else None,
+            'smoothing': smoothing, 'smoothing_octaves': SMOOTHING.get(smoothing), 'smoothing_note': smoothing_note,
+            'grid': 'logarithmic' if per_octave else 'as imported', 'grid_points_per_octave': per_octave,
+            'freq_range_hz': [round(points[0]['frequency_hz'], 2), round(points[-1]['frequency_hz'], 2)],
+            'points': len(points), 'level_reference': reference,
+            'calibration_applied': calibration_applied, 'calibration_id': record.get('calibration_id')}
+
+
 def get_measurement(ctx, args):
     record = ctx.history.get(args['measurement_id'])
     out = {k: v for k, v in record.items() if k != 'points'}
     points = record.get('points') or []
     if points:
         out['summary'] = summarize([p['frequency_hz'] for p in points], [p['db'] for p in points])
+        out['plot'] = plot_metadata(record)
     if args.get('include_points'):
         out['points'] = points
     artifact = record.get('artifact_id')
@@ -1229,6 +1271,8 @@ def get_measurement(ctx, args):
             meta = read_json(path / 'measurement.json')
             out['artifacts'] = {'directory': str(path), 'files': meta.get('files'), 'metrics': meta.get('metrics'),
                                 'impulse': meta.get('impulse')}
+            # Absent for REW sweeps, averages, imports and measurements stored before these existed.
+            out.update({key: meta[key] for key in ('decay', 'distortion') if meta.get(key)})
         except (OSError, ValueError):
             out['artifacts'] = {'directory': str(path), 'missing': True, 'note': 'pruned by retention or removed'}
     return out

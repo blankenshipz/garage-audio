@@ -226,27 +226,30 @@ The schema is documented in [audio-boot.md](../audio-boot.md).
 the carrier container's pid, start time and namespace inode, the address on `ga-lan`, and
 every registered dependent container. Any mismatch *revokes* the generation. The revocation
 reasons include `lease_lost_or_address_changed`, `lease_expired`, `address_lost`,
-`namespace_generation_changed` and `dependent_generation_changed`. **A changed DHCP address
-ends the generation by design.** The guard records kind `dhcp_address_changed` (retried by
-the bounded retries) or `dhcp_lease_lost` (see `lease_outage` below) before it revokes.
+`namespace_generation_changed` and `dependent_generation_changed`. **A changed or lost DHCP
+lease closes the generation by design, but the owner then retries with a new one.** The
+guard records kind `dhcp_address_changed` (`recoverable`, bounded retries) or
+`dhcp_lease_lost` (see `lease_outage` below) before it revokes.
 
 **Classification.** `garage_audio/audio_recovery.py` sorts every generation failure into
 one of four classes (`classify_failure`):
 
 | Class | What qualifies | What happens |
 |---|---|---|
-| `recoverable` | A crash with exit code 1 to 125 of `dashboard`, `audio-observer` or `audio-transport` (`check_dependent`), or a guard heartbeat stall (`guard_heartbeat_stall`) | Bounded retry |
+| `recoverable` | A crash with exit code 1 to 125 of `dashboard`, `audio-observer` or `audio-transport` (`check_dependent`), a guard heartbeat stall (`guard_heartbeat_stall`), a driver timeout under strict conditions (`driver_timeout`), or a changed DHCP address (`dhcp_address_changed`) | Bounded retry |
 | `preadmission` | An infrastructure failure before any dependent container was registered, or a positively identified transient resolver/connection error at any point | Bounded retry; if retries run out the owner exits with status 75 |
 | `lease_outage` | A lost DHCP lease (guard kind `dhcp_lease_lost`: `deconfig`, `leasefail`, `nak` or `lease_expired`) | `waiting_for_dhcp`: retry after 5, 30, 60, 120, then every 300 s, no count limit, until `ready`, operator stop or another result |
-| `terminal` | Everything else, including `address_lost`, including any `PermissionError` in the exception chain, identity or ownership failures, and a guard failure of a non-recoverable kind | No retry. A person must fix the cause and start the owner |
+| `terminal` | Everything else, including `address_lost`, including any `PermissionError` in the exception chain, identity or ownership failures, and a guard failure of a non-recoverable kind | No retry by the owner. A person must fix the cause and start the owner |
 
 **Bounded retry.** `Supervisor` retries with delays of 5, 30 and 120 seconds. There are at
 most three retries per owner invocation and the cap never resets
 (`Supervisor.delays`, `Supervisor.run`). The published states are `starting`, `ready`,
-`backoff`, `waiting_for_dhcp`, `stopped`, `terminal` and `exhausted` (`STATE_HELP`). Exit status 75 is retried
-by systemd only if the recovery drop-in is installed: it sets `RestartForceExitStatus=75`,
-`RestartSec=60`, `StartLimitBurst=4` and `StartLimitIntervalSec=1800`
-(`config/system/garage-audio-network.service.d-recovery.conf`).
+`backoff`, `waiting_for_dhcp`, `stopped`, `terminal` and `exhausted`
+(`STATE_HELP`). The recovery drop-in is meant to make systemd retry exit status 75 only: it
+sets `RestartForceExitStatus=75`, `RestartSec=60`, `StartLimitBurst=4` and `StartLimitIntervalSec=1800`
+(`config/system/garage-audio-network.service.d-recovery.conf`). The shipped base unit sets
+`Restart=on-failure`, which the drop-in does not override, so systemd would also restart
+exit 1 ([install, gap 9](../operations/install.md#known-gaps)).
 
 **Reading the state.** The owner writes `/var/lib/garage-audio-network/recovery-state.json`
 and one `generation-<nanoseconds>/` directory of *receipts* per generation. The read-only
@@ -263,11 +266,14 @@ protects the unit from host memory pressure is
 `config/system/garage-audio-network.service.d-resource-protection.conf.example`.
 
 **Failure classes.** A generation failure is classified `recoverable` (an owned workload
-crash, a guard heartbeat stall, or a driver subprocess timeout recorded as `driver_timeout`
-under strict conditions), `preadmission` (infrastructure not ready, or a transient network
-error) or `terminal` (everything else: security, ownership, identity, lease, permission,
-device, policy, OOM kills, every other timeout). The first two use the same bounded retries
-(5, 30, 120 s); only exhausted `preadmission` exits 75 and is restarted by systemd.
+crash, a guard heartbeat stall, a driver subprocess timeout recorded as `driver_timeout`
+under strict conditions, or a changed DHCP address), `preadmission` (infrastructure not
+ready, or a transient network error), `lease_outage` (a lost DHCP lease) or `terminal`
+(everything else: security, ownership, identity, `address_lost`, a lease failure without the
+required guard record or stop proof, permission, device, policy, OOM kills, every other
+timeout). The first two use the same bounded retries (5, 30, 120 s); `lease_outage` is
+retried after 5, 30, 60, 120, then every 300 s without a count limit. Only exhausted
+`preadmission` exits 75, the one status systemd is meant to restart.
 Containers are created with `oom_score_adj` -800 so that host memory pressure reaches them
 last; the unit's own `OOMScoreAdjust` cannot, because containers are not in its cgroup. See
 [audio-recovery](../audio-recovery.md#driver-timeout-recovery).
@@ -368,13 +374,13 @@ There are three separate servers. They share no transport and have different aut
 | Start | `sh scripts/dashboard-mcp` (runs `ssh -T -o BatchMode=yes $GARAGE_HOST docker exec -i <container> python -m garage_audio.mcp_server`) | `python -m garage_audio.ops_mcp [--transport stdio\|http] [--config PATH] [--check-config]` | Configured only by `GARAGE_REMOTE_*` environment variables |
 | Where it runs | Inside the dashboard container | On the audio host, as an unprivileged account | Not deployed: its documentation is headed "source only, unactivated" |
 | Authentication | Your SSH identity. The dashboard token stays on the server | stdio: none beyond the process owner. HTTP: bearer token | OAuth 2.1 JWT validation against issuer and JWKS files |
-| Surface | 40 tools, 5 resources, 1 prompt | 60 tools | 3 tools: `garage_status`, `garage_capabilities`, `garage_diagnostics` |
+| Surface | 40 tools, 5 resources, 1 prompt | 64 tools | 3 tools: `garage_status`, `garage_capabilities`, `garage_diagnostics` |
 | Default posture | Does not start sound; proposals only | Read-only. Writes need `allow_write`; playback also needs `allow_playback`; measurement signals also need `allow_measure` | Read-only |
 | Documentation | [agents.md](../agents.md), `skills/garage-audio/SKILL.md` | [ops-mcp.md](../ops-mcp.md) | [remote-mcp.md](../remote-mcp.md), [remote-oauth.md](../remote-oauth.md) |
 
 Counts were taken from the code: `@server.tool`, `@server.resource` and `@server.prompt`
-decorators in `mcp_server.py`; `Tool(` entries in `ops_mcp/tools.py` (29 read, 11 local
-state, 10 write, 6 playback, 3 measure, 1 stop); the `TOOLS` tuple in `remote_mcp.py`.
+decorators in `mcp_server.py`; `Tool(` entries in `ops_mcp/tools.py` (30 read, 13 write,
+11 local state, 6 playback, 3 measure, 1 stop); the `TOOLS` tuple in `remote_mcp.py`.
 
 Two properties of the ops MCP server matter for the architecture:
 
