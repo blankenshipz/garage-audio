@@ -10,6 +10,8 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from garage_audio.application import Application
 from garage_audio.webserver import Server
+from garage_audio.capability_registry import REGISTRY
+from garage_audio.mcp_server import LEGACY_TOOLS
 from garage_audio.profile import DEFAULT
 
 async def journey():
@@ -24,21 +26,7 @@ async def journey():
                 async with ClientSession(read,write) as client:
                     await client.initialize()
                     tools=await client.list_tools()
-                    expected_tools = {'garage_operation', 'garage_capabilities', 'garage_status',
-                                      'playback_play', 'playback_play_url', 'profile_edit',
-                                      'calibration_create_plan', 'calibration_import_response',
-                                      'calibration_readback', 'calibration_analyze',
-                                      'calibration_propose', 'calibration_cancel',
-                                      'calibration_import_capture', 'calibration_correction_prepare',
-                                      'calibration_correction_get', 'calibration_correction_apply',
-                                      'calibration_correction_rollback', 'calibration_correction_verify',
-                                      'measurement_request','measurement_read','measurement_execute',
-                                      'measurement_cancel','measurement_history',
-                                      'room_list','room_create','room_read','room_update','room_archive',
-                                      'room_annotate','room_confirm','room_photo_upload','room_photo_read',
-                                      'listening_profile_list','listening_profile_create','listening_profile_read',
-                                      'listening_profile_update','listening_profile_clone','listening_profile_archive',
-                                      'listening_profile_bind','listening_profile_guide'}
+                    expected_tools = set(REGISTRY.names()) | set(LEGACY_TOOLS)
                     assert {t.name for t in tools.tools} == expected_tools
                     assert len(tools.tools) == len(expected_tools)  # also reject duplicate names
                     by_name={t.name:t for t in tools.tools}
@@ -80,7 +68,7 @@ async def journey():
                     ):
                         rejected=await client.call_tool(tool,args)
                         assert json.loads(rejected.content[0].text)['error']['code']=='invalid_arguments',(tool,args)
-                    print('PASS real LOCAL MCP initialize, exact 40 legacy/calibration/measurement/room/profile tools, 5 resources and retained prompt, schema discovery, missing-DSP status, authenticated create/read session, offline profile edit, strict raw argument validation, denied unmute/play_url; synthetic fixtures only, no hardware sound')
+                    print('PASS real LOCAL MCP initialize, exact registry and legacy tools, 5 resources and retained prompt, schema discovery, missing-DSP status, authenticated create/read session, offline profile edit, strict raw argument validation, denied unmute/play_url; synthetic fixtures only, no hardware sound')
         finally:server.shutdown();server.server_close();thread.join()
 
 if __name__=='__main__':asyncio.run(journey())

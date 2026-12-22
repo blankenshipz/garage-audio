@@ -13,24 +13,33 @@ Access levels:
                allow_write AND allow_playback.
 - ``measure``  plays measurement signals through the stack / records the measurement
                microphone; needs allow_write AND allow_measure.
+- ``delegate`` agent_ask: the on-platform agent can use every dashboard tool, so it needs all three
+               allow_* flags and no require_approval (it would get around a tightened server).
 - ``stop``     measure_abort: only stops what this server started; always allowed.
 
-These flags are the operator's coarse switches. They are not consent: an audible measurement or a
-DSP change additionally needs a root-held approval record written by a human on the host
-(approval.py); in worker mode the device worker enforces that, not this server.
+All flags are on by default: the agent can just make changes. They are the operator's switches to
+tighten this server; ``require_approval`` adds a root-held approval record for audible measurements
+and DSP changes (approval.py). The speaker-safety limits (safety.py) hold with any setting.
+
+``TOOLS`` is the one list. ``TOOL_COUNT`` and ``registry()`` describe it, including which tool of the
+canonical MCP server (capability_registry) does the same job, so nothing has to hardcode a number.
 """
 import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from . import dsp, health, measure, measure_cal, measure_session, music, recovery, room, room_model
+from ..agent_runtime import RUN_SECONDS
+from ..capability_registry import REGISTRY, CapabilityError
+from . import approval, dsp, health, measure, measure_cal, measure_session, music, recovery, room, room_model
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
 
 LOG = logging.getLogger('garage_audio.ops_mcp')
 
-READ, LOCAL, WRITE, PLAYBACK, MEASURE, STOP = 'read', 'local', 'write', 'playback', 'measure', 'stop'
+READ, LOCAL, WRITE, PLAYBACK, MEASURE, STOP, DELEGATE = ACCESS_LEVELS = (
+    'read', 'local', 'write', 'playback', 'measure', 'stop', 'delegate')
+ACTING = (WRITE, PLAYBACK, MEASURE, STOP, DELEGATE)
 
 
 @dataclass(frozen=True)
@@ -93,6 +102,21 @@ PLAN = {'positions': {'type': 'integer', 'minimum': 4, 'maximum': 8},
         'ear_height_m': {'type': 'number', 'minimum': 0.3, 'maximum': 2.5},
         'listening_position': LISTEN, 'mic_orientation': {'type': 'string', 'enum': ['90', '0']}}
 
+def agent_ask(ctx, args):
+    """One request to the on-platform agent, which runs in the dashboard application."""
+    client = getattr(ctx.clients, 'worker', None)
+    if not ctx.config.worker_mode or client is None:
+        raise OpsError('worker_not_configured', 'agent_ask runs in the dashboard application: set worker.url and '
+                       'worker.token_file in the ops server configuration')
+    reply = client.envelope('agent_ask', args, timeout=RUN_SECONDS + 30)
+    if reply['ok']:
+        return reply['result']
+    error = reply.get('error') or {}
+    raise OpsError(error.get('code') or 'agent_failed', error.get('message') or 'the on-platform agent failed',
+                   requirements=error.get('requirements') or [], **(error.get('details') or {}))
+
+
+ASK = REGISTRY.get('agent_ask')
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
     Tool('get_status', READ, 'Overall stack status: owner recovery state (audio_recovery status), service-manager unit '
@@ -171,35 +195,31 @@ TOOLS = [
          'Worker mode: private_by_design; returns the worker status.',
          obj(), dsp.levels),
     Tool('dsp_set_main_volume', WRITE, 'LEGACY websocket path (refused in worker mode). Set CamillaDSP main volume '
-         'in dB (never above limits.volume_ceiling_db). Raising it needs a human "dsp" approval record; lowering '
-         'does not. Backs up first.', obj({'volume_db': {'type': 'number', 'minimum': -100, 'maximum': 0},
+         'in dB (never above limits.volume_ceiling_db). Backs up first.', obj({'volume_db': {'type': 'number', 'minimum': -100, 'maximum': 0},
                                           'reason': REASON}, ['volume_db']), dsp.set_main_volume),
     Tool('dsp_set_mute', WRITE, 'LEGACY websocket path (refused in worker mode). Mute or unmute CamillaDSP main '
-         'output. Muting needs allow_write only; unmuting also needs allow_playback and a human "dsp" approval '
-         'record (it can make sound). Backs up first.',
+         'output. Muting needs allow_write only; unmuting also needs allow_playback (it can make sound). '
+         'Backs up first.',
          obj({'muted': {'type': 'boolean'}, 'reason': REASON}, ['muted']), dsp.set_main_mute),
     Tool('dsp_confirm_change', WRITE, 'LEGACY websocket path. Keep the unconfirmed DSP configuration change(s). '
-         'Every dsp_*/room_apply_correction configuration write is a trial: without this call within '
-         'limits.confirm_seconds the configuration from before the first unconfirmed write is restored.',
+         'Only needed when the operator set require_approval: then every configuration write is a trial, and '
+         'without this call within limits.confirm_seconds the configuration from before it is restored.',
          obj(), dsp.confirm_change),
-    Tool('dsp_update_peq', WRITE, 'LEGACY websocket path (refused in worker mode; needs a human "dsp" approval '
-         'record). Change freq/Q/gain of a Biquad Peaking filter, or create one on a mapped channel. '
+    Tool('dsp_update_peq', WRITE, 'LEGACY websocket path (refused in worker mode). '
+         'Change freq/Q/gain of a Biquad Peaking filter, or create one on a mapped channel. Cut-only. '
          'Validated against hard and configured limits; backup first.',
          obj({'filter': {'type': 'string', 'pattern': r'^[A-Za-z0-9_-]{1,64}$'}, 'channel': CHANNEL,
               'freq': NUM, 'q': NUM, 'gain': NUM, 'reason': REASON}, ['filter']), dsp.update_peq),
-    Tool('dsp_set_channel_delay', WRITE, 'LEGACY websocket path (refused in worker mode; needs a human "dsp" '
-         'approval record). Set delay (ms) on left/right/sub via an ops_<channel>_delay filter. Backup first.',
+    Tool('dsp_set_channel_delay', WRITE, 'LEGACY websocket path (refused in worker mode). Set delay (ms) on left/right/sub via an ops_<channel>_delay filter. Backup first.',
          obj({'channel': CHANNEL, 'delay_ms': NUM, 'reason': REASON}, ['channel', 'delay_ms']), dsp.set_delay),
-    Tool('dsp_set_channel_gain', WRITE, 'LEGACY websocket path (refused in worker mode; needs a human "dsp" '
-         'approval record). Set level trim (dB) on left/right/sub via an ops_<channel>_gain filter. '
+    Tool('dsp_set_channel_gain', WRITE, 'LEGACY websocket path (refused in worker mode). Set level trim (dB) on left/right/sub via an ops_<channel>_gain filter. '
          'Backup first.', obj({'channel': CHANNEL, 'gain_db': NUM, 'reason': REASON}, ['channel', 'gain_db']),
          dsp.set_channel_gain),
     Tool('dsp_list_backups', READ, 'Automatic DSP backups (newest first).',
          obj({'limit': {'type': 'integer', 'minimum': 1, 'maximum': 200}}), dsp.list_backups),
-    Tool('dsp_restore_backup', WRITE, 'LEGACY websocket path (refused in worker mode; needs a human "dsp" approval '
-         'record). Restore a DSP backup. The restore is validated against limits and itself backed '
+    Tool('dsp_restore_backup', WRITE, 'LEGACY websocket path (refused in worker mode). Restore a DSP backup. The restore is validated against limits and itself backed '
          'up first; a backup with unbounded filters, processors or pipeline steps, or values outside '
-         'the hard caps, is refused. '
+         'the hard caps, or without the active protection limiter, is refused. '
          'restore_volume also restores main volume/mute (ceiling enforced; an unmuted '
          'backup is only unmuted when allow_playback is on).',
          obj({'backup_id': ID, 'restore_volume': {'type': 'boolean'}}, ['backup_id']), dsp.restore_backup),
@@ -233,27 +253,23 @@ TOOLS = [
          obj({'proposal_id': ID}, ['proposal_id']), room.preview_yaml),
     Tool('room_apply_correction', WRITE, 'Apply a stored proposal. Worker mode: sends the accepted configuration '
          'with this change to the device worker (propose, validate, apply). Cut-only; refused if the proposal '
-         'was fitted on a measurement taken with the correction active. Without a human approval it returns '
-         'status "awaiting_human_approval" with the worker proposal id, the diff and the exact '
-         'approve-audio-change command for the user; call it again after they ran it. On success the change is '
-         'a trial (trial_expires_in_seconds) that the worker reverts unless room_confirm_correction is called. '
-         'Apply, revert and trial expiry all stop playback; the user presses Play again. '
-         'Legacy mode: writes to CamillaDSP (needs a human "dsp" approval record; re-validated; backup first; '
-         'replaces earlier ops_rc_* filters for that channel; keep it with dsp_confirm_change).',
+         'was fitted on a measurement taken with the correction active. The change applies at once and stays; '
+         'room_revert_correction undoes it. Apply and revert stop playback; press Play again. '
+         'Legacy mode: writes to CamillaDSP (re-validated; backup first; replaces earlier ops_rc_* filters for '
+         'that channel). Only if the operator set require_approval: status "awaiting_human_approval" carries the '
+         'exact command for the user, call again after they ran it, and the change is a trial.',
          obj({'proposal_id': ID}, ['proposal_id']), room.apply),
     Tool('room_confirm_correction', WRITE, 'Worker mode: keep the configuration that is on trial '
-         '(audio.config.confirm). This is not an approval (a human approved the apply); it only stops the '
-         'automatic revert. Call it after listening / a verification sweep, with the user\'s agreement.',
+         '(audio.config.confirm). Only needed with require_approval; direct changes already stay. Call it after listening / a verification sweep, with the user\'s agreement.',
          obj({'proposal_id': WORKER_ID}, ['proposal_id']), room.confirm_correction),
     Tool('room_revert_correction', WRITE, 'Worker mode: return to the configuration before the last apply '
-         '(audio.config.revert), during the trial or once after a confirm. Needs no approval; playback is halted '
+         '(audio.config.revert), once after an apply. Playback is halted '
          'and the earlier configuration loads at the next Play.',
          obj({'proposal_id': WORKER_ID}, ['proposal_id']), room.revert_correction),
-    Tool('tuning_status', READ, 'What may be changed now and what waits for a human: mode (worker/legacy), whether '
-         'the root policy allows hardware apply and worker-run measurement, the active protection (limiter, '
-         'high-passes), the configuration trial and its remaining time, proposals awaiting human approval with '
-         'the exact approve-audio-change command, valid approval grants, and the running measurement. The '
-         'dashboard Tuning panel shows the same proposal ids to the human.', obj(), room.tuning_status),
+    Tool('tuning_status', READ, 'What may be changed now: mode (worker/legacy), whether DSP changes and measurement '
+         'are allowed, the owner policy, the active protection (limiter, high-passes), a configuration trial and '
+         'its remaining time, and the running measurement. With require_approval also the proposals awaiting '
+         'human approval with the exact command, and the valid approval grants.', obj(), room.tuning_status),
     # 6 Room model and measurement plan ---------------------------------------------
     Tool('room_profile_get', READ, 'The stored room profile (dimensions, speakers, listening positions, seating, '
          'obstacles, notes; metres) and which fields are still missing.', obj(), room_model.get_profile),
@@ -328,9 +344,8 @@ TOOLS = [
     Tool('measure_level_check', MEASURE, 'AUDIBLE: short test tones on one channel, starting gentle and rising in '
          'capped steps until the target SNR or the mic headroom is reached (never above the level cap). The '
          'confirmed level expires (limits.level_ttl_seconds) and is bound to the main volume, mute, routing, '
-         'capture device and calibration_id (default: the session\'s). Tell the user first. Consent is a '
-         'human approval record, not an argument: without one the call returns approval_required with the '
-         'approve-audio-change command for the user. A usb_calibrated microphone is refused with '
+         'capture device and calibration_id (default: the session\'s). Tell the user first. '
+         'With require_approval it returns approval_required with the command for the user. A usb_calibrated microphone is refused with '
          'calibration_required until the calibration file for the mic orientation in use is installed (see '
          'measure_calibration_status; a session started without one must be restarted with '
          'measure_session_start replace=true). With an SPL estimate the steps stop at measurement.mic.max_spl_db '
@@ -342,8 +357,8 @@ TOOLS = [
     Tool('measure_sweep', MEASURE, 'AUDIBLE: one log sweep on one channel through the stack (CamillaDSP limits '
          'apply), analysed (response, phase, group delay, arrival time, SNR, clipping, decay times, harmonic '
          'distortion), quality-checked and stored with REW-importable exports. '
-         'Level is limited to the level-check result. Tell the user first. Consent is a human '
-         'approval record, not an argument (approval_required names the command). Worker mode: the '
+         'Level is limited to the level-check result. Tell the user first. '
+         'With require_approval it returns approval_required with the command for the user. Worker mode: the '
          'device worker plays the sweep; bypass_correction=true (default) measures without the correction '
          'filters and is the only valid basis for a new correction, false measures the corrected system for '
          'verification. A usb_calibrated microphone is refused with calibration_required without the '
@@ -394,9 +409,22 @@ TOOLS = [
          measure_session.finish),
     Tool('measure_session_cancel', LOCAL, 'Cancel a session (aborts its running measurement; keeps stored '
          'measurements).', obj({'session_id': ID}, ['session_id']), measure_session.cancel),
+    # 9 Delegation -------------------------------------------------------------------
+    Tool(ASK.name, DELEGATE, ASK.full_description, ASK.input_schema, agent_ask),
 ]
 BY_NAME = {tool.name: tool for tool in TOOLS}
-assert len(BY_NAME) == len(TOOLS)
+TOOL_NAMES = tuple(BY_NAME)
+TOOL_COUNT = len(TOOLS)
+assert len(BY_NAME) == TOOL_COUNT
+# Tools of the canonical MCP server that do the same job under another name. Names and aliases that
+# the capability registry knows itself are found without an entry here.
+CANONICAL = {
+    'get_status': 'system_status', 'ma_play_media': 'playback_play', 'ma_get_queue': 'playback_queue_get',
+    'ma_set_volume': 'audio_volume_set', 'ma_set_mute': 'audio_mute_set', 'dsp_update_peq': 'dsp_eq_set',
+    'room_apply_correction': 'room_correction_apply', 'room_propose_peq': 'room_correction_propose',
+    'room_revert_correction': 'dsp_revert', 'tuning_status': 'dsp_status', 'measure_sweep': 'measurement_start',
+    'measure_status': 'measurement_status',
+}
 OPEN_WORLD = frozenset({'measure_calibration_fetch'})  # the only tool that talks to the internet
 
 
@@ -405,12 +433,31 @@ def enabled(config, tool):
         return True
     if tool.access == WRITE:
         return config.allow_write
+    if tool.access == DELEGATE:
+        return (config.allow_write and config.allow_playback and config.allow_measure
+                and not config.require_approval)
     if tool.access == MEASURE:
         return config.allow_write and config.allow_measure
     return config.allow_write and config.allow_playback
 
 
+def registry(config=None):
+    """The live tool list as data; ``enabled`` only with a configuration."""
+    out = []
+    for tool in TOOLS:
+        try:
+            canonical = REGISTRY.get(CANONICAL.get(tool.name, tool.name)).name
+        except CapabilityError:
+            canonical = None
+        item = {'name': tool.name, 'access': tool.access, 'canonical': canonical}
+        out.append(item if config is None else {**item, 'enabled': enabled(config, tool)})
+    return out
+
+
 def gate_message(tool):
+    if tool.access == DELEGATE:
+        return ('disabled: the on-platform agent can use every tool, so it needs allow_write, allow_playback and '
+                'allow_measure set to true and require_approval set to false in the ops server configuration')
     if tool.access == PLAYBACK:
         return 'disabled: needs allow_write=true and allow_playback=true in the ops server configuration'
     if tool.access == MEASURE:
@@ -424,7 +471,7 @@ def describe(config):
     for tool in TOOLS:
         on = enabled(config, tool)
         prefix = {READ: '[read-only] ', LOCAL: '[local state only] ', WRITE: '[WRITE] ', PLAYBACK: '[PLAYBACK] ',
-                  MEASURE: '[MEASURE] ', STOP: '[STOP] '}
+                  MEASURE: '[MEASURE] ', STOP: '[STOP] ', DELEGATE: '[DELEGATE] '}
         description = prefix[tool.access] + tool.description
         if not on:
             description += f' ({gate_message(tool)}; calls are refused server-side)'
@@ -432,7 +479,7 @@ def describe(config):
                     'access': tool.access, 'enabled': on,
                     # LOCAL tools write this server's state directory, so they are not read-only.
                     'annotations': {'readOnlyHint': tool.access == READ,
-                                    'destructiveHint': tool.access in (WRITE, PLAYBACK, MEASURE),
+                                    'destructiveHint': tool.access in (WRITE, PLAYBACK, MEASURE, DELEGATE),
                                     'idempotentHint': tool.access == READ,
                                     'openWorldHint': tool.name in OPEN_WORLD}})
     return out
@@ -453,12 +500,12 @@ def call(ctx, name, arguments):
     except OpsError as error:
         if error.code == 'busy':
             error.details.setdefault('hint', 'measure_abort')  # the way out of a stuck or unwanted measurement
-        if tool.access in (WRITE, PLAYBACK, MEASURE, STOP):
+        if tool.access in ACTING:
             LOG.info('write tool %s failed: %s', name, error.code)
         raise
     except Exception as error:  # never leak raw exception text to the agent
         LOG.exception('tool %s failed unexpectedly', name)
         raise OpsError('internal', f'{name} failed unexpectedly ({type(error).__name__}); see the server log') from None
-    if tool.access in (WRITE, PLAYBACK, MEASURE, STOP):
+    if tool.access in ACTING:
         LOG.info('write tool %s ok', name)
     return result

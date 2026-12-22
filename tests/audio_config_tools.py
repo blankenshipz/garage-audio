@@ -1,44 +1,52 @@
-"""Synthetic SDK adapter tests only; no provider clients or model calls."""
-import asyncio
-import json
-import unittest
+"""The agent's audio tools share the registry's schemas and dispatch. Scripted provider, no network."""
+import sys
 import tempfile
+import unittest
+from pathlib import Path
 from unittest.mock import patch
-from garage_audio.agent_runtime import configuration_tools, require_inference_authorization
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from garage_audio.agent_harness import AgentFailure
-from garage_audio.audio_config import OPERATION_SCHEMAS
+from garage_audio.agent_runtime import Call, Reply, Run, ToolLoop
+from garage_audio.application import Application
+from garage_audio.capability_registry import REGISTRY
+
+NAMES = ('audio_preset_list', 'audio_crossover_set', 'audio_sub_trim_set', 'dsp_status',
+         'dsp_eq_set', 'dsp_filters_apply', 'dsp_revert')
 
 
 class ToolsTests(unittest.TestCase):
     def test_exact_schemas_and_shared_dispatch(self):
-        class Application:
-            def execute(self, operation, args): return {'operation':operation,'args':args}
-        tools = configuration_tools(Application())
-        self.assertEqual(len(tools),7)  # get, propose, validate, apply, rollback, confirm, revert
-        for tool in tools:
-            operation=tool.name.replace('_','.',2)  # audio_config_get -> audio.config.get
-            self.assertEqual(tool.params_json_schema,OPERATION_SCHEMAS[operation])
-            args={} if operation.endswith('get') else {'proposal_id':'a'*64}
-            if operation.endswith('propose'): args={'configuration':{}}
-            result=json.loads(asyncio.run(tool.on_invoke_tool(None,json.dumps(args))))
-            self.assertEqual(result,{'operation':operation,'args':args})
+        offered = {tool['name']: tool['input_schema'] for tool in REGISTRY.anthropic_tools()}
+        for name in NAMES:
+            self.assertEqual(offered[name], REGISTRY.get(name).input_schema)
+            self.assertIs(offered[name]['additionalProperties'], False)
+        seen, replies = [], [Reply(calls=[Call('one', 'dsp_status', {})]), Reply(text='Done')]
 
-    def test_inference_stays_off(self):
-        with self.assertRaises(AgentFailure): require_inference_authorization()
+        def execute(operation, args):
+            seen.append((operation, args))
+            return {'ok': True, 'result': {}, 'error': None}
+        loop = ToolLoop(lambda items, final, run: replies.pop(0), execute, Run('session'))
+        self.assertEqual(loop([{'role': 'user', 'content': 'status'}]), 'Done')
+        self.assertEqual(seen, [('dsp_status', {})])
 
-    def test_run_enters_guarded_runner_outside_application_lock(self):
-        from garage_audio.application import Application
-        with tempfile.TemporaryDirectory(dir='/private/tmp/opencode') as root:
-            application=Application(root)
-            session=application.execute('agent.session.create',{})['result']
-            async def guarded(app,*args,**kwargs):
-                self.assertFalse(app.lock._is_owned())
-                raise AgentFailure('inference_disabled','Provider not authorized')
-            with patch('garage_audio.agent_runtime.run_configured',side_effect=guarded) as runner:
-                result=application.execute('agent.run',{'id':session['id'],'expected_version':session['version'],'message':'Inspect configuration'})
-            self.assertTrue(result['ok'],result)
-            self.assertEqual(result['result']['runner'],{'state':'inference_disabled','provider_called':False})
-            runner.assert_called_once()
+    def test_provider_runs_outside_the_application_lock(self):
+        with tempfile.TemporaryDirectory() as root:
+            application = Application(root)
+            environ = {'GARAGE_AGENT_API_KEY': 'sk-ant-synthetic-not-a-key'}
+            calls = []
+
+            def provider(items, final, run):
+                calls.append(application.lock._is_owned())
+                raise AgentFailure('agent_provider_error', 'Scripted failure')
+            harness = application.agent_harness
+            with patch.object(harness, 'environ', environ), \
+                    patch.object(harness, 'provider_factory', lambda *_args, **_kwargs: provider):
+                session = application.execute('agent.session.create', {})['result']
+                result = application.execute('agent.run', {'id': session['id'], 'expected_version': session['version'],
+                                                          'message': 'Inspect configuration'})
+            self.assertEqual(result['error']['code'], 'agent_provider_error', result)
+            self.assertEqual(calls, [False])
 
 
-if __name__=='__main__': unittest.main()
+if __name__ == '__main__':
+    unittest.main()

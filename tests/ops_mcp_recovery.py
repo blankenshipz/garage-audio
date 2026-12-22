@@ -66,6 +66,11 @@ class Recovery(unittest.TestCase):
         self.assertFalse(plan['allowed'])
         self.assertIn('once a lease is obtained. Restarting', plan['refusal_reasons'][0])
 
+    def test_waiting_for_device_allowed_with_a_note(self):
+        plan = recovery.plan(self.harness('waiting_for_device', active='active').ctx)
+        self.assertTrue(plan['allowed'])
+        self.assertIn('resumes by itself', ' '.join(plan['notes']))
+
     def test_starting_and_busy_unit_refused(self):
         for state, active in (('starting', 'active'), ('ready', 'activating'), ('ready', 'deactivating')):
             h = self.harness(state, active=active)

@@ -9,8 +9,11 @@ This websocket path is the LEGACY path (native installs without the device worke
 mode (``worker.url`` set) every write here is refused and the read tools report
 ``private_by_design``: the device worker is the only DSP writer (see room.py).
 
-Legacy consent and dead-man: every configuration write, unmute and volume increase needs a valid
-root-held ``dsp`` approval record (approval.py). A configuration write is a *trial*: it is noted
+A change applies at once and stays; ``dsp_restore_backup`` undoes it. EQ and channel gain are
+cut-only, and no write may remove or weaken an active protection limiter.
+
+With ``require_approval`` every configuration write, unmute and volume increase needs a valid
+root-held ``dsp`` approval record (approval.py), and a configuration write is a *trial*: it is noted
 in ``state_dir/pending-dsp.json`` and, unless ``dsp_confirm_change`` is called within
 ``limits.confirm_seconds``, the configuration from before the first unconfirmed write is restored
 (by a timer, by the next write, or at server start).
@@ -29,8 +32,8 @@ LOG = logging.getLogger('garage_audio.ops_mcp')
 NAME_PATTERN = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 OPS_PREFIX = 'ops_'
 PENDING_FILE = 'pending-dsp.json'
-WORKER_TOOLS = ('Use room_propose_peq / room_propose_alignment, then room_apply_correction (human-approved trial '
-                'with automatic revert), room_confirm_correction, room_revert_correction and tuning_status.')
+WORKER_TOOLS = ('Use room_propose_peq / room_propose_alignment, then room_apply_correction; '
+                'room_revert_correction undoes it and tuning_status shows the state.')
 PRIVATE_NOTE = ('Worker mode: the CamillaDSP websocket is private to the device worker by design, so there is no '
                 'live DSP readback here. The accepted configuration below is what the worker compiles at the '
                 'next Play.')
@@ -250,7 +253,7 @@ def confirm_change(ctx, _args=None):
     with ctx.exclusive():
         record = pending(ctx)
         if record is None:
-            raise OpsError('no_trial_pending', 'no unconfirmed DSP change is pending')
+            raise OpsError('no_trial_pending', 'no unconfirmed DSP change is pending; applied changes already stay')
         _clear_pending(ctx)
     return {'ok': True, 'confirmed': True, 'changes': record.get('changes'),
             'rollback': f"dsp_restore_backup with backup_id={record['backup_id']} returns to the state before"}
@@ -268,8 +271,8 @@ def trial_view(ctx):
 def apply_config(ctx, tool, reason, mutate, whole_config=False):
     """Backup-then-apply a config change built by ``mutate(config_copy)``.
 
-    Legacy path only. Needs a valid root-held ``dsp`` approval record and starts (or extends) the
-    dead-man trial.
+    Legacy path only. With ``require_approval`` it needs a valid root-held ``dsp`` approval record and
+    starts (or extends) the dead-man trial.
 
     ``whole_config=True`` is for writes that replace the configuration with one not
     derived from the live config (restore): every filter, processor, pipeline step and
@@ -300,6 +303,10 @@ def apply_config(ctx, tool, reason, mutate, whole_config=False):
         new = [p for p in after if p not in before or p.startswith(touched)]
         if new:
             raise SafetyError('change rejected: it would violate speaker-protection limits', violations=new)
+        unprotected = safety.lost_limiters(current, candidate)
+        if unprotected:
+            raise SafetyError('change rejected: it would remove or weaken the protection limiter',
+                              channels=unprotected)
         validation = 'ok'
         try:
             cam.validate_config(candidate)
@@ -314,15 +321,19 @@ def apply_config(ctx, tool, reason, mutate, whole_config=False):
         except OpsError as error:
             raise OpsError(error.code, error.message + f'; nothing applied, backup {backup_id} kept',
                            backup_id=backup_id, **error.details) from None
-        trial = _note_pending(ctx, backup_id, tool)
+        # A trial that is still open keeps its rules even if require_approval was switched off since.
+        trial = (_note_pending(ctx, backup_id, tool)
+                 if ctx.config.require_approval or pending(ctx) is not None else None)
         readback = _try(cam.get_config)
         verified = isinstance(readback, dict) and all(
             (readback.get('filters') or {}).get(name) == (candidate.get('filters') or {}).get(name) for name in changed)
         return {'ok': True, 'backup_id': backup_id,
-                'trial': {'confirm_within_seconds': ctx.config.policy.confirm_seconds,
-                          'restores_backup_id': trial['backup_id'],
-                          'next': 'dsp_confirm_change keeps this change; without it the configuration from '
-                                  'before the first unconfirmed change is restored automatically'}, 'changed_filters': changed, 'validation': validation,
+                'trial': None if trial is None else {
+                    'confirm_within_seconds': ctx.config.policy.confirm_seconds,
+                    'restores_backup_id': trial['backup_id'],
+                    'next': 'dsp_confirm_change keeps this change; without it the configuration from '
+                            'before the first unconfirmed change is restored automatically'},
+                'changed_filters': changed, 'validation': validation,
                 'readback_verified': verified, 'preexisting_limit_violations': sorted(before),
                 'rollback': f'dsp_restore_backup with backup_id={backup_id}'}
 
@@ -434,7 +445,7 @@ def set_main_volume(ctx, args):
     value = safety.check_volume(ctx.config.policy, args['volume_db'])
     now = _try(ctx.clients.camilla.get_volume)
     if not (type(now) in (int, float) and value <= now):
-        # Turning down is always allowed; turning up (or an unknown starting point) needs the human.
+        # With require_approval, turning up (or an unknown starting point) needs the human.
         approval.require_dsp(ctx, 'raising the DSP main volume')
     with ctx.exclusive():
         current = ctx.clients.camilla.get_config()

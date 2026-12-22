@@ -13,13 +13,14 @@ export class ApiError extends Error {
 }
 export class GarageAPI {
   constructor(fetcher = globalThis.fetch.bind(globalThis)) { this.fetcher = fetcher; this.csrf = null; }
-  async request(path, body, extraHeaders = {}) {
-    let response;
+  async open(path, body, extraHeaders = {}) {
     try {
-      response = await this.fetcher(path, {method:body === undefined ? 'GET' : 'POST', credentials:'same-origin',
+      return await this.fetcher(path, {method:body === undefined ? 'GET' : 'POST', credentials:'same-origin',
         cache:'no-store', headers:{'Content-Type':'application/json', ...(this.csrf ? {'X-CSRF-Token':this.csrf} : {}), ...extraHeaders},
         ...(body === undefined ? {} : {body:JSON.stringify(body)})});
     } catch { throw new ApiError({code:'connection_unavailable',message:'Cannot reach the private service.',requirements:['Check the SSH tunnel and dashboard service. No action is confirmed.']}); }
+  }
+  async unwrap(response) {
     let envelope;
     try { envelope = await response.json(); } catch { throw new ApiError({code:'invalid_response',message:'The service returned an unreadable response.'},response.status); }
     if (!response.ok || envelope.ok !== true) {
@@ -29,11 +30,48 @@ export class GarageAPI {
     }
     return envelope.result;
   }
+  async request(path, body, extraHeaders = {}) { return this.unwrap(await this.open(path,body,extraHeaders)); }
   async resume() { const result = await this.request('/api/session'); this.csrf = result.csrf; return result; }
   async login(token) { const result = await this.request('/api/login',{token}); this.csrf = result.csrf; return result; }
   async logout() { await this.request('/api/logout',{}); this.csrf = null; }
   status() { return this.request('/api/status'); }
   operation(operation, args = {}) { return this.request('/api/operations',{operation,args}); }
+  // Sends one chat message and calls onEvent({type, ...}) for each live event. Resolves with the
+  // updated conversation. A failed run rejects with an ApiError whose session is that conversation.
+  async chat(args, onEvent = () => {}) {
+    const response = await this.open('/api/chat/stream',args);
+    if (response.status === 404) return this.operation('agent.run',args); // a server without streaming
+    if (!response.headers?.get?.('Content-Type')?.includes('text/event-stream')) return this.unwrap(response);
+    let session = null, failure = null;
+    const parser = new EventParser(event => {
+      if (event.type === 'done') session = event.session;
+      else if (event.type === 'error') { failure = new ApiError(event.error,response.status); failure.session = event.session || null; }
+      onEvent(event);
+    });
+    try {
+      if (response.body?.getReader) {
+        const reader = response.body.getReader(), decoder = new TextDecoder();
+        for (let part = await reader.read(); !part.done; part = await reader.read()) parser.push(decoder.decode(part.value,{stream:true}));
+      } else parser.push(await response.text());
+    } catch { /* reported below unless the last event had arrived */ }
+    if (failure) throw failure;
+    if (session) return session;
+    // The message was accepted, so it must not be sent again.
+    throw new ApiError({code:'stream_interrupted',message:'The live connection ended early. The agent may still be working.'},response.status);
+  }
+}
+// Server-sent events of our own server: "event:" and one "data:" JSON line per frame, ":" comments.
+export class EventParser {
+  constructor(onEvent) { this.onEvent = onEvent; this.buffer = ''; }
+  push(text) {
+    const frames = (this.buffer + text).split('\n\n');
+    this.buffer = frames.pop();
+    for (const frame of frames) {
+      const field = name => frame.split('\n').find(line => line.startsWith(name))?.slice(name.length).trim();
+      const type = field('event:'), data = field('data:');
+      if (type && data) this.onEvent({...JSON.parse(data),type});
+    }
+  }
 }
 export function validateFile(file) {
   if (!file || file.size > MAX_TEXT) throw new ApiError({code:'file_limit',message:'Select a UTF-8 text file no larger than 256 KiB.'});

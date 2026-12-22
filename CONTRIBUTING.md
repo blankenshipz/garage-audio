@@ -60,7 +60,7 @@ a browser against a real dashboard. `python3 -m unittest discover -s tests -p '*
 ### The safe set
 
 ```sh
-python3 scripts/run-synthetic-tests            # 23 standard-library test files
+python3 scripts/run-synthetic-tests            # the standard-library test files
 python3 scripts/run-synthetic-tests --web      # plus node --test web/tests/*.test.js
 python3 scripts/run-synthetic-tests --list     # show the list
 python3 scripts/run-synthetic-tests ops_mcp_room.py --verbose   # one file
@@ -95,8 +95,8 @@ unshare -rn sh -c 'ip link set lo up; PYTHONPATH=. exec python3 -B tests/audio_r
 | Kind | Examples | Needs |
 |---|---|---|
 | Standard library only | everything in `scripts/run-synthetic-tests --list` | Python 3.13 |
-| Pinned dependencies | `application.py`, `remote_mcp.py`, `remote_oauth.py`, `mcp_client.py`, `ops_mcp_http.py`, most `measurement_*.py` and `room_*.py` | `pip install -r requirements.lock` |
-| `numpy` | `ops_mcp_measure_engine.py`, `ops_mcp_measure_safety.py`, `ops_mcp_measure_session.py`, `ops_mcp_measure_calibration.py`, `test_active_control.py` | the `measurement` extra |
+| Pinned dependencies | `application.py`, `remote_mcp.py`, `remote_oauth.py`, `mcp_client.py`, `ops_mcp_http.py`, the MCP SDK part of `unified_mcp.py`, most `measurement_*.py` and `room_*.py` | `pip install -r requirements.lock` |
+| `numpy` | `ops_mcp_measure_engine.py`, most of `ops_mcp_measure_metrics.py`, `ops_mcp_measure_safety.py`, `ops_mcp_measure_session.py`, `ops_mcp_measure_calibration.py`, `test_active_control.py` | the `measurement` extra |
 | A CamillaDSP binary, Docker or root | `measurement_camilla.py`, `audio_config_render.py`, `spotify_socket_guard.py`, `policy_namespace.py`, `run_audio_container_file.py`, `audio_container_journey.py` | varies; read the file first |
 | **Live checks against a real audio host** | `audio_network.py`, `run_spotify_protocol.py`, `audio_receiver_metadata.py`, `connect_installed_readback.py`, `spotify_socket_soloist.py`, the seven `tests/*.cjs` browser tests | an installation, and specific environment variables |
 | Not reviewed; treat as live | `audio_network_live.py`, `audio_boot_live.py`, `native.py` | read them before running anything |

@@ -17,6 +17,7 @@ import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
+from garage_audio.capability_registry import READ, REGISTRY
 from garage_audio.remote_mcp import GrantVerifier, create_app, projection
 from garage_audio.application import Application
 from unittest.mock import patch
@@ -77,8 +78,10 @@ class Connector(unittest.IsolatedAsyncioTestCase):
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 tools = await session.list_tools()
+                # A garage:read token gets the sanitized status tools and the registry's read tools.
                 self.assertEqual({t.name for t in tools.tools},
-                                 {'garage_status', 'garage_capabilities', 'garage_diagnostics'})
+                                 {'garage_status', 'garage_capabilities', 'garage_diagnostics'}
+                                 | {s.name for s in REGISTRY if s.access_level == READ})
                 for name in ('garage_status', 'garage_capabilities', 'garage_diagnostics'):
                     result = await session.call_tool(name, {})
                     text = result.model_dump_json()
@@ -160,6 +163,7 @@ class Connector(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(self.token not in result.text, 'credential found in response')
             for change in ({'expires_at':int(time.time())-1}, {'not_before':int(time.time())+60},
                            {'audience':'https://wrong.example/mcp'}, {'scopes':['garage:write']},
+                           {'scopes':['garage:control']}, {'scopes':['garage:read','garage:write']}, {'scopes':'garage:read'},
                            {'revoked':True}):
                 self.write(**change)
                 result = await client.post(self.url, headers=self.headers(), json={})

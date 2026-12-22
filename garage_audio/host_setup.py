@@ -170,9 +170,10 @@ def fill_env(text, defaults, answers):
     return text
 
 
-def compose_variables(source):
-    """Names compose.dashboard.yaml interpolates, in order."""
-    return list(dict.fromkeys(re.findall(r'\$\{([A-Z][A-Z0-9_]*)', (source / DASHBOARD_COMPOSE).read_text())))
+def compose_variables(source, optional=False):
+    """Names compose.dashboard.yaml interpolates, in order: those it requires, or those with a default."""
+    found = re.findall(r'\$\{([A-Z][A-Z0-9_]*)(:?-)?', (source / DASHBOARD_COMPOSE).read_text())
+    return list(dict.fromkeys(name for name, default in found if bool(default) == optional))
 
 
 def placeholders(value):
@@ -236,6 +237,9 @@ def dashboard_plan(source, defaults, answers):
     for name in compose_variables(source):
         # Left commented out, Compose stops and names the variable.
         lines.append(f'{name}={values[name]}' if name in values else f'# {name}=')
+    lines += ['# Optional: Music Assistant control and the on-platform agent (docs/agent-sdk.md). Prefer the',
+              '# key file agent-token over a key here; with a key, keep this file private (mode 600).']
+    lines += [f'# {name}=' for name in compose_variables(source, optional=True)]
     review = lan_review(DASHBOARD_ENV, answers)
     review += [{'file': DASHBOARD_ENV, 'key': name, 'why': 'not set yet; the "image" commands below append it'
                 if name == 'DASHBOARD_IMAGE' else 'not set yet'}

@@ -1070,7 +1070,7 @@ class Gating(NoSockets):
         off = self.harness(site=site, allow_write=False)
         self.refused('write_disabled', self.fetch, off)
         self.assertEqual(site.calls, [])
-        on = self.harness(site=site, allow_write=True)
+        on = self.harness(overrides={'allow_measure': False}, site=site)
         self.assertFalse(on.config.allow_measure)
         self.assertEqual(list(self.fetch(on)['activated']), ['90'])
 

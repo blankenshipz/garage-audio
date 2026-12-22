@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from garage_audio import measurement_stimulus as stimulus
+from garage_audio.ops_mcp import measure
 from garage_audio.ops_mcp import measure_math as mm
 from garage_audio.ops_mcp.measure_io import WorkerCapture
 
@@ -205,21 +206,21 @@ class WorkerRoomCapture(WorkerCapture):
         proc.returncode = proc.returncode if proc.returncode is not None else -15
 
 
-def worker_harness(fakes, testcase, room=None, worker=None, measurement=None, **top):
+def worker_harness(fakes, testcase, room=None, worker=None, measurement=None, direct=False, **top):
     """A worker-mode fakes.Harness: FakeWorker behind the worker client, the simulated room as the
-    microphone, the real WorkerCapture sequence in between."""
+    microphone, the real WorkerCapture sequence in between. ``direct``: without ``require_approval``."""
     m = {'capture_channels': 1, 'mic_channel': 0, 'sweep_seconds': 2.0,
          'record_argv': ['simulated-recorder', '{file}'], **(measurement or {})}
     worker = worker if worker is not None else fakes.FakeWorker()
     h = fakes.Harness(testcase, {'allow_write': True, 'allow_measure': True, 'measurement': m, **top},
-                      worker=worker, approvals=())
+                      worker=worker, approvals=None if direct else ())
     h.recovery_state('ready')
     for player in h.ma.players:
         player['state'] = 'idle'
     h.room = room if room is not None else default_room()
     h.events = []
-    h.ctx.measure_capture_factory = lambda program, bypass: WorkerRoomCapture(h.room, worker, program, bypass,
-                                                                               events=h.events)
+    h.ctx.measure_capture_factory = lambda program, bypass: WorkerRoomCapture(
+        h.room, worker, program, bypass, events=h.events, start_operation=measure.worker_start(h.ctx))
     return h
 
 

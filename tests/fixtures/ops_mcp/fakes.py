@@ -12,6 +12,7 @@ from garage_audio.ops_mcp.config import DEFAULT, Config, _merge
 from garage_audio.ops_mcp.context import Context
 from garage_audio.ops_mcp.errors import OpsError
 
+READ_ONLY = {'allow_write': False, 'allow_playback': False, 'allow_measure': False}
 TOKEN = 'synthetic-test-token-' + 'x' * 32
 
 
@@ -196,7 +197,8 @@ class FakeWorker:
     Keeps the worker's rules that matter to the ops server (real ``audio_config.validate_spec`` and
     ``measurement_stimulus.validate_program``; policy switch, per-proposal approval, trial, one
     measurement at a time) and refuses with the reason codes of ``audio_public.REJECTION_REASONS``.
-    A "human approval" is ``approve(worker_proposal_id)`` / ``measure_grant = True``.
+    A "human approval" is ``approve(worker_proposal_id)`` / ``measure_grant = True``; the ``*_direct``
+    operations need none and are refused only by an owner policy file (``policy_status``, switches).
     """
 
     def __init__(self, mode='hardware', configuration=None):
@@ -217,6 +219,8 @@ class FakeWorker:
         self.last = {'state': 'idle', 'run_id': None, 'reason': None, 'clipped': False}
         self.programs, self.bypass, self.calls = [], [], []
         self.runs = 0
+        self.asked = []
+        self.agent_reply = {'ok': True, 'error': None, 'result': {'session_id': 'a' * 32, 'reply': 'Done.'}}
 
     def approve(self, proposal_id):
         self.approved.add(proposal_id)
@@ -247,6 +251,12 @@ class FakeWorker:
         if self.trial is not None:
             self._revert()
 
+    def envelope(self, operation, args=None, timeout=None):
+        """The dashboard's own reply; only the on-platform agent is asked this way."""
+        assert operation == 'agent_ask' and timeout > 60, (operation, timeout)
+        self.asked.append(args)
+        return copy.deepcopy(self.agent_reply)
+
     def call(self, operation, args=None):
         args = args or {}
         self.calls.append(operation)
@@ -270,7 +280,8 @@ class FakeWorker:
                                                  'base_revision': self.revision, 'diff': diff})
             return {'proposal_id': identity, 'base_revision': self.revision, 'configuration': spec, 'diff': diff,
                     'validated': self.proposals[identity]['validated']}
-        if operation in ('audio.config.validate', 'audio.config.apply'):
+        if operation in ('audio.config.validate', 'audio.config.apply', 'audio.config.apply_direct'):
+            direct = operation == 'audio.config.apply_direct'
             record = self.proposals.get(args['proposal_id'])
             if record is None:
                 self._refuse(operation, 'unknown_proposal')
@@ -282,13 +293,13 @@ class FakeWorker:
             if self.mode == 'hardware':
                 if self.policy_status == 'invalid':
                     self._refuse(operation, 'tuning_policy_invalid')
-                if not self.hardware_apply:
+                if not self.hardware_apply and not (direct and self.policy_status == 'absent'):
                     self._refuse(operation, 'hardware_apply_disabled')
             if not record['validated']:
                 self._refuse(operation, 'not_validated')
             if self.trial is not None:
                 self._refuse(operation, 'trial_pending')
-            if self.mode == 'hardware':
+            if self.mode == 'hardware' and not direct:
                 if args['proposal_id'] not in self.approved:
                     self._refuse(operation, 'approval_required')
                 self.approved.discard(args['proposal_id'])   # an approval is used once
@@ -320,10 +331,11 @@ class FakeWorker:
             if self.run is not None:
                 self._end('aborted', 'measurement_aborted', False)
             return dict(self.last)
-        if operation == 'audio.measure.start':
-            if self.mode == 'hardware' and not self.measurement:
+        if operation in ('audio.measure.start', 'audio.measure.start_direct'):
+            direct = operation == 'audio.measure.start_direct'
+            if self.mode == 'hardware' and not self.measurement and not (direct and self.policy_status == 'absent'):
                 self._refuse(operation, 'measurement_disabled')
-            if self.mode == 'hardware' and not self.measure_grant:
+            if self.mode == 'hardware' and not direct and not self.measure_grant:
                 self._refuse(operation, 'approval_required')
             try:
                 program = stimulus.validate_program(args['program'], self.measure_cap)
@@ -361,13 +373,15 @@ class FakeWorker:
 class Harness:
     """Temporary state dir + status root, config from a dict, fakes wired into a Context.
 
-    ``approvals`` lists the human approval records present at the start (legacy mode needs
-    ``measure`` for audible measurement and ``dsp`` for DSP writes); pass ``()`` for none.
+    The configuration is the shipped default: changes apply directly. Pass ``overrides=READ_ONLY``
+    for a server with every switch off. ``approvals`` switches ``require_approval`` on and lists the
+    human approval records present at the start (legacy mode then needs ``measure`` for audible
+    measurement and ``dsp`` for DSP writes); pass ``()`` for none.
     ``worker`` (a FakeWorker) switches the configuration to worker mode.
     """
 
     def __init__(self, testcase, overrides=None, system=None, ma=None, camilla=None, worker=None,
-                 approvals=('measure', 'dsp')):
+                 approvals=None):
         temp = tempfile.TemporaryDirectory()
         testcase.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -382,6 +396,8 @@ class Harness:
                 'camilladsp': {'channels': {'left': 0, 'right': 1, 'sub': 2}}}
         if worker is not None:
             data['worker'] = {'url': 'http://127.0.0.1:8098', 'token_file': str(self.root / 'dashboard-token')}
+        if approvals is not None:
+            data['require_approval'] = True
         for key, value in (overrides or {}).items():
             if isinstance(value, dict) and isinstance(data.get(key), dict):
                 data[key] = {**data[key], **value}
@@ -397,7 +413,7 @@ class Harness:
                                                 worker=worker), self.clock)
         # The records are root-owned on a real host; tests own their temporary directory.
         self.ctx.approvals_owner_uid = os.getuid()
-        for action in approvals:
+        for action in approvals or ():
             self.approve(action)
 
     def approve(self, action, minutes=20, now=None, **fields):

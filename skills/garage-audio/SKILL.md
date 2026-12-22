@@ -1,84 +1,83 @@
 ---
 name: garage-audio
-description: Inspect, diagnose and work with a Garage Audio installation (Spotify Connect receiver, Music Assistant, CamillaDSP, rooms, listening profiles, measurements, DSP proposals, room correction with human approval) through its MCP servers. Use when asked why the speakers are silent or missing from Spotify, about audio status, rooms, profiles, measurements, calibration or tuning.
+description: Control, inspect and diagnose a Garage Audio installation (playback, volume, EQ, crossover, rooms, listening profiles, measurement, room correction, recovery) through its MCP server. Use when asked to play, stop or adjust the sound, why the speakers are silent or missing from Spotify, about audio status, rooms, profiles, measurements, calibration or tuning.
 ---
 
 # Garage Audio (MCP)
 
-The MCP server is SDK stdio over SSH: `sh <repo>/scripts/dashboard-mcp` runs
+There is one MCP server for the whole system. Over stdio: `sh <repo>/scripts/dashboard-mcp` runs
 `ssh -T $GARAGE_HOST docker exec -i garage-audio-dashboard python -m garage_audio.mcp_server`.
-Set `GARAGE_HOST=user@audio-host` for your server. The full contract is `docs/agents.md`.
+Set `GARAGE_HOST=user@audio-host` for your server. Over HTTP it is `http://127.0.0.1:8770/mcp` with a
+bearer token. Setup and every tool: `docs/guides/mcp.md`.
 Never put the dashboard token in client config, prompts or evidence.
 
 ## Start every session the same way
 
-1. Call `garage_status`, then `garage_capabilities`. Capabilities lists every operation with its
-   exact `input_schema`; use only advertised operations and those schemas. Rediscover after any
-   reconnect or update.
-2. Prefer the dedicated tools (`room_*`, `listening_profile_*`, `calibration_*`, `measurement_*`).
-   Use `garage_operation` only for operations without a dedicated tool.
+1. Call `system_status` (or `health_check` when something is wrong). Use only listed tools with
+   their exact `inputSchema`. List again after a reconnect or update.
+2. Prefer the primary tools. Tools whose description starts with "Legacy" are for older clients;
+   use the tool they name.
 3. Responses are `{"ok", "result", "error"}`; `ok: false` is a failure even though the MCP call
    succeeded. Act on `error.requirements`. On `version_conflict`, reread and replan; never
    overwrite newer state.
 
+## You can just make changes
+
+Do what the user asked: play, stop, volume, EQ, crossover, presets, measurement, correction,
+recovery. Changes apply directly, with no approval or confirmation step. Then report the readback.
+
+- A DSP change stops playback and takes effect at the next Play. Tell the user. `dsp_revert`
+  undoes it.
+- Measurement signals are audible. Say so before you start one.
+- `agent_ask` hands a request in plain words to the on-platform agent, which has the same tools.
+  It needs an AI provider (`docs/agent-sdk.md`); on `agent_not_configured` use the tools yourself.
+- No primary tool changes the speaker layout, the outputs or a tweeter high-pass.
+- `playback_stop` always works, also without Music Assistant.
+
 ## Hard boundaries (do not work around)
 
-- **Never start sound.** `playback_play` / `playback_play_url` require independent human
-  attended authority; a refusal is expected, not a bug. Never self-attest consent, invent
-  approval strings or replay old grants.
-- On `human_approval_required`, stop and tell the user which physical or human action is needed.
-- `dsp.mute` and `audio.readback.state` describe software state only. Never claim the room is
-  silent or audible from them; `physical_verified: false` means exactly that.
-- Proposals (`profile_edit`, `calibration_propose`, correction prepare) are not apply authority.
-  Keep measured and synthetic data labelled; a predicted curve is not an improvement until
+- Speaker-safety limits are fixed: cut-only EQ, the limiter always on, measurement at -12 dBFS or
+  lower, playback stops after 4 hours. A value outside them is refused. Do not look for another
+  way to reach it.
+- If the owner's tuning policy switches changes or measurements off, say so and stop. Only the
+  owner can change that file.
+- Software state is not evidence about the room. Never claim that it is silent or audible;
+  `physical_verified: false` means exactly that.
+- Keep measured and synthetic data labelled; a predicted curve is not an improvement until
   re-measured.
-- **You cannot approve a hardware change or a measurement, and must not try.** Approval is a
-  short-lived record that a human writes as root in a host shell
-  (`sudo scripts/approve-audio-change ...`). Never run that command, never ask for sudo, never
-  write to the approvals directory or the tuning policy. See "Tuning the speakers" below.
 - There is no shell tool through MCP by design. Do not ask for one.
 
 ## Tuning the speakers (measure, correct, verify)
 
-Tuning uses the separate **ops MCP server** (`python -m garage_audio.ops_mcp`, tools `measure_*`,
-`room_*`, `tuning_status`; `docs/ops-mcp.md`). On the Docker stack it runs in worker mode: the
-device worker is the only thing that plays a measurement signal or changes the DSP graph, and it
-decides from two root-owned inputs that no tool argument can change:
-
-- the tuning policy `/etc/garage-audio/tuning/tuning.json` (switches `hardware_apply` and
-  `measurement`, the trial window, the measurement level cap, the protection settings);
-- approval records written by a human with `sudo scripts/approve-audio-change`.
+Guided measurement with a microphone on the audio host uses the **ops MCP server**
+(`python -m garage_audio.ops_mcp`, tools `measure_*`, `room_*`, `tuning_status`;
+`docs/ops-mcp.md`). On the Docker stack it runs in worker mode: the device worker plays the
+signal and changes the DSP graph.
 
 Order of work:
 
-1. `tuning_status` first. It reports the mode, whether the policy allows apply and measurement,
-   the active protection, a pending trial and what waits for a human. If a switch is off, say so
-   and stop: only the owner can change the policy.
+1. `tuning_status` first. It reports the mode, whether changes and measurements are allowed, the
+   active protection and any pending trial.
 2. Microphone: `measure_status` shows `measurement.mic`. A `usb_calibrated` mic (UMIK style) needs
    the per-serial calibration file for the orientation in use; import **both** the 0-degree and
    the 90-degree file (`measure_import_calibration` or `measure_calibration_fetch`). Without it
    `measure_level_check` / `measure_sweep` refuse with `calibration_required`. SPL numbers are
    estimates (`spl_basis: nominal_unverified`), never a calibrated sound level.
-3. Audible steps (`measure_level_check`, `measure_sweep`) return `approval_required` until the
-   human ran `sudo scripts/approve-audio-change measure` on the host. Show the exact command the
-   tool returned, say what will be heard, and wait. Music must be stopped first (Stop on the
-   dashboard); a human pressing Play always ends a measurement.
+3. Before `measure_level_check` and `measure_sweep`, tell the user what they will hear. Music must
+   be stopped first; a human pressing Play always ends a measurement.
 4. Fit only on sweeps taken with `bypass_correction=true` (the default). `room_propose_peq` is
    cut-only on the worker path: at most 6 filters per channel, gain -12 to 0 dB, no boost.
-5. `room_apply_correction` returns `awaiting_human_approval` with a 64-hex worker proposal id, the
-   diff and the approve command. The human compares that id with the one on the dashboard
-   **Tuning** panel (not with what you say), runs the command from the root-owned release copy,
-   and you call the tool again.
-6. After the apply the change is a **trial**: playback was stopped, the user presses Play again,
-   you verify with `measure_sweep bypass_correction=false`. Then `room_confirm_correction` with
-   the user's agreement, or `room_revert_correction`. Without a confirm the worker reverts by
-   itself when the window ends (and stops playback again). Confirm is not an approval; it only
-   keeps a change a human already approved.
+5. `room_apply_correction` applies the proposal and it stays. Playback was stopped, so the user
+   presses Play again. Verify with `measure_sweep bypass_correction=false`. If it is worse, call
+   `room_revert_correction`.
+6. If a tool answers `approval_required` or `awaiting_human_approval`, the operator turned
+   `require_approval` on. Show the user the exact command and wait. Never run
+   `scripts/approve-audio-change` yourself, and never write to the approvals directory or the
+   tuning policy.
 
 The protection limiter is always the last stage on every routed output and is a clipper, not a
 look-ahead limiter. The 4-hour play cap is unchanged by any of this. On a legacy native install
-(no `worker.url`) the `dsp_*` websocket tools apply instead, each write needs a human `dsp`
-record and must be kept with `dsp_confirm_change`.
+(no `worker.url`) the `dsp_*` websocket tools apply instead; `dsp_restore_backup` undoes a write.
 
 ## "The speakers are missing from Spotify" runbook
 
@@ -97,6 +96,12 @@ dns-sd -B _spotify-connect._tcp local.   # macOS; avahi-browse -r _spotify-conne
   (see `docs/audio-recovery.md`). `/var/lib/garage-audio-network/recovery-state.json` holds the
   last owner result; `python3 -B -m garage_audio.audio_recovery status` summarizes it read-only
   (state, last guard failure such as `guard_heartbeat_stall`, heartbeat age, restart guidance).
+- `waiting_for_dhcp`: the DHCP lease was lost or cannot be obtained. The owner retries after 5,
+  30, 60, 120, then every 300 s, with no count limit, and recovers by itself. **Do not restart
+  it**: `recovery_run` is refused, and a restart would fall back to the three bounded retries.
+  Have the user check the router and the network link.
+- `waiting_for_device`: the audio interface is unplugged or off. Same delays, also without a
+  limit. Ask the user to switch it on; a restart only saves the wait after that.
 - Starting or restarting the owner is hardware mode, and the provider may resume audibly. Tell
   the user before doing it, unless they have already accepted that risk for routine recovery.
 - `driver-failure.json` with `"recovery": "terminal"` and a permission or ownership error: do not

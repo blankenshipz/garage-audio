@@ -1,9 +1,10 @@
-"""Ops MCP on the worker path, and real human approval in place of ``user_confirmed``.
+"""Ops MCP on the worker path: direct changes, and the optional real human approval.
 
 Synthetic only: a fake device worker (tests/fixtures/ops_mcp/fakes.py:FakeWorker) stands behind the
 worker client, a fake HTTP opener behind ``WorkerClient``, and a simulated room replaces the
 microphone. Nothing here opens a socket, a sound device or a real approvals directory.
 """
+import copy
 import importlib.util
 import io
 import json
@@ -52,9 +53,10 @@ def refused(testcase, h, tool, code, **args):
     return caught.exception
 
 
-def worker_harness(testcase, worker=None, **overrides):
+def worker_harness(testcase, worker=None, direct=False, **overrides):
+    """Worker mode with ``require_approval``, or the default direct mode."""
     return fakes.Harness(testcase, {'allow_write': True, **overrides}, worker=worker or fakes.FakeWorker(),
-                         approvals=())
+                         approvals=None if direct else ())
 
 
 def stored_measurement(h, channel='left', points=None, worker='current', **extra):
@@ -446,11 +448,40 @@ class ApplyFlow(unittest.TestCase):
         proposed = self.proposal(h)
         error = refused(self, h, 'room_apply_correction', 'hardware_apply_disabled',
                         proposal_id=proposed['proposal_id'])
-        self.assertIn('"hardware_apply": true', error.message)
+        self.assertIn('"hardware_apply": false', error.message)
         self.assertFalse(call(h, 'tuning_status')['hardware_apply_available'])
         worker.reachable = False
         refused(self, h, 'room_apply_correction', 'worker_unavailable', proposal_id=proposed['proposal_id'])
         refused(self, h, 'tuning_status', 'worker_unavailable')
+
+    def test_direct_apply_needs_no_approval_and_can_be_reverted(self):
+        worker = fakes.FakeWorker()
+        worker.hardware_apply, worker.policy_status = False, 'absent'   # the shipped state: no owner policy file
+        h = worker_harness(self, worker, direct=True)
+        before = copy.deepcopy(worker.configuration)
+        applied = call(h, 'room_apply_correction', proposal_id=self.proposal(h)['proposal_id'])
+        self.assertEqual((applied['status'], applied['trial_expires_in_seconds']), ('applied', None))
+        self.assertIn('audio.config.apply_direct', worker.calls)
+        self.assertNotIn('audio.config.apply', worker.calls)
+        self.assertTrue(all(f['gain'] <= 0 for f in worker.configuration['correction']['left']))
+        status = call(h, 'tuning_status')
+        self.assertEqual((status['approval_requirement'], status['dsp_write_allowed'], status['measurement_allowed'],
+                          status['trial']), ('none', True, True, None))
+        refused(self, h, 'room_confirm_correction', 'no_trial_pending', proposal_id=applied['worker_proposal_id'])
+        reverted = call(h, 'room_revert_correction', proposal_id=applied['worker_proposal_id'])
+        self.assertNotIn('approval', reverted['note'])
+        self.assertEqual(worker.configuration, before)
+
+    def test_owner_policy_file_still_blocks_direct_changes(self):
+        for state, hardware_apply in (('present', False), ('invalid', True)):
+            worker = fakes.FakeWorker()
+            worker.policy_status, worker.hardware_apply = state, hardware_apply
+            h = worker_harness(self, worker, direct=True)
+            with self.subTest(state):
+                refused(self, h, 'room_apply_correction', 'hardware_apply_disabled',
+                        proposal_id=self.proposal(h)['proposal_id'])
+                self.assertFalse(call(h, 'tuning_status')['dsp_write_allowed'])
+                self.assertEqual(worker.revision, 1)
 
     def test_file_mode_worker_applies_without_trial(self):
         worker = fakes.FakeWorker(mode='file')
@@ -610,7 +641,7 @@ class Capture(unittest.TestCase):
         capture = StubCapture(self.worker, self.events)
         outcome, record = capture.run(self.h.root)
         self.assertEqual(outcome['status'], 'ok')
-        self.assertEqual(self.events, ['recorder_start', 'audio.measure.start', 'audio.measure.status',
+        self.assertEqual(self.events, ['recorder_start', 'audio.measure.start_direct', 'audio.measure.status',
                                        'audio.measure.status', 'audio.measure.status', 'recorder_stop'])
         self.assertEqual(outcome['worker'], {'run_id': '0' * 31 + '1', 'config_revision': 1, 'correction': 'none',
                                              'program_sha256': measurement_stimulus.program_sha256(
@@ -637,7 +668,7 @@ class Capture(unittest.TestCase):
 
     def test_refusals_start_nothing_and_name_the_way_forward(self):
         self.worker.measure_grant = False
-        capture = StubCapture(self.worker, self.events)
+        capture = StubCapture(self.worker, self.events, start_operation='audio.measure.start')
         with self.assertRaises(OpsError) as caught:
             capture.run(self.h.root)
         self.assertEqual(caught.exception.code, 'approval_required')
@@ -667,7 +698,7 @@ class Capture(unittest.TestCase):
         self.addCleanup(setattr, measure_io, 'WORKER_INTERVAL_WAIT_S', original)
         outcome, _record = StubCapture(self.worker, self.events).run(self.h.root)
         self.assertEqual(outcome['status'], 'ok')
-        self.assertEqual(self.events.count('audio.measure.start'), 3)
+        self.assertEqual(self.events.count('audio.measure.start_direct'), 3)
 
     def test_abort_stops_the_worker_run_and_discards(self):
         self.worker.polls_running = 10 ** 6
@@ -797,7 +828,18 @@ class Measurement(unittest.TestCase):
         refused(self, stereo, 'measure_sweep', 'invalid_argument', channel='sum')
         self.assertEqual(stereo.worker.programs, [])
 
-    def test_consent_is_the_workers_grant_not_an_argument(self):
+    def test_direct_measurement_needs_no_grant_and_keeps_the_level_cap(self):
+        h = self.harness(direct=True)
+        h.worker.measure_grant, h.worker.measurement, h.worker.policy_status = False, False, 'absent'
+        self.assertEqual(call(h, 'measure_sweep', channel='left', sweep_seconds=1.5)['channel'], 'left')
+        self.assertIn('audio.measure.start_direct', h.worker.calls)
+        self.assertNotIn('audio.measure.start', h.worker.calls)
+        refused(self, h, 'measure_sweep', 'safety_limit', channel='left', level_dbfs=-11.0)
+        self.assertEqual(len(h.worker.programs), 1)
+        h.worker.policy_status = 'present'                         # the owner switched measurement off
+        refused(self, h, 'measure_sweep', 'measurement_disabled', channel='left')
+
+    def test_required_consent_is_the_workers_grant_not_an_argument(self):
         h = self.harness()
         for tool in ('measure_sweep', 'measure_level_check'):
             refused(self, h, tool, 'invalid_argument', channel='left', user_confirmed=True)

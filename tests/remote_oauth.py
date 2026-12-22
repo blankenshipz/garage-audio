@@ -42,7 +42,10 @@ class OAuthResource(unittest.IsolatedAsyncioTestCase):
 
     async def test_signed_claim_denials_and_policy(self):
         token = self.token()
-        self.assertIsNotNone(await self.verifier.verify_token(token))
+        self.assertEqual((await self.verifier.verify_token(token)).scopes, ['garage:read'])
+        both = await self.verifier.verify_token(self.token(scope='openid garage:control garage:read'))
+        self.assertEqual(both.scopes, ['garage:read', 'garage:control'])
+        self.assertIsNone(await self.verifier.verify_token(self.token(scope='garage:control')))
         for changes in ({'iss':'https://wrong.example/'}, {'aud':'https://wrong.example/mcp'},
                         {'exp':int(time.time())-1}, {'nbf':int(time.time())+60},
                         {'scope':'garage:write'}, {'azp':'unapproved'}, {'iat':int(time.time())+60}):

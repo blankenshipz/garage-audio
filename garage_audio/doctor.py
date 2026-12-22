@@ -509,30 +509,44 @@ def check_music_assistant(host, options):
 
 
 def check_agent_provider(host, options):
-    """Metadata only, with the rules of setup.reference_status (which needs jsonschema to import)."""
+    """The configuration as agent_runtime resolves it. A key file is examined, never read; nothing is contacted."""
+    from . import agent_runtime
     identifier, docs = 'agent-provider', 'docs/agent-sdk.md'
-    disabled = 'The on-platform agent is disabled in this release, so no model provider is called.'
-    path = host.environ.get('GARAGE_AGENT_TOKEN_FILE')
-    if not path:
-        return result(identifier, SKIP, 'no agent credential configured (agent disabled by design)', disabled,
-                      'Nothing to do. To use an agent, connect your own over MCP (docs/agents.md).', docs,
-                      configured=False, inference_enabled=False)
+    environ, path = dict(host.environ), (host.environ.get('GARAGE_AGENT_TOKEN_FILE') or '').strip()
+    unread = False
+    environ.pop('GARAGE_AGENT_TOKEN_FILE', None)
+    if path and not environ.get('GARAGE_AGENT_API_KEY', '').strip():
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            pass  # counts as unset; Compose always names the file
+        except OSError:
+            return result(identifier, SKIP, 'the agent key file cannot be examined', 'This account may not see it.',
+                          'Run this as the account that owns the file.', docs, configured=True)
+        else:
+            if not (stat.S_ISREG(info.st_mode) and info.st_uid == host.euid() and not info.st_mode & 0o077
+                    and 8 <= info.st_size <= 4097):
+                return result(identifier, WARN, 'GARAGE_AGENT_TOKEN_FILE does not name a usable key file',
+                              'It must be a private regular file owned by this account, 8 to 4097 bytes.',
+                              'Unset the variable, or run chmod 600 on the right file.', docs, configured=True)
+            unread, environ['GARAGE_AGENT_API_KEY'] = True, 'x' * 8  # stands in for the key that is not read
+    wanted = any(environ.get(name, '').strip() for name in (
+        'GARAGE_AGENT_PROVIDER', 'GARAGE_AGENT_BASE_URL', 'GARAGE_AGENT_API_KEY', *agent_runtime.VENDOR_KEYS.values()))
+    if not wanted:
+        return result(identifier, SKIP, 'no agent provider configured in this environment',
+                      'The on-platform agent is optional and off until a provider is set.',
+                      'To use it, see docs/agent-sdk.md. Your own agent can connect over MCP instead (docs/guides/mcp.md).',
+                      docs, configured=False)
     try:
-        info = os.lstat(path)
-        valid = (stat.S_ISREG(info.st_mode) and info.st_uid == host.euid() and not info.st_mode & 0o077
-                 and info.st_nlink == 1 and 24 <= info.st_size <= 4097)
-    except PermissionError:
-        return result(identifier, SKIP, 'the agent credential file cannot be examined', 'This account may not see it. ' + disabled,
-                      'Run this as the account that owns the file.', docs, configured=True, inference_enabled=False)
-    except OSError:
-        valid = False
-    if not valid:
-        return result(identifier, WARN, 'GARAGE_AGENT_TOKEN_FILE does not name a usable credential file',
-                      'It must be a private regular file owned by this account, 24 to 4097 bytes. ' + disabled,
-                      'Unset the variable, or run chmod 600 on the right file.', docs,
-                      configured=True, inference_enabled=False)
-    return result(identifier, PASS, 'agent credential file present; agent disabled by design', docs=docs,
-                  configured=True, inference_enabled=False)
+        settings = agent_runtime.resolve(environ)
+    except agent_runtime.AgentFailure as error:
+        return result(identifier, WARN, 'the agent provider configuration cannot be used', error.message + '.',
+                      '; '.join(error.requirements) + '.', docs, configured=True)
+    # Without an explicit provider the kind of key decides, and the file was not read.
+    known = not unread or environ.get('GARAGE_AGENT_PROVIDER', '').strip() or environ.get('GARAGE_AGENT_BASE_URL', '').strip()
+    provider = settings.provider if known else 'chosen by the key'
+    return result(identifier, PASS, f'agent provider configured ({provider}); not contacted', docs=docs,
+                  configured=True, provider=provider)
 
 
 def _mcp_endpoints(host):

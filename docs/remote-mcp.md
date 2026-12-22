@@ -1,4 +1,27 @@
-# Remote read-only MCP connector (source only, unactivated)
+# Remote MCP connector (source only, unactivated)
+
+**Current contract (supersedes the read-only wording below).** The connector offers the tools
+of the [Garage Audio MCP server](guides/mcp.md), generated from the same registry, as far as
+the token allows:
+
+| Token scopes | Tools |
+|---|---|
+| `garage:read` | `garage_status`, `garage_capabilities`, `garage_diagnostics` and the reading tools |
+| `garage:read` and `garage:control` | Those three and every registry tool; changes apply directly |
+| `garage:control` alone, or any other scope | Refused (`401`) |
+
+* Tokens issued earlier with `garage:read` stay read-only. Control needs a new grant.
+* `GARAGE_REMOTE_READ_ONLY=true`, or `create_app(..., read_only=True)`, offers the reading
+  tools only, whatever the token says.
+* The three `garage_*` tools return a fixed, sanitized projection. **The registry tools return
+  what the dashboard returns**, for example room names, notes and bounded log lines. Give a
+  token only to a client that may see that.
+* The speaker-safety limits, including the 4-hour play cap, apply as everywhere else.
+* A refused change answers `read_only_operation_denied`. The audit row has the tool name and
+  the result (`ok`, `failed` or `denied`), never arguments.
+
+The rest of this page is the record of the first, read-only version. Its installation, token
+and audit rules still apply.
 
 **OAuth correction:** the authentication/installation sections below describe the
 historical custom-bearer candidate, not a ChatGPT-compatible setup. Current OAuth

@@ -10,9 +10,9 @@ test('a session is view-only unless the server says can_mutate true',()=>{
   for(const session of [{},{can_mutate:'true'},{role:'automation'}])assert.equal(sessionAccess(session).level,'viewer');
   assert.equal(sessionAccess(null).level,'locked');
 });
-test('chat is offered only for an explicit inference_enabled true',()=>{
-  assert.equal(chatAvailable({agent:{inference_enabled:true}}),true);
-  for(const status of [null,{},{agent:{inference_enabled:false}},{agent:{inference_enabled:'yes'}}])assert.equal(chatAvailable(status),false);
+test('chat is offered when the server reports an agent, configured or not',()=>{
+  for(const inference_enabled of [true,false])assert.equal(chatAvailable({agent:{inference_enabled}}),true);
+  for(const status of [null,{},{agent:{}},{agent:{inference_enabled:'yes'}}])assert.equal(chatAvailable(status),false);
   assert.match(html,/href="#connect" id="nav-chat" hidden/);
 });
 test('throttled login says to wait, with the server delay when given',async()=>{

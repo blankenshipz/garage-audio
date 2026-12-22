@@ -252,6 +252,14 @@ class DashboardTests(Case):
         self.assertIn('DASHBOARD_IMAGE', names)
         self.assertEqual(set(host_setup.env_values(env)), names - {'DASHBOARD_IMAGE'})
         self.assertIn('\n# DASHBOARD_IMAGE=\n', env)
+        # Variables with a default are offered, never set and never listed as something to do.
+        optional = host_setup.compose_variables(ROOT, optional=True)
+        self.assertIn('GARAGE_AGENT_PROVIDER', optional)
+        self.assertFalse(names & set(optional))
+        steps = (self.output / 'DASHBOARD-NEXT-STEPS.md').read_text()
+        for name in optional:
+            self.assertIn(f'\n# {name}=\n', env)
+            self.assertNotIn(name, steps)
 
     def test_compose_file_has_only_the_dashboard_and_no_device(self):
         text = '\n'.join(line.split('#')[0] for line in (ROOT / 'compose.dashboard.yaml').read_text().splitlines())

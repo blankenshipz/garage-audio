@@ -19,16 +19,17 @@ main volume, mute, routing, capture device and calibration it was made with; sig
 the sub or on any sub-only output are band-limited; sweep length and total
 audible time are bounded and enforced by a watchdog; one measurement runs at a time
 (thread lock + state-dir flock); ``measure_abort`` stops only the children this server
-started. All of it needs allow_write AND allow_measure.
+started. All of it needs allow_write AND allow_measure (both on by default).
 
-Consent is a root-held approval record written by a human (``scripts/approve-audio-change measure``),
-never a tool argument. Legacy mode: this server requires a valid record before anything audible.
+No approval is needed. With ``require_approval`` set, every audible step also needs a root-held
+record written by a human (``scripts/approve-audio-change measure``), never a tool argument.
 
 Worker mode (``worker.url`` set)
 --------------------------------
 The device worker is the only process that opens the DAC, so it plays the signal: this server sends
-a short *program* (sweep/tone segments, numbers only) with ``audio.measure.start`` and only records
-the microphone. The worker checks the root policy and the approval record, renders the stimulus into
+a short *program* (sweep/tone segments, numbers only) with ``audio.measure.start_direct`` (with
+``require_approval``: ``audio.measure.start``) and only records the microphone. The worker checks the
+owner policy, the level cap and any required approval record, renders the stimulus into
 its three logical inputs (left, right, sub) ahead of the production crossover, protection and limiter,
 and reports the configuration revision and whether the correction filters were active or bypassed.
 There is no CamillaDSP websocket probe, no player argv and no loopback in this mode.
@@ -243,8 +244,14 @@ def _capture(ctx, program=None, bypass_correction=True):
     if ctx.config.worker_mode:
         return WorkerCapture(lambda operation, arguments: approval.call(ctx, operation, arguments),
                              m['record_argv'], program, bypass_correction,
-                             not_before=runtime(ctx).worker_not_before)
+                             not_before=runtime(ctx).worker_not_before,
+                             start_operation=worker_start(ctx))
     return ProcessCapture(m['play_argv'], m['record_argv'])
+
+
+def worker_start(ctx):
+    """The worker operation that starts a run: the direct one unless the operator requires approval."""
+    return 'audio.measure.start' if ctx.config.require_approval else 'audio.measure.start_direct'
 
 
 def _rew_backend(ctx):
@@ -312,11 +319,11 @@ def _preflight(ctx, channel, audible=True):
         if code != 0:
             raise OpsError('sink_unavailable', 'the configured sink probe (measurement.sink_check_argv) failed: the '
                            'stack sink is not available, so there is nothing safe to play into', exit_status=code)
-    # Legacy consent, checked last so a configuration problem is not hidden behind a request to the human:
+    # require_approval, checked last so a configuration problem is not hidden behind a request to the human:
     # a root-held record, never a tool argument. Its level cap applies on top of the configured one.
     grant = approval.require_measure(ctx)
-    stack['approval'] = 'root-held-record'
-    stack['level_cap_dbfs'] = float(grant['max_level_dbfs'])
+    stack['approval'] = 'not-required' if grant is None else 'root-held-record'
+    stack['level_cap_dbfs'] = audio_tuning.MEASUREMENT_HARD_CAP_DBFS if grant is None else float(grant['max_level_dbfs'])
     return mm, stack, notes
 
 
@@ -1481,10 +1488,10 @@ def status(ctx, _args):
     return {'allow_write': ctx.config.allow_write, 'allow_measure': ctx.config.allow_measure,
             'extra': extra_status(), 'backend': m['backend'], 'capture': m['capture'],
             'mode': 'worker' if ctx.config.worker_mode else 'legacy',
-            'consent': ('the device worker requires a root-held measure approval record and the root policy switch'
-                        if ctx.config.worker_mode else
-                        'this server requires a root-held measure approval record') + '; a human runs: '
-                       + approval.command('measure'),
+            'require_approval': ctx.config.require_approval,
+            'consent': ('a root-held measure approval record is required; a human runs: ' + approval.command('measure')
+                        if ctx.config.require_approval else
+                        'no approval record is needed; tell the user before audible steps'),
             'player_configured': bool(m['play_argv']), 'recorder_configured': bool(m['record_argv']),
             'mic': mic_status(ctx), 'capture_channels': m['capture_channels'], 'mic_channel': m['mic_channel'],
             'channels': sorted(m['channel_map']), 'loopback': m['loopback'], 'timing_reference': m['timing_reference'],

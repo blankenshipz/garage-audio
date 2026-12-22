@@ -1,5 +1,29 @@
 # MCP agent access
 
+## Current contract
+
+Connect to **one MCP server**, `python -m garage_audio.mcp_server`: over stdio with
+`sh /absolute/path/to/garage-audio/scripts/dashboard-mcp`, or over HTTP at
+`http://127.0.0.1:8770/mcp` with a bearer token. [Connecting MCP clients](guides/mcp.md) has
+the setup and every tool.
+
+1. Call `system_status` or `health_check`. Use listed tools with their exact schemas.
+2. Do what the user asked. **Changes apply directly**; there is no approval or confirmation
+   step. Report the readback, not the request.
+3. After a DSP change tell the user to press Play again. `dsp_revert` undoes the last one.
+4. Before a measurement, tell the user that it is audible.
+5. `ok: false` is a failure: act on `error.requirements`. On `version_conflict`, read again and
+   reapply; never overwrite newer state.
+6. Fixed limits, which no tool can raise: cut-only EQ, the limiter always on, measurement at
+   −12 dBFS or lower, and playback stops after 4 hours.
+7. Never put a token in a prompt, a tool argument or evidence. Never claim an acoustic result
+   that was not measured.
+
+**The rest of this page is the older contract** of the dashboard operations, which the legacy
+tool names and `garage_operation` still use. Its statements that an agent cannot start sound,
+or needs an approval, describe those operations and not the registry tools. For example,
+`playback_play_url` stays locked, while `playback_play` works.
+
 ## Start here: onboarding and current deployment boundary
 
 Set `GARAGE_HOST=operator@audio-host` for a different server; keep the SSH identity
@@ -48,7 +72,7 @@ authority is established. FILE correction acceptance never starts sound.
 Ordinary Spotify listening is not an expiring measurement session: provider setup
 and secure keys are one-time human-owned onboarding, while bounded sound/test
 grants are separate. Test cancellation/expiry must not disable everyday playback.
-Stop/pause and status remain useful without inference; model inference is disabled.
+Stop/pause and status never depend on the on-platform agent.
 No raw DSP proxy, arbitrary shell tool or new public listener is introduced.
 
 Use the supported MCP SDK stdio server through authenticated SSH; no additional
@@ -276,22 +300,11 @@ On `version_conflict`, reload and reconcile the user's edit; never overwrite bli
 Archives retain private state. Uploads discard originals/EXIF and invalidate map
 confirmation. No filesystem paths, external photo URLs or raw commands are accepted.
 
-The official OpenAI Agents SDK harness is a separately documented application
-component in [SDK configuration](agent-sdk.md). **This release makes no model or
-vision calls, even with ambient API credentials.** No fake chat is presented.
-Local scripted-model SDK tests are isolated unit proof, not live LLM acceptance.
-MCP remains agent-neutral and usable independently with local/manual room flows.
-Included ChatGPT coding quota is not an application API billing credential.
-SDK local-session operations are available through `garage_operation` using the
-exact `agent.*` schemas in [SDK configuration](agent-sdk.md). `agent.run` records
-the user's local message and an honest disabled-state result, never an assistant
-answer. Strict `agent.config.get/set` now saves bounded provider/model configuration
-with a fixed server-owned credential reference, but cannot enable inference;
-key/path/URL/enable fields are rejected. `agent.session.list` supports reconnect.
-`setup.status` and `setup.config.get/set` expose structured prerequisites and the
-app display name without credential values or new sound authority. Status/capabilities
-include `result.agent` with SDK/version, disabled inference/tracing/photo sharing
-and manual/MCP availability. There are no new approval or sound tools.
+The dashboard also has its own agent; see [the on-platform agent](agent-sdk.md). It is on
+once an AI provider key or a local OpenAI-compatible server is configured. MCP works without
+it. Through `garage_operation`, `agent_ask` hands a request to that agent, and `agent.run` with
+the other `agent.*` operations gives access to saved conversations. `agent.status` says whether
+it is ready and what is missing. No operation accepts or returns a key.
 
 ## Legacy safe operations
 

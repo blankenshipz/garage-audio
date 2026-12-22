@@ -1,5 +1,11 @@
 # OAuth MCP integration — source only, unactivated
 
+**Scopes.** The metadata advertises `garage:read` and `garage:control` (only `garage:read` when
+`GARAGE_REMOTE_READ_ONLY=true`). A token needs both to change anything; see
+[remote MCP](remote-mcp.md). Where the steps below say to expose or grant only `garage:read`,
+that gives a read-only client. Add `garage:control` in the issuer only for people and clients
+that may control the system.
+
 This supersedes the custom-bearer authentication proposal at `7fbcfb6`.
 OpenAI's [authentication contract](https://developers.openai.com/plugins/build/auth)
 requires OAuth 2.1 and does not support customer-supplied API keys. The prior

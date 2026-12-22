@@ -36,6 +36,10 @@ TESTS = (
     'host_config_pins.py',
     'hardware_profiles.py',
     'audio_tuning.py',
+    'capability_registry.py',
+    'unified_mcp.py',
+    'agent_harness.py',
+    'agent_runtime.py',
     'measurement_stimulus.py',
     'audio_measure.py',
     'dashboard_packaging.py',
@@ -48,6 +52,7 @@ TESTS = (
     'ops_mcp_music.py',
     'ops_mcp_room.py',
     'ops_mcp_worker.py',
+    'ops_mcp_measure_metrics.py',  # most of it is skipped without numpy; CI also runs it with numpy
     'cli_doctor.py',
     'cli_init.py',
 )

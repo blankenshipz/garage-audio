@@ -71,14 +71,14 @@ class Gate(unittest.TestCase):
         self.assertTrue(listed['measure_abort']['description'].startswith('[STOP] '))
         self.assertTrue(listed['measure_sweep']['enabled'])
 
-    def test_measure_default_off(self):
-        self.assertFalse(DEFAULT['allow_measure'])
+    def test_measure_default_on_with_the_hard_level_cap(self):
+        self.assertTrue(DEFAULT['allow_measure'])
+        self.assertEqual(safety.MEASURE_HARD['sweep_level_max_dbfs'], -12.0)
         self.assertEqual(DEFAULT['measurement']['backend'], 'builtin')
 
     @unittest.skipIf(sim is None, 'numpy (measurement extra) not installed')
     def test_audible_steps_need_a_human_approval_record_not_an_argument(self):
-        h = sim.harness(fakes, self)
-        h.revoke()
+        h = sim.harness(fakes, self, require_approval=True)
         for name in ('measure_level_check', 'measure_sweep'):
             # The agent cannot assert consent: the old argument is not even part of the schema.
             with self.subTest(tool=name, case='argument'), self.assertRaises(OpsError) as caught:
@@ -104,10 +104,19 @@ class Gate(unittest.TestCase):
         tools.call(h.ctx, 'measure_noise_check', {})
 
     @unittest.skipIf(sim is None, 'numpy (measurement extra) not installed')
+    def test_direct_measurement_needs_no_record_and_keeps_the_level_cap(self):
+        h = sim.harness(fakes, self, measurement={'limits': {'sweep_level_max_dbfs': -12.0}})
+        self.assertEqual(tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'sweep_seconds': 1.5})['channel'], 'left')
+        self.assertEqual(len(h.room.played), 1)
+        with self.assertRaises(OpsError) as caught:
+            tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'level_dbfs': -11.0})
+        self.assertEqual(caught.exception.code, 'safety_limit')
+        self.assertEqual(len(h.room.played), 1)
+
+    @unittest.skipIf(sim is None, 'numpy (measurement extra) not installed')
     def test_approval_level_cap_applies_on_top_of_the_configured_cap(self):
         h = sim.harness(fakes, self, room=sim.default_room(noise_dbfs=-40.0),
-                        measurement={'limits': {'sweep_level_max_dbfs': -12.0}})
-        h.revoke()
+                        measurement={'limits': {'sweep_level_max_dbfs': -12.0}}, require_approval=True)
         h.approve('measure', max_level_dbfs=-30.0)
         result = tools.call(h.ctx, 'measure_level_check', {'channel': 'left'})
         self.assertLessEqual(max(s['level_dbfs'] for s in result['steps']), -30.0)

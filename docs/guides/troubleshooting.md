@@ -751,7 +751,7 @@ the current flags.
 | `[read-only]`, `[local state only]`, `[STOP]` | Nothing |
 | `[WRITE]` | `allow_write` |
 | `[PLAYBACK]` | `allow_write` and `allow_playback` |
-| `[MEASURE]` | `allow_write` and `allow_measure`. Audible steps also need a human `measure` approval record |
+| `[MEASURE]` | `allow_write` and `allow_measure`. With `require_approval`, audible steps also need a human `measure` approval record |
 
 Turn a flag on deliberately, in the configuration file or with
 `GARAGE_OPS_MCP_ALLOW_WRITE` and friends, after reading the

@@ -21,9 +21,73 @@ before its next redeploy (see "Breaking" below). Some scripts and Compose files 
 require variables that used to have the author's values as defaults; see "Changed".
 
 Also in this release: **agent tuning on the Docker stack**. An agent can run measurement
-sweeps and apply a cut-only correction through the device worker, gated by a root-owned
-policy and a human approval record, with an automatic revert. All of it is tested with
-fakes only and has not been run on real hardware. It is off until the owner turns it on.
+sweeps and apply a cut-only correction through the device worker, inside fixed
+speaker-safety limits. It applies changes directly; the owner can switch that off in a
+root-owned policy or require a human approval record. All of it is tested with fakes only
+and has not been run on real hardware.
+
+### Added: shared agent tools with direct control
+
+- One tool registry (`garage_audio/capability_registry.py`) generates the MCP tools, the
+  OpenAI and Anthropic function schemas, the system prompt summary and the dashboard
+  operations, so they cannot drift apart. See [agent tools](docs/agent-tools.md).
+- The tools control playback through Music Assistant, and volume, EQ, crossover, sub trim,
+  presets, measurement and room correction through the device worker.
+- **Direct apply without an approval record.** The new worker operations
+  `audio.config.apply_direct` and `audio.measure.start_direct` need no root-written record
+  and no confirmation. With no tuning policy file they are allowed. A policy file that says
+  `hardware_apply: false` or `measurement: false`, or that is unusable, still refuses them.
+  The cut-only limits, the limiter, the -12 dBFS measurement ceiling and the 4-hour play cap
+  are unchanged. The older approval-gated operations are unchanged too.
+- Tested with fakes only; not run on real hardware.
+
+### Changed: one MCP server with direct control
+
+- **`python -m garage_audio.mcp_server` is the single MCP server.** It offers every registry
+  tool, including `agent_ask`. It speaks stdio (`scripts/dashboard-mcp`, unchanged) and now also
+  Streamable HTTP: `--transport http`, `http://127.0.0.1:8770/mcp`, bearer token required. See
+  [connecting MCP clients](docs/guides/mcp.md).
+- The earlier dashboard tool names still work and are listed as "Legacy" after the registry
+  tools. A failed call now also sets the MCP `isError` flag. `playback_play` without `player_id`
+  now plays; it used to be locked.
+- **Breaking: the ops MCP server applies changes directly by default.** `allow_write`,
+  `allow_playback` and `allow_measure` now default to `true`, and no approval record is needed.
+  **A configuration file that leaves these keys out becomes writable on upgrade**: set them to
+  `false` for a read-only server. `require_approval: true` brings back the approval records and
+  the automatic revert.
+- Ops MCP limits: without `require_approval`, EQ and channel gain are cut-only. A write that would
+  remove or weaken the limiter is refused. The hard cap for measurement signals is now −12 dBFS
+  (was −6); a configuration with a higher `sweep_level_max_dbfs` no longer starts. The 4-hour
+  play cap is unchanged.
+- The remote connector offers the registry tools too. Tokens with only `garage:read` stay
+  read-only; changes need `garage:control` as well. `GARAGE_REMOTE_READ_ONLY=true` offers reads
+  only.
+- Tested with fakes and synthetic services only; not run on real hardware.
+
+### Added: a working on-platform agent
+
+- The Chat page now runs an agent that controls the system with the shared tools and applies
+  changes directly. It works with Anthropic, OpenAI, or a local OpenAI-compatible server, and
+  is off until one is configured. See [the on-platform agent](docs/agent-sdk.md).
+- Replies stream with live tool activity (`POST /api/chat/stream`), conversations keep their
+  history across turns and restarts, and a run can be cancelled. `agent_ask` runs the same agent.
+- The disabled OpenAI Agents SDK scaffold is gone. `openai-agents` is still in the requirements
+  but nothing imports it.
+- `agent.session.list` no longer includes the messages; read one with `agent.session.get`.
+- Tested with scripted loopback providers only, not with a real model.
+- `garage-audio doctor` checks the agent provider configuration. It never reads a key file and
+  does not contact the provider.
+
+### Agent tools and speaker topologies
+
+- `audio_preset_apply` and the EQ tools use the shared converter (`garage_audio/dsp_model.py`).
+  Presets with a different level or delay per main speaker now apply. A preset keeps the active
+  headroom and sets levels with per-speaker trims.
+- The EQ, sub trim and crossover tools also edit role-based configurations. No agent tool changes
+  the layout, the outputs or a bi-amp tweeter high-pass.
+- `dsp_status` reports `reset_reason`. `recovery_status` counts `waiting_for_device` as a state
+  that recovers by itself.
+- The converter accepts output numbers above 12, for the wider devices a version 2 policy allows.
 
 ### Speaker topologies
 
@@ -44,6 +108,9 @@ fakes only and has not been run on real hardware. It is off until the owner turn
 - Integers beyond the floating-point range are refused like any other out-of-range value.
 
 ### Breaking: ops MCP consent and the websocket path
+
+The approval records and trials below now apply only with `require_approval: true`; see "one MCP
+server with direct control" above.
 
 - **The `user_confirmed` argument is removed** from every ops MCP tool that had it
   (measurement and room-correction apply). Passing it is now a schema error. It was a

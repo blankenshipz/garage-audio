@@ -558,8 +558,12 @@ itself headed "procedure not yet release-verified".
 ## 10. Agent tuning (optional)
 
 **[UNVERIFIED]** Nothing in this step has been run on real hardware. Skip it if you only
-want to listen: without it the stack plays music as before, an agent can still read
-status and prepare proposals, and every hardware apply and measurement is refused.
+want to listen; the stack plays music as before.
+
+> **Without a tuning policy file, connected agents can change the DSP and play measurement
+> signals directly**, inside the fixed limits. To forbid that, install the policy of step 10b
+> with `hardware_apply` and `measurement` set to `false`. The approval steps below apply only
+> when the ops server has `require_approval: true`.
 
 This step lets an agent, through the ops MCP server, play measurement sweeps and apply a
 cut-only correction. The device worker enforces it from two root-owned places, which it

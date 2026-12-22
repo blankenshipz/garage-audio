@@ -1,4 +1,14 @@
-"""Opt-in read-only Streamable HTTP MCP. No deployment or credential provisioning."""
+"""Opt-in Streamable HTTP MCP for a hosted client. No deployment or credential provisioning.
+
+The tools are the registry tools of the canonical server (``mcp_server``), plus three sanitized
+status tools that older connectors use. What a token may do follows from its scopes:
+
+* ``garage:read``: the status tools and every registry tool with access level ``read``;
+* ``garage:read`` and ``garage:control``: every registry tool, applied directly.
+
+``create_app(..., read_only=True)`` offers the read tools only, whatever the token says. A token
+issued as ``garage:read`` before full control existed therefore stays read-only.
+"""
 import hashlib
 import json
 import logging
@@ -13,18 +23,26 @@ from urllib.parse import urlsplit
 
 from mcp.server.auth.middleware.bearer_auth import BearerAuthBackend, RequireAuthMiddleware
 from mcp.server.auth.provider import AccessToken
-from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.middleware.authentication import AuthenticationMiddleware
 
-from .mcp_server import Adapter
+from .capability_registry import READ, REGISTRY
+from .mcp_server import INSTRUCTIONS, MAX_REQUEST_BODY, SAFETY_TEXT, Adapter, Tools, failure, fast_mcp
 
 SCOPE = 'garage:read'
+CONTROL_SCOPE = 'garage:control'
+READ_REQUEST_BODY = 16384
 TOOLS = ('garage_status', 'garage_capabilities', 'garage_diagnostics')
 READINESS = ('standby', 'network_unavailable', 'observation_unavailable',
              'receiver_unavailable', 'awaiting_source', 'waiting_for_play', 'playing', 'paused', 'measuring')
 audit = logging.getLogger('garage.remote.audit')
 request_audit = ContextVar('remote_request_audit', default=None)
+
+
+def accepted_scopes(scopes):
+    """The scopes of a token this server knows, or None. ``garage:control`` alone is not enough."""
+    known = [s for s in (SCOPE, CONTROL_SCOPE) if s in scopes]
+    return known if SCOPE in known else None
 
 
 def audit_operation(operation, result):
@@ -67,12 +85,13 @@ class GrantVerifier:
             now = time.time()
             if (set(grant) != {'sha256', 'client_id', 'audience', 'scopes', 'not_before', 'expires_at', 'revoked'}
                     or not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', grant['client_id'])
-                    or grant['audience'] != self.audience or grant['scopes'] != [SCOPE]
+                    or grant['audience'] != self.audience or not isinstance(grant['scopes'], list)
+                    or accepted_scopes(grant['scopes']) != grant['scopes']
                     or grant['revoked'] is not False
                     or type(grant['not_before']) is not int or type(grant['expires_at']) is not int
                     or not grant['not_before'] <= now < grant['expires_at']):
                 return None
-            return AccessToken(token=token, client_id=grant['client_id'], scopes=[SCOPE],
+            return AccessToken(token=token, client_id=grant['client_id'], scopes=grant['scopes'],
                                expires_at=grant['expires_at'], resource=self.audience)
         except Exception:
             return None  # No credential/path/parser details in responses or logs.
@@ -97,15 +116,6 @@ def projection(response):
                          ('readiness', READINESS)]:
         output[key] = readback.get(key) if readback.get(key) in allowed else 'unknown'
     return {'ok': True, 'result': output, 'error': None}
-
-
-class ReadOnlyMCP(FastMCP):
-    async def call_tool(self, name, arguments):
-        if name not in TOOLS or arguments != {}:
-            audit_operation('denied', 'denied')
-            return {'ok': False, 'error': {'code': 'read_only_operation_denied'}}
-        audit_operation(name, 'started')
-        return await super().call_tool(name, arguments)
 
 
 class Audit:
@@ -141,11 +151,19 @@ class HTTPRequireAuth(RequireAuthMiddleware):
         if (scope['type'] == 'http' and scope['method'] == 'GET'
                 and scope['path'] == '/.well-known/oauth-protected-resource'):
             return await self.app(scope, receive, send)
+        context = request_audit.get()
+        if context is not None and 'auth' in scope:
+            context['control'] = CONTROL_SCOPE in scope['auth'].scopes
         return await super().__call__(scope, receive, send)
 
 
+def may_control():
+    """Does the token of this request carry the control scope? No request, no control."""
+    return (request_audit.get() or {}).get('control') is True
+
+
 def create_app(*, audience, grant_file=None, source_revision, upstream=None,
-               issuer=None, jwks_file=None, policy_file=None):
+               issuer=None, jwks_file=None, policy_file=None, read_only=False):
     url = urlsplit(audience)
     if (url.scheme != 'https' or not url.hostname or url.username or url.password
             or url.path != '/mcp' or url.query or url.fragment):
@@ -160,17 +178,6 @@ def create_app(*, audience, grant_file=None, source_revision, upstream=None,
         verifier = GrantVerifier(grant_file, audience)  # legacy isolated/client API, not ChatGPT
     else:
         raise ValueError('OAuth verifier configuration required')
-    server = ReadOnlyMCP('garage-audio-read-only', stateless_http=True, json_response=True,
-                         streamable_http_path='/mcp', max_request_body_size=16384,
-                         transport_security=TransportSecuritySettings(
-                              allowed_hosts=[url.netloc], allowed_origins=[f'https://{url.netloc}']))
-    metadata_url = f'https://{url.netloc}/.well-known/oauth-protected-resource'
-    if issuer is not None:
-        from starlette.responses import JSONResponse
-        @server.custom_route('/.well-known/oauth-protected-resource', methods=['GET'])
-        async def protected_resource_metadata(request):
-            return JSONResponse({'resource':audience, 'authorization_servers':[issuer],
-                                 'scopes_supported':[SCOPE], 'bearer_methods_supported':['header']})
 
     def envelope(value):
         return {**value, 'source': {'connector_revision': source_revision,
@@ -187,22 +194,63 @@ def create_app(*, audience, grant_file=None, source_revision, upstream=None,
             context['result'] = 'ok' if value['ok'] else 'upstream_unavailable'
         return envelope(value)
 
-    @server.tool()
-    def garage_status() -> dict:
-        """Sanitized software status; never proof of audible playback or silence."""
-        return status()
+    registry = Tools(upstream.call, legacy=False)
 
-    @server.tool()
-    def garage_capabilities() -> dict:
-        """Exact connector allowlist, not the upstream mutation inventory."""
+    def control():
+        return not read_only and may_control()
+
+    def garage_capabilities():
         audit_operation('garage_capabilities', 'ok')
-        return envelope({'ok': True, 'result': {'tools': list(TOOLS), 'scope': SCOPE,
-                                               'read_only': True, 'sound_authority': False}})
+        names = [*TOOLS, *(t['name'] for t in list_tools() if t['name'] not in TOOLS)]
+        return envelope({'ok': True, 'result': {'tools': names, 'scope': SCOPE, 'read_only': not control(),
+                                               'sound_authority': control()}})
 
-    @server.tool()
-    def garage_diagnostics() -> dict:
-        """Bounded sanitized availability/readiness only, no logs or private state."""
-        return status()
+    # name -> (description, handler); these answers never contain raw upstream data.
+    fixed = {
+        'garage_status': ('Sanitized software status; never proof of audible playback or silence.', status),
+        'garage_capabilities': ('The tools this connection may use.', garage_capabilities),
+        'garage_diagnostics': ('Bounded sanitized availability/readiness only, no logs or private state.', status)}
+
+    def list_tools():
+        return [{'name': name, 'description': text, 'annotations': {'readOnlyHint': True},
+                 'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}}
+                for name, (text, _) in fixed.items()] + [
+                    t for t in registry.list() if control() or REGISTRY.get(t['name']).access_level == READ]
+
+    def call_tool(name, arguments):
+        allowed = {t['name'] for t in list_tools()}
+        if name not in allowed or (name in fixed and arguments != {}):
+            audit_operation('denied', 'denied')
+            return failure('read_only_operation_denied' if not control() else
+                           'invalid_arguments' if name in fixed else 'unknown_tool',
+                           'This connection does not offer that call',
+                           ['Use a listed tool with its exact inputSchema',
+                            *([] if control() else [f'Changes need a token with the {CONTROL_SCOPE} scope and a server '
+                                                    'that is not in read-only mode'])])
+        audit_operation(name, 'started')
+        if name in fixed:
+            return fixed[name][1]()
+        try:
+            value = registry.call(name, arguments)
+        except Exception:
+            value = failure('upstream_unavailable', 'Garage Audio is not available; no change is claimed')
+        audit_operation(name, 'ok' if value['ok'] else 'failed')
+        return value
+
+    server = fast_mcp('garage-audio-read-only' if read_only else 'garage-audio',
+                      'Read-only view of one Garage Audio system. ' + SAFETY_TEXT if read_only else INSTRUCTIONS,
+                      list_tools, call_tool, stateless_http=True, json_response=True, streamable_http_path='/mcp',
+                      max_request_body_size=READ_REQUEST_BODY if read_only else MAX_REQUEST_BODY,
+                      transport_security=TransportSecuritySettings(
+                          allowed_hosts=[url.netloc], allowed_origins=[f'https://{url.netloc}']))
+    metadata_url = f'https://{url.netloc}/.well-known/oauth-protected-resource'
+    if issuer is not None:
+        from starlette.responses import JSONResponse
+        @server.custom_route('/.well-known/oauth-protected-resource', methods=['GET'])
+        async def protected_resource_metadata(request):
+            return JSONResponse({'resource':audience, 'authorization_servers':[issuer],
+                                 'scopes_supported':[SCOPE] if read_only else [SCOPE,CONTROL_SCOPE],
+                                 'bearer_methods_supported':['header']})
 
     @server.resource('garage://remote/status')
     def status_resource() -> str:
@@ -220,6 +268,12 @@ def create_app(*, audience, grant_file=None, source_revision, upstream=None,
     return app
 
 
+def read_only_setting(value):
+    if value.strip().lower() not in ('', '0', 'false', 'no', '1', 'true', 'yes'):
+        raise ValueError('GARAGE_REMOTE_READ_ONLY must be true or false')
+    return value.strip().lower() in ('1', 'true', 'yes')
+
+
 def main():
     import uvicorn
     audit.setLevel(logging.INFO)
@@ -229,7 +283,8 @@ def main():
                      issuer=os.environ['GARAGE_REMOTE_ISSUER'],
                      jwks_file=os.environ['GARAGE_REMOTE_JWKS_FILE'],
                      policy_file=os.environ['GARAGE_REMOTE_POLICY_FILE'],
-                     source_revision=os.environ['GARAGE_REMOTE_SOURCE_REVISION'])
+                     source_revision=os.environ['GARAGE_REMOTE_SOURCE_REVISION'],
+                     read_only=read_only_setting(os.environ.get('GARAGE_REMOTE_READ_ONLY', '')))
     # Private reverse-proxy upstream only. Never bind a public/LAN socket here.
     uvicorn.run(app, host='127.0.0.1', port=8101, access_log=False, proxy_headers=False)
 

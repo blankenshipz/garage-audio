@@ -16,7 +16,9 @@ import logging
 import math
 
 from . import SERVER_NAME, VERSION, content, tools
+from .config import PLAY_CAP_SECONDS, is_loopback
 from .errors import ConfigError, DependencyMissing, OpsError
+from .safety import MEASURE_HARD
 
 LOG = logging.getLogger('garage_audio.ops_mcp')
 MCP_PATH = '/mcp'
@@ -25,8 +27,11 @@ MAX_REQUEST_BODY = 1024 * 1024
 INSTRUCTIONS = (
     'Operator tools for the garage audio stack (Music Assistant -> PipeWire -> CamillaDSP -> amps -> two mains '
     'and a sub, owned by the garage-audio-network supervisor). Start with get_status or diagnose. Tools marked '
-    '[WRITE]/[PLAYBACK] change the system and are refused unless the operator enabled them. Never loop restarts; '
-    'respect backoff. DSP changes are limit-checked and backed up automatically; note the backup_id.')
+    '[WRITE], [PLAYBACK] and [MEASURE] act at once, without an approval step, unless the operator switched them off '
+    'or set require_approval. The speaker-safety limits always apply: cut-only EQ, protection limiter, measurement '
+    f'signals at {MEASURE_HARD["sweep_level_max_dbfs"]:g} dBFS or lower, and the device worker\'s '
+    f'{PLAY_CAP_SECONDS // 3600}-hour play cap. Never loop restarts; respect backoff. DSP changes are backed up '
+    'automatically; note the backup_id. agent_ask hands a request in plain words to the on-platform agent.')
 
 
 def _sdk():
@@ -137,10 +142,11 @@ class BearerAuth:
     either). The 401 body is fixed text; the presented value is never logged.
     """
 
-    def __init__(self, app, token):
+    def __init__(self, app, token, realm='garage-audio-ops'):
         if not isinstance(token, str) or not token:
             raise ConfigError('HTTP transport refuses to start without a bearer token')
         self.app = app
+        self._challenge = f'Bearer realm="{realm}"'.encode()
         self._digest = hashlib.sha256(token.encode('utf-8')).digest()
 
     def authorized(self, headers):
@@ -165,20 +171,20 @@ class BearerAuth:
             body = b'{"error":"unauthorized","message":"missing or invalid bearer token"}'
             await send({'type': 'http.response.start', 'status': 401, 'headers': [
                 (b'content-type', b'application/json'), (b'content-length', str(len(body)).encode()),
-                (b'www-authenticate', b'Bearer realm="garage-audio-ops"'), (b'cache-control', b'no-store')]})
+                (b'www-authenticate', self._challenge), (b'cache-control', b'no-store')]})
             await send({'type': 'http.response.body', 'body': body})
             return
         await self.app(scope, receive, send)
 
 
+def host_names(host, port, extra=()):
+    """The Host headers a server bound to ``host:port`` accepts."""
+    names = ['127.0.0.1', 'localhost', '[::1]'] + ([] if is_loopback(host) else [host])
+    return list(dict.fromkeys([f'{name}:{port}' for name in names] + list(extra)))
+
+
 def allowed_hosts(config):
-    hosts = [f'127.0.0.1:{config.port}', f'localhost:{config.port}', f'[::1]:{config.port}']
-    if not config.loopback_only():
-        hosts.append(f'{config.host}:{config.port}')
-    for host in config.allowed_hosts:
-        if host not in hosts:
-            hosts.append(host)
-    return hosts
+    return host_names(config.host, config.port, config.allowed_hosts)
 
 
 def build_http_app(ctx, token):
@@ -224,8 +230,9 @@ def run_http(ctx, token):
     if not config.loopback_only():
         LOG.warning('HTTP transport bound to non-loopback host %s; put it behind a private network or TLS proxy',
                     config.host)
-    LOG.info('ops MCP HTTP transport on %s:%s%s (writes %s, playback %s)', config.host, config.port, MCP_PATH,
+    LOG.info('ops MCP HTTP transport on %s:%s%s (writes %s, playback %s, approval %s)', config.host, config.port, MCP_PATH,
              'enabled' if config.allow_write else 'disabled',
-             'enabled' if config.allow_write and config.allow_playback else 'disabled')
+             'enabled' if config.allow_write and config.allow_playback else 'disabled',
+             'required' if config.require_approval else 'not required')
     uvicorn.run(app, host=config.host, port=config.port, access_log=False, proxy_headers=False,
                 server_header=False, log_level='info')

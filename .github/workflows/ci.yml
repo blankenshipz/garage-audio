@@ -52,16 +52,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python -m pip install numpy==2.2.6 # same pin as the measurement extra in pyproject.toml
-      - name: numpy imports (the tests skip silently without it)
-        run: python -c 'import numpy'
+      - run: python -m pip install -r requirements.lock numpy==2.2.6 # numpy: same pin as the measurement extra in pyproject.toml
+      - name: numpy and the MCP SDK import (the tests skip silently without them)
+        run: python -c 'import numpy, mcp, httpx, starlette'
       - name: Allow unprivileged network namespaces
         run: |
           # Ubuntu 24.04 can restrict these through AppArmor; the tests use them to cut off the network.
           key=kernel.apparmor_restrict_unprivileged_userns
           if sysctl -n "$key" >/dev/null 2>&1; then sudo sysctl -w "$key=0"; fi
-      # tests/ops_mcp_http.py is excluded because it is stale: it expects 60 tools, the server lists 64.
-      # Once it is fixed, add it back here together with `pip install -r requirements.lock`, which it needs.
       - name: Synthetic tests that need pinned dependencies
         env:
           PYTHONPATH: .
@@ -71,9 +69,13 @@ jobs:
           # tests/ also holds live checks that contact a real audio host.
           tests=(
             tests/ops_mcp_measure_engine.py
+            tests/ops_mcp_measure_metrics.py
             tests/ops_mcp_measure_safety.py
             tests/ops_mcp_measure_session.py
             tests/ops_mcp_measure_calibration.py
+            tests/ops_mcp_http.py
+            tests/unified_mcp.py
+            tests/capability_registry.py
           )
           unset GARAGE_TEST_HOST GARAGE_TEST_REMOTE_STATE GARAGE_TEST_LAN_IP GARAGE_MA_STATE_DIR \
             GARAGE_BROWSER_EXECUTABLE GARAGE_REMOTE_ROOT GARAGE_HOST

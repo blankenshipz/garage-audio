@@ -1,0 +1,463 @@
+"""The one list of everything an agent can do with Garage Audio (stdlib only).
+
+Every tool is declared once, here. MCP descriptors, LLM function-calling schemas, the system
+prompt summary and the dashboard operations are all generated from ``REGISTRY``, so they cannot
+drift apart. ``control_bridge.ControlBridge`` executes the tools.
+
+Policy: the agent can just make changes. No tool needs a host ``sudo`` approval record or a
+confirmation step. What stays fixed are the speaker-safety limits in ``BOUNDS``, which are taken
+from the modules that enforce them, plus the device worker's own limits behind them (cut-only
+EQ, protection limiter, ``PLAY_CAP_SECONDS``). No tool can raise a limit or extend the play cap.
+"""
+import copy
+import hashlib
+import json
+from dataclasses import dataclass, field
+
+from .audio_config import ALIGNMENT_LIMITS, CROSSOVER_LIMITS, EQ_LIMITS, SPEC
+from .audio_container import MAX_PLAY
+from .audio_tuning import MEASUREMENT_HARD_CAP_DBFS, MEASUREMENT_MIN_DBFS
+from .ops_mcp.errors import OpsError
+from .ops_mcp.schema import validate
+
+PLAY_CAP_SECONDS = MAX_PLAY  # 4 hours, enforced by the device worker; readback only
+
+_CROSSOVER = SPEC['properties']['crossover_hz']
+# Hard limits (inclusive). A value outside them is refused, never clamped.
+BOUNDS = {
+    'volume': (0, 100),
+    # The worker graph is cut-only, so the sub cannot be trimmed above 0 dB.
+    'sub_trim_db': (max(-12, ALIGNMENT_LIMITS['trim_db'][0]), ALIGNMENT_LIMITS['trim_db'][1]),
+    'crossover_hz': (_CROSSOVER['minimum'], _CROSSOVER['maximum']),
+    'mains_highpass_hz': CROSSOVER_LIMITS['mains_highpass_hz'],
+    'sub_lowpass_hz': CROSSOVER_LIMITS['sub_lowpass_hz'],
+    'eq_gain_db': EQ_LIMITS['gain'],
+    'eq_q': EQ_LIMITS['q'],
+    'eq_freq_hz': EQ_LIMITS['freq'],
+    'measurement_dbfs': (MEASUREMENT_MIN_DBFS, MEASUREMENT_HARD_CAP_DBFS),
+}
+
+CATEGORIES = {
+    'playback': 'Playback and transport',
+    'live_audio': 'Volume, EQ and presets',
+    'rooms': 'Rooms and listening profiles',
+    'measurement': 'Measurement and room correction',
+    'system': 'Hardware, health, recovery and setup',
+    'agent': 'Delegation to the on-platform agent',
+}
+READ, SILENCE, CONTROL, PLAYBACK, TUNE, MEASURE, ADMIN, DELEGATE = ACCESS_LEVELS = (
+    'read', 'silence', 'control', 'playback', 'tune', 'measure', 'admin', 'delegate')
+
+# Handler key prefixes: ``bridge:<method>`` is ControlBridge.do_<method>; ``operation:<name>``
+# forwards the arguments unchanged to that dashboard operation.
+BRIDGE, OPERATION = 'bridge:', 'operation:'
+
+
+class CapabilityError(Exception):
+    """A refusal with a stable code, a plain message and what to do about it."""
+
+    def __init__(self, code, message, requirements=(), **details):
+        super().__init__(message)
+        self.code, self.message = code, message
+        self.requirements, self.details = list(requirements), details
+
+    def payload(self):
+        value = {'code': self.code, 'message': self.message, 'requirements': self.requirements}
+        if self.details:
+            value['details'] = self.details
+        return value
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    category: str
+    description: str
+    input_schema: dict = field(hash=False)
+    access_level: str
+    handler_key: str
+    safety_notes: str = ''
+    aliases: tuple = ()
+
+    @property
+    def full_description(self):
+        """The text every export uses."""
+        return self.description + (f' Safety: {self.safety_notes}' if self.safety_notes else '')
+
+
+Capability = ToolSpec
+
+
+def obj(properties=None, required=(), **extra):
+    return {'type': 'object', 'properties': properties or {}, 'required': list(required),
+            'additionalProperties': False, **extra}
+
+
+class CapabilityRegistry:
+    def __init__(self, specs=()):
+        self._specs, self._aliases = {}, {}
+        for spec in specs:
+            self.register(spec)
+
+    def register(self, spec):
+        if spec.category not in CATEGORIES or spec.access_level not in ACCESS_LEVELS:
+            raise ValueError(f'{spec.name}: unknown category or access level')
+        if not spec.handler_key.startswith((BRIDGE, OPERATION)):
+            raise ValueError(f'{spec.name}: unknown handler key')
+        if spec.input_schema.get('type') != 'object' or spec.input_schema.get('additionalProperties') is not False:
+            raise ValueError(f'{spec.name}: closed object schema required')
+        names = (spec.name, *spec.aliases)
+        if len(set(names)) != len(names) or any(n in self._specs or n in self._aliases for n in names):
+            raise ValueError(f'{spec.name}: duplicate tool name or alias')
+        self._specs[spec.name] = spec
+        self._aliases.update({alias: spec.name for alias in spec.aliases})
+
+    def __iter__(self):
+        return iter(self._specs.values())
+
+    def __len__(self):
+        return len(self._specs)
+
+    def names(self):
+        return list(self._specs)
+
+    def get(self, name):
+        """The spec for a tool name or alias."""
+        spec = self._specs.get(self._aliases.get(name, name)) if isinstance(name, str) else None
+        if spec is None:
+            raise CapabilityError('unknown_tool', 'No such tool', ['List the tools and use an exact name'])
+        return spec
+
+    def validate(self, name, arguments):
+        """(spec, arguments) or CapabilityError. Refuses; never coerces or clamps."""
+        spec = self.get(name)
+        try:
+            return spec, validate(spec.input_schema, {} if arguments is None else arguments)
+        except OpsError as error:
+            limit = {'minimum', 'maximum'} & set(error.details)
+            raise CapabilityError('out_of_range' if limit else 'invalid_arguments', error.message,
+                                  [spec.safety_notes] if limit and spec.safety_notes else
+                                  [f'Use the exact {spec.name} input schema'], **error.details) from None
+
+    def select(self, audience='mcp', categories=None):
+        """Tools offered to an audience: ``mcp`` (external clients) or ``agent`` (the on-platform
+        agent, which must not be able to delegate to itself)."""
+        if audience not in ('mcp', 'agent'):
+            raise ValueError('audience must be mcp or agent')
+        return [spec for spec in self if (audience == 'mcp' or spec.access_level != DELEGATE)
+                and (categories is None or spec.category in categories)]
+
+    # -- exports: every one is built from select() and full_description -------------------------
+    def mcp_tools(self, audience='mcp', categories=None):
+        """MCP tool descriptors (``Tool`` fields as plain dicts)."""
+        return [{'name': s.name, 'description': s.full_description, 'inputSchema': copy.deepcopy(s.input_schema),
+                 'annotations': {'readOnlyHint': s.access_level == READ,
+                                 'destructiveHint': s.access_level in (TUNE, ADMIN),
+                                 'openWorldHint': s.category == 'playback'},
+                 '_meta': {'category': s.category, 'access_level': s.access_level, 'aliases': list(s.aliases)}}
+                for s in self.select(audience, categories)]
+
+    def openai_tools(self, audience='agent', categories=None, style='chat'):
+        """OpenAI function tools: nested for Chat Completions, flat for ``style='responses'``.
+        ``strict`` stays off: strict mode would turn every optional field into a required one."""
+        if style not in ('chat', 'responses'):
+            raise ValueError('style must be chat or responses')
+        out = []
+        for s in self.select(audience, categories):
+            function = {'name': s.name, 'description': s.full_description,
+                        'parameters': copy.deepcopy(s.input_schema), 'strict': False}
+            out.append({'type': 'function', 'function': function} if style == 'chat'
+                       else {'type': 'function', **function})
+        return out
+
+    def anthropic_tools(self, audience='agent', categories=None):
+        """Anthropic Messages API tools."""
+        return [{'name': s.name, 'description': s.full_description, 'input_schema': copy.deepcopy(s.input_schema)}
+                for s in self.select(audience, categories)]
+
+    def prompt_summary(self, audience='agent', categories=None):
+        """The tool section of a system prompt: one line per tool, grouped by category."""
+        specs, lines = self.select(audience, categories), []
+        for category, title in CATEGORIES.items():
+            group = [s for s in specs if s.category == category]
+            if not group:
+                continue
+            lines += ['', f'## {title}'] if lines else [f'## {title}']
+            for s in group:
+                required = s.input_schema['required']
+                arguments = ', '.join(name if name in required else name + '?' for name in s.input_schema['properties'])
+                lines.append(f'- {s.name}({arguments}) [{s.access_level}]: {s.full_description}')
+        return '\n'.join(lines)
+
+    def fingerprint(self, audience='mcp', categories=None):
+        """Identity of the exported surface, to detect a stale cached prompt or tool list."""
+        return hashlib.sha256(json.dumps(self.mcp_tools(audience, categories), sort_keys=True).encode()).hexdigest()
+
+    def operation_schemas(self):
+        """Dashboard form: ({name: (required, optional)}, {name: input schema})."""
+        fields, schemas = {}, {}
+        for s in self:
+            required = list(s.input_schema['required'])
+            fields[s.name] = (required, [k for k in s.input_schema['properties'] if k not in required])
+            schemas[s.name] = copy.deepcopy(s.input_schema)
+        return fields, schemas
+
+
+# ---- schemas -------------------------------------------------------------------------------
+def _number(bound, kind='number', **extra):
+    low, high = BOUNDS[bound]
+    return {'type': kind, 'minimum': low, 'maximum': high, **extra}
+
+
+def _text(maximum, minimum=1, **extra):
+    return {'type': 'string', 'minLength': minimum, 'maxLength': maximum, **extra}
+
+
+def _range(low, high, kind='number', **extra):
+    return {'type': kind, 'minimum': low, 'maximum': high, **extra}
+
+
+ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
+VERSION = {'type': 'integer', 'minimum': 1, 'description': 'Current record version; a stale one is refused.'}
+NOTES = _text(2000, 0)
+BOOL = {'type': 'boolean'}
+CHANNELS = ('left', 'right', 'sub')
+MEDIA_URI = _text(2048, description='Media URI from playback_search or playback_browse, or an HTTP(S) stream URL.')
+EQ_FILTERS = {'type': 'array', 'maxItems': EQ_LIMITS['max_filters'], 'items': obj({
+    'freq': _number('eq_freq_hz'), 'q': _number('eq_q'), 'gain': _number('eq_gain_db')}, ('freq', 'q', 'gain'))}
+ANNOTATIONS = {'type': 'array', 'maxItems': 32, 'items': obj({
+    'id': ID, 'kind': {'type': 'string', 'enum': ['speaker', 'listening-area', 'fit', 'verify']},
+    'label': _text(80), 'x': _range(0, 1), 'y': _range(0, 1), 'mic_height_m': _range(.1, 3),
+    'orientation': {'type': 'string', 'enum': ['0', '90']}}, ('kind', 'label', 'x', 'y'))}
+FIT = {'type': 'array', 'minItems': 1, 'maxItems': 8,
+       'items': obj({'position_id': ID, 'weight': _range(0, 100, description='Above 0.')}, ('position_id', 'weight'))}
+VERIFY = {'type': 'array', 'minItems': 1, 'maxItems': 8, 'uniqueItems': True, 'items': ID}
+TARGET = obj({'low_hz': _range(20, 20000), 'high_hz': _range(20, 20000), 'tilt_db': _range(-12, 12)},
+             ('low_hz', 'high_hz', 'tilt_db'))
+METADATA = obj({**{k: _text(2000, 0) for k in ('room', 'position', 'profile', 'timing_reference', 'notes')},
+                'channel': {'type': 'string', 'enum': ['left', 'right', 'sub', 'combined', 'unknown']},
+                'orientation': {'type': 'string', 'enum': ['0', '90', 'unknown']},
+                'sample_rate': {'type': 'integer', 'enum': [44100, 48000, 88200, 96000, 176400, 192000]},
+                'source': {'type': 'string', 'enum': ['measured', 'synthetic']},
+                'calibration_sha256': {'type': 'string', 'pattern': '^[a-f0-9]{64}$'},
+                'calibration_applied': BOOL, 'microphone_serial': _text(120),
+                'timing_quality': {'type': 'string', 'enum': ['unknown', 'unverified', 'verified']},
+                'clock_drift_ppm': _range(-1000, 1000)})
+RECOVERY_ACTION = {'type': 'string', 'enum': ['auto', 'start', 'restart']}
+
+# ---- safety notes --------------------------------------------------------------------------
+CAP_NOTE = (f'The device worker stops playback after {PLAY_CAP_SECONDS // 3600} hours; no tool can raise or extend '
+            'that cap.')
+APPLY_NOTE = ('Applied at once with no approval step. It stops current playback and takes effect at the next Play; '
+              'dsp_revert undoes it.')
+
+
+def _span(bound, unit):
+    low, high = BOUNDS[bound]
+    return f'{low:g} to {high:g} {unit}'
+
+
+EQ_NOTE = (f"Cut-only: gain {_span('eq_gain_db', 'dB')}, Q {_span('eq_q', '').strip()}, {_span('eq_freq_hz', 'Hz')} "
+           f"(sub up to {EQ_LIMITS['sub_freq_max']} Hz), at most {EQ_LIMITS['max_filters']} filters per channel. "
+           'The protection limiter always stays on. ')
+
+
+def _spec(category, access, name, description, schema=None, handler=None, safety='', aliases=()):
+    prefix_free = handler or BRIDGE + name
+    return ToolSpec(name=name, category=category, description=description, input_schema=schema or obj(),
+                    access_level=access, handler_key=prefix_free, safety_notes=safety, aliases=tuple(aliases))
+
+
+def _build():
+    def playback(*a, **k): return _spec('playback', *a, **k)
+    def live(*a, **k): return _spec('live_audio', *a, **k)
+    def rooms(*a, **k): return _spec('rooms', *a, **k)
+    def measuring(*a, **k): return _spec('measurement', *a, **k)
+    def system(*a, **k): return _spec('system', *a, **k)
+
+    def room_op(access, name, operation, description, schema=None, aliases=()):
+        return rooms(access, name, description, schema, OPERATION + operation, aliases=aliases)
+
+    versioned = {'id': ID, 'expected_version': VERSION}
+    session = obj({'id': ID}, ('id',))
+    return [
+        # ---- playback and transport ----
+        playback(READ, 'playback_status', 'What is playing: the Music Assistant player, its current media and '
+                 'volume, the device worker state and the play time left. Works even when Music Assistant is not '
+                 'configured, and says what is missing.'),
+        playback(PLAYBACK, 'playback_play', 'Resume playback, or play a media URI when uri is given. option: play '
+                 '(insert and play now, default) or replace (replace the queue).',
+                 obj({'uri': MEDIA_URI, 'option': {'type': 'string', 'enum': ['play', 'replace']}, 'radio_mode': BOOL}),
+                 safety=CAP_NOTE),
+        playback(SILENCE, 'playback_pause', 'Pause playback. Falls back to the device worker when Music Assistant '
+                 'is not available (then playback stops and Play starts it again).'),
+        playback(SILENCE, 'playback_stop', 'Stop all sound now: stops the device worker first, then the Music '
+                 'Assistant player. Works without Music Assistant.'),
+        playback(PLAYBACK, 'playback_next', 'Skip to the next track.', safety=CAP_NOTE),
+        playback(PLAYBACK, 'playback_previous', 'Go back to the previous track.', safety=CAP_NOTE),
+        playback(READ, 'playback_queue_get', 'The play queue: current item and upcoming items.',
+                 obj({'limit': _range(1, 100, 'integer'), 'offset': _range(0, 100000, 'integer')})),
+        playback(CONTROL, 'playback_queue_add', 'Add a media URI to the queue without starting playback. position: '
+                 'end (default) or next.',
+                 obj({'uri': MEDIA_URI, 'position': {'type': 'string', 'enum': ['end', 'next']}}, ('uri',))),
+        playback(CONTROL, 'playback_queue_clear', 'Remove every item from the queue.'),
+        playback(READ, 'playback_search', 'Search the music library and streaming providers.',
+                 obj({'query': _text(200), 'media_types': {'type': 'array', 'maxItems': 5, 'uniqueItems': True,
+                      'items': {'type': 'string', 'enum': ['track', 'album', 'artist', 'playlist', 'radio']}},
+                      'limit': _range(1, 50, 'integer'), 'library_only': BOOL}, ('query',)), aliases=('ma_search',)),
+        playback(READ, 'playback_browse', 'Browse music providers and folders. Omit path for the top level.',
+                 obj({'path': _text(1024)})),
+        playback(PLAYBACK, 'playback_source_switch', 'Switch the player to another input source (id or name). An '
+                 'unknown source is refused with the list of available ones.',
+                 obj({'source': _text(200)}, ('source',)), safety=CAP_NOTE),
+        # ---- live audio ----
+        live(READ, 'audio_volume_get', 'Current listening volume (0-100) and mute state.'),
+        live(CONTROL, 'audio_volume_set', 'Set the listening volume and read it back.',
+             obj({'level': _number('volume', 'integer')}, ('level',)),
+             safety=f"Level {BOUNDS['volume'][0]}-{BOUNDS['volume'][1]}; the DSP keeps its headroom and limiter at "
+             'every level.'),
+        live(CONTROL, 'audio_mute_set', 'Mute or unmute without stopping playback.',
+             obj({'muted': BOOL}, ('muted',))),
+        live(TUNE, 'audio_sub_trim_set', 'Set the subwoofer level trim (0 dB = no trim). Two subwoofers '
+             'move together.',
+             obj({'trim_db': _number('sub_trim_db')}, ('trim_db',)),
+             safety=f"{_span('sub_trim_db', 'dB')}, cut-only. {APPLY_NOTE}"),
+        live(TUNE, 'audio_crossover_set', 'Set the crossover between main speakers and subwoofer. Give '
+             'frequency_hz for one shared corner, or mains_highpass_hz and/or sub_lowpass_hz for a split crossover.',
+             obj({'frequency_hz': _number('crossover_hz'), 'mains_highpass_hz': _number('mains_highpass_hz'),
+                  'sub_lowpass_hz': _number('sub_lowpass_hz')}, minProperties=1),
+             safety=f"Shared corner and mains high-pass {_span('crossover_hz', 'Hz')}, sub low-pass "
+             f"{_span('sub_lowpass_hz', 'Hz')}. {APPLY_NOTE}"),
+        live(READ, 'audio_preset_list', 'Presets that audio_preset_apply accepts.'),
+        live(TUNE, 'audio_preset_apply', 'Apply a stored preset (profile id from audio_preset_list) or "flat", '
+             'which removes all correction EQ. A preset the device cannot reproduce exactly is refused with the '
+             'reasons; nothing is silently dropped.',
+             obj({'preset': _text(32, description='A 32-character preset id, or "flat".')}, ('preset',)),
+             safety=EQ_NOTE + APPLY_NOTE),
+        live(TUNE, 'audio_ab_compare', 'Compare the active DSP configuration with the previous one. action: status '
+             'shows both and their differences; swap makes the previous one active (swap again to go back). Levels '
+             'are not loudness-matched.',
+             obj({'action': {'type': 'string', 'enum': ['status', 'swap']}}, ('action',)),
+             safety='A swap stops current playback and takes effect at the next Play.'),
+        live(READ, 'dsp_status', 'The accepted DSP configuration (layout, crossover, trim, EQ, headroom), the '
+             'protection settings and any pending trial.', aliases=('dsp_get_config', 'dsp_get_filters')),
+        live(TUNE, 'dsp_eq_set', 'Replace the parametric EQ of one channel ("mains" = left and right). An empty '
+             'list removes it.',
+             obj({'channel': {'type': 'string', 'enum': [*CHANNELS, 'mains']}, 'filters': EQ_FILTERS},
+                 ('channel', 'filters')), safety=EQ_NOTE + APPLY_NOTE),
+        live(TUNE, 'dsp_filters_apply', 'Replace the parametric EQ of several channels in one change. Channels that '
+             'are not given keep their filters.',
+             obj({c: EQ_FILTERS for c in CHANNELS}, minProperties=1), safety=EQ_NOTE + APPLY_NOTE),
+        live(TUNE, 'dsp_revert', 'Undo the last DSP change and return to the configuration before it (one step).',
+             safety='Stops current playback; the earlier configuration loads at the next Play.'),
+        # ---- rooms and listening profiles ----
+        room_op(READ, 'room_list', 'rooms.list', 'List rooms, including archived ones.'),
+        room_op(READ, 'room_get', 'rooms.get', 'Read one room with its map and version.', session, ('room_read',)),
+        room_op(CONTROL, 'room_create', 'rooms.create', 'Create a room and return its id and version.',
+                obj({'name': _text(120), 'notes': NOTES}, ('name',))),
+        room_op(CONTROL, 'room_update', 'rooms.update', 'Rename a room or edit its notes.',
+                obj({**versioned, 'name': _text(120), 'notes': NOTES}, versioned)),
+        room_op(CONTROL, 'room_archive', 'rooms.archive', 'Archive a room; nothing is deleted.',
+                obj(versioned, versioned)),
+        room_op(CONTROL, 'room_annotate', 'rooms.annotate', 'Replace the room map: speakers, listening areas and '
+                'microphone positions as normalized image coordinates (0-1), not distances.',
+                obj({**versioned, 'annotations': ANNOTATIONS}, (*versioned, 'annotations'))),
+        room_op(CONTROL, 'room_confirm', 'rooms.confirm', 'Mark the current room map as reviewed by the user.',
+                obj(versioned, versioned)),
+        room_op(READ, 'listening_profile_list', 'listening_profiles.list', 'List listening profiles, optionally of '
+                'one room.', obj({'room_id': ID})),
+        room_op(READ, 'listening_profile_get', 'listening_profiles.get', 'Read one listening profile.', session,
+                ('listening_profile_read',)),
+        room_op(CONTROL, 'listening_profile_create', 'listening_profiles.create', 'Create a listening profile: '
+                'which microphone positions to fit and which to hold back for verification.',
+                obj({'room_id': ID, 'name': _text(120),
+                     'kind': {'type': 'string', 'enum': ['whole-room', 'seat', 'area', 'custom']},
+                     'fit_positions': FIT, 'verify_positions': VERIFY, 'target': TARGET, 'notes': NOTES},
+                    ('room_id', 'name', 'kind', 'fit_positions', 'verify_positions'))),
+        room_op(CONTROL, 'listening_profile_update', 'listening_profiles.update', 'Edit a listening profile.',
+                obj({**versioned, 'name': _text(120), 'fit_positions': FIT, 'verify_positions': VERIFY,
+                     'target': TARGET, 'notes': NOTES}, versioned)),
+        room_op(READ, 'listening_profile_guide', 'listening_profiles.guide', 'The next step to complete a listening '
+                'profile.', session),
+        rooms(TUNE, 'listening_profile_activate', 'Apply the room correction measured for a listening profile. The '
+              'profile needs imported measurements bound to one session with a correction proposal; otherwise the '
+              'next step is returned.', session, safety=EQ_NOTE + APPLY_NOTE),
+        # ---- measurement and correction ----
+        measuring(READ, 'measurement_status', 'Is a measurement signal playing, and how did the last one end?'),
+        measuring(MEASURE, 'measurement_start', 'AUDIBLE: play one sweep or tone through the speakers now, so tell '
+                  'the user first. The device worker plays it; recording needs a microphone on the host or in REW. '
+                  'Refused while music plays. bypass_correction (default true) measures without the correction EQ.',
+                  obj({'channel': {'type': 'string', 'enum': ['left', 'right', 'both', 'sub', 'all']},
+                       'kind': {'type': 'string', 'enum': ['sweep', 'tone']}, 'level_dbfs': _number('measurement_dbfs'),
+                       'start_hz': _range(10, 22000, description='Sweep start, or the tone frequency.'),
+                       'end_hz': _range(10, 22000, description='Sweep end; not used for a tone.'),
+                       'seconds': _range(1, 20), 'bypass_correction': BOOL}, ('channel',)),
+                  safety=f"Peak level {_span('measurement_dbfs', 'dBFS')} (default -30); the owner's policy can only "
+                  'lower that ceiling. Signals that reach the sub stay at or below 300 Hz.'),
+        measuring(SILENCE, 'measurement_abort', 'Stop a running measurement signal. Never stops music.',
+                  aliases=('measure_abort',)),
+        measuring(READ, 'measurement_read', 'Read a measurement session with its imported responses and analysis.',
+                  session, OPERATION + 'sessions.get'),
+        measuring(CONTROL, 'measurement_import', 'Import a REW text export or a microphone calibration file into a '
+                  'session. State in metadata whether the data is measured or synthetic.',
+                  obj({'session_id': ID, 'filename': _text(120, pattern=r'^[\w .-]+$'),
+                       'format': {'type': 'string', 'enum': ['rew-response', 'mic-calibration']},
+                       'text': _text(262144, 0), 'metadata': METADATA}, ('session_id', 'filename', 'format', 'text')),
+                  OPERATION + 'measurements.import', aliases=('calibration_import_response',)),
+        measuring(READ, 'calibration_status', 'State of a calibration session: imports, analysis, proposal and '
+                  'whether its correction is active.', session),
+        measuring(CONTROL, 'calibration_start', 'Start a calibration session: a plan of positions and channels to '
+                  'measure. Plays nothing.',
+                  obj({'name': _text(120), 'positions': {'type': 'array', 'minItems': 1, 'maxItems': 8,
+                       'uniqueItems': True, 'items': _text(80)},
+                       'channels': {'type': 'array', 'minItems': 1, 'maxItems': 3, 'uniqueItems': True,
+                                    'items': {'type': 'string', 'enum': list(CHANNELS)}},
+                       'sample_rate': {'type': 'integer', 'enum': [44100, 48000, 96000]},
+                       'orientation': {'type': 'string', 'enum': ['0', '90']},
+                       'target': {'type': 'string', 'enum': ['server-umik-umc', 'laptop-rew']}}, ('name',)),
+                  OPERATION + 'calibration.plan', aliases=('calibration_create_plan',)),
+        measuring(TUNE, 'calibration_apply', 'Analyse a calibration session if needed, then apply its correction.',
+                  session, safety=EQ_NOTE + APPLY_NOTE),
+        measuring(CONTROL, 'room_correction_propose', 'Analyse a session\'s measurements and compute a cut-only '
+                  'correction. Changes nothing audible.', session),
+        measuring(TUNE, 'room_correction_apply', 'Apply the correction that room_correction_propose computed for '
+                  'this session.', session, OPERATION + 'calibration.correction.apply_direct',
+                  safety=EQ_NOTE + APPLY_NOTE),
+        # ---- hardware, health, recovery and setup ----
+        system(READ, 'system_status', 'Overall dashboard, device worker and playback status.', None,
+               OPERATION + 'status', aliases=('garage_status',)),
+        system(READ, 'system_capabilities', 'Every tool with its access level, the hard safety limits, and what is '
+               'configured.'),
+        system(READ, 'hardware_inspect', 'The DAC and output routing: is it present and open, which outputs feed '
+               'which speaker, measurement hardware readiness. Never opens the device.'),
+        system(READ, 'pipewire_status', 'State of the private PipeWire receiver as the device worker reports it.'),
+        system(READ, 'alsa_status', 'Sound cards visible here and whether the device worker holds the DAC.'),
+        system(READ, 'health_check', 'Plain-words diagnosis across the device worker, Music Assistant and stack '
+               'recovery, with next steps.', aliases=('diagnose',)),
+        system(READ, 'logs_read', 'Recent host log lines, bounded and with credentials removed. Needs the host '
+               'service.', obj({'source': _text(140), 'lines': _range(1, 2000, 'integer'), 'since': _text(40),
+                                'errors_only': BOOL}), aliases=('get_recent_logs',)),
+        system(READ, 'recovery_status', 'Recovery state of the audio stack. In waiting_for_dhcp the stack is waiting '
+               'for the router and retries by itself: do not restart it. In waiting_for_device the '
+               'sound device is unplugged or off: ask the user to switch it on; the stack then resumes by itself.'),
+        system(ADMIN, 'recovery_run', 'Start or restart the audio stack through its owner service. Refused while it '
+               'is already recovering by itself (backoff, waiting_for_dhcp, starting) unless force is true.',
+               obj({'action': RECOVERY_ACTION, 'force': BOOL}), aliases=('recover_audio_stack',),
+               safety='Interrupts playback. Rate-limited, also with force.'),
+        system(READ, 'setup_status', 'What is set up and what is still missing.', None, OPERATION + 'setup.status'),
+        system(ADMIN, 'setup_configure', 'Change the display name of the system and/or the name shown in Spotify '
+               'Connect. Never takes credentials.',
+               obj({'display_name': _text(80), 'spotify_name': _text(60, pattern=r'^[A-Za-z0-9][A-Za-z0-9 ._-]*$')},
+                   minProperties=1)),
+        system(READ, 'spotify_setup_status', 'State of the Spotify Connect setup.', None,
+               OPERATION + 'setup.spotify.status'),
+        system(READ, 'ma_enrollment_status', 'Whether Music Assistant is connected and what is missing.'),
+        # ---- delegation ----
+        _spec('agent', DELEGATE, 'agent_ask', 'Ask the on-platform Garage Audio agent to handle a request in plain '
+              'words. Pass session_id to continue a conversation.',
+              obj({'message': _text(4000), 'session_id': ID}, ('message',)),
+              safety='The agent has the same tools and the same hard limits.'),
+    ]
+
+
+REGISTRY = CapabilityRegistry(_build())

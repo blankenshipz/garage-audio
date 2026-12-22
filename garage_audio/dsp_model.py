@@ -176,7 +176,7 @@ def _base(base_spec, protection, problems):
                      (floor, audio_config.TWEETER_HIGHPASS_MAX_HZ), 'Hz')
         if problems: return None
     try:
-        return audio_config.validate_spec(base_spec)
+        return audio_config.validate_spec(base_spec, audio_config.MAX_CHANNELS)
     except (ValueError, TypeError) as error:
         problems.append(incompatibility(MALFORMED, None, 'base_spec', None, None,
                                         f'the base configuration is not valid: {error}'))
@@ -246,7 +246,7 @@ def _correct(spec, name, filters, problems):
 def _result(base, spec, problems, notes):
     if not problems:
         try:
-            spec = audio_config.validate_spec(spec)
+            spec = audio_config.validate_spec(spec, audio_config.MAX_CHANNELS)
         except ValueError as error:  # the checks above should have named it; never pass it on regardless
             problems.append(incompatibility(MALFORMED, None, 'configuration', None, None, str(error)))
     ok = not problems

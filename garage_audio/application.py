@@ -1,6 +1,7 @@
 """One validated operation boundary shared by HTTP and MCP."""
 import asyncio
 import copy
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -21,6 +22,8 @@ from . import commissioning_proof
 from . import offline_candidate, private_records, setup, audio_public, spotify_setup
 from . import calibration_lifecycle
 from . import runtime_readback
+from .capability_registry import REGISTRY
+from .control_bridge import ControlBridge
 
 SCHEMAS = {
     'status':([],[]), 'capabilities':([],[]), 'sessions.list':([],[]),
@@ -89,6 +92,13 @@ SCHEMAS.update(spotify_setup.SCHEMAS)
 OPERATION_SCHEMAS.update(spotify_setup.OPERATION_SCHEMAS)
 SCHEMAS.update(calibration_lifecycle.SCHEMAS)
 OPERATION_SCHEMAS.update(calibration_lifecycle.OPERATION_SCHEMAS)
+# The shared agent tools (capability_registry). Each one runs through ControlBridge, which
+# calls back into the operations above, so their validation and locking stay in force.
+CONTROL_FIELDS, CONTROL_SCHEMAS = REGISTRY.operation_schemas()
+if set(CONTROL_FIELDS) & set(SCHEMAS): raise RuntimeError('tool name collides with an operation')
+CONTROL_OPERATIONS = frozenset(CONTROL_FIELDS)
+SCHEMAS.update(CONTROL_FIELDS)
+OPERATION_SCHEMAS.update(CONTROL_SCHEMAS)
 
 # Every operation an unauthenticated trusted-LAN (viewer) session may call. This is an
 # allowlist: a new operation is operator-only until it is deliberately added here.
@@ -146,6 +156,7 @@ class Application:
         self.jobs = Jobs(self,self.humans,**(job_options or {}))
         self.room_profiles = RoomProfileStore(self.root)
         self.agent_harness = AgentStore(self.root)
+        self.control = ControlBridge(self.execute,audit_path=self.root/'control-audit.jsonl')
 
     def path(self, collection, identifier):
         if not isinstance(identifier,str) or not re.fullmatch(r'[a-f0-9]{32}',identifier):
@@ -312,8 +323,27 @@ class Application:
         result['human_approval_available'] = self.human_approval_available
         result['human_approval_unavailable_reason'] = None if self.human_approval_available else self.human_approval_unavailable_reason
 
-    def execute(self, operation, args):
+    @contextmanager
+    def locked(self):
+        """The application lock, within this process and between processes."""
+        with self.lock, private_records.directory(self.root) as root_fd:
+            lock_fd = os.open('application.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600,dir_fd=root_fd)
+            try:
+                private_records.check(os.fstat(lock_fd))
+            except Exception:
+                os.close(lock_fd)
+                raise
+            with os.fdopen(lock_fd,'a') as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                yield
+
+    def execute(self, operation, args, on_event=None):
+        """The result envelope of one operation. ``on_event`` follows an ``agent.run`` live."""
         try:
+            if isinstance(operation,str) and operation in CONTROL_OPERATIONS:
+                # Validated by the registry, so refusals keep their exact code. No lock is held
+                # here: each inner operation takes its own, and Stop never waits for one.
+                return self.control.call(operation,args)
             if operation not in SCHEMAS or not isinstance(args,dict):
                 raise ValueError('unknown operation or invalid arguments')
             required, optional = SCHEMAS[operation]
@@ -329,33 +359,15 @@ class Application:
                 result = self._execute(operation,args)
                 if operation == 'status': self._readiness(result)
                 return {'ok':True,'result':result,'error':None}
-            with self.lock, private_records.directory(self.root) as root_fd:
-                lock_fd = os.open('application.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600,dir_fd=root_fd)
-                try:
-                    private_records.check(os.fstat(lock_fd))
-                except Exception:
-                    os.close(lock_fd)
-                    raise
-                with os.fdopen(lock_fd,'a') as lock:
-                    fcntl.flock(lock,fcntl.LOCK_EX)
-                    result = self._execute(operation,args)
-                if operation == 'capabilities': self._readiness(result)
             if operation == 'agent.run':
-                # Persist the user turn under the normal short store boundary,
-                # but NEVER retain the application/flock lock across SDK work.
-                from . import agent_runtime
-                configuration = self.execute('agent.config.get', {})
-                if not configuration['ok']:
-                    return configuration
-                def credential_reader(reference):
-                    if reference != 'application-agent': raise ValueError('unknown credential reference')
-                    return private_token(os.environ['GARAGE_AGENT_TOKEN_FILE'])
-                try:
-                    result['runner'] = asyncio.run(agent_runtime.run_configured(
-                        self, configuration['result'], credential_reader, args['message']))
-                except AgentFailure as error:
-                    if error.code != 'inference_disabled': raise
-                    result['runner'] = {'state':'inference_disabled','provider_called':False}
+                # Takes the lock itself, only to save; never while the provider or a tool works.
+                return {'ok':True,'result':self.agent_harness.run(self,args,on_event),'error':None}
+            if operation == 'agent.cancel':
+                result = self.agent_harness.cancel_active(args['id'])
+                if result is not None: return {'ok':True,'result':result,'error':None}
+            with self.locked():
+                result = self._execute(operation,args)
+            if operation == 'capabilities': self._readiness(result)
             return {'ok':True,'result':result,'error':None}
         except (Requirement,JobFailure,DomainFailure,AgentFailure,audio_public.AudioFailure,spotify_setup.SetupFailure) as e:
             error = {'code':e.code,'message':e.message,'requirements':e.requirements}

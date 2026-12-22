@@ -20,7 +20,8 @@ from PIL import Image
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from garage_audio.application import Application, OPERATION_SCHEMAS
-from garage_audio.mcp_server import ROOM_TOOLS
+from garage_audio.capability_registry import REGISTRY
+from garage_audio.mcp_server import LEGACY_TOOLS, ROOM_TOOLS
 from garage_audio.webserver import Server
 
 
@@ -81,7 +82,11 @@ async def journey():
                     tools = {t.name:t for t in (await client.list_tools()).tools}
                     assert set(ROOM_TOOLS) <= tools.keys()
                     for name,op in ROOM_TOOLS.items():
-                        assert tools[name].inputSchema == OPERATION_SCHEMAS[op]
+                        expected = OPERATION_SCHEMAS[op] if name in LEGACY_TOOLS else REGISTRY.get(name).input_schema
+                        assert tools[name].inputSchema == expected
+                        # A client of the earlier server finds the same arguments.
+                        assert tools[name].inputSchema['properties'].keys() == OPERATION_SCHEMAS[op]['properties'].keys()
+                        assert set(tools[name].inputSchema['required']) == set(OPERATION_SCHEMAS[op]['required'])
                         assert tools[name].inputSchema['additionalProperties'] is False
                     resources = {str(r.uri) for r in (await client.list_resources()).resources}
                     assert {'garage://rooms','garage://listening-profiles','garage://measurement-jobs'} <= resources
@@ -94,15 +99,13 @@ async def journey():
                     room = await mcp('room_create',{'name':'LOCAL synthetic integration room'})
                     rid = room['id']
                     agent_status = success('agent.status',{})
-                    assert agent_status['state'] == 'inference_disabled'
-                    assert not agent_status['provider_photo_upload'] and not agent_status['tracing_enabled']
+                    assert agent_status['state'] == 'agent_not_configured' and not agent_status['inference_enabled']
+                    assert not agent_status['provider_photo_upload']
                     session = await mcp('garage_operation',{'operation':'agent.session.create','args':{'room_id':rid}})
-                    disabled = success('agent.run',{'id':session['id'],'expected_version':session['version'],'message':'Do not send private photos externally'})
-                    assert disabled['state'] == 'inference_disabled' and not disabled['inference_enabled']
-                    assert all(item['role'] == 'user' for item in disabled['items'])
-                    assert disabled['last_result']['state'] == 'inference_disabled'
-                    assert (await mcp('garage_operation',{'operation':'agent.session.get','args':{'id':session['id']}})) == disabled
-                    assert http_call('agent.cancel',{'id':session['id'],'expected_version':session['version']})['error']['code'] == 'version_conflict'
+                    refused = http_call('agent.run',{'id':session['id'],'expected_version':session['version'],'message':'Do not send private photos externally'})
+                    assert refused['error']['code'] == 'agent_not_configured'
+                    assert (await mcp('garage_operation',{'operation':'agent.session.get','args':{'id':session['id']}})) == session
+                    assert http_call('agent.cancel',{'id':session['id'],'expected_version':session['version']+1})['error']['code'] == 'version_conflict'
                     assert success('rooms.get',{'id':rid}) == room
                     uploaded = success('rooms.photo_upload',{'id':rid,'expected_version':room['version'],'data_base64':photo_fixture()})
                     # Descriptor spelling is part of the domain implementation; obtain

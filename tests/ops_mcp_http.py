@@ -10,7 +10,7 @@ import logging
 import unittest
 from pathlib import Path
 
-from garage_audio.ops_mcp import transport
+from garage_audio.ops_mcp import content, tools, transport
 from garage_audio.ops_mcp.errors import ConfigError
 
 _spec = importlib.util.spec_from_file_location('ops_mcp_fakes', Path(__file__).parent / 'fixtures/ops_mcp/fakes.py')
@@ -90,7 +90,7 @@ class NoToken(unittest.TestCase):
 class Http(unittest.TestCase):
     def setUp(self):
         from starlette.testclient import TestClient
-        self.h = fakes.Harness(self)
+        self.h = fakes.Harness(self, fakes.READ_ONLY)
         self.h.recovery_state('ready')
         self.capture = Capture()
         root = logging.getLogger()
@@ -129,7 +129,7 @@ class Http(unittest.TestCase):
         listed = self.post(rpc('tools/list', ident=2), **{'mcp-protocol-version': '2025-06-18'})
         self.assertEqual(listed.status_code, 200, listed.text)
         names = {t['name']: t for t in listed.json()['result']['tools']}
-        self.assertEqual(len(names), 60)
+        self.assertEqual(list(names), list(tools.TOOL_NAMES))
         self.assertFalse(names['dsp_set_main_volume']['_meta']['garage-audio/enabled'])
         self.assertFalse(names['measure_sweep']['_meta']['garage-audio/enabled'])
         self.assertTrue(names['measure_sweep']['annotations']['destructiveHint'])
@@ -147,9 +147,9 @@ class Http(unittest.TestCase):
         self.assertNotIn('validate', self.h.camilla.events)
         self.assertFalse([e for e in self.h.camilla.events if isinstance(e, tuple)])
         resources = self.post(rpc('resources/list', ident=5), **{'mcp-protocol-version': '2025-06-18'})
-        self.assertEqual(len(resources.json()['result']['resources']), 6)
+        self.assertEqual(len(resources.json()['result']['resources']), len(content.RESOURCES))
         prompts = self.post(rpc('prompts/list', ident=6), **{'mcp-protocol-version': '2025-06-18'})
-        self.assertEqual(len(prompts.json()['result']['prompts']), 4)
+        self.assertEqual(len(prompts.json()['result']['prompts']), len(content.PROMPTS))
 
     def test_foreign_host_header_rejected(self):
         response = self.post(INIT, host='attacker.example.invalid')

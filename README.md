@@ -18,10 +18,10 @@ Version 0.1.0. MIT licensed, with separately licensed components under `vendor/`
 | | What | Evidence |
 |---|---|---|
 | **Works on the reference host** | Spotify Connect stereo playback on UMC1820 outputs 3 and 4 | Reported by the author. Nobody else has reproduced it |
-| **Works as software, no hardware needed** | The synthetic tests; the web tests; the ops MCP server in read-only mode, including its room model and correction-proposal math; the image builds | Tests in `tests/` and `web/tests/`; CI runs the synthetic subset and the web tests, and builds the dashboard, audio and Music Assistant images |
-| **Implemented but unverified on real hardware** | [Agent tuning](#agent-tuning): worker-run measurement sweeps, microphone capture (including a USB calibrated mic), applying a DSP configuration to hardware with a human approval record, the automatic revert, the protection limiter; room-correction results; the powered sub on output 5 (level and phase); calibration-file download | The documentation for each says so. See [measure, improve, verify](docs/guides/measure-improve-verify.md) |
+| **Works as software, no hardware needed** | The synthetic tests; the web tests; the MCP servers, including the ops server's room model and correction-proposal math; the image builds | Tests in `tests/` and `web/tests/`; CI runs the synthetic subset and the web tests, and builds the dashboard, audio and Music Assistant images |
+| **Implemented but unverified on real hardware** | [Agent tuning](#agent-tuning): worker-run measurement sweeps, microphone capture (including a USB calibrated mic), applying a DSP configuration to hardware, the protection limiter; room-correction results; the powered sub on output 5 (level and phase); calibration-file download | The documentation for each says so. See [measure, improve, verify](docs/guides/measure-improve-verify.md) |
 | **Not supported** | Audio interfaces other than the Behringer UMC1820 on real hardware (another USB DAC can be [described in the device policy](docs/operations/porting.md#to-use-a-different-interface), tested with synthetic devices only); the legacy native generation A; arm64; non-Linux hosts; installing from published images (none exist) | [Quickstart, path 3](docs/guides/quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) |
-| **Source only, not deployed** | The remote read-only MCP connector; the embedded chat (inference is disabled in code) | [remote-mcp.md](docs/remote-mcp.md), [agent-sdk.md](docs/agent-sdk.md) |
+| **Source only, not deployed** | The remote MCP connector; the on-platform agent (tested with scripted providers only) | [remote-mcp.md](docs/remote-mcp.md), [agent-sdk.md](docs/agent-sdk.md) |
 
 **Docker is the supported stack.** The Docker "network owner" stack (generation B) is the
 only supported deployment, and everything on the adopter path describes it. The native
@@ -56,7 +56,7 @@ directory blindly;
 [some files need extra dependencies, Docker or root, and some are live checks against a
 real audio host](docs/guides/quickstart.md#do-not-run-the-whole-tests-directory-blindly).
 
-### 2. Use the ops MCP server, read-only, with your own Music Assistant or CamillaDSP
+### 2. Use the ops MCP server with your own Music Assistant or CamillaDSP
 
 The ops MCP server is the one component that is configured rather than edited. Validate the
 example configuration with nothing installed:
@@ -76,7 +76,8 @@ python3 -m venv .venv
 .venv/bin/python -m garage_audio.ops_mcp --config /absolute/path/to/config.json
 ```
 
-It ships read-only. Its tools have been tested against fakes, not against a second real
+It applies changes directly, inside fixed speaker-safety limits. For a read-only trial set
+`allow_write`, `allow_playback` and `allow_measure` to `false`. Its tools have been tested against fakes, not against a second real
 installation. See [quickstart, path 2](docs/guides/quickstart.md#path-2-the-ops-mcp-server-against-your-own-music-assistant-or-camilladsp)
 and [ops-mcp.md](docs/ops-mcp.md).
 
@@ -121,7 +122,7 @@ flowchart TB
     GUARD["guard process<br/>re-verifies every 0.2 s"]
     OPS["ops MCP server (optional)<br/>python -m garage_audio.ops_mcp"]
     OWNER --> GUARD
-    OPS -. "reads state; restarts only with allow_write" .-> OWNER
+    OPS -. "reads state; can restart it" .-> OWNER
   end
 
   subgraph carrier["carrier network namespace: own DHCP lease, default-drop firewall"]
@@ -140,7 +141,7 @@ flowchart TB
 
   subgraph dash["dashboard: port 8098"]
     WEB[HTTP UI and API]
-    DMCP["dashboard MCP server (stdio)"]
+    DMCP["Garage Audio MCP server<br/>stdio or HTTP /mcp"]
   end
 
   TR -- "PipeWire socket on a shared volume" --> CAP
@@ -148,7 +149,7 @@ flowchart TB
   dev -- "status / pause / stop socket" --> dash
   DSP -- "ALSA, 12 channels, 48 kHz" --> UMC[Behringer UMC1820]
   UMC -- "OUT3/4, optional OUT5" --> AMP[amplifier] --> SPK[speakers]
-  agent[MCP client] -- "ssh + docker exec" --> DMCP
+  agent[MCP client] -- "ssh + docker exec, or HTTP" --> DMCP
   browser[browser on the trusted LAN] --> WEB
 ```
 
@@ -234,18 +235,19 @@ image id, the fixed uids and gids) are listed in
 
 ## MCP servers
 
-There are three, with different purposes and authority.
+**There is one MCP server for the whole system**, `python -m garage_audio.mcp_server`:
 
-| | Dashboard MCP | Ops MCP | Remote MCP |
-|---|---|---|---|
-| For | Working with rooms, profiles, measurements and proposals in the dashboard application | Operating the stack: health, recovery, Music Assistant, CamillaDSP, room correction, measurement | Read-only status for a hosted assistant |
-| Start | `sh scripts/dashboard-mcp` | `python -m garage_audio.ops_mcp` | Not deployed ("source only, unactivated") |
-| Transport | stdio over SSH and `docker exec` | stdio, or HTTP on `127.0.0.1:8766` with a bearer token | Streamable HTTP with OAuth 2.1 token validation |
-| Tools | 40, plus 5 resources and 1 prompt | 64 | 3 |
-| Default | Does not start sound | Read-only; three flags enable writes, playback and measurement. Sound and DSP changes also need a human approval record | Read-only |
-| Docs | [agents.md](docs/agents.md) | [ops-mcp.md](docs/ops-mcp.md) | [remote-mcp.md](docs/remote-mcp.md), [remote-oauth.md](docs/remote-oauth.md) |
+| | Canonical endpoint |
+|---|---|
+| stdio (default) | `sh scripts/dashboard-mcp` |
+| Streamable HTTP | `http://127.0.0.1:8770/mcp`, with `--transport http` and a bearer token |
 
-Client entry for the dashboard MCP server:
+It controls playback, volume, EQ and crossover, rooms, measurement, room correction, health,
+recovery and setup, and `agent_ask` hands a request to the on-platform agent. **Changes apply
+directly, without an approval step.** Fixed limits stay: cut-only EQ, a limiter that is always
+on, measurement signals at −12 dBFS or lower, and a 4-hour playback cap.
+
+Client entry:
 
 ```json
 {"command": "sh",
@@ -260,6 +262,17 @@ boot overlay the container is named `garage-audio-next-dashboard`
 The dashboard's own "copy configuration" text contains the placeholder
 `<user>@<audio-host>`; replace it with your SSH target.
 
+Two more entrypoints exist for special cases:
+
+* **Ops MCP** (`python -m garage_audio.ops_mcp`; stdio, or HTTP on `127.0.0.1:8766`) runs on the
+  audio host. It adds microphone capture, guided measurement and a legacy native CamillaDSP.
+  See [ops-mcp.md](docs/ops-mcp.md).
+* **Remote MCP** offers the same tools to a hosted assistant over OAuth. It is not deployed
+  ("source only, unactivated"). See [remote-mcp.md](docs/remote-mcp.md) and
+  [remote-oauth.md](docs/remote-oauth.md).
+
+HTTP setup, tokens and every tool: [connecting MCP clients](docs/guides/mcp.md).
+
 Client entry for the ops MCP server:
 
 ```json
@@ -270,9 +283,8 @@ Client entry for the ops MCP server:
 
 ## Agent tuning
 
-An agent can measure the room and apply a correction on the Docker stack, but only with a
-root-owned switch turned on and a human approving each step. Everything here is
-**implemented and tested with fakes only; none of it has been run on real hardware.**
+An agent can measure the room and apply a correction on the Docker stack directly. Everything
+here is **implemented and tested with fakes only; none of it has been run on real hardware.**
 
 * **One worker path.** The device worker is the only process that opens the DAC, so it is
   the only DSP writer and the only source of measurement sound:
@@ -280,25 +292,16 @@ root-owned switch turned on and a human approving each step. Everything here is
   Set `worker.url` in the ops configuration to use it. On the Docker stack the CamillaDSP
   websocket path is retired: the `dsp_*` write tools are refused in worker mode. Mic
   capture stays on the host, in the ops server.
-* **Root switch.** `/etc/garage-audio/tuning/tuning.json` must have `hardware_apply: true`
-  for applies and `measurement: true` for sweeps. Both default to `false`. The worker
-  checks the file itself, from a read-only mount.
-* **Human approval.** Consent is never a tool argument. A person runs, as root on the
-  audio host, from a root-owned copy of the release:
-
-  ```sh
-  sudo scripts/approve-audio-change measure --minutes 30 --max-dbfs -18
-  sudo scripts/approve-audio-change apply <proposal id shown on the dashboard>
-  ```
-
-  The dashboard's **Tuning** panel shows the pending proposal, its diff and that command.
-  Compare the id with the dashboard, not with what the agent says. There is no approve
-  button in the web UI. **Approval is only independent if the agent's account is not
-  root, has no `sudo` and is not in the `docker` group.**
-* **Dead-man.** An applied configuration is a trial. Unless it is confirmed within
-  `confirm_seconds` (default 900), the worker returns to the previous configuration by
-  itself. Confirm is not an approval. Apply, revert and expiry all stop playback; press
-  Play again.
+* **Direct apply.** No root record and no confirmation is needed. A change stops playback and
+  takes effect at the next Play. `dsp_revert`, or `room_revert_correction` in the ops server,
+  undoes it.
+* **Owner switch.** With no `/etc/garage-audio/tuning/tuning.json`, direct changes are allowed.
+  If the file exists, `hardware_apply: false` or `measurement: false` refuses them, and an
+  unusable file blocks them. The worker checks the file itself, from a read-only mount.
+* **Optional approval.** With `require_approval: true` the ops server also needs a record that a
+  human writes with `sudo scripts/approve-audio-change`, and each change is a trial that reverts
+  unless it is confirmed. It covers the ops server only. See
+  [optional human approval](docs/ops-mcp.md#human-approval).
 * **Cut-only.** At most six filters per channel, gain −12 to 0 dB. No boost can be
   expressed on the worker path.
 * **2.1 with the sub on output 5.** With `outputs: [3, 4, 5]` in the device policy the
@@ -315,7 +318,6 @@ root-owned switch turned on and a human approving each step. Everything here is
 
 Read next: [how a change reaches the speakers](docs/guides/measure-improve-verify.md#how-a-change-reaches-the-speakers),
 the [commissioning order L1 to L7](docs/guides/measure-improve-verify.md#commissioning-order-l1-to-l7),
-[ops MCP: human approval](docs/ops-mcp.md#human-approval),
 [measurement and the UMIK-style workflow](docs/ops-mcp-measurement.md#umik-style-workflow-usb-calibrated-mic),
 the [host-side steps](docs/operations/install.md#10-agent-tuning-optional) and the
 [refusal codes](docs/guides/troubleshooting.md#tuning-approval-trial-and-measurement-refusals).
@@ -354,8 +356,8 @@ documented.
 | Playback paused for a while after the router changed the address | A changed DHCP address closes the generation, and the owner builds a new one with the new address: at most three retries, after 5, 30 and 120 s. (A lost lease is retried without a count limit, state `waiting_for_dhcp`.) A DHCP reservation for the carrier's MAC address on the router avoids it (a suggestion; not tested here) | [architecture 5](docs/design/architecture.md#5-supervisor-guard-and-recovery) |
 | State `terminal` with a permission error after a reboot or USB replug | The UMC1820 device nodes are not owned `1002:1003` mode 0600 | [`skills/garage-audio/SKILL.md`](skills/garage-audio/SKILL.md) |
 | Ops MCP `dsp_*` write tools return `not_available_worker_mode` (or `camilladsp_unreachable` without `worker.url`) | Expected in the Docker topology: the CamillaDSP websocket is inside a container with no network. Do not publish it. Set `worker.url` and use the `room_*` correction tools | [ops-mcp.md](docs/ops-mcp.md#two-modes-worker-docker-stack-and-legacy) |
-| A correction or sweep is refused with `hardware_apply_disabled`, `measurement_disabled`, `approval_required` or similar | The root tuning policy is off or absent, or no valid human approval record exists | [troubleshooting](docs/guides/troubleshooting.md#tuning-approval-trial-and-measurement-refusals) |
-| Music stopped a while after a correction was applied | The trial was not confirmed, so the worker reverted it (`configuration_trial_expired`). Press Play again | [ops-mcp.md](docs/ops-mcp.md#trial-and-automatic-revert-dead-man) |
+| A correction or sweep is refused with `hardware_apply_disabled`, `measurement_disabled`, `approval_required` or similar | The owner tuning policy switches it off or is unusable, or (`approval_required`) the ops server has `require_approval` on | [troubleshooting](docs/guides/troubleshooting.md#tuning-approval-trial-and-measurement-refusals) |
+| Music stopped a while after a correction was applied | Only with `require_approval`: the trial was not confirmed, so the worker reverted it (`configuration_trial_expired`). Press Play again | [ops-mcp.md](docs/ops-mcp.md#trial-and-automatic-revert-dead-man) |
 
 Full list: [docs/guides/troubleshooting.md](docs/guides/troubleshooting.md).
 
@@ -371,17 +373,17 @@ Full list: [docs/guides/troubleshooting.md](docs/guides/troubleshooting.md).
   Never expose port 8098 to the internet. See [dashboard.md](docs/dashboard.md).
 * **What runs as root:** the lifecycle owner, its guard, and the installer and bootstrap
   scripts. The dashboard has no Docker socket and no sound device.
-* **The ops MCP server is read-only until you change it.** `allow_write` lets an agent
-  restart the owner and request DSP changes; `allow_playback` and `allow_measure` let it
-  ask for sound. On the Docker stack a DSP change or a measurement also needs the root
-  tuning policy and a human approval record ([agent tuning](#agent-tuning)). Reading
-  container state needs access to the Docker socket, which is equivalent to root: an
-  account with it (or with `sudo`) can write its own approvals, so do not grant either to
-  the agent's account if you rely on approval. See the
-  [ops MCP security model](docs/ops-mcp.md#security-model).
+* **A connected agent can make sound and change settings without asking.** That is the design:
+  whoever can use an MCP server controls the system inside the fixed limits. Protect the SSH
+  key and the bearer tokens, and keep HTTP on loopback, a private network or behind TLS. To
+  allow less, use the ops server's switches ([security model](docs/ops-mcp.md#security-model)),
+  the remote connector's read-only mode, or the owner tuning policy ([agent
+  tuning](#agent-tuning)). Reading container state needs the Docker socket, which is
+  equivalent to root.
 * **Never publish or proxy the CamillaDSP websocket.**
-* **Credentials** live in private files with mode 0600. Keep them out of Git, `.env`, chat
-  and MCP arguments.
+* **Credentials** live in private files with mode 0600. Keep them out of Git, chat
+  and MCP arguments. An AI provider key can also go in `.env`, which Git ignores; keep that
+  file at mode 0600 too.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
@@ -396,7 +398,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 | `config/` | PipeWire, WirePlumber and ALSA configuration; systemd units under `config/system/` (the `garage-*.service` user units, `garage-audio-dsp.service` and `garage-speakers.service` are legacy generation A); example files ending in `.example`; the generated installer manifest `audio-boot-inputs.json` |
 | `tests/` | Python tests, run one file at a time, and Playwright browser checks |
 | `docs/` | Documentation. Start at [docs/README.md](docs/README.md) |
-| `skills/` | Agent instructions for the dashboard MCP server |
+| `skills/` | Agent instructions for the MCP server |
 | `profiles/` | Two shipped DSP profiles, `basic-stereo.json` and `uncalibrated.json` |
 | `vendor/` | The CamillaDSP 4.1.3 binary with its source and licenses, the ALSA library sources, the Music Assistant patch, and an undeployed Squeezelite patch |
 | `ma_provider/` | Legacy, unsupported: the custom Music Assistant provider plugin of the native generation A |
@@ -426,7 +428,8 @@ python3 -m venv .venv
 
 `requirements.lock` pins versions without hashes. One dependency, `camilladsp`, is fetched
 as a source archive from GitHub (`requirements.txt`). The optional extra `measurement`
-adds `numpy`. There are no console scripts; everything is started with `python -m ...`.
+adds `numpy`. Installing the package adds one command, `garage-audio`
+([docs](docs/guides/cli.md)); everything else is started with `python -m ...`.
 There is no linter, formatter or type-checker configuration.
 
 **Tests.** Run one file at a time: `PYTHONPATH=. python3 -B tests/<name>.py`, or the
@@ -445,17 +448,17 @@ casually, is in the [quickstart](docs/guides/quickstart.md#do-not-run-the-whole-
 * an install of the lock file and the built wheel, `pip check`, and
   `scripts/publication-runtime-check.py`;
 * the web tests;
-* `python scripts/run-synthetic-tests --web --require-isolation`: the 23 standard-library
-  test files and the web tests, each without network access;
-* the four `tests/ops_mcp_measure_*.py` files, with `numpy==2.2.6`, also without network
-  access;
+* `python scripts/run-synthetic-tests --web --require-isolation`: every standard-library
+  test file in its list and the web tests, each without network access;
+* the five `tests/ops_mcp_measure_*.py` files, `tests/ops_mcp_http.py`,
+  `tests/unified_mcp.py` and `tests/capability_registry.py`, with the pinned dependencies and
+  `numpy==2.2.6`, also without network access;
 * a `Dockerfile.dashboard` build with the same runtime check inside the image;
 * a `Dockerfile.audio` build on top of that dashboard image, with an import check of its
   modules, and a `Dockerfile.ma` build.
 
 CI does **not** run the rest of `tests/` (files that need the other pinned dependencies,
-Docker, root or a real audio host). That includes `tests/ops_mcp_http.py`, which is stale:
-it still expects 60 ops MCP tools. CI never opens an audio device.
+Docker, root or a real audio host). CI never opens an audio device.
 
 To run the packaging check locally:
 

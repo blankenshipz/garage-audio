@@ -6,8 +6,9 @@ a configured value that is looser than its hard limit is rejected at load time
 proposal is checked against the effective ``Policy``.
 """
 import math
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 
+from ..audio_tuning import MEASUREMENT_HARD_CAP_DBFS
 from .errors import ConfigError, SafetyError
 
 # Absolute limits. Changing these requires a code change and review.
@@ -64,6 +65,11 @@ class Policy:
 
     def as_dict(self):
         return {f.name: getattr(self, f.name) for f in fields(self)}
+
+
+def cut_only(policy):
+    """``policy`` without any positive EQ or channel gain."""
+    return replace(policy, max_boost_db=0.0, channel_gain_max_db=min(policy.channel_gain_max_db, 0.0))
 
 
 def _finite(value):
@@ -306,8 +312,31 @@ def audit_config(policy, config):
     return problems
 
 
+def lost_limiters(current, candidate):
+    """Output channels whose protection limiter in ``current`` is missing or weaker in ``candidate``."""
+    def clip_limits(config):
+        filters, found = config.get('filters') or {}, {}
+        channels = ((config.get('devices') or {}).get('playback') or {}).get('channels')
+        for step in config.get('pipeline') or []:
+            if not isinstance(step, dict) or step.get('type') != 'Filter' or step.get('bypassed') is True:
+                continue
+            on = step.get('channels') or ([step['channel']] if type(step.get('channel')) is int else None)
+            if on is None:  # a step without channels runs on all of them
+                on = range(channels) if type(channels) is int else ['all']
+            for name in step.get('names') or []:
+                item = filters.get(name)
+                if isinstance(item, dict) and item.get('type') == 'Limiter':
+                    limit = (item.get('parameters') or {}).get('clip_limit')
+                    limit = float(limit) if _finite(limit) else math.inf
+                    for channel in on:
+                        found[channel] = min(limit, found.get(channel, math.inf))
+        return found
+    after = clip_limits(candidate)
+    return sorted((c for c, limit in clip_limits(current).items() if c not in after or after[c] > limit), key=str)
+
+
 MEASURE_HARD = {
-    'sweep_level_max_dbfs': -6.0,    # peak digital level of any measurement signal (sweep, tone)
+    'sweep_level_max_dbfs': MEASUREMENT_HARD_CAP_DBFS,  # -12: peak digital level of any measurement signal (sweep, tone)
     'start_level_dbfs': -30.0,       # first level-check tone is never louder than this
     'level_step_max_db': 6.0,        # largest increase per level-check step
     'sub_sweep_max_hz': 250.0,       # upper bound of any sweep or tone sent to the sub channel

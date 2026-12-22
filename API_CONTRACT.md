@@ -18,15 +18,11 @@ hardware capture, filter application, master-volume or mute mutation occurs.
 Confirmed maps and measured imports are required for valid source binding; photos
 alone cannot supply response measurements, exact geometry or delay corrections.
 
-Provider/model/vision inference is deliberately disabled for the no-paid-calls
-release. Official SDK scripted-model unit fixtures are not live-model acceptance.
-See [SDK configuration](docs/agent-sdk.md) for exact pinned version and boundaries.
-The same locked operation boundary exposes `agent.status`, `agent.session.create`,
-`agent.session.get`, `agent.run` and `agent.cancel` with the SDK document's strict
-schemas; MCP uses `garage_operation`, never a separate runner or inference route.
-Status/capabilities include honest `result.agent` readiness. `agent.run` stores only
-a local user message and disabled-state result, not an assistant response or model
-call. Unknown provider/key/model/enable fields fail validation.
+`agent.status`, `agent.config.*`, `agent.session.*`, `agent.run`, `agent.cancel` and
+`agent_ask` run the on-platform agent when a provider is configured; otherwise a run answers
+`agent_not_configured`. `POST /api/chat/stream` is `agent.run` as server-sent events for an
+operator session. See [the on-platform agent](docs/agent-sdk.md) for schemas and events. MCP
+uses `garage_operation`, never a separate runner. Unknown key/enable fields fail validation.
 
 ## Executable file/null measurement jobs (next journey)
 

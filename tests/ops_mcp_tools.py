@@ -8,6 +8,7 @@ import sys
 import unittest
 from pathlib import Path
 
+from garage_audio.capability_registry import REGISTRY
 from garage_audio.ops_mcp import content, schema, tools
 from garage_audio.ops_mcp.errors import OpsError
 
@@ -20,12 +21,11 @@ ROOT = Path(__file__).parents[1]
 
 class Registry(unittest.TestCase):
     def test_every_tool_has_strict_schema_and_description(self):
-        self.assertEqual(len(tools.TOOLS), 64)
+        self.assertEqual(tools.TOOL_COUNT, len(set(tools.TOOL_NAMES)))
         for tool in tools.TOOLS:
             with self.subTest(tool=tool.name):
                 self.assertRegex(tool.name, r'^[a-z][a-z0-9_]{2,63}$')
-                self.assertIn(tool.access, (tools.READ, tools.LOCAL, tools.WRITE, tools.PLAYBACK, tools.MEASURE,
-                                            tools.STOP))
+                self.assertIn(tool.access, tools.ACCESS_LEVELS)
                 self.assertEqual(tool.schema['type'], 'object')
                 self.assertIs(tool.schema['additionalProperties'], False)
                 self.assertGreater(len(tool.description), 20)
@@ -37,11 +37,24 @@ class Registry(unittest.TestCase):
                          'ma_search', 'ma_play_media', 'dsp_get_levels', 'dsp_update_peq', 'dsp_restore_backup',
                          'room_import_measurement', 'room_propose_peq', 'room_apply_correction',
                          'room_confirm_correction', 'room_revert_correction', 'tuning_status',
-                         'dsp_confirm_change'):
+                         'dsp_confirm_change', 'agent_ask'):
             self.assertIn(expected, names)
 
+    def test_registry_list_is_live_and_aligned_with_the_canonical_server(self):
+        listed = tools.registry(fakes.Harness(self).config)
+        self.assertEqual([t['name'] for t in listed], list(tools.TOOL_NAMES))
+        self.assertTrue(all(t['enabled'] for t in listed))            # the default configuration switches nothing off
+        canonical = {t['name']: t['canonical'] for t in listed}
+        self.assertEqual(canonical['agent_ask'], 'agent_ask')
+        self.assertEqual(canonical['diagnose'], 'health_check')       # found through the registry alias
+        self.assertIsNone(canonical['room_modes'])
+        for name, target in tools.CANONICAL.items():
+            self.assertEqual(canonical[name], target)
+        self.assertEqual(tools.BY_NAME['agent_ask'].schema, REGISTRY.get('agent_ask').input_schema)
+        self.assertNotIn('enabled', tools.registry()[0])
+
     def test_describe_flags_access(self):
-        h = fakes.Harness(self, {'allow_write': True})
+        h = fakes.Harness(self, {'allow_write': True, 'allow_playback': False})
         described = {d['name']: d for d in tools.describe(h.config)}
         self.assertTrue(described['dsp_update_peq']['enabled'])
         self.assertTrue(described['dsp_update_peq']['description'].startswith('[WRITE]'))
@@ -192,7 +205,8 @@ class Cli(unittest.TestCase):
                             {'GARAGE_OPS_MCP_TOKEN_FILE': token}, module=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         public = json.loads(result.stdout)
-        self.assertFalse(public['allow_write'])
+        self.assertEqual((public['allow_write'], public['require_approval'], public['limits']['max_boost_db']),
+                         (True, False, 0.0))
         self.assertTrue(public['server']['token_file_configured'])
         self.assertNotIn(fakes.TOKEN, result.stdout + result.stderr)
 

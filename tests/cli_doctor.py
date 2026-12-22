@@ -449,9 +449,24 @@ class ServiceTests(Case):
         self.host.environ['GARAGE_AGENT_TOKEN_FILE'] = str(path)
         self.host.denied = {str(path)}
         item = self.assertStatus('agent-provider', 'pass')
-        self.assertFalse(item['evidence']['inference_enabled'])
+        self.assertEqual(item['evidence']['provider'], 'chosen by the key')
         path.chmod(0o644)
         self.assertStatus('agent-provider', 'warn')
+        path.unlink()  # Compose always names the file; an absent one counts as unset
+        self.assertStatus('agent-provider', 'skip')
+
+    def test_agent_provider_configuration(self):
+        for environ, status, provider in (
+                ({'ANTHROPIC_API_KEY': SECRET}, 'pass', 'anthropic'), ({'OPENAI_API_KEY': SECRET}, 'pass', 'openai'),
+                ({'GARAGE_AGENT_BASE_URL': 'http://ollama:11434/v1', 'GARAGE_AGENT_MODEL': 'm'}, 'pass', 'openai_compatible'),
+                ({'GARAGE_AGENT_BASE_URL': 'http://ollama:11434/v1'}, 'warn', None),
+                ({'GARAGE_AGENT_PROVIDER': 'other'}, 'warn', None), ({'GARAGE_AGENT_PROVIDER': 'openai'}, 'warn', None)):
+            with self.subTest(environ=sorted(environ)):
+                self.host.environ = dict(environ)
+                item = self.assertStatus('agent-provider', status)
+                self.assertEqual(item['evidence'].get('provider'), provider)
+                self.assertNotIn(SECRET, json.dumps(item))
+        self.assertEqual(self.host.network_calls, [])
 
 
 class StatusTests(Case):

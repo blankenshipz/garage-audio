@@ -6,7 +6,7 @@ do with it depends on what you have:
 | Path | You need | You get | Time |
 |---|---|---|---|
 | [1. Look, don't touch](#path-1-look-dont-touch) | Python 3.13, optionally Node 22 | The synthetic tests running on your machine | Minutes |
-| [2. Ops MCP, read-only](#path-2-the-ops-mcp-server-against-your-own-music-assistant-or-camilladsp) | Python 3.13, a virtual environment, optionally an existing Music Assistant or CamillaDSP | An MCP server your agent can use to inspect, and to do room-correction math | Under an hour |
+| [2. Ops MCP](#path-2-the-ops-mcp-server-against-your-own-music-assistant-or-camilladsp) | Python 3.13, a virtual environment, optionally an existing Music Assistant or CamillaDSP | An MCP server your agent can use to inspect, and to do room-correction math | Under an hour |
 | [3. Full audio stack](#path-3-the-full-audio-stack-is-a-porting-job) | A Linux amd64 host with root, a Behringer UMC1820, root-owned configuration files and one source edit (the carrier image id) | A port of the reference installation | Days, not verified by anyone but the author |
 
 Nothing on this page plays sound, opens an audio device or connects to another machine,
@@ -79,12 +79,13 @@ Each prints a standard `unittest` summary ending in `OK`. When this page was wri
 | `tests/audio_transport_socket.py` | 6 tests, OK |
 | `tests/audio_capture_failure.py` | 6 tests, OK (1 skipped) |
 | `tests/audio_guard_heartbeat.py` | 145 tests, OK |
-| `tests/ops_mcp_tools.py` | 14 tests, OK |
-| `tests/ops_mcp_config.py` | 15 tests, OK |
-| `tests/ops_mcp_safety.py` | 35 tests, OK |
-| `tests/ops_mcp_recovery.py` | 11 tests, OK |
+| `tests/ops_mcp_tools.py` | 15 tests, OK |
+| `tests/ops_mcp_config.py` | 16 tests, OK |
+| `tests/ops_mcp_safety.py` | 36 tests, OK |
+| `tests/ops_mcp_recovery.py` | 12 tests, OK |
 
-`python3 scripts/run-synthetic-tests` runs these eight and nineteen more standard-library files
+`python3 scripts/run-synthetic-tests` runs these eight and the other standard-library files
+(`--list` names them)
 in one go, each inside a network namespace with no connectivity when `unshare` allows it
 (see [CONTRIBUTING.md](../../CONTRIBUTING.md#running-tests-safely)).
 
@@ -99,7 +100,7 @@ Counts will change as tests are added. `audio_transport_socket.py` runs
 node --test web/tests/*.test.js
 ```
 
-Expected: `pass 120`, `fail 0`, `skipped 7` (observed with Node 24; CI runs the same command on Node 22).
+Expected: `pass 128`, `fail 0`, `skipped 8` (observed with Node 24; CI runs the same command on Node 22).
 `npm test` inside `web/` runs the same thing.
 
 ### Do not run the whole `tests/` directory blindly
@@ -108,9 +109,9 @@ Expected: `pass 120`, `fail 0`, `skipped 7` (observed with Node 24; CI runs the 
 
 | Kind | Examples | What it needs |
 |---|---|---|
-| Standard library only | the eight files above; `ops_mcp_health.py`, `ops_mcp_dsp.py`, `ops_mcp_music.py`, `ops_mcp_room.py`, `audio_device_identity.py`, `audio_device_policy.py`, `hardware_profiles.py`, `host_config_pins.py`, `audio_tuning.py`, `audio_config_protection.py`, `audio_config_hardware_apply.py`, `dsp_model.py`, `dsp_topologies.py`, `ops_mcp_worker.py`, `measurement_stimulus.py`, `audio_measure.py`, `dashboard_packaging.py`, `cli_doctor.py`, `cli_init.py` | Python 3.13 |
+| Standard library only | the eight files above; `ops_mcp_health.py`, `ops_mcp_dsp.py`, `ops_mcp_music.py`, `ops_mcp_room.py`, `audio_device_identity.py`, `audio_device_policy.py`, `hardware_profiles.py`, `host_config_pins.py`, `audio_tuning.py`, `audio_config_protection.py`, `audio_config_hardware_apply.py`, `dsp_model.py`, `dsp_topologies.py`, `ops_mcp_worker.py`, `unified_mcp.py` (its MCP SDK part is skipped without the SDK), `capability_registry.py`, `agent_harness.py`, `agent_runtime.py`, `measurement_stimulus.py`, `audio_measure.py`, `ops_mcp_measure_metrics.py`, `dashboard_packaging.py`, `cli_doctor.py`, `cli_init.py` | Python 3.13 |
 | Needs the pinned dependencies | `application.py`, `remote_mcp.py`, `remote_oauth.py`, `mcp_client.py`, most `measurement_*.py` and `room_*.py` | `pip install -r requirements.lock` (see path 2). Not run while writing this page |
-| Needs `numpy` | `ops_mcp_measure_engine.py`, `ops_mcp_measure_safety.py`, `ops_mcp_measure_session.py`, `ops_mcp_measure_calibration.py`, `test_active_control.py` | The `measurement` extra. These passed here with a newer numpy than the pinned 2.2.6 |
+| Needs `numpy` | `ops_mcp_measure_engine.py`, `ops_mcp_measure_metrics.py` (listed above too; most of it is skipped without `numpy`), `ops_mcp_measure_safety.py`, `ops_mcp_measure_session.py`, `ops_mcp_measure_calibration.py`, `test_active_control.py` | The `measurement` extra. These passed here with a newer numpy than the pinned 2.2.6 |
 | Needs a CamillaDSP binary, Docker, or root | `measurement_camilla.py`, `audio_config_render.py`, `spotify_socket_guard.py`, `policy_namespace.py`, `run_audio_container_file.py`, `audio_container_journey.py` | Varies. Classified by reading, not by running |
 | **Live checks against a real audio host** | `audio_network.py`, `run_spotify_protocol.py`, `audio_receiver_metadata.py`, `connect_installed_readback.py`, `spotify_socket_soloist.py`, the seven `*.cjs` browser tests | See below |
 
@@ -125,9 +126,10 @@ reviewed for this page; do not run them on a machine you care about without read
 
 `python3 -m unittest discover -s tests -p '*.py'` is therefore **not** recommended.
 
-CI runs only the `scripts/run-synthetic-tests` list, the web tests and the four
-`ops_mcp_measure_*.py` files (with `numpy==2.2.6`). Everything else in `tests/` is not run
-in CI, including `ops_mcp_http.py`, which is stale: it still expects 60 tools.
+CI runs only the `scripts/run-synthetic-tests` list, the web tests and, with the pinned
+dependencies, the five `ops_mcp_measure_*.py` files, `ops_mcp_http.py`, `unified_mcp.py` and
+`capability_registry.py`.
+Everything else in `tests/` is not run in CI.
 
 ### Read the recovery status command
 
@@ -143,7 +145,8 @@ Expected output: `status root not found: /tmp/no-such-directory`.
 
 The ops MCP server (`garage_audio/ops_mcp`) is the one component built to be configured
 rather than edited. Every host value is a key in a JSON file or a `GARAGE_OPS_MCP_*`
-environment variable. It is read-only unless you change that.
+environment variable. **By default it applies changes directly**, inside fixed speaker-safety
+limits. For a first look, switch it to read-only as shown in step 3.
 
 **Be clear about what this gives you.** The tools were written for this project's stack and
 are "tested against fakes for CamillaDSP, Music Assistant, `systemctl`, `docker` and
@@ -165,8 +168,8 @@ Expected: a JSON document describing the effective configuration, beginning with
 ```json
 {
   "source": "config/ops-mcp.example.json",
-  "allow_write": false,
-  "allow_playback": false,
+  "allow_write": true,
+  "allow_playback": true,
 ```
 
 and exit status 0. A missing or invalid file exits with status 2 and one line, for example
@@ -200,7 +203,7 @@ Edit the copy. The keys that matter for a first read-only run:
 
 | Key | Set it to |
 |---|---|
-| `allow_write`, `allow_playback`, `allow_measure` | Leave all three `false` |
+| `allow_write`, `allow_playback`, `allow_measure` | `false` for all three |
 | `state_dir` | A directory your user owns with mode 0700, or delete the key to use `$XDG_STATE_HOME/garage-audio-ops-mcp` |
 | `music_assistant.url` | Your MA base URL, for example `http://127.0.0.1:8095` |
 | `music_assistant.token_file` | Path to a private file holding an MA long-lived token, or remove the key if you have no MA |
@@ -229,8 +232,8 @@ A stdio client entry (the form documented in [ops-mcp.md](../ops-mcp.md#running-
 The outer `mcpServers` wrapper is the convention used by several MCP clients, not something
 this repository defines; adapt it to your client.
 
-All 64 tools are listed to the agent even when disabled, and each description starts with
-`[read-only]`, `[local state only]`, `[WRITE]`, `[PLAYBACK]`, `[MEASURE]` or `[STOP]`.
+All tools are listed to the agent even when disabled, and each description starts with
+`[read-only]`, `[local state only]`, `[WRITE]`, `[PLAYBACK]`, `[MEASURE]`, `[DELEGATE]` or `[STOP]`.
 Good first calls: `get_ops_config`, `get_status`, `diagnose`, `check_music_assistant`,
 `ma_list_players`.
 

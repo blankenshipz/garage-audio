@@ -54,8 +54,8 @@ class WriteGate(unittest.TestCase):
         mutating = {t.name for t in tools.TOOLS if t.access in (tools.WRITE, tools.PLAYBACK)}
         self.assertEqual(mutating, set(WRITE_CALLS))
 
-    def test_read_only_default_refuses_every_write_server_side(self):
-        h = fakes.Harness(self)
+    def test_read_only_configuration_refuses_every_write_server_side(self):
+        h = fakes.Harness(self, fakes.READ_ONLY)
         self.assertFalse(h.config.allow_write)
         for name, args in WRITE_CALLS.items():
             with self.subTest(tool=name), self.assertRaises(OpsError) as caught:
@@ -64,13 +64,13 @@ class WriteGate(unittest.TestCase):
         self.assert_untouched(h)
 
     def test_gate_runs_before_argument_validation(self):
-        h = fakes.Harness(self)
+        h = fakes.Harness(self, fakes.READ_ONLY)
         with self.assertRaises(OpsError) as caught:
             tools.call(h.ctx, 'dsp_update_peq', {'filter': 'x', 'gain': 99, 'bogus': 1})
         self.assertEqual(caught.exception.code, 'write_disabled')
 
     def test_playback_needs_both_flags(self):
-        h = fakes.Harness(self, {'allow_write': True})
+        h = fakes.Harness(self, {**fakes.READ_ONLY, 'allow_write': True})
         for name in ('ma_play_media', 'ma_player_command', 'ma_set_volume', 'ma_set_mute', 'ma_group_players',
                      'ma_ungroup_player'):
             with self.subTest(tool=name), self.assertRaises(OpsError) as caught:
@@ -79,30 +79,30 @@ class WriteGate(unittest.TestCase):
         self.assertEqual(h.ma.calls, [])
         # Pause/stop only reduces output and needs allow_write alone.
         self.assertTrue(tools.call(h.ctx, 'ma_stop_playback', WRITE_CALLS['ma_stop_playback'])['ok'])
-        h2 = fakes.Harness(self, {'allow_playback': True})  # playback without write stays off
+        h2 = fakes.Harness(self, {**fakes.READ_ONLY, 'allow_playback': True})  # playback without write stays off
         with self.assertRaises(OpsError):
             tools.call(h2.ctx, 'ma_play_media', WRITE_CALLS['ma_play_media'])
 
     def test_disabled_tools_are_listed_but_marked(self):
-        described = {d['name']: d for d in tools.describe(fakes.Harness(self).config)}
+        described = {d['name']: d for d in tools.describe(fakes.Harness(self, fakes.READ_ONLY).config)}
         self.assertEqual(len(described), len(tools.TOOLS))
         for name in WRITE_CALLS:
             self.assertFalse(described[name]['enabled'])
             self.assertIn('refused server-side', described[name]['description'])
         self.assertTrue(described['get_status']['enabled'])
         self.assertTrue(described['room_import_measurement']['enabled'])
-        enabled = {d['name'] for d in tools.describe(fakes.Harness(self, {'allow_write': True,
-                                                                          'allow_playback': True}).config)
+        enabled = {d['name'] for d in tools.describe(fakes.Harness(self, {'allow_measure': False}).config)
                    if d['enabled']}
         measure_tools = {t.name for t in tools.TOOLS if t.access == tools.MEASURE}
-        self.assertEqual(enabled, set(described) - measure_tools)  # measuring also needs allow_measure
-        enabled = {d['name'] for d in tools.describe(fakes.Harness(self, {'allow_write': True, 'allow_playback': True,
-                                                                          'allow_measure': True}).config)
-                   if d['enabled']}
+        # Measuring needs allow_measure, and so does the on-platform agent, which can measure too.
+        self.assertEqual(enabled, set(described) - measure_tools - {'agent_ask'})
+        enabled = {d['name'] for d in tools.describe(fakes.Harness(self).config) if d['enabled']}
         self.assertEqual(enabled, set(described))
+        reviewed = {d['name']: d['enabled'] for d in tools.describe(fakes.Harness(self, approvals=()).config)}
+        self.assertEqual([name for name, on in reviewed.items() if not on], ['agent_ask'])
 
     def test_read_tools_work_when_read_only(self):
-        h = fakes.Harness(self)
+        h = fakes.Harness(self, fakes.READ_ONLY)
         self.assertIn('config', tools.call(h.ctx, 'dsp_get_config', {}))
         self.assertIn('players', tools.call(h.ctx, 'ma_list_players', {}))
 
@@ -291,7 +291,9 @@ class BackupBeforeWrite(unittest.TestCase):
         # ...but editing the offending filter must bring it inside the limits.
         with self.assertRaises(SafetyError):
             tools.call(h.ctx, 'dsp_update_peq', {'filter': 'legacy_boost', 'freq': 45})
-        self.assertTrue(tools.call(h.ctx, 'dsp_update_peq', {'filter': 'legacy_boost', 'gain': 2})['ok'])
+        with self.assertRaises(SafetyError):   # still a boost: direct changes are cut-only
+            tools.call(h.ctx, 'dsp_update_peq', {'filter': 'legacy_boost', 'gain': 2})
+        self.assertTrue(tools.call(h.ctx, 'dsp_update_peq', {'filter': 'legacy_boost', 'gain': -2})['ok'])
 
     def test_camilladsp_rejection_means_no_backup_and_no_apply(self):
         h = self.harness(camilla=fakes.FakeCamilla(validate='reject'))
@@ -338,7 +340,7 @@ class BackupBeforeWrite(unittest.TestCase):
         self.assertEqual(h.ctx.backups.get(result['backup_id'])['tool'], 'dsp_set_mute')
 
     def test_unmute_needs_playback_permission(self):
-        h = self.harness()   # allow_write only
+        h = self.harness(overrides={'allow_playback': False})
         with self.assertRaises(OpsError) as caught:
             tools.call(h.ctx, 'dsp_set_mute', {'muted': False})
         self.assertEqual(caught.exception.code, 'playback_disabled')
@@ -483,7 +485,7 @@ class Rollback(unittest.TestCase):
         self.assertEqual((h.camilla.volume, h.camilla.mute), (-40.0, True))
 
     def test_restore_does_not_unmute_without_playback(self):
-        h = fakes.Harness(self, {'allow_write': True})
+        h = fakes.Harness(self, {'allow_write': True, 'allow_playback': False})
         h.camilla.mute = True
         record = h.ctx.backups.save({'tool': 'synthetic', 'reason': 'x', 'volume_db': -30.0, 'mute': False,
                                      'config': fakes.base_config()})
@@ -498,6 +500,33 @@ class Rollback(unittest.TestCase):
                                        'config': fakes.base_config()})
         tools.call(both.ctx, 'dsp_restore_backup', {'backup_id': again['id'], 'restore_volume': True})
         self.assertFalse(both.camilla.mute)
+
+    def test_no_write_removes_or_weakens_the_limiter(self):
+        def config(clip=-1.0, channels=(0, 1, 2), **step):
+            value = fakes.base_config()
+            value['filters']['protect'] = {'type': 'Limiter', 'parameters': {'clip_limit': clip}}
+            value['pipeline'].append({'type': 'Filter', 'channels': list(channels), 'names': ['protect'], **step})
+            return value
+        h = fakes.Harness(self, camilla=fakes.FakeCamilla(config()))
+        every_channel = config()
+        every_channel['pipeline'][-1].pop('channels')       # a step without channels runs on all of them
+        unlinked = config()
+        unlinked['pipeline'].pop()                          # still defined, no longer in the signal path
+        for label, target, ok in (('removed', fakes.base_config(), False), ('raised', config(clip=0.0), False),
+                                  ('one channel', config(channels=(0, 1)), False),
+                                  ('bypassed', config(bypassed=True), False), ('not in the pipeline', unlinked, False),
+                                  ('lower', config(clip=-3.0), True), ('all channels', every_channel, True)):
+            h.camilla.config = config()
+            before = list(h.camilla.events).count('set_config')
+            backup = h.ctx.backups.save({'tool': 'synthetic', 'reason': 'x', 'config': target})['id']
+            with self.subTest(label):
+                if ok:
+                    self.assertTrue(tools.call(h.ctx, 'dsp_restore_backup', {'backup_id': backup})['ok'])
+                    continue
+                with self.assertRaises(SafetyError) as caught:
+                    tools.call(h.ctx, 'dsp_restore_backup', {'backup_id': backup})
+                self.assertIn('protection limiter', caught.exception.message)
+                self.assertEqual(h.camilla.events.count('set_config'), before)
 
     def test_bad_backup_ids(self):
         h = fakes.Harness(self, {'allow_write': True})

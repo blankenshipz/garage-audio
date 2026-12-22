@@ -234,8 +234,8 @@ and reason codes into one instruction.
 On Docker, volume, mute, subwoofer trim and profile apply are not shown because the
 server cannot offer them there. They appear only when the server reports
 `legacy-native`. In a view-only session, controls that need the token are hidden and
-each page offers **Unlock for changes**. Chat appears only if the server reports that
-inference is enabled, which it currently never does.
+each page offers **Unlock for changes**. Chat says what to configure
+until the [on-platform agent](agent-sdk.md) has a provider.
 
 Older links such as `#check`, `#calibration`, `#improve`, `#verify` and `#advanced`
 still work. `#connect` opens Listen while Chat is hidden.

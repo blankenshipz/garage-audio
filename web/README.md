@@ -23,8 +23,9 @@ arrow keys, Home and End. Navigation changes no server state.
   for something the user can supply.
 - `#speakers-stop` sits in a sticky bar outside every page and is never gated by a
   busy state. After an expired session renews, Stop alone is repeated once.
-- Chat (`#connect`) appears only for `agent.inference_enabled: true`. Browser storage
-  holds only its conversation ID.
+- Chat (`#connect`) appears once the server reports an agent. Without a provider it says what
+  to configure. Replies stream from `/api/chat/stream`; a stream that breaks is read back,
+  never sent again. Browser storage holds only the conversation ID.
 
 `tests/browser.test.js` drives real Chromium against the real server with a synthetic
 audio worker. It is skipped unless `GARAGE_BROWSER_EXECUTABLE` is set; the command is
@@ -133,7 +134,7 @@ Advanced provides a token-free SSH MCP configuration and clipboard/manual select
 fallback for trusted-LAN HTTP. Copying never claims agent connection. Rooms reads
 published capabilities and separates dashboard authentication from unavailable DSP,
 microphone/output discovery and human sound authority. Embedded conversations are
-real saved records with inference disabled, not simulated assistant conversations.
+real saved records, including the tool activity of each reply.
 
 Measure creates `calibration.plan` records through the existing authenticated
 operation envelope (only when advertised by capabilities). Select a session and

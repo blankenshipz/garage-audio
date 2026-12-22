@@ -360,26 +360,25 @@ plain-JavaScript UI in `web/` and a typed JSON API (`API_CONTRACT.md`,
   plain HTTP. See [dashboard.md](../dashboard.md).
 * **No device access.** The dashboard container has no Docker socket and no sound device.
   It has only the public control socket described above.
-* **Embedded chat.** The chat tab is a scaffold with inference disabled
+* **On-platform agent.** The Chat page runs an agent once a provider is configured. The
+  dashboard then sends messages and tool results to that provider
   (`garage_audio/agent_runtime.py`).
 
 ## 8. MCP servers
 
-There are three separate servers. They share no transport and have different authority.
+`garage_audio/mcp_server.py` is the canonical server. Its tools come from
+`garage_audio/capability_registry.py`, and it applies changes directly. The other two are for
+special cases ([connecting MCP clients](../guides/mcp.md)).
 
-| | Dashboard MCP | Ops MCP | Remote MCP |
+| | Garage Audio MCP | Ops MCP | Remote MCP |
 |---|---|---|---|
 | Code | `garage_audio/mcp_server.py` | `garage_audio/ops_mcp/` | `garage_audio/remote_mcp.py`, `garage_audio/remote_oauth.py` |
-| Start | `sh scripts/dashboard-mcp` (runs `ssh -T -o BatchMode=yes $GARAGE_HOST docker exec -i <container> python -m garage_audio.mcp_server`) | `python -m garage_audio.ops_mcp [--transport stdio\|http] [--config PATH] [--check-config]` | Configured only by `GARAGE_REMOTE_*` environment variables |
-| Where it runs | Inside the dashboard container | On the audio host, as an unprivileged account | Not deployed: its documentation is headed "source only, unactivated" |
-| Authentication | Your SSH identity. The dashboard token stays on the server | stdio: none beyond the process owner. HTTP: bearer token | OAuth 2.1 JWT validation against issuer and JWKS files |
-| Surface | 40 tools, 5 resources, 1 prompt | 64 tools | 3 tools: `garage_status`, `garage_capabilities`, `garage_diagnostics` |
-| Default posture | Does not start sound; proposals only | Read-only. Writes need `allow_write`; playback also needs `allow_playback`; measurement signals also need `allow_measure` | Read-only |
+| Start | `sh scripts/dashboard-mcp` (runs `ssh -T -o BatchMode=yes $GARAGE_HOST docker exec -i <container> python -m garage_audio.mcp_server`), or `python -m garage_audio.mcp_server --transport http` | `python -m garage_audio.ops_mcp [--transport stdio\|http] [--config PATH] [--check-config]` | Configured only by `GARAGE_REMOTE_*` environment variables |
+| Where it runs | Inside the dashboard container (stdio), or next to it on the audio host (HTTP, `127.0.0.1:8770/mcp`) | On the audio host, as an unprivileged account | Not deployed: its documentation is headed "source only, unactivated" |
+| Authentication | stdio: your SSH identity. HTTP: bearer token. The dashboard token stays on the server | stdio: none beyond the process owner. HTTP: bearer token | OAuth 2.1 JWT validation against issuer and JWKS files |
+| Surface | Every registry tool, then the legacy names; 5 resources, 1 prompt | Its own detailed tools and `agent_ask` | `garage_status`, `garage_capabilities`, `garage_diagnostics` and the registry tools the token allows |
+| Default posture | Direct control inside the fixed limits | The same; `allow_write`, `allow_playback`, `allow_measure` and `require_approval` tighten it | `garage:read` reads; adding `garage:control` gives direct control |
 | Documentation | [agents.md](../agents.md), `skills/garage-audio/SKILL.md` | [ops-mcp.md](../ops-mcp.md) | [remote-mcp.md](../remote-mcp.md), [remote-oauth.md](../remote-oauth.md) |
-
-Counts were taken from the code: `@server.tool`, `@server.resource` and `@server.prompt`
-decorators in `mcp_server.py`; `Tool(` entries in `ops_mcp/tools.py` (30 read, 13 write,
-11 local state, 6 playback, 3 measure, 1 stop); the `TOOLS` tuple in `remote_mcp.py`.
 
 Two properties of the ops MCP server matter for the architecture:
 
@@ -483,7 +482,7 @@ This table was moved from the top-level README.
 | Audio graph | PipeWire, WirePlumber, ALSA | Private stream routing and explicit Linux device access |
 | DSP | CamillaDSP and its Python client | Channel routing, headroom, crossover/filter graphs and offline renders |
 | Deployment | Docker Compose, Linux host device policy and service tooling | Separate application/audio roles and persistent private state |
-| Embedded agent scaffold | OpenAI Agents SDK | Local session/tool plumbing; **model and vision inference are disabled** |
+| On-platform agent | Standard library HTTP | Anthropic, OpenAI or an OpenAI-compatible server; off until configured |
 
 Versions are pinned in `requirements.txt` (Python packages), `compose.yaml` (Music Assistant
 2.10.5), `Dockerfile.dashboard` (Python base image and CamillaDSP 4.1.3) and

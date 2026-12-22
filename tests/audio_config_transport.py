@@ -172,12 +172,13 @@ async def journey(root):
             await mcp('audio.config.validate',args)
             rolled=await mcp('audio.config.rollback',args)
             assert rolled['configuration']==DEFAULT and rolled['revision']==revision+1
-            # Existing operations/resources and disabled runner remain compatible.
+            # Existing operations/resources remain compatible; this stack has no AI provider.
             assert (await mcp('capabilities'))['operations']['audio.config.apply']
             assert (await mcp('agent.status'))['inference_enabled'] is False
             session=await mcp('agent.session.create',{})
-            run=await mcp('agent.run',{'id':session['id'],'expected_version':session['version'],'message':'Inspect configuration'})
-            assert run['runner']=={'state':'inference_disabled','provider_called':False}
+            run=json.loads((await client.call_tool('garage_operation',{'operation':'agent.run','args':{
+                'id':session['id'],'expected_version':session['version'],'message':'Inspect configuration'}})).content[0].text)
+            assert run['error']['code']=='agent_not_configured',run
     assert http('audio.stop')['ok']
     subprocess.run(['docker','restart',ready['container']],check=True,stdout=open(attempt/'restart.stdout','w'))
     until=time.monotonic()+15
