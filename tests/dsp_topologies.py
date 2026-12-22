@@ -253,6 +253,39 @@ class StereoAndSubs(Base):
         for main in (3, 4): self.level(graph, main, 60, -9.01)
 
 
+class RoomCorrection(Base):
+    def test_a_correction_only_adds_its_own_filters(self):
+        """Crossover, tweeter high-pass, protection, alignment and limiter are the same with and without it."""
+        protection = dict(DEFAULT_PROTECTION, mains_highpass_hz=30)
+        for name, base in (*TOPOLOGIES.items(), ('legacy 2.0', LEGACY_STEREO), ('legacy 2.1', LEGACY_SUB)):
+            plain = everything(base) if 'outputs' in base else dict(base)
+            plain.pop('correction', None)
+            spec, corrected = plain, set()
+            for channel in ('left', 'right', 'sub'):
+                if not dsp_model.speakers(plain, channel): continue
+                result = dsp_model.peq_to_worker_spec(channel, [CUT, dict(CUT, freq=50)], spec, protection)
+                self.assertTrue(result['ok'], result)
+                spec = result['spec']
+                corrected.update(dsp_model.speakers(plain, channel))
+            with self.subTest(name):
+                self.assertEqual(corrected, set(output_roles(plain)))  # every speaker has a channel
+                self.assertEqual({k: v for k, v in spec.items() if k != 'correction'}, validate_spec(plain))
+                without, graph = self.compiled(plain, protection), self.compiled(spec, protection)
+                added = {key for key in graph['filters'] if '_correction_' in key}
+                self.assertEqual(len(added), 2 * len(corrected))
+                self.assertEqual({k: v for k, v in graph['filters'].items() if k not in added}, without['filters'])
+                self.assertEqual([s for s in graph['pipeline'] if not added & set(s.get('names', []))], without['pipeline'])
+                self.assertEqual({k: v for k, v in graph.items() if k not in ('filters', 'pipeline')},
+                                 {k: v for k, v in without.items() if k not in ('filters', 'pipeline')})
+                for key in added:
+                    parameters = graph['filters'][key]['parameters']
+                    self.assertEqual(parameters['type'], 'Peaking')
+                    self.assertLessEqual(parameters['gain'], 0)
+                for output in routed_outputs(plain):  # after everything else, before the limiter
+                    names = chain(graph, output)
+                    self.assertEqual([key in added for key in names[-3:]], [True, True, False])
+
+
 class BiAmp(Base):
     def test_routing(self):
         for spec in (LR4, BW2, BW4):

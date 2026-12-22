@@ -542,6 +542,30 @@ class ApplyFlow(unittest.TestCase):
         refused(self, legacy, 'room_propose_peq', 'invalid_argument', channel='sub_1',
                 measurement_id=stored_measurement(legacy, 'sub', worker=None))
 
+    def test_peq_apply_and_revert_without_a_sub(self):
+        outputs = {'2.0': {'left': 3, 'right': 4}, 'bi-amp': {'high_left': 3, 'high_right': 4, 'low_left': 5, 'low_right': 6}}
+        driven = {'2.0': {'main_left'}, 'bi-amp': {'high_left', 'low_left'}}
+        for layout, extra in (('2.0', {}), ('bi-amp', {'crossover': {'tweeter_highpass_hz': 2500}})):
+            with self.subTest(layout):
+                worker = fakes.FakeWorker(mode='file', configuration=audio_config.validate_spec(
+                    {'layout': layout, 'outputs': outputs[layout], 'headroom_db': -6, **extra}))
+                h = worker_harness(self, worker)
+                before = copy.deepcopy(worker.configuration)
+                proposed = self.proposal(h)
+                applied = call(h, 'room_apply_correction', proposal_id=proposed['proposal_id'])
+                self.assertEqual((applied['status'], set(applied['diff'])), ('applied', {'correction'}))
+                correction = worker.configuration['correction']
+                self.assertEqual(set(correction), driven[layout])
+                self.assertEqual(len({json.dumps(filters) for filters in correction.values()}), 1)  # both ways get the same
+                self.assertTrue(correction[min(driven[layout])])
+                self.assertEqual({k: v for k, v in worker.configuration.items() if k != 'correction'}, before)
+                call(h, 'room_revert_correction', proposal_id=applied['worker_proposal_id'])
+                self.assertEqual(worker.configuration, before)
+                sub = call(h, 'room_propose_peq', channel='sub', measurement_id=stored_measurement(
+                    h, 'sub', points=fakes.synthetic_response(peaks=[(45.0, 8.0, 0.2)], f_hi=250.0)))
+                refused(self, h, 'room_apply_correction', 'invalid_argument', proposal_id=sub['proposal_id'])
+                self.assertEqual(worker.configuration, before)
+
     def test_alignment_keeps_measurements_and_is_removed_from_later_arrival_times(self):
         base = fakes.WORKER_CONFIGURATION
         aligned = dict(base, mains_alignment={'left': {'trim_db': -2, 'delay_ms': 3},

@@ -77,7 +77,8 @@ export const REFUSALS={
   unknown_proposal:'The worker no longer knows this proposal (restart or eviction). Propose and validate again.',
   not_validated:'Validate the exact proposal before applying it.',
   validation_failed:'CamillaDSP rejected the compiled graph.',
-  outputs_differ_from_policy:'The proposed outputs differ from the root-owned device policy.'};
+  outputs_differ_from_policy:'The proposed outputs differ from the root-owned device policy.',
+  layout_differs_from_policy:'The proposed speaker layout differs from the one the root-owned device policy declares for these outputs.'};
 export const refusalText=error=>(Object.hasOwn(REFUSALS,error?.reason??'')?REFUSALS[error.reason]:null)||error?.message||'The request failed.';
 export class TuningPanel {
   // perform(action) runs one request under the owner's busy lock and reports failures there.

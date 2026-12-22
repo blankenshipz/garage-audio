@@ -32,9 +32,9 @@ Archived records are retained and immutable; lists include them. No eviction.
 | rooms.photo_upload | id,expected_version,data_base64 | — | room (new photo descriptor) |
 | rooms.photo_get | id,photo_id | — | `{id,mime_type,data_base64,width,height,sha256}` |
 | listening_profiles.list | — | room_id | profile array |
-| listening_profiles.create | room_id,name,kind,fit_positions,verify_positions | target,notes | profile |
+| listening_profiles.create | room_id,name,kind,fit_positions,verify_positions | channels,target,notes | profile |
 | listening_profiles.get | id | — | profile |
-| listening_profiles.update | id,expected_version | name,fit_positions,verify_positions,target,notes | profile |
+| listening_profiles.update | id,expected_version | name,fit_positions,verify_positions,channels,target,notes | profile |
 | listening_profiles.clone | id,expected_version,name | — | new independent profile |
 | listening_profiles.archive | id,expected_version | — | profile |
 | listening_profiles.bind | id,expected_version,bindings | — | profile |
@@ -43,6 +43,11 @@ Archived records are retained and immutable; lists include them. No eviction.
 `kind`: `whole-room|seat|area|custom` (immutable). Name 1–120 chars, notes ≤2000.
 Target `{low_hz,high_hz,tilt_db}` defaults `{low_hz:30,high_hz:200,tilt_db:0}`;
 20≤low<high≤20000, tilt -12..12. It is a planning preference, not fake EQ.
+
+`channels`: the channels to measure at every position, a unique subset of
+`left|right|sub` that includes left and right. Default all three; records from
+before the field read as all three. Systems without a sub use left and right.
+Changing it resets bindings, like the other plan fields.
 
 `annotations` is an array (max32) replacing the proposed map. Items:
 `{id?,kind,label,x,y,mic_height_m?,orientation?}`. Kind is
@@ -66,7 +71,8 @@ hashes, `bindings`, `provenance`, `status`, `binding_valid`, `invalidated_reason
 `bindings`: array max48 of `{position_id,channel,session_id,measurement_id}`;
 channels left/right/sub. Partial binding is allowed: collect fit → analyze/propose
 fit-only → collect held-out → review verification (never automatic success).
-Each position × all three channels eventually
+A channel outside the profile's `channels` is rejected.
+Each position × every channel of the profile eventually
 requires one matching imported `rew-response` with explicit `source:measured`,
 metadata.position equal to stable position ID, matching annotation orientation,
 sample_rate, calibration_sha256 and calibration_applied true, nonempty

@@ -26,6 +26,36 @@ speaker-safety limits. It applies changes directly; the owner can switch that of
 root-owned policy or require a human approval record. All of it is tested with fakes only
 and has not been run on real hardware.
 
+### Added: four-output device policies (2.2 and bi-amp)
+
+- A version 2 device policy may list four outputs. It must then declare
+  `"layout": "2.2"` or `"layout": "bi-amp"` (`--layout` in the device bootstrap), because the
+  output list alone does not say which sockets drive tweeters. Version 1 policies and
+  two- and three-output policies are unchanged, and so are the graphs they produce.
+- A configuration with a layout other than the declared one is refused
+  (`layout_differs_from_policy`), and a saved one is set aside at start.
+- With a `bi-amp` policy, Play is refused (`speaker_layout_unconfigured`) until a configuration
+  with an explicit tweeter high-pass is applied. The finished graph is checked again: without a
+  high-pass at 800 Hz or above first on both tweeter outputs it is refused.
+- `audio.config.get` and `dsp_status` report `policy_layout` and `configuration_required`.
+- **The boot input manifest changed** (`config/audio-boot-inputs.json`). If you pin its digest,
+  update the pin when you deploy this release.
+- Tested with fakes only; not run on real hardware.
+
+### Added: measured room correction on every speaker layout
+
+- `room_correction_apply`, `calibration_apply` and `listening_profile_activate` now work on role-based
+  2.0, 2.2 and bi-amp configurations, not only on 2.1. A channel's cuts go to every speaker it
+  drives. The crossover, tweeter high-pass, alignment and limiter are not changed.
+- Cuts for a channel without a speaker are refused (`channel_not_routed`), not dropped.
+- Listening profiles take an optional `channels` list, so a system without a sub can complete a
+  profile with left and right only. The default is still all three.
+- After `dsp_revert`, the calibration transaction reads `rolled_back` and the correction can be applied
+  again. Before, it stayed active and blocked the next one. If another configuration was applied, it
+  reads `superseded`.
+- The attended microphone job refuses a channel that drives two speakers, with a clear message.
+- Tested with fakes only; not run on real hardware.
+
 ### Added: shared agent tools with direct control
 
 - One tool registry (`garage_audio/capability_registry.py`) generates the MCP tools, the
@@ -92,8 +122,8 @@ and has not been run on real hardware.
 ### Speaker topologies
 
 - Role-based configurations (`2.0`, `2.1`, `2.2`, `bi-amp`) next to the existing form, which
-  compiles exactly as before. `2.2` and `bi-amp` are FILE-only until the device policy can
-  admit them. `bi-amp` needs an explicit tweeter high-pass at or above the policy floor.
+  compiles exactly as before. On hardware, `2.2` and `bi-amp` need a four-output device
+  policy (above). `bi-amp` needs an explicit tweeter high-pass at or above the policy floor.
 - `mains_alignment`: trim and delay per main speaker.
 - Room alignment in worker mode sets every speaker on its own instead of averaging the mains,
   works without a sub, and cuts the mains when the sub is the quietest speaker. PEQ and alignment

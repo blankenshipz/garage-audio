@@ -7,7 +7,7 @@ import tempfile
 import tomllib
 import unittest
 from unittest.mock import patch
-from garage_audio import audio_device, hardware, hardware_profile as hp
+from garage_audio import audio_config, audio_device, hardware, hardware_profile as hp
 
 ROOT = Path(__file__).resolve().parents[1]
 # id: (status, vendor, product, card, card pattern, channels, format, outputs, sub, capture_optional)
@@ -297,14 +297,33 @@ class HelperTests(unittest.TestCase):
                     {**identity, 'serial': ''}, {**identity, 'serial': None}, {**identity, 'binding': port}):
             with self.subTest(bad), self.assertRaisesRegex(ValueError, 'identity'):
                 generic.to_policy_dict(bad)
-        for outputs in ([1, 9], [1, 1], [], [1], [1, 2, 3, 4]):
+        for outputs in ([1, 9], [1, 1], [], [1], [1, 2, 3, 4, 5]):
             with self.subTest(outputs), self.assertRaisesRegex(ValueError, 'outputs'):
                 generic.to_policy_dict(identity, outputs=outputs)
+        four = generic.to_policy_dict(identity, outputs=[1, 2, 3, 4], layout='2.2')
+        self.assertEqual((four['outputs'], four['layout']), ([1, 2, 3, 4], '2.2'))
+        self.assertNotIn('layout', policy)
+        for outputs, layout in (([1, 2, 3, 4], None), ([1, 2, 3, 4], '2.1'), ([1, 2, 3], 'bi-amp'), (None, '2.2')):
+            with self.subTest(outputs=outputs, layout=layout), self.assertRaisesRegex(ValueError, 'layout'):
+                generic.to_policy_dict(identity, outputs=outputs, layout=layout)
         stereo = generic.to_policy_dict(identity, capabilities={'channels': 2, 'format': 'S16_LE'})
         self.assertEqual(stereo['capabilities'], {'channels': 2, 'format': 'S16_LE', 'samplerate': 48000})
         for wrong in ({'channels': 33}, {'channels': 1}, {'samplerate': 384000}, {'format': 'MP3'}, {'bits': 24}):
             with self.subTest(wrong), self.assertRaisesRegex(ValueError, 'capabilities'):
                 generic.to_policy_dict(identity, capabilities=wrong)
+
+    def test_policy_layouts_and_tweeter_floor_agree_with_the_compiler(self):
+        self.assertEqual(set(hp.POLICY_LAYOUTS), set(hp.POLICY_OUTPUTS))
+        self.assertEqual({(count, layout) for count, layouts in hp.POLICY_LAYOUTS.items() for layout in layouts},
+                         {(len(roles), layout) for layout, roles in audio_config.LAYOUTS.items()})
+        self.assertEqual(audio_device.TWEETER_FLOOR_HZ, audio_config.TWEETER_HIGHPASS_MIN_HZ)
+        self.assertEqual(audio_device.TWEETER_FLOOR_HZ, 800)
+
+    def test_policy_layout(self):
+        self.assertIsNone(hp.policy_layout(None))
+        for value, layout in (({'outputs': [3, 4]}, '2.0'), ({'outputs': [3, 4, 5]}, '2.1'),
+                              ({'outputs': [1, 2, 3, 4], 'layout': 'bi-amp'}, 'bi-amp')):
+            self.assertEqual(hp.policy_layout(value), layout)
 
     def test_the_policy_writer_and_the_loader_share_one_schema(self):
         for profile in hp.list_profiles():

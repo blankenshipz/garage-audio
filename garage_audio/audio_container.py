@@ -302,6 +302,12 @@ class Worker:
                                       self.channels)
                 loaded_configuration = dict(self.configurations.state['configuration'])
         if self.mode == 'hardware':
+            if not self.configurations.matches_policy(loaded_configuration):
+                # E.g. a bi-amp policy before its first configuration: no tweeter corner is guessed.
+                self.startup_failed = 'speaker_layout_unconfigured'
+                self.halt('speaker_layout_unconfigured')
+                self.startup_failed = 'speaker_layout_unconfigured'  # survives the caller's generic halt
+                raise PermissionError('speaker_layout_unconfigured')
             from .audio_device import DeviceLease, alsa_device, hardware_graph
             # Reject uncommissioned routes before acquiring or opening a device.
             graph = hardware_graph(graph, alsa_device(self.device_policy), self.outputs, policy=self.device_policy)
