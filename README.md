@@ -7,9 +7,9 @@ fail-closed supervisor, a dependency-free web dashboard, and MCP servers that le
 agent inspect the system, manage room and measurement records, and propose cut-only EQ.
 
 It is an early, single-installation integration. It is **not** a plug-and-play receiver.
-The per-install values (install root, USB serial, network interface, carrier MAC) are
-configuration in root-owned files, but nobody has installed it on a second machine, no
-images are published, and one source edit (the carrier image id) remains.
+The per-install values (install root, USB serial, network interface, carrier MAC, carrier
+image) are configuration in root-owned files, but nobody has installed it on a second
+machine and no images are published.
 
 ## Status
 
@@ -92,15 +92,14 @@ scripts/install.sh               # write candidates to ./garage-audio-setup, the
 
 This installs nothing in `/etc` and starts nothing. No DAC is needed; `--dashboard-only`
 prepares the dashboard alone. The [`garage-audio` command](docs/guides/cli.md) behind it has
-`doctor`, `status`, `init` and `version`.
+`doctor`, `status`, `init`, `mcp-config` and `version`.
 
 ### 4. The full stack is a porting job
 
 The hardware path admits exactly one UMC1820, the one whose serial is in the root-owned
-device policy. The install root, the network interface and the carrier MAC come from the
-root-owned boot configuration; `python3 scripts/check-host-config` validates all of them
-without starting anything. The carrier image id is still a literal in the source, and no
-images are published. The
+device policy. The install root, the network interface, the carrier MAC and the carrier
+image come from the root-owned boot configuration; `python3 scripts/check-host-config`
+validates all of them without starting anything. No images are published. The
 [quickstart](docs/guides/quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) lists
 every blocker with its file. [Architecture](docs/design/architecture.md#10-what-is-compiled-in)
 lists what is compiled in and what is configuration. The
@@ -170,7 +169,8 @@ The audio path in short:
 A root service, the **lifecycle owner**, creates all of this as one *generation*, a guard
 process re-verifies it five times a second, and any change tears the generation down.
 Failures are classified as recoverable, pre-admission, lease outage or terminal. The first
-two are retried at most three times; a lost DHCP lease is retried without a count limit
+two are retried at most three times, a count that resets only after a generation has stayed
+ready for 6 hours; a lost DHCP lease is retried without a count limit
 until a lease is obtained again; terminal failures are not retried by the owner.
 
 Details with code citations, and a glossary of the project's vocabulary:
@@ -208,7 +208,7 @@ configuration only points to.
 |---|---|---|
 | `.env`, copied from [`.env.example`](.env.example) | Compose values. Required, with no defaults: `GARAGE_MA_STATE_DIR`, `GARAGE_MUSIC_DIR`, `GARAGE_DASHBOARD_DATA_DIR`, `GARAGE_DASHBOARD_AUTH_DIR`, `GARAGE_LAN_IP`, `GARAGE_APP_AUTHORITIES`, `GARAGE_TRUSTED_LAN_AUTHORITY` (may be empty, which disables LAN access), `DASHBOARD_IMAGE`, `AUDIO_IMAGE`. For the enrollment overlay: `GARAGE_MA_ENROLLMENT_DIR` | `compose.yaml`, `compose.dashboard.yaml`, `compose.audio.yaml` |
 | The frozen environment file named in the boot configuration | The same, plus `MA_PATCHED_IMAGE`, `GARAGE_CONNECT_PROVIDER` and `GARAGE_MA_TOKEN_FILE`. These three appear in `.env.example` only as commented-out examples | `compose.audio-boot.yaml` |
-| `/etc/garage-audio/audio-boot.json` (root, mode 0600, exactly ten keys) | Compose file list, environment file and DHCP hook, each with a sha256; image ids per role; the Soloist binary's sha256; the per-install values `install_root`, `parent_interface` (macvlan parent) and `carrier_mac`; `ma_settings`, which must equal `install_root` + `/state/ma/settings.json`. Start from [`config/audio-boot.example.json`](config/audio-boot.example.json) | [porting](docs/operations/porting.md#the-boot-configuration-at-a-glance), [audio-boot.md](docs/audio-boot.md) |
+| `/etc/garage-audio/audio-boot.json` (root, mode 0600, eleven required keys and the optional `ma_enrollment`) | Compose file list, environment file and DHCP hook, each with a sha256; image ids per role; the Soloist binary's sha256; the per-install values `install_root`, `parent_interface` (macvlan parent), `carrier_mac` and `carrier_image`; `ma_settings`, which must equal `install_root` + `/state/ma/settings.json`. Start from [`config/audio-boot.example.json`](config/audio-boot.example.json) | [porting](docs/operations/porting.md#the-boot-configuration-at-a-glance), [audio-boot.md](docs/audio-boot.md) |
 | `/etc/garage-audio/docker-device.json` (root-owned) | The device policy, written by `scripts/bootstrap-container-audio.py --serial <SERIAL>`. `identity.serial` is your interface's USB serial; everything else must equal the compiled-in model with `outputs` `[3, 4]` or `[3, 4, 5]`. [`config/audio-device-policy.example.json`](config/audio-device-policy.example.json) shows the structure with `<SERIAL>` | `garage_audio/audio_device.py`, `garage_audio/host_config.py` |
 | `/etc/garage-audio/tuning/tuning.json` (root-owned, no group/other write; optional) | The tuning policy the device worker reads: the switches `hardware_apply` and `measurement` (both `false` by default), `confirm_seconds`, `measurement_max_dbfs` and the `protection` values. Absent means tuning is disabled and default protection applies. Start from [`config/audio-tuning.example.json`](config/audio-tuning.example.json); check with `scripts/check-host-config --tuning <file>` | [Agent tuning](#agent-tuning), [audio-configuration.md](docs/audio-configuration.md#hardware-apply) |
 | `/var/lib/garage-audio/approvals/` (root-owned) | Short-lived human approval records, written only by `sudo scripts/approve-audio-change`. Not secrets | [ops-mcp.md](docs/ops-mcp.md#human-approval) |

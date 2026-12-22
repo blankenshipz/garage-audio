@@ -210,12 +210,12 @@ each *generation* it:
    pairing ports and publishes the `ready` state.
 
 **The boot configuration.** `/etc/garage-audio/audio-boot.json` must be root-owned with no
-group or world permissions, be strict JSON and have exactly the ten keys `project`,
+group or world permissions, be strict JSON and have exactly the eleven keys `project`,
 `compose`, `environment`, `images`, `hook`, `receiver_binary_sha256`, `ma_settings`,
-`install_root`, `parent_interface`, `carrier_mac` (`host_config.BOOT_KEYS`; a missing or
-unknown key is named in the error). `project` must equal `garage-audio-next`; the
+`install_root`, `parent_interface`, `carrier_mac`, `carrier_image` (`host_config.BOOT_KEYS`)
+plus the optional `ma_enrollment`; a missing or unknown key is named in the error. `project` must equal `garage-audio-next`; the
 per-install keys are validated by `host_config.boot_pins` and `ma_settings` must equal
-`install_root` + `/state/ma/settings.json` (see [section 10](#10-what-is-compiled-in)). Every image must be a local `sha256:` image id that
+`install_root` + `/state/ma/settings.json` (see [section 10](#10-what-is-compiled-in)). Every image in `images` must be a local `sha256:` image id that
 `docker image inspect` resolves to itself; there is no pull fallback. Every compose file,
 the environment file and the DHCP hook are checked against a recorded sha256 and must sit
 in root-owned, non-writable directories (`audio_boot.py`: `frozen_file`, `load_config`).
@@ -242,8 +242,8 @@ one of four classes (`classify_failure`):
 | `terminal` | Everything else, including `address_lost`, including any `PermissionError` in the exception chain, identity or ownership failures, and a guard failure of a non-recoverable kind | No retry by the owner. A person must fix the cause and start the owner |
 
 **Bounded retry.** `Supervisor` retries with delays of 5, 30 and 120 seconds. There are at
-most three retries per owner invocation and the cap never resets
-(`Supervisor.delays`, `Supervisor.run`). The published states are `starting`, `ready`,
+most three retries per owner invocation; the count resets only after a generation stayed
+ready for 6 hours (`HEALTHY_RESET_SECONDS`, `Supervisor.delays`, `Supervisor.run`). The published states are `starting`, `ready`,
 `backoff`, `waiting_for_dhcp`, `stopped`, `terminal` and `exhausted`
 (`STATE_HELP`). The recovery drop-in makes systemd retry exit status 75 only: it
 sets `RestartForceExitStatus=75`, `RestartSec=60`, `StartLimitBurst=4` and `StartLimitIntervalSec=1800`
@@ -445,7 +445,6 @@ purpose; search for the named symbol.
 |---|---|
 | USB vendor, product, ALSA card id, channel count, sample format (the hardware model) | `garage_audio/audio_device.py`: `MODEL`, `CAPABILITIES` |
 | Device node owner uid 1002, gid 1003 | `garage_audio/audio_device.py`; users created in `Dockerfile.audio` |
-| Carrier base image, as a local image id | `garage_audio/audio_network.py`: `IMAGE` |
 | Compose project name `garage-audio-next` | `garage_audio/host_config.py`: `PROJECT` |
 | Player id `02:00:00:00:21:01` (overridable only for the observer, via `GARAGE_AUDIO_PLAYER`) | `scripts/container-transport`, `scripts/audio-lifecycle-policy.py`, `garage_audio/audio_observer.py` |
 | Management address pool `10.203.0.0/16`, split into /29 networks | `garage_audio/audio_network.py`: `management_network` |
@@ -462,6 +461,7 @@ the key and never echo the value.
 | USB serial of the interface | `identity.serial` in `/etc/garage-audio/docker-device.json` | `validate_serial` |
 | Macvlan parent interface | `parent_interface` in `/etc/garage-audio/audio-boot.json` | `validate_interface` |
 | Carrier MAC address | `carrier_mac` in `/etc/garage-audio/audio-boot.json` | `validate_mac` |
+| Carrier image: a local image id, or a registry reference pinned by digest | `carrier_image` in `/etc/garage-audio/audio-boot.json` | `validate_carrier_image` |
 | Install root; Music Assistant state, `settings.json` (`ma_settings`) and enrollment root are derived from it | `install_root` in `/etc/garage-audio/audio-boot.json` | `validate_install_root`, `derived_paths`, `validate_enrollment_root` |
 | Music Assistant endpoint for enrollment | root-owned enrollment deployment input | `validate_ma_endpoint`: `http://music-assistant:8095` or an RFC1918 IPv4 literal on port 8095 |
 

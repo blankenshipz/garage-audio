@@ -19,6 +19,7 @@ Write `/etc/garage-audio/audio-boot.json` root-owned mode 0600. Exact schema:
   "ma_settings": "<INSTALL_ROOT>/state/ma/settings.json",
   "parent_interface": "<PARENT_INTERFACE>",
   "carrier_mac": "<CARRIER_MAC>",
+  "carrier_image": "sha256:ACTUAL_CARRIER_IMAGE_ID",
   "receiver_binary_sha256": "ACTUAL_AUTHORIZED_SOLOIST_BINARY_SHA256",
   "images": {
     "audio-device": "sha256:ACTUAL_AUDIO_IMAGE_ID",
@@ -34,7 +35,10 @@ Replace every `<...>` placeholder; the validators in `garage_audio/host_config.p
 them. `install_root` is an absolute normalized directory; `ma_settings` must equal
 `install_root` + `/state/ma/settings.json`; `parent_interface` is the wired LAN interface
 for the macvlan (not `lo`, not `ga-*`); `carrier_mac` is a lower-case, locally administered
-unicast MAC unique on the LAN. Missing or invalid values refuse to start, naming the key.
+unicast MAC unique on the LAN; `carrier_image` is a local image id or a registry reference
+pinned by digest, and must already exist locally. The one optional key, `ma_enrollment`
+(`"disabled"` by default, or `"enabled"`), makes the lifecycle owner drive the enrollment
+units. Missing or invalid values refuse to start, naming the key.
 Check a candidate with `scripts/check-host-config`; see
 [operations/host-config-migration.md](operations/host-config-migration.md).
 

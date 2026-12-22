@@ -185,10 +185,10 @@ Use these placeholders instead, consistently:
 | A USB serial number | `<SERIAL>` |
 | A host name | `<audio-host>` or "the audio host" |
 
-Per-install values (the USB serial, the parent interface, the carrier MAC, the install
-root) are configuration in root-owned files under `/etc/garage-audio/`, never source. Do
+Per-install values (the USB serial, the parent interface, the carrier MAC, the carrier
+image, the install root) are configuration in root-owned files under `/etc/garage-audio/`, never source. Do
 not add a default, a fallback or a discovery path for any of them. Refer to them by key
-(`identity.serial`, `parent_interface`, `carrier_mac`, `install_root`), use the
+(`identity.serial`, `parent_interface`, `carrier_mac`, `carrier_image`, `install_root`), use the
 placeholders `<SERIAL>`, `<PARENT_INTERFACE>`, `<CARRIER_MAC>`, and in tests use clearly
 synthetic values such as those in `tests/host_config_pins.py`. Validation lives in one
 module, `garage_audio/host_config.py`, shared by the runtime and

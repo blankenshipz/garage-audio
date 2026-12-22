@@ -36,7 +36,8 @@ cleanup, every pinned prior container must be stopped and the hardware-worker
 closure acknowledgement must be OFF/no children for that generation. Failure
 of cleanup or its proof prevents replacement. Inputs are revalidated each time.
 At most three retries per owner invocation: 5, 30, 120 seconds, at most three in
-600 seconds. The lifetime cap never resets after a quiet period. Exhaustion exits
+600 seconds. The count resets only when a generation that stayed ready for at least 6
+hours (`HEALTHY_RESET_SECONDS`) ends; a shorter quiet period does not reset it. Exhaustion exits
 nonzero and requires an explicit owner start (see the `Restart=` note below).
 A lost DHCP lease is retried separately and does not use this cap; see "DHCP lease loss
 recovery" below.
@@ -104,7 +105,7 @@ with ownership or identity. Such a timeout used to be terminal in every case. Th
   and re-checks the conditions after the write. If the record cannot be written or anything
   changed meanwhile, the failure is terminal.
 - It is retried only by the existing bounded Supervisor: 5, 30, 120 seconds, at most three in
-  600 seconds, lifetime cap, then `exhausted`. No new delay, cap or restart path exists.
+  600 seconds and three in total until the 6-hour reset, then `exhausted`. No new delay, cap or restart path exists.
 - **Never without the `verify_closed` proof.** Besides the usual proof (every pinned container
   stopped, worker closure acknowledged for that generation), the retry is refused unless the
   `driver_timeout` record is still the classification with its original time, the guard ended
@@ -216,7 +217,7 @@ ownership pass; the owner's watcher compares its age against a tolerance.
   revoked and every owned container stopped (muted/fail-closed), but the failure
   is classified `guard_heartbeat_stall` in `guard-failure.json` with the measured
   staleness and the tolerance. This kind is **recoverable** through the existing
-  bounded Supervisor (5/30/120 s, at most three in 600 s, lifetime cap, then
+  bounded Supervisor (5/30/120 s, at most three in 600 s, three in total until the 6-hour reset, then
   `exhausted`); no new delays or caps exist. Before any new generation the usual
   `verify_closed()` proof must succeed, so a stop that cannot be proven fails closed
   and is terminal.
@@ -272,7 +273,7 @@ age from another boot is shown as unknown), plus a plain explanation of each sta
 | waiting_for_device | the configured audio device is absent or powered off; retried without a count limit | switch the device on |
 | stopped | deliberate stop | start the owner when wanted |
 | terminal | a security or ownership failure or unrecoverable cleanup | find the cause first; then `systemctl start` the owner |
-| exhausted | recoverable failures hit the retry or lifetime cap | fix the underlying load/fault, then `systemctl start` the owner |
+| exhausted | recoverable failures hit the retry cap | fix the underlying load/fault, then `systemctl start` the owner |
 
 Restart only with `systemctl stop`/`start` on the owner, never by manipulating
 containers directly. Terminal and exhausted exits with status 1 require an

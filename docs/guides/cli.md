@@ -11,6 +11,7 @@ install, start or stop the audio stack: that is the
 | `garage-audio doctor` | Checks the host and says how to fix what is missing | Nothing |
 | `garage-audio status` | Shows the setup mode, the next steps and the audio service's last recorded state | Nothing |
 | `garage-audio init` | Writes configuration candidates | One directory, `./garage-audio-setup` by default |
+| `garage-audio mcp-config` | Prints the entry that connects an MCP client | Nothing |
 
 Every command has `--help`.
 
@@ -123,6 +124,33 @@ It runs none of them. They need Docker and `sudo`, and have not been tried yet. 
 gets no sound device, cannot play anything, and shows audio and Music Assistant as
 unavailable until the full stack runs.
 
+## `mcp-config`
+
+```sh
+garage-audio mcp-config --ssh-host '<user>@<audio-host>'
+garage-audio mcp-config --client cursor --transport http --url https://192.0.2.10:8443/mcp
+```
+
+It prints one JSON object, `{"mcpServers": {...}}`, to standard output and names the file to
+merge it into on standard error. It writes no file and contacts nothing. What the entries
+look like: [connecting MCP clients](mcp.md#generating-a-client-entry).
+`garage-audio mcp config` is the same command.
+
+| Option | Applies to | Effect |
+|---|---|---|
+| `--client` | Both | `claude-code` (default), `claude-desktop` or `cursor` |
+| `--transport` | Both | `stdio` (default) runs `scripts/dashboard-mcp` over SSH; `http` connects to a URL with a bearer token |
+| `--name NAME` | Both | Server name in the client. 1 to 64 letters, digits, `_` or `-`; default `garage-audio` |
+| `--ssh-host USER@HOST` | stdio | SSH target of the audio host. Default: the placeholder `<user>@<audio-host>` |
+| `--container NAME` | stdio | Dashboard container. Default `garage-audio-dashboard`; with the full stack it is `garage-audio-next-dashboard` |
+| `--script PATH` | stdio | `scripts/dashboard-mcp` on the machine that runs the client. Default: the one in this checkout, or a placeholder path when there is none. A relative path is made absolute |
+| `--url URL` | http | The endpoint. Default: the placeholder `https://<garage-audio-host>:<port>/mcp`. Credentials, a query or a fragment in it are refused |
+
+An option for the other transport is a usage error. **There is no option for the token**,
+because arguments end up in shell history and process lists: an HTTP entry always contains
+`<YOUR_BEARER_TOKEN>`. Replace it in the client's own file, and keep that file private and
+out of version control.
+
 ## `scripts/install.sh`
 
 ```sh
@@ -139,11 +167,11 @@ candidates written.
 
 ## Exit status
 
-| Status | `doctor` | `status`, `version` | `init` |
-|---|---|---|---|
-| 0 | No check failed; warnings do not count | Success, in every setup mode | Written, unchanged or dry run |
-| 1 | At least one check failed | | Existing files differ and were left alone |
-| 2 | Usage error | Usage error | Usage error, invalid value or a directory it cannot use |
+| Status | `doctor` | `status`, `version` | `init` | `mcp-config` |
+|---|---|---|---|---|
+| 0 | No check failed; warnings do not count | Success, in every setup mode | Written, unchanged or dry run | Printed |
+| 1 | At least one check failed | | Existing files differ and were left alone | |
+| 2 | Usage error | Usage error | Usage error, invalid value or a directory it cannot use | Usage error or invalid value |
 
 Any command exits with 130 when interrupted and 141 when its output is cut off by a closed
 pipe.

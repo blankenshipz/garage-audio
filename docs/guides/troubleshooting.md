@@ -87,7 +87,7 @@ The states it reports (`STATE_HELP` in the same file):
 | `waiting_for_device` | The configured audio device is unplugged or powered off. Same delays as `waiting_for_dhcp`, without a count limit | Switch it on. The owner resumes within 300 s; restart it to resume at once |
 | `stopped` | Stopped deliberately | `systemctl start` when ready |
 | `terminal` | A security, ownership, identity, permission or unclassified failure, `address_lost`, or a lease failure whose guard record or stop could not be proved. Never retried by the owner | Fix the cause, confirm no generation containers run, start once |
-| `exhausted` | The three retries of this owner invocation are used up. The cap never resets | Fix the cause, then start once |
+| `exhausted` | The three retries of this owner invocation are used up. The count resets only after a generation stayed ready for 6 hours | Fix the cause, then start once |
 | `unknown` | No `recovery-state.json` under that root | Check that the root is right and that the owner has ever run |
 
 Receipts of the newest generation:
@@ -280,7 +280,7 @@ Assistant or the resolver is still starting, that fails.
   and `ECONNRESET` are treated the same way, also when wrapped or stringified.
 * The supervisor then waits **5 s, 30 s and 120 s** before the first, second and third
   retry (`Supervisor.delays`). There are at most **three retries per owner invocation**,
-  and the cap does not reset.
+  and the count resets only after a generation has stayed ready for 6 hours.
 * When the budget is spent on a `preadmission` failure the owner exits with status **75**
   (`EX_TEMPFAIL`). Any other final failure exits 1.
 * Any `PermissionError` anywhere in the exception chain makes the failure `terminal`
@@ -613,13 +613,15 @@ anything ([porting](../operations/porting.md#checking-the-configuration)).
 |---|---|
 | `private root boot configuration required` | Not run as root, or the file is not a root-owned regular file with no group or world permission bits (use mode 0600) |
 | `bounded root boot configuration required` | The file is larger than 64 KiB |
-| `exact network-only boot schema required: missing key(s) <names> (see docs/operations/host-config-migration.md)` | One or more of the ten keys is absent. A boot configuration written for the earlier compiled-in version lacks `carrier_mac`, `install_root` and `parent_interface`; see [host configuration migration](../operations/host-config-migration.md) |
-| `exact network-only boot schema required: unknown key(s) <names>` | A key that is not one of the ten |
+| `exact network-only boot schema required: missing key(s) <names> (see docs/operations/host-config-migration.md)` | One or more of the eleven required keys is absent. A boot configuration written for the earlier compiled-in version lacks `carrier_image`, `carrier_mac`, `install_root` and `parent_interface`; see [host configuration migration](../operations/host-config-migration.md) |
+| `exact network-only boot schema required: unknown key(s) <names>` | A key that is neither one of the eleven nor `ma_enrollment` |
 | `exact network-only boot schema required` | `project` is not `garage-audio-next`, or the file is not a JSON object |
 | `duplicate JSON key refused`, `non-finite JSON number refused` | Strict JSON parsing |
 | `install_root: ...` | `install_root` is not an absolute, normalized, dedicated directory. The suffix says which rule failed ([porting](../operations/porting.md#install_root-validate_install_root)) |
 | `parent_interface: ...` | Not a 1 to 15 character interface name, `lo` or `ga-*`, or a placeholder ([porting](../operations/porting.md#parent_interface-validate_interface)) |
 | `carrier_mac: ...` | Not a lower-case, unicast, locally administered MAC, or a placeholder ([porting](../operations/porting.md#carrier_mac-validate_mac)) |
+| `carrier_image: ...` | Not a local `sha256:` image id or a reference pinned by digest (a tag is refused), or a placeholder ([porting](../operations/porting.md#carrier-image)) |
+| `carrier image not present locally; build or load the configured carrier_image first` | The image named by `carrier_image` is not on this host. The owner never pulls it |
 | `existing retained MA data only: ma_settings must equal install_root + /state/ma/settings.json` | `ma_settings` is not derived from `install_root` |
 | `authorized actual receiver binary digest required` | `receiver_binary_sha256` is not 64 lowercase hex characters |
 | `exact frozen role images required` | `images` does not have exactly the five roles |
