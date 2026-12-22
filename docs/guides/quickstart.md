@@ -105,11 +105,11 @@ Expected: `pass 128`, `fail 0`, `skipped 8` (observed with Node 24; CI runs the 
 
 ### Do not run the whole `tests/` directory blindly
 
-`tests/` holds 140 Python files and 7 Playwright `.cjs` files. They are not one suite:
+`tests/` holds 145 Python files and 7 Playwright `.cjs` files. They are not one suite:
 
 | Kind | Examples | What it needs |
 |---|---|---|
-| Standard library only | the eight files above; `ops_mcp_health.py`, `ops_mcp_dsp.py`, `ops_mcp_music.py`, `ops_mcp_room.py`, `audio_device_identity.py`, `audio_device_policy.py`, `hardware_profiles.py`, `host_config_pins.py`, `audio_tuning.py`, `audio_config_protection.py`, `audio_config_hardware_apply.py`, `dsp_model.py`, `dsp_topologies.py`, `ops_mcp_worker.py`, `unified_mcp.py` (its MCP SDK part is skipped without the SDK), `capability_registry.py`, `agent_harness.py`, `agent_runtime.py`, `measurement_stimulus.py`, `audio_measure.py`, `ops_mcp_measure_metrics.py`, `dashboard_packaging.py`, `cli_doctor.py`, `cli_init.py` | Python 3.13 |
+| Standard library only | the eight files above; `ops_mcp_health.py`, `ops_mcp_dsp.py`, `ops_mcp_music.py`, `ops_mcp_room.py`, `audio_device_identity.py`, `audio_device_policy.py`, `hardware_profiles.py`, `host_config_pins.py`, `audio_tuning.py`, `audio_config_protection.py`, `audio_config_hardware_apply.py`, `dsp_model.py`, `dsp_topologies.py`, `ops_mcp_worker.py`, `unified_mcp.py` (its MCP SDK part is skipped without the SDK), `capability_registry.py`, `agent_harness.py`, `agent_runtime.py`, `measurement_stimulus.py`, `audio_measure.py`, `ops_mcp_measure_metrics.py`, `dashboard_packaging.py`, `cli_doctor.py`, `cli_init.py`, `version_consistency.py` (its MCP SDK part is skipped without the SDK), `cli_mcp_config.py` | Python 3.13 |
 | Needs the pinned dependencies | `application.py`, `remote_mcp.py`, `remote_oauth.py`, `mcp_client.py`, most `measurement_*.py` and `room_*.py` | `pip install -r requirements.lock` (see path 2). Not run while writing this page |
 | Needs `numpy` | `ops_mcp_measure_engine.py`, `ops_mcp_measure_metrics.py` (listed above too; most of it is skipped without `numpy`), `ops_mcp_measure_safety.py`, `ops_mcp_measure_session.py`, `ops_mcp_measure_calibration.py`, `test_active_control.py` | The `measurement` extra. These passed here with a newer numpy than the pinned 2.2.6 |
 | Needs a CamillaDSP binary, Docker, or root | `measurement_camilla.py`, `audio_config_render.py`, `spotify_socket_guard.py`, `policy_namespace.py`, `run_audio_container_file.py`, `audio_container_journey.py` | Varies. Classified by reading, not by running |
@@ -127,8 +127,8 @@ reviewed for this page; do not run them on a machine you care about without read
 `python3 -m unittest discover -s tests -p '*.py'` is therefore **not** recommended.
 
 CI runs only the `scripts/run-synthetic-tests` list, the web tests and, with the pinned
-dependencies, the five `ops_mcp_measure_*.py` files, `ops_mcp_http.py`, `unified_mcp.py` and
-`capability_registry.py`.
+dependencies, the five `ops_mcp_measure_*.py` files, `ops_mcp_http.py`, `unified_mcp.py`,
+`capability_registry.py` and `version_consistency.py`.
 Everything else in `tests/` is not run in CI.
 
 ### Read the recovery status command

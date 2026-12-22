@@ -76,6 +76,7 @@ jobs:
             tests/ops_mcp_http.py
             tests/unified_mcp.py
             tests/capability_registry.py
+            tests/version_consistency.py
           )
           unset GARAGE_TEST_HOST GARAGE_TEST_REMOTE_STATE GARAGE_TEST_LAN_IP GARAGE_MA_STATE_DIR \
             GARAGE_BROWSER_EXECUTABLE GARAGE_REMOTE_ROOT GARAGE_HOST

@@ -5,19 +5,12 @@ Exit status: 0 on success, 1 when `doctor` finds a failed check or `init` refuse
 replace a file, 2 on a usage error or an invalid value, 130 when interrupted.
 """
 import argparse
-import importlib.metadata
+import importlib.metadata  # noqa: F401 - callers patch it through this module
 import json
 import os
 import sys
 
-VERSION = '0.1.0'  # pyproject.toml [project] version, for running from a checkout
-
-
-def version():
-    try:
-        return importlib.metadata.version('garage-audio')
-    except importlib.metadata.PackageNotFoundError:
-        return VERSION
+from ._version import __version__ as VERSION, version  # noqa: F401 - VERSION is public here
 
 
 def run_version(args, host):
@@ -54,6 +47,42 @@ def run_init(args, host):
     print(json.dumps(report, indent=2) if args.json else host_setup.format_report(report),
           file=sys.stdout if report['ok'] or args.json else sys.stderr)
     return 0 if report['ok'] else 1
+
+
+def run_mcp_config(args, host):
+    from . import mcp_client_config
+    try:
+        config = mcp_client_config.client_config(args.client, args.transport, args.name, ssh_host=args.ssh_host,
+                                                 container=args.container, script=args.script, url=args.url)
+    except ValueError as error:
+        print(f'garage-audio mcp-config: {error}', file=sys.stderr)
+        return 2
+    print(json.dumps(config, indent=2))
+    print(mcp_client_config.hint(args.client, args.transport), file=sys.stderr)
+    return 0
+
+
+def add_mcp_config(commands, name):
+    command = commands.add_parser(
+        name, help='print an MCP client entry for this system', allow_abbrev=False,
+        description='Print the JSON entry that connects an MCP client to Garage Audio. Writes no file. Values it '
+                    'cannot know are <placeholders>, and so is the HTTP bearer token: there is no option for it, '
+                    'because arguments end up in shell history and process lists.',
+        epilog='The JSON goes to standard output, the file to merge it into is named on standard error. '
+               'Exit status: 0 on success, 2 on a usage error.')
+    command.add_argument('--client', choices=('claude-desktop', 'claude-code', 'cursor'), default='claude-code',
+                         help='which client reads the entry (default: %(default)s)')
+    command.add_argument('--transport', choices=('stdio', 'http'), default='stdio',
+                         help='stdio runs scripts/dashboard-mcp over SSH; http uses a bearer token '
+                              '(default: %(default)s)')
+    command.add_argument('--name', default='garage-audio', help='server name in the client (default: %(default)s)')
+    command.add_argument('--ssh-host', metavar='USER@HOST', help='stdio: SSH target of the audio host')
+    command.add_argument('--container', metavar='NAME',
+                         help='stdio: dashboard container (default: garage-audio-dashboard)')
+    command.add_argument('--script', metavar='PATH', help='stdio: scripts/dashboard-mcp on the client machine '
+                         '(default: the one in this checkout)')
+    command.add_argument('--url', metavar='URL', help='http: endpoint, such as https://HOST:PORT/mcp')
+    command.set_defaults(run=run_mcp_config)
 
 
 def build_parser():
@@ -104,6 +133,10 @@ def build_parser():
     command.add_argument('--json', action='store_true', help='print JSON and ask nothing')
     command.add_argument('--source', metavar='DIR', help='checkout with the example files (default: found by itself)')
     command.set_defaults(run=run_init)
+
+    add_mcp_config(commands, 'mcp-config')
+    group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')
+    add_mcp_config(group.add_subparsers(dest='mcp_command', required=True, metavar='COMMAND'), 'config')
     return parser
 
 

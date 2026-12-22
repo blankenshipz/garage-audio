@@ -46,11 +46,11 @@ from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlencode, urljoin, urlsplit
 
+from .. import __version__ as VERSION
 from . import measure
 from .backups import Journal, _ensure_private_dir, atomic_write_json, read_json
 from .errors import OpsError
 
-VERSION = '0.1.0'  # pyproject.toml [project] version
 USER_AGENT = f'garage-audio-ops-mcp/{VERSION} (user-initiated calibration download)'
 UNVERIFIED_NOTE = ('miniDSP success response: unverified against a real serial (the form and the "not found" reply '
                    'were observed; the download step was not). Check the stored file summary.')

@@ -154,10 +154,10 @@ class Case(unittest.TestCase):
 class CommandTests(Case):
     def test_version_and_fallback_match_pyproject(self):
         declared = tomllib.loads((ROOT / 'pyproject.toml').read_text())['project']
-        self.assertEqual(cli.VERSION, declared['version'])
+        self.assertIn('version', declared['dynamic'])  # read from garage_audio/_version.py
         self.assertEqual(declared['scripts']['garage-audio'], 'garage_audio.cli:main')
         with patch('importlib.metadata.version', side_effect=cli.importlib.metadata.PackageNotFoundError):
-            self.assertEqual(self.cli('version')[:2], (0, declared['version'] + '\n'))
+            self.assertEqual(self.cli('version')[:2], (0, cli.VERSION + '\n'))
         with patch('importlib.metadata.version', return_value='9.8.7'):
             self.assertEqual(self.cli('version')[:2], (0, '9.8.7\n'))
 
