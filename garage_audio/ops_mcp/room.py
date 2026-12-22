@@ -8,9 +8,10 @@ proposal is re-validated against the speaker-protection policy when applied.
 
 Worker mode (``worker.url`` set): ``room_apply_correction`` does not touch a websocket. It builds a
 new worker configuration (the accepted one with this channel's correction replaced), proposes and
-validates it on the device worker and asks the worker to apply it. The worker applies only with the
-root policy switch on and a human approval record for exactly that proposal, and then only as a
-trial that reverts by itself unless ``room_confirm_correction`` is called in time.
+validates it on the device worker and applies it with ``audio.config.apply_direct``. The worker refuses
+if the owner policy file switches agent changes off. With ``require_approval`` the reviewed
+``audio.config.apply`` is used instead: it needs a human approval record for exactly that proposal and
+starts a trial that reverts by itself unless ``room_confirm_correction`` is called in time.
 """
 import cmath
 import copy
@@ -737,8 +738,9 @@ def _worker_spec(ctx, proposal, current):
     return spec, notes
 
 
-POLICY_HELP = ('The owner switches agent tuning on in the root-owned tuning policy '
-               f'({approval.POLICY_FILE}: "hardware_apply": true); scripts/check-host-config --tuning checks it.')
+POLICY_HELP = (f'The owner tuning policy on the audio host ({approval.POLICY_FILE}) decides this: without the '
+               'file, direct changes and measurements are allowed; "hardware_apply": false or "measurement": false '
+               'switches them off; an invalid file blocks them. scripts/check-host-config --tuning checks it.')
 
 
 def _trial_reply(result):
@@ -777,7 +779,8 @@ def _apply_worker(ctx, args):
         common = {'proposal_id': args['proposal_id'], 'worker_proposal_id': identity,
                   'diff': proposed.get('diff'), 'notes': notes}
         try:
-            result = approval.call(ctx, 'audio.config.apply', {'proposal_id': identity})
+            result = approval.call(ctx, 'audio.config.apply' if ctx.config.require_approval
+                                   else 'audio.config.apply_direct', {'proposal_id': identity})
         except OpsError as error:
             if error.code == 'worker_rejected' and error.details.get('reason') == 'approval_required':
                 line = approval.command('apply', identity)          # 5. the human decides, on the host
@@ -787,12 +790,13 @@ def _apply_worker(ctx, args):
                                 'room_apply_correction again with the same proposal_id. The dashboard Tuning panel '
                                 'shows the same proposal id and diff.'}
             raise _worker_refusal(error) from None
-    seconds = _trial_reply(result)                                  # 6. applied: a trial unless FILE mode
+    seconds = _trial_reply(result)                                  # 6. applied: a trial only when reviewed
     out = {'ok': True, 'status': 'applied', **common, 'config_revision': result.get('revision'),
            'takes_effect': 'at the next Play (the worker halts playback on apply and compiles the new graph then)',
            'trial_expires_in_seconds': seconds}
     if seconds is None:
-        out['next'] = 'Applied without a trial (the worker is not in hardware mode).'
+        out['next'] = ('Applied and kept. Press Play, then listen or measure a verification sweep (measure_sweep '
+                       'bypass_correction=false). room_revert_correction with worker_proposal_id undoes it.')
     else:
         out['next'] = (f'This is a trial: within {seconds:g} s listen / measure a verification sweep '
                        '(measure_sweep bypass_correction=false), then room_confirm_correction with '
@@ -805,13 +809,14 @@ def _worker_refusal(error):
     """A worker refusal of a configuration operation as the error the agent should act on."""
     reason = error.details.get('reason') if error.code == 'worker_rejected' else None
     if reason in ('hardware_apply_disabled', 'tuning_policy_invalid'):
-        return OpsError('hardware_apply_disabled', 'the device worker does not allow agent-requested hardware '
-                        'changes. ' + POLICY_HELP, reason=reason)
+        return OpsError('hardware_apply_disabled', 'the device worker does not allow this hardware change. '
+                        + POLICY_HELP, reason=reason)
     if reason == 'trial_pending':
         return OpsError('trial_pending', 'a configuration trial is pending on the worker: confirm or revert it '
                         'first (tuning_status shows it)', reason=reason)
     if reason in ('no_trial_pending', 'nothing_to_revert', 'trial_expired', 'stale_proposal', 'unknown_proposal'):
-        return OpsError(reason, {'no_trial_pending': 'no trial is pending for this proposal id',
+        return OpsError(reason, {'no_trial_pending': 'no trial is pending for this proposal id; a change applied '
+                                                     'without a trial already stays',
                                  'nothing_to_revert': 'there is nothing to revert for this proposal id',
                                  'trial_expired': 'the trial window had passed; the worker reverted to the '
                                                   'earlier configuration',
@@ -827,7 +832,7 @@ def _worker_refusal(error):
 
 
 def confirm_correction(ctx, args):
-    """Keep the trial configuration (``audio.config.confirm``). Not an approval: the human approved the apply."""
+    """Keep the trial configuration (``audio.config.confirm``); only ``require_approval`` starts trials."""
     try:
         result = approval.call(ctx, 'audio.config.confirm', {'proposal_id': args['proposal_id']})
     except OpsError as error:
@@ -847,15 +852,42 @@ def revert_correction(ctx, args):
     return {'ok': True, 'status': 'reverted', 'worker_proposal_id': args['proposal_id'],
             'config_revision': result.get('revision'),
             'note': 'The worker is back on the earlier configuration (playback was halted; it loads at the next '
-                    'Play). Applying the reverted correction again needs a new human approval.'}
+                    'Play).' + (' Applying the reverted correction again needs a new human approval.'
+                                if ctx.config.require_approval else '')}
+
+
+def _try_measurement(ctx):
+    try:
+        return approval.call(ctx, 'audio.measure.status')
+    except OpsError as error:
+        return {'error': error.payload()}
 
 
 def tuning_status(ctx, _args=None):
     """What an agent may change now, what is on trial and what waits for a human."""
+    reviewed = ctx.config.require_approval
     try:
-        granted = approval.grants(ctx)
+        granted = approval.grants(ctx) if reviewed else []
     except Exception:  # noqa: BLE001 - display only
         granted = []
+    if not reviewed:
+        out = {'mode': 'worker' if ctx.config.worker_mode else 'legacy', 'approval_requirement': 'none',
+               'note': 'Changes apply at once and stay. The speaker-safety limits always apply (get_ops_config).'}
+        if not ctx.config.worker_mode:
+            return {**out, 'dsp_write_allowed': ctx.config.allow_write,
+                    'measurement_allowed': ctx.config.allow_write and ctx.config.allow_measure,
+                    'trial': dsp.trial_view(ctx)}
+        current = approval.call(ctx, 'audio.config.get')
+        policy = current.get('tuning_policy_status')
+
+        def allowed(switch):
+            return policy in ('absent', 'not_applicable') or (policy != 'invalid' and bool(current.get(switch)))
+        return {**out, 'config_revision': current.get('revision'), 'tuning_policy_status': policy,
+                'dsp_write_allowed': ctx.config.allow_write and allowed('hardware_apply_available'),
+                'measurement_allowed': (ctx.config.allow_write and ctx.config.allow_measure
+                                        and allowed('measurement_available')),
+                'protection': current.get('protection'), 'trial': current.get('trial'),
+                'measurement': _try_measurement(ctx), 'policy_help': POLICY_HELP}
     if not ctx.config.worker_mode:
         return {'mode': 'legacy', 'approval_requirement': 'root-held-record',
                 'grants': granted, 'dsp_write_allowed': any(g['action'] == 'dsp' for g in granted),
@@ -871,10 +903,6 @@ def tuning_status(ctx, _args=None):
                                 for g in granted),
                 'command': approval.command('apply', str(item.get('proposal_id')))}
                for item in current.get('pending') or [] if isinstance(item, dict)]
-    try:
-        measurement = approval.call(ctx, 'audio.measure.status')
-    except OpsError as error:
-        measurement = {'error': error.payload()}
     return {'mode': 'worker', 'config_revision': current.get('revision'),
             'hardware_apply_available': bool(current.get('hardware_apply_available')),
             'measurement_available': bool(current.get('measurement_available')),
@@ -883,7 +911,7 @@ def tuning_status(ctx, _args=None):
             # The protection the next Play compiles with (root policy; null = policy unusable).
             'protection': current.get('protection'),
             'trial': current.get('trial'), 'pending_approvals': pending,
-            'measurement': measurement,
+            'measurement': _try_measurement(ctx),
             # Read from the host approvals directory for display. The worker decides from its own
             # read-only mount and its use ledger; a record listed here may already be used up.
             'grants': granted,
@@ -939,6 +967,6 @@ def apply(ctx, args):
         raise OpsError('unreadable', 'unknown proposal kind')
     result = dsp.apply_config(ctx, 'room_apply_correction', f"room correction {args['proposal_id']}", mutate)
     result['proposal_id'] = args['proposal_id']
-    result['next'] = ('Re-measure the same positions, then dsp_confirm_change to keep it; if worse, '
-                      'dsp_restore_backup with backup_id (or let the trial expire).')
+    result['next'] = ('Re-measure the same positions; if worse, dsp_restore_backup with backup_id.'
+                      + (' dsp_confirm_change keeps it; otherwise the trial expires.' if result['trial'] else ''))
     return result

@@ -14,12 +14,11 @@ real run needs a person in the room.
 1. **Setup (once, operator):** connect a measurement mic, install the measurement extra,
    fill in the `measurement` block of the config (recorder from the mic; on the Docker
    stack set `worker.url` so the device worker plays the signal, on a legacy native
-   install a player into the stack sink), set `allow_write=true` and `allow_measure=true`,
-   validate with `--check-config`. On the Docker stack the owner also sets
-   `"measurement": true` in the root-owned tuning policy.
-   **Per session, a human** runs `sudo scripts/approve-audio-change measure` on the audio
-   host; without that record every audible step returns `approval_required`
-   (see "Human approval for audible steps").
+   install a player into the stack sink) and validate with `--check-config`. Measuring is on
+   by default; no human record is needed. If the owner has a root-owned tuning policy file on
+   the Docker stack, it must say `"measurement": true`.
+   With `require_approval: true`, a human also runs
+   `sudo scripts/approve-audio-change measure` per session (see "Approval for audible steps").
 2. **Describe the room (agent + person):** `room_profile_update` with dimensions, speaker
    and sub positions, the main seat and ear height. Partial updates are fine; units m, cm,
    ft or in. `room_modes` explains the expected bass problems and placement advice.
@@ -37,8 +36,8 @@ real run needs a person in the room.
    a warning.
 5. **Per position:** the agent tells the person where to put the mic and **waits for their
    confirmation** → `measure_session_confirm_placement` → `measure_noise_check` (silent) →
-   first position only: `measure_level_check` per channel (audible, needs a valid human
-   `measure` approval) → `measure_sweep` per channel (audible, same approval) → quality
+   first position only: `measure_level_check` per channel (audible) →
+   `measure_sweep` per channel (audible) → quality
    check → `measure_session_advance` (`next`,
    `redo_channel`, `redo_position`, `skip_position`).
 6. **Result:** `measure_session_finish` averages every channel across the positions
@@ -51,7 +50,7 @@ real run needs a person in the room.
 
 The MCP prompt **`guided-room-measurement`** (arguments `channels`, `units`) tells an agent
 exactly this flow, including "never sweep without the person's confirmation". The
-person's "yes" in the chat is courtesy, not consent: consent is the approval record.
+server does not check that confirmation; the agent asks because the sound is audible.
 
 ## Recommended microphone
 
@@ -107,7 +106,7 @@ ops MCP (host): record_argv -> microphone capture
   Assistant "playing" check is kept. This is why measurement no longer fails with
   `stack_not_ready` on the Docker stack.
 * **The worker decides whether it plays.** It checks the policy's `measurement` switch,
-  a valid `measure` approval record, the level against both the record's cap and the
+  a valid `measure` approval record (only with `require_approval`), the level against the record's cap and the
   policy's `measurement_max_dbfs`, and a minimum gap between runs. A refusal spends no
   approval use. The ops error carries the worker's reason code:
 
@@ -210,7 +209,7 @@ Without it the server starts and every other tool works; `measure_noise_check`,
 
 | Key | Default | Meaning |
 |---|---|---|
-| `allow_measure` | `false` | Together with `allow_write`: noise check, level check and sweeps. Env `GARAGE_OPS_MCP_ALLOW_MEASURE` |
+| `allow_measure` | `true` | Together with `allow_write`: noise check, level check and sweeps. Env `GARAGE_OPS_MCP_ALLOW_MEASURE` |
 | `measurement.backend` | `builtin` | `builtin` engine or `rew` (REW REST API, below) |
 | `measurement.capture` | `process` | `process` (player/recorder argv) or `phone` (design stub; refused with `not_implemented`) |
 | `measurement.sample_rate` | `48000` | Signal and capture rate |
@@ -264,7 +263,7 @@ Hard limits live in `garage_audio/ops_mcp/safety.py` (`MEASURE_HARD`). The confi
 
 | Limit | Default | Hard cap | Meaning |
 |---|---|---|---|
-| `sweep_level_max_dbfs` | −18 | −6 | Peak digital level of any measurement signal |
+| `sweep_level_max_dbfs` | −18 | −12 | Peak digital level of any measurement signal |
 | `start_level_dbfs` | −40 | −30 | First level-check tone; also the sweep level before any level check |
 | `level_step_max_db` | 3 | 6 | Largest increase per level-check step |
 | `sub_sweep_max_hz` | 200 | 250 | Upper frequency of any sweep/tone/chirp on the sub or on a sub-only output |
@@ -278,10 +277,9 @@ Further rules:
 * **Gate:** `measure_noise_check`, `measure_level_check` and `measure_sweep` need
   `allow_write=true` **and** `allow_measure=true`. They are refused server-side before their
   arguments are parsed. `measure_abort` is always available.
-* **Human approval for audible steps:** level checks and sweeps need a valid root-written
-  `measure` approval record; otherwise they return `approval_required` with the exact
-  command. The `user_confirmed` argument was removed (passing it is a schema error): it
-  was a boolean the agent supplied itself. A human runs, on the audio host, from the
+* **Approval for audible steps (only with `require_approval: true`):** level checks and
+  sweeps then need a valid root-written `measure` approval record; otherwise they return
+  `approval_required` with the exact command. A human runs, on the audio host, from the
   root-owned release copy:
 
   ```
@@ -804,8 +802,8 @@ Design if it is ever built:
 | `measure_import_calibration` | local | Import pasted contents or an `import_dir` file, or re-activate a stored one |
 | `measure_list_calibrations` | read | Stored calibrations with metadata and `active_for` |
 | `measure_noise_check` | measure | Record background noise (plays nothing) |
-| `measure_level_check` | measure | Stepwise tone level check (audible; needs a human `measure` approval record) |
-| `measure_sweep` | measure | Log-sweep measurement of one channel (audible; needs a human `measure` approval record). `bypass_correction` (default `true`) |
+| `measure_level_check` | measure | Stepwise tone level check (audible) |
+| `measure_sweep` | measure | Log-sweep measurement of one channel (audible). `bypass_correction` (default `true`) |
 | `measure_abort` | stop | Stop the running measurement (always enabled) |
 | `measure_get` | read | Stored measurement, decay, distortion, plot metadata, files; `include_points` for the curve |
 | `measure_average` | local | Power/vector average of stored measurements |

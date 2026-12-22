@@ -13,9 +13,9 @@
 #     /etc/garage-audio-ops-mcp/http-token, owned by <ops-user>, mode 0600.
 #     The server refuses to start HTTP without it or with looser permissions.
 #   * Copy config/ops-mcp.example.json to /etc/garage-audio-ops-mcp/config.json
-#     and edit it. It ships read-only (allow_write=false, allow_playback=false,
-#     allow_measure=false). These switches are not consent: sound and DSP changes
-#     additionally need a human approval record (see the end of this header).
+#     and edit it. Changes apply directly by default: set allow_write,
+#     allow_playback or allow_measure to false to switch a group off, or
+#     require_approval to true to need a human record (see the end of this header).
 #   * Validate: sudo -u <ops-user> <venv>/bin/python -m garage_audio.ops_mcp \
 #       --transport http --config /etc/garage-audio-ops-mcp/config.json --check-config
 #
@@ -46,7 +46,8 @@
 # Without these grants the matching read tools report "unavailable" and the
 # rest of the server keeps working.
 #
-# What this unit must NOT be able to do (human approval depends on it):
+# What this unit must NOT be able to do (the owner policy and require_approval
+# depend on it):
 #   * <ops-user> is not root, has no sudo rule, and is not in the docker group.
 #   * It cannot write /etc/garage-audio/tuning (root tuning policy) or
 #     /var/lib/garage-audio/approvals (approval records); ProtectSystem=strict

@@ -414,8 +414,9 @@ class WorkerClient:
 
     ``call(operation, args)`` logs in to the dashboard on loopback with the automation token,
     then POSTs ``/api/operations``; the dashboard forwards ``audio.*`` operations to the device
-    worker's public socket. Enforcement (root policy, approval records, limits) is the worker's:
-    this client only carries requests. Refusals arrive as ``OpsError('worker_rejected')`` with the
+    worker's public socket. Enforcement (owner policy, approval records, limits) is the worker's:
+    this client only carries requests. The lock covers the login only, so an abort never waits for a
+    long call. Refusals arrive as ``OpsError('worker_rejected')`` with the
     worker's whitelisted ``reason`` code when it has one; everything else is ``worker_unavailable``.
     """
 
@@ -433,13 +434,13 @@ class WorkerClient:
                         '(worker.url); check that the dashboard and the audio worker are running and that '
                         'worker.token_file holds the dashboard automation token', cause=cause, operation=operation)
 
-    def _post(self, path, body):
+    def _post(self, path, body, csrf='', timeout=None):
         """(HTTP status, decoded envelope). Raises OSError/ValueError when there is no usable reply."""
         request = urllib.request.Request(
             self.url + path, json.dumps(body, allow_nan=False).encode(),
-            {'Content-Type': 'application/json', 'Origin': self.url, 'X-CSRF-Token': self.csrf or ''}, method='POST')
+            {'Content-Type': 'application/json', 'Origin': self.url, 'X-CSRF-Token': csrf}, method='POST')
         try:
-            with self.opener.open(request, timeout=self.config.worker_timeout) as response:
+            with self.opener.open(request, timeout=timeout or self.config.worker_timeout) as response:
                 status, raw = response.status, response.read(MAX_WORKER_REPLY + 1)
         except urllib.error.HTTPError as error:
             status, raw = error.code, error.read(MAX_WORKER_REPLY + 1)
@@ -449,6 +450,13 @@ class WorkerClient:
         if not isinstance(value, dict) or type(value.get('ok')) is not bool:
             raise ValueError('not an envelope')
         return status, value
+
+    def _session(self, rejected=None):
+        """The CSRF token of the current session; logs in if there is none or it was just rejected."""
+        with self._lock:
+            if self.csrf is None or self.csrf == rejected:
+                self._login()
+            return self.csrf
 
     def _login(self):
         if not self.config.worker_token_file:
@@ -463,22 +471,22 @@ class WorkerClient:
             raise self._unavailable('login_refused')
         self.csrf = csrf
 
-    def call(self, operation, args=None):
+    def envelope(self, operation, args=None, timeout=None):
+        """The dashboard's own ``{ok, result, error}`` reply to one operation."""
         if not self.url:
             raise OpsError('worker_not_configured', 'worker.url is not configured (legacy mode)')
-        with self._lock:
-            try:
-                for attempt in (0, 1):
-                    if not self.csrf:
-                        self._login()
-                    status, value = self._post('/api/operations', {'operation': operation, 'args': args or {}})
-                    if status in (401, 403) and attempt == 0:
-                        self.csrf = None  # the session expired or the dashboard restarted: log in once more
-                        continue
-                    break
-            except (OSError, ValueError, TypeError):
-                self.csrf = None
-                raise self._unavailable('no_reply', operation) from None
+        body = {'operation': operation, 'args': args or {}}
+        try:
+            csrf = self._session()
+            status, value = self._post('/api/operations', body, csrf, timeout)
+            if status in (401, 403):  # the session expired or the dashboard restarted: log in once more
+                _status, value = self._post('/api/operations', body, self._session(rejected=csrf), timeout)
+        except (OSError, ValueError, TypeError):
+            raise self._unavailable('no_reply', operation) from None
+        return value
+
+    def call(self, operation, args=None):
+        value = self.envelope(operation, args)
         if value['ok']:
             if not isinstance(value.get('result'), dict):
                 raise self._unavailable('invalid_reply', operation)

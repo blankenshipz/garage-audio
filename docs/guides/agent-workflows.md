@@ -1,8 +1,9 @@
 # What an agent can help you do
 
 This page was moved out of the top-level README. It describes how an MCP-capable assistant
-is meant to be used with the **dashboard MCP server** (`garage_audio/mcp_server.py`), and,
-for tuning the speakers, with the **ops MCP server** (see
+is meant to be used with the **Garage Audio MCP server** (`garage_audio/mcp_server.py`). It can
+control everything and applies changes directly, inside fixed speaker-safety limits. The
+**ops MCP server** adds guided measurement on the audio host (see
 [Tuning with an agent](#tuning-with-an-agent-ops-mcp)). For how to connect a client, see the
 [MCP servers section of the README](../../README.md#mcp-servers) and the
 [agent guide](../agents.md).
@@ -24,45 +25,29 @@ features of the dashboard's chat tab:
 | "There is no sound. Check the player and audio readiness before suggesting a restart." | Read available MA/player and audio status, distinguish missing prerequisites from playback state, and recommend the next targeted check without unmuting or bypassing DSP. |
 | "Create a room plan for my workbench and listening chair. Tell me what to measure at each position." | Create room/listening-profile records and a placement/channel guide; keep fit and held-out verification positions distinct. |
 | "Analyze these REW exports. Which peaks are candidates for conservative cuts? Keep the originals." | Import labeled responses, analyze them, prepare cut-only proposals and explain predictions and data-quality warnings. |
-| "Show the exact correction, its prerequisites and rollback. Apply only if this deployment supports it and the required approval exists." | Prepare/read the correction and report whether apply is available. After a supported change, guide remeasurement, verification and rollback rather than claiming success from a saved setting. |
-| "Check what tuning is allowed right now and what is waiting for me." (ops MCP) | `tuning_status`: mode, policy switches, protection, a pending trial and its time left, proposals awaiting your approval with the exact command. |
-| "Measure left, right and sub at my seat and propose cuts. Tell me what I have to approve." (ops MCP) | Guided session, sweeps with the correction bypassed, cut-only proposal, then the proposal id and the `approve-audio-change` command for you to run. |
+| "Apply the correction, and tell me how to undo it." | `room_correction_apply`, then the readback and `dsp_revert`. Guide remeasurement, verification and rollback rather than claiming success from a saved setting. |
+| "Turn it down to 20 and cut 60 Hz a little on both mains." | `audio_volume_set` and `dsp_eq_set`, applied at once, with the readback. |
+| "Check what tuning is allowed right now." (ops MCP) | `tuning_status`: mode, owner switches, protection and any pending trial. |
+| "Measure left, right and sub at my seat and fix the worst peaks." (ops MCP) | Guided session, sweeps with the correction bypassed, a cut-only proposal, the apply, and a verification sweep. |
 
 ## Tuning with an agent (ops MCP)
 
-On the Docker stack the ops MCP server runs in worker mode. The agent prepares; the
-device worker decides; you approve. In order:
+On the Docker stack the ops MCP server runs in worker mode: the device worker plays the
+signals and changes the DSP. In order:
 
-1. **Agent:** `tuning_status`. If the root-owned tuning policy has `hardware_apply` or
-   `measurement` off, the agent says so and stops. Only you can change that file.
+1. **Agent:** `tuning_status`. If the owner's tuning policy switches changes or measurements
+   off, the agent says so and stops. Only you can change that file.
 2. **You:** place the microphone where the agent describes. Install both calibration
-   files of a USB measurement mic (0° and 90°).
-3. **You, in a host shell:** `sudo scripts/approve-audio-change measure` (from the
-   root-owned release copy). Until then every audible step returns `approval_required`.
-   Stop music first; pressing Play ends a measurement.
-4. **Agent:** level check, sweeps, a cut-only proposal (at most 6 filters per channel,
-   −12 to 0 dB, never a boost), then `room_apply_correction`, which answers
-   `awaiting_human_approval` with a 64-character proposal id, the diff and a command.
-5. **You:** open the dashboard's **Tuning** panel, compare the proposal id and diff
-   shown **there** with the command, then run
-   `sudo scripts/approve-audio-change apply <id>`. Do not approve an id you only saw in
-   the chat.
-6. **Agent:** applies. Playback stops; **press Play again**. The change is now a trial
-   (15 minutes by default).
-7. **Agent and you:** verify with a sweep and by listening. Then the agent calls
-   `room_confirm_correction` with your agreement, or `room_revert_correction`. If
-   nobody confirms, the worker reverts by itself at the end of the trial and stops
-   playback again.
+   files of a USB measurement mic (0° and 90°). Stop music first; pressing Play ends a
+   measurement.
+3. **Agent:** says what you will hear, then runs the level check and the sweeps.
+4. **Agent:** makes a cut-only proposal (at most 6 filters per channel, −12 to 0 dB, never a
+   boost) and applies it with `room_apply_correction`. Playback stops; **press Play again**.
+5. **Agent and you:** verify with a sweep and by listening. If it is worse, the agent calls
+   `room_revert_correction`.
 
-**Why the agent cannot approve.** The approval is a file only root can write, and the
-worker reads it from a read-only mount. The ops server and the dashboard, which the agent
-can reach, do not decide. The agent must never run the approve command, ask for sudo or
-write to the approvals directory. This only holds if the agent's account is not root,
-has no passwordless sudo and is not in the `docker` group.
-
-**Confirm is not an approval.** It only keeps a change you already approved. The agent
-can call it, so the automatic revert protects you from a lost session, not from an agent
-that confirms without asking. Tell it to ask.
+To have a human approve each step, set `require_approval: true` in the ops configuration:
+[optional human approval](../ops-mcp.md#human-approval).
 
 The protection limiter at the end of every output is a clipper: it bounds the digital
 peak and nothing else. The 4-hour play cap is unchanged by tuning. Reference:
@@ -72,9 +57,9 @@ peak and nothing else. The 4-hour play cap is unchanged by tuning. Reference:
 ## What stays with you
 
 The agent coordinates the workflow; **you wire the system, place and calibrate the
-microphone, authorize accounts, approve every measurement session and every hardware
-apply as root, and attend any sound-producing test**. It cannot
-infer physical distances from a room photo, self-approve a test or turn a synthetic
+microphone, authorize accounts and listen to the result**. Stay in the room for audible
+measurements. The agent cannot
+infer physical distances from a room photo or turn a synthetic
 render into a room measurement. The hardware apply path is implemented and tested against
 fakes and file renders only; end-to-end acoustic correction on real speakers remains
 unproven. The useful planning, import and analysis work does not depend on it.
@@ -86,7 +71,7 @@ server; see [the on-platform agent](../agent-sdk.md). An external MCP client wor
 
 ## Agent instructions shipped with the repository
 
-Agent instructions for the dashboard MCP server, and the tuning rules above, live in
+Agent instructions for the MCP server live in
 [`skills/garage-audio/SKILL.md`](../../skills/garage-audio/SKILL.md). Running
 `sh scripts/install-agent-skill` symlinks every directory under `skills/` into
 `~/.claude/skills` and `~/.config/opencode/skills` on the machine you run it on. It does
@@ -95,5 +80,5 @@ not touch the audio host.
 ## Related
 
 * [Measure, improve, verify, roll back](measure-improve-verify.md)
-* [Agent guide (dashboard MCP contract)](../agents.md)
+* [Agent guide](../agents.md)
 * [Ops MCP server](../ops-mcp.md)

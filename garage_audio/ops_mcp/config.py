@@ -15,8 +15,9 @@ import stat
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ..audio_container import MAX_PLAY as PLAY_CAP_SECONDS  # 4 hours, enforced by the device worker; readback only
 from .errors import ConfigError
-from .safety import build_measure_policy, build_policy
+from .safety import build_measure_policy, build_policy, cut_only
 
 ENV_PREFIX = 'GARAGE_OPS_MCP_'
 UNIT_PATTERN = re.compile(r'^[A-Za-z0-9@._:-]{1,128}\.service$')
@@ -31,10 +32,15 @@ def default_state_dir():
 
 
 DEFAULT = {
-    'allow_write': False,
-    'allow_playback': False,
+    # Owner decision: the agent can just make changes. Set any allow_* to false, or require_approval to
+    # true, to tighten this server; the speaker-safety limits apply either way.
+    'allow_write': True,
+    'allow_playback': True,
+    # true: audible measurements and DSP changes also need a root-held approval record
+    # (scripts/approve-audio-change), and a DSP change is a trial that reverts unless confirmed.
+    'require_approval': False,
     'state_dir': None,
-    # Root-written approval records (scripts/approve-audio-change). Read by this server only in legacy
+    # Root-written approval records, used only with require_approval. Read by this server in legacy
     # mode; in worker mode the device worker checks its own read-only mount of the same directory.
     'approvals_dir': '/var/lib/garage-audio/approvals',
     # Worker mode: every DSP write and measurement signal goes through the dashboard's
@@ -58,7 +64,7 @@ DEFAULT = {
                         'freq_max_hz': 300.0, 'smoothing_octaves': 1 / 6,
                         'tilt_db_per_octave': 0.0, 'bass_shelf_db': 0.0, 'bass_shelf_hz': 100.0,
                         'tolerance_db': 1.0, 'sample_rate': 48000, 'history_retention': 200},
-    'allow_measure': False,
+    'allow_measure': True,
     'measurement': {
         'backend': 'builtin',          # builtin | rew
         'capture': 'process',          # process | phone (design stub, not implemented)
@@ -383,6 +389,7 @@ def _calibration(c):
 
 ENV = {
     'ALLOW_WRITE': ('allow_write',), 'ALLOW_PLAYBACK': ('allow_playback',), 'ALLOW_MEASURE': ('allow_measure',),
+    'REQUIRE_APPROVAL': ('require_approval',),
     'STATE_DIR': ('state_dir',), 'HOST': ('server', 'host'), 'PORT': ('server', 'port'),
     'TOKEN_FILE': ('server', 'token_file'),
     'WORKER_URL': ('worker', 'url'), 'WORKER_TOKEN_FILE': ('worker', 'token_file'),
@@ -392,7 +399,7 @@ ENV = {
     'SUPERVISOR_UNIT': ('supervisor', 'unit'), 'RECOVERY_ROOT': ('supervisor', 'status_root'),
 }
 INT_FIELDS = {('server', 'port'), ('camilladsp', 'port')}
-BOOL_FIELDS = {('allow_write',), ('allow_playback',), ('allow_measure',)}
+BOOL_FIELDS = {('allow_write',), ('allow_playback',), ('allow_measure',), ('require_approval',)}
 
 
 def _merge(base, override, path=()):
@@ -490,6 +497,15 @@ def _validate_url(value):
     return value.rstrip('/')
 
 
+def is_loopback(host):
+    if host == 'localhost':
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 class Config:
     """Validated effective configuration."""
 
@@ -498,7 +514,8 @@ class Config:
         self.allow_write = data['allow_write']
         self.allow_playback = data['allow_playback']
         self.allow_measure = data['allow_measure']
-        for key in ('allow_write', 'allow_playback', 'allow_measure'):
+        self.require_approval = data['require_approval']
+        for key in ('allow_write', 'allow_playback', 'allow_measure', 'require_approval'):
             if type(data[key]) is not bool:
                 raise ConfigError(f'{key} must be true or false')
         self.state_dir = Path(_optional_path('state_dir', data['state_dir']) or default_state_dir())
@@ -600,6 +617,11 @@ class Config:
         }
         if self.room['freq_min_hz'] >= self.room['freq_max_hz']:
             raise ConfigError('room_correction.freq_min_hz must be below freq_max_hz')
+        # Without a human approval every DSP change is cut-only: a configured boost allowance counts
+        # only together with require_approval. public() shows the limits that are really in force.
+        if not self.require_approval:
+            self.policy = cut_only(self.policy)
+            self.room['max_boost_db'] = 0.0
         if not isinstance(data['measurement'], dict):
             raise ConfigError('measurement must be an object')
         self.measure_policy = build_measure_policy(data['measurement']['limits'])
@@ -612,18 +634,14 @@ class Config:
         return list(value)
 
     def loopback_only(self):
-        if self.host == 'localhost':
-            return True
-        try:
-            return ipaddress.ip_address(self.host).is_loopback
-        except ValueError:
-            return False
+        return is_loopback(self.host)
 
     def public(self):
         """Effective configuration for display: paths are shown, credential bytes never exist here."""
         return {
             'source': str(self.source) if self.source else None,
             'allow_write': self.allow_write, 'allow_playback': self.allow_playback,
+            'require_approval': self.require_approval, 'play_cap_seconds': PLAY_CAP_SECONDS,
             'state_dir': str(self.state_dir),
             'mode': 'worker' if self.worker_mode else 'legacy',
             'approvals_dir': str(self.approvals_dir),
@@ -695,16 +713,20 @@ def _valid_token(value):
     return isinstance(value, str) and 32 <= len(value) <= 4096 and value.isascii() and value.isprintable() and not any(c.isspace() for c in value)
 
 
-def load_bearer_token(config, environ=None):
-    """HTTP bearer token: token file (preferred) or GARAGE_OPS_MCP_TOKEN. None if unset."""
-    environ = os.environ if environ is None else environ
-    path = config.token_file
+def bearer_token(path, literal=None):
+    """An HTTP bearer token from a private file (preferred) or a literal value. None if neither is set."""
     if path:
         token = read_private_secret(path, 'server token')
-    elif environ.get(ENV_PREFIX + 'TOKEN'):
-        token = environ[ENV_PREFIX + 'TOKEN'].strip()
+    elif literal:
+        token = literal.strip()
     else:
         return None
     if not _valid_token(token):
         raise ConfigError('server token must be 32-4096 printable ASCII characters without whitespace')
     return token
+
+
+def load_bearer_token(config, environ=None):
+    """HTTP bearer token: token file (preferred) or GARAGE_OPS_MCP_TOKEN. None if unset."""
+    environ = os.environ if environ is None else environ
+    return bearer_token(config.token_file, environ.get(ENV_PREFIX + 'TOKEN'))

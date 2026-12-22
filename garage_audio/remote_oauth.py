@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 import jwt
 from mcp.server.auth.provider import AccessToken
 
-from .remote_mcp import SCOPE
+from .remote_mcp import accepted_scopes
 
 
 def private_json(path):
@@ -71,12 +71,12 @@ class OAuthVerifier:
                     or not isinstance(policy['revoked_token_sha256'], list)
                     or len(policy['allowed_clients']) > 128 or len(policy['revoked_token_sha256']) > 512
                     or not isinstance(client, str) or client not in policy['allowed_clients']
-                    or not isinstance(scopes, str) or SCOPE not in scopes.split()
+                    or not isinstance(scopes, str) or accepted_scopes(scopes.split()) is None
                     or hashlib.sha256(token.encode()).hexdigest() in policy['revoked_token_sha256']):
                 return None
             # Audit an opaque bounded client identity, never URL/email/sub claims.
             identity = 'oauth_' + hashlib.sha256(client.encode()).hexdigest()[:24]
-            return AccessToken(token=token, client_id=identity, scopes=[SCOPE],
+            return AccessToken(token=token, client_id=identity, scopes=accepted_scopes(scopes.split()),
                                expires_at=claims['exp'], resource=self.audience)
         except Exception:
             return None

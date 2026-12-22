@@ -12,7 +12,7 @@ Audible steps are never taken by this module on its own: each one is a separate 
 (``measure_noise_check``/``measure_level_check``/``measure_sweep`` with ``session_id``), and the
 session refuses sweeps before the mic placement was confirmed and the background noise checked.
 Consent for sound is not a tool argument: the device worker (worker mode) or this server (legacy
-mode) requires a root-held approval record that only a human can write (see approval.py).
+mode) can require a root-held approval record that only a human can write (see approval.py).
 """
 import cmath
 import contextlib

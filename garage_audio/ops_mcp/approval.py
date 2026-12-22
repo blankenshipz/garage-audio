@@ -1,11 +1,16 @@
-"""Human approval and the worker path, shared by the DSP, room and measurement tools (stdlib only).
+"""The worker path and the optional human approval, shared by the DSP, room and measurement tools
+(stdlib only).
 
-A human approves by running ``scripts/approve-audio-change`` as root on the audio host. It writes a
+By default nothing here asks for approval: the owner decided that the agent can just make changes.
+The speaker-safety limits do not depend on this module and always apply.
+
+With ``require_approval`` set in the configuration, a human approves by running ``scripts/approve-audio-change`` as root on the audio host. It writes a
 short-lived record into a root-owned directory that an agent can read but not write. An argument
 such as ``user_confirmed=true`` is not an approval: the agent can set it itself.
 
-* Worker mode (``worker.url`` set): the device worker checks the records itself. This server only
-  carries requests and turns the worker's refusals into instructions for the human.
+* Worker mode (``worker.url`` set): this server uses the worker's reviewed operations instead of the
+  direct ones, and the device worker checks the records itself. Its refusals become instructions for
+  the human.
 * Legacy mode: this server is the last gate before the CamillaDSP websocket, so it requires a
   valid record itself (``measure`` for audible measurement, ``dsp`` for DSP writes).
 """
@@ -59,7 +64,9 @@ def records(ctx, action=None):
 
 
 def require_dsp(ctx, what):
-    """Legacy mode: a valid ``dsp`` session record, else ``approval_required``."""
+    """Legacy mode with ``require_approval``: a valid ``dsp`` session record, else ``approval_required``."""
+    if not ctx.config.require_approval:
+        return None
     found = records(ctx, 'dsp')
     if not found:
         raise required('dsp', what)
@@ -67,7 +74,10 @@ def require_dsp(ctx, what):
 
 
 def require_measure(ctx):
-    """Legacy mode: the most permissive valid ``measure`` record, else ``approval_required``."""
+    """Legacy mode with ``require_approval``: the most permissive valid ``measure`` record, else
+    ``approval_required``. None when no approval is needed."""
+    if not ctx.config.require_approval:
+        return None
     found = records(ctx, 'measure')
     if not found:
         raise required('measure', 'an audible measurement')

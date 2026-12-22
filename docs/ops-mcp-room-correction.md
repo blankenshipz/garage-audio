@@ -4,22 +4,22 @@ How an agent uses the [ops MCP server](ops-mcp.md) to turn measurements into bou
 CamillaDSP corrections for the two mains and the sub. Measurements come from either:
 
 * **the server's own measurement engine** ([ops MCP measurement](ops-mcp-measurement.md)):
-  with `allow_write=true` and `allow_measure=true` the agent runs a guided session (mic
+  the agent runs a guided session (mic
   placement, noise check, level check, log sweeps per channel, averaging across positions)
   and the averaged results land in the same history as imports. Steps 1–2 below are then
   replaced by `measure_session_*`; or
 * **a person with REW**, exporting text files that the agent imports (steps 1–2).
 
-Without `allow_measure` the server never plays a test signal. It never moves the microphone:
+With `allow_measure: false` the server never plays a test signal. It never moves the microphone:
 a person does, after the agent explains where.
 
 **Two paths.** On the Docker stack the server runs in **worker mode** (`worker.url` set):
 the device worker is the only DSP writer, a correction is a worker configuration
-proposal, and a human approves each apply. On a legacy native install the server writes
+proposal, and it applies directly. On a legacy native install the server writes
 to CamillaDSP's websocket. Steps 1–6 are the same; step 7 differs. See
 [two modes](ops-mcp.md#two-modes-worker-docker-stack-and-legacy) and
-[human approval](ops-mcp.md#human-approval). Start with `tuning_status`: it reports the
-mode, the policy switches, the protection, a pending trial and what waits for a human.
+the optional [human approval](ops-mcp.md#human-approval). Start with `tuning_status`: it
+reports the mode, what is allowed, the protection and any pending trial.
 
 The dashboard's own [measurement workflow](measurement-workflow.md) and calibration
 records are separate and unchanged. This workflow keeps its own history in the ops
@@ -28,10 +28,10 @@ server's `state_dir`. It reuses the repository's REW text parser
 
 ## Before you start
 
-* Reading and proposing need no write permission. Applying needs `allow_write=true`
-  and a human approval record.
-* **Worker mode:** the owner has set `"hardware_apply": true` in the root-owned tuning
-  policy (`tuning_status` shows `hardware_apply_available`). Channels are the worker's
+* Reading and proposing need no write permission. Applying needs `allow_write`,
+  which is on by default.
+* **Worker mode:** if the owner has a root-owned tuning policy file, it must say
+  `"hardware_apply": true` (`tuning_status` shows `dsp_write_allowed`). Channels are the worker's
   `left`, `right` and `sub`; `camilladsp.channels` is not used for the apply. The sub
   exists only when the device policy routes output 5 (`outputs: [3, 4, 5]`).
 * **Legacy mode:** map pipeline channels in the config: `camilladsp.channels` =
@@ -177,7 +177,7 @@ a starting point and check the summation at the crossover by sweep. See
 
 Review it, or merge it by hand through your normal configuration process.
 
-## 7. Apply (write-gated, human-approved)
+## 7. Apply
 
 ### Worker mode
 
@@ -189,7 +189,13 @@ Review it, or merge it by hand through your normal configuration process.
    `correction[channel]` replaced (the other channels are kept), then proposes and
    validates it with the worker. Validation compiles a file graph with the policy's
    protection; nothing is loaded.
-3. Without an approval the tool returns `status: "awaiting_human_approval"` with
+3. It applies the configuration directly. **Playback was stopped**; the new graph loads at
+   the next Play. Ask the user to press Play again, then verify (step 8).
+   `room_revert_correction` with the `worker_proposal_id` undoes it.
+
+With `require_approval: true`, step 3 is different:
+
+1. Without an approval the tool returns `status: "awaiting_human_approval"` with
    `worker_proposal_id` (64 hex characters), the diff and the exact command:
 
    ```
@@ -200,15 +206,15 @@ Review it, or merge it by hand through your normal configuration process.
    the id with the dashboard's **Tuning** panel. The record is valid for one apply of
    exactly that proposal, 10 minutes by default. The agent cannot run the command and
    must not try. Then call `room_apply_correction` again with the same `proposal_id`.
-4. On success the result has `trial_expires_in_seconds`. **Playback was stopped**; the
+2. On success the result has `trial_expires_in_seconds`. **Playback was stopped**; the
    new graph loads at the next Play. Ask the user to press Play again.
-5. The change is a **trial**. Verify (step 8), then `room_confirm_correction` with the
+3. The change is a **trial**. Verify (step 8), then `room_confirm_correction` with the
    `worker_proposal_id` to keep it, or `room_revert_correction` to undo it. Without a
    confirm the worker reverts by itself when the window ends, and stops playback again.
    **Confirm is not an approval**: it only keeps what a human already approved. Get the
    user's agreement first.
 
-Refusals: `hardware_apply_disabled` (policy switch off or policy unusable),
+Refusals: `hardware_apply_disabled` (the owner's policy switch is off or policy unusable),
 `trial_pending` (confirm or revert the earlier trial first), `trial_expired`,
 `verification_only_measurement`, `worker_rejected` with a reason such as
 `stale_proposal` (the configuration changed; propose again) or
@@ -221,8 +227,7 @@ look-ahead limiter. The 4-hour play cap is unchanged.
 
 ### Legacy mode
 
-Needs a valid human `dsp` approval record (`sudo scripts/approve-audio-change dsp`);
-otherwise `approval_required`. `room_apply_correction` with `proposal_id`:
+`room_apply_correction` with `proposal_id`:
 
 1. Every filter is re-checked against the **current** limits and room bounds.
 2. A PEQ proposal replaces earlier `ops_rc_<channel>_*` filters for that channel, so
@@ -230,7 +235,8 @@ otherwise `approval_required`. `room_apply_correction` with `proposal_id`:
    `ops_<channel>_delay` and `ops_<channel>_gain` filters.
 3. The change goes through the shared DSP write path: limit check, CamillaDSP
    validation, **automatic backup**, apply, readback. The result includes `backup_id`.
-4. The write is a trial: without `dsp_confirm_change` within `limits.confirm_seconds`
+4. With `require_approval: true` it also needs a valid human `dsp` approval record
+   (`sudo scripts/approve-audio-change dsp`), and the write is a trial: without `dsp_confirm_change` within `limits.confirm_seconds`
    (default 300) the configuration from before the first unconfirmed write is restored.
 
 ## 8. Verify and roll back
@@ -242,12 +248,12 @@ sweep is for verification only and cannot be fitted on. Then run
 `room_compare_to_target` on old and new and compare `rms_deviation_db`. Listen at a
 modest level.
 
-* **Worker mode:** better: `room_confirm_correction`. Worse or unsure:
-  `room_revert_correction` (no approval needed; playback stops, press Play again).
-  Doing nothing also reverts, at the end of the trial. After a confirm, one revert to
-  the configuration before that apply is still possible.
-* **Legacy mode:** better: `dsp_confirm_change`. Worse: `dsp_restore_backup` with the
+* **Worker mode:** better: nothing to do, the change stays. Worse or unsure:
+  `room_revert_correction` (playback stops, press Play again).
+* **Legacy mode:** better: nothing to do. Worse: `dsp_restore_backup` with the
   `backup_id` from step 7. The restore is validated and backed up too.
+* **With `require_approval`:** keep a better result with `room_confirm_correction` (worker)
+  or `dsp_confirm_change` (legacy). Doing nothing reverts it at the end of the trial.
 
 Iterate in small steps: one channel at a time, sub first (largest modal problems),
 then the mains, then alignment. Predicted improvements are filter math on one

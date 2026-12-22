@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from garage_audio.ops_mcp import backups, room, safety, tools
-from garage_audio.ops_mcp.errors import OpsError
+from garage_audio.ops_mcp.errors import OpsError, SafetyError
 
 _spec = importlib.util.spec_from_file_location('ops_mcp_fakes', Path(__file__).parent / 'fixtures/ops_mcp/fakes.py')
 fakes = importlib.util.module_from_spec(_spec)
@@ -319,9 +319,15 @@ class ProposeTool(unittest.TestCase):
         # Nothing touched CamillaDSP.
         self.assertEqual(h.camilla.events, [])
 
-    def test_operator_allowed_boost(self):
-        h = fakes.Harness(self, {'room_correction': {'max_boost_db': 2.0}})
-        mid = imported(h, fakes.synthetic_response(dips=[(80.0, 10.0, 0.3)]))['measurement_id']
+    def test_operator_allowed_boost_needs_require_approval(self):
+        boost, dip = {'room_correction': {'max_boost_db': 2.0}}, fakes.synthetic_response(dips=[(80.0, 10.0, 0.3)])
+        direct = fakes.Harness(self, boost)
+        self.assertEqual((direct.config.room['max_boost_db'], direct.config.policy.max_boost_db), (0.0, 0.0))
+        mid = imported(direct, dip)['measurement_id']
+        with self.assertRaises(SafetyError):
+            tools.call(direct.ctx, 'room_propose_peq', {'measurement_id': mid, 'max_boost_db': 1.5})
+        h = fakes.Harness(self, {**boost, 'require_approval': True})
+        mid = imported(h, dip)['measurement_id']
         result = tools.call(h.ctx, 'room_propose_peq', {'measurement_id': mid, 'max_boost_db': 1.5})
         self.assertTrue(any(item['gain'] > 0 for item in result['filters']))
         self.assertTrue(all(item['gain'] <= 1.5 for item in result['filters']))
@@ -454,7 +460,7 @@ class PreviewAndApply(unittest.TestCase):
         self.assertEqual(filters['ops_sub_gain']['parameters']['gain'], -3.0)
 
     def test_apply_is_write_gated(self):
-        h = fakes.Harness(self)
+        h = fakes.Harness(self, fakes.READ_ONLY)
         prop = self.proposal(h)
         with self.assertRaises(OpsError) as caught:
             tools.call(h.ctx, 'room_apply_correction', {'proposal_id': prop['proposal_id']})

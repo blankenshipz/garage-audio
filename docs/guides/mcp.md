@@ -1,32 +1,44 @@
 # Connecting MCP clients
 
-Garage Audio contains **three separate MCP servers**. They share no transport, have
-different authority, and are documented in different places. This page says which one you
-want, how to connect a client to it, where credentials live, and which tools each exposes.
+**Garage Audio has one MCP server: `python -m garage_audio.mcp_server`.** It controls the
+whole system: playback, volume, EQ and crossover, rooms, measurement, room correction,
+health, recovery, setup, and the on-platform agent (`agent_ask`).
 
-Every tool name below was checked against the source with the script at the
-[end of this page](#checking-this-page-against-the-code). Nothing here was run against a
-live installation while writing it: connecting the dashboard MCP server needs a running
-dashboard container, and serving the ops MCP server needs the pinned MCP SDK, which was not
-installed. What was actually run is listed in each section.
+| | Canonical endpoint |
+|---|---|
+| stdio (default) | `sh scripts/dashboard-mcp`, which runs `python -m garage_audio.mcp_server` in the dashboard container over SSH |
+| Streamable HTTP | `http://127.0.0.1:8770/mcp` with `Authorization: Bearer <token>`, started with `--transport http` |
+
+Its tools are generated from `garage_audio/capability_registry.py` ([agent tools](../agent-tools.md)).
+**Changes apply directly.** There is no approval or confirmation step. These speaker-safety
+limits are fixed, and no tool can raise them:
+
+* correction EQ is cut-only;
+* the protection limiter is always on;
+* measurement signals peak at −12 dBFS or lower;
+* playback stops after 4 hours.
+
+Two other entrypoints remain for special cases:
+
+| | Garage Audio MCP | Ops MCP | Remote MCP |
+|---|---|---|---|
+| Use it for | Everything | Host-side detail: microphone capture and guided measurement on the audio host, a legacy native CamillaDSP, supervisor and container inspection | The same tools for a hosted assistant, over OAuth |
+| Code | `garage_audio/mcp_server.py` | `garage_audio/ops_mcp/` | `garage_audio/remote_mcp.py`, `remote_oauth.py` |
+| Start | `sh scripts/dashboard-mcp` | `python -m garage_audio.ops_mcp` | Not deployed |
+| Transport | stdio, or Streamable HTTP on `127.0.0.1:8770` at `/mcp` | stdio, or Streamable HTTP on `127.0.0.1:8766` at `/mcp` | Streamable HTTP |
+| Client credential | stdio: your SSH key. HTTP: a bearer token | stdio: none. HTTP: a bearer token | OAuth 2.1 access token |
+| Surface | Every registry tool, then the legacy names; 5 resources, 1 prompt | Its own detailed tools, plus `agent_ask` | Registry tools the token allows, plus 3 status tools; 1 resource |
+| Default | Direct control | Direct control; can be tightened | Reads with `garage:read`; everything with `garage:control` too |
+| Needs the full stack | Yes: a running dashboard | No | Yes |
+| Reference | This page, [agents.md](../agents.md) | [ops-mcp.md](../ops-mcp.md) | [remote-mcp.md](../remote-mcp.md), [remote-oauth.md](../remote-oauth.md) |
+
+All of it is tested with fakes and synthetic services only, not on real hardware.
 
 Placeholders: `<user>@<audio-host>` (an SSH target), `/absolute/path/to/garage-audio`
 (your checkout), `192.0.2.10` (a LAN address).
 
-| | Dashboard MCP | Ops MCP | Remote MCP |
-|---|---|---|---|
-| Use it for | Rooms, listening profiles, measurement records, calibration sessions and proposals in the dashboard application | Operating the stack: health, recovery, Music Assistant, CamillaDSP, room correction, measurement | Read-only status for a hosted assistant |
-| Code | `garage_audio/mcp_server.py` | `garage_audio/ops_mcp/` | `garage_audio/remote_mcp.py`, `remote_oauth.py` |
-| Start | `sh scripts/dashboard-mcp` | `python -m garage_audio.ops_mcp` | Not deployed |
-| Transport | stdio, carried over SSH and `docker exec` | stdio, or Streamable HTTP on `127.0.0.1:8766` at `/mcp` | Streamable HTTP |
-| Client credential | Your SSH key | stdio: none. HTTP: a bearer token | OAuth 2.1 access token |
-| Surface | 40 tools, 5 resources, 1 prompt | 64 tools | 3 tools, 1 resource |
-| Default | Cannot start sound | Read-only | Read-only |
-| Needs the full stack | Yes: a running dashboard container | No | Not applicable |
-| Reference | [agents.md](../agents.md) | [ops-mcp.md](../ops-mcp.md) | [remote-mcp.md](../remote-mcp.md), [remote-oauth.md](../remote-oauth.md) |
-
-If you have no Garage Audio installation and only want to try something, the **ops MCP**
-server is the one to start with: see
+If you have no Garage Audio installation and only want to try something, start with the
+ops server: see
 [quickstart, path 2](quickstart.md#path-2-the-ops-mcp-server-against-your-own-music-assistant-or-camilladsp).
 
 A ready-to-edit client file with both stdio entries is
@@ -34,19 +46,17 @@ A ready-to-edit client file with both stdio entries is
 `mcpServers` object is the convention several MCP clients use, not something this
 repository defines; adapt it to your client.
 
-## Dashboard MCP
+## Garage Audio MCP
 
 ### What it is
 
-A FastMCP server named `garage-audio` (`garage_audio/mcp_server.py`) that runs **inside the
-dashboard container** and forwards every call to the dashboard application's typed
-operations, the same ones the web UI uses ([API_CONTRACT.md](../../API_CONTRACT.md),
-[API_CONTRACT_ROOM.md](../../API_CONTRACT_ROOM.md)). It ends with
-`server.run(transport='stdio')`; there is no network listener.
+A server named `garage-audio` (`garage_audio/mcp_server.py`). It forwards every call to the
+dashboard application over loopback HTTP, where the shared control bridge runs it. The web
+UI and the on-platform agent use the same tools.
 
-### How a client reaches it
+### Over stdio (default)
 
-`scripts/dashboard-mcp` is an eight-line shell wrapper. Its last line is the whole
+`scripts/dashboard-mcp` is a small shell wrapper. Its last line is the whole
 mechanism:
 
 ```sh
@@ -80,9 +90,34 @@ Requirements on your side:
 The dashboard web UI shows a "copy configuration" snippet for this entry
 (`web/workflow.js`). It contains the placeholder `<user>@<audio-host>`; replace it.
 
+### Over HTTP
+
+```sh
+umask 077
+python3 -c 'import secrets; print(secrets.token_urlsafe(48))' > /absolute/path/to/mcp-http-token
+GARAGE_APP_URL=http://127.0.0.1:8098 GARAGE_APP_TOKEN_FILE=/absolute/path/to/dashboard-token \
+  python -m garage_audio.mcp_server --transport http --token-file /absolute/path/to/mcp-http-token
+```
+
+* Endpoint: `http://127.0.0.1:8770/mcp`. Change it with `--host` and `--port`.
+* **The bearer token is mandatory**; the server refuses to start without one. Give it as
+  `--token-file`, `GARAGE_MCP_TOKEN_FILE`, or (less private) the value itself in
+  `GARAGE_MCP_TOKEN`. It must be 32 to 4096 printable characters in a file only its owner can
+  read. Use a different token from the dashboard's.
+* Anyone with this token controls the system. A missing or wrong token gets `401`.
+* Run it on the audio host next to the dashboard: it reaches the dashboard on loopback only.
+* It has no TLS. From another machine use an SSH tunnel
+  (`ssh -L 8770:127.0.0.1:8770 <user>@<audio-host>`) or a TLS proxy you control; add the
+  proxy's name with `--allowed-host HOST:PORT`.
+* `--host-config PATH` (or `GARAGE_MCP_HOST_CONFIG`) names an
+  [ops configuration](../ops-mcp.md#configuration). Set it only on the audio host. Then
+  `logs_read`, `recovery_status` and `recovery_run` use that host's service manager and logs,
+  which the dashboard container cannot reach.
+* `--no-legacy-tools` lists the registry tools only.
+
 ### Authentication and tokens
 
-* **The client holds no application token.** SSH authenticates you.
+* **Over stdio the client holds no token.** SSH authenticates you.
 * Inside the container, the MCP server reads the dashboard token from the file named by
   `GARAGE_APP_TOKEN_FILE` (`/auth/dashboard-token` in `compose.dashboard.yaml`) and uses it
   to talk to the application at `GARAGE_APP_URL`. The file must be a private regular file
@@ -97,53 +132,81 @@ The dashboard web UI shows a "copy configuration" snippet for this entry
   directory you mount at `/auth`, owned by uid 1000 with mode 0600. (This manual route was
   not tested.)
 
-### Tools (40)
+### Tools
+
+Use these. The list, the descriptions and the schemas come from the registry.
 
 | Group | Tools |
 |---|---|
-| Discovery and generic access | `garage_status`, `garage_capabilities`, `garage_operation` |
-| Playback (locked, see below) | `playback_play`, `playback_play_url` |
-| DSP profile proposal | `profile_edit` |
-| Calibration sessions (offline REW import and analysis) | `calibration_create_plan`, `calibration_import_response`, `calibration_import_capture`, `calibration_analyze`, `calibration_propose`, `calibration_readback`, `calibration_cancel` |
-| Correction lifecycle | `calibration_correction_prepare`, `calibration_correction_get`, `calibration_correction_apply`, `calibration_correction_rollback`, `calibration_correction_verify` |
-| Measurement jobs | `measurement_request`, `measurement_read`, `measurement_execute`, `measurement_cancel`, `measurement_history` |
-| Rooms | `room_list`, `room_create`, `room_read`, `room_update`, `room_archive`, `room_annotate`, `room_confirm`, `room_photo_upload`, `room_photo_read` |
-| Listening profiles | `listening_profile_list`, `listening_profile_create`, `listening_profile_read`, `listening_profile_update`, `listening_profile_clone`, `listening_profile_archive`, `listening_profile_bind`, `listening_profile_guide` |
+| playback | `playback_status`, `playback_play`, `playback_pause`, `playback_stop`, `playback_next`, `playback_previous`, `playback_queue_get`, `playback_queue_add`, `playback_queue_clear`, `playback_search`, `playback_browse`, `playback_source_switch` |
+| live_audio | `audio_volume_get`, `audio_volume_set`, `audio_mute_set`, `audio_sub_trim_set`, `audio_crossover_set`, `audio_preset_list`, `audio_preset_apply`, `audio_ab_compare`, `dsp_status`, `dsp_eq_set`, `dsp_filters_apply`, `dsp_revert` |
+| rooms | `room_list`, `room_get`, `room_create`, `room_update`, `room_archive`, `room_annotate`, `room_confirm`, `listening_profile_list`, `listening_profile_get`, `listening_profile_create`, `listening_profile_update`, `listening_profile_guide`, `listening_profile_activate` |
+| measurement | `measurement_status`, `measurement_start`, `measurement_abort`, `measurement_read`, `measurement_import`, `calibration_status`, `calibration_start`, `calibration_apply`, `room_correction_propose`, `room_correction_apply` |
+| system | `system_status`, `system_capabilities`, `hardware_inspect`, `pipewire_status`, `alsa_status`, `health_check`, `logs_read`, `recovery_status`, `recovery_run`, `setup_status`, `setup_configure`, `spotify_setup_status`, `ma_enrollment_status` |
+| agent | `agent_ask` |
+
+Start with `system_status` or `health_check`. Every answer is
+`{"ok", "result", "error"}`; a failed call also sets the MCP `isError` flag.
+`dsp_revert` undoes the last DSP change. A DSP change stops playback and takes effect at the
+next Play.
 
 Resources (5): `garage://status`, `garage://capabilities`, `garage://measurement-jobs`,
 `garage://rooms`, `garage://listening-profiles`. Prompt (1): `measurement_next_action`.
 
-`garage_operation` calls any operation the application advertises; ask
-`garage_capabilities` for the exact operation names, schemas and readiness instead of
-guessing. Operations such as `audio.status`, `audio.pause` and `audio.stop` are reached
-this way.
+#### Legacy names
 
-### Safety posture
+Tool names of the earlier dashboard server still work. They are listed after the registry
+tools, and their descriptions start with "Legacy".
 
-* **It cannot start sound.** The two playback tools exist but are locked: their own
-  descriptions say "Currently locked: independent trusted human attended authority is not
-  implemented" and "emits no sound" (`mcp_server.py`). Do not try to supply consent
-  strings; extra fields are rejected.
-* Proposals (`profile_edit`, `calibration_propose`, correction prepare) are not permission
-  to apply. A hardware apply is decided by the device worker alone: it needs the
-  root-owned tuning policy switch and a root-written approval record for the exact
-  proposal, and it starts a trial that reverts by itself
-  ([audio configuration](../audio-configuration.md#hardware-apply)). No tool argument or
-  chat reply is approval. None of this has been proven on real speakers
-  ([agents.md](../agents.md), [publication.md](../publication.md)).
-* There is deliberately no shell tool.
-* Software state is not evidence about the room: `physical_verified: false` means exactly
-  that (`skills/garage-audio/SKILL.md`).
+| Legacy name | Use instead |
+|---|---|
+| `garage_operation` | (none) |
+| `garage_capabilities` | `system_capabilities` |
+| `garage_status` | `system_status` |
+| `playback_play_url` | `playback_play` |
+| `profile_edit` | (none) |
+| `calibration_create_plan` | `calibration_start` |
+| `calibration_import_response` | `measurement_import` |
+| `calibration_readback` | `calibration_status` |
+| `calibration_analyze` | `room_correction_propose` |
+| `calibration_propose` | `room_correction_propose` |
+| `calibration_cancel` | (none) |
+| `calibration_import_capture` | (none) |
+| `calibration_correction_prepare` | `room_correction_apply` |
+| `calibration_correction_get` | `calibration_status` |
+| `calibration_correction_apply` | `room_correction_apply` |
+| `calibration_correction_rollback` | `dsp_revert` |
+| `calibration_correction_verify` | (none) |
+| `measurement_request` | `measurement_start` |
+| `measurement_execute` | `measurement_start` |
+| `measurement_cancel` | `measurement_abort` |
+| `measurement_history` | (none) |
+| `room_read` | `room_get` |
+| `room_photo_upload` | (none) |
+| `room_photo_read` | (none) |
+| `listening_profile_read` | `listening_profile_get` |
+| `listening_profile_clone` | (none) |
+| `listening_profile_archive` | (none) |
+| `listening_profile_bind` | (none) |
+
+Registry aliases such as `diagnose` or `ma_search` also work when called, but are not listed.
+Two names changed meaning, and old calls are recognized: `playback_play` with a `player_id`
+still reaches the old locked operation, and `measurement_read` with the id of a synthetic
+job still returns that job.
+
+### What still says no
+
+* Values outside the limits are refused, not clamped. Nothing is changed.
+* The owner can switch direct DSP changes or measurements off in the root-owned tuning policy
+  (`hardware_apply: false`, `measurement: false`). An unusable policy file blocks them too. With
+  no policy file they are allowed.
+* There is no shell tool, and no tool accepts a path or a raw command.
+* `physical_verified: false` means exactly that: software state is not evidence about the room.
 
 Agent instructions for this server are in
 [`skills/garage-audio/SKILL.md`](../../skills/garage-audio/SKILL.md);
 `sh scripts/install-agent-skill` symlinks them into `~/.claude/skills` and
 `~/.config/opencode/skills`. What to ask an agent: [agent-workflows.md](agent-workflows.md).
-
-Note on older documents: [agents.md](../agents.md) opens by describing a baseline "exercised
-with 34 tools". The code now has 40. It also writes one tool name as
-`calibration_capture_import`; the name in the code is `calibration_import_capture` (the
-*operation* it calls is `calibration.capture.import`).
 
 ## Ops MCP
 
@@ -171,14 +234,14 @@ python -m garage_audio.ops_mcp [--transport stdio|http] [--config PATH] [--check
 These are all the flags (`garage_audio/ops_mcp/__main__.py`). Without `--config` the path
 comes from `GARAGE_OPS_MCP_CONFIG`, else built-in defaults apply.
 
-Validate a configuration with nothing installed (run for this page; exit status 0 and a
+Validate a configuration with nothing installed (exit status 0 and a
 JSON document on success, exit status 2 and one line on error):
 
 ```sh
 PYTHONPATH=. python3 -B -m garage_audio.ops_mcp --config config/ops-mcp.example.json --check-config
 ```
 
-Serving needs the pinned dependencies (not installed while writing this page):
+Serving needs the pinned dependencies:
 
 ```sh
 python3 -m venv .venv
@@ -232,25 +295,24 @@ The repository ships no wrapper for that; this form is a suggestion and was not 
 
 ### Safety modes
 
-All 64 tools are always listed. Each description starts with its tier, and a disabled tool
-is refused server-side with `write_disabled` before its arguments are parsed.
+**Direct by default.** The three switches are on, and no human record is needed. All tools are
+always listed. Each description starts with its tier, and a switched-off tool is refused
+server-side with `write_disabled` before its arguments are parsed.
 
 | Tier (description prefix) | Enabled when | Effect |
 |---|---|---|
 | `[read-only]` | Always | Reads state. No changes |
 | `[local state only]` | Always | Writes only under `state_dir` |
-| `[WRITE]` | `allow_write: true` | Restart the owner unit, pause or stop players, apply, confirm or revert a correction, legacy CamillaDSP edits within limits, download a calibration file. Applying a correction and legacy DSP writes also need a human approval record |
+| `[WRITE]` | `allow_write` | Restart the owner unit, pause or stop players, apply or revert a correction, legacy CamillaDSP edits within limits, download a calibration file |
 | `[PLAYBACK]` | `allow_write` **and** `allow_playback` | Start or resume playback, player volume, mute and grouping |
-| `[MEASURE]` | `allow_write` **and** `allow_measure` | Play measurement signals. Audible steps also need a human `measure` approval record |
+| `[MEASURE]` | `allow_write` **and** `allow_measure` | Play measurement signals |
+| `[DELEGATE]` | All three, and not `require_approval`; needs `worker.url` | Hand a request to the on-platform agent, which can do all of the above |
 | `[STOP]` | Always | Abort a running measurement |
 
-The example configuration ships with all three flags `false`. The flags can also be set
-with `GARAGE_OPS_MCP_ALLOW_WRITE`, `GARAGE_OPS_MCP_ALLOW_PLAYBACK` and
-`GARAGE_OPS_MCP_ALLOW_MEASURE`.
-
-**The flags are not consent.** Two things need a record that a human writes as root on
-the audio host with `sudo scripts/approve-audio-change` (run from the root-owned release
-copy):
+To tighten the server, set a switch to `false` (also `GARAGE_OPS_MCP_ALLOW_WRITE`,
+`GARAGE_OPS_MCP_ALLOW_PLAYBACK`, `GARAGE_OPS_MCP_ALLOW_MEASURE`), or set
+`require_approval: true` (`GARAGE_OPS_MCP_REQUIRE_APPROVAL`). Then DSP changes and audible
+measurements also need a record that a human writes as root on the audio host:
 
 | Action | Command | Checked by |
 |---|---|---|
@@ -258,31 +320,18 @@ copy):
 | Audible measurement (level check, sweeps) | `approve-audio-change measure` | The device worker (legacy: the ops server) |
 | Legacy websocket DSP writes, unmute, volume increase | `approve-audio-change dsp` | The ops server |
 
-No tool argument is consent (the earlier agent-supplied confirmation flag was removed). The
-agent cannot write an approval record, and there is no approve button in the web UI. The
-dashboard's **Tuning** panel shows the pending proposal id, its diff and the command, so
-the human compares the id there and not with what the agent says. On the Docker stack
-the owner must also switch `hardware_apply` and `measurement` on in the root-owned
-tuning policy. An applied correction is a trial that reverts by itself unless
-`room_confirm_correction` is called; **confirm is not an approval**. Details:
-[human approval](../ops-mcp.md#human-approval).
-
-**Player actions have no per-action approval.** With `allow_write` and `allow_playback`
-on, the connected agent can start music unattended. Read the
-[security model](../ops-mcp.md#security-model) and the
-[speaker-protection limits](../ops-mcp.md#speaker-protection-limits) before enabling
-anything. Limits in the configuration can only be tightened below the constants in
-`garage_audio/ops_mcp/safety.py`.
+Details: [optional human approval](../ops-mcp.md#human-approval). The
+[speaker-protection limits](../ops-mcp.md#speaker-protection-limits) apply in every mode and
+can only be tightened.
 
 What the server account needs on the host, each granted separately
 ([ops-mcp.md](../ops-mcp.md#privileges-the-server-account-needs)): permission to
 `systemctl start|restart` the owner unit (for `recover_audio_stack`), Docker socket access
-(for `get_containers`; root-equivalent, and it defeats the approval model, so do not grant
-it on a host where the agent tunes), and journal access (for `get_recent_logs`).
+(for `get_containers`; root-equivalent, and it defeats `require_approval`), and journal access (for `get_recent_logs`).
 Without a privilege the matching tool reports "unavailable" and the rest keeps working.
-The account must not be root or have passwordless sudo.
+Do not run it as root.
 
-### Tools (64)
+### Ops tools
 
 **Read-only (30)**
 
@@ -312,16 +361,16 @@ The account must not be root or have passwordless sudo.
 **Measure, needs `allow_write` and `allow_measure` (3)**: `measure_noise_check`,
 `measure_level_check`, `measure_sweep`.
 
-**Stop, always available (1)**: `measure_abort`.
+**Agent (1)**: `agent_ask`.
 
-30 + 11 + 13 + 6 + 3 + 1 = 64.
+**Stop, always available (1)**: `measure_abort`.
 
 Which correction tools apply depends on the mode:
 
 | | Worker mode (Docker stack) | Legacy mode |
 |---|---|---|
-| Apply | `room_apply_correction` (returns `awaiting_human_approval` until a human approved that proposal id) | `room_apply_correction`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain` (each needs a `dsp` record) |
-| Keep | `room_confirm_correction` | `dsp_confirm_change` |
+| Apply | `room_apply_correction` | `room_apply_correction`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain` |
+| Keep (only with `require_approval`; otherwise a change just stays) | `room_confirm_correction` | `dsp_confirm_change` |
 | Undo | `room_revert_correction` | `dsp_restore_backup` |
 | Refused | The `dsp_*` write tools (`not_available_worker_mode`) | `room_confirm_correction`, `room_revert_correction` |
 
@@ -338,7 +387,7 @@ Things worth knowing before you rely on a tool:
   `camilladsp_unreachable` and the measure tools return `stack_not_ready`. See
   [troubleshooting](troubleshooting.md#camilladsp-websocket-not-reachable-by-design).
 * On the worker path a correction is cut-only: at most 6 filters per channel, −12 to
-  0 dB, no boost. Apply, revert and trial expiry stop playback; press Play again.
+  0 dB, no boost. Apply and revert stop playback; press Play again.
 * `recover_audio_stack` starts or restarts the owner unit. That can make sound.
 
 Workflows: [ops-mcp.md](../ops-mcp.md) (running, configuration, security, every tool),
@@ -353,13 +402,16 @@ endpoint to exist.
 
 What the source contains (`garage_audio/remote_mcp.py`, `garage_audio/remote_oauth.py`):
 
-* Three tools, each taking exactly `{}`: `garage_status`, `garage_capabilities`,
-  `garage_diagnostics`. One resource: `garage://remote/status`.
-* No mutation, playback, stop, volume, logs, shell or file access.
-* Streamable HTTP with an `Authorization: Bearer` access token carrying the single scope
-  `garage:read`, validated as an OAuth 2.1 resource server against an issuer and a JWKS
-  file.
-* Configuration only through environment variables, all required:
+* Three sanitized status tools, each taking exactly `{}`: `garage_status`,
+  `garage_capabilities`, `garage_diagnostics`. One resource: `garage://remote/status`.
+* The registry tools of the Garage Audio MCP server, as far as the token's scopes allow:
+  `garage:read` gives the reading tools; `garage:read` with `garage:control` gives all of them,
+  applied directly. A token that has only `garage:read` never gains control.
+* `GARAGE_REMOTE_READ_ONLY=true` (`create_app(read_only=True)`) offers the reading tools only,
+  whatever the token says.
+* Streamable HTTP with an `Authorization: Bearer` access token, validated as an OAuth 2.1
+  resource server against an issuer and a JWKS file.
+* Configuration only through environment variables, all required except the one above:
   `GARAGE_REMOTE_RESOURCE`, `GARAGE_REMOTE_ISSUER`, `GARAGE_REMOTE_JWKS_FILE`,
   `GARAGE_REMOTE_POLICY_FILE`, `GARAGE_REMOTE_SOURCE_REVISION`.
 
@@ -376,6 +428,7 @@ a client entry for it, because there is no verified way to run it.
 | Dashboard token | A private file on the audio host, mounted at `/auth/dashboard-token` | The dashboard and its MCP server, inside the container | **Never** |
 | Music Assistant token for the ops server | The file named by `music_assistant.token_file`, mode 0600 | The ops MCP server | No |
 | Dashboard automation token for the ops server (worker mode) | The file named by `worker.token_file`, owned by the ops user, mode 0600 | The ops MCP server, to call the dashboard on loopback | No |
+| Garage Audio MCP HTTP bearer token | The file named by `--token-file`, mode 0600 | The MCP server; your client sends it as a header | Only as the client's `Authorization` header |
 | Ops MCP HTTP bearer token | The file named by `server.token_file`, mode 0600 | The ops MCP server; your client sends it as a header | Only as the client's `Authorization` header, stored however your client stores secrets |
 | Remote MCP access token | Issued by an OAuth provider | Not deployed | Not applicable |
 
@@ -387,26 +440,33 @@ Git, chat messages or MCP tool arguments.
 ## Checking this page against the code
 
 Run from the repository root. For each server's section of this page it collects every
-backticked, tool-shaped name and compares the set with the tools defined in the source:
-a tool missing from the page, or a name on the page that is not a tool, fails the check.
+backticked, tool-shaped name and compares the set with the tools in the source: a tool
+missing from the page, or a name on the page that is not a tool, fails the check. It needs
+no installed packages.
 
 ```sh
-python3 - <<'EOF'
+PYTHONPATH=. python3 -B - <<'EOF'
 import re, sys
+from garage_audio.capability_registry import REGISTRY
+from garage_audio.mcp_server import LEGACY_TOOLS
+from garage_audio.ops_mcp.tools import TOOL_NAMES
 doc = open('docs/guides/mcp.md').read()
 real = {
-    'Dashboard MCP': set(re.findall(r'@server\.tool\(\)\s*\n(?:async )?def (\w+)', open('garage_audio/mcp_server.py').read())),
-    'Ops MCP': set(re.findall(r"Tool\('(\w+)'", open('garage_audio/ops_mcp/tools.py').read())),
+    'Garage Audio MCP': set(REGISTRY.names()) | set(LEGACY_TOOLS),
+    'Ops MCP': set(TOOL_NAMES),
     'Remote MCP': set(re.findall(r"'(\w+)'", re.search(r'^TOOLS = \((.*)\)', open('garage_audio/remote_mcp.py').read(), re.M).group(1))),
 }
 PREFIXES = ('garage_', 'playback_', 'profile_', 'calibration_', 'measurement_', 'room_', 'listening_',
-            'get_', 'diagnose', 'plan_', 'check_', 'recover_', 'ma_', 'dsp_', 'measure_', 'tuning_')
+            'get_', 'diagnose', 'plan_', 'check_', 'recover_', 'ma_', 'dsp_', 'measure_', 'tuning_', 'audio_',
+            'system_', 'hardware_', 'pipewire_', 'alsa_', 'health_', 'logs_', 'recovery_', 'setup_', 'spotify_', 'agent_')
 # Tool-shaped names this page mentions on purpose that are not tools.
-NOT_TOOLS = {'measurement_next_action', 'calibration_capture_import', 'ma_volume_max'}
+NOT_TOOLS = {'measurement_next_action', 'ma_volume_max', 'diagnose', 'ma_search'}
 ok = True
 for title, tools in real.items():
     body = doc.split('\n## ' + title + '\n', 1)[1].split('\n## ', 1)[0]
-    named = {n for n in re.findall(r'`([a-z][a-z0-9_]*)`', body) if n.startswith(PREFIXES)} - NOT_TOOLS
+    if title == 'Ops MCP':
+        body = body.split('### Ops tools', 1)[1]
+    named = {n for n in re.findall(r'`([a-z][a-z0-9_]*)`', body) if n.startswith(PREFIXES)} - (NOT_TOOLS - tools)
     missing, unknown = sorted(tools - named), sorted(named - tools)
     print(f'{title}: {len(tools)} in code, {len(tools & named)} documented, missing {missing}, unknown {unknown}')
     ok = ok and not missing and not unknown
@@ -414,10 +474,4 @@ sys.exit(0 if ok else 1)
 EOF
 ```
 
-Expected output:
-
-```text
-Dashboard MCP: 40 in code, 40 documented, missing [], unknown []
-Ops MCP: 64 in code, 64 documented, missing [], unknown []
-Remote MCP: 3 in code, 3 documented, missing [], unknown []
-```
+Expected: each line ends with `missing [], unknown []`, and the exit status is 0.

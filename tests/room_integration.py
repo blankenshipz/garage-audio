@@ -20,7 +20,8 @@ from PIL import Image
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from garage_audio.application import Application, OPERATION_SCHEMAS
-from garage_audio.mcp_server import ROOM_TOOLS
+from garage_audio.capability_registry import REGISTRY
+from garage_audio.mcp_server import LEGACY_TOOLS, ROOM_TOOLS
 from garage_audio.webserver import Server
 
 
@@ -81,7 +82,11 @@ async def journey():
                     tools = {t.name:t for t in (await client.list_tools()).tools}
                     assert set(ROOM_TOOLS) <= tools.keys()
                     for name,op in ROOM_TOOLS.items():
-                        assert tools[name].inputSchema == OPERATION_SCHEMAS[op]
+                        expected = OPERATION_SCHEMAS[op] if name in LEGACY_TOOLS else REGISTRY.get(name).input_schema
+                        assert tools[name].inputSchema == expected
+                        # A client of the earlier server finds the same arguments.
+                        assert tools[name].inputSchema['properties'].keys() == OPERATION_SCHEMAS[op]['properties'].keys()
+                        assert set(tools[name].inputSchema['required']) == set(OPERATION_SCHEMAS[op]['required'])
                         assert tools[name].inputSchema['additionalProperties'] is False
                     resources = {str(r.uri) for r in (await client.list_resources()).resources}
                     assert {'garage://rooms','garage://listening-profiles','garage://measurement-jobs'} <= resources

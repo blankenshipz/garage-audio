@@ -1,5 +1,29 @@
 # MCP agent access
 
+## Current contract
+
+Connect to **one MCP server**, `python -m garage_audio.mcp_server`: over stdio with
+`sh /absolute/path/to/garage-audio/scripts/dashboard-mcp`, or over HTTP at
+`http://127.0.0.1:8770/mcp` with a bearer token. [Connecting MCP clients](guides/mcp.md) has
+the setup and every tool.
+
+1. Call `system_status` or `health_check`. Use listed tools with their exact schemas.
+2. Do what the user asked. **Changes apply directly**; there is no approval or confirmation
+   step. Report the readback, not the request.
+3. After a DSP change tell the user to press Play again. `dsp_revert` undoes the last one.
+4. Before a measurement, tell the user that it is audible.
+5. `ok: false` is a failure: act on `error.requirements`. On `version_conflict`, read again and
+   reapply; never overwrite newer state.
+6. Fixed limits, which no tool can raise: cut-only EQ, the limiter always on, measurement at
+   −12 dBFS or lower, and playback stops after 4 hours.
+7. Never put a token in a prompt, a tool argument or evidence. Never claim an acoustic result
+   that was not measured.
+
+**The rest of this page is the older contract** of the dashboard operations, which the legacy
+tool names and `garage_operation` still use. Its statements that an agent cannot start sound,
+or needs an approval, describe those operations and not the registry tools. For example,
+`playback_play_url` stays locked, while `playback_play` works.
+
 ## Start here: onboarding and current deployment boundary
 
 Set `GARAGE_HOST=operator@audio-host` for a different server; keep the SSH identity

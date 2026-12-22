@@ -33,7 +33,8 @@ from starlette.responses import JSONResponse
 from starlette.routing import Host
 import uvicorn
 
-from garage_audio.remote_mcp import create_app
+from garage_audio.capability_registry import READ, REGISTRY
+from garage_audio.remote_mcp import TOOLS, create_app
 
 ISSUER = 'https://issuer.example/'
 RESOURCE = 'https://connector.example/mcp'
@@ -184,7 +185,9 @@ class OAuthFlow(unittest.IsolatedAsyncioTestCase):
                                   'Authorization':'Bearer '+token}) as (read,write,_):
                 async with ClientSession(read,write) as client:
                     await client.initialize()
-                    self.assertEqual(len((await client.list_tools()).tools),3)
+                    # A garage:read token: the three status tools and the registry's read tools.
+                    self.assertEqual({t.name for t in (await client.list_tools()).tools},
+                                     set(TOOLS)|{s.name for s in REGISTRY if s.access_level==READ})
                     result=await client.call_tool('garage_status',{})
                     self.assertEqual(json.loads(result.content[0].text)['result']['readiness'],'standby')
 

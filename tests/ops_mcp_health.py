@@ -22,7 +22,7 @@ class Status(unittest.TestCase):
         self.assertEqual(len(status['containers']['containers']), 2)
         self.assertTrue(status['music_assistant']['reachable'])
         self.assertEqual(status['camilladsp']['processing_state'], 'Running')
-        self.assertFalse(status['write_enabled'])
+        self.assertTrue(status['write_enabled'])
         diagnosis = tools.call(h.ctx, 'diagnose', {})
         self.assertTrue(diagnosis['healthy'])
         self.assertIn('No fault detected', ' '.join(diagnosis['next_steps']))

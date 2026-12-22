@@ -40,6 +40,29 @@ fakes only and has not been run on real hardware. It is off until the owner turn
   are unchanged. The older approval-gated operations are unchanged too.
 - Tested with fakes only; not run on real hardware.
 
+### Changed: one MCP server with direct control
+
+- **`python -m garage_audio.mcp_server` is the single MCP server.** It offers every registry
+  tool, including `agent_ask`. It speaks stdio (`scripts/dashboard-mcp`, unchanged) and now also
+  Streamable HTTP: `--transport http`, `http://127.0.0.1:8770/mcp`, bearer token required. See
+  [connecting MCP clients](docs/guides/mcp.md).
+- The earlier dashboard tool names still work and are listed as "Legacy" after the registry
+  tools. A failed call now also sets the MCP `isError` flag. `playback_play` without `player_id`
+  now plays; it used to be locked.
+- **Breaking: the ops MCP server applies changes directly by default.** `allow_write`,
+  `allow_playback` and `allow_measure` now default to `true`, and no approval record is needed.
+  **A configuration file that leaves these keys out becomes writable on upgrade**: set them to
+  `false` for a read-only server. `require_approval: true` brings back the approval records and
+  the automatic revert.
+- Ops MCP limits: without `require_approval`, EQ and channel gain are cut-only. A write that would
+  remove or weaken the limiter is refused. The hard cap for measurement signals is now −12 dBFS
+  (was −6); a configuration with a higher `sweep_level_max_dbfs` no longer starts. The 4-hour
+  play cap is unchanged.
+- The remote connector offers the registry tools too. Tokens with only `garage:read` stay
+  read-only; changes need `garage:control` as well. `GARAGE_REMOTE_READ_ONLY=true` offers reads
+  only.
+- Tested with fakes and synthetic services only; not run on real hardware.
+
 ### Added: a working on-platform agent
 
 - The Chat page now runs an agent that controls the system with the shared tools and applies
@@ -53,6 +76,9 @@ fakes only and has not been run on real hardware. It is off until the owner turn
 - Tested with scripted loopback providers only, not with a real model.
 
 ### Breaking: ops MCP consent and the websocket path
+
+The approval records and trials below now apply only with `require_approval: true`; see "one MCP
+server with direct control" above.
 
 - **The `user_confirmed` argument is removed** from every ops MCP tool that had it
   (measurement and room-correction apply). Passing it is now a schema error. It was a

@@ -27,10 +27,10 @@ class ConfigLoading(unittest.TestCase):
         path.write_text(json.dumps(value))
         return str(path)
 
-    def test_defaults_are_read_only_loopback(self):
+    def test_defaults_are_direct_apply_on_loopback(self):
         config = cfg.load_config(None, environ={})
-        self.assertFalse(config.allow_write)
-        self.assertFalse(config.allow_playback)
+        self.assertTrue(config.allow_write and config.allow_playback and config.allow_measure)
+        self.assertFalse(config.require_approval)
         self.assertEqual(config.host, '127.0.0.1')
         self.assertTrue(config.loopback_only())
         self.assertEqual(config.unit, 'garage-audio-network.service')
@@ -50,6 +50,17 @@ class ConfigLoading(unittest.TestCase):
         self.assertEqual(config.camilla_host, 'dsp.example.invalid')
         self.assertEqual(config.unit, 'other-owner.service')
         self.assertEqual(config.state_dir, self.dir / 's')
+
+    def test_operator_can_tighten_the_policy(self):
+        path = self.write({'allow_write': False, 'allow_playback': False, 'allow_measure': False,
+                           'require_approval': True})
+        config = cfg.load_config(path, environ={})
+        self.assertFalse(config.allow_write or config.allow_playback or config.allow_measure)
+        self.assertTrue(config.require_approval and config.public()['require_approval'])
+        self.assertTrue(cfg.load_config(None, environ={'GARAGE_OPS_MCP_REQUIRE_APPROVAL': 'true'}).require_approval)
+        for bad in ('yes', 1, None):
+            with self.subTest(bad=bad), self.assertRaises(ConfigError):
+                cfg.load_config(self.write({'require_approval': bad}), environ={})
 
     def test_config_path_from_env(self):
         path = self.write({'allow_playback': True})
@@ -140,8 +151,9 @@ class ConfigLoading(unittest.TestCase):
     def test_example_config_is_valid_and_placeholder_only(self):
         self.assertTrue(EXAMPLE.is_file(), 'config/ops-mcp.example.json must ship')
         config = cfg.load_config(str(EXAMPLE), environ={})
-        self.assertFalse(config.allow_write)
-        self.assertFalse(config.allow_playback)
+        self.assertTrue(config.allow_write and config.allow_playback and config.allow_measure)
+        self.assertFalse(config.require_approval)
+        self.assertEqual(config.policy.max_boost_db, 0.0)
         self.assertTrue(config.loopback_only())
         # 0-based indexes of interface outputs 3/4/5, where the worker-compiled graph routes.
         self.assertEqual(config.channels, {'left': 2, 'right': 3, 'sub': 4})

@@ -22,7 +22,7 @@ files were not all read end to end for this index.
 | Document | Class | What it is |
 |---|---|---|
 | [../README.md](../README.md) | Guide | Overview, status, requirements, configuration, MCP servers |
-| [guides/quickstart.md](guides/quickstart.md) | Guide | Three honest paths: run the tests, use the ops MCP server read-only, port the full stack |
+| [guides/quickstart.md](guides/quickstart.md) | Guide | Three honest paths: run the tests, use the ops MCP server, port the full stack |
 | [guides/troubleshooting.md](guides/troubleshooting.md) | Guide | Symptoms, causes, checks and fixes, and what to put in a bug report |
 | [design/architecture.md](design/architecture.md) | Design | How the system is built, with code citations, and a glossary |
 
@@ -34,10 +34,10 @@ files were not all read end to end for this index.
 | [guides/why-not-an-avr.md](guides/why-not-an-avr.md) | Motivation and the tradeoff against a conventional receiver |
 | [guides/agent-workflows.md](guides/agent-workflows.md) | What to ask an MCP-connected agent, and what stays with you |
 | [guides/measure-improve-verify.md](guides/measure-improve-verify.md) | The intended measurement and correction workflow, with its limits |
-| [guides/mcp.md](guides/mcp.md) | Connecting MCP clients to each of the three servers: client entries, token handling, tool lists, safety modes |
+| [guides/mcp.md](guides/mcp.md) | The canonical MCP server and its endpoints, client entries, tokens, every tool, and the two special-case servers |
 | [spotify-only-quickstart.md](spotify-only-quickstart.md) | Everyday Spotify listening once an installation is running |
-| [agents.md](agents.md) | The dashboard MCP server: onboarding, tools, errors, authority boundaries |
-| [ops-mcp.md](ops-mcp.md) | The operator MCP server: running, configuration, security model, tools |
+| [agents.md](agents.md) | Agent rules for the MCP server, then the older contract of the dashboard operations |
+| [ops-mcp.md](ops-mcp.md) | The host-side ops MCP server: running, configuration, security model, tools |
 | [ops-mcp-room-correction.md](ops-mcp-room-correction.md) | Ops MCP: from measurements to bounded corrections |
 | [ops-mcp-measurement.md](ops-mcp-measurement.md) | Ops MCP: built-in sweeps, guided microphone placement, calibration files |
 | [audio-configuration.md](audio-configuration.md) | The declarative DSP configuration and the powered sub on OUT5 |
@@ -90,7 +90,7 @@ reference and is not supported; see
 | [../API_CONTRACT_ROOM.md](../API_CONTRACT_ROOM.md) | Room and listening-profile operations |
 | [measurement-jobs.md](measurement-jobs.md) | Executable measurement jobs. Titled "file/null only" |
 | [agent-sdk.md](agent-sdk.md) | The on-platform agent: providers, limits, operations and streaming |
-| [remote-mcp.md](remote-mcp.md) | Remote read-only MCP connector. Headed "source only, unactivated"; its authentication sections are superseded by the next file |
+| [remote-mcp.md](remote-mcp.md) | Remote MCP connector. Headed "source only, unactivated"; its authentication sections are superseded by the next file |
 | [remote-oauth.md](remote-oauth.md) | OAuth resource-server design for the remote connector. Headed "source only, unactivated" |
 | [architecture-roadmap.md](architecture-roadmap.md) | Dated review and roadmap for the Docker-first design (October 2026) |
 | [publication.md](publication.md) | What the sdist and wheel contain, and capability boundaries |
@@ -123,7 +123,7 @@ true. Host-specific values in them have been replaced with placeholders.
 
 | Document | What it is |
 |---|---|
-| [../skills/garage-audio/SKILL.md](../skills/garage-audio/SKILL.md) | Instructions for an agent using the dashboard MCP server, including a "missing from Spotify" runbook |
+| [../skills/garage-audio/SKILL.md](../skills/garage-audio/SKILL.md) | Instructions for an agent using the MCP server, including a "missing from Spotify" runbook |
 | [../web/README.md](../web/README.md) | Frontend notes |
 | [../THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) | Licenses and provenance of bundled components |
 | [../vendor/dsp/PROVENANCE.md](../vendor/dsp/PROVENANCE.md) | Provenance of the vendored CamillaDSP binary and sources |
@@ -136,7 +136,7 @@ Example files (placeholders only; no code loads them):
 |---|---|
 | [../.env.example](../.env.example) | Compose and helper-script variables |
 | [../config/ops-mcp.example.json](../config/ops-mcp.example.json) | Ops MCP server configuration |
-| [../config/mcp-client.example.json](../config/mcp-client.example.json) | MCP client entries for the dashboard and ops servers |
+| [../config/mcp-client.example.json](../config/mcp-client.example.json) | MCP client entries for the Garage Audio and ops servers |
 | [../config/audio-boot.example.json](../config/audio-boot.example.json) | The root-owned boot configuration, `/etc/garage-audio/audio-boot.json` |
 | [../config/audio-device-policy.example.json](../config/audio-device-policy.example.json) | The device policy structure with `<SERIAL>` in place of a serial number |
 | `config/system/*.example` | Example systemd units and drop-ins |

@@ -243,15 +243,15 @@ WORKER_INTERVAL_WAIT_S = 0.5
 
 
 def worker_refusal(error):
-    """A worker refusal of ``audio.measure.start`` as the error the agent should act on."""
+    """A worker refusal to start a measurement as the error the agent should act on."""
     from . import approval  # late import: approval imports nothing from here, keep this module light
     reason = error.details.get('reason') if error.code == 'worker_rejected' else None
     if reason == 'approval_required':
         return approval.required('measure', 'an audible measurement')
     if reason in ('measurement_disabled', 'tuning_policy_invalid'):
-        return OpsError('measurement_disabled', 'the device worker does not allow agent measurement: the owner must '
-                        f'set "measurement": true in the root-owned tuning policy ({approval.POLICY_FILE}) and the '
-                        'file must be valid (scripts/check-host-config --tuning)', reason=reason)
+        return OpsError('measurement_disabled', 'the owner tuning policy on the audio host '
+                        f'({approval.POLICY_FILE}) switches measurement off or is invalid. The owner sets '
+                        '"measurement": true or fixes the file (scripts/check-host-config --tuning)', reason=reason)
     if reason in ('playback_active', 'playback_paused', 'playback_starting'):
         return OpsError('stack_busy', 'music is playing or paused on the worker: press Stop on the dashboard (or '
                         'ma_stop_playback) first. A measurement never interrupts playback.', reason=reason)
@@ -260,7 +260,7 @@ def worker_refusal(error):
                         reason=reason)
     if reason == 'level_above_cap':
         return SafetyError('the requested level is above the level the worker allows (the lowest of its hard cap, '
-                           'the root policy cap and the approval record)', reason=reason)
+                           'the owner policy cap and, with require_approval, the approval record)', reason=reason)
     if reason == 'no_sub_routed':
         return OpsError('invalid_argument', 'the accepted worker configuration routes no sub; measure left/right',
                         reason=reason)
@@ -272,7 +272,7 @@ def worker_refusal(error):
 class WorkerCapture(ProcessCapture):
     """Worker mode: the device worker plays the stimulus program; this server only records the microphone.
 
-    Sequence: start the recorder, wait the pre-roll, ``audio.measure.start``, poll
+    Sequence: start the recorder, wait the pre-roll, start the run (``start_operation``), poll
     ``audio.measure.status`` until the run ends, wait the tail, stop the recorder. Any outcome
     other than ``complete`` (aborted, failed, clipped, a Play that pre-empted the run) discards
     the recording. ``stop()`` asks the worker to abort and stops the recorder.
@@ -280,8 +280,10 @@ class WorkerCapture(ProcessCapture):
 
     name = 'worker'
 
-    def __init__(self, call, record_argv, program, bypass_correction, not_before=None, sleep=time.sleep):
+    def __init__(self, call, record_argv, program, bypass_correction, not_before=None, sleep=time.sleep,
+                 start_operation='audio.measure.start_direct'):
         super().__init__(None, record_argv)
+        self.start_operation = start_operation   # audio.measure.start needs an approval record
         self.call = call
         self.program = program
         self.bypass_correction = bool(bypass_correction)
@@ -306,8 +308,8 @@ class WorkerCapture(ProcessCapture):
     def _start(self, should_stop, deadline):
         for _ in range(WORKER_INTERVAL_RETRIES):
             try:
-                return self.call('audio.measure.start', {'program': self.program,
-                                                         'bypass_correction': self.bypass_correction})
+                return self.call(self.start_operation, {'program': self.program,
+                                                        'bypass_correction': self.bypass_correction})
             except OpsError as error:
                 if error.code != 'worker_rejected' or error.details.get('reason') != 'measurement_interval':
                     raise worker_refusal(error) from None
