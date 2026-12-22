@@ -245,11 +245,10 @@ one of four classes (`classify_failure`):
 most three retries per owner invocation and the cap never resets
 (`Supervisor.delays`, `Supervisor.run`). The published states are `starting`, `ready`,
 `backoff`, `waiting_for_dhcp`, `stopped`, `terminal` and `exhausted`
-(`STATE_HELP`). The recovery drop-in is meant to make systemd retry exit status 75 only: it
+(`STATE_HELP`). The recovery drop-in makes systemd retry exit status 75 only: it
 sets `RestartForceExitStatus=75`, `RestartSec=60`, `StartLimitBurst=4` and `StartLimitIntervalSec=1800`
-(`config/system/garage-audio-network.service.d-recovery.conf`). The shipped base unit sets
-`Restart=on-failure`, which the drop-in does not override, so systemd would also restart
-exit 1 ([install, gap 9](../operations/install.md#known-gaps)).
+(`config/system/garage-audio-network.service.d-recovery.conf`). The shipped base unit has
+`Restart=no`, which the drop-in keeps, so exit 1 stays stopped for a person to look at.
 
 **Reading the state.** The owner writes `/var/lib/garage-audio-network/recovery-state.json`
 and one `generation-<nanoseconds>/` directory of *receipts* per generation. The read-only

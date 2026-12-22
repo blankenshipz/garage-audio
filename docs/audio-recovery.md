@@ -37,20 +37,16 @@ closure acknowledgement must be OFF/no children for that generation. Failure
 of cleanup or its proof prevents replacement. Inputs are revalidated each time.
 At most three retries per owner invocation: 5, 30, 120 seconds, at most three in
 600 seconds. The lifetime cap never resets after a quiet period. Exhaustion exits
-nonzero and is meant to require an explicit owner start (see the `Restart=` note below).
+nonzero and requires an explicit owner start (see the `Restart=` note below).
 A lost DHCP lease is retried separately and does not use this cap; see "DHCP lease loss
 recovery" below.
 Pre-admission infrastructure failures (carrier namespace, macvlan, DHCP or Docker
 not ready, before any dependent is registered and with no ownership/permission error
 in the chain) use the same bounded retries; on exhaustion the owner exits 75
 (EX_TEMPFAIL), which the unit retries via `RestartForceExitStatus=75` under a start
-limit. Exit 1 is not meant to be restarted, and the drop-in's comment says `Restart=no` is
-retained, but the shipped files do not do that: the base unit
-(`config/system/garage-audio-network.service`) sets `Restart=on-failure` and the drop-in does
-not override it, so systemd would also restart exit 1, after `RestartSec=60` and under the
-same start limit. This is gap 9 in [install](operations/install.md#known-gaps); the unit
-files are being corrected separately. The carrier waits (bounded) for a just-stopped prior
-generation's namespace to release the dedicated MAC instead of failing on
+limit. Exit 1 is not restarted: the base unit
+(`config/system/garage-audio-network.service`) has `Restart=no`, which the
+drop-in keeps. The carrier waits (bounded) for a just-stopped prior generation's namespace to release the dedicated MAC instead of failing on
 `RTNETLINK: Address already in use`; a foreign MAC holder still fails.
 Transient resolver or connection-startup failures use the same three bounded retries and
 the same exhaustion exit 75, even after dependents (Music Assistant itself) are registered;
@@ -133,8 +129,7 @@ release older than this rule). The usual cause is host memory exhaustion; see
 ### Why systemd `Restart=` is not the safety net
 
 It would be simple to let systemd restart the owner after any failure. The design
-deliberately avoids that, although the shipped base unit does not yet match it (last item
-below). The owner exits **1** for every terminal stop, and that one status covers the
+deliberately avoids that: the shipped base unit has `Restart=no`. The owner exits **1** for every terminal stop, and that one status covers the
 security, ownership and identity stops: a foreign MAC holder, a changed namespace or
 container identity, `address_lost`, a lease failure whose stop could not be proven, a
 permission or device-policy failure, cleanup that could not be proven.
@@ -144,17 +139,16 @@ at. systemd cannot tell these apart from a harmless timeout; only the classifica
 the owner can, which is why the bounded retry lives there.
 
 - Only exit **75** (`EX_TEMPFAIL`: pre-admission or transient-network failures, after the
-  owner's own bounded retries) is meant to be restarted by the unit, through
+  owner's own bounded retries) is restarted by the unit, through the drop-in's
   `RestartForceExitStatus=75` with `RestartSec=60` under `StartLimitBurst=4` /
   `StartLimitIntervalSec=1800`.
 - A `driver_timeout` that exhausts its retries exits **1**, like every exhausted recoverable
-  failure. Nothing is meant to restart it. It needs an explicit owner start, once, after the
+  failure. Nothing restarts it. It needs an explicit owner start, once, after the
   cause is fixed.
 - Do not add `Restart=always` or `Restart=on-failure` to the recovery drop-in, and do not wrap
-  the owner in a restart loop. (The shipped base unit still carries `Restart=on-failure`, and
-  the drop-in does not override it, so with these files systemd would restart exit 1 as well.
-  That is gap 9 in [install](operations/install.md#known-gaps), being corrected separately. Check
-  `systemctl show garage-audio-network.service -p Restart` on your host.)
+  the owner in a restart loop. Earlier versions of the base unit had `Restart=on-failure`, which
+  restarted exit 1 as well; a host that still has one installed needs the current file. Check
+  with `systemctl show garage-audio-network.service -p Restart`, which should print `Restart=no`.
 
 ### Resource protection and its limits
 
@@ -203,8 +197,8 @@ revokes the generation, and the classification is write-once, like `driver_timeo
   guard's lease reason and the teardown that follows it. Otherwise the failure is terminal.
 - A retry happens only after `verify_closed` proves the stop. `address_lost` and every
   security, ownership, identity, DAC, policy or operator stop stay terminal.
-- The unlimited retries do not change the exit rules: only exit 75 is meant to be restarted by
-  systemd (see the `Restart=` discrepancy above).
+- The unlimited retries do not change the exit rules: only exit 75 is restarted by
+  systemd (see "Why systemd `Restart=` is not the safety net" above).
 
 ## Heartbeat tolerance and stall recovery
 
@@ -275,8 +269,8 @@ age from another boot is shown as unknown), plus a plain explanation of each sta
 | exhausted | recoverable failures hit the retry or lifetime cap | fix the underlying load/fault, then `systemctl start` the owner |
 
 Restart only with `systemctl stop`/`start` on the owner, never by manipulating
-containers directly. Terminal and exhausted exits are meant to require an explicit
-start (see the `Restart=` discrepancy above).
+containers directly. Terminal and exhausted exits with status 1 require an
+explicit start; systemd restarts only exit 75.
 
 ## Startup sound risk: important activation prerequisite
 
@@ -331,8 +325,9 @@ release directory. A unit drop-in changes **only** ExecStart to:
 /usr/bin/python3 -B /opt/garage-audio/releases/<committed-sha>/audio-lifecycle.py
 ```
 
-Retain WorkingDirectory/PYTHONPATH, logs and the existing unit ownership. `Restart=no` is
-intended, but the shipped base unit sets `Restart=on-failure` (gap 9, above).
+Retain WorkingDirectory/PYTHONPATH, logs and the existing unit ownership. The base unit's
+`Restart=no` stays in force; only exit 75 is retried, through the drop-in's
+`RestartForceExitStatus=75`.
 Allow enough graceful stop time for existing bounded guardian cleanup
 and enrollment stop. Reload the unit and start only that owner. No blanket
 container restart policy, Docker pull, host reboot or other workload change.

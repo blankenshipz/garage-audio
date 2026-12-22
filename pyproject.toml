@@ -35,6 +35,9 @@ Repository = "https://github.com/blankenshipz/garage-audio"
 Issues = "https://github.com/blankenshipz/garage-audio/issues"
 Changelog = "https://github.com/blankenshipz/garage-audio/blob/main/CHANGELOG.md"
 
+[project.scripts]
+garage-audio = "garage_audio.cli:main"
+
 [project.optional-dependencies]
 # Built-in room measurement engine of the ops MCP server (garage_audio.ops_mcp.measure*).
 # Same pin as research/requirements.txt. Everything else runs without it.
