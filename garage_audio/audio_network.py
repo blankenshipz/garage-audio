@@ -293,6 +293,7 @@ def atomic(path, value, mode=0o600):
 
 class Carrier:
     image = None  # set by __init__/start(); there is no built-in image
+    dhcp_unavailable = False  # set when start() found no lease; close() then removes the carrier
 
     def __init__(self, receipt, image=None):
         if os.geteuid() != 0:
@@ -460,6 +461,7 @@ class Carrier:
             stdout=(self.receipt/'dhcp.stdout').open('w'), stderr=(self.receipt/'dhcp.stderr').open('w'))
         for _ in range(80):
             if self.client.poll() is not None:
+                self.dhcp_unavailable = True
                 raise DhcpUnavailable('DHCP helper exited')
             path = self.receipt/'lease.json'
             if path.exists():
@@ -468,6 +470,7 @@ class Carrier:
                     break
             time.sleep(.2)
         else:
+            self.dhcp_unavailable = True
             raise DhcpUnavailable('bounded DHCP admission timed out')
         self.address = str(ipaddress.IPv4Address(lease['ip']))
         subnet = ipaddress.IPv4Network('0.0.0.0/'+lease['mask']).prefixlen
@@ -765,6 +768,24 @@ class Carrier:
         self.ns('nft', 'add', 'element', 'inet', 'garage_audio', 'management',
                 '{', str(ipaddress.IPv4Address(client_address)), '}')
 
+    def discard_failed_dhcp_carrier(self):
+        """Best effort: remove the carrier of an attempt that never obtained a lease, so that the
+        unbounded DHCP wait does not accumulate stopped containers.
+
+        Called only by close(), after revoke() proved and recorded this exact container stopped:
+        removing it any earlier would make that proof (and so the retry) impossible. The id is
+        cleared only once the container is gone; otherwise verify_closed still inspects it."""
+        try:
+            docker('rm', '-f', self.id, timeout=15)
+        except Exception:
+            # The removal may still have happened (e.g. a client timeout): ask, never assume.
+            try:
+                if docker('ps', '-aq', '--no-trunc', '--filter', 'id='+self.id).strip():
+                    return
+            except Exception:
+                return
+        self.id = None
+
     def close(self):
         if getattr(self, '_cleanup_complete', False):
             return
@@ -810,6 +831,8 @@ class Carrier:
                 if any(x['ifname'] == self.peer and x.get('ifalias') == self.generation for x in links):
                     run('ip', 'link', 'del', self.peer)
         attempt(close_peer)
+        if self.dhcp_unavailable and self.id and not self.dependents and not errors:
+            self.discard_failed_dhcp_carrier()
         if self.lock is not None:
             lock, self.lock = self.lock, None
             attempt(lambda: os.close(lock))

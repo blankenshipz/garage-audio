@@ -1,5 +1,5 @@
 """Private lifecycle recovery: classified workload exits only, never authority renewal."""
-import argparse,errno,fcntl,json,math,os,signal,socket,stat,subprocess,sys,time,uuid
+import argparse,errno,fcntl,json,math,os,shutil,signal,socket,stat,subprocess,sys,time,uuid
 from pathlib import Path
 from .audio_network import (DHCP_ADDRESS_CHANGED_KIND,DHCP_LEASE_LOST_KIND,DRIVER_TIMEOUT_KIND,HEARTBEAT_TOLERANCE_DEFAULT,
     HEARTBEAT_TOLERANCE_ENV,HEARTBEAT_TOLERANCE_MAX,HEARTBEAT_TOLERANCE_MIN,LEASE_KINDS,STALL_KIND,DhcpUnavailable,
@@ -262,13 +262,94 @@ def latest_failure(root):
         if isinstance(driver.get(key),(str,int)) and not isinstance(driver.get(key),bool):result['driver_'+key]=driver[key]
     return result
 
+# Receipt files that only a failed generation has. first-revocation.json and first-guard-exit.json
+# are written by the driver's diagnostic thread, which is stopped before a deliberate close.
+FAILURE_RECEIPTS=('driver-failure.json','guard-failure.json','first-revocation.json','first-guard-exit.json')
+# Total time one prune may spend in Docker calls, so a large backlog never delays a start for
+# long; the rest is removed by later generations.
+PRUNE_DOCKER_SECONDS=20
+
+def failed_receipt(receipt):
+    """Whether a generation receipt records a failure. A deliberate stop also writes revocation
+    files, so those count only with a reason other than 'operator_stop'."""
+    receipt=Path(receipt)
+    if any((receipt/name).exists() for name in FAILURE_RECEIPTS):return True
+    revocations=[_read_json(receipt/name) for name in ('guard-revoked.json','authority/revoked.json')]
+    return any(value is not None and value.get('reason')!='operator_stop' for value in revocations)
+
+def _prune_receipts(root,keep,max_age,current,now):
+    entries=[]
+    for item in Path(root).iterdir():
+        try:
+            if item.name.startswith('generation-') and not item.is_symlink() and item.is_dir():
+                entries.append((item.lstat().st_mtime,item.name,item))
+        except OSError:continue
+    entries.sort(key=lambda entry:entry[:2],reverse=True)
+    protected={entry[1] for entry in entries[:1]}
+    if current:protected.update((current,'generation-'+current))
+    for _,name,item in entries:
+        try:failed=failed_receipt(item)
+        except OSError:continue
+        if failed:protected.add(name);break
+    removed=[]
+    for index,(mtime,name,item) in enumerate(entries):
+        if name in protected or (index<keep and now-mtime<=max_age):continue
+        try:shutil.rmtree(item)
+        except OSError:continue
+        removed.append(name)
+    return removed
+
+def _prune_docker(docker_fn,current,listing,remove,deadline):
+    """Remove every listed object labelled with another generation; never forced."""
+    removed=[]
+    output=docker_fn(*listing,'--no-trunc','--filter','label=garage.audio.generation',
+        '--format','{{.ID}}\t{{.Label "garage.audio.generation"}}')
+    for line in output.splitlines():
+        identity,_,label=line.strip().partition('\t')
+        if not identity or not label or label==current:continue
+        if time.perf_counter()>=deadline:break
+        try:docker_fn(*remove,identity)
+        except Exception:continue  # e.g. a network still in use, or already removed
+        removed.append(identity)
+    return removed
+
+def prune_artifacts(root,keep=20,max_age_days=30,current_generation=None,docker_fn=None,now=None):
+    """Bounded retention of generation receipts, stopped containers and management networks.
+
+    Call only while holding the owner lock. Best effort: never raises, so it cannot block a
+    generation. Removes receipt directories beyond the newest `keep` or older than
+    `max_age_days`, except the current one, the newest one and the newest failed one. With
+    docker_fn, also removes exited/created containers and unused networks labelled with a
+    generation other than current_generation; Docker itself refuses running containers and
+    networks in use. `now` is wall-clock seconds, compared with directory mtimes.
+    Returns the removed names/ids."""
+    summary={'receipts':[],'containers':[],'networks':[]}
+    try:
+        summary['receipts']=_prune_receipts(root,keep,max_age_days*86400,current_generation,
+            time.time() if now is None else now)
+    except Exception:pass
+    if docker_fn is None:return summary
+    deadline=time.perf_counter()+PRUNE_DOCKER_SECONDS
+    # Containers first: a stopped container can still reference its management network.
+    for key,listing,remove in (
+            ('containers',('ps','-a','--filter','status=exited','--filter','status=created'),('rm',)),
+            ('networks',('network','ls'),('network','rm'))):
+        try:summary[key]=_prune_docker(docker_fn,current_generation,listing,remove,deadline)
+        except Exception:pass
+    return summary
+
+# A generation that stayed ready this long gives the retry budget back (see Supervisor.run).
+HEALTHY_RESET_SECONDS=21600
+
 class Supervisor:
     delays=(5,30,120)
     window=600
     # Persistent DHCP-outage mode: unbounded, last delay repeated, separate from the lifetime cap.
     outage_delays=(5,30,60,120,300)
-    def __init__(self,root,stop,clock=time.monotonic):
+    def __init__(self,root,stop,clock=time.monotonic,healthy_reset_sec=HEALTHY_RESET_SECONDS):
         self.root=Path(root);self.stop=stop;self.clock=clock
+        self.healthy_reset_sec=healthy_reset_sec
+        self.ready_at=None  # clock() when the running generation reached ready, else None
         self.invocation=uuid.uuid4().hex;self.retries=0;self.generation=None;self.last=None
         self.outage_attempts=None  # None: not in DHCP-outage mode
         self.dhcp_unavailable=False
@@ -277,7 +358,7 @@ class Supervisor:
             'state':state,'retries':self.retries,'generation':self.generation,
             'observed':time.monotonic(),**fields})
     def ready(self,generation):
-        self.generation=generation
+        self.generation=generation;self.ready_at=self.clock()
         self.outage_attempts=None  # a generation that reached ready ends any DHCP-outage mode
         self.publish('ready')  # diagnostic only; never consumed as sound authority
     def failed(self,error):
@@ -287,20 +368,22 @@ class Supervisor:
         attempts=[];total=0
         try:
             while not self.stop.is_set():
-                self.generation=None;self.dhcp_unavailable=False
+                self.generation=None;self.dhcp_unavailable=False;self.ready_at=None
                 self.publish('starting',**({} if self.outage_attempts is None else {'outage_attempts':self.outage_attempts}))
                 result=generation();self.last=result
                 if self.stop.is_set() or result=='stopped':
                     self.publish('stopped');return 'stopped'
                 failure=latest_failure(self.root)  # classification only, for operators
-                # The mode is entered only by a guard-classified lost lease. Such a generation had
-                # obtained its lease (which ends any earlier outage), so each one starts a new
-                # outage schedule. While in the mode, a carrier that cannot obtain a lease again
-                # (DhcpUnavailable before any dependent) keeps waiting. Any other result leaves
-                # the mode and follows the normal rules; a terminal result is never overridden.
+                # A guard-classified lost lease enters the mode. Such a generation had obtained its
+                # lease (which ends any earlier outage), so each one starts a new outage schedule.
+                # A carrier that cannot obtain a lease (DhcpUnavailable before any dependent, e.g.
+                # a cold boot before the router is up) enters the mode too, or keeps waiting in it.
+                # Any other result, including every other preadmission cause, leaves the mode and
+                # follows the normal rules; a terminal result is never overridden.
                 if result=='lease_outage':self.outage_attempts=0
-                elif not (self.outage_attempts is not None and result=='preadmission' and self.dhcp_unavailable):
-                    self.outage_attempts=None
+                elif result=='preadmission' and self.dhcp_unavailable:
+                    if self.outage_attempts is None:self.outage_attempts=0
+                else:self.outage_attempts=None
                 if self.outage_attempts is not None:
                     delay=self.outage_delays[min(self.outage_attempts,len(self.outage_delays)-1)]
                     self.outage_attempts+=1
@@ -310,8 +393,11 @@ class Supervisor:
                     continue
                 if result not in ('recoverable','preadmission'):
                     self.publish('terminal',last_failure=failure);return 'terminal'
-                now=self.clock();attempts=[x for x in attempts if now-x<self.window]
-                # The lifetime cap never resets after a quiet interval.
+                now=self.clock()
+                # Only sustained ready operation gives the budget back; elapsed time alone never does.
+                if self.ready_at is not None and now-self.ready_at>=self.healthy_reset_sec:
+                    total=0;attempts=[]
+                attempts=[x for x in attempts if now-x<self.window]
                 if total>=len(self.delays) or len(attempts)>=3:
                     self.publish('exhausted',last_failure=failure);return 'exhausted'
                 delay=self.delays[total];total+=1;attempts.append(now)
@@ -351,7 +437,7 @@ STATE_HELP={
   'generation; the owner is waiting before the next bounded retry (5, 30, then 120 seconds).',
   'Wait; the owner retries by itself. Do not restart it. If it keeps recurring, investigate the cause (for a stall or driver timeout: host memory/CPU/IO pressure).'),
  'waiting_for_dhcp':('The carrier lost its DHCP lease (the guard revoked the generation and its stop was proved), '
-  'or cannot obtain one again. The owner keeps retrying without a count limit, waiting 5, 30, 60, 120, then every 300 seconds; '
+  'or could not obtain one at startup or afterwards. The owner keeps retrying without a count limit, waiting 5, 30, 60, 120, then every 300 seconds; '
   'these retries do not use the 3-retry cap.',
   'Check the router/DHCP server and the carrier link. The owner resumes by itself once a lease is obtained; '
   f'do not restart it. To give up, stop it: systemctl stop {SERVICE}.'),
@@ -361,7 +447,8 @@ STATE_HELP={
   'It is never retried automatically.',
   'Do not loop restarts. Inspect last guard failure/revocation reason and the service log, fix the cause, '
   f'confirm no generation containers are running, then start the owner once: systemctl start {SERVICE}.'),
- 'exhausted':('Recoverable failures exceeded the bounded retry cap (3 retries per owner invocation; the cap never resets). '
+ 'exhausted':('Recoverable failures exceeded the bounded retry cap (3 retries per owner invocation; the count resets only '
+  f'after a generation stayed ready for {HEALTHY_RESET_SECONDS//3600} hours). '
   'The owner exited and does not retry on its own.',
   'Fix the underlying cause first (for a stall or driver timeout: relieve host pressure or apply resource protection), '
   f'confirm no generation containers are running, then start the owner once: systemctl start {SERVICE}.'),
