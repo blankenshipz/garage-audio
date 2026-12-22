@@ -72,7 +72,9 @@ def admission():
         raise ValueError('explicit commissioned logical outputs required')
     if any(type(v) is not int or v not in device_policy['outputs'] for v in outputs.values()) or len(set(outputs.values())) != len(outputs):
         raise PermissionError('measurement routes exceed commissioned device outputs')
-    output = audio_device.validate_inventory(audio_device.inventory(), device_policy['identity'])
+    output = audio_device.validate_inventory(audio_device.inventory(policy=device_policy), device_policy['identity'],
+                                             policy=device_policy)
+    if output['capabilities']['samplerate'] != 48000: raise ValueError('48 kHz playback device policy required')
     cards = [p for p in Path('/sys/class/sound').glob('card[0-9]*')
              if (p/'id').is_file() and (p/'id').read_text().strip() == mic['alsa_card']]
     if len(cards) != 1: raise ValueError('calibrated microphone missing or ambiguous')
@@ -110,10 +112,11 @@ def readiness():
         return {'hardware_capture_available': True, 'microphone': value['policy']['microphone'],
                 'commissioned_channels': sorted(value['policy']['outputs']), 'requires_independent_attended_approval': True,
                 'correction_revision':correction_binding['revision'],'correction_generation':correction_binding['generation']}
-    except (OSError, ValueError, PermissionError, KeyError, TypeError, measurement_correction.audio_public.AudioFailure):
+    except (OSError, ValueError, PermissionError, KeyError, TypeError, audio_device.DeviceUnavailable,
+            measurement_correction.audio_public.AudioFailure):
         return {'hardware_capture_available': False, 'requires_independent_attended_approval': True,
                 'requirements': ['Root-pinned calibrated USB microphone/48k S32_LE capture and exclusive node access',
-                    'Commissioned UMC output policy and private device lease', 'Trusted ALSA utilities and standalone human authority channel',
+                    'Commissioned output policy and private device lease', 'Trusted ALSA utilities and standalone human authority channel',
                     'Readable current hardware correction revision/generation and pinned Camilla FILE renderer']}
 
 
@@ -140,6 +143,7 @@ def capture(directory, manifest, guard):
     owner = os.getpid()
     def child_guard():
         if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) or os.getppid() != owner: os._exit(125)
+    playback = measurement_correction.playback(bound)
     lease = audio_device.DeviceLease()
     try:
         guard()
@@ -157,7 +161,7 @@ def capture(directory, manifest, guard):
             if admission() != bound: raise ValueError('microphone changed during pre-roll')
             if recorder.poll() is not None: raise RuntimeError('microphone stopped before output; no output started')
             with artifacts.read_handle(directory, 'output.raw') as pcm:
-                player = subprocess.Popen(['/usr/bin/aplay', '-q', '-D', lease.verify(), '-t', 'raw', '-f', 'S24_3LE', '-r', '48000', '-c', '12'],
+                player = subprocess.Popen(['/usr/bin/aplay', '-q', '-D', lease.verify(), '-t', 'raw', '-f', playback['format'], '-r', '48000', '-c', str(playback['channels'])],
                     stdin=pcm, stdout=subprocess.DEVNULL, stderr=playerr, preexec_fn=child_guard, pass_fds=(lease.fd,))
                 children.append(player)
                 end = time.monotonic()+4

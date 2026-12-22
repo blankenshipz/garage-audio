@@ -379,6 +379,11 @@ class System(BridgeCase):
         self.refused(bridge, 'recovery_run', 'waiting_for_dhcp')
         self.assertIs(self.ok(self.bridge(self.status_root('ready')), 'recovery_status')['waiting_for_dhcp'], False)
 
+    def test_waiting_for_the_device_recovers_by_itself(self):
+        status = self.ok(self.bridge(self.status_root('waiting_for_device')), 'recovery_status')
+        self.assertEqual((status['waiting_for_dhcp'], status['recovers_by_itself'], status['device_outage_attempts']),
+                         (False, True, 7))
+
     def test_host_only_tools_say_so(self):
         bridge = self.bridge()
         self.assertEqual(self.ok(bridge, 'recovery_status')['state'], 'unavailable')
@@ -583,14 +588,123 @@ class DirectApply(BridgeCase):
         bad['channels']['sub']['peq'] = [dict(CUT, freq=900)]
         self.profiles.update({'a' * 32: good, 'b' * 32: bad})
         self.ok(self.tools, 'audio_preset_apply', preset='a' * 32)
-        self.assertEqual((self.spec()['crossover_hz'], self.spec()['headroom_db'], self.spec()['sub_alignment']['trim_db']),
-                         (100, -7, -5))
+        # The active headroom stays; the levels become one trim per speaker.
+        self.assertEqual((self.spec()['crossover_hz'], self.spec()['headroom_db'], self.spec()['sub_alignment']['trim_db'],
+                          [self.spec()['mains_alignment'][side]['trim_db'] for side in ('left', 'right')]),
+                         (100, SUB['headroom_db'], -6, [-1, -1]))
         error = self.refused(self.tools, 'audio_preset_apply', 'preset_not_supported', preset='b' * 32)
         self.assertEqual(len(error['details']['problems']), 2)
         self.ok(self.tools, 'audio_preset_apply', preset='flat')
         self.assertNotIn('correction', self.spec())
         self.assertEqual(self.spec()['crossover_hz'], 100)
         self.refused(self.tools, 'audio_preset_apply', 'unknown_preset', preset='loud')
+
+    def test_preset_with_different_mains_and_a_stereo_system(self):
+        from garage_audio.profile import DEFAULT as PROFILE
+        uneven, sub_level = copy.deepcopy(PROFILE), copy.deepcopy(PROFILE)
+        uneven['channels']['left'].update(gain=-2, delay_ms=0.5)
+        sub_level['channels']['sub']['gain'] = -3
+        self.profiles.update({'a' * 32: uneven, 'b' * 32: sub_level})
+        self.ok(self.tools, 'audio_preset_apply', preset='a' * 32)
+        self.assertEqual(self.spec()['mains_alignment'], {'left': {'trim_db': -2, 'delay_ms': .5},
+                                                          'right': {'trim_db': 0, 'delay_ms': 0}})
+        self.ok(self.tools, 'audio_sub_trim_set', trim_db=-4)  # a later change keeps the per-speaker values
+        self.assertEqual(self.spec()['mains_alignment']['left']['trim_db'], -2)
+        self.worker.outputs = [3, 4]
+        self.worker.configurations.path.unlink()
+        self.worker.configurations = Configurations(self.worker)
+        result = self.ok(self.tools, 'audio_preset_apply', preset='a' * 32)  # its sub channel is untouched
+        self.assertIsNone(self.spec()['sub'])
+        self.assertIn('crossover_hz is not applied', ' '.join(result['notes']))
+        self.refused(self.tools, 'audio_preset_apply', 'preset_not_supported', preset='b' * 32)
+
+    def test_a_reset_configuration_is_explained(self):
+        self.assertIsNone(self.ok(self.tools, 'dsp_status')['reset_reason'])
+        self.worker.configurations.path.write_text('{')
+        self.worker.configurations = Configurations(self.worker)
+        self.assertEqual(self.ok(self.tools, 'dsp_status')['reset_reason'], 'configuration_reset_invalid')
+
+    # -- role-based layouts --
+    def accept(self, spec, mode='file'):
+        """Make a role-based configuration the active one (2.2 and bi-amp exist in FILE mode only)."""
+        self.worker.mode = mode
+        self.worker.configurations = store = Configurations(self.worker)
+        args = {'proposal_id': store.execute('audio.config.propose', {'configuration': spec})['proposal_id']}
+        store.execute('audio.config.validate', args)
+        store.execute('audio.config.apply_direct', args)
+
+    BIAMP = {'layout': 'bi-amp', 'headroom_db': -9, 'crossover': {'tweeter_highpass_hz': 2500},
+             'outputs': {'high_left': 3, 'high_right': 4, 'low_left': 5, 'low_right': 6}}
+    DUAL = {'layout': '2.2', 'headroom_db': -6, 'outputs': {'left': 3, 'right': 4, 'sub_1': 5, 'sub_2': 6},
+            'alignment': {'sub_2': {'trim_db': -2, 'delay_ms': 1, 'invert': True}}}
+
+    def test_role_based_2_1_on_hardware(self):
+        self.accept({'layout': '2.1', 'headroom_db': -6, 'outputs': {'left': 3, 'right': 4, 'sub': 5}}, 'hardware')
+        self.ok(self.tools, 'dsp_eq_set', channel='mains', filters=[CUT])
+        self.ok(self.tools, 'audio_sub_trim_set', trim_db=-3)
+        self.ok(self.tools, 'audio_crossover_set', sub_lowpass_hz=70)
+        spec = self.spec()
+        self.assertEqual((spec['correction'], spec['alignment']['sub_1']['trim_db'], spec['crossover']),
+                         ({'main_left': [CUT], 'main_right': [CUT]}, -3, {'mains_highpass_hz': 80, 'sub_lowpass_hz': 70}))
+        self.assertEqual(spec['outputs'], {'main_left': 3, 'main_right': 4, 'sub_1': 5})
+
+    def test_two_subs_move_together(self):
+        self.accept(self.DUAL)
+        self.ok(self.tools, 'audio_sub_trim_set', trim_db=-3)
+        self.assertEqual(self.spec()['alignment'], {'sub_1': {'trim_db': -3, 'delay_ms': 0, 'invert': False},
+                                                    'sub_2': {'trim_db': -5, 'delay_ms': 1, 'invert': True}})
+
+    def test_no_tool_moves_a_tweeter_highpass_or_an_output(self):
+        from garage_audio.profile import DEFAULT as PROFILE
+        self.accept(self.BIAMP)
+        self.profiles['a' * 32] = {**copy.deepcopy(PROFILE), 'crossover_hz': 100}
+        before = copy.deepcopy(self.spec())
+        for args in ({'frequency_hz': 80}, {'mains_highpass_hz': 80}):
+            self.refused(self.tools, 'audio_crossover_set', 'no_sub_routed', **args)
+        self.refused(self.tools, 'audio_sub_trim_set', 'no_sub_routed', trim_db=-3)
+        self.ok(self.tools, 'dsp_eq_set', channel='left', filters=[CUT])
+        self.assertEqual(set(self.spec()['correction']), {'high_left', 'low_left'})
+        self.ok(self.tools, 'audio_preset_apply', preset='a' * 32)
+        self.ok(self.tools, 'audio_preset_apply', preset='flat')
+        self.assertEqual([self.spec()[k] for k in ('layout', 'outputs', 'crossover')],
+                         [before[k] for k in ('layout', 'outputs', 'crossover')])
+
+    def test_the_worker_guards_the_tweeter_on_the_direct_path(self):
+        self.accept(self.BIAMP)
+        store = self.worker.configurations
+        propose = lambda **crossover: store.execute('audio.config.propose', {'configuration': dict(self.BIAMP, crossover=crossover)})
+        for crossover in ({}, {'woofer_lowpass_hz': 2500}, {'tweeter_highpass_hz': 799}):
+            with self.assertRaises(ValueError):
+                propose(**crossover)
+        # Hardware: four outputs never match an installed policy, so the direct path stops as well.
+        self.worker.mode = 'hardware'
+        args = {'proposal_id': propose(tweeter_highpass_hz=3000)['proposal_id']}
+        with self.assertRaisesRegex(PermissionError, 'device policy'):
+            store.execute('audio.config.validate', args)
+        with self.assertRaises(ValueError):  # not validated
+            store.execute('audio.config.apply_direct', args)
+
+    def test_a_raised_tweeter_floor_blocks_edits_below_it(self):
+        state = {'revision': 1, 'configuration': self.BIAMP, 'protection': {
+            **audio_tuning.default_tuning()['protection'], 'tweeter_highpass_hz': 3000}}
+        tools = ControlBridge(Dashboard(**{'audio.config.get': state}), environ={})
+        self.refused(tools, 'dsp_eq_set', 'outside_safe_limits', channel='left', filters=[CUT])
+
+    def test_outputs_above_twelve(self):
+        spec = {**DEFAULT, 'left': 13, 'right': 14}
+        dashboard = Dashboard(**{'audio.config.get': {'revision': 1, 'configuration': spec},
+                                 'audio.config.propose': {'proposal_id': 'a' * 64, 'diff': {}},
+                                 'audio.config.apply_direct': {'revision': 2}})
+        self.ok(ControlBridge(dashboard, environ={}), 'dsp_eq_set', channel='mains', filters=[CUT])
+
+    def test_measured_corrections_and_role_layouts(self):
+        correction = {'left': [CUT], 'right': [CUT], 'sub': []}  # the form calibration_lifecycle sends
+        propose = lambda spec: self.worker.configurations.execute(
+            'audio.config.propose', {'configuration': {**spec, 'correction': correction}})
+        for spec in (self.DUAL, self.BIAMP, {'layout': '2.0', 'headroom_db': -6, 'outputs': {'left': 3, 'right': 4}}):
+            with self.assertRaises(ValueError):
+                propose(spec)
+        propose({'layout': '2.1', 'headroom_db': -6, 'outputs': {'left': 3, 'right': 4, 'sub': 5}})
 
     def test_an_unknown_layout_is_left_alone(self):
         tools = ControlBridge(Dashboard(**{'audio.config.get': {'revision': 1, 'configuration': {'outputs': []}}}), environ={})

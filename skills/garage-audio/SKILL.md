@@ -30,6 +30,8 @@ recovery. Changes apply directly, with no approval or confirmation step. Then re
   undoes it.
 - Measurement signals are audible. Say so before you start one.
 - `agent_ask` hands a request in plain words to the on-platform agent, which has the same tools.
+  It needs an AI provider (`docs/agent-sdk.md`); on `agent_not_configured` use the tools yourself.
+- No primary tool changes the speaker layout, the outputs or a tweeter high-pass.
 - `playback_stop` always works, also without Music Assistant.
 
 ## Hard boundaries (do not work around)
@@ -94,6 +96,12 @@ dns-sd -B _spotify-connect._tcp local.   # macOS; avahi-browse -r _spotify-conne
   (see `docs/audio-recovery.md`). `/var/lib/garage-audio-network/recovery-state.json` holds the
   last owner result; `python3 -B -m garage_audio.audio_recovery status` summarizes it read-only
   (state, last guard failure such as `guard_heartbeat_stall`, heartbeat age, restart guidance).
+- `waiting_for_dhcp`: the DHCP lease was lost or cannot be obtained. The owner retries after 5,
+  30, 60, 120, then every 300 s, with no count limit, and recovers by itself. **Do not restart
+  it**: `recovery_run` is refused, and a restart would fall back to the three bounded retries.
+  Have the user check the router and the network link.
+- `waiting_for_device`: the audio interface is unplugged or off. Same delays, also without a
+  limit. Ask the user to switch it on; a restart only saves the wait after that.
 - Starting or restarting the owner is hardware mode, and the provider may resume audibly. Tell
   the user before doing it, unless they have already accepted that risk for routine recovery.
 - `driver-failure.json` with `"recovery": "terminal"` and a permission or ownership error: do not

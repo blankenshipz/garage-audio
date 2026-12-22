@@ -81,6 +81,10 @@ The values that bind an installation to a host are configuration, read from root
 files and validated by `garage_audio/host_config.py`. Decide them now; you write them in
 steps 5 and 7. Formats and error messages are in [porting](porting.md).
 
+`scripts/install.sh` (or `garage-audio init`) writes candidates with these values filled in
+and generates a carrier MAC if you give none. It installs nothing: review the files, then
+use them in steps 3 and 7. Hashes, image ids and the serial stay as placeholders.
+
 | Value | Goes into | Written in |
 |---|---|---|
 | `install_root`, for example `/srv/garage-audio` | `/etc/garage-audio/audio-boot.json`; `ma_settings` is derived from it, and `.env` must agree | Step 3 (`.env`), step 7 |
@@ -291,9 +295,10 @@ It needs exactly one of `--serial <SERIAL>` (your unit's serial, checked by
 device policy). There is no discovery fallback.
 
 It prints a JSON object with `"inspect_only": true`, the identity, and the PCM and control
-node paths. It fails with `exact UMC descriptors required` if the connected interface does
+node paths. It fails with `USB identity/capabilities changed; no remap or fallback` or
+`no playback alternate setting offers ...` if the connected interface does
 not match `audio_device.identity(<SERIAL>)` and `CAPABILITIES`, with
-`UMC card missing or ambiguous; no fallback` if no card has the id `UMC1820`, and with
+`configured audio device not present` if no card has the id `UMC1820`, and with
 `identity.serial: ...` if the serial is malformed or a placeholder.
 
 Apply, as root:
@@ -495,10 +500,9 @@ A layout consistent with all of the above:
   compose*.yaml  deployment.env              the frozen inputs from step 7
 ```
 
-**Restart policy.** The base unit has `Restart=on-failure` and the drop-in does not
-override it, although the drop-in's comment says `Restart=no` is retained for ordinary
-failures. If you want the documented behaviour (only exit status 75 is retried by
-systemd), add `Restart=no` to your copy of the drop-in. See
+**Restart policy.** The base unit has `Restart=no` and the drop-in keeps it, so systemd
+retries only exit status 75 (`RestartForceExitStatus=75`). Every other failure stays stopped
+until you start the owner. Do not add a restart policy. See
 [troubleshooting](../guides/troubleshooting.md#dns-and-transient-network-errors-at-startup).
 This reading of the two files was not tested against systemd.
 
@@ -554,8 +558,12 @@ itself headed "procedure not yet release-verified".
 ## 10. Agent tuning (optional)
 
 **[UNVERIFIED]** Nothing in this step has been run on real hardware. Skip it if you only
-want to listen: without it the stack plays music as before, an agent can still read
-status and prepare proposals, and every hardware apply and measurement is refused.
+want to listen; the stack plays music as before.
+
+> **Without a tuning policy file, connected agents can change the DSP and play measurement
+> signals directly**, inside the fixed limits. To forbid that, install the policy of step 10b
+> with `hardware_apply` and `measurement` set to `false`. The approval steps below apply only
+> when the ops server has `require_approval: true`.
 
 This step lets an agent, through the ops MCP server, play measurement sweeps and apply a
 cut-only correction. The device worker enforces it from two root-owned places, which it
@@ -599,6 +607,7 @@ create the mount source itself. Keys to decide:
 | `protection.soft_clip` | `false` | Soft instead of hard clamp |
 | `protection.mains_highpass_hz` | `null` | Protective high-pass for the mains. Leave `null` until you know your speakers' tuning |
 | `protection.sub_highpass_hz` | `20.0` | Subsonic high-pass for the sub |
+| `protection.tweeter_highpass_hz` | not set (800) | Optional. Raises the lowest tweeter high-pass a `bi-amp` configuration may use, up to 8000 |
 
 An absent file means tuning is disabled and the default protection applies. A file that
 exists but is unusable (wrong owner, writable by group or others, bad JSON, unknown key,
@@ -656,8 +665,8 @@ Before the first Play with a sub:
 * auto-standby off, if it has one.
 
 If a saved accepted configuration with the stereo layout exists, it no longer matches the
-policy and the worker fails closed at start. Propose the 2.1 layout and have it approved
-through the apply path (10f), or have the owner remove the saved state. See
+policy. The worker sets the file aside at start and uses the 2.1 default, without the old
+correction and at −6 dB headroom, so turn the amplifier down first. See
 [Powered sub on OUT5](../audio-configuration.md#powered-sub-on-out5).
 
 ### 10e. Ops server configuration
@@ -729,7 +738,7 @@ applies above; this is the list in one place.
 | 6 | Which overlay mounts `/auth-ma` in the owner-managed stack | The policy script may not find its token | `compose.dashboard-enrollment.yaml` versus the order in `docs/audio-boot.md` |
 | 7 | No documented way to onboard Music Assistant and Spotify Connect on a fresh state directory | Step 4 has no supported path | `audio_boot.py`: "existing retained MA data only" |
 | 8 | Soloist binary: origin, version, license and how it gets into the state directory | `receiver_binary_sha256` cannot be chosen with confidence | Not in the repository |
-| 9 | Base unit `Restart=on-failure` versus the drop-in's "Restart=no is retained" | A terminal failure may be restarted by systemd | The two unit files |
+| 9 | **Resolved by PR #9.** The base unit had `Restart=on-failure`; it now has `Restart=no` | None with the current files: only exit 75 is retried. A host with an older base unit must install the current one | The two unit files |
 | 10 | `Dockerfile.audio` and `Dockerfile.ma` are not built in CI; `Dockerfile.audio` has unpinned `apt-get` installs | Builds may break or differ over time | `.github/workflows/ci.yml`, `Dockerfile.audio` |
 | 11 | The carrier image id is edited after the audio image is built | Image and host copies of `audio_network.py` differ | Ordering of steps 1 and 2 |
 | 12 | No images are published | Everything is a local build | Compose files |

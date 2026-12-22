@@ -21,9 +21,10 @@ before its next redeploy (see "Breaking" below). Some scripts and Compose files 
 require variables that used to have the author's values as defaults; see "Changed".
 
 Also in this release: **agent tuning on the Docker stack**. An agent can run measurement
-sweeps and apply a cut-only correction through the device worker, gated by a root-owned
-policy and a human approval record, with an automatic revert. All of it is tested with
-fakes only and has not been run on real hardware. It is off until the owner turns it on.
+sweeps and apply a cut-only correction through the device worker, inside fixed
+speaker-safety limits. It applies changes directly; the owner can switch that off in a
+root-owned policy or require a human approval record. All of it is tested with fakes only
+and has not been run on real hardware.
 
 ### Added: shared agent tools with direct control
 
@@ -74,6 +75,37 @@ fakes only and has not been run on real hardware. It is off until the owner turn
   but nothing imports it.
 - `agent.session.list` no longer includes the messages; read one with `agent.session.get`.
 - Tested with scripted loopback providers only, not with a real model.
+- `garage-audio doctor` checks the agent provider configuration. It never reads a key file and
+  does not contact the provider.
+
+### Agent tools and speaker topologies
+
+- `audio_preset_apply` and the EQ tools use the shared converter (`garage_audio/dsp_model.py`).
+  Presets with a different level or delay per main speaker now apply. A preset keeps the active
+  headroom and sets levels with per-speaker trims.
+- The EQ, sub trim and crossover tools also edit role-based configurations. No agent tool changes
+  the layout, the outputs or a bi-amp tweeter high-pass.
+- `dsp_status` reports `reset_reason`. `recovery_status` counts `waiting_for_device` as a state
+  that recovers by itself.
+- The converter accepts output numbers above 12, for the wider devices a version 2 policy allows.
+
+### Speaker topologies
+
+- Role-based configurations (`2.0`, `2.1`, `2.2`, `bi-amp`) next to the existing form, which
+  compiles exactly as before. `2.2` and `bi-amp` are FILE-only until the device policy can
+  admit them. `bi-amp` needs an explicit tweeter high-pass at or above the policy floor.
+- `mains_alignment`: trim and delay per main speaker.
+- Room alignment in worker mode sets every speaker on its own instead of averaging the mains,
+  works without a sub, and cuts the mains when the sub is the quietest speaker. PEQ and alignment
+  proposals accept speaker roles.
+- `profile.to_worker_spec` converts a saved profile to a worker configuration with a diff. What the
+  worker cannot express is listed by field, never clamped or dropped. Shared with the ops MCP
+  server through `garage_audio/dsp_model.py`.
+- A saved configuration that is unusable or no longer matches the policy outputs is set aside
+  at start instead of stopping the worker; `audio.config.get` reports `reset_reason`. The
+  policy default then applies, at −6 dB headroom and without the old correction. This includes a
+  saved trial with no previous configuration, which used to stop the worker at every start.
+- Integers beyond the floating-point range are refused like any other out-of-range value.
 
 ### Breaking: ops MCP consent and the websocket path
 
@@ -125,6 +157,18 @@ server with direct control" above.
 
 ### Added
 
+- `garage-audio` command with `doctor` (read-only host checks with a fix for each finding,
+  `--json`, `--phase`), `status`, `version` and `init`.
+- `garage-audio init` writes configuration candidates from the examples into a directory
+  for review. It needs no root and no DAC, installs nothing, and never replaces a file
+  without `--force`. `--dashboard-only` writes a dashboard environment file and prints the
+  commands that start the dashboard alone. `scripts/install.sh` runs `init` and then the
+  preinstall checks from a checkout.
+- `garage-audio status` and `doctor` report a setup mode: `setup_required`,
+  `config_invalid`, `dac_missing`, `configured`, `ready` or `unknown`.
+- Documentation: [the `garage-audio` command](docs/guides/cli.md), a first-run path in the
+  quickstart that starts with the dashboard when there is no DAC, and "Start with
+  `garage-audio doctor`" in the troubleshooting guide.
 - Agent tuning on the worker path
   ([README](README.md#agent-tuning), [ops-mcp.md](docs/ops-mcp.md)):
   - A root-owned tuning policy, `/etc/garage-audio/tuning/tuning.json`
@@ -157,6 +201,14 @@ server with direct control" above.
     approval command to copy, trial countdown with Confirm and Revert, active protection.
     It has no approve button.
   - The 4-hour playback cap is unchanged and now has a test.
+- **Ordinary USB DACs (device policy version 2).** The root-owned policy can now describe any
+  USB DAC with 2 to 32 channels, including playback-only devices, devices with several
+  alternate settings and, by opt-in USB port binding, devices without a serial.
+  `scripts/bootstrap-container-audio.py` gains `--inspect` and the options that describe a
+  device. Version 1 (UMC1820) policies and their DSP graphs are unchanged. Tested with
+  synthetic devices only.
+- **`waiting_for_device`.** A device that is absent or powered off when a generation starts is
+  waited for without a retry limit instead of ending the owner as `terminal`.
 - **DHCP lease loss recovery.** A lost carrier lease (`deconfig`, `leasefail`, `nak` or
   `lease_expired`) is recorded write-once as guard kind `dhcp_lease_lost`, classified
   `lease_outage` and retried by the Supervisor in a persistent `waiting_for_dhcp` mode: 5,
@@ -233,6 +285,10 @@ server with direct control" above.
 
 ### Changed
 
+- **The owner's base unit has `Restart=no`** instead of `Restart=on-failure`, so systemd
+  retries only exit status 75, through the recovery drop-in. A host with the earlier
+  `garage-audio-network.service` keeps the old behaviour until the new file is installed.
+  The documentation now says so.
 - **Compose files no longer default to the author's paths and address.**
   `GARAGE_MA_STATE_DIR`, `GARAGE_MUSIC_DIR`, `GARAGE_DASHBOARD_DATA_DIR`,
   `GARAGE_DASHBOARD_AUTH_DIR`, `GARAGE_LAN_IP`, `GARAGE_APP_AUTHORITIES` and, for the

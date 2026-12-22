@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Narrow root udev/identity/permissions bootstrap; no playback or application services.
 
-The per-install USB serial is operator input: pass --serial SERIAL, or --policy PATH to
-read it from an existing root-owned device policy. It is validated by
-garage_audio.host_config.validate_serial; there is no discovery fallback.
-Default inspect-only. --apply is for the root-owned frozen-release cutover, not setup UI.
+  --inspect                     list the attached USB sound cards and what each one offers
+  --serial SERIAL               check the UMC1820 with this serial (policy version 1)
+  --profile/--vendor/... with --serial SERIAL or --usb-port PATH
+                                check any described USB DAC (policy version 2)
+  --policy PATH                 take the identity from an existing root-owned device policy
+
+The identity is operator input, validated by garage_audio.host_config; --inspect only
+prints, and nothing it finds is ever used as a fallback.
+Without --apply nothing is changed. --apply is for the root-owned frozen-release cutover, not setup UI.
 It must be run only after release gates and stopping old owners; never creates sound grants.
 """
 import argparse
@@ -19,18 +24,41 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from garage_audio.audio_device import inventory, identity, load_policy, CAPABILITIES, STEREO_OUTPUTS, SUB_OUTPUTS
+from garage_audio import hardware_profile
+from garage_audio.audio_device import (CAPABILITIES, DEVICE_GID, DEVICE_UID, MODEL, STEREO_OUTPUTS, SUB_OUTPUTS,
+                                       identity, inventory, load_policy, usb_cards, validate_policy)
+from garage_audio.host_config import (escape_udev_value, identity_binding, validate_device_identity,
+                                      validate_serial)
 
-RULE_TEMPLATE = '''# Garage Docker candidate; exact UMC playback/control only, never capture/default DAC.
-SUBSYSTEM=="sound", KERNEL=="pcmC*D0p", ATTRS{idVendor}=="%(vendor)s", ATTRS{idProduct}=="%(product)s", ATTRS{serial}=="%(serial)s", OWNER:="1002", GROUP:="1003", MODE:="0600", TAG-="uaccess"
-SUBSYSTEM=="sound", KERNEL=="controlC*", ATTRS{idVendor}=="%(vendor)s", ATTRS{idProduct}=="%(product)s", ATTRS{serial}=="%(serial)s", OWNER:="1002", GROUP:="1003", MODE:="0600", TAG-="uaccess"
+RULE_TEMPLATE = '''# Garage Docker candidate; exact %(name)s playback/control only, never capture/default DAC.
+SUBSYSTEM=="sound", KERNEL=="pcmC*D%(pcm)dp", %(match)s, OWNER:="%(uid)d", GROUP:="%(gid)d", MODE:="0600", TAG-="uaccess"
+SUBSYSTEM=="sound", KERNEL=="controlC*", %(match)s, OWNER:="%(uid)d", GROUP:="%(gid)d", MODE:="0600", TAG-="uaccess"
 '''
 
 
-def rule(expected):
-    """udev rule text; expected comes from audio_device.identity(), so the serial is
-    alphanumeric and cannot break out of the quoted ATTRS{serial}=="..." match."""
-    return RULE_TEMPLATE % identity(expected['serial'])
+USB_PORT_WARNING = (
+    'WARNING: --usb-port identifies the DAC by the USB port it is plugged into, not by the DAC itself. '
+    'Moving it to another port or hub, or changing the hub, stops audio until this bootstrap is repeated, '
+    'and another unit of the same model plugged into that port would be accepted. '
+    'Use it only for a device without a usable serial, or for two devices that report the same one.')
+
+
+def usb_match(expected):
+    """udev match for one validated identity. All parent keys of a rule must match one device."""
+    expected = validate_device_identity(expected)
+    kind, value = identity_binding(expected)
+    keys = [('ATTRS{idVendor}', expected['vendor']), ('ATTRS{idProduct}', expected['product']),
+            ('ATTRS{serial}' if kind == 'serial' else 'KERNELS', value)]
+    return ', '.join(f'{key}=="{escape_udev_value(item)}"' for key, item in keys)
+
+
+def rule(expected, uid=DEVICE_UID, gid=DEVICE_GID):
+    """udev rule text for a validated identity, whose values cannot break out of the quoted matches."""
+    match = usb_match(expected)
+    name = 'UMC' if expected['alsa_card'] == MODEL['alsa_card'] else expected['alsa_card']
+    return RULE_TEMPLATE % {'name': name, 'match': match, 'pcm': expected['pcm'], 'uid': uid, 'gid': gid}
+
+
 # udev only applies OWNER:= for a resolvable account: without a passwd entry for
 # UID 1002 it logs "Failed to resolve user" and skips the rule at every boot. GID 1003
 # (GROUP:=, the control sockets) gets a named group for the same reason.
@@ -44,7 +72,7 @@ u garage-dac 1002:1002 "Garage audio DAC worker" - /usr/sbin/nologin
 def reconciled_legacy_rules(text, expected):
     """Retire only the two known old native-owner rules; reject unknown host inputs."""
     prefix = 'SUBSYSTEM=="sound", KERNEL=="'
-    suffix = '", ATTRS{idVendor}=="%(vendor)s", ATTRS{idProduct}=="%(product)s", ATTRS{serial}=="%(serial)s", OWNER="garage-dsp", GROUP="garage-dac", MODE="0600", TAG-="uaccess"' % identity(expected['serial'])
+    suffix = '", ' + usb_match(expected) + ', OWNER="garage-dsp", GROUP="garage-dac", MODE="0600", TAG-="uaccess"'
     known = {prefix + kernel + suffix for kernel in ('pcmC*D*p', 'controlC*')}
     actual = {line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith('#')}
     retired = '# Native UMC ownership superseded by 99-garage-audio-docker.rules.\n'
@@ -77,11 +105,67 @@ def durable(path, data, mode):
         os.close(parent)
 
 
-def expected_identity(args):
-    """Validated identity from --serial or from --policy; never from discovery."""
+def output_list(text):
+    try:
+        return [int(item) for item in text.split(',')]
+    except ValueError:
+        raise argparse.ArgumentTypeError('comma-separated output numbers required, e.g. 1,2') from None
+
+
+DESCRIPTION = ('profile', 'vendor', 'product', 'card_id', 'channels', 'format', 'rate', 'outputs')
+
+
+def expected_policy(args):
+    """Validated policy from the options or from --policy; never from discovery."""
+    described = [name for name in DESCRIPTION if getattr(args, name) is not None]
     if args.policy is not None:
-        return load_policy(args.policy)['identity']
-    return identity(args.serial)
+        if described:
+            raise ValueError('--policy cannot be combined with --' + described[0].replace('_', '-'))
+        policy = load_policy(args.policy)
+        if policy['version'] == 2:
+            if args.sub_output:
+                raise ValueError('--sub-output: a version 2 policy already lists its outputs')
+            return policy
+    if args.policy is not None or (args.serial is not None and not described):
+        # The UMC1820 needs no description: the original version 1 policy.
+        return validate_policy({'version': 1,
+                                'identity': identity(args.serial if args.policy is None else policy['identity']['serial']),
+                                'capabilities': CAPABILITIES, 'device_uid': DEVICE_UID, 'device_gid': DEVICE_GID,
+                                'outputs': SUB_OUTPUTS if args.sub_output else STEREO_OUTPUTS})
+    found = {'vendor': args.vendor, 'product': args.product, 'alsa_card': args.card_id}
+    if args.usb_port is not None:
+        found['binding'] = {'kind': 'usb-port', 'path': args.usb_port}
+    else:
+        found['serial'] = validate_serial(args.serial)
+    profile = hardware_profile.match_profile(args.vendor, args.product, args.card_id, channels=args.channels,
+                                             override=args.profile)
+    outputs = args.outputs
+    if args.sub_output:
+        if outputs is not None:
+            raise ValueError('--sub-output and --outputs exclude each other')
+        if profile.sub_outputs is None:
+            raise ValueError(f'--sub-output: profile {profile.id} has no subwoofer outputs; use --outputs')
+        outputs = list(profile.sub_outputs)
+    overrides = {'channels': args.channels, 'format': args.format, 'samplerate': args.rate}
+    policy = profile.to_policy_dict(found, DEVICE_UID, DEVICE_GID, outputs,
+                                    {key: item for key, item in overrides.items() if item is not None})
+    return validate_policy({**policy, 'profile_id': profile.id})
+
+
+def inspection():
+    """What an operator needs to describe a device: every USB sound card, nothing opened."""
+    result = []
+    for card in usb_cards():
+        altsets = [record for records in card['playback'].values() for record in records]
+        channels = max((record['channels'] or 0 for record in altsets), default=0) or None
+        matched = hardware_profile.match_profile(card['vendor'], card['product'], card['alsa_card'], channels=channels)
+        try:
+            validate_serial(card['serial'])
+            usable = True
+        except ValueError:
+            usable = False
+        result.append({**card, 'serial_usable': usable, 'profile': matched.id, 'profile_status': matched.status})
+    return result
 
 
 def main():
@@ -91,17 +175,35 @@ def main():
     parser.add_argument('--candidate-sha256')
     parser.add_argument('--receipt')
     parser.add_argument('--sub-output', action='store_true',
-                        help='admit the operator-wired powered sub on OUT5 (policy outputs 3,4,5)')
+                        help='admit the operator-wired powered sub on the profile\'s sub output (UMC1820: OUT5)')
+    parser.add_argument('--profile', help='hardware profile id; default: matched from the options below')
+    parser.add_argument('--vendor', help='USB vendor id, four lower-case hex digits')
+    parser.add_argument('--product', help='USB product id, four lower-case hex digits')
+    parser.add_argument('--card-id', help='ALSA card id, as in /proc/asound/cards')
+    parser.add_argument('--channels', type=int, help='playback channel count of the alternate setting to use')
+    parser.add_argument('--format', help='ALSA sample format of that alternate setting, e.g. S32_LE')
+    parser.add_argument('--rate', type=int, help='device sample rate in Hz')
+    parser.add_argument('--outputs', type=output_list, help='2 or 3 outputs: left,right[,sub], numbered from 1')
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument('--serial', help='USB serial of THIS interface (1-32 letters/digits)')
-    source.add_argument('--policy', type=Path, help='read the serial from an existing root-owned device policy')
+    source.add_argument('--inspect', action='store_true', help='print the attached USB sound cards and exit')
+    source.add_argument('--serial', help='USB serial of THIS interface (1-64 letters, digits or - _ . :)')
+    source.add_argument('--usb-port', help='opt-in: identify the DAC by its USB port, e.g. 1-2.3 (see the warning)')
+    source.add_argument('--policy', type=Path, help='read the identity from an existing root-owned device policy')
     args = parser.parse_args()
-    expected = expected_identity(args)
-    value = inventory(proc=Path('/proc/asound'), nodes=Path('/dev/snd'))
-    if value['identity'] != expected or value['capabilities'] != CAPABILITIES:
-        raise RuntimeError('exact UMC descriptors required')
+    if args.inspect:
+        if args.apply or args.sub_output or any(getattr(args, name) is not None for name in DESCRIPTION):
+            parser.error('--inspect takes no other options')
+        print(json.dumps(inspection(), indent=2))
+        return
+    policy = expected_policy(args)
+    expected, uid, gid = policy['identity'], policy['device_uid'], policy['device_gid']
+    if identity_binding(expected)[0] == 'usb-port':
+        print(USB_PORT_WARNING, file=sys.stderr)
+    value = inventory(proc=Path('/proc/asound'), nodes=Path('/dev/snd'), policy=policy)
+    if value['identity'] != expected or value['capabilities'] != policy['capabilities']:
+        raise RuntimeError('exact device descriptors required')
     nodes = [Path('/dev/snd')/name for name in value['nodes']]
-    result = {'inspect_only': not args.apply, 'identity': expected, 'capabilities': CAPABILITIES,
+    result = {'inspect_only': not args.apply, 'identity': expected, 'capabilities': policy['capabilities'],
               'pcm_node': str(nodes[0]), 'control_node': str(nodes[1]),
               'device_verified': False, 'physical_verified': False}
     if not args.apply:
@@ -145,7 +247,7 @@ def main():
         os.close(fd)
     if not stat.S_ISREG(lock.lstat().st_mode):
         raise RuntimeError('ownership lock must be regular, never a symlink')
-    os.chown(lock, 1002, 1003)
+    os.chown(lock, uid, gid)
     os.chmod(lock, 0o600)
     import fcntl
     lock_fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW)
@@ -153,22 +255,19 @@ def main():
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         exclusive(nodes)
         for node in nodes:
-            os.chown(node, 1002, 1003)
+            os.chown(node, uid, gid)
             os.chmod(node, 0o600)
         try:
             exclusive(nodes)  # eliminate an old-UID open racing the initial admission scan
-            after = inventory(proc=Path('/proc/asound'), nodes=Path('/dev/snd'))
+            after = inventory(proc=Path('/proc/asound'), nodes=Path('/dev/snd'), policy=policy)
             if after['connection'] != value['connection'] or any(
                     after['nodes'][name]['inode'] != meta['inode'] for name, meta in value['nodes'].items()):
                 raise RuntimeError('USB/node generation changed during bootstrap')
-            policy = {'version': 1, 'identity': expected, 'capabilities': CAPABILITIES,
-                      'device_uid': 1002, 'device_gid': 1003,
-                      'outputs': SUB_OUTPUTS if args.sub_output else STEREO_OUTPUTS}
             durable(SYSUSERS, SYSUSER.encode(), 0o644)
             subprocess.run(['systemd-sysusers', str(SYSUSERS)], check=True, timeout=10)
             if pwd.getpwuid(1002).pw_gid != 1002:
                 raise RuntimeError('UID 1002 must resolve for the udev OWNER rule')
-            durable(paths[0], rule(expected).encode(), 0o644)
+            durable(paths[0], rule(expected, uid, gid).encode(), 0o644)
             durable(paths[1], json.dumps(policy).encode(), 0o444)
             if legacy is not None:
                 durable(paths[2], legacy.encode(), 0o644)

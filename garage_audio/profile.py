@@ -95,3 +95,13 @@ def hardware_config(p, alsa, capabilities=None):
         channels, sample_format = capabilities['channels'], FORMATS[capabilities['format']]
     return compile_profile(p, {'type': 'Stdin', 'channels': 2, 'format': 'F32_LE'},
                            {'type': 'Alsa', 'channels': channels, 'device': alsa, 'format': sample_format}, True)
+
+def to_worker_spec(p, base_spec=None, protection=None):
+    """This profile as a validated worker configuration plus a diff, or field-level incompatibilities.
+
+    Pure: ``p`` is not modified and nothing is proposed or applied. The result is described in
+    ``dsp_model``. ``p`` is not passed through ``validate`` first, so that an out-of-range value is
+    reported by field instead of raising.
+    """
+    from . import dsp_model
+    return dsp_model.profile_to_worker_spec(p, base_spec, protection)

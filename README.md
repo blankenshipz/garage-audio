@@ -20,7 +20,7 @@ Version 0.1.0. MIT licensed, with separately licensed components under `vendor/`
 | **Works on the reference host** | Spotify Connect stereo playback on UMC1820 outputs 3 and 4 | Reported by the author. Nobody else has reproduced it |
 | **Works as software, no hardware needed** | The synthetic tests; the web tests; the MCP servers, including the ops server's room model and correction-proposal math; the image builds | Tests in `tests/` and `web/tests/`; CI runs the synthetic subset and the web tests, and builds the dashboard, audio and Music Assistant images |
 | **Implemented but unverified on real hardware** | [Agent tuning](#agent-tuning): worker-run measurement sweeps, microphone capture (including a USB calibrated mic), applying a DSP configuration to hardware, the protection limiter; room-correction results; the powered sub on output 5 (level and phase); calibration-file download | The documentation for each says so. See [measure, improve, verify](docs/guides/measure-improve-verify.md) |
-| **Not supported** | Any audio interface model other than the Behringer UMC1820 without source edits (another UMC1820 needs only its serial in the device policy); the legacy native generation A; arm64; non-Linux hosts; installing from published images (none exist) | [Quickstart, path 3](docs/guides/quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) |
+| **Not supported** | Audio interfaces other than the Behringer UMC1820 on real hardware (another USB DAC can be [described in the device policy](docs/operations/porting.md#to-use-a-different-interface), tested with synthetic devices only); the legacy native generation A; arm64; non-Linux hosts; installing from published images (none exist) | [Quickstart, path 3](docs/guides/quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) |
 | **Source only, not deployed** | The remote MCP connector; the on-platform agent (tested with scripted providers only) | [remote-mcp.md](docs/remote-mcp.md), [agent-sdk.md](docs/agent-sdk.md) |
 
 **Docker is the supported stack.** The Docker "network owner" stack (generation B) is the
@@ -81,7 +81,20 @@ It applies changes directly, inside fixed speaker-safety limits. For a read-only
 installation. See [quickstart, path 2](docs/guides/quickstart.md#path-2-the-ops-mcp-server-against-your-own-music-assistant-or-camilladsp)
 and [ops-mcp.md](docs/ops-mcp.md).
 
-### 3. The full stack is a porting job
+### 3. Check a host and prepare its configuration
+
+From a checkout, with Python 3.13 or newer and no root:
+
+```sh
+scripts/install.sh --dry-run     # show what it would write
+scripts/install.sh               # write candidates to ./garage-audio-setup, then check the host
+```
+
+This installs nothing in `/etc` and starts nothing. No DAC is needed; `--dashboard-only`
+prepares the dashboard alone. The [`garage-audio` command](docs/guides/cli.md) behind it has
+`doctor`, `status`, `init` and `version`.
+
+### 4. The full stack is a porting job
 
 The hardware path admits exactly one UMC1820, the one whose serial is in the root-owned
 device policy. The install root, the network interface and the carrier MAC come from the
@@ -320,7 +333,10 @@ Rule zero: the generation's containers are `restart: "no"` on purpose. **Never
 `docker start` or `docker rm -f` them.** Recover only by starting or restarting the owner
 unit, `garage-audio-network.service`, and know that doing so can resume playback audibly.
 
-Read-only first look, on the audio host:
+Start with `garage-audio doctor`: it is read-only and gives a fix for each problem it finds
+([how](docs/guides/troubleshooting.md#start-with-garage-audio-doctor)).
+
+Then a read-only first look, on the audio host:
 
 ```sh
 systemctl status garage-audio-network --no-pager
@@ -412,7 +428,8 @@ python3 -m venv .venv
 
 `requirements.lock` pins versions without hashes. One dependency, `camilladsp`, is fetched
 as a source archive from GitHub (`requirements.txt`). The optional extra `measurement`
-adds `numpy`. There are no console scripts; everything is started with `python -m ...`.
+adds `numpy`. Installing the package adds one command, `garage-audio`
+([docs](docs/guides/cli.md)); everything else is started with `python -m ...`.
 There is no linter, formatter or type-checker configuration.
 
 **Tests.** Run one file at a time: `PYTHONPATH=. python3 -B tests/<name>.py`, or the
@@ -433,9 +450,9 @@ casually, is in the [quickstart](docs/guides/quickstart.md#do-not-run-the-whole-
 * the web tests;
 * `python scripts/run-synthetic-tests --web --require-isolation`: every standard-library
   test file in its list and the web tests, each without network access;
-* the four `tests/ops_mcp_measure_*.py` files, `tests/ops_mcp_http.py` and
-  `tests/unified_mcp.py`, with the pinned dependencies and `numpy==2.2.6`, also without
-  network access;
+* the five `tests/ops_mcp_measure_*.py` files, `tests/ops_mcp_http.py`,
+  `tests/unified_mcp.py` and `tests/capability_registry.py`, with the pinned dependencies and
+  `numpy==2.2.6`, also without network access;
 * a `Dockerfile.dashboard` build with the same runtime check inside the image;
 * a `Dockerfile.audio` build on top of that dashboard image, with an import check of its
   modules, and a `Dockerfile.ma` build.

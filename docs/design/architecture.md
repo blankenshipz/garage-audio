@@ -245,11 +245,10 @@ one of four classes (`classify_failure`):
 most three retries per owner invocation and the cap never resets
 (`Supervisor.delays`, `Supervisor.run`). The published states are `starting`, `ready`,
 `backoff`, `waiting_for_dhcp`, `stopped`, `terminal` and `exhausted`
-(`STATE_HELP`). The recovery drop-in is meant to make systemd retry exit status 75 only: it
+(`STATE_HELP`). The recovery drop-in makes systemd retry exit status 75 only: it
 sets `RestartForceExitStatus=75`, `RestartSec=60`, `StartLimitBurst=4` and `StartLimitIntervalSec=1800`
-(`config/system/garage-audio-network.service.d-recovery.conf`). The shipped base unit sets
-`Restart=on-failure`, which the drop-in does not override, so systemd would also restart
-exit 1 ([install, gap 9](../operations/install.md#known-gaps)).
+(`config/system/garage-audio-network.service.d-recovery.conf`). The shipped base unit has
+`Restart=no`, which the drop-in keeps, so exit 1 stays stopped for a person to look at.
 
 **Reading the state.** The owner writes `/var/lib/garage-audio-network/recovery-state.json`
 and one `generation-<nanoseconds>/` directory of *receipts* per generation. The read-only
@@ -404,6 +403,7 @@ There are two independent implementations. Neither has been verified acousticall
 | REW text import | `garage_audio/rew.py`, `garage_audio/calibration.py` | Cut-only peaking filters; "No acoustic claims" |
 | Measurement jobs | `garage_audio/measurement_jobs.py`, `measurement_runner.py` | [measurement-jobs.md](../measurement-jobs.md) is titled "file/null only" |
 | Correction rendering and verification | `garage_audio/measurement_correction.py`, `measurement_verification.py` | "fixtures never acoustic proof" |
+| Profile and proposal conversion | `garage_audio/dsp_model.py` | Saved profiles and room proposals to worker configurations; pure, refuses instead of clamping |
 | Declarative DSP configuration | `garage_audio/audio_config.py` | "Hardware apply needs three things the worker checks itself": the root-owned tuning policy switch (off by default), a root-written approval record for the exact proposal, and a confirmation inside the dead-man window |
 
 **In the ops MCP server** (`garage_audio/ops_mcp/`):

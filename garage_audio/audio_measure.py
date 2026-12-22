@@ -30,6 +30,7 @@ import time
 import uuid
 
 from . import measurement_stimulus as stimulus
+from .audio_device import alsa_device, capabilities
 
 SCHEMAS = {'audio.measure.start': (['program', 'bypass_correction'], []),
            'audio.measure.status': ([], []), 'audio.measure.abort': ([], [])}
@@ -47,8 +48,8 @@ TAIL_SECONDS = 0.25  # silence last, so buffered stimulus is played out before t
 DEADLINE_GRACE = 3.0
 MIN_INTERVAL = 2.0  # seconds between the end of one run and the start of the next
 STARTUP_WINDOW = 0.2  # a DSP child that exits this soon failed to start
-ALSA = 'hw:CARD=UMC1820,DEV=0'
-CORRECTION_FILTER = re.compile(r'(left|right|sub)_correction_\d+')
+ALSA = alsa_device()  # version 1 device; a loaded policy names its own
+CORRECTION_FILTER = re.compile(r'(left|right|sub|(main|high|low)_(left|right)|sub_[12])_correction_\d+')
 # A halt for one of these reasons is a deliberate stop, not a fault.
 ABORT_REASONS = frozenset({'measurement_aborted', 'measurement_preempted_by_play', 'public_silence_only',
                            'configuration_apply', 'configuration_reverted', 'configuration_trial_expired',
@@ -62,15 +63,16 @@ def correction_state(spec, bypass_correction):
     return 'bypassed' if bypass_correction else 'active'
 
 
-def measurement_graph(spec, output, protection=None, bypass_correction=False):
+def measurement_graph(spec, output, protection=None, bypass_correction=False, channels=None):
     """The production graph with a 3-channel stimulus input (logical left, right, sub).
 
     Each routed output is fed only from its own logical input at 0 dB; everything after the
     route mixer is exactly what ``audio_config.compile_graph`` emits, limiter last. The same
     mono signal on all three inputs equals what production derives from a mono source.
     """
-    from .audio_config import DEFAULT_PROTECTION, compile_graph
-    graph = compile_graph(spec, output, DEFAULT_PROTECTION if protection is None else protection)
+    from .audio_config import CHANNELS, DEFAULT_PROTECTION, compile_graph, output_roles
+    graph = compile_graph(spec, output, DEFAULT_PROTECTION if protection is None else protection,
+                          CHANNELS if channels is None else channels)
     pipeline = graph['pipeline']
     if pipeline[0].get('names') != ['headroom'] or pipeline[1] != {'type': 'Mixer', 'name': 'route'}:
         raise ValueError('unexpected compiled graph shape')
@@ -79,9 +81,10 @@ def measurement_graph(spec, output, protection=None, bypass_correction=False):
     pipeline[0]['channels'] = list(range(stimulus.CHANNELS))
     route = graph['mixers']['route']
     route['channels'] = {'in': stimulus.CHANNELS, 'out': route['channels']['out']}
-    # compile_graph orders the mapping left, right, sub: the index is the logical input.
-    route['mapping'] = [{'dest': row['dest'], 'sources': [{'channel': index, 'gain': 0}]}
-                        for index, row in enumerate(route['mapping'])]
+    # Both subs of a 2.2 share the logical sub input; both ways of a bi-amped speaker share its side.
+    route['mapping'] = [{'dest': number - 1, 'sources': [
+                            {'channel': 2 if role.startswith('sub_') else 0 if role.endswith('_left') else 1, 'gain': 0}]}
+                        for role, number in output_roles(spec).items()]
     if bypass_correction:
         dropped = {name for name in graph['filters'] if CORRECTION_FILTER.fullmatch(name)}
         for name in dropped:
@@ -91,14 +94,16 @@ def measurement_graph(spec, output, protection=None, bypass_correction=False):
     return graph
 
 
-def hardware_measurement_graph(graph, outputs):
+def hardware_measurement_graph(graph, outputs, policy=None):
     """Bind a measurement graph to the device through the same checks as playback
     (output map, headroom, limiter last). The stimulus is generated at the device rate and
     paced by the device through the pipe, so the music path's rate adjust and resampler
     (which would bend a sweep's frequency) are off."""
     from .audio_device import hardware_graph
+    if capabilities(policy)['samplerate'] != stimulus.RATE:
+        raise ValueError(f'measurement needs a {stimulus.RATE} Hz device policy')
     title = graph['title']
-    graph = hardware_graph(graph, ALSA, outputs)
+    graph = hardware_graph(graph, alsa_device(policy), outputs, policy=policy)
     graph['title'] = title + ' identity-bound'
     devices = graph['devices']
     devices['enable_rate_adjust'] = False
@@ -198,7 +203,7 @@ class Measurements:
 
     def start(self, program, bypass_correction, direct=False):
         """Caller holds worker.command_lock."""
-        from .audio_config import DEFAULT_PROTECTION
+        from .audio_config import DEFAULT_PROTECTION, output_roles
         worker = self.worker
         if type(bypass_correction) is not bool:
             raise ValueError('bypass_correction must be true or false')
@@ -225,16 +230,16 @@ class Measurements:
         with worker.configurations.lock:
             spec = copy.deepcopy(worker.configurations.state['configuration'])
             revision = worker.configurations.state['revision']
-        if spec['sub'] is None and stimulus.uses_sub(program):
+        if not any(role.startswith('sub_') for role in output_roles(spec)) and stimulus.uses_sub(program):
             raise ValueError('no sub is routed; channel 2 is unavailable')
         index = self.runs + 1
         name = f'{worker.generation}-measure-{index}'
         # FILE renders overwrite one file per worker generation (a render is about 2 MB/s).
         output = worker.evidence / f'{worker.generation}-measure.f32'
-        graph = measurement_graph(spec, output, protection, bypass_correction)
+        graph = measurement_graph(spec, output, protection, bypass_correction, worker.channels)
         if worker.mode == 'hardware':
             # Reject an uncommissioned route before any approval is spent or device opened.
-            graph = hardware_measurement_graph(graph, worker.outputs)
+            graph = hardware_measurement_graph(graph, worker.outputs, worker.device_policy)
             # One use, recorded durably BEFORE any sound. Up to audio_tuning.MAX_USES per record.
             if not direct and approvals.consume(record['nonce']) is None:
                 raise PermissionError('human approval required')

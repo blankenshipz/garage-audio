@@ -490,26 +490,72 @@ class ApplyFlow(unittest.TestCase):
         self.assertEqual(done['status'], 'applied')
         self.assertIsNone(done['trial_expires_in_seconds'])
 
-    def test_alignment_becomes_sub_trim_delay_and_one_mains_delay(self):
+    def test_alignment_becomes_trim_and_delay_per_speaker(self):
         worker = fakes.FakeWorker()
         h = worker_harness(self, worker)
         proposed = call(h, 'room_propose_alignment', impulse_peaks_ms={'left': 3.0, 'right': 3.4, 'sub': 6.0},
                         levels_db={'left': 70.0, 'right': 70.0, 'sub': 74.0})
         first = call(h, 'room_apply_correction', proposal_id=proposed['proposal_id'])
         self.assertEqual(first['status'], 'awaiting_human_approval')
-        self.assertTrue(any('one common mains delay' in note for note in first['notes']))
+        self.assertEqual(first['notes'], [])
         worker.approve(first['worker_proposal_id'])
         call(h, 'room_apply_correction', proposal_id=proposed['proposal_id'])
         self.assertEqual(worker.configuration['sub_alignment'], {'trim_db': -4.0, 'delay_ms': 0.0, 'invert': False})
-        self.assertAlmostEqual(worker.configuration['mains_delay_ms'], 2.8)
+        self.assertEqual(worker.configuration['mains_alignment'], {'left': {'trim_db': 0.0, 'delay_ms': 3.0},
+                                                                   'right': {'trim_db': 0.0, 'delay_ms': 2.6}})
         audio_config.validate_spec(worker.configuration)
         call(h, 'room_confirm_correction', proposal_id=first['worker_proposal_id'])
         louder = call(h, 'room_propose_alignment', levels_db={'left': 74.0, 'right': 74.0, 'sub': 70.0})
-        refused(self, h, 'room_apply_correction', 'safety_limit', proposal_id=louder['proposal_id'])
+        self.assertEqual(call(h, 'room_apply_correction', proposal_id=louder['proposal_id'])['diff'], {
+            'mains_alignment': {'before': worker.configuration['mains_alignment'],
+                                'after': {'left': {'trim_db': -4.0, 'delay_ms': 3.0},    # the sub cannot be raised
+                                          'right': {'trim_db': -4.0, 'delay_ms': 2.6}}},
+            'sub_alignment': {'before': {'trim_db': -4.0, 'delay_ms': 0.0, 'invert': False},
+                              'after': {'trim_db': 0.0, 'delay_ms': 0.0, 'invert': False}}})
+        quiet_sub = call(h, 'room_propose_alignment', levels_db={'left': 90.0, 'right': 90.0, 'sub': 60.0})
+        error = refused(self, h, 'room_apply_correction', 'safety_limit', proposal_id=quiet_sub['proposal_id'])
+        problem = error.details['incompatibilities'][0]
+        self.assertEqual((problem['channel'], problem['field'], problem['value'], problem['limit']),
+                         ('left', 'trim_db', -30.0, [-24, 0]))
         stereo = worker_harness(self, fakes.FakeWorker(configuration={
             'layout': 'stereo', 'left': 3, 'right': 4, 'sub': None, 'crossover_hz': 80, 'headroom_db': -6}))
         proposed = call(stereo, 'room_propose_alignment', distances_m={'left': 3.0, 'right': 3.2})
-        refused(self, stereo, 'room_apply_correction', 'invalid_argument', proposal_id=proposed['proposal_id'])
+        applied = call(stereo, 'room_apply_correction', proposal_id=proposed['proposal_id'])
+        self.assertEqual(set(applied['diff']), {'mains_alignment'})
+        with_sub = call(stereo, 'room_propose_alignment', distances_m={'left': 3.0, 'sub': 3.2})
+        refused(self, stereo, 'room_apply_correction', 'invalid_argument', proposal_id=with_sub['proposal_id'])
+
+    def test_roles_reach_the_worker_and_need_worker_mode(self):
+        worker = fakes.FakeWorker(mode='file', configuration=audio_config.validate_spec({
+            'layout': '2.2', 'outputs': {'left': 3, 'right': 4, 'sub_1': 5, 'sub_2': 6}, 'headroom_db': -6}))
+        h = worker_harness(self, worker)
+        proposed = call(h, 'room_propose_alignment', levels_db={'left': 70, 'right': 70, 'sub_1': 73, 'sub_2': 71})
+        call(h, 'room_apply_correction', proposal_id=proposed['proposal_id'])
+        self.assertEqual({role: item['trim_db'] for role, item in worker.configuration['alignment'].items()},
+                         {'sub_1': -3.0, 'sub_2': -1.0})
+        peq = call(h, 'room_propose_peq', channel='sub_2', measurement_id=stored_measurement(
+            h, 'sub', points=fakes.synthetic_response(peaks=[(45.0, 8.0, 0.2)], f_hi=250.0)))
+        self.assertEqual(call(h, 'room_apply_correction', proposal_id=peq['proposal_id'])['status'], 'applied')
+        self.assertEqual(set(worker.configuration['correction']), {'sub_2'})
+        legacy = fakes.Harness(self)
+        refused(self, legacy, 'room_propose_alignment', 'invalid_argument', levels_db={'left': 70, 'sub_1': 73})
+        refused(self, legacy, 'room_propose_peq', 'invalid_argument', channel='sub_1',
+                measurement_id=stored_measurement(legacy, 'sub', worker=None))
+
+    def test_alignment_keeps_measurements_and_is_removed_from_later_arrival_times(self):
+        base = fakes.WORKER_CONFIGURATION
+        aligned = dict(base, mains_alignment={'left': {'trim_db': -2, 'delay_ms': 3},
+                                              'right': {'trim_db': 0, 'delay_ms': 2.6}})
+        self.assertEqual(measure.worker_delays(aligned), {'left': 3.0, 'right': 2.6, 'sub': 0.0})
+        self.assertEqual(measure.worker_delays(dict(base, mains_delay_ms=1.5)), {'left': 1.5, 'right': 1.5, 'sub': 0.0})
+        self.assertEqual(measure.worker_basis(aligned), measure.worker_basis(base))
+        # Removing a trim makes the same sweep louder: a confirmed level does not survive it.
+        self.assertNotEqual(measure.worker_level_basis(aligned), measure.worker_level_basis(base))
+        # Two subs play one channel: aligning them against each other changes the measured response.
+        two = {'schema': 2, 'layout': '2.2', 'headroom_db': -6,
+               'outputs': {'main_left': 3, 'main_right': 4, 'sub_1': 5, 'sub_2': 6}}
+        moved = dict(two, alignment={'sub_2': {'trim_db': 0, 'delay_ms': 4}})
+        self.assertNotEqual(measure.worker_basis(moved), measure.worker_basis(two))
 
     def test_websocket_tools_are_refused_and_reads_are_private_by_design(self):
         h = worker_harness(self, allow_playback=True)

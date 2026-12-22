@@ -1,28 +1,46 @@
-"""UMC identity/descriptor/node admission without opening any sound device.
+"""Playback device identity/descriptor/node admission without opening any sound device.
 
-The hardware MODEL is pinned here. The per-install USB serial is NOT: it comes from the
-root-owned device policy (/etc/garage-audio/docker-device.json on the host, mounted at
-/device-policy.json in the worker) and is shape-validated by host_config.validate_serial.
+What is admitted comes from the root-owned device policy
+(/etc/garage-audio/docker-device.json on the host, mounted at /device-policy.json in the
+worker), never from discovery. Two versions exist:
+
+* version 1: the UMC1820 model pinned below; only the per-install USB serial varies.
+* version 2: the policy itself declares the USB/ALSA identity, PCM parameters and outputs
+  (hardware_profile.validate_policy_v2), so any ordinary USB DAC can be described.
 """
 import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import stat
-from .host_config import strict_json, validate_serial
+from .hardware_profile import alsa_to_camilla_format, validate_policy_v2
+from .host_config import identity_binding, strict_json, validate_device_identity, validate_serial
 
-# Model pin: every key of the USB/ALSA identity except the per-install serial.
+# Version 1 model pin: every key of the USB/ALSA identity except the per-install serial.
 MODEL = {'vendor': '1397', 'product': '0514', 'alsa_card': 'UMC1820', 'pcm': 0}
 CAPABILITIES = {'channels': 12, 'format': 'S24_3LE', 'samplerate': 48000}
 STEREO_OUTPUTS = [3, 4]
 # Operator-wired powered sub on OUT5, fed from the declarative 2.1 graph.
 SUB_OUTPUTS = [3, 4, 5]
+# Route shape of the 2.2 and bi-amp graphs. validate_policy does not admit it (the list does not
+# say which sockets drive tweeters), so no installed policy can reach it yet.
+QUAD_OUTPUTS = [3, 4, 5, 6]
+DEVICE_UID, DEVICE_GID = 1002, 1003
 HOST_POLICY = Path('/etc/garage-audio/docker-device.json')
 POLICY_KEYS = ('version', 'identity', 'capabilities', 'device_uid', 'device_gid', 'outputs')
+PIPELINE_RATE = 48000  # capture side of the graph; another device rate is resampled to
+
+
+class DeviceUnavailable(RuntimeError):
+    """The configured device is not attached or is powered off.
+
+    Raised for absence only. A device that is present but has the wrong identity,
+    descriptor, node or permissions is a ValueError or PermissionError, never this."""
 
 
 def identity(serial):
-    """Exact expected identity for one validated per-install serial (stable key order)."""
+    """Exact expected version 1 identity for one validated per-install serial (stable key order)."""
     return {'vendor': MODEL['vendor'], 'product': MODEL['product'], 'serial': validate_serial(serial),
             'alsa_card': MODEL['alsa_card'], 'pcm': MODEL['pcm']}
 
@@ -33,8 +51,10 @@ def _canonical(value):
 
 
 def validate_policy(value):
-    """Pure policy check (no filesystem). Everything except identity.serial must equal the
-    reviewed model exactly; the serial must pass validate_serial."""
+    """Pure policy check (no filesystem). Version 1: everything except identity.serial must
+    equal the reviewed model exactly. Version 2: hardware_profile.validate_policy_v2."""
+    if isinstance(value, dict) and type(value.get('version')) is int and value['version'] == 2:
+        return validate_policy_v2(value)
     if not isinstance(value, dict) or set(value) != set(POLICY_KEYS):
         raise ValueError('exact reviewed UMC policy required: keys ' + ', '.join(POLICY_KEYS))
     found = value['identity']
@@ -42,7 +62,7 @@ def validate_policy(value):
         raise ValueError('exact reviewed UMC policy required: identity keys')
     expected = identity(found['serial'])
     base = {'version': 1, 'identity': expected, 'capabilities': CAPABILITIES,
-            'device_uid': 1002, 'device_gid': 1003}
+            'device_uid': DEVICE_UID, 'device_gid': DEVICE_GID}
     if _canonical(value) not in (_canonical({**base, 'outputs': STEREO_OUTPUTS}),
                                  _canonical({**base, 'outputs': SUB_OUTPUTS})):
         raise ValueError('exact reviewed UMC policy required')
@@ -57,68 +77,230 @@ def load_policy(path):
     return validate_policy(strict_json(path.read_text()))
 
 
-def inventory(sound=Path('/sys/class/sound'), proc=Path('/host-asound'), nodes=Path('/host-snd')):
-    cards = [p for p in sound.glob('card[0-9]*') if (p/'id').is_file()
-             and (p/'id').read_text().strip() == 'UMC1820']
-    if len(cards) != 1:
-        raise ValueError('UMC card missing or ambiguous; no fallback')
-    card = cards[0]
-    device = (card/'device').resolve(strict=True)
-    matches = [p for p in [device, *device.parents][:8]
-               if all((p/k).is_file() for k in ('idVendor', 'idProduct', 'serial', 'devnum', 'busnum'))]
-    if not matches:
+# Every helper below takes a validated policy; None means the version 1 model.
+def capabilities(policy=None):
+    return dict(CAPABILITIES if policy is None else policy['capabilities'])
+
+
+def alsa_device(policy=None):
+    """Exact hw: name of the policy's device; there is no default or plug device."""
+    device = MODEL if policy is None else policy['identity']
+    return f"hw:CARD={device['alsa_card']},DEV={device['pcm']}"
+
+
+def _owner(policy):
+    return (DEVICE_UID, DEVICE_GID) if policy is None else (policy['device_uid'], policy['device_gid'])
+
+
+def _read(path):
+    try:
+        return path.read_text(errors='replace').strip()
+    except OSError:
+        return None
+
+
+def _card(path):
+    """USB facts of one ALSA card; 'usb' is None for a card that is not a USB device."""
+    facts = {'path': path, 'id': _read(path/'id'), 'usb': None}
+    try:
+        device = (path/'device').resolve(strict=True)
+    except OSError:
+        return facts
+    # The root hub also has these descriptors. Bind the nearest USB device, never search past
+    # one without a serial (or a mismatched one) for a convenient ancestor identity.
+    usb = next((p for p in [device, *device.parents][:8]
+                if all((p/k).is_file() for k in ('idVendor', 'idProduct', 'devnum', 'busnum'))), None)
+    if usb is not None:
+        facts.update(usb=usb, vendor=(_read(usb/'idVendor') or '').lower(),
+                     product=(_read(usb/'idProduct') or '').lower(), serial=_read(usb/'serial') or None)
+    return facts
+
+
+def _cards(sound):
+    return [_card(path) for path in sorted(sound.glob('card[0-9]*'))]
+
+
+def _bound(card, expected):
+    """Whether a card is the USB device an identity names, whatever its ALSA card id."""
+    if card['usb'] is None or (card['vendor'], card['product']) != (expected['vendor'], expected['product']):
+        return False
+    kind, value = identity_binding(expected)
+    return value == (card['serial'] if kind == 'serial' else card['usb'].name)
+
+
+def _select(cards, expected):
+    """The one card a policy identity names, else a specific refusal."""
+    bound = [card for card in cards if _bound(card, expected)]
+    named = [card for card in cards if card['id'] == expected['alsa_card']]
+    kind = identity_binding(expected)[0]
+    twins = [card for card in named if card['usb'] is not None
+             and (card['vendor'], card['product']) == (expected['vendor'], expected['product'])]
+    if len(bound) > 1 or (not bound and len(twins) > 1):
+        raise ValueError('ambiguous audio device: several attached USB devices match the configured identity; '
+                         'bind one by a unique serial or by USB port')
+    if bound:
+        if bound[0] not in named:
+            raise ValueError('configured USB device has a different ALSA card id than the policy; no remap or fallback')
+        return bound[0]
+    if not named:
+        raise DeviceUnavailable('configured audio device not present')
+    if named[0]['usb'] is None:
         raise ValueError('USB ancestry required')
-    # The root hub also has these descriptors. Bind the nearest USB device,
-    # never search past a mismatched device for a convenient ancestor identity.
-    usb = matches[0]
-    usb_info = usb.stat()
-    stream = (proc/card.name/'stream0').read_text()
-    import re
-    sections = stream.split('Playback:')
-    if len(sections) != 2 or 'Capture:' not in sections[1]:
+    if twins and kind == 'serial' and twins[0]['serial'] is None:
+        raise ValueError('configured USB device reports no serial; a usb-port binding is required')
+    if twins and kind == 'usb-port':
+        raise ValueError('configured USB device is attached to a different USB port; no remap or fallback')
+    raise ValueError('USB identity/capabilities changed; no remap or fallback')
+
+
+def playback_altsets(stream):
+    """Playback alternate settings of a /proc/asound/cardN/streamM file, in file order.
+
+    Each is {'interface', 'altset', 'channels', 'formats', 'rates'}; a continuous range is
+    'rates': [] plus 'rate_range': [low, high]. Playback-only devices have no Capture section."""
+    records, section, interface, current = [], None, None, None
+    for line in stream.splitlines():
+        if line.rstrip() in ('Playback:', 'Capture:'):
+            if section == line.rstrip():
+                raise ValueError('unrecognized USB descriptor')
+            section, interface, current = line.rstrip(), None, None
+            continue
+        if section != 'Playback:':
+            continue
+        key, _, value = line.strip().partition(':')
+        value = value.strip()
+        header = re.fullmatch(r'(Interface|Altset) ([0-9]+)', line.strip())
+        if header and header.group(1) == 'Interface':
+            interface, current = int(header.group(2)), None
+        elif header:
+            current = {'interface': interface, 'altset': int(header.group(2)),
+                       'channels': None, 'formats': [], 'rates': []}
+            records.append(current)
+        elif current is None:
+            continue
+        elif key == 'Format':
+            current['formats'] = value.split()
+        elif key == 'Channels' and re.fullmatch('[0-9]+', value):
+            current['channels'] = int(value)
+        elif key == 'Rates':
+            span = re.fullmatch(r'([0-9]+) - ([0-9]+) \(continuous\)', value)
+            if span:
+                current['rate_range'] = [int(span.group(1)), int(span.group(2))]
+            else:
+                current['rates'] = [int(rate) for rate in value.split(', ') if re.fullmatch('[0-9]+', rate)]
+    if not records:
         raise ValueError('unrecognized USB descriptor')
-    playback = sections[1].split('Capture:', 1)[0]
-    channels = re.findall(r'^\s*Channels: (\d+)\s*$', playback, re.M)
-    formats = re.findall(r'^\s*Format: (\S+)\s*$', playback, re.M)
-    rates = re.findall(r'^\s*Rates: ([^\n]+)$', playback, re.M)
-    if len(channels) != 1 or len(formats) != 1 or len(rates) != 1:
-        raise ValueError('ambiguous USB alternate setting')
-    number = int(card.name[4:])
-    names = [f'pcmC{number}D0p', f'controlC{number}']
+    return records
+
+
+def _offers(record, wanted):
+    low, high = record.get('rate_range', (1, 0))
+    return (record['channels'] == wanted['channels'] and wanted['format'] in record['formats']
+            and (wanted['samplerate'] in record['rates'] or low <= wanted['samplerate'] <= high))
+
+
+def describe_altset(record):
+    rates = ('{}-{}'.format(*record['rate_range']) if 'rate_range' in record
+             else '/'.join(map(str, record['rates'])))
+    return (f"interface {record['interface']} altset {record['altset']}: {record['channels']} ch "
+            f"{'/'.join(record['formats'])} {rates} Hz")
+
+
+def select_altset(records, wanted):
+    """The first alternate setting that offers exactly the wanted PCM parameters. The kernel
+    picks among equivalent ones itself; nothing here is negotiated or downmixed."""
+    for record in records:
+        if _offers(record, wanted):
+            return record
+    raise ValueError(f"no playback alternate setting offers {wanted['channels']} ch {wanted['format']} "
+                     f"{wanted['samplerate']} Hz; available: " + '; '.join(map(describe_altset, records[:16])))
+
+
+def usb_cards(sound=Path('/sys/class/sound'), proc=Path('/proc/asound')):
+    """Read-only listing of attached USB sound cards for an operator. Never used for admission."""
+    result = []
+    for card in _cards(sound):
+        if card['usb'] is None:
+            continue
+        playback = {}
+        for path in sorted((proc/card['path'].name).glob('stream[0-9]*')):
+            try:
+                playback[int(path.name[6:])] = playback_altsets(path.read_text())
+            except (OSError, ValueError):
+                continue  # e.g. a capture-only stream
+        result.append({'card': int(card['path'].name[4:]), 'alsa_card': card['id'], 'vendor': card['vendor'],
+                       'product': card['product'], 'serial': card['serial'], 'usb_port': card['usb'].name,
+                       'playback': playback})
+    return result
+
+
+def inventory(sound=Path('/sys/class/sound'), proc=Path('/host-asound'), nodes=Path('/host-snd'), policy=None):
+    """Metadata of the policy's device as it is attached now.
+
+    Without a policy: the single card with the version 1 card id, identity as found."""
+    cards = _cards(sound)
+    if policy is None:
+        named = [card for card in cards if card['id'] == MODEL['alsa_card']]
+        if len(named) > 1:
+            raise ValueError('ambiguous audio device: several cards have the configured id; no fallback')
+        if not named:
+            raise DeviceUnavailable('configured audio device not present')
+        card, pcm = named[0], MODEL['pcm']
+        if card['usb'] is None or card['serial'] is None:
+            raise ValueError('USB ancestry required')
+        found = {'vendor': card['vendor'], 'product': card['product'], 'serial': card['serial'],
+                 'alsa_card': card['id'], 'pcm': pcm}
+    else:
+        card = _select(cards, policy['identity'])
+        found, pcm = dict(policy['identity']), policy['identity']['pcm']  # equal to the facts by _select
+    usb, wanted = card['usb'], capabilities(policy)
+    number = int(card['path'].name[4:])
+    names = [f'pcmC{number}D{pcm}p', f'controlC{number}']
+    try:
+        usb_info = usb.stat()
+        connection = {'path': str(usb), 'inode': usb_info.st_ino, 'dev': usb_info.st_dev,
+                      'busnum': (usb/'busnum').read_text().strip(), 'devnum': (usb/'devnum').read_text().strip()}
+        stream = (proc/card['path'].name/f'stream{pcm}').read_text()
+        infos = {name: (nodes/name).lstat() for name in names}
+        gone = False
+    except FileNotFoundError:
+        gone = _read(card['path']/'id') is None
+        if not gone:
+            raise
+    if gone:  # unplugged while it was being read; raised here so no OSError is chained to it
+        raise DeviceUnavailable('configured audio device not present')
+    select_altset(playback_altsets(stream), wanted)
     node_values = {}
-    for name in names:
-        info = (nodes/name).lstat()
+    for name, info in infos.items():
         if not stat.S_ISCHR(info.st_mode):
             raise ValueError('exact character node required')
         node_values[name] = {'dev': info.st_dev, 'inode': info.st_ino, 'rdev': info.st_rdev,
             'uid': info.st_uid, 'gid': info.st_gid, 'mode': stat.S_IMODE(info.st_mode)}
-    return {'identity': {'vendor': (usb/'idVendor').read_text().strip().lower(),
-                         'product': (usb/'idProduct').read_text().strip().lower(),
-                         'serial': (usb/'serial').read_text().strip(),
-                         'alsa_card': MODEL['alsa_card'], 'pcm': MODEL['pcm']},
-            'capabilities': {'channels': int(channels[0]), 'format': formats[0],
-                             'samplerate': 48000 if '48000' in rates[0].split(', ') else None},
-            'connection': {'path': str(usb), 'inode': usb_info.st_ino, 'dev': usb_info.st_dev,
-                           'busnum': (usb/'busnum').read_text().strip(),
-                           'devnum': (usb/'devnum').read_text().strip()},
+    return {'identity': found, 'capabilities': wanted, 'connection': connection,
             'card': number, 'nodes': node_values}
 
 
-def validate_inventory(value, expected, container_nodes=Path('/dev/snd')):
-    """expected: the identity from the loaded root-owned policy (never discovered)."""
-    if _canonical(expected) != _canonical(identity(expected.get('serial') if isinstance(expected, dict) else None)):
+def validate_inventory(value, expected, container_nodes=Path('/dev/snd'), policy=None):
+    """expected: the identity from the loaded root-owned policy (never discovered).
+    Without a policy, only a version 1 identity is accepted."""
+    if policy is None:
+        required = identity(expected.get('serial') if isinstance(expected, dict) else None)
+    else:
+        required = validate_device_identity(policy['identity'])
+    if _canonical(expected) != _canonical(required):
         raise ValueError('validated policy identity required; no discovery fallback')
-    if value['identity'] != expected or value['capabilities'] != CAPABILITIES:
+    if _canonical(value['identity']) != _canonical(expected) or value['capabilities'] != capabilities(policy):
         raise ValueError('USB identity/capabilities changed; no remap or fallback')
+    uid, gid = _owner(policy)
     for name, node in value['nodes'].items():
-        if node['uid'] != 1002 or node['gid'] != 1003 or node['mode'] != 0o600:
-            raise PermissionError('exclusive numeric UID1002/GID1003 mode0600 required')
+        if node['uid'] != uid or node['gid'] != gid or node['mode'] != 0o600:
+            raise PermissionError(f'exclusive numeric UID{uid}/GID{gid} mode0600 required')
         try:
             mapped = (container_nodes/name).lstat()
         except FileNotFoundError:
-            raise PermissionError('verified UMC node missing from container; recreate identity-bound mapping') from None
+            raise PermissionError('verified device node missing from container; recreate identity-bound mapping') from None
         if not stat.S_ISCHR(mapped.st_mode) or mapped.st_rdev != node['rdev'] \
-                or mapped.st_uid != 1002 or mapped.st_gid != 1003 or stat.S_IMODE(mapped.st_mode) != 0o600:
+                or mapped.st_uid != uid or mapped.st_gid != gid or stat.S_IMODE(mapped.st_mode) != 0o600:
             raise PermissionError('exact mapped node identity/permissions required')
     return value
 
@@ -130,21 +312,22 @@ def device_environment(policy=HOST_POLICY):
     Metadata only. Does not change permissions, acquire ownership, or open a PCM.
     Existing running leases still revoke on connection changes; no automatic resume.
     """
-    expected = load_policy(policy)['identity']
-    value = inventory(proc=Path('/proc/asound'), nodes=Path('/dev/snd'))
-    validate_inventory(value, expected, container_nodes=Path('/dev/snd'))
-    return {'GARAGE_AUDIO_PCM_NODE': f'/dev/snd/pcmC{value["card"]}D0p',
+    loaded = load_policy(policy)
+    value = inventory(proc=Path('/proc/asound'), nodes=Path('/dev/snd'), policy=loaded)
+    validate_inventory(value, loaded['identity'], container_nodes=Path('/dev/snd'), policy=loaded)
+    return {'GARAGE_AUDIO_PCM_NODE': f'/dev/snd/pcmC{value["card"]}D{loaded["identity"]["pcm"]}p',
             'GARAGE_AUDIO_CONTROL_NODE': f'/dev/snd/controlC{value["card"]}'}
 
 
 class DeviceLease:
     def __init__(self, policy='/device-policy.json', lock='/device-lock/owner.lock'):
         self.policy = Path(policy)
-        self.identity = load_policy(self.policy)['identity']
-        self.binding = validate_inventory(inventory(), self.identity)
+        loaded = load_policy(self.policy)
+        self.identity = loaded['identity']
+        self.binding = self._inspect(loaded)
         self.fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
         info = os.fstat(self.fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 1002 or stat.S_IMODE(info.st_mode) != 0o600:
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != _owner(loaded)[0] or stat.S_IMODE(info.st_mode) != 0o600:
             self.close()
             raise PermissionError('private device ownership lock required')
         try:
@@ -154,12 +337,17 @@ class DeviceLease:
             self.close()
             raise
 
+    @staticmethod
+    def _inspect(loaded):
+        return validate_inventory(inventory(policy=loaded), loaded['identity'], Path('/dev/snd'), loaded)
+
     def verify(self):
-        if load_policy(self.policy)['identity'] != self.identity:
+        loaded = load_policy(self.policy)
+        if loaded['identity'] != self.identity:
             raise ValueError('device policy identity changed; revoke current generation')
-        if validate_inventory(inventory(), self.identity) != self.binding:
+        if self._inspect(loaded) != self.binding:
             raise ValueError('USB connection or node identity changed; revoke current generation')
-        return f"hw:CARD=UMC1820,DEV=0"
+        return alsa_device(loaded)
 
     def close(self):
         if getattr(self, 'fd', None) is not None:
@@ -211,12 +399,14 @@ def _protected(graph, destinations):
             and sum(step.get('names', []).count(LIMITER) for step in pipeline if isinstance(step, dict)) == 1)
 
 
-def hardware_graph(graph, alsa, outputs=STEREO_OUTPUTS):
-    if alsa != 'hw:CARD=UMC1820,DEV=0':
+def hardware_graph(graph, alsa, outputs=STEREO_OUTPUTS, policy=None):
+    """Bind a compiled graph to the policy's device (None: the version 1 model)."""
+    if alsa != alsa_device(policy):
         raise ValueError('no default DAC or alternate target')
     # Declarative state is not commissioning authority. The route must match the
     # immutable root-owned policy's outputs exactly (callers pass them from it).
-    if outputs not in (STEREO_OUTPUTS, SUB_OUTPUTS):
+    reviewed = (STEREO_OUTPUTS, SUB_OUTPUTS, QUAD_OUTPUTS) if policy is None else (policy['outputs'],)
+    if outputs not in reviewed:
         raise PermissionError('outputs are not a reviewed policy layout')
     label = 'OUT' + '/'.join(map(str, outputs))
     mapping = graph['mixers']['route']['mapping']
@@ -227,9 +417,18 @@ def hardware_graph(graph, alsa, outputs=STEREO_OUTPUTS):
         raise ValueError('hardware headroom must remain at least 6dB')
     if not _protected(graph, [o - 1 for o in outputs]):
         raise PermissionError('speaker protection missing')
-    graph['title'] = 'Garage identity-bound UMC declarative ' + label
-    graph['devices']['playback'] = {'type': 'Alsa', 'channels': 12, 'device': alsa, 'format': 'S24_3_LE'}
-    graph['devices'].update(enable_rate_adjust=True, capture_samplerate=48000,
-        resampler={'type': 'AsyncSinc', 'profile': 'Balanced'}, target_level=2048,
+    device, wanted = MODEL if policy is None else policy['identity'], capabilities(policy)
+    name = 'UMC' if device['alsa_card'] == MODEL['alsa_card'] else device['alsa_card']
+    graph['title'] = f'Garage identity-bound {name} declarative ' + label
+    graph['mixers']['route']['channels']['out'] = wanted['channels']
+    graph['devices']['playback'] = {'type': 'Alsa', 'channels': wanted['channels'], 'device': alsa,
+                                    'format': alsa_to_camilla_format(wanted['format'])}
+    # Everything upstream runs at PIPELINE_RATE; a device at another rate is reached through
+    # the resampler that already absorbs clock drift. Buffers scale to keep their duration.
+    graph['devices']['samplerate'] = wanted['samplerate']
+    scale = 1 if wanted['samplerate'] <= 48000 else 2 if wanted['samplerate'] <= 96000 else 4
+    graph['devices']['chunksize'] *= scale
+    graph['devices'].update(enable_rate_adjust=True, capture_samplerate=PIPELINE_RATE,
+        resampler={'type': 'AsyncSinc', 'profile': 'Balanced'}, target_level=2048 * scale,
         adjust_period=1, volume_limit=0, volume_ramp_time=400)
     return graph

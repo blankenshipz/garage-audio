@@ -17,10 +17,11 @@ import unittest
 from unittest.mock import patch
 
 from garage_audio import audio_config, audio_public, audio_tuning
-from garage_audio.audio_config import (COMPILER, DEFAULT, DEFAULT_PROTECTION, EQ_LIMITS, EQ_SPEC, SPEC,
-                                       Configurations, compile_graph, default_configuration, validate_spec)
+from garage_audio.audio_config import (CONFIGURATION, COMPILER, DEFAULT, DEFAULT_PROTECTION, EQ_LIMITS, EQ_SPEC, SPEC,
+                                       Configurations, ROLE_SPEC, TWEETER_HIGHPASS_MAX_HZ, TWEETER_HIGHPASS_MIN_HZ,
+                                       compile_graph, default_configuration, output_roles, routed_outputs, validate_spec)
 from garage_audio.audio_container import MAX_PLAY, Worker, line_graph
-from garage_audio.audio_device import LIMITER, SUB_OUTPUTS, hardware_graph, with_limiter
+from garage_audio.audio_device import LIMITER, QUAD_OUTPUTS, SUB_OUTPUTS, hardware_graph, with_limiter
 
 ROOT = Path(__file__).resolve().parents[1]
 ALSA = 'hw:CARD=UMC1820,DEV=0'
@@ -122,7 +123,7 @@ class LimitsTests(unittest.TestCase):
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 validate_spec(dict(SUB, **{key: value}))
         self.assertEqual(set(SPEC['properties']) - set(DEFAULT),
-                         {'correction', 'crossover', 'sub_alignment', 'mains_delay_ms'})
+                         {'correction', 'crossover', 'sub_alignment', 'mains_delay_ms', 'mains_alignment'})
         self.assertEqual(SPEC['required'], list(DEFAULT))
 
 
@@ -199,6 +200,227 @@ class CompileTests(unittest.TestCase):
         before = copy.deepcopy(DEFAULT_PROTECTION)
         compile_graph(full(), '/unused.f32')
         self.assertEqual(DEFAULT_PROTECTION, before)
+
+
+ROOT2 = math.sqrt(.5)
+DUAL = {'schema': 2, 'layout': '2.2', 'headroom_db': -9,
+        'outputs': {'main_left': 3, 'main_right': 4, 'sub_1': 5, 'sub_2': 6}}
+BIAMP = {'schema': 2, 'layout': 'bi-amp', 'headroom_db': -9, 'crossover': {'tweeter_highpass_hz': 2000},
+         'outputs': {'high_left': 3, 'high_right': 4, 'low_left': 5, 'low_right': 6}}
+
+
+def matches(schema, value):
+    """Minimal JSON Schema check for exactly the keywords the configuration schemas use."""
+    known = {'anyOf', 'enum', 'type', 'properties', 'required', 'additionalProperties', 'items', 'maxItems', 'minimum', 'maximum'}
+    assert set(schema) <= known, set(schema) - known
+    if 'anyOf' in schema: return any(matches(option, value) for option in schema['anyOf'])
+    if 'enum' in schema: return value in schema['enum']
+    kind = schema['type']
+    if kind == 'null': return value is None
+    if kind == 'boolean': return type(value) is bool
+    if kind == 'array':
+        return type(value) is list and len(value) <= schema['maxItems'] and all(matches(schema['items'], v) for v in value)
+    if kind == 'object':
+        return (type(value) is dict and set(schema.get('required', [])) <= set(value) <= set(schema['properties'])
+                and all(matches(schema['properties'][k], v) for k, v in value.items()))
+    return (type(value) in ((int,) if kind == 'integer' else (int, float))
+            and schema['minimum'] <= value <= schema['maximum'])
+
+
+class TopologyTests(unittest.TestCase):
+    def assert_safe(self, graph, spec):
+        """Invariants of every layout: limiter last on exactly the routed outputs, others silent, no gain."""
+        routed = [number - 1 for number in routed_outputs(spec)]
+        self.assertEqual([row['dest'] for row in graph['mixers']['route']['mapping']], routed)
+        self.assertEqual(graph['mixers']['route']['channels'], {'in': 2, 'out': 12})
+        for channel in range(12):
+            names = chain(graph, channel)
+            if channel in routed: self.assertEqual((names[-1], names.count(LIMITER)), (LIMITER, 1))
+            else: self.assertEqual(names, [])
+        self.assertLessEqual(graph['filters']['headroom']['parameters']['gain'], -6)
+        for item in graph['filters'].values(): self.assertLessEqual(item['parameters'].get('gain', 0), 0)
+        for row in graph['mixers']['route']['mapping']:
+            # Two full-scale inputs can never sum above full scale on any output.
+            self.assertLessEqual(sum(10 ** (s['gain'] / 20) for s in row['sources']), 1 + 1e-12)
+        self.assertEqual({name for step in graph['pipeline'] for name in step.get('names', [])}, set(graph['filters']))
+        json.dumps(graph, allow_nan=False)
+
+    def test_layout_names_and_role_aliases_are_equivalent(self):
+        for legacy, name, aliases in ((DEFAULT, '2.0', {'left': 3, 'right': 4}),
+                                      (SUB, '2.1', {'left': 3, 'right': 4, 'sub': 5})):
+            expected = compile_graph(legacy, '/unused')
+            canonical = {key: role for key, role in (('left', 'main_left'), ('right', 'main_right'), ('sub', 'sub_1')) if key in aliases}
+            for spec in (dict(legacy, layout=name),
+                         {'layout': name, 'headroom_db': -6, 'outputs': aliases},
+                         {'schema': 2, 'layout': legacy['layout'], 'headroom_db': -6,
+                          'outputs': {canonical[key]: number for key, number in aliases.items()}}):
+                with self.subTest(spec=spec):
+                    graph = compile_graph(spec, '/unused')
+                    self.assertEqual({**graph, 'title': None}, {**expected, 'title': None})
+                    self.assertEqual(routed_outputs(validate_spec(spec)), routed_outputs(legacy))
+        self.assertEqual(validate_spec(SUB), SUB)  # legacy specs are never rewritten
+        spec = validate_spec({'layout': 'powered-sub-2.1', 'headroom_db': -6, 'outputs': {'sub': 5, 'right': 4, 'left': 3}})
+        self.assertEqual(spec, {'schema': 2, 'layout': '2.1', 'headroom_db': -6,
+                                'outputs': {'main_left': 3, 'main_right': 4, 'sub_1': 5}})
+        self.assertEqual(list(spec['outputs']), ['main_left', 'main_right', 'sub_1'])  # routing order
+        self.assertEqual(validate_spec(spec), spec)
+
+    def test_dual_subs_are_independent(self):
+        spec = dict(DUAL, crossover_hz=70, alignment={
+            'main_right': {'trim_db': -1, 'delay_ms': .5},
+            'sub_left': {'trim_db': -2, 'delay_ms': 3, 'invert': True}, 'sub_2': {'trim_db': -4, 'delay_ms': 0}},
+            correction={'sub_1': [CUT], 'sub_right': [dict(CUT, freq=40), CUT], 'main_left': [dict(CUT, freq=500)]})
+        graph = compile_graph(spec, '/unused', dict(DEFAULT_PROTECTION, mains_highpass_hz=60))
+        self.assert_safe(graph, validate_spec(spec))
+        self.assertEqual(chain(graph, 2), ['hp', 'hp', 'protect_main_hp', 'main_left_correction_0', LIMITER])
+        self.assertEqual(chain(graph, 3), ['hp', 'hp', 'protect_main_hp', 'main_right_trim', 'main_right_delay', LIMITER])
+        self.assertEqual(chain(graph, 4), ['lp', 'lp', 'protect_sub_hp', 'sub_1_trim', 'sub_1_delay', 'sub_1_correction_0', LIMITER])
+        self.assertEqual(chain(graph, 5), ['lp', 'lp', 'protect_sub_hp', 'sub_2_trim', 'sub_2_correction_0', 'sub_2_correction_1', LIMITER])
+        filters = graph['filters']
+        self.assertEqual(filters['sub_1_trim']['parameters'], {'gain': -2, 'inverted': True, 'scale': 'dB'})
+        self.assertEqual(filters['sub_2_trim']['parameters'], {'gain': -4, 'inverted': False, 'scale': 'dB'})
+        self.assertEqual(filters['lp']['parameters']['freq'], 70)
+        mono = [row['sources'] for row in graph['mixers']['route']['mapping']][2:]
+        self.assertEqual([[s['channel'] for s in row] for row in mono], [[0, 1], [0, 1]])
+        stereo = compile_graph(dict(DUAL, sub_feed='stereo'), '/unused')
+        self.assert_safe(stereo, DUAL)
+        self.assertEqual([row['sources'] for row in stereo['mixers']['route']['mapping']][2:],
+                         [[{'channel': 0, 'gain': 0}], [{'channel': 1, 'gain': 0}]])
+
+    def test_biamp_crossover_types(self):
+        for kind, qs in (('LR4', [ROOT2, ROOT2]), ('BW2', [ROOT2]), ('BW4', [.5411961, 1.3065630])):
+            spec = dict(BIAMP, crossover={'tweeter_highpass_hz': 2000, 'woofer_lowpass_hz': 1800, 'type': kind},
+                        alignment={'high_left': {'trim_db': -3, 'delay_ms': .2}}, correction={'low_right': [CUT]})
+            graph = compile_graph(spec, '/unused', dict(DEFAULT_PROTECTION, mains_highpass_hz=40))
+            with self.subTest(kind):
+                self.assert_safe(graph, spec)
+                hp, lp = ([f'{name}_{i}' for i in range(len(qs))] for name in ('tweeter_hp', 'woofer_lp'))
+                self.assertEqual(chain(graph, 2), hp + ['high_left_trim', 'high_left_delay', LIMITER])
+                self.assertEqual(chain(graph, 3), hp + [LIMITER])
+                self.assertEqual(chain(graph, 4), lp + ['protect_main_hp', LIMITER])
+                self.assertEqual(chain(graph, 5), lp + ['protect_main_hp', 'low_right_correction_0', LIMITER])
+                for names, shape, freq in ((hp, 'Highpass', 2000), (lp, 'Lowpass', 1800)):
+                    for name, q in zip(names, qs):
+                        parameters = graph['filters'][name]['parameters']
+                        self.assertEqual((parameters['type'], parameters['freq']), (shape, freq))
+                        self.assertAlmostEqual(parameters['q'], q, places=6)
+                self.assertEqual([row['sources'][0]['channel'] for row in graph['mixers']['route']['mapping']], [0, 1, 0, 1])
+        default = compile_graph(BIAMP, '/unused')
+        self.assertEqual((len(chain(default, 2)), default['filters']['woofer_lp_0']['parameters']['freq']), (3, 2000))
+
+    def test_tweeter_floor_is_raised_by_policy_and_never_lowered(self):
+        for crossover in (None, {}, {'woofer_lowpass_hz': 2000}, {'tweeter_highpass_hz': None},
+                          {'tweeter_highpass_hz': TWEETER_HIGHPASS_MIN_HZ - 1}, {'tweeter_highpass_hz': TWEETER_HIGHPASS_MAX_HZ + 1},
+                          {'tweeter_highpass_hz': True}, {'tweeter_highpass_hz': float('nan')},
+                          {'tweeter_highpass_hz': 2000, 'type': 'BW1'}, {'tweeter_highpass_hz': 2000, 'type': []},
+                          {'tweeter_highpass_hz': 2000, 'woofer_lowpass_hz': 399}, {'tweeter_highpass_hz': 2000, 'bypass': True},
+                          {'mains_highpass_hz': 80, 'sub_lowpass_hz': 80}):
+            spec = {k: v for k, v in dict(BIAMP, crossover=crossover).items() if v is not None}
+            with self.subTest(crossover=crossover), self.assertRaises(ValueError): validate_spec(spec)
+        low = dict(BIAMP, crossover={'tweeter_highpass_hz': 800})
+        compile_graph(low, '/unused')
+        raised = dict(DEFAULT_PROTECTION, tweeter_highpass_hz=1500.0)
+        with self.assertRaisesRegex(ValueError, 'policy floor'): compile_graph(low, '/unused', raised)
+        compile_graph(BIAMP, '/unused', raised)
+        compile_graph(SUB, '/unused', raised)  # no effect on layouts without tweeters
+        for floor in (None, 0, 799, 8001, True, float('nan')):
+            with self.subTest(floor=floor), self.assertRaises(ValueError):
+                compile_graph(BIAMP, '/unused', dict(DEFAULT_PROTECTION, tweeter_highpass_hz=floor))
+            policy = audio_tuning.default_tuning(); policy['protection']['tweeter_highpass_hz'] = floor
+            with self.subTest(policy=floor), self.assertRaises(ValueError): audio_tuning.validate_tuning(policy)
+        policy = audio_tuning.default_tuning()
+        self.assertNotIn('tweeter_highpass_hz', audio_tuning.validate_tuning(policy)['protection'])  # old files stay valid
+        policy['protection']['tweeter_highpass_hz'] = 1500
+        self.assertEqual(audio_tuning.validate_tuning(policy)['protection'], raised)
+        self.assertEqual(audio_tuning.TWEETER_HIGHPASS_HZ, (TWEETER_HIGHPASS_MIN_HZ, TWEETER_HIGHPASS_MAX_HZ))
+
+    def test_mains_alignment(self):
+        value = {'left': {'trim_db': -2, 'delay_ms': 1.5}, 'right': {'trim_db': 0, 'delay_ms': 0}}
+        for spec, crossover in ((dict(DEFAULT, mains_alignment=value), []), (dict(SUB, mains_alignment=value), ['hp', 'hp'])):
+            graph = compile_graph(dict(spec, correction={'left': [CUT], 'right': [], 'sub': []}), '/unused')
+            self.assert_safe(graph, spec)
+            self.assertEqual(chain(graph, 2), [*crossover, 'left_trim', 'left_delay', 'left_correction_0', LIMITER])
+            self.assertEqual(chain(graph, 3), [*crossover, 'right_trim', LIMITER])
+            self.assertEqual(graph['filters']['left_delay']['parameters'], {'delay': 1.5, 'unit': 'ms', 'subsample': False})
+        with self.assertRaisesRegex(ValueError, 'mutually exclusive'):
+            validate_spec(dict(SUB, mains_alignment=value, mains_delay_ms=0))
+        for bad in (None, {}, {'left': value['left']}, dict(value, sub=value['left']), dict(value, left={'trim_db': -1}),
+                    dict(value, left={'trim_db': .1, 'delay_ms': 0}), dict(value, left={'trim_db': -25, 'delay_ms': 0}),
+                    dict(value, left={'trim_db': 0, 'delay_ms': 20.1}), dict(value, left={'trim_db': 0, 'delay_ms': -1}),
+                    dict(value, left={'trim_db': 0, 'delay_ms': 0, 'invert': False})):
+            with self.subTest(bad=bad), self.assertRaises(ValueError): validate_spec(dict(DEFAULT, mains_alignment=bad))
+
+    def test_malformed_role_specs_are_refused(self):
+        outputs = DUAL['outputs']
+        cases = [dict(DUAL, schema=1), dict(DUAL, schema=True), dict(DUAL, schema=2.0), dict(DUAL, layout='5.1'), dict(DUAL, layout=['2.2']),
+                 dict(DUAL, layout='2.1'), dict(DUAL, outputs=dict(outputs, sub_2=5)), dict(DUAL, outputs=dict(outputs, sub_2=0)),
+                 dict(DUAL, outputs=dict(outputs, sub_2=13)), dict(DUAL, outputs=dict(outputs, sub_2=True)),
+                 dict(DUAL, outputs=dict(outputs, sub_2=None)), dict(DUAL, outputs=dict(outputs, left=7)),
+                 dict(DUAL, outputs={k: v for k, v in outputs.items() if k != 'sub_2'}), dict(DUAL, outputs=[3, 4, 5, 6]),
+                 dict(DUAL, headroom_db=-5.9), dict(DUAL, headroom_db=None), dict(DUAL, sub_feed='left'),
+                 dict(DUAL, layout='2.1', outputs={'left': 3, 'right': 4, 'sub': 5}, sub_feed='stereo'),
+                 dict(DUAL, mains_delay_ms=1), dict(DUAL, left=3), dict(DUAL, crossover_hz=39),
+                 dict(DUAL, crossover={'tweeter_highpass_hz': 2000}), dict(BIAMP, crossover_hz=80), dict(BIAMP, sub_feed='mono'),
+                 dict(DUAL, alignment={'sub_1': {'trim_db': .1, 'delay_ms': 0}}),
+                 dict(DUAL, alignment={'sub_1': {'trim_db': 0, 'delay_ms': 0, 'invert': 1}}),
+                 dict(DUAL, alignment={'main_left': {'trim_db': 0, 'delay_ms': 0, 'invert': True}}),
+                 dict(DUAL, alignment={'high_left': {'trim_db': 0, 'delay_ms': 0}}),
+                 dict(DUAL, correction={'sub_1': [dict(CUT, gain=.1)]}), dict(DUAL, correction={'sub_1': [CUT], 'sub_left': []}),
+                 dict(DUAL, correction={'sub_2': [dict(CUT, freq=301)]}), dict(DUAL, correction={'sub_2': [CUT] * 7}),
+                 {'layout': '2.0', 'headroom_db': -6, 'outputs': {'left': 3, 'right': 4}, 'crossover_hz': 80},
+                 {'layout': '2.0', 'headroom_db': -6, 'schema': 2}, dict(DEFAULT, layout='2.2'), dict(DEFAULT, layout='2.0', sub=5),
+                 dict(DEFAULT, layout='2.1')]
+        for spec in cases:
+            with self.subTest(spec=spec), self.assertRaises(ValueError): validate_spec(spec)
+
+    def test_public_schema_accepts_every_valid_form(self):
+        for spec in (DEFAULT, SUB, full(), dict(DEFAULT, layout='2.0'), DUAL, BIAMP,
+                     dict(DUAL, sub_feed='stereo', crossover={'mains_highpass_hz': 90, 'sub_lowpass_hz': 70},
+                          alignment={'sub_left': {'trim_db': 0, 'delay_ms': 0, 'invert': True}}, correction={'sub_right': [CUT]}),
+                     dict(BIAMP, crossover={'tweeter_highpass_hz': 900, 'woofer_lowpass_hz': 900, 'type': 'BW4'})):
+            validate_spec(spec)
+            self.assertTrue(matches(CONFIGURATION, spec), spec)
+        for spec in (dict(DUAL, extra=1), dict(BIAMP, crossover={'type': 'LR4'}), dict(BIAMP, crossover={'tweeter_highpass_hz': 799}),
+                     dict(DUAL, alignment={'main_left': {'trim_db': 0, 'delay_ms': 0, 'invert': True}}),
+                     dict(DUAL, correction={'sub_1': [dict(CUT, gain=1)]})):
+            self.assertFalse(matches(CONFIGURATION, spec), spec)
+        self.assertEqual(ROLE_SPEC['required'], ['layout', 'outputs', 'headroom_db'])
+
+    def test_four_output_graphs_need_an_exactly_matching_policy_and_no_role_is_guessed(self):
+        for spec in (DUAL, BIAMP):
+            graph = hardware_graph(compile_graph(spec, '/unused'), ALSA, QUAD_OUTPUTS)
+            self.assertEqual(graph['pipeline'][-1]['channels'], [2, 3, 4, 5])
+            with self.assertRaises(PermissionError): hardware_graph(compile_graph(spec, '/unused'), ALSA, SUB_OUTPUTS)
+            unprotected = compile_graph(spec, '/unused'); unprotected['pipeline'][-1]['channels'].pop()
+            with self.assertRaisesRegex(PermissionError, 'speaker protection'): hardware_graph(unprotected, ALSA, QUAD_OUTPUTS)
+        # Tweeters and woofers swapped relative to the policy order.
+        swapped = dict(BIAMP, outputs={'high_left': 5, 'high_right': 6, 'low_left': 3, 'low_right': 4})
+        with self.assertRaises(PermissionError): hardware_graph(compile_graph(swapped, '/unused'), ALSA, QUAD_OUTPUTS)
+        # A default for four outputs could send bass to tweeters: it must not be playable.
+        with self.assertRaises(PermissionError):
+            hardware_graph(compile_graph(default_configuration(QUAD_OUTPUTS), '/unused'), ALSA, QUAD_OUTPUTS)
+
+    def test_status_and_measurement_understand_roles(self):
+        from garage_audio.audio_measure import measurement_graph
+        for spec, inputs in ((DUAL, [0, 1, 2, 2]), (BIAMP, [0, 1, 0, 1])):
+            corrected = dict(spec, correction={role: [CUT] for role in output_roles(spec)})
+            graph = measurement_graph(corrected, '/unused', bypass_correction=True)
+            self.assertEqual([row['sources'] for row in graph['mixers']['route']['mapping']],
+                             [[{'channel': index, 'gain': 0}] for index in inputs])
+            self.assertFalse([name for name in graph['filters'] if 'correction' in name])
+            self.assertEqual(graph['pipeline'][-1]['names'], [LIMITER])
+        with tempfile.TemporaryDirectory() as root:
+            worker = Worker(root, Path(root) / 'evidence')
+            try:
+                worker.configurations.state['configuration'] = validate_spec(DUAL)
+                self.assertEqual(audio_public._status(worker.status())['outputs'], [3, 4, 5, 6])
+                worker.configurations.state['configuration'] = validate_spec(BIAMP)
+                with self.assertRaisesRegex(ValueError, 'no sub is routed'):
+                    with patch.object(worker, 'network_valid', return_value=True):
+                        worker.measurements.start([{'kind': 'tone', 'start_s': 0, 'f1': 50, 'f2': None, 'seconds': 1,
+                                                    'level_dbfs': -30, 'channels': [2]}], False)
+            finally:
+                worker.closed.set(); worker.halt('test_exit')
 
 
 class HardwareGraphTests(unittest.TestCase):
@@ -313,8 +535,8 @@ class WorkerPolicyTests(unittest.TestCase):
     def start(self, worker):
         """Runs start_owned up to the (patched) device lease; returns the admitted graph or the error."""
         seen = {}
-        def admit(graph, alsa, outputs):
-            seen['graph'] = copy.deepcopy(hardware_graph(graph, alsa, outputs))
+        def admit(graph, alsa, outputs, policy=None):
+            seen['graph'] = copy.deepcopy(hardware_graph(graph, alsa, outputs, policy=policy))
             return seen['graph']
         with patch.object(worker, 'network_valid', return_value=True), \
              patch('garage_audio.audio_device.hardware_graph', side_effect=admit), \
@@ -408,7 +630,9 @@ class RenderCheckTests(unittest.TestCase):
             output = Path(root) / 'out.f32'
             for name, graph in (('stereo', compile_graph(DEFAULT, output)), ('sub', compile_graph(SUB, output)),
                                 ('full', compile_graph(full(), output, protection)),
-                                ('line+limiter', with_limiter(line_graph(output)))):
+                                ('line+limiter', with_limiter(line_graph(output))),
+                                ('dual', compile_graph(dict(DUAL, alignment={'sub_2': {'trim_db': -2, 'delay_ms': 3, 'invert': True}}), output)),
+                                ('bi-amp', compile_graph(dict(BIAMP, crossover={'tweeter_highpass_hz': 2000, 'type': 'BW4'}), output))):
                 with self.subTest(name):
                     self.check(graph)
 

@@ -17,13 +17,17 @@ Tested with scripted loopback servers only, not with a real model or real speake
 | `openai_compatible` (Ollama, vLLM, LM Studio) | `GARAGE_AGENT_BASE_URL` and `GARAGE_AGENT_MODEL` | none |
 
 Set the variables in `.env`, or put the key alone in `agent-token` (mode 600, owned by the
-dashboard user) in `GARAGE_DASHBOARD_AUTH_DIR`. Then recreate the dashboard container.
+dashboard user) in `GARAGE_DASHBOARD_AUTH_DIR`. `compose.dashboard.yaml` passes them all to the
+container. Then recreate it. On the owner-managed stack the variables belong in the frozen
+environment file that `audio-boot.json` names; a new hash there needs an owner restart.
 
 - `GARAGE_AGENT_API_KEY` or `GARAGE_AGENT_TOKEN_FILE` holds a key for whichever provider is
   chosen, and wins over the two vendor variables.
 - `GARAGE_AGENT_PROVIDER` overrides the detection. Without it a base URL selects
   `openai_compatible`, and vendor keys are then never sent to that server. Otherwise the
   provider that has a key is used; with both keys, the one saved in Setup, else Anthropic.
+- `garage-audio doctor` checks these variables where it runs. It never reads a key file and does
+  not contact the provider.
 - A server on a private address works without a key. A public one needs a key and HTTPS.
 - Setup can save provider, model, steps and wait time. The environment wins over it.
 - The model must support tool calls. The prompt and tool list are long, so give a local model

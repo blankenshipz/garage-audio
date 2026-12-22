@@ -39,12 +39,11 @@ as a generic sound-card autodetector.
    the project's demonstrated route; qualify a different provider before relying on it.
 5. **Prepare your DSP configuration.** Inspect the active routing and headroom;
    prepare a stereo or 2.1 proposal, review its diff and validation, and retain
-   the previous configuration. Applying it to hardware is off by default. It needs the
-   root-owned tuning policy switch and, for each proposal, a human approval record
-   written with `sudo scripts/approve-audio-change apply <proposal id>`. The agent's
-   account must have no `sudo` and no Docker access, or that approval means nothing.
-   An applied change is a trial that reverts by itself unless confirmed, and it stops
-   playback: press Play again. Corrections are cut-only (no boost). See
+   the previous configuration. An agent can apply it directly unless the
+   root-owned tuning policy says `hardware_apply: false`. If you want a human approval
+   record and a self-reverting trial for each change, set `require_approval: true` on the
+   ops server; the agent's account must then have no `sudo` and no Docker access. A change
+   stops playback: press Play again. Corrections are cut-only (no boost). See
    [how a change reaches the speakers](measure-improve-verify.md#how-a-change-reaches-the-speakers).
 6. **Measure before correcting.** Create a room/listening plan, import measurements,
    analyze and propose conservative cuts. Only call a change an improvement after
@@ -91,8 +90,8 @@ For the commissioned Spotify Connect path, the listening experience is:
 
 Ordinary listening needs no daily terminal command, Music Assistant session button or
 approval. Provider onboarding is a one-time setup concern. The short-lived approvals
-(`sudo scripts/approve-audio-change ...`) are needed only while an agent measures or
-applies a correction; they are separate from normal playback. The 4-hour limit on one
+(`sudo scripts/approve-audio-change ...`) exist only with `require_approval: true` on the ops
+server; they are separate from normal playback. The 4-hour limit on one
 playback session is unchanged by any of this.
 
 For the reference fixed-level stereo setup, the amplifier knob is the primary

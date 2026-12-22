@@ -46,6 +46,9 @@ def plan(ctx, action='auto', force=False):
                'the DHCP-outage mode, so later lease failures fall back to the bounded retries and can end in a '
                'stopped owner.')
         (notes if force else reasons).append(msg)
+    if state == 'waiting_for_device':
+        notes.append('The owner is waiting for the audio device, which is unplugged or switched off. It resumes by itself '
+                     'within 300 s once the device is back; a restart only helps, to resume at once, after that.')
     if state == 'starting':
         msg = 'A generation is being created or admitted right now; a restart would interrupt it.'
         (notes if force else reasons).append(msg)

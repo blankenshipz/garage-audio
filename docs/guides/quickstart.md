@@ -15,6 +15,35 @@ except where a step says so explicitly.
 Placeholders used below: `192.0.2.10` (your audio host's LAN address), `<user>@<audio-host>`
 (an SSH target), `/srv/garage-audio` (an install root), `<SERIAL>` (a USB serial number).
 
+## First run on a new host
+
+From a checkout, as an ordinary user, with Python 3.13 or newer:
+
+```sh
+scripts/install.sh --dry-run            # 1. see what would be written
+scripts/install.sh --venv .venv         # 2. install the command, write candidates, check the host
+.venv/bin/garage-audio doctor --phase preinstall   # 3. again, after each fix
+.venv/bin/garage-audio status           # how far this host is
+```
+
+Step 2 asks for the install root, network interface and LAN address (Enter keeps the
+default), writes candidates to `./garage-audio-setup`, and installs nothing in `/etc`. It
+exits with status 1 if a check failed, for example because Docker is missing; the candidates
+are written anyway. Follow each `fix:` line, then read `garage-audio-setup/NEXT-STEPS.md`.
+The rest is [path 3](#path-3-the-full-audio-stack-is-a-porting-job).
+
+**No DAC yet? Start with the dashboard.** It uses no sound device:
+
+```sh
+.venv/bin/garage-audio init --dashboard-only --lan-ip 192.0.2.10   # use this host's real address
+```
+
+This writes `dashboard.env` and prints the commands that build and start the dashboard. You
+run them yourself; they need Docker and have not been tried yet. Attach the DAC when you
+want sound.
+
+All commands and options: [the `garage-audio` command](cli.md).
+
 ## Path 1: look, don't touch
 
 **Prerequisites:** `git`, Python 3.13 or newer (`requires-python = ">=3.13"` in
@@ -46,14 +75,14 @@ Each prints a standard `unittest` summary ending in `OK`. When this page was wri
 
 | File | Result |
 |---|---|
-| `tests/audio_recovery.py` | 47 tests, OK |
+| `tests/audio_recovery.py` | 79 tests, OK |
 | `tests/audio_transport_socket.py` | 6 tests, OK |
 | `tests/audio_capture_failure.py` | 6 tests, OK (1 skipped) |
-| `tests/audio_guard_heartbeat.py` | 144 tests, OK |
+| `tests/audio_guard_heartbeat.py` | 145 tests, OK |
 | `tests/ops_mcp_tools.py` | 15 tests, OK |
 | `tests/ops_mcp_config.py` | 16 tests, OK |
 | `tests/ops_mcp_safety.py` | 36 tests, OK |
-| `tests/ops_mcp_recovery.py` | 9 tests, OK |
+| `tests/ops_mcp_recovery.py` | 12 tests, OK |
 
 `python3 scripts/run-synthetic-tests` runs these eight and the other standard-library files
 (`--list` names them)
@@ -71,18 +100,18 @@ Counts will change as tests are added. `audio_transport_socket.py` runs
 node --test web/tests/*.test.js
 ```
 
-Expected: `pass 84`, `fail 0` (observed with Node 24; CI runs the same command on Node 22).
+Expected: `pass 128`, `fail 0`, `skipped 8` (observed with Node 24; CI runs the same command on Node 22).
 `npm test` inside `web/` runs the same thing.
 
 ### Do not run the whole `tests/` directory blindly
 
-`tests/` holds 131 Python files and 7 Playwright `.cjs` files. They are not one suite:
+`tests/` holds 140 Python files and 7 Playwright `.cjs` files. They are not one suite:
 
 | Kind | Examples | What it needs |
 |---|---|---|
-| Standard library only | the eight files above; `ops_mcp_health.py`, `ops_mcp_dsp.py`, `ops_mcp_music.py`, `ops_mcp_room.py`, `audio_device_identity.py`, `host_config_pins.py`, `audio_tuning.py`, `audio_config_protection.py`, `audio_config_hardware_apply.py`, `ops_mcp_worker.py`, `unified_mcp.py` (its MCP SDK part is skipped without the SDK), `capability_registry.py`, `agent_harness.py`, `agent_runtime.py`, `measurement_stimulus.py`, `audio_measure.py`, `dashboard_packaging.py` | Python 3.13 |
+| Standard library only | the eight files above; `ops_mcp_health.py`, `ops_mcp_dsp.py`, `ops_mcp_music.py`, `ops_mcp_room.py`, `audio_device_identity.py`, `audio_device_policy.py`, `hardware_profiles.py`, `host_config_pins.py`, `audio_tuning.py`, `audio_config_protection.py`, `audio_config_hardware_apply.py`, `dsp_model.py`, `dsp_topologies.py`, `ops_mcp_worker.py`, `unified_mcp.py` (its MCP SDK part is skipped without the SDK), `capability_registry.py`, `agent_harness.py`, `agent_runtime.py`, `measurement_stimulus.py`, `audio_measure.py`, `ops_mcp_measure_metrics.py`, `dashboard_packaging.py`, `cli_doctor.py`, `cli_init.py` | Python 3.13 |
 | Needs the pinned dependencies | `application.py`, `remote_mcp.py`, `remote_oauth.py`, `mcp_client.py`, most `measurement_*.py` and `room_*.py` | `pip install -r requirements.lock` (see path 2). Not run while writing this page |
-| Needs `numpy` | `ops_mcp_measure_engine.py`, `ops_mcp_measure_safety.py`, `ops_mcp_measure_session.py`, `ops_mcp_measure_calibration.py`, `test_active_control.py` | The `measurement` extra. These passed here with a newer numpy than the pinned 2.2.6 |
+| Needs `numpy` | `ops_mcp_measure_engine.py`, `ops_mcp_measure_metrics.py` (listed above too; most of it is skipped without `numpy`), `ops_mcp_measure_safety.py`, `ops_mcp_measure_session.py`, `ops_mcp_measure_calibration.py`, `test_active_control.py` | The `measurement` extra. These passed here with a newer numpy than the pinned 2.2.6 |
 | Needs a CamillaDSP binary, Docker, or root | `measurement_camilla.py`, `audio_config_render.py`, `spotify_socket_guard.py`, `policy_namespace.py`, `run_audio_container_file.py`, `audio_container_journey.py` | Varies. Classified by reading, not by running |
 | **Live checks against a real audio host** | `audio_network.py`, `run_spotify_protocol.py`, `audio_receiver_metadata.py`, `connect_installed_readback.py`, `spotify_socket_soloist.py`, the seven `*.cjs` browser tests | See below |
 
@@ -98,7 +127,8 @@ reviewed for this page; do not run them on a machine you care about without read
 `python3 -m unittest discover -s tests -p '*.py'` is therefore **not** recommended.
 
 CI runs only the `scripts/run-synthetic-tests` list, the web tests and, with the pinned
-dependencies, the four `ops_mcp_measure_*.py` files, `ops_mcp_http.py` and `unified_mcp.py`.
+dependencies, the five `ops_mcp_measure_*.py` files, `ops_mcp_http.py`, `unified_mcp.py` and
+`capability_registry.py`.
 Everything else in `tests/` is not run in CI.
 
 ### Read the recovery status command
@@ -286,7 +316,24 @@ opens no audio device and does not start the stack.
 To run the dashboard you also need a private token file and state directories; see
 [dashboard.md](../dashboard.md). `scripts/dashboard-stage --deploy` creates the token on the
 remote host if it is missing, but that script is the author's release tool and connects
-over SSH. A standalone "run the dashboard locally" procedure has not been written or tested.
+over SSH. For a dashboard on its own, without a DAC, run:
+
+```sh
+scripts/install.sh --dashboard-only --lan-ip 192.0.2.10   # use this host's real address
+```
+
+It writes `garage-audio-setup/dashboard.env` and prints the commands that build the image,
+create the token and start only the dashboard service. It runs none of them. The printed
+Docker commands have not been tried yet.
+
+### Generate configuration candidates
+
+`scripts/install.sh` needs only Python 3.13. It writes candidates for the boot
+configuration and the environment file into `./garage-audio-setup`, then checks the host. It
+uses no root, installs nothing in `/etc` and starts nothing; no DAC is needed. Try it with
+`--dry-run` first, and see `scripts/install.sh --help` for the options. Then follow
+`NEXT-STEPS.md` in that directory. `--venv DIR` also installs the `garage-audio` command
+there. `garage-audio status` shows how far the host is. See [the `garage-audio` command](cli.md).
 
 ### If you intend to port it
 

@@ -318,7 +318,8 @@ def _build():
              'every level.'),
         live(CONTROL, 'audio_mute_set', 'Mute or unmute without stopping playback.',
              obj({'muted': BOOL}, ('muted',))),
-        live(TUNE, 'audio_sub_trim_set', 'Set the subwoofer level relative to the main speakers (0 dB = no trim).',
+        live(TUNE, 'audio_sub_trim_set', 'Set the subwoofer level trim (0 dB = no trim). Two subwoofers '
+             'move together.',
              obj({'trim_db': _number('sub_trim_db')}, ('trim_db',)),
              safety=f"{_span('sub_trim_db', 'dB')}, cut-only. {APPLY_NOTE}"),
         live(TUNE, 'audio_crossover_set', 'Set the crossover between main speakers and subwoofer. Give '
@@ -437,7 +438,8 @@ def _build():
                'service.', obj({'source': _text(140), 'lines': _range(1, 2000, 'integer'), 'since': _text(40),
                                 'errors_only': BOOL}), aliases=('get_recent_logs',)),
         system(READ, 'recovery_status', 'Recovery state of the audio stack. In waiting_for_dhcp the stack is waiting '
-               'for the router and retries by itself: do not restart it.'),
+               'for the router and retries by itself: do not restart it. In waiting_for_device the '
+               'sound device is unplugged or off: ask the user to switch it on; the stack then resumes by itself.'),
         system(ADMIN, 'recovery_run', 'Start or restart the audio stack through its owner service. Refused while it '
                'is already recovering by itself (backoff, waiting_for_dhcp, starting) unless force is true.',
                obj({'action': RECOVERY_ACTION, 'force': BOOL}), aliases=('recover_audio_stack',),

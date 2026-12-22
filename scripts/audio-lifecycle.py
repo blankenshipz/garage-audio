@@ -45,7 +45,7 @@ def generation(config,stop,root,ready=None,failed=None):
    if worker['Config']['Cmd']!=['--mode','hardware'] or host['Privileged'] or host.get('CapAdd'):
     raise PermissionError('explicit unprivileged hardware binding required')
    if len(host['Devices'])!=2 or any(m['Destination'].startswith('/qualification') for m in mounts):
-    raise PermissionError('exact two UMC nodes and no qualification mounts required')
+    raise PermissionError('exact two device nodes and no qualification mounts required')
   def diagnostic():
    # Metadata only, not microphone/diagnostic recording. Bound thread to generation.
    while not diagnostic_stop.is_set():
@@ -147,7 +147,7 @@ def generation(config,stop,root,ready=None,failed=None):
   # A driver subprocess timeout (guard alive, nothing classified/revoked) is recorded write-once here,
   # BEFORE the teardown below; verify_closed then proves the stop or the retry is refused.
   result=classify_failure(error,receipt,c)
-  if failed:failed(error)  # the Supervisor keeps only whether the carrier found no DHCP lease
+  if failed:failed(error)  # the Supervisor keeps only the outage kind: no DHCP lease, or the audio device absent
   atomic(receipt/'driver-failure.json',{'class':type(error).__name__,'errno':getattr(error,'errno',None),'time':time.monotonic(),'recovery':result,'guard_exit':c.guard.poll() if c.guard else None,'guard_failure':guard_classification(receipt)})
  finally:
   # Any cleanup failure propagates, preventing Supervisor from making a new generation.
@@ -176,8 +176,9 @@ def main():
   supervisor=Supervisor(root,stop)
   result=supervisor.run(lambda:generation(load_config(),stop,root,supervisor.ready,supervisor.failed))
   # Only exhausted pre-admission (carrier/DHCP/Docker not ready) is EX_TEMPFAIL, which
-  # the unit's RestartForceExitStatus retries; every other failure stays manual. The DHCP-outage
-  # mode never exhausts: it ends only by stop, a lease, or a result that follows these rules.
+  # the unit's RestartForceExitStatus retries; every other failure stays manual. The outage modes
+  # (no DHCP lease, device absent) never exhaust: they end only by stop, by the lease or device
+  # returning, or by a result that follows these rules.
   if result!='stopped':raise SystemExit(EX_TEMPFAIL if supervisor.last=='preadmission' else 1)
  finally:os.close(lock)
 

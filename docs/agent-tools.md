@@ -54,4 +54,19 @@ any text arguments.
 It has no access to the service manager, so `recovery_run` and `logs_read` answer
 `host_service_required`. PipeWire is private to the audio container; `pipewire_status` reports
 what the device worker sees. In `waiting_for_dhcp` the stack retries by itself, and
-`recovery_run` refuses to restart it.
+`recovery_run` refuses to restart it. In `waiting_for_device` the audio interface is unplugged
+or off; switch it on and the stack resumes by itself.
+
+## Speaker layouts
+
+The DSP tools edit whatever layout is active, in both forms of
+[audio configuration](audio-configuration.md). `left` and `right` address every speaker on that
+side, and two subs move together. A preset goes through `garage_audio/dsp_model.py`: what the
+device cannot reproduce is refused by field, and headroom, outputs and layout stay as they are.
+
+No tool changes the layout, the outputs or a bi-amp tweeter high-pass. `2.2` and `bi-amp` run in
+FILE mode only. `dsp_status` gives a `reset_reason` when the worker had to set a saved
+configuration aside.
+Measured corrections (`room_correction_apply`, `calibration_apply`) are written for
+`left`/`right`/`sub`. On a role-based `2.0`, `2.2` or `bi-amp` configuration the worker refuses
+them; on `2.1` they apply, and `dsp_revert` undoes them.

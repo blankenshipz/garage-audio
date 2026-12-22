@@ -8,7 +8,7 @@ from pathlib import Path
 from .audio_boot_wait import network_valid
 
 def main():
-    from .audio_device import DeviceLease,hardware_graph,with_limiter
+    from .audio_device import DeviceLease,hardware_graph,load_policy,with_limiter
     from .audio_container import line_graph
     from camilladsp import CamillaClient
     import yaml
@@ -17,7 +17,10 @@ def main():
     root=Path('/evidence');root.mkdir(exist_ok=True)
     lease=DeviceLease();dsp=None;stop=threading.Event();phase='config'
     try:
-        graph=hardware_graph(with_limiter(line_graph('/not-used-provider-pcm')),lease.verify())
+        # Mains only, whether or not the policy also routes a sub.
+        policy=load_policy(lease.policy);outputs=policy['outputs'][:2]
+        graph=line_graph('/not-used-provider-pcm',policy['capabilities']['channels'],outputs)
+        graph=hardware_graph(with_limiter(graph),lease.verify(),outputs,policy=dict(policy,outputs=outputs))
         path=root/'zero-preflight.yaml';path.write_text(yaml.safe_dump(graph))
         env=dict(os.environ,GARAGE_AUDIO_PARENT_PID=str(os.getpid()),LD_LIBRARY_PATH='/opt/garage-audio/dsp/lib')
         phase='dsp_spawn'
@@ -51,7 +54,7 @@ def main():
                 if not network_valid(authority,generation) or not client.volume.main_mute() or client.volume.main_volume()!=-60:
                     raise PermissionError('stable zero preflight lifetime/mute readback lost')
                 observed={'sound_authority':False,'synthetic_zero_input':True,'muted':True,'volume_db':-60,
-                          'output_gain_db':-6,'out3_4_only':True,'unused_outputs_zero':True,'device_identity_verified':True,
+                          'output_gain_db':-6,'out3_4_only':outputs==[3,4],'outputs':outputs,'unused_outputs_zero':True,'device_identity_verified':True,
                           'network_generation':generation,'physical_silence_verified':False}
                 break
             except PermissionError:raise

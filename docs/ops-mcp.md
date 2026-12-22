@@ -145,8 +145,8 @@ The worker compiles the graph itself and accepts only what `audio_config` allows
   before it reaches the worker, and `room_propose_peq` forces `max_boost_db` to 0.
 * **Sub on output 5.** With the device policy's `outputs: [3, 4, 5]` the layout is
   `powered-sub-2.1`: optional `crossover` (default LR4 at 80 Hz), `sub_alignment`
-  (`trim_db`, `delay_ms`, `invert`; all three keys) and one common `mains_delay_ms`.
-  These keys are refused without a routed sub.
+  (`trim_db`, `delay_ms`, `invert`; all three keys). These keys are refused without a
+  routed sub. `mains_alignment` sets `trim_db` and `delay_ms` per main, with or without one.
 * **Protection** comes from the root policy (`protection.limiter_db`, `soft_clip`,
   `mains_highpass_hz`, `sub_highpass_hz`) and cannot be changed by a proposal.
   The limiter is the last stage on every routed output. **It is a clipper** (a hard or
@@ -439,6 +439,7 @@ defaults to `auto`, which means restart if the unit is active, otherwise start.
 | `starting`, or unit activating/deactivating/reloading | refused unless `force=true` |
 | `backoff` | refused unless `force=true`. The supervisor is already retrying, and a restart resets its bounded retry accounting |
 | `waiting_for_dhcp` | refused unless `force=true`. The supervisor has no DHCP lease (check the router/DHCP server) and retries by itself without a count limit; a restart leaves the DHCP-outage mode, so later lease failures fall back to the bounded retries |
+| `waiting_for_device` | allowed. The audio interface is unplugged or off; the supervisor resumes by itself within 300 s once it is back, and a restart only makes that immediate |
 | `terminal` / `exhausted` | refused unless `force=true`. The supervisor stopped retrying on purpose; the refusal includes the recorded explanation and guidance. Find and fix the cause first, then use `force=true` |
 | unknown / unavailable | allowed. The service-manager state is the only evidence |
 

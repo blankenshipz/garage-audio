@@ -57,6 +57,7 @@ PROMPTS = {
             '1. Call diagnose and read its findings and next_steps.\n'
             '2. If the owner state is backoff, wait: the supervisor retries by itself. If waiting_for_dhcp, also wait: '
             'the owner retries by itself until it gets a lease; check the router/DHCP server and do not restart. '
+            'If waiting_for_device, ask the operator to switch the audio interface on and check its cable. '
             'If terminal or exhausted, read '
             'get_recent_logs (errors_only=true) for the owner and explain the cause before any restart (a restart '
             'there needs force=true and should follow a fix).\n'

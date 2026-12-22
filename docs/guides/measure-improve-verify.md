@@ -5,10 +5,10 @@ room measurement and correction through the **dashboard application and its MCP 
 
 > **Status.** The software paths (room and profile records, REW text import, analysis,
 > cut-only proposals, correction prepare/apply/rollback/verify) are implemented and
-> exercised by local tests and file renders. They are **not acoustic proof**. Applying a
-> configuration to real hardware is off by default: it needs the root-owned tuning policy
-> switch and a root-written approval record for the exact proposal (see
-> [audio-configuration.md](../audio-configuration.md#hardware-apply)); no qualified live microphone
+> exercised by local tests and file renders. They are **not acoustic proof**. Agents apply
+> changes directly, inside the fixed limits; the approval records and trials on this page
+> apply only with `require_approval: true` on the ops server (see
+> [ops MCP](../ops-mcp.md#human-approval)). No qualified live microphone
 > is established, and no capture → correction → remeasurement improvement is claimed.
 
 The ops MCP server has its own, separate measurement and correction tools. Those are
@@ -29,21 +29,23 @@ agent -> ops MCP (host) -> dashboard (loopback) -> device worker
 
 CamillaDSP's websocket is not used on the Docker stack and must not be published.
 
-* **Approval.** The worker acts only when the root-owned tuning policy
-  (`/etc/garage-audio/tuning/tuning.json`) allows it **and** a root-written record
-  exists: `sudo scripts/approve-audio-change measure` for a measurement session,
+* **Owner policy.** `hardware_apply: false` or `measurement: false` in the root-owned tuning
+  policy (`/etc/garage-audio/tuning/tuning.json`) switches direct changes or measurements off.
+  Without that file they are allowed.
+* **Approval (only with `require_approval`).** The policy must then allow the action **and** a
+  root-written record must exist: `sudo scripts/approve-audio-change measure` for a measurement session,
   `sudo scripts/approve-audio-change apply <proposal id>` for one apply. A human runs
   these on the audio host from the root-owned release copy. The agent cannot write the
   records, and no tool argument, browser button or chat reply counts. Compare the
   proposal id with the dashboard's **Tuning** panel before approving.
-* **Trial and automatic revert.** An applied configuration is a trial (`confirm_seconds`,
+* **Trial and automatic revert (only with `require_approval`).** An applied configuration is a trial (`confirm_seconds`,
   default 900). Confirm keeps it; revert, or doing nothing until the deadline, returns to
   the previous configuration. **Confirm is not an approval** and can be sent by the
   agent. **Apply, revert and expiry all stop playback: press Play again.**
 * **Limits.** Correction is cut-only: at most 6 filters per channel, −12 to 0 dB, no
   boost. The sub is on output 5 when the device policy routes `[3, 4, 5]`, with the
   `crossover` (default LR4 at 80 Hz), `sub_alignment` (`trim_db`, `delay_ms`, `invert`)
-  and `mains_delay_ms` keys. Protection (`limiter_db`, `soft_clip`, `mains_highpass_hz`,
+  and `mains_alignment` (`left`, `right`) keys. Protection (`limiter_db`, `soft_clip`, `mains_highpass_hz`,
   `sub_highpass_hz`) comes from the root policy. The limiter is a clipper, not a
   look-ahead limiter; it does not replace sensible amplifier gain.
 * **Microphone.** For a USB calibrated mic install both calibration files (0° and 90°)
@@ -65,17 +67,15 @@ Rather than asking an agent to "fix the bass" from that description alone:
    sample rate and calibration provenance. Inspect the same curves in the dashboard.
    Automated capture through the dashboard's measurement jobs is only an option when the
    server reports hardware readiness. The ops MCP server can run sweeps through the
-   device worker once a human wrote a `measure` approval record on the host.
+   device worker.
 3. **Review a correction, not a promise.** Ask for an analysis of the imported peaks
    and conservative cut-only EQ. Inspect the proposed filters and electrical preview.
    Do not boost a null or infer delay from data with unknown timing. A useful result
    may be "leave this unchanged" rather than inventing an improvement.
 4. **Prepare and apply only where supported.** Have the agent show the exact prepared
    correction, current configuration and rollback path. It must report missing
-   authority rather than treating your chat reply as a sound grant. A file-only apply
-   acceptance does not authorize applying to your speakers; a hardware apply needs the
-   policy switch and your root-written approval for that exact proposal, and never
-   starts playback.
+   authority rather than treating your chat reply as a sound grant. A hardware apply stops
+   playback and never starts it; `dsp_revert` undoes it.
 5. **Remeasure and decide.** After an authorized physical change, acquire matching
    new measurements and compare them using the verification workflow. Keep the change
    only on actual evidence; otherwise use the supported, freshly validated rollback.

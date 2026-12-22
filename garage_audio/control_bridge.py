@@ -23,7 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from . import audio_config, ma_enrollment, measurement_stimulus
+from . import audio_config, dsp_model, ma_enrollment, measurement_stimulus
 from .audio_recovery import collect_status
 from .capability_registry import (ACCESS_LEVELS, BOUNDS, BRIDGE, CATEGORIES, CHANNELS, OPERATION, PLAY_CAP_SECONDS,
                                   READ, REGISTRY, CapabilityError)
@@ -352,22 +352,24 @@ class ControlBridge:
         if state.get('trial'):
             raise CapabilityError('trial_pending', 'An earlier change is still on trial', [WORKER_HINTS['trial_pending']],
                                   seconds_remaining=state['trial'].get('seconds_remaining'))
-        if set(audio_config.DEFAULT) - set(state['configuration']):
-            raise CapabilityError('layout_not_supported', 'This tool cannot edit the active speaker layout yet',
-                                  ['Read dsp_status; change this layout with its own tools'])
-        return copy.deepcopy(state['configuration'])
+        try:
+            # The worker applies its device's own channel count; here only the form matters.
+            return audio_config.validate_spec(state['configuration'], audio_config.MAX_CHANNELS)
+        except (ValueError, KeyError, TypeError):
+            raise CapabilityError('layout_not_supported', 'This tool cannot edit the active speaker layout',
+                                  ['Read dsp_status; the dashboard and the audio worker may be different versions']) from None
 
     def _change(self, mutate):
         """Read the accepted configuration, change it, and make it the accepted one."""
         with self.dsp_lock:
             state = self._dsp_state()
             spec = self._editable(state)
-            spec = mutate(spec) or spec  # edits in place, or returns a new one
+            spec = mutate(spec, state.get('protection')) or spec  # edits in place, or returns a new one
             return self._apply(state, spec)
 
     def _apply(self, state, spec):
         try:
-            spec = audio_config.validate_spec(spec)
+            spec = audio_config.validate_spec(spec, audio_config.MAX_CHANNELS)
         except ValueError as error:
             raise CapabilityError('outside_safe_limits', f'The resulting configuration is not allowed: {error}',
                                   ['Keep every value inside the limits in system_capabilities']) from None
@@ -394,14 +396,21 @@ class ControlBridge:
 
     @staticmethod
     def _require_sub(spec):
-        if spec.get('sub') is None:
+        if not dsp_model.speakers(spec, 'sub'):
             raise CapabilityError('no_sub_routed', WORKER_HINTS['no_sub_routed'],
                                   ['A subwoofer setting needs a layout with a routed subwoofer'])
 
     def do_audio_sub_trim_set(self, trim_db):
-        def mutate(spec):
+        def mutate(spec, _protection):
             self._require_sub(spec)
-            spec['sub_alignment'] = {'delay_ms': 0, 'invert': False, **spec.get('sub_alignment', {}), 'trim_db': trim_db}
+            current, subs = dsp_model.alignment_of(spec), dsp_model.speakers(spec, 'sub')
+            loudest = max(current[role]['trim_db'] for role in subs)
+            for role in subs:  # two subs move together: a level difference between them is kept
+                value = {**current[role], 'trim_db': round(trim_db + current[role]['trim_db'] - loudest, 6)}
+                if 'outputs' in spec:
+                    spec.setdefault('alignment', {})[role] = value
+                else:
+                    spec['sub_alignment'] = value
         return self._change(mutate)
 
     def do_audio_crossover_set(self, frequency_hz=None, **corners):
@@ -409,13 +418,14 @@ class ControlBridge:
             raise CapabilityError('invalid_arguments', 'Give frequency_hz, or the split corners, not both',
                                   ['Use frequency_hz alone for one shared corner'])
 
-        def mutate(spec):
-            self._require_sub(spec)
+        def mutate(spec, _protection):
+            self._require_sub(spec)  # so a bi-amp tweeter high-pass is out of reach of this tool
             if frequency_hz is not None:
                 spec['crossover_hz'] = frequency_hz
                 spec.pop('crossover', None)
             else:
-                shared = {key: spec['crossover_hz'] for key in audio_config.CROSSOVER_LIMITS}
+                corner = spec.get('crossover_hz', audio_config.DEFAULT['crossover_hz'])
+                shared = dict.fromkeys(audio_config.CROSSOVER_LIMITS, corner)
                 spec['crossover'] = {**shared, **spec.get('crossover', {}), **corners}
         return self._change(mutate)
 
@@ -425,11 +435,15 @@ class ControlBridge:
                 raise CapabilityError('out_of_range', f'sub[{index}].freq: must be <= {SUB_MAX_HZ}',
                                       ['Subwoofer filters stay at or below 300 Hz'], maximum=SUB_MAX_HZ)
 
-        def mutate(spec):
+        def mutate(spec, protection):
             if channels.get('sub'):
                 self._require_sub(spec)
-            correction = {**{c: [] for c in CHANNELS}, **spec.get('correction', {}), **copy.deepcopy(channels)}
-            spec['correction'] = correction
+            for channel, filters in channels.items():
+                if filters or dsp_model.speakers(spec, channel):  # nothing to clear on a sub that is not there
+                    spec = self._convert(dsp_model.peq_to_worker_spec(channel, filters, spec, protection),
+                                         'outside_safe_limits', 'The resulting configuration is not allowed: ',
+                                         'Keep every value inside the limits in system_capabilities')
+            return spec
         return self._change(mutate)
 
     def do_dsp_eq_set(self, channel, filters):
@@ -447,7 +461,7 @@ class ControlBridge:
         elif hardware and policy != 'absent' and state.get('hardware_apply_available') is False:
             blocked = WORKER_HINTS['hardware_apply_disabled']
         return {**{k: state.get(k) for k in ('revision', 'configuration', 'previous', 'loaded', 'runtime_state',
-                                            'protection', 'trial', 'binding', 'tuning_policy_status')},
+                                            'protection', 'trial', 'binding', 'tuning_policy_status', 'reset_reason')},
                 'direct_changes': {'available': blocked is None, 'blocked_by': blocked},
                 'limits': {k: list(v) for k, v in BOUNDS.items()}, 'physically_verified': False}
 
@@ -481,48 +495,25 @@ class ControlBridge:
 
     # ---- presets -----------------------------------------------------------------------
     @staticmethod
-    def _preset_spec(profile, spec):
-        """A stored profile on the active routing. CapabilityError lists what cannot be reproduced."""
-        left, right, sub = (profile['channels'][c] for c in CHANNELS)
-        eq = audio_config.EQ_LIMITS
-        problems = []
-        if any(c['mute'] for c in (left, right, sub)):
-            problems.append('a muted channel')
-        if left['invert'] or right['invert']:
-            problems.append('inverted main speakers')
-        if left['gain'] != right['gain'] or left['delay_ms'] != right['delay_ms']:
-            problems.append('different gain or delay for left and right')
-        limit = audio_config.ALIGNMENT_LIMITS
-        routed = spec['sub'] is not None
-        trim = sub['gain'] + profile['sub_trim'] - left['gain']
-        if routed:
-            if not limit['trim_db'][0] <= trim <= limit['trim_db'][1]:
-                problems.append(f'subwoofer level {trim:g} dB relative to the mains (allowed -24 to 0)')
-            if max(sub['delay_ms'], left['delay_ms']) > limit['delay_ms'][1]:
-                problems.append('a delay above 20 ms')
-        elif sub['peq'] or sub['invert'] or sub['delay_ms'] or left['delay_ms'] or trim:
-            problems.append('subwoofer or delay settings while no subwoofer is routed')
-        if -6 + left['gain'] < -60:
-            problems.append('main speaker gain below -54 dB')
-        if not profile['peq_bypass']:
-            for name in CHANNELS:
-                filters = profile['channels'][name]['peq']
-                if len(filters) > eq['max_filters']:
-                    problems.append(f"more than {eq['max_filters']} filters on {name}")
-                top = eq['sub_freq_max'] if name == 'sub' else eq['freq'][1]
-                if any(not (eq['freq'][0] <= f['freq'] <= top and eq['q'][0] <= f['q'] <= eq['q'][1]
-                            and eq['gain'][0] <= f['gain'] <= eq['gain'][1]) for f in filters):
-                    problems.append(f'a filter on {name} outside the safe EQ limits')
-        if problems:
-            raise CapabilityError('preset_not_supported', 'The device cannot reproduce this preset: '
-                                  + '; '.join(problems), ['Edit the preset, or set the DSP directly'], problems=problems)
-        result = {k: spec[k] for k in audio_config.DEFAULT}
-        result.update(crossover_hz=profile['crossover_hz'], headroom_db=-6 + left['gain'], correction={
-            c: [] if profile['peq_bypass'] else copy.deepcopy(profile['channels'][c]['peq']) for c in CHANNELS})
-        if routed:
-            result['sub_alignment'] = {'trim_db': trim, 'delay_ms': sub['delay_ms'], 'invert': sub['invert']}
-            result['mains_delay_ms'] = left['delay_ms']
-        return result
+    def _convert(result, code, message, requirement):
+        """The configuration from a ``dsp_model`` conversion; CapabilityError lists what the worker cannot do."""
+        if not result['ok']:
+            problems = [p['reason'] for p in result['incompatibilities']]
+            raise CapabilityError(code, message + '; '.join(problems), [requirement], problems=problems)
+        return result['spec']
+
+    def _preset_spec(self, profile, spec, protection, notes):
+        """A stored profile on the active routing, by the converter every other caller uses."""
+        sub = profile['channels']['sub']
+        if not dsp_model.speakers(spec, 'sub') and not (
+                sub['peq'] or sub['invert'] or sub['delay_ms'] or sub['gain'] or profile['sub_trim']):
+            # Every stored profile has a sub channel. An untouched one says nothing about a stereo system.
+            profile = copy.deepcopy(profile)
+            profile['channels']['sub']['mute'] = True
+        result = dsp_model.profile_to_worker_spec(profile, spec, protection)
+        notes.extend(result['notes'])
+        return self._convert(result, 'preset_not_supported',
+                             'The device cannot reproduce this preset: ', 'Edit the preset, or set the DSP directly')
 
     def do_audio_preset_list(self):
         presets = [{'id': 'flat', 'name': 'No correction EQ; crossover and levels stay as they are'}]
@@ -533,13 +524,15 @@ class ControlBridge:
 
     def do_audio_preset_apply(self, preset):
         if preset == 'flat':
-            return self._change(lambda spec: {k: v for k, v in spec.items() if k != 'correction'})
+            return self._change(lambda spec, _: {k: v for k, v in spec.items() if k != 'correction'})
         if not re.fullmatch('[a-f0-9]{32}', preset):
             raise CapabilityError('unknown_preset', 'No such preset', ['Use an id from audio_preset_list, or "flat"'])
         record = self._run('profiles.get', {'id': preset})
         if record.get('candidate_stale'):
             raise CapabilityError('preset_stale', 'The measurements behind this preset changed', ['Create it again'])
-        return self._change(lambda spec: self._preset_spec(record['profile'], spec))
+        notes = []
+        result = self._change(lambda spec, protection: self._preset_spec(record['profile'], spec, protection, notes))
+        return {**result, 'notes': notes}  # what in the preset has no effect on this layout
 
     # ---- measurement and correction ----------------------------------------------------
     def do_measurement_status(self):
@@ -665,7 +658,7 @@ class ControlBridge:
                                                     'status directory read-only and set GARAGE_RECOVERY_STATUS_ROOT.'}
         waiting = report.get('state') == 'waiting_for_dhcp'
         return {**report, 'waiting_for_dhcp': waiting,
-                'recovers_by_itself': waiting or report.get('state') in ('backoff', 'starting')}
+                'recovers_by_itself': waiting or report.get('state') in ('backoff', 'starting', 'waiting_for_device')}
 
     def _require_host(self, what):
         if self.host is None:

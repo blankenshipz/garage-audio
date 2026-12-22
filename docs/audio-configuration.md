@@ -100,14 +100,57 @@ numbers and sub filters without a routed sub are rejected. Omission means no
 correction, preserving old clients and state. These are electrical declarations,
 not measurement provenance.
 
-Three more optional keys are valid only when a sub is routed; saved state without
-them still loads:
+More optional keys; saved state without them still loads. All but `mains_alignment` are
+valid only when a sub is routed:
 
 | Key | Fields | Bounds |
 |---|---|---|
 | `crossover` | `mains_highpass_hz`, `sub_lowpass_hz` | 40–160 Hz and 40–200 Hz. Absent: both equal `crossover_hz`. LR4 each side |
 | `sub_alignment` | `trim_db`, `delay_ms`, `invert` | −24–0 dB, 0–20 ms, boolean |
 | `mains_delay_ms` | number | 0–20 ms |
+| `mains_alignment` | `left` and `right`, each `trim_db`, `delay_ms` | −24–0 dB, 0–20 ms. Not together with `mains_delay_ms` |
+
+`garage_audio/dsp_model.py` converts saved profiles (`profile.to_worker_spec`) and room proposals
+into these configurations. It returns the configuration and a diff, or the list of values the
+worker cannot express. It changes nothing by itself. Differences from the profile's own graph:
+
+- A muted sub becomes a stereo layout, which plays the mains **full range** (the profile's graph
+  high-passes them at `crossover_hz`). It is refused if the base configuration routes a sub.
+- A muted or inverted main is refused, as is anything outside the limits above.
+- Headroom, outputs and layout come from the base configuration.
+
+The layout names `2.0` and `2.1` are accepted as synonyms of `stereo` and `powered-sub-2.1`.
+
+### Role-based topologies
+
+Instead of `left`/`right`/`sub`, a configuration may name an output for every speaker role.
+Required keys: `layout`, `outputs`, `headroom_db`. `schema` is optional and must be `2`.
+
+| `layout` | Roles, in routing order (aliases) | Feed |
+|---|---|---|
+| `2.0`, `stereo` | `main_left`, `main_right` (`left`, `right`) | full range |
+| `2.1`, `powered-sub-2.1` | mains, `sub_1` (`sub`) | sub: L+R at −6.02 dB each |
+| `2.2` | mains, `sub_1`, `sub_2` (`sub_left`, `sub_right`) | `sub_feed`: `mono` (default, as 2.1) or `stereo` (`sub_1` left, `sub_2` right) |
+| `bi-amp` | `high_left`, `high_right`, `low_left`, `low_right` | active two-way |
+
+```json
+{"schema": 2, "layout": "bi-amp", "headroom_db": -9,
+ "outputs": {"high_left": 3, "high_right": 4, "low_left": 5, "low_right": 6},
+ "crossover": {"tweeter_highpass_hz": 2500, "woofer_lowpass_hz": 2500, "type": "LR4"},
+ "alignment": {"high_left": {"trim_db": -3, "delay_ms": 0.2}}}
+```
+
+- `alignment` and `correction` are objects keyed by role; roles may be left out. Limits are the
+  ones above. Only subs may set `invert`.
+- With a sub, `crossover_hz` (default 80) and `crossover` work as in the older form.
+- `bi-amp` requires `crossover.tweeter_highpass_hz`, 800–8000 Hz. `woofer_lowpass_hz`
+  (400–8000 Hz) defaults to it. `type` is `LR4` (default), `BW2` or `BW4`. A `BW2` pair wired
+  in phase has a null at the crossover frequency; prefer `LR4`.
+- The tuning policy may add `protection.tweeter_highpass_hz` (800–8000) to raise the tweeter
+  floor. A configuration below the floor does not compile, so it is neither validated nor played.
+  The policy's mains high-pass applies to the `low_*` outputs.
+- **`2.2` and `bi-amp` run in FILE mode only for now.** The device policy admits two or three
+  outputs. A bare list of four sockets does not say which ones drive tweeters.
 
 Every compiled graph applies, per output channel and in this order: headroom and
 the route mixer, the crossover, the protective high-pass filters, alignment
@@ -162,8 +205,15 @@ The root-owned policy mounted at `/device-policy.json` (host
 
 Headroom stays −6 dB in both. Until an approved apply, the worker's hardware
 configuration starts from the policy (`audio_config.default_configuration`), not from
-a proposal. A saved hardware configuration whose route differs from the
-policy fails closed at start. Status `outputs` reports the loaded route.
+a proposal. Status `outputs` reports the loaded route.
+
+At worker start, a saved hardware configuration whose route differs from the policy is renamed
+to `accepted-configuration.json.superseded-<revision>`. An unreadable or invalid one, or one
+with another binding, becomes `accepted-configuration.json.invalid-<unix time>`. The worker then
+starts from the policy default, **including its −6 dB headroom and without the old correction and
+trims**, so check the amplifier level before the next Play. `audio.config.get` reports
+`reset_reason` (`configuration_reset_policy_outputs_changed` or `configuration_reset_invalid`)
+until the next apply or worker restart; hardware mode also writes it to `tuning-audit.jsonl`.
 
 The policy is an operator wiring statement, not acoustic verification. Wire OUT5
 to the sub's line/LFE input with a balanced-to-unbalanced 1/4-inch-to-RCA lead, sub
@@ -177,7 +227,7 @@ gain at minimum and its own low-pass fully open. Then:
 - Restart `garage-audio-network`. The next Play loads the 2.1 graph.
 
 To roll back, write `outputs: [3, 4]` and restart. A saved accepted configuration with the
-2.1 layout then no longer matches the policy and fails closed at start: go back to stereo
-with an approved proposal first, or have the owner remove the saved state. Set the sub's level and phase by
+2.1 layout then no longer matches the policy; it is set aside at start and the stereo default
+is used. Set the sub's level and phase by
 measurement.
 

@@ -33,6 +33,24 @@ any role whose restart policy is not `no`).
   [audio-recovery.md](../audio-recovery.md).
 * Do not loop restarts on a `terminal` state. Find the cause first.
 
+## Start with `garage-audio doctor`
+
+```sh
+garage-audio doctor                                 # as yourself
+sudo "$(command -v garage-audio)" doctor            # also reads the root-only files
+garage-audio doctor --phase running                 # a configured service that does not answer is a failure
+```
+
+It is read-only: it starts nothing, opens no sound device and prints no secrets. Every line
+that is not `[PASS]` says why, and has a `fix:` to try and a `docs:` page to read. Work on
+the `[FAIL]` lines first. `[WARN]` may be fine for your setup, and `[SKIP]` means the check
+did not run, not that it passed. The last line names the
+[setup mode](cli.md#setup-modes).
+
+`doctor` checks prerequisites and configuration. It does not show whether the owner or its
+containers run, or whether you can hear anything; for that, continue below. If the command
+is not installed, see [running it from a checkout](cli.md#getting-the-command).
+
 ## First look (read-only)
 
 On the audio host:
@@ -66,6 +84,7 @@ The states it reports (`STATE_HELP` in the same file):
 | `ready` | Policy, worker-off, receiver and pairing checks passed. Not proof of Spotify login, discovery or sound | Nothing |
 | `backoff` | A retryable failure (owned workload crash, guard heartbeat stall, driver timeout, changed DHCP address) closed the generation; the owner is waiting 5, 30 or 120 s | Wait. Do not restart it |
 | `waiting_for_dhcp` | The DHCP lease was lost, or cannot be obtained again. The owner retries after 5, 30, 60, 120, then every 300 s, without a count limit | Check the router and the network link. Do not restart it |
+| `waiting_for_device` | The configured audio device is unplugged or powered off. Same delays as `waiting_for_dhcp`, without a count limit | Switch it on. The owner resumes within 300 s; restart it to resume at once |
 | `stopped` | Stopped deliberately | `systemctl start` when ready |
 | `terminal` | A security, ownership, identity, permission or unclassified failure, `address_lost`, or a lease failure whose guard record or stop could not be proved. Never retried by the owner | Fix the cause, confirm no generation containers run, start once |
 | `exhausted` | The three retries of this owner invocation are used up. The cap never resets | Fix the cause, then start once |
@@ -116,7 +135,7 @@ MCP equivalents, if an MCP server is still reachable:
 | `Address already in use`, or `dedicated carrier MAC still owned after bounded wait` | [Carrier MAC still held](#carrier-mac-still-held) |
 | `bounded DHCP admission timed out` or `DHCP helper exited` | [No DHCP lease](#no-dhcp-lease) |
 | State `terminal` with a permission error after reboot or USB replug | [Device node ownership](#device-node-ownership-after-reboot-or-replug) |
-| `USB identity/capabilities changed` or `UMC card missing or ambiguous` | [Device identity](#device-identity-failures) |
+| `USB identity/capabilities changed`, `configured audio device not present` or `ambiguous audio device` | [Device identity](#device-identity-failures) |
 | `guard_heartbeat_stall` | [Guard heartbeat stall](#guard-heartbeat-stall) |
 | Speakers vanished from Spotify, **all containers exited 137**, driver failure class `TimeoutExpired`, or guard failure `driver_timeout` | [Out of memory](#out-of-memory-all-containers-exited-137) |
 | Other guard revocation reasons | [Guard failures](#other-guard-failures) |
@@ -274,15 +293,13 @@ Assistant or the resolver is still starting, that fails.
   `StartLimitIntervalSec=1800`. With it, an exit 75 is retried after 60 s, at most 4
   starts in 30 minutes.
 * Without that drop-in, nothing in the repository tells systemd to treat 75 specially.
-* **Discrepancy to be aware of:** the drop-in's comment says "`Restart=no` is retained for
-  every application/security exit (status 1)", but the base unit in this repository
-  (`config/system/garage-audio-network.service`) sets `Restart=on-failure` with
-  `RestartSec=3`, and the drop-in does not override `Restart=`. Read literally, the two
-  shipped files together would also restart the owner after a terminal exit 1 (limited by
-  the start limit). `Restart=no` is the intent, not what the files do: this is gap 9 in
-  [install](../operations/install.md#known-gaps), and the unit files are being corrected
-  separately. This was derived from reading the files, not from a running system. Check with
+* The base unit (`config/system/garage-audio-network.service`) has `Restart=no`, and the
+  drop-in keeps it. A terminal exit 1 therefore stays stopped until you start the owner.
+* Earlier versions of the base unit had `Restart=on-failure`, which also restarted exit 1. If
+  yours is an older install, check with
   `systemctl show garage-audio-network.service -p Restart -p RestartForceExitStatus -p StartLimitBurst`.
+  `Restart` should be `no`; otherwise install the current base unit. This was derived from
+  reading the files, not from a running system.
 
 **What to do.**
 
@@ -408,19 +425,21 @@ the nodes by hand as a fix: it does not survive the next replug.
 
 | Message (`garage_audio/audio_device.py`, `host_config.py`) | Meaning |
 |---|---|
-| `UMC card missing or ambiguous; no fallback` | No ALSA card, or more than one, has the id `UMC1820`. Check `cat /proc/asound/cards` |
-| `USB identity/capabilities changed; no remap or fallback` | Vendor, product or **serial** of the connected interface differs from the identity in the device policy, or the playback descriptor is not 12 channels `S24_3LE` at 48 kHz. Check `cat /proc/asound/card*/stream0` and the serial (porting, [USB serial](../operations/porting.md#to-use-your-own-umc1820)) |
+| `configured audio device not present` | The device is unplugged or powered off. At start the owner waits for it (`waiting_for_device`). Check `cat /proc/asound/cards` |
+| `ambiguous audio device: ...` | Several attached devices match the policy. Bind one by a unique serial or by USB port |
+| `configured USB device ...` | It is attached with another card id or on another USB port, or reports no serial. `scripts/bootstrap-container-audio.py --inspect` shows the current values |
+| `USB identity/capabilities changed; no remap or fallback` | Vendor, product or **serial** of the connected interface differs from the identity in the device policy. Check `cat /proc/asound/card*/stream0` and the serial (porting, [USB serial](../operations/porting.md#to-use-your-own-umc1820)) |
 | `validated policy identity required; no discovery fallback` | The identity handed to the device check did not come from a validated policy |
 | `device policy identity changed; revoke current generation` | `/etc/garage-audio/docker-device.json` changed while a generation held the device |
-| `ambiguous USB alternate setting` | The playback section of `stream0` lists more than one channel count, format or rate line |
-| `identity.serial: 1-32 ASCII letters/digits required; no fallback to discovery`, `identity.serial: placeholder value; set the real USB serial of this interface`, `identity.serial: string required (...)` | The serial in the device policy (or given to the bootstrap with `--serial`) is missing, malformed or a template value such as `<SERIAL>` |
-| `exact reviewed UMC policy required` (optionally `: keys ...` or `: identity keys`) | Apart from the serial, `/etc/garage-audio/docker-device.json` does not equal the reviewed model (`MODEL`, `CAPABILITIES`, uid 1002, gid 1003, outputs `[3, 4]` or `[3, 4, 5]`), with exact types, or has duplicate keys |
+| `no playback alternate setting offers ...; available: ...` | The device does not offer the policy's channels, format and rate together. The message lists what it does offer |
+| `identity.serial: 1-64 ASCII letters, digits or - _ . : required; no fallback to discovery`, `identity.serial: placeholder value; set the real USB serial of this interface`, `identity.serial: string required (...)` | The serial in the device policy (or given to the bootstrap with `--serial`) is missing, malformed or a template value such as `<SERIAL>` |
+| `exact reviewed UMC policy required` (optionally `: keys ...` or `: identity keys`) | Apart from the serial, `/etc/garage-audio/docker-device.json` is version 1 and does not equal the reviewed model (`MODEL`, `CAPABILITIES`, uid 1002, gid 1003, outputs `[3, 4]` or `[3, 4, 5]`), with exact types, or has duplicate keys |
 | `immutable root-owned device policy required` | That file is not a root-owned regular file, is group or world writable, or is larger than 4096 bytes |
 | `private device ownership lock required` | `/var/lib/garage-audio/device-lock/owner.lock` is not a regular file owned by uid 1002 with mode 0600 |
 
 Another UMC1820 needs only its serial in the device policy, which the bootstrap writes. A
-different interface model is a source edit. See
-[porting](../operations/porting.md#usb-serial-and-the-hardware-model).
+different interface needs a version 2 policy. See
+[porting](../operations/porting.md#to-use-a-different-interface).
 
 ## Guard heartbeat stall
 
@@ -526,9 +545,8 @@ Do not:
   that starts the owner. A terminal state means a human should look; the owner already made
   every retry that is safe.
 * add `Restart=always`/`on-failure` to the unit. Exit 1 also covers security, ownership and
-  identity stops, which must never be restarted automatically. Only exit 75 is meant to be.
-  (The shipped base unit already has `Restart=on-failure`; see the discrepancy under
-  [DNS and transient network errors](#dns-and-transient-network-errors-at-startup).)
+  identity stops, which must never be restarted automatically. Only exit 75 is, by
+  the recovery drop-in; the shipped base unit has `Restart=no`.
 * **restart Docker** (`systemctl restart docker`) or reboot "to clear it". A daemon restart
   kills every container on the host, tells you nothing, and is not needed for any of the
   settings below.
@@ -733,7 +751,7 @@ the current flags.
 | `[read-only]`, `[local state only]`, `[STOP]` | Nothing |
 | `[WRITE]` | `allow_write` |
 | `[PLAYBACK]` | `allow_write` and `allow_playback` |
-| `[MEASURE]` | `allow_write` and `allow_measure`. Audible steps also need a human `measure` approval record |
+| `[MEASURE]` | `allow_write` and `allow_measure`. With `require_approval`, audible steps also need a human `measure` approval record |
 
 Turn a flag on deliberately, in the configuration file or with
 `GARAGE_OPS_MCP_ALLOW_WRITE` and friends, after reading the

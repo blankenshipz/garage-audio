@@ -19,7 +19,7 @@ its own copy of the old code. Nothing changes until you redeploy.
 
 | Value | Before | Now read from | Validation (`garage_audio/host_config.py`) |
 |---|---|---|---|
-| USB DAC serial | `IDENTITY['serial']` in `audio_device.py` | `identity.serial` in `/etc/garage-audio/docker-device.json` (mounted in the worker as `/device-policy.json`) | `validate_serial`: 1 to 32 ASCII letters/digits; obvious placeholders refused |
+| USB DAC serial | `IDENTITY['serial']` in `audio_device.py` | `identity.serial` in `/etc/garage-audio/docker-device.json` (mounted in the worker as `/device-policy.json`) | `validate_serial`: 1 to 64 ASCII letters, digits, `-`, `_`, `.` or `:`; obvious placeholders refused |
 | Macvlan parent interface | literal in `audio_network.Carrier.start` | `parent_interface` in `/etc/garage-audio/audio-boot.json` | `validate_interface`: 1 to 15 chars `[A-Za-z0-9._-]`, first char alphanumeric; not `lo`, not `ga-*` |
 | Carrier MAC | `audio_network.MAC` | `carrier_mac` in `/etc/garage-audio/audio-boot.json` | `validate_mac`: lower-case `aa:bb:cc:dd:ee:ff`, unicast (bit 0x01 clear), locally administered (bit 0x02 set), not `xx:00:00:00:00:00` |
 | Install root | literals in five files | `install_root` in `/etc/garage-audio/audio-boot.json` | `validate_install_root`: absolute, normalized, components `[A-Za-z0-9._-]` (not starting with `.`), no trailing slash, not a system directory such as `/`, `/etc` or `/srv`, and not beneath `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, `/boot`, `/etc`, `/bin`, `/sbin`, `/lib`, `/lib64` or `/usr` |
@@ -28,13 +28,14 @@ its own copy of the old code. Nothing changes until you redeploy.
 | Enrollment root | `ma_enrollment_installer.ROOT`, installer directory list, unit `ReadWritePaths` | derived: `install_root` + `/state/ma-enrollment`; the root installer substitutes it for `@ENROLLMENT_ROOT@` in the unit (`ExecStart ... --root` and `ReadWritePaths`) | `validate_enrollment_root` |
 | Generation-A settings display (`speaker_controller.py`) | literal | environment `GARAGE_MA_SETTINGS` of `garage-speakers.service` | absolute normalized path ending in `/settings.json`; if unset or invalid, the summary reports `unavailable` |
 
-The hardware model stays pinned in code: USB `1397:0514`, ALSA card `UMC1820`, PCM 0,
-12 channels `S24_3LE` at 48 kHz, and outputs `[3, 4]` or `[3, 4, 5]`.
+For a version 1 device policy the hardware model stays pinned in code: USB `1397:0514`, ALSA card `UMC1820`, PCM 0,
+12 channels `S24_3LE` at 48 kHz, and outputs `[3, 4]` or `[3, 4, 5]`. A version 2 policy describes
+[another interface](porting.md#to-use-a-different-interface).
 
-Why the serial must be alphanumeric: it is written into a udev rule as
+Why the serial's characters are restricted: it is written into a udev rule as
 `ATTRS{serial}=="..."`. Quotes, backslashes and the glob characters `* ? [` would change
 what that rule matches. If your interface reports a serial with other characters, the
-code refuses it. Do not loosen the check; raise an issue instead.
+code refuses it. Do not loosen the check; use a USB port binding instead.
 
 ## Exactly what the existing host needs
 

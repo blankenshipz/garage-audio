@@ -66,13 +66,14 @@ NOT_STRINGS = [None, 0, 1.5, True, [], {}, b'SYNTH']
 
 class SerialTests(unittest.TestCase):
     def test_valid(self):
-        for value in (SERIAL, 'a1', 'Z' + '9' * 31):
+        for value in (SERIAL, 'a1', 'Z' + '9' * 63, 'AB-CD', 'AB_CD', 'AB.CD', 'A:1', '-1'):
             self.assertEqual(hc.validate_serial(value), value)
 
     def test_invalid_fail_closed_without_echo(self):
         bad = NOT_STRINGS + ['', '<SERIAL>', 'CHANGEME', 'changeme', 'Serial', 'XXXXXXXX', '00000000',
-                             'AB"CD', 'AB*', 'AB?', 'A[B]', 'A B', 'AB\n', 'AB\\', 'x' * 33, 'ÄBC1',
-                             'AB", MODE="0666', 'AB-CD', 'AB_CD', 'AB.CD']
+                             'AB"CD', 'AB*', 'AB?', 'A[B]', 'A B', 'AB\n', 'AB\\', 'x1' * 33, 'ÄBC1',
+                             'AB", MODE="0666', "A'B", 'A|B', 'A$B', 'A/B', 'A\tB', 'A\x00B', '-._:', 'your-serial',
+                             'change-me', '--------']
         for value in bad:
             with self.subTest(value=value), self.assertRaises(ValueError) as caught:
                 hc.validate_serial(value)
@@ -343,7 +344,7 @@ class PolicyTests(unittest.TestCase):
     def test_invalid_policies(self):
         identity = policy()['identity']
         bad = [policy(serial=v) for v in NOT_STRINGS + ['', '<SERIAL>', 'CHANGEME', 'A"B', 'x' * 33]]
-        bad += [policy(extra=1), policy(outputs=[3, 4, 6]), policy(version=2), policy(device_uid=1002.0),
+        bad += [policy(extra=1), policy(outputs=[3, 4, 6]), policy(version=3), policy(device_uid=1002.0),
                 policy(device_gid=True), policy(identity=dict(identity, product='0000')),
                 policy(identity=dict(identity, pcm=False)), policy(identity=dict(identity, alsa_card='Other')),
                 policy(identity=dict(identity, model='UMC1820')), policy(identity={'serial': SERIAL}),
