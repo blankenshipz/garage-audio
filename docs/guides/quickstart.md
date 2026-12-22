@@ -7,7 +7,7 @@ do with it depends on what you have:
 |---|---|---|---|
 | [1. Look, don't touch](#path-1-look-dont-touch) | Python 3.13, optionally Node 22 | The synthetic tests running on your machine | Minutes |
 | [2. Ops MCP](#path-2-the-ops-mcp-server-against-your-own-music-assistant-or-camilladsp) | Python 3.13, a virtual environment, optionally an existing Music Assistant or CamillaDSP | An MCP server your agent can use to inspect, and to do room-correction math | Under an hour |
-| [3. Full audio stack](#path-3-the-full-audio-stack-is-a-porting-job) | A Linux amd64 host with root, a Behringer UMC1820, root-owned configuration files and one source edit (the carrier image id) | A port of the reference installation | Days, not verified by anyone but the author |
+| [3. Full audio stack](#path-3-the-full-audio-stack-is-a-porting-job) | A Linux amd64 host with root, a Behringer UMC1820, root-owned configuration files | A port of the reference installation | Days, not verified by anyone but the author |
 
 Nothing on this page plays sound, opens an audio device or connects to another machine,
 except where a step says so explicitly.
@@ -105,11 +105,11 @@ Expected: `pass 128`, `fail 0`, `skipped 8` (observed with Node 24; CI runs the 
 
 ### Do not run the whole `tests/` directory blindly
 
-`tests/` holds 140 Python files and 7 Playwright `.cjs` files. They are not one suite:
+`tests/` holds 145 Python files and 7 Playwright `.cjs` files. They are not one suite:
 
 | Kind | Examples | What it needs |
 |---|---|---|
-| Standard library only | the eight files above; `ops_mcp_health.py`, `ops_mcp_dsp.py`, `ops_mcp_music.py`, `ops_mcp_room.py`, `audio_device_identity.py`, `audio_device_policy.py`, `hardware_profiles.py`, `host_config_pins.py`, `audio_tuning.py`, `audio_config_protection.py`, `audio_config_hardware_apply.py`, `dsp_model.py`, `dsp_topologies.py`, `ops_mcp_worker.py`, `unified_mcp.py` (its MCP SDK part is skipped without the SDK), `capability_registry.py`, `agent_harness.py`, `agent_runtime.py`, `measurement_stimulus.py`, `audio_measure.py`, `ops_mcp_measure_metrics.py`, `dashboard_packaging.py`, `cli_doctor.py`, `cli_init.py` | Python 3.13 |
+| Standard library only | the eight files above; `ops_mcp_health.py`, `ops_mcp_dsp.py`, `ops_mcp_music.py`, `ops_mcp_room.py`, `audio_device_identity.py`, `audio_device_policy.py`, `hardware_profiles.py`, `host_config_pins.py`, `audio_tuning.py`, `audio_config_protection.py`, `audio_config_hardware_apply.py`, `dsp_model.py`, `dsp_topologies.py`, `ops_mcp_worker.py`, `unified_mcp.py` (its MCP SDK part is skipped without the SDK), `capability_registry.py`, `agent_harness.py`, `agent_runtime.py`, `measurement_stimulus.py`, `audio_measure.py`, `ops_mcp_measure_metrics.py`, `dashboard_packaging.py`, `cli_doctor.py`, `cli_init.py`, `version_consistency.py` (its MCP SDK part is skipped without the SDK), `cli_mcp_config.py` | Python 3.13 |
 | Needs the pinned dependencies | `application.py`, `remote_mcp.py`, `remote_oauth.py`, `mcp_client.py`, most `measurement_*.py` and `room_*.py` | `pip install -r requirements.lock` (see path 2). Not run while writing this page |
 | Needs `numpy` | `ops_mcp_measure_engine.py`, `ops_mcp_measure_metrics.py` (listed above too; most of it is skipped without `numpy`), `ops_mcp_measure_safety.py`, `ops_mcp_measure_session.py`, `ops_mcp_measure_calibration.py`, `test_active_control.py` | The `measurement` extra. These passed here with a newer numpy than the pinned 2.2.6 |
 | Needs a CamillaDSP binary, Docker, or root | `measurement_camilla.py`, `audio_config_render.py`, `spotify_socket_guard.py`, `policy_namespace.py`, `run_audio_container_file.py`, `audio_container_journey.py` | Varies. Classified by reading, not by running |
@@ -127,8 +127,8 @@ reviewed for this page; do not run them on a machine you care about without read
 `python3 -m unittest discover -s tests -p '*.py'` is therefore **not** recommended.
 
 CI runs only the `scripts/run-synthetic-tests` list, the web tests and, with the pinned
-dependencies, the five `ops_mcp_measure_*.py` files, `ops_mcp_http.py`, `unified_mcp.py` and
-`capability_registry.py`.
+dependencies, the five `ops_mcp_measure_*.py` files, `ops_mcp_http.py`, `unified_mcp.py`,
+`capability_registry.py` and `version_consistency.py`.
 Everything else in `tests/` is not run in CI.
 
 ### Read the recovery status command
@@ -265,20 +265,20 @@ For the HTTP transport, the token file rules and the example systemd unit, see
 
 **You cannot install the full stack from published artifacts, and nobody has done it on a
 second machine.** The per-install values (install root, USB serial, network interface,
-carrier MAC) are now configuration in root-owned files, but other blockers remain. These
+carrier MAC, carrier image) are now configuration in root-owned files, but other blockers remain. These
 are the concrete ones, each checked in the code:
 
 | Blocker | Where |
 |---|---|
-| The carrier container image is a local image id, written in the source, that exists only where it was built | `garage_audio/audio_network.py`: `IMAGE` |
+| The carrier image must exist locally. It is a local image id or a digest-pinned reference, and the owner refuses to start without it; it never pulls | `/etc/garage-audio/audio-boot.json`: `carrier_image` |
 | No images are published. `DASHBOARD_IMAGE`, `AUDIO_IMAGE` and `MA_PATCHED_IMAGE` are required variables with no default | `compose.dashboard.yaml`, `compose.audio.yaml`, `compose.audio-boot.yaml` |
 | The Soloist receiver binary is not in the repository, and the boot configuration requires its sha256 | `garage_audio/audio_boot.py`: `receiver_binary_sha256` |
 | How `garage_audio` becomes importable for the owner's guard and `audio-lifecycle.py` in a release directory is not settled | [install, step 8](../operations/install.md#8-owner-unit-and-drop-ins) |
-| The owner starts `garage-ma-enrollment-admission.service`, which is not in the repository | [install, known gaps](../operations/install.md#known-gaps) |
+| Only if you enable enrollment (`ma_enrollment`): `garage-ma-enrollment-admission.service` must be rendered and installed by hand | [install, step 8](../operations/install.md#8-owner-unit-and-drop-ins) |
 | `Dockerfile.audio.cached` and `Dockerfile.dashboard.cached` build from parent images that exist only on the author's host | the first lines of both files |
 
 The per-install values go into `/etc/garage-audio/audio-boot.json` (`install_root`,
-`parent_interface`, `carrier_mac`) and `/etc/garage-audio/docker-device.json`
+`parent_interface`, `carrier_mac`, `carrier_image`) and `/etc/garage-audio/docker-device.json`
 (`identity.serial`). `python3 scripts/check-host-config` validates them without starting
 anything; [porting](../operations/porting.md) lists every key, its format and its error
 message.

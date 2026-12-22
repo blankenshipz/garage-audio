@@ -49,19 +49,20 @@ class RoomProfileTests(unittest.TestCase):
             r = self.op('rooms.confirm', id=r['id'], expected_version=r['version'])
         return r
 
-    def profile(self, room, kind='whole-room', weights=None):
+    def profile(self, room, kind='whole-room', weights=None, **extra):
         fit = [a['id'] for a in room['annotations'] if a['kind'] == 'fit']
         verify = [a['id'] for a in room['annotations'] if a['kind'] == 'verify']
         return self.op('listening_profiles.create', room_id=room['id'], name='Manual plan', kind=kind,
                        fit_positions=[{'position_id': p, 'weight': (weights or [1]*len(fit))[i]} for i, p in enumerate(fit)],
-                       verify_positions=verify)
+                       verify_positions=verify, **extra)
 
-    def source(self, room, role='fit', source='measured'):
+    def source(self, room, role='fit', source='measured', channels=('left', 'right', 'sub')):
         positions = [a['id'] for a in room['annotations'] if a['kind'] == role]
-        sid = self.app.execute('calibration.plan', {'name': 'Generated local fixture', 'positions': positions})['result']['id']
+        sid = self.app.execute('calibration.plan', {'name': 'Generated local fixture', 'positions': positions,
+                                                         'channels': list(channels)})['result']['id']
         bindings = []
         for position in positions:
-            for channel in ('left', 'right', 'sub'):
+            for channel in channels:
                 metadata = {'source': source, 'channel': channel, 'position': position,
                             'sample_rate': 48000, 'orientation': '90', 'calibration_applied': True,
                             'calibration_sha256': 'a'*64, 'timing_reference': 'fixture-only',
@@ -141,6 +142,53 @@ class RoomProfileTests(unittest.TestCase):
         self.assertEqual(len(p['analysis_references']), 1)
         self.assertEqual(p['analysis_references'][0]['session_id'], sid)
         self.assertEqual(self.op('listening_profiles.guide', id=p['id'])['action'], 'review-fit-analysis-and-separate-held-out-validation')
+
+    def test_two_channel_profile_completes_without_a_sub(self):
+        room = self.room()
+        p = self.profile(room, channels=['right', 'left'])
+        self.assertEqual(p['channels'], ['left', 'right'])
+        sid, fit = self.source(room, channels=('left', 'right'))
+        self.assertEqual(len(fit), 4)
+        self.assertEqual(self.bind(p, fit[:3])['status'], 'collecting-fit')
+        self.assertEqual(self.op('listening_profiles.guide', id=p['id'])['channel'], 'right')
+        p = self.bind(self.op('listening_profiles.get', id=p['id']), fit)
+        self.assertTrue(p['fit_complete'])
+        self.assertEqual(self.op('listening_profiles.guide', id=p['id'])['operation'], 'calibration.analyze')
+        self.assertTrue(self.app.execute('calibration.analyze', {'id': sid})['ok'])
+        self.assertTrue(self.app.execute('calibration.propose', {'id': sid})['ok'])
+        p = self.op('listening_profiles.get', id=p['id'])
+        self.assertEqual([r['session_id'] for r in p['proposal_references']], [sid])
+        _, verify = self.source(room, 'verify', channels=('left', 'right'))
+        p = self.bind(p, fit + verify)
+        self.assertEqual(p['status'], 'held-out-imports-complete')
+        _, with_sub = self.source(room)
+        with self.assertRaises(ValueError):  # a sub measurement has no place in this plan
+            self.bind(p, with_sub)
+        clone = self.op('listening_profiles.clone', id=p['id'], expected_version=p['version'], name='Same channels')
+        self.assertEqual(clone['channels'], ['left', 'right'])
+        renamed = self.op('listening_profiles.update', id=p['id'], expected_version=p['version'], notes='kept')
+        self.assertEqual(len(renamed['bindings']), 6)
+        changed = self.op('listening_profiles.update', id=p['id'], expected_version=renamed['version'],
+                          channels=['left', 'right', 'sub'])
+        self.assertEqual((changed['bindings'], changed['status']), ([], 'unmeasured'))
+
+    def test_profile_channels_default_and_bounds(self):
+        room = self.room()
+        p = self.profile(room)
+        self.assertEqual(p['channels'], ['left', 'right', 'sub'])
+        for channels in ([], ['left'], ['left', 'sub'], ['left', 'left'], ['left', 'right', 'high_left'], 'left'):
+            with self.subTest(channels=channels):
+                with self.assertRaises(ValueError):
+                    self.profile(room, channels=channels)
+                with self.assertRaises(ValueError):
+                    self.op('listening_profiles.update', id=p['id'], expected_version=p['version'], channels=channels)
+        raw = self.store._read('profiles', p['id'])  # a record saved before the field existed
+        raw.pop('channels')
+        self.store._save('profiles', raw)
+        _, fit = self.source(room)
+        old = self.bind(self.op('listening_profiles.get', id=p['id']), fit[:-1])
+        self.assertEqual((old['channels'], old['fit_complete']), (['left', 'right', 'sub'], False))
+        self.assertTrue(self.bind(old, fit)['fit_complete'])
 
     def test_synthetic_and_missing_provenance_rejected(self):
         room = self.room()

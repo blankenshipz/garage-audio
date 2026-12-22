@@ -7,6 +7,13 @@ import json,os,subprocess,threading,time
 from pathlib import Path
 from .audio_boot_wait import network_valid
 
+def full_range_pair(policy):
+    """The policy narrowed to two outputs without tweeters: the mains, or the bi-amp woofers.
+
+    This graph has no crossover, so it must never name the first pair of a bi-amp policy."""
+    outputs=policy['outputs'][2:4] if policy.get('layout')=='bi-amp' else policy['outputs'][:2]
+    return {**{key:value for key,value in policy.items() if key!='layout'},'outputs':outputs}
+
 def main():
     from .audio_device import DeviceLease,hardware_graph,load_policy,with_limiter
     from .audio_container import line_graph
@@ -17,10 +24,10 @@ def main():
     root=Path('/evidence');root.mkdir(exist_ok=True)
     lease=DeviceLease();dsp=None;stop=threading.Event();phase='config'
     try:
-        # Mains only, whether or not the policy also routes a sub.
-        policy=load_policy(lease.policy);outputs=policy['outputs'][:2]
+        # One pair only, whether or not the policy also routes subs or tweeters.
+        policy=full_range_pair(load_policy(lease.policy));outputs=policy['outputs']
         graph=line_graph('/not-used-provider-pcm',policy['capabilities']['channels'],outputs)
-        graph=hardware_graph(with_limiter(graph),lease.verify(),outputs,policy=dict(policy,outputs=outputs))
+        graph=hardware_graph(with_limiter(graph),lease.verify(),outputs,policy=policy)
         path=root/'zero-preflight.yaml';path.write_text(yaml.safe_dump(graph))
         env=dict(os.environ,GARAGE_AUDIO_PARENT_PID=str(os.getpid()),LD_LIBRARY_PATH='/opt/garage-audio/dsp/lib')
         phase='dsp_spawn'

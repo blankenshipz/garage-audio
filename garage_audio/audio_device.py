@@ -23,8 +23,9 @@ CAPABILITIES = {'channels': 12, 'format': 'S24_3LE', 'samplerate': 48000}
 STEREO_OUTPUTS = [3, 4]
 # Operator-wired powered sub on OUT5, fed from the declarative 2.1 graph.
 SUB_OUTPUTS = [3, 4, 5]
-# Route shape of the 2.2 and bi-amp graphs. validate_policy does not admit it (the list does not
-# say which sockets drive tweeters), so no installed policy can reach it yet.
+# Route shape of the 2.2 and bi-amp graphs when no policy is given (tests and offline compiles).
+# An installed policy with four outputs is version 2 and declares its layout, because the bare
+# list does not say which sockets drive tweeters.
 QUAD_OUTPUTS = [3, 4, 5, 6]
 DEVICE_UID, DEVICE_GID = 1002, 1003
 HOST_POLICY = Path('/etc/garage-audio/docker-device.json')
@@ -357,6 +358,8 @@ class DeviceLease:
 
 LIMITER = 'protect_limiter'
 LIMITER_DB = (-12.0, -0.1)
+# Lowest tweeter high-pass any bi-amp graph may carry; audio_config.TWEETER_HIGHPASS_MIN_HZ is equal.
+TWEETER_FLOOR_HZ = 800
 
 
 def with_limiter(graph, limiter_db=-1.0, soft_clip=False):
@@ -399,6 +402,29 @@ def _protected(graph, destinations):
             and sum(step.get('names', []).count(LIMITER) for step in pipeline if isinstance(step, dict)) == 1)
 
 
+def _tweeters_protected(graph, tweeters):
+    """True only when a high-pass at or above TWEETER_FLOOR_HZ is the first thing after the route
+    mixer on every tweeter output, and no later mixer can bring another signal in behind it."""
+    pipeline = graph['pipeline']
+    mixers = [index for index, step in enumerate(pipeline) if step.get('type') == 'Mixer']
+    if len(mixers) != 1 or pipeline[mixers[0]].get('name') != 'route':
+        return False
+
+    def is_highpass(name):
+        item = graph['filters'].get(name)
+        parameters = item.get('parameters') if isinstance(item, dict) and item.get('type') == 'Biquad' else None
+        return (isinstance(parameters, dict) and parameters.get('type') == 'Highpass'
+                and type(parameters.get('freq')) in (int, float) and parameters['freq'] >= TWEETER_FLOOR_HZ)
+
+    for tweeter in tweeters:
+        # CamillaDSP applies a step without channels to all of them.
+        first = next((step for step in pipeline[mixers[0] + 1:] if step.get('type') == 'Filter'
+                      and (step.get('channels') is None or tweeter in step['channels'])), None)
+        if first is None or not first.get('names') or not all(map(is_highpass, first['names'])):
+            return False
+    return True
+
+
 def hardware_graph(graph, alsa, outputs=STEREO_OUTPUTS, policy=None):
     """Bind a compiled graph to the policy's device (None: the version 1 model)."""
     if alsa != alsa_device(policy):
@@ -417,6 +443,11 @@ def hardware_graph(graph, alsa, outputs=STEREO_OUTPUTS, policy=None):
         raise ValueError('hardware headroom must remain at least 6dB')
     if not _protected(graph, [o - 1 for o in outputs]):
         raise PermissionError('speaker protection missing')
+    # Second line behind audio_config.compile_graph: root declared that the first two outputs
+    # drive tweeters, so whatever built this graph must have protected them.
+    if policy is not None and policy.get('layout') == 'bi-amp' \
+            and not _tweeters_protected(graph, [o - 1 for o in outputs[:2]]):
+        raise PermissionError('tweeter protection missing')
     device, wanted = MODEL if policy is None else policy['identity'], capabilities(policy)
     name = 'UMC' if device['alsa_card'] == MODEL['alsa_card'] else device['alsa_card']
     graph['title'] = f'Garage identity-bound {name} declarative ' + label

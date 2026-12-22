@@ -2,7 +2,7 @@
 
 Notable changes to Garage Audio. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are the ones in
-`pyproject.toml` and the Git tags.
+`garage_audio/_version.py` and the Git tags.
 
 This file was first written after 0.1.0 was tagged. The 0.1.0 entry is reconstructed from
 the Git history and the three merged pull requests; it summarises rather than lists every
@@ -25,6 +25,36 @@ sweeps and apply a cut-only correction through the device worker, inside fixed
 speaker-safety limits. It applies changes directly; the owner can switch that off in a
 root-owned policy or require a human approval record. All of it is tested with fakes only
 and has not been run on real hardware.
+
+### Added: four-output device policies (2.2 and bi-amp)
+
+- A version 2 device policy may list four outputs. It must then declare
+  `"layout": "2.2"` or `"layout": "bi-amp"` (`--layout` in the device bootstrap), because the
+  output list alone does not say which sockets drive tweeters. Version 1 policies and
+  two- and three-output policies are unchanged, and so are the graphs they produce.
+- A configuration with a layout other than the declared one is refused
+  (`layout_differs_from_policy`), and a saved one is set aside at start.
+- With a `bi-amp` policy, Play is refused (`speaker_layout_unconfigured`) until a configuration
+  with an explicit tweeter high-pass is applied. The finished graph is checked again: without a
+  high-pass at 800 Hz or above first on both tweeter outputs it is refused.
+- `audio.config.get` and `dsp_status` report `policy_layout` and `configuration_required`.
+- **The boot input manifest changed** (`config/audio-boot-inputs.json`). If you pin its digest,
+  update the pin when you deploy this release.
+- Tested with fakes only; not run on real hardware.
+
+### Added: measured room correction on every speaker layout
+
+- `room_correction_apply`, `calibration_apply` and `listening_profile_activate` now work on role-based
+  2.0, 2.2 and bi-amp configurations, not only on 2.1. A channel's cuts go to every speaker it
+  drives. The crossover, tweeter high-pass, alignment and limiter are not changed.
+- Cuts for a channel without a speaker are refused (`channel_not_routed`), not dropped.
+- Listening profiles take an optional `channels` list, so a system without a sub can complete a
+  profile with left and right only. The default is still all three.
+- After `dsp_revert`, the calibration transaction reads `rolled_back` and the correction can be applied
+  again. Before, it stayed active and blocked the next one. If another configuration was applied, it
+  reads `superseded`.
+- The attended microphone job refuses a channel that drives two speakers, with a clear message.
+- Tested with fakes only; not run on real hardware.
 
 ### Added: shared agent tools with direct control
 
@@ -92,8 +122,8 @@ and has not been run on real hardware.
 ### Speaker topologies
 
 - Role-based configurations (`2.0`, `2.1`, `2.2`, `bi-amp`) next to the existing form, which
-  compiles exactly as before. `2.2` and `bi-amp` are FILE-only until the device policy can
-  admit them. `bi-amp` needs an explicit tweeter high-pass at or above the policy floor.
+  compiles exactly as before. On hardware, `2.2` and `bi-amp` need a four-output device
+  policy (above). `bi-amp` needs an explicit tweeter high-pass at or above the policy floor.
 - `mains_alignment`: trim and delay per main speaker.
 - Room alignment in worker mode sets every speaker on its own instead of averaging the mains,
   works without a sub, and cuts the mains when the sub is the quietest speaker. PEQ and alignment
@@ -141,14 +171,14 @@ server with direct control" above.
 
 ### Breaking: redeploying an existing host
 
-- `/etc/garage-audio/audio-boot.json` now has exactly ten keys. Three are new and
-  required: `install_root`, `parent_interface` and `carrier_mac`; `ma_settings` must equal
-  `install_root` + `/state/ma/settings.json`. The new code refuses a seven-key file and the
-  old code refuses a ten-key one. A running host is unaffected until it is redeployed.
+- `/etc/garage-audio/audio-boot.json` now has eleven required keys. Four are new:
+  `install_root`, `parent_interface`, `carrier_mac` and `carrier_image`; `ma_settings` must
+  equal `install_root` + `/state/ma/settings.json`. The new code refuses a seven-key file and
+  the old code refuses the new one. A running host is unaffected until it is redeployed.
   Follow the ordered sequence in
   [host configuration migration](docs/operations/host-config-migration.md): stop the
   owner, install the new release (and the network helper, if you refresh it), install the
-  ten-key file, run `check-host-config --installed`, then start. Keep the seven-key file
+  new file, run `check-host-config --installed`, then start. Keep the seven-key file
   and the previous helper for rollback. Leave the installed enrollment bootstrap and unit
   alone; replacing them is optional and documented separately. Rebuild the audio image.
 - `scripts/bootstrap-container-audio.py` requires `--serial SERIAL` or `--policy PATH`.
@@ -282,6 +312,13 @@ server with direct control" above.
 - [Host configuration migration](docs/operations/host-config-migration.md) guide.
 - `tests/host_config_pins.py`: synthetic tests for the validators, the boot schema, the
   device policy, the manifest generator, the checker and the enrollment endpoint check.
+- `config/system/garage-ma-enrollment-admission.service`: the enrollment admission unit the
+  owner starts is now in the repository. It must be rendered and installed by hand
+  ([install, step 8](docs/operations/install.md#8-owner-unit-and-drop-ins)).
+- `garage-audio mcp-config` (also `garage-audio mcp config`) prints the MCP client entry for
+  Claude Code, Claude Desktop or Cursor, over stdio or HTTP. It writes no file and never takes
+  a token. See [connecting MCP clients](docs/guides/mcp.md#generating-a-client-entry).
+- `system_status`, the ops MCP status and the MCP servers now report the Garage Audio version.
 
 ### Changed
 
@@ -339,7 +376,7 @@ server with direct control" above.
   - `scripts/dashboard-stage` requires `garage_audio/host_config.py`;
     `tests/compose.audio-source.yaml` mounts it beside `audio_device.py`.
   - The host-configuration migration guide now has an ordered
-    stop / install release / install ten-key boot config / verify / start sequence, a
+    stop / install release / install new boot config / verify / start sequence, a
     matching rollback, and a separate optional procedure for replacing the enrollment
     bootstrap (not part of the supported redeploy).
 - The Music Assistant endpoint accepted by the enrollment installer and admission builder
@@ -363,18 +400,23 @@ server with direct control" above.
   and enrollment overlays.
 - `scripts/publication-check.py` and `MANIFEST.in` include the four new root-level
   community files and Markdown under `.github/`.
+- **The carrier image is `carrier_image` in the boot configuration**, no longer a literal in
+  the source: a local image id or a registry reference pinned by digest. The owner refuses to
+  start if the image is absent and never pulls it.
+- **Enrollment is opt-in.** The owner starts the enrollment units only when the boot
+  configuration has `"ma_enrollment": "enabled"`; it used to do so in every generation. A host
+  that uses enrollment must add the key.
+- The owner's count of three retries resets after a generation has stayed ready for 6 hours.
+  It used to last for the whole owner invocation.
+- The version is defined once, in `garage_audio/_version.py`; `pyproject.toml` reads it.
 
 ### Known issues
 
 Documented in the [install procedure](docs/operations/install.md#known-gaps):
 
-- The carrier image id (`IMAGE` in `garage_audio/audio_network.py`) is still a literal in
-  the source.
 - How `garage_audio` becomes importable for the guard (`python -m
   garage_audio.audio_network`) and for `audio-lifecycle.py` in a release directory is
   not settled: neither unit sets `WorkingDirectory` or `PYTHONPATH`.
-- `scripts/audio-lifecycle.py` starts a systemd unit,
-  `garage-ma-enrollment-admission.service`, that is not in the repository.
 - No images are published. CI does not run the Python tests and does not build
   `Dockerfile.audio` or `Dockerfile.ma`.
 

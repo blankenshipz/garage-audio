@@ -65,6 +65,8 @@ WORKER_HINTS = {
     'no_sub_routed': 'No subwoofer output is routed in the active layout.',
     'trial_pending': 'An earlier change is still on trial. Call dsp_revert, or wait for it to expire.',
     'stale_proposal': 'Another change happened at the same time. Read dsp_status and try again.',
+    'layout_differs_from_policy': 'The owner device policy declares another speaker layout for these outputs. '
+                                  'Use the policy_layout in dsp_status.',
     'level_above_cap': 'The owner policy sets a lower measurement level. Use a lower level_dbfs.',
     'nothing_to_revert': 'There is no earlier configuration to return to.',
 }
@@ -462,7 +464,8 @@ class ControlBridge:
         elif hardware and policy != 'absent' and state.get('hardware_apply_available') is False:
             blocked = WORKER_HINTS['hardware_apply_disabled']
         return {**{k: state.get(k) for k in ('revision', 'configuration', 'previous', 'loaded', 'runtime_state',
-                                            'protection', 'trial', 'binding', 'tuning_policy_status', 'reset_reason')},
+                                            'protection', 'trial', 'binding', 'tuning_policy_status', 'reset_reason',
+                                            'policy_layout', 'configuration_required')},
                 'tone': self._tone(state), 'direct_changes': {'available': blocked is None, 'blocked_by': blocked},
                 'limits': {k: list(v) for k, v in BOUNDS.items()}, 'physically_verified': False}
 

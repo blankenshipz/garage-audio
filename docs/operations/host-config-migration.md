@@ -1,8 +1,8 @@
 # Host configuration migration: per-install pins moved into config
 
-Three values that used to be compiled into the source are now read from root-owned operator
-configuration. They are the USB DAC serial, the macvlan parent interface and the carrier
-MAC. Several paths are now derived from one install root: the Music Assistant settings
+Four values that used to be compiled into the source are now read from root-owned operator
+configuration. They are the USB DAC serial, the macvlan parent interface, the carrier MAC
+and the carrier image. Several paths are now derived from one install root: the Music Assistant settings
 path, the Music Assistant state directory checked by `ma_reference.py`, and the
 enrollment root. Nothing has a default. A missing, empty, wrongly typed, placeholder or
 malformed value refuses to start, and the error names the key. The value itself is never
@@ -22,6 +22,7 @@ its own copy of the old code. Nothing changes until you redeploy.
 | USB DAC serial | `IDENTITY['serial']` in `audio_device.py` | `identity.serial` in `/etc/garage-audio/docker-device.json` (mounted in the worker as `/device-policy.json`) | `validate_serial`: 1 to 64 ASCII letters, digits, `-`, `_`, `.` or `:`; obvious placeholders refused |
 | Macvlan parent interface | literal in `audio_network.Carrier.start` | `parent_interface` in `/etc/garage-audio/audio-boot.json` | `validate_interface`: 1 to 15 chars `[A-Za-z0-9._-]`, first char alphanumeric; not `lo`, not `ga-*` |
 | Carrier MAC | `audio_network.MAC` | `carrier_mac` in `/etc/garage-audio/audio-boot.json` | `validate_mac`: lower-case `aa:bb:cc:dd:ee:ff`, unicast (bit 0x01 clear), locally administered (bit 0x02 set), not `xx:00:00:00:00:00` |
+| Carrier image | `audio_network.IMAGE` | `carrier_image` in `/etc/garage-audio/audio-boot.json` | `validate_carrier_image`: `sha256:` plus 64 lower-case hex digits (local image id) or `<repository>@sha256:<digest>`; a tag is refused. It must be present locally at start |
 | Install root | literals in five files | `install_root` in `/etc/garage-audio/audio-boot.json` | `validate_install_root`: absolute, normalized, components `[A-Za-z0-9._-]` (not starting with `.`), no trailing slash, not a system directory such as `/`, `/etc` or `/srv`, and not beneath `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, `/boot`, `/etc`, `/bin`, `/sbin`, `/lib`, `/lib64` or `/usr` |
 | MA settings path | literal equality check in `audio_boot.load_config` | `ma_settings` (existing key) | must equal `install_root` + `/state/ma/settings.json` |
 | MA state directory (legacy generation A `ma_reference.py`) | literal | derived: `install_root` + `/state/ma`; Compose working directory = `install_root` | from the boot configuration only, never from the environment |
@@ -41,12 +42,12 @@ code refuses it. Do not loosen the check; use a USB port binding instead.
 
 ### 1. `/etc/garage-audio/audio-boot.json` (root, mode 0600, exact schema)
 
-Add three keys. The schema now has exactly these ten keys:
+Add four keys. The schema now requires exactly these eleven keys:
 
 ```text
 project, compose, environment, hook, images, receiver_binary_sha256,   (unchanged)
 ma_settings                                                             (unchanged key; must be derived as below)
-install_root, parent_interface, carrier_mac                             (NEW)
+install_root, parent_interface, carrier_mac, carrier_image              (NEW)
 ```
 
 * `install_root`: the directory that holds `state/ma`. On the existing host this is
@@ -55,12 +56,20 @@ install_root, parent_interface, carrier_mac                             (NEW)
   `ip link add link ... name ga-lan`.
 * `carrier_mac`: the `MAC` constant in the currently deployed `audio_network.py`. **Keep
   the same address.** Your DHCP server and switch already know it.
+* `carrier_image`: the `IMAGE` constant in the currently deployed `audio_network.py`, as long
+  as that image is still on the host, or the id of the audio image you build for the
+  redeploy. The owner refuses to start if the image is absent; it never pulls.
 
-The old code requires exactly seven keys, and the new code requires exactly ten. The two
+One more key is optional: `ma_enrollment`, `"disabled"` (the default) or `"enabled"`. **The
+old code started `garage-ma-enrollment-admission.service` in every generation; the new code
+does so only with `"enabled"`.** If this host uses enrollment, add the key and make sure that
+unit is installed ([install, step 8](install.md#8-owner-unit-and-drop-ins)).
+
+The old code requires exactly seven keys, and the new code requires the eleven above. The two
 files cannot be shared. Each release needs its own copy (see [rollback](#rollback)).
 
 A missing key fails like this:
-`exact network-only boot schema required: missing key(s) carrier_mac, install_root, parent_interface (see docs/operations/host-config-migration.md)`.
+`exact network-only boot schema required: missing key(s) carrier_image, carrier_mac, install_root, parent_interface (see docs/operations/host-config-migration.md)`.
 
 ### 2. `/etc/garage-audio/docker-device.json` (root-owned, not group/world writable)
 
@@ -129,11 +138,13 @@ the host, after reading them.
    from pathlib import Path
    source = Path(sys.argv[1]).read_text()
    mac = re.search(r"^MAC = '([0-9a-f:]{17})'$", source, re.M).group(1)
+   image = re.search(r"^IMAGE = '(sha256:[0-9a-f]{64})'$", source, re.M).group(1)
    nic = re.search(r"'ip', 'link', 'add', 'link', '([^']+)', 'name', 'ga-lan'", source).group(1)
    config = json.loads(Path('/etc/garage-audio/audio-boot.json').read_text())
    suffix = '/state/ma/settings.json'
    assert config['ma_settings'].endswith(suffix)
-   config.update(install_root=config['ma_settings'][:-len(suffix)], parent_interface=nic, carrier_mac=mac)
+   config.update(install_root=config['ma_settings'][:-len(suffix)], parent_interface=nic, carrier_mac=mac,
+                 carrier_image=image)
    target = '/root/audio-boot.candidate.json'
    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
    with os.fdopen(fd, 'w') as out:
@@ -143,7 +154,8 @@ the host, after reading them.
    ```
 
    The redeploy changes the frozen `compose`, `environment` and `hook` sha256 values and
-   the image IDs anyway. Update those as usual.
+   the image IDs anyway. Update those as usual. Add `ma_enrollment` if this host uses it, and
+   replace `carrier_image` if you will remove the old image.
 4. The serial needs no step: it is already in `/etc/garage-audio/docker-device.json`.
 
 ## Verifying before the redeploy
@@ -167,10 +179,10 @@ is present. `audio_boot.load_config` and the device preflight check those at sta
 
 ## Switching over
 
-Do this in one maintenance window, in this order. The old code rejects the ten-key file,
+Do this in one maintenance window, in this order. The old code rejects the new file,
 and the new code rejects the seven-key file, so the boot configuration and the running
 release must change together. `audio-lifecycle.py` re-reads the boot configuration on
-every generation: installing the ten-key file while the old release is still running will
+every generation: installing the new file while the old release is still running will
 fail the next recovery attempt.
 
 1. Stop the owner: `sudo systemctl stop garage-audio-network.service`.
@@ -179,7 +191,7 @@ fail the next recovery attempt.
    `scripts/install-audio-network.py` refuses existing targets, so that refresh is a
    manual move-aside of the previous helper, then a run of the installer; keep the
    previous helper so you can restore it.
-3. Install the ten-key boot configuration:
+3. Install the new boot configuration:
 
    ```sh
    sudo install -m 0600 -o root -g root /root/audio-boot.candidate.json /etc/garage-audio/audio-boot.json
@@ -274,7 +286,7 @@ To turn tuning off again, set both switches to `false` (or remove `tuning.json`)
 ## Replacing the enrollment bootstrap
 
 Not part of the supported migration. Do it only if you want the new `--root` unit, and
-only after the ten-key boot configuration and the new release are already in place.
+only after the new boot configuration and the new release are already in place.
 
 `scripts/install-ma-enrollment.py` refuses to overwrite an existing unit, tmpfiles file
 or bootstrap directory, so the sequence is:
@@ -284,9 +296,12 @@ or bootstrap directory, so the sequence is:
    `/etc/tmpfiles.d/garage-ma-enrollment.conf`, and the current bootstrap directory
    under `/usr/local/libexec/garage-ma-enrollment/`.
 3. Run `scripts/install-ma-enrollment.py` against the new release and a bootstrap
-   inventory that includes `garage_audio/host_config.py`. Never hand-render the unit:
+   inventory that includes `garage_audio/host_config.py`. Never hand-render that unit:
    the installer substitutes `@ENROLLMENT_ROOT@` and `@BOOTSTRAP@`.
-4. Reload systemd and start the new unit.
+4. If you use the admission unit, render it again: its `@BOOTSTRAP@` must be the
+   `WorkingDirectory` of the new `garage-ma-enrollment.service`. This one you do render by
+   hand ([install, step 8](install.md#8-owner-unit-and-drop-ins)).
+5. Reload systemd and start the new unit.
 
 To undo this step, stop both units, move the new files aside, restore the three paths
 you moved, reload systemd, and start the previous unit. The supported audio rollback

@@ -17,12 +17,14 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from garage_audio import audio_container, audio_public, audio_tuning, control_bridge
-from garage_audio.audio_config import DEFAULT, EQ_LIMITS, Configurations
+from garage_audio import audio_container, audio_public, audio_tuning, calibration_lifecycle, control_bridge, measurement
+from garage_audio.audio_config import DEFAULT, EQ_LIMITS, Configurations, compile_graph, routed_outputs, validate_spec
+from garage_audio.audio_device import LIMITER
 from garage_audio.audio_measure import DIRECT_START
 from garage_audio.capability_registry import (BOUNDS, BRIDGE, CATEGORIES, DELEGATE, OPERATION, PLAY_CAP_SECONDS, READ,
                                               REGISTRY, CapabilityError, CapabilityRegistry, ToolSpec, obj)
 from garage_audio.control_bridge import ControlBridge
+from garage_audio.measurement_jobs import JobFailure
 
 try:
     from garage_audio import application
@@ -453,8 +455,8 @@ class System(BridgeCase):
             'calibration.get', 'calibration.analyze', 'calibration.propose', 'calibration.correction.apply_direct'])
 
 
-class DirectApply(BridgeCase):
-    """The bridge against the real worker configuration store in (simulated) hardware mode."""
+class WorkerCase(BridgeCase):
+    """A real worker configuration store in (simulated) hardware mode, and the bridge on it."""
 
     def setUp(self):
         super().setUp()
@@ -489,6 +491,23 @@ class DirectApply(BridgeCase):
 
     def spec(self):
         return self.worker.configurations.state['configuration']
+
+    def accept(self, spec, mode='file'):
+        """Make a role-based configuration the active one ("hardware" needs matching worker outputs)."""
+        self.worker.mode = mode
+        self.worker.configurations = store = Configurations(self.worker)
+        args = {'proposal_id': store.execute('audio.config.propose', {'configuration': spec})['proposal_id']}
+        store.execute('audio.config.validate', args)
+        store.execute('audio.config.apply_direct', args)
+
+    BIAMP = {'layout': 'bi-amp', 'headroom_db': -9, 'crossover': {'tweeter_highpass_hz': 2500},
+             'outputs': {'high_left': 3, 'high_right': 4, 'low_left': 5, 'low_right': 6}}
+    DUAL = {'layout': '2.2', 'headroom_db': -6, 'outputs': {'left': 3, 'right': 4, 'sub_1': 5, 'sub_2': 6},
+            'alignment': {'sub_2': {'trim_db': -2, 'delay_ms': 1, 'invert': True}}}
+
+
+class DirectApply(WorkerCase):
+    """The bridge's own tools against the store."""
 
     def test_eq_applies_without_any_approval_or_trial(self):
         result = self.ok(self.tools, 'dsp_eq_set', channel='mains', filters=[CUT])
@@ -625,19 +644,6 @@ class DirectApply(BridgeCase):
         self.assertEqual(self.ok(self.tools, 'dsp_status')['reset_reason'], 'configuration_reset_invalid')
 
     # -- role-based layouts --
-    def accept(self, spec, mode='file'):
-        """Make a role-based configuration the active one (2.2 and bi-amp exist in FILE mode only)."""
-        self.worker.mode = mode
-        self.worker.configurations = store = Configurations(self.worker)
-        args = {'proposal_id': store.execute('audio.config.propose', {'configuration': spec})['proposal_id']}
-        store.execute('audio.config.validate', args)
-        store.execute('audio.config.apply_direct', args)
-
-    BIAMP = {'layout': 'bi-amp', 'headroom_db': -9, 'crossover': {'tweeter_highpass_hz': 2500},
-             'outputs': {'high_left': 3, 'high_right': 4, 'low_left': 5, 'low_right': 6}}
-    DUAL = {'layout': '2.2', 'headroom_db': -6, 'outputs': {'left': 3, 'right': 4, 'sub_1': 5, 'sub_2': 6},
-            'alignment': {'sub_2': {'trim_db': -2, 'delay_ms': 1, 'invert': True}}}
-
     def test_role_based_2_1_on_hardware(self):
         self.accept({'layout': '2.1', 'headroom_db': -6, 'outputs': {'left': 3, 'right': 4, 'sub': 5}}, 'hardware')
         self.ok(self.tools, 'dsp_eq_set', channel='mains', filters=[CUT])
@@ -698,13 +704,25 @@ class DirectApply(BridgeCase):
         self.ok(ControlBridge(dashboard, environ={}), 'dsp_eq_set', channel='mains', filters=[CUT])
 
     def test_measured_corrections_and_role_layouts(self):
-        correction = {'left': [CUT], 'right': [CUT], 'sub': []}  # the form calibration_lifecycle sends
-        propose = lambda spec: self.worker.configurations.execute(
-            'audio.config.propose', {'configuration': {**spec, 'correction': correction}})
-        for spec in (self.DUAL, self.BIAMP, {'layout': '2.0', 'headroom_db': -6, 'outputs': {'left': 3, 'right': 4}}):
-            with self.assertRaises(ValueError):
-                propose(spec)
-        propose({'layout': '2.1', 'headroom_db': -6, 'outputs': {'left': 3, 'right': 4, 'sub': 5}})
+        """The worker refuses the raw left/right/sub form where it does not fit; the lifecycle maps it to roles."""
+        raw = {'left': [CUT], 'right': [CUT], 'sub': []}
+        proposal = {'channels': {channel: {'peq': filters} for channel, filters in raw.items()}}
+        propose = lambda spec: self.worker.configurations.execute('audio.config.propose', {'configuration': spec})
+        stereo = {'layout': '2.0', 'headroom_db': -6, 'outputs': {'left': 3, 'right': 4}}
+        sub = {'layout': '2.1', 'headroom_db': -6, 'outputs': {'left': 3, 'right': 4, 'sub': 5}}
+        mains = {'main_left': [CUT], 'main_right': [CUT]}
+        for spec, expected in ((stereo, mains), (sub, mains), (self.DUAL, mains),
+                               (self.BIAMP, {role: [CUT] for role in self.BIAMP['outputs']})):
+            with self.subTest(spec['layout']):
+                if spec is not sub:
+                    with self.assertRaises(ValueError):
+                        propose({**spec, 'correction': raw})
+                spec = validate_spec(spec)
+                candidate = calibration_lifecycle.corrected({'configuration': spec}, proposal)
+                self.assertEqual(candidate, {**spec, 'correction': expected})
+                self.assertEqual(propose(candidate)['configuration'], candidate)
+        for spec in (dict(DEFAULT), SUB):  # the older form keeps its exact three-key correction
+            self.assertEqual(calibration_lifecycle.corrected({'configuration': spec}, proposal), {**spec, 'correction': raw})
 
     def test_an_unknown_layout_is_left_alone(self):
         tools = ControlBridge(Dashboard(**{'audio.config.get': {'revision': 1, 'configuration': {'outputs': []}}}), environ={})
@@ -741,6 +759,149 @@ class DirectApply(BridgeCase):
         operation, args = dashboard.calls[-1]
         self.assertEqual(operation, DIRECT_START)
         self.assertEqual((args['program'][0]['level_dbfs'], args['program'][0]['f2'], args['bypass_correction']), (-30, 300, True))
+
+
+class SessionStore:
+    """The parts of Application that calibration_lifecycle uses, in memory."""
+
+    def __init__(self, session):
+        self.sessions = {session['id']: copy.deepcopy(session)}
+
+    def read(self, collection, identifier):
+        assert collection == 'sessions'
+        return copy.deepcopy(self.sessions[identifier])
+
+    def save(self, collection, record):
+        assert collection == 'sessions'
+        self.sessions[record['id']] = copy.deepcopy(record)
+
+    def session_view(self, record):
+        return record
+
+
+class MeasuredCorrection(WorkerCase):
+    """calibration.correction.* on every topology, against the real configuration store in hardware mode."""
+    SID = 'a' * 32
+    LEFT, RIGHT, BASS = [CUT], [dict(CUT, freq=120)], [dict(CUT, freq=45)]
+    TWO = {'schema': 2, 'layout': '2.0', 'headroom_db': -6, 'outputs': {'main_left': 3, 'main_right': 4}}
+    ONE_SUB = {'schema': 2, 'layout': '2.1', 'headroom_db': -6, 'crossover': {'mains_highpass_hz': 90, 'sub_lowpass_hz': 70},
+               'outputs': {'main_left': 3, 'main_right': 4, 'sub_1': 5}}
+
+    def setUp(self):
+        super().setUp()
+        request = patch.object(audio_public, 'request', side_effect=lambda operation, args=None:
+                               self.worker.configurations.execute(operation, args or {}))
+        request.start(); self.addCleanup(request.stop)
+
+    def on(self, spec, **filters):
+        """Accept ``spec`` under a device policy that matches it, and store a session with a proposal."""
+        spec = validate_spec(spec)
+        self.worker.outputs = routed_outputs(spec)
+        self.worker.device_policy = {'outputs': self.worker.outputs, 'capabilities': {'channels': 12},
+                                     **({'layout': spec['layout']} if len(self.worker.outputs) == 4 else {})}
+        if self.worker.configurations.path.exists():
+            self.worker.configurations.path.unlink()
+        self.accept(spec, 'hardware')
+        self.assertEqual(self.spec(), spec)
+        self.app = SessionStore({'id': self.SID, 'state': 'proposed', 'plan': {'channels': list(filters)}, 'files': [],
+                                 'analysis': {}, 'proposal': {'analysis_revision': measurement.ANALYSIS_REVISION,
+                                                              'source': 'measured', 'channels': {
+                                                                  c: {'peq': f} for c, f in filters.items()}}})
+        return spec
+
+    def run_op(self, name):
+        return calibration_lifecycle.execute('calibration.correction.' + name, {'id': self.SID}, self.app)
+
+    def fails(self, name, code):
+        before = copy.deepcopy(self.worker.configurations.state)
+        with self.assertRaises(JobFailure) as caught:
+            self.run_op(name)
+        self.assertEqual(caught.exception.code, code, caught.exception)
+        self.assertEqual(self.worker.configurations.state, before)
+        return str(caught.exception)
+
+    def tweeter(self, spec):
+        """The compiled tweeter high-pass: its filters, and its step with the position in the pipeline."""
+        graph = compile_graph(spec, '/unused')
+        return ({k: v for k, v in graph['filters'].items() if k.startswith('tweeter_hp_')},
+                [(i, s) for i, s in enumerate(graph['pipeline']) if any(n.startswith('tweeter_hp_') for n in s.get('names', []))])
+
+    def test_apply_revert_and_apply_again_on_every_topology(self):
+        left, right, bass = self.LEFT, self.RIGHT, self.BASS
+        for name, spec, filters, expected in (
+                ('legacy 2.0', dict(DEFAULT), {'left': left, 'right': right}, {'left': left, 'right': right, 'sub': []}),
+                ('legacy 2.1', SUB, {'left': left, 'right': right, 'sub': bass}, {'left': left, 'right': right, 'sub': bass}),
+                ('2.0', self.TWO, {'left': left, 'right': right, 'sub': []}, {'main_left': left, 'main_right': right}),
+                ('2.1', self.ONE_SUB, {'left': left, 'right': right, 'sub': bass},
+                 {'main_left': left, 'main_right': right, 'sub_1': bass}),
+                ('2.2', self.DUAL, {'left': left, 'right': right, 'sub': bass},
+                 {'main_left': left, 'main_right': right, 'sub_1': bass, 'sub_2': bass}),
+                ('bi-amp', self.BIAMP, {'left': left, 'right': right},
+                 {'high_left': left, 'high_right': right, 'low_left': left, 'low_right': right})):
+            with self.subTest(name):
+                before = self.on(spec, **filters)
+                result = self.run_op('apply_direct')
+                self.assertEqual(result['transaction']['state'], 'accepted_for_next_play')
+                applied = copy.deepcopy(self.spec())
+                self.assertEqual(applied, {**before, 'correction': expected})  # nothing else moved
+                self.assertEqual(applied.get('crossover'), before.get('crossover'))
+                self.assertEqual(self.tweeter(applied), self.tweeter(before))
+                self.assertEqual(len(self.tweeter(applied)[1]), name == 'bi-amp')
+                last = compile_graph(applied, '/unused')['pipeline'][-1]
+                self.assertEqual((last['names'], [n + 1 for n in last['channels']]), ([LIMITER], self.worker.outputs))
+                self.fails('apply_direct', 'transaction_active')
+
+                self.ok(self.tools, 'dsp_revert')
+                self.assertEqual(self.spec(), before)
+                shown = self.run_op('get')['transaction']
+                self.assertEqual((shown['state'], shown['rolled_back_by'], shown['rollback_revision']),
+                                 ('rolled_back', 'worker_revert', self.worker.configurations.state['revision']))
+                self.assertEqual(self.app.sessions[self.SID]['correction_transaction']['state'], 'accepted_for_next_play')
+                self.assertEqual(self.run_op('apply_direct')['transaction']['state'], 'accepted_for_next_play')
+                self.assertEqual(self.spec(), applied)
+                self.assertEqual(self.run_op('rollback')['transaction']['state'], 'rolled_back')
+                self.assertEqual(self.spec(), before)
+
+    def test_rollback_after_a_worker_revert_changes_nothing(self):
+        self.on(self.BIAMP, left=self.LEFT)
+        self.run_op('apply_direct')
+        self.ok(self.tools, 'dsp_revert')
+        state = copy.deepcopy(self.worker.configurations.state)
+        for _ in range(2):
+            self.assertEqual(self.run_op('rollback')['transaction']['rolled_back_by'], 'worker_revert')
+        self.assertEqual(self.worker.configurations.state, state)
+        self.assertEqual(self.app.sessions[self.SID]['correction_transaction']['state'], 'rolled_back')
+
+    def test_another_configuration_supersedes_the_correction(self):
+        self.on(self.DUAL, left=self.LEFT)
+        self.run_op('apply_direct')
+        self.ok(self.tools, 'audio_sub_trim_set', trim_db=-3)
+        self.assertEqual(self.run_op('get')['transaction']['state'], 'superseded')
+        self.fails('rollback', 'correction_stale')
+        self.fails('apply_direct', 'uncorrected_baseline_required')  # the old cuts are still active
+        self.ok(self.tools, 'dsp_eq_set', channel='mains', filters=[])
+        self.assertEqual(self.run_op('apply_direct')['transaction']['state'], 'accepted_for_next_play')
+        self.assertEqual(self.spec()['correction']['main_left'], self.LEFT)
+
+    def test_a_channel_without_a_speaker_is_refused_not_dropped(self):
+        for spec in (dict(DEFAULT), self.TWO, self.BIAMP):
+            self.on(spec, left=self.LEFT, right=self.RIGHT, sub=self.BASS)
+            self.assertIn('sub', self.fails('apply_direct', 'channel_not_routed'))
+            self.assertNotIn('correction_transaction', self.app.sessions[self.SID])
+
+    def test_refusals(self):
+        self.on(self.DUAL, left=[], right=[], sub=[])
+        self.fails('apply_direct', 'no_useful_cut')
+        self.on(self.DUAL, left=self.LEFT, sub=[dict(CUT, freq=400), dict(CUT, gain=1)])
+        reasons = self.fails('apply_direct', 'correction_not_supported')
+        self.assertIn('400 Hz', reasons)
+        self.assertIn('boost', reasons)
+        self.on(self.BIAMP, left=self.LEFT)
+        self.policy(hardware_apply=True, protection={**audio_tuning.default_tuning()['protection'], 'tweeter_highpass_hz': 3000})
+        self.assertIn('tweeter_highpass_hz', self.fails('apply_direct', 'correction_not_supported'))
+        for broken in ({**self.TWO, 'layout': '7.1'}, {**self.TWO, 'layout': None}, {'outputs': {}}, {**self.TWO, 'headroom_db': 0}):
+            with patch.object(audio_public, 'request', return_value={'revision': 1, 'configuration': broken, 'protection': None}):
+                self.fails('apply_direct', 'layout_not_supported')
 
 
 @unittest.skipIf(application is None, 'dashboard packages are not installed')

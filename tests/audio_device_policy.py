@@ -18,7 +18,7 @@ import types
 import unittest
 from unittest.mock import patch
 from garage_audio import (audio_boot, audio_config, audio_container, audio_device, audio_measure, audio_public,
-                          hardware, host_config as hc, measurement_correction as correction)
+                          audio_zero_check, hardware, host_config as hc, measurement_correction as correction)
 from garage_audio.audio_device import DeviceUnavailable, inventory, playback_altsets, validate_policy
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +50,14 @@ def policy(binding=None, serial='AB-12.c:3_d', channels=2, fmt='S32_LE', rate=48
     return {'version': 2, 'identity': identity,
             'capabilities': {'channels': channels, 'format': fmt, 'samplerate': rate},
             'device_uid': 1002, 'device_gid': 1003, 'outputs': list(outputs), **changes}
+
+
+BIAMP = {'schema': 2, 'layout': 'bi-amp', 'headroom_db': -6, 'crossover': {'tweeter_highpass_hz': 2500},
+         'outputs': {'high_left': 1, 'high_right': 2, 'low_left': 3, 'low_right': 4}}
+
+
+def four(layout, **changes):
+    return policy(channels=8, outputs=(1, 2, 3, 4), layout=layout, **changes)
 
 
 def port(path):
@@ -117,7 +125,8 @@ class PolicySchemaTests(unittest.TestCase):
     def test_valid(self):
         for value in (policy(), policy(port('1-2.3')), policy({'kind': 'serial', 'value': 'X-1'}),
                       policy(profile_id='generic-usb-stereo'), policy(channels=32, outputs=(30, 31, 32)),
-                      policy(rate=44100), policy(rate=192000, fmt='FLOAT_LE')):
+                      policy(rate=44100), policy(rate=192000, fmt='FLOAT_LE'), four('2.2'), four('bi-amp'),
+                      policy(layout='2.0'), policy(channels=8, outputs=(1, 2, 3), layout='2.1')):
             with self.subTest(value=value):
                 self.assertIs(validate_policy(value), value)
 
@@ -128,7 +137,11 @@ class PolicySchemaTests(unittest.TestCase):
             + [policy(channels=c) for c in (1, 33, 2.0, True, '2')] + [policy(rate=r) for r in (44099, 192001, 48000.0)] \
             + [policy(fmt=f) for f in ('S24_3_LE', 'DSD_U32_BE', None, ['S32_LE'])] \
             + [policy(outputs=o) for o in ((1,), (1, 1), (0, 1), (1, 3), (1, 2.0), ())] \
-            + [policy(channels=8, outputs=(1, 2, 3, 4)), dict(good, outputs='12')] \
+            + [policy(channels=8, outputs=(1, 2, 3, 4)), policy(channels=8, outputs=(1, 2, 3, 4, 5)),
+               policy(channels=8, outputs=(1, 2, 3, 4, 5), layout='2.2'), dict(good, outputs='12')] \
+            + [four(layout) for layout in ('2.0', '2.1', 'biamp', '', None, 2.2, ['2.2'], {})] \
+            + [policy(layout=layout) for layout in ('2.1', '2.2', 'bi-amp', 'stereo', None)] \
+            + [policy(channels=8, outputs=(1, 2, 3), layout='bi-amp')] \
             + [dict(good, **{key: v}) for key in ('device_uid', 'device_gid') for v in (0, -1, True, 1002.0, 2**32 - 1)] \
             + [policy(serial=s) for s in ('', 'A B', 'A"B', 'A*', 'CHANGEME', 'A' * 65, None)] \
             + [policy(b) for b in (port('1-2.'), port('usb1'), port('1-2/3'), port(12), {'kind': 'usb-port'},
@@ -142,6 +155,16 @@ class PolicySchemaTests(unittest.TestCase):
         for value in bad:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate_policy(value)
+
+    def test_four_outputs_need_a_declared_layout(self):
+        with self.assertRaisesRegex(ValueError, r'layout: required with four outputs \(2.2 or bi-amp\)'):
+            validate_policy(policy(channels=8, outputs=(1, 2, 3, 4)))
+        v1 = {'version': 1, 'identity': audio_device.identity('SYNTHETIC0001'), 'capabilities': audio_device.CAPABILITIES,
+              'device_uid': 1002, 'device_gid': 1003, 'outputs': [3, 4]}
+        validate_policy(v1)
+        for changed in (dict(v1, layout='2.0'), dict(v1, outputs=[3, 4, 5, 6]), dict(v1, outputs=[3, 4, 5, 6], layout='2.2')):
+            with self.subTest(changed), self.assertRaisesRegex(ValueError, 'reviewed UMC policy'):
+                validate_policy(changed)  # version 1 stays exactly as it was
 
     def test_udev_escaping(self):
         self.assertEqual(hc.escape_udev_value('AB-12.c:3_d'), 'AB-12.c:3_d')
@@ -285,7 +308,7 @@ class InventoryTests(Tree):
 
 class GraphTests(unittest.TestCase):
     def graph(self, value, **protection):
-        spec = audio_config.default_configuration(value['outputs'])
+        spec = audio_config.default_configuration(value['outputs'], value.get('layout'))
         compiled = audio_config.compile_graph(spec, '/unused', channels=value['capabilities']['channels'])
         return audio_device.hardware_graph(compiled, audio_device.alsa_device(value), value['outputs'], policy=value)
 
@@ -330,6 +353,75 @@ class GraphTests(unittest.TestCase):
             audio_config.compile_graph(audio_config.DEFAULT, '/x', channels=2)
         with self.assertRaisesRegex(ValueError, 'policy outputs'):
             audio_config.default_configuration([1])
+
+    def bind(self, graph, value):
+        return audio_device.hardware_graph(graph, 'hw:CARD=DAC,DEV=0', value['outputs'], policy=value)
+
+    def test_dual_sub_policy(self):
+        graph = self.graph(four('2.2'))
+        self.assertEqual([row['dest'] for row in graph['mixers']['route']['mapping']], [0, 1, 2, 3])
+        self.assertEqual(graph['pipeline'][-1], {'type': 'Filter', 'names': [audio_device.LIMITER], 'channels': [0, 1, 2, 3]})
+
+    def test_bi_amp_policy_requires_the_tweeter_high_pass_on_the_finished_graph(self):
+        value = four('bi-amp')
+
+        def compiled(**crossover):
+            spec = dict(BIAMP, crossover={**BIAMP['crossover'], **crossover})
+            return audio_config.compile_graph(spec, '/x', channels=8)
+        for kind in audio_config.CROSSOVER_TYPES:
+            graph = self.bind(compiled(type=kind), value)
+            self.assertEqual(graph['pipeline'][-1]['channels'], [0, 1, 2, 3])
+        self.bind(compiled(tweeter_highpass_hz=800), value)
+
+        def step(graph):
+            return next(s for s in graph['pipeline'] if 'tweeter_hp_0' in s.get('names', ()))
+
+        def removed(graph): graph['pipeline'].remove(step(graph))
+        def lowpass(graph): step(graph)['names'] = ['woofer_lp_0', 'woofer_lp_1']
+        def low_corner(graph): graph['filters']['tweeter_hp_1']['parameters']['freq'] = 700
+        def text_corner(graph): graph['filters']['tweeter_hp_0']['parameters']['freq'] = '2500'
+        def not_a_number(graph): graph['filters']['tweeter_hp_0']['parameters']['freq'] = float('nan')
+        def one_side(graph): step(graph)['channels'] = [0]
+        def no_names(graph): step(graph)['names'] = []
+        def unknown_name(graph): step(graph)['names'] = ['missing']
+        def late(graph):
+            graph['filters']['early'] = {'type': 'Gain', 'parameters': {'gain': 0}}
+            graph['pipeline'].insert(2, {'type': 'Filter', 'names': ['early'], 'channels': None})
+        def second_mixer(graph): graph['pipeline'].insert(-1, {'type': 'Mixer', 'name': 'route'})
+        for change in (removed, lowpass, low_corner, text_corner, not_a_number, one_side, no_names, unknown_name,
+                       late, second_mixer):
+            graph = compiled()
+            change(graph)
+            with self.subTest(change.__name__), self.assertRaisesRegex(PermissionError, 'tweeter protection missing'):
+                self.bind(graph, value)
+        # The same sockets compiled as 2.2 would send 80 Hz and up to the tweeters.
+        dual = audio_config.compile_graph(audio_config.default_configuration([1, 2, 3, 4], '2.2'), '/x', channels=8)
+        with self.assertRaisesRegex(PermissionError, 'tweeter protection missing'):
+            self.bind(copy.deepcopy(dual), value)
+        self.bind(dual, four('2.2'))
+        # The limiter check still comes first and still applies.
+        unlimited = compiled()
+        unlimited['pipeline'].pop()
+        with self.assertRaisesRegex(PermissionError, 'speaker protection missing'):
+            self.bind(unlimited, value)
+
+    def test_bi_amp_measurement_graph_is_guarded_too(self):
+        value = four('bi-amp')
+        graph = audio_measure.measurement_graph(BIAMP, '/x', channels=8)
+        audio_measure.hardware_measurement_graph(copy.deepcopy(graph), [1, 2, 3, 4], value)
+        graph['filters']['tweeter_hp_0']['parameters']['freq'] = 700
+        with self.assertRaisesRegex(PermissionError, 'tweeter protection missing'):
+            audio_measure.hardware_measurement_graph(graph, [1, 2, 3, 4], value)
+
+    def test_zero_preflight_never_uses_the_tweeter_pair(self):
+        for value, outputs in ((policy(), [1, 2]), (policy(channels=8, outputs=(1, 2, 3)), [1, 2]),
+                               (four('2.2'), [1, 2]), (four('bi-amp'), [3, 4])):
+            before = copy.deepcopy(value)
+            narrowed = audio_zero_check.full_range_pair(value)
+            with self.subTest(value.get('layout')):
+                self.assertEqual((narrowed['outputs'], 'layout' in narrowed, value), (outputs, False, before))
+                graph = audio_container.line_graph('/x', value['capabilities']['channels'], outputs)
+                self.bind(audio_device.with_limiter(graph), narrowed)
 
     def test_measurement_graph(self):
         value, spec = policy(), audio_config.default_configuration([1, 2])
@@ -412,6 +504,88 @@ class WorkerTests(unittest.TestCase):
             lease.assert_not_called()
 
 
+    def start(self, worker):
+        """start_owned up to the patched lease: (the error, the bound graph or None, lease reached)."""
+        graphs, real = [], audio_device.hardware_graph
+
+        def record(*args, **kwargs):
+            graphs.append(real(*args, **kwargs))
+            return graphs[-1]
+        with patch.object(worker, 'network_valid', return_value=True), \
+                patch.object(audio_device, 'hardware_graph', side_effect=record), \
+                patch.object(audio_device, 'DeviceLease', side_effect=RuntimeError('stop before device')) as lease, \
+                self.assertRaises((PermissionError, RuntimeError)) as caught:
+            worker.start_owned(None)
+        return caught.exception, graphs[-1] if graphs else None, lease.called
+
+    def test_four_output_status_before_first_configuration(self):
+        for layout, outputs, required in (('2.2', [1, 2, 3, 4], False), ('bi-amp', [3, 4], True)):
+            with self.subTest(layout):
+                self.root = self.root/layout
+                self.root.mkdir()
+                worker = self.worker(four(layout))
+                self.assertEqual(audio_public._status(worker.status())['outputs'], outputs)
+                state = worker.configurations.execute('audio.config.get', {})
+                self.assertEqual((state['policy_layout'], state['configuration_required']), (layout, required))
+                error, graph, leased = self.start(worker)
+                if not required:
+                    self.assertEqual((str(error), leased), ('stop before device', True))
+                    self.assertEqual([row['dest'] for row in graph['mixers']['route']['mapping']], [0, 1, 2, 3])
+                    continue
+                self.assertEqual((type(error), graph, leased), (PermissionError, None, False))
+                worker.halt('output_start_failed')  # the caller's generic halt keeps the specific reason
+                status = audio_public._status(worker.status())
+                self.assertEqual((status['reason'], status['device_open']), ('speaker_layout_unconfigured', False))
+
+    def propose(self, worker, spec):
+        return {'proposal_id': worker.configurations.execute('audio.config.propose', {'configuration': spec})['proposal_id']}
+
+    def test_layout_gate(self):
+        worker = self.worker(four('bi-amp'))
+        dual = audio_config.default_configuration([1, 2, 3, 4], '2.2')
+        message = 'proposed layout differs from the root-owned device policy'
+        self.assertEqual(audio_public.rejection_reason(message), 'layout_differs_from_policy')
+        tuning = {'status': 'absent', 'hardware_apply': False, 'measurement': False, 'confirm_seconds': 300,
+                  'protection': dict(audio_config.DEFAULT_PROTECTION)}
+        with patch.object(worker.configurations, '_policy', return_value=tuning):
+            args = self.propose(worker, dual)
+            with self.assertRaisesRegex(PermissionError, message):
+                worker.configurations.execute('audio.config.validate', args)
+            worker.configurations.proposals[args['proposal_id']]['validated'] = True  # even if it had passed
+            with self.assertRaisesRegex(PermissionError, message):
+                worker.configurations.execute('audio.config.apply_direct', args)
+            self.assertEqual(worker.configurations.state['revision'], 0)
+            # The declared layout, on the declared outputs, is accepted and then plays.
+            args = self.propose(worker, BIAMP)
+            with patch.object(audio_config.subprocess, 'run', return_value=types.SimpleNamespace(
+                    returncode=0, stdout=b'', stderr=b'')):
+                worker.configurations.execute('audio.config.validate', args)
+            state = worker.configurations.execute('audio.config.apply_direct', args)
+        self.assertEqual((state['revision'], state['configuration_required']), (1, False))
+        error, graph, leased = self.start(worker)
+        self.assertEqual((str(error), leased), ('stop before device', True))
+        self.assertEqual(graph['pipeline'][-1]['channels'], [0, 1, 2, 3])
+
+    def test_a_saved_state_of_the_other_four_output_layout_is_reset(self):
+        self.worker(four('2.2'))
+        path = self.root/'evidence/accepted-configuration.json'
+        dual = audio_config.default_configuration([1, 2, 3, 4], '2.2')
+        text = json.dumps({'revision': 3, 'configuration': dual, 'previous': None, 'binding': {
+            'revision': 'hardware-unverified-v1', 'kind': 'hardware', 'wiring': 'unverified'}})
+        path.write_text(text)
+        self.assertIsNone(self.worker(four('2.2')).configurations.reset_reason)  # same layout: kept
+        self.assertTrue(path.exists())
+        worker = self.worker(four('bi-amp'))
+        self.assertEqual(worker.configurations.reset_reason, audio_config.RESET_OUTPUTS)
+        self.assertEqual(path.with_name(path.name + '.superseded-3').read_text(), text)
+        self.assertEqual(worker.configurations.state['configuration'],
+                         audio_config.default_configuration([1, 2, 3, 4], 'bi-amp'))
+        # A 2.2 state that were still loaded is refused before the lease.
+        worker.configurations.state['configuration'] = dual
+        error, graph, leased = self.start(worker)
+        self.assertEqual((type(error), graph, leased), (PermissionError, None, False))
+
+
 class StatusTests(unittest.TestCase):
     def status(self, outputs, mode='hardware', **extra):
         return audio_public._status({'state': 'off', 'device_mode': mode, 'device_open': False,
@@ -424,10 +598,12 @@ class StatusTests(unittest.TestCase):
         for outputs in ([1, 2], [1, 2, 3]):
             self.assertNotIn('policy_outputs', self.status(outputs, **reported))
         four = {'policy_channels': 8, 'policy_outputs': [3, 4, 5, 6]}
-        self.assertEqual(self.status([3, 4, 5, 6], **four)['outputs'], [3, 4, 5, 6])
+        for outputs in ([3, 4, 5, 6], [3, 4], [5, 6]):  # [5, 6]: a bi-amp policy before its first configuration
+            self.assertEqual(self.status(outputs, **four)['outputs'], outputs)
         for outputs, extra in (([1], {}), ([1, 1], {}), ([1, 2, 3, 4, 5], {}), ([1, 2, 3, 3], {}), ([1, 2, 3, 33], {}),
                                ([1, 33], {}), ([0, 1], {}), ('12', {}), ([1, 2, 3, 4], reported),
-                               ([1, 2, 3, 4], four), ([3, 4, 6, 5], four), ([1, 2, 3, 4], {'policy_channels': 3}),
+                               ([1, 2, 3, 4], four), ([3, 4, 6, 5], four), ([4, 5], four), ([6, 5], four),
+                               ([3], reported), ([1, 2, 3, 4], {'policy_channels': 3}),
                                ([1, 5], reported), ([2, 3], reported), ([1, 2], {'policy_channels': True}),
                                ([1, 2], {'policy_channels': 2, 'policy_outputs': '12'})):
             with self.subTest(outputs=outputs, extra=extra), self.assertRaises(ValueError):
@@ -535,6 +711,15 @@ class BootstrapTests(Tree):
             build(args)
         args.sub_output = False
         self.assertEqual(build(args)['outputs'], [5, 6])
+        args.outputs, args.channels = [1, 2, 3, 4], 8
+        with self.assertRaisesRegex(ValueError, 'layout: required with four outputs'):
+            build(args)
+        for layout in ('2.2', 'bi-amp'):
+            args.layout = layout
+            self.assertEqual((build(args)['outputs'], build(args)['layout']), ([1, 2, 3, 4], layout))
+        args.outputs, args.sub_output = None, True
+        with self.assertRaisesRegex(ValueError, '--sub-output and --layout exclude each other'):
+            build(args)
         plain = types.SimpleNamespace(**{**options, 'serial': 'SYNTHETIC0001', 'sub_output': False})
         self.assertEqual((build(plain)['version'], build(plain)['outputs']), (1, [3, 4]))
 

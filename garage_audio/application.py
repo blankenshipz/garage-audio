@@ -12,6 +12,7 @@ import time
 import uuid
 from urllib.parse import urlsplit
 from jsonschema import Draft202012Validator
+from . import __version__
 from . import calibration, ipc, rew, measurement, measurement_route, measurement_hardware
 from .profile import DEFAULT, number, validate
 from .human_authority import HumanVerifier
@@ -459,7 +460,7 @@ class Application:
             except (Requirement,audio_public.AudioFailure) as e:
                 dsp = {'available':False,'error':{'code':e.code,'message':e.message,'requirements':e.requirements},'mute':'unknown'}
                 if mode == 'docker': audio = {'available':False,'readback':None,'error':dsp['error']}
-            return {'dsp':dsp,'audio':audio,'deployment_mode':mode,
+            return {'version':__version__,'dsp':dsp,'audio':audio,'deployment_mode':mode,
                     'calibration':{'state':'unverified','sessions':self.count('sessions'),
                     'analysis_revision':measurement.ANALYSIS_REVISION,'derived_results_validity':'revision-gated read/list; no acoustic verification'},
                     'playback':{'configured':bool(os.environ.get('MA_TOKEN_FILE')),'verified':False},'attended_authority':False}

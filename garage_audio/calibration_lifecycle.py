@@ -7,7 +7,7 @@ import hashlib
 import json
 import time
 import uuid
-from . import audio_public, calibration, measurement, measurement_artifacts as artifacts
+from . import audio_public, calibration, dsp_model, measurement, measurement_artifacts as artifacts
 from .measurement_jobs import JobFailure, canonical, digest
 from . import measurement_verification
 from . import runtime_readback
@@ -77,12 +77,60 @@ def inputs(session):
     return digest({key:session.get(key) for key in ('plan','files','analysis','proposal')})
 
 
+def corrected(runtime, proposal):
+    """The accepted configuration with the proposal's cuts on whatever speakers each channel drives.
+
+    Only ``correction`` changes. A channel without a speaker, or a cut the worker cannot
+    express, is refused rather than dropped.
+    """
+    candidate = copy.deepcopy(runtime['configuration']); protection = runtime.get('protection')
+    for channel in ('left','right','sub'):
+        filters = proposal['channels'].get(channel,{}).get('peq',[])
+        try: roles = dsp_model.speakers(candidate,channel)
+        except (KeyError,TypeError,AttributeError):
+            fail('layout_not_supported','The accepted configuration has an unknown speaker layout')
+        if not roles:
+            if filters: fail('channel_not_routed',f'The accepted configuration drives no {channel} speaker; measure and fit only the channels it routes')
+            continue
+        result = dsp_model.peq_to_worker_spec(channel,filters,candidate,protection)
+        if not result['ok']:
+            problems = result['incompatibilities']
+            if any(problem['field'] == 'base_spec' for problem in problems):
+                fail('layout_not_supported',problems[0]['reason'])
+            fail('correction_not_supported','; '.join(problem['reason'] for problem in problems[:3]))
+        candidate = result['spec']
+    return candidate
+
+
+def _reconcile(transaction, runtime):
+    """The transaction as the worker's state shows it; the argument is not modified.
+
+    The worker can undo or replace an accepted correction by itself (dsp_revert, an expired
+    trial, another apply). A later revision is never still this transaction's own apply.
+    """
+    if not transaction or transaction['state'] != 'accepted_for_next_play': return transaction
+    revision = runtime.get('revision')
+    if type(revision) is not int or revision <= transaction['accepted_revision']: return transaction
+    if runtime['configuration'] == transaction['previous_configuration']:
+        return {**transaction,'state':'rolled_back','rollback_revision':revision,'rolled_back_by':'worker_revert'}
+    return {**transaction,'state':'superseded'}
+
+
+def _save_reconciled(app, session, runtime):
+    transaction = session.get('correction_transaction'); current = _reconcile(transaction,runtime)
+    if current != transaction:
+        session['correction_transaction'] = current; app.save('sessions',session)
+    return current
+
+
 def execute(operation, args, app):
     if operation == 'calibration.capture.import': return import_capture(app,args['job_id'])
     session = app.read('sessions',args['id']); transaction = session.get('correction_transaction')
     if operation == 'calibration.correction.get':
+        runtime = runtime_readback.configuration()
+        transaction = _reconcile(transaction,runtime)  # shown only; a read never writes the journal
         return {'transaction':transaction,'inputs_current':bool(transaction and transaction['inputs_sha256']==inputs(session)),
-                'runtime':runtime_readback.configuration(),
+                'runtime':runtime,
                 'paired_magnitude_verification_available':True,
                 'acoustic_improvement_verified':bool(transaction and transaction.get('verification',{}).get('acoustic_improvement_verified')),
                 'remaining_requirement':'Matching qualified before/after acquisitions bound to exact baseline/correction revisions'}
@@ -95,13 +143,13 @@ def execute(operation, args, app):
         view = app.session_view(session); proposal = view.get('proposal')
         if not proposal or proposal.get('analysis_revision') != measurement.ANALYSIS_REVISION:
             fail('analysis_required','Current analyzed correction proposal required')
+        runtime = audio_public.request('audio.config.get'); transaction = _save_reconciled(app,session,runtime)
         if transaction and transaction['state'] in ('apply_requested','accepted_for_next_play','rollback_requested'):
             fail('transaction_active','Reconcile or rollback the current correction before replacing its journal')
-        runtime = audio_public.request('audio.config.get'); candidate = copy.deepcopy(runtime['configuration'])
-        if any(candidate.get('correction',{}).values()):
+        if any((runtime['configuration'].get('correction') or {}).values()):
             fail('uncorrected_baseline_required','Existing correction must be explicitly rolled back before fitting an unbound new baseline')
-        candidate['correction'] = {channel:copy.deepcopy(proposal['channels'].get(channel,{}).get('peq',[])) for channel in ('left','right','sub')}
-        if not any(candidate['correction'].values()): fail('no_useful_cut','No useful conservative cut; leave configuration unchanged')
+        candidate = corrected(runtime,proposal)
+        if not any(candidate.get('correction',{}).values()): fail('no_useful_cut','No useful conservative cut; leave configuration unchanged')
         if runtime['binding']['kind'] != 'file' and not direct:
             fail('hardware_authority_required','Hardware correction requires independently commissioned binding and exact-proposal authority; no FILE fallback')
         exact = audio_public.request('audio.config.propose',{'configuration':candidate})
@@ -138,6 +186,9 @@ def execute(operation, args, app):
         result = audio_public.request('audio.config.apply_direct' if direct else 'audio.config.apply',exact)
         transaction.update(state='accepted_for_next_play',accepted_revision=result['revision'])
     elif operation == 'calibration.correction.rollback':
+        transaction = _save_reconciled(app,session,runtime)
+        if transaction['state'] == 'rolled_back':  # nothing left to undo
+            return {'transaction':transaction,'runtime':runtime,'acoustic_improvement_verified':False}
         # Also recover an interrupted post-commit journal write, but never stomp a
         # different revision/configuration accepted by another operator.
         expected_revision = transaction.get('accepted_revision',transaction['base_revision']+1)

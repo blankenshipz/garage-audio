@@ -24,7 +24,7 @@ import sys
 import threading
 from urllib.parse import urlsplit
 
-from . import audio_boot, audio_device, audio_recovery, host_config
+from . import audio_boot, audio_device, audio_recovery, hardware_profile, host_config
 
 PASS, WARN, FAIL, SKIP = 'pass', 'warn', 'fail', 'skip'
 STATUSES = (PASS, WARN, FAIL, SKIP)
@@ -449,7 +449,8 @@ def check_device_policy(host, options):
         return result('device-policy', FAIL, 'valid contents, wrong owner or mode',
                       'The service refuses a policy that anyone but root can change.',
                       f'sudo chown root:root {name} && sudo chmod 644 {name}')
-    return result('device-policy', PASS, 'valid device policy', outputs=policy['outputs'])
+    return result('device-policy', PASS, 'valid device policy', outputs=policy['outputs'],
+                  layout=hardware_profile.policy_layout(policy))
 
 
 # --- services ---------------------------------------------------------------------------

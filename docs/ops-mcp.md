@@ -542,7 +542,7 @@ Errors are structured as `{"error": {"code", "message", "details"?}}`. Codes inc
   `worker_rejected`, `config_invalid_for_worker`. An error caused by a worker refusal
   carries the worker's whitelisted `reason` code when there is one, for example
   `tuning_policy_invalid`, `playback_active`, `playback_paused`, `stale_proposal`,
-  `not_validated`, `outputs_differ_from_policy`, `measurement_interval`,
+  `not_validated`, `outputs_differ_from_policy`, `layout_differs_from_policy`, `measurement_interval`,
   `level_above_cap`. The worker's free text is never forwarded
 * measurement: `measurement_extra_missing`, `measurement_unconfigured`, `calibration_required`,
   `stack_not_ready`, `stack_muted`, `stack_busy`, `sink_unavailable`, `measurement_aborted`,

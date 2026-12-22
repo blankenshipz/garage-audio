@@ -14,15 +14,24 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener, HTTPCookieProcessor, ProxyHandler
 from PIL import Image
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from garage_audio import agent_runtime
 from garage_audio.application import Application, OPERATION_SCHEMAS
 from garage_audio.capability_registry import REGISTRY
 from garage_audio.mcp_server import LEGACY_TOOLS, ROOM_TOOLS
 from garage_audio.webserver import Server
+
+
+def without_agent_provider():
+    """The caller's environment minus every variable that can configure the on-platform agent."""
+    vendor_keys = set(agent_runtime.VENDOR_KEYS.values())
+    return {name:value for name,value in os.environ.items()
+        if name not in vendor_keys and not name.startswith('GARAGE_AGENT_')}
 
 
 def post(opener, origin, path, body, csrf='', headers=None):
@@ -43,7 +52,7 @@ def photo_fixture():
 
 
 async def journey():
-    with tempfile.TemporaryDirectory(prefix='room-integration-',dir='/private/tmp/opencode') as tmp:
+    with tempfile.TemporaryDirectory(prefix='room-integration-') as tmp:
         root = Path(tmp); auth = root/'auth'; auth.mkdir(mode=0o700)
         reference = auth/'token'
         reference.write_text('isolated-room-'+os.urandom(24).hex()); reference.chmod(0o600)
@@ -182,7 +191,9 @@ async def journey():
 
 class Integration(unittest.TestCase):
     def test_real_local_http_mcp(self):
-        asyncio.run(journey())
+        # The in-process server reads os.environ and the MCP child inherits it, so this isolates both.
+        with patch.dict(os.environ,without_agent_provider(),clear=True):
+            asyncio.run(journey())
 
 
 if __name__ == '__main__': unittest.main()

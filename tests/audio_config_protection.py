@@ -511,6 +511,21 @@ class StateAndStatusTests(unittest.TestCase):
         pinned = json.loads((ROOT / 'config/audio-device-policy.json').read_text())
         self.assertEqual(pinned['outputs'], [3, 4])
 
+    def test_default_configuration_of_four_outputs(self):
+        dual = default_configuration([1, 2, 7, 8], '2.2')
+        self.assertEqual(dual, {'schema': 2, 'layout': '2.2', 'headroom_db': -6, 'crossover_hz': 80,
+                                'outputs': {'main_left': 1, 'main_right': 2, 'sub_1': 7, 'sub_2': 8}})
+        self.assertEqual(validate_spec(dual), dual)
+        # No tweeter corner is guessed: a stereo placeholder on the woofers, never on the tweeters.
+        self.assertEqual(default_configuration([1, 2, 7, 8], 'bi-amp'), dict(DEFAULT, left=7, right=8))
+        self.assertEqual(default_configuration([1, 2, 7, 8]), dict(DEFAULT, left=1, right=2))
+        for layout in (None, '2.0'): self.assertEqual(default_configuration([3, 4], layout), DEFAULT)
+        for layout in (None, '2.1'): self.assertEqual(default_configuration([3, 4, 5], layout), SUB)
+        self.assertEqual(default_configuration([]), DEFAULT)
+        for outputs in ([1], [1, 2, 3, 4, 5]):
+            with self.subTest(outputs), self.assertRaisesRegex(ValueError, '2, 3 or 4 policy outputs required'):
+                default_configuration(outputs)
+
     def test_status_accepts_any_hardware_headroom_in_range(self):
         base = {'state': 'off', 'device_mode': 'hardware', 'device_open': False, 'physical_verified': False,
                 'outputs': [3, 4, 5]}

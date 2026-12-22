@@ -56,6 +56,29 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(self.op('calibration.correction.get',id=self.sid)['result']['transaction']['state'],'apply_requested')
         self.assertFalse(self.op('calibration.correction.apply',id=self.sid)['ok'])
         self.assertTrue(self.op('calibration.correction.rollback',id=self.sid)['ok'])
+    def config(self,op,**args): return self.worker.configurations.execute('audio.config.'+op,args)
+    def stored(self): return self.app.read('sessions',self.sid)['correction_transaction']
+    def test_worker_revert_is_reconciled(self):
+        before = self.config('get')['configuration']
+        self.prepare(); self.assertTrue(self.op('calibration.correction.apply',id=self.sid)['ok'])
+        self.config('revert',proposal_id=self.stored()['proposal_id'])
+        self.assertEqual(self.config('get')['configuration'],before)
+        shown = self.op('calibration.correction.get',id=self.sid)['result']['transaction']
+        self.assertEqual((shown['state'],shown['rolled_back_by'],shown['rollback_revision']),('rolled_back','worker_revert',2))
+        self.assertEqual(self.stored()['state'],'accepted_for_next_play')  # a read does not write
+        rolled = self.op('calibration.correction.rollback',id=self.sid); self.assertTrue(rolled['ok'],rolled)
+        self.assertEqual(rolled['result']['transaction'],shown); self.assertEqual(self.stored(),shown)
+        self.assertEqual(self.config('get')['revision'],2)
+        self.prepare(); self.assertTrue(self.op('calibration.correction.apply',id=self.sid)['ok'])
+    def test_another_accepted_configuration_supersedes_and_unblocks_prepare(self):
+        self.prepare(); self.assertTrue(self.op('calibration.correction.apply',id=self.sid)['ok'])
+        other = {k:v for k,v in self.config('get')['configuration'].items() if k != 'correction'}
+        identity = self.config('propose',configuration=dict(other,headroom_db=-9))['proposal_id']
+        self.config('validate',proposal_id=identity); self.config('apply',proposal_id=identity)
+        self.assertEqual(self.op('calibration.correction.get',id=self.sid)['result']['transaction']['state'],'superseded')
+        denied = self.op('calibration.correction.rollback',id=self.sid)
+        self.assertEqual(denied['error']['code'],'correction_stale'); self.assertEqual(self.stored()['state'],'superseded')
+        self.prepare(); self.assertEqual(self.stored()['previous_configuration']['headroom_db'],-9)
     def test_hardware_preparation_and_synthetic_capture_promotion_denied(self):
         actual = self.worker.configurations.get()
         with patch.object(audio_public,'request',return_value=dict(actual,binding={'kind':'hardware'})):
