@@ -57,6 +57,7 @@ REJECTION_REASONS = {
     'validate exact proposal before apply': 'not_validated',
     'Camilla validation failed; retained private diagnostics': 'validation_failed',
     'proposed outputs differ from the root-owned device policy': 'outputs_differ_from_policy',
+    'proposed layout differs from the root-owned device policy': 'layout_differs_from_policy',
 }
 REJECTION_PATTERNS = (
     (re.compile(r'wait [0-9.]+ s between measurement runs'), 'measurement_interval'),
@@ -127,8 +128,10 @@ def _status(result):
         if (not isinstance(outputs,list) or not 2 <= len(outputs) <= 4 or
                 any(type(v) is not int or not 1 <= v <= channels for v in outputs) or len(set(outputs)) != len(outputs)):
             raise ValueError('Invalid output map')
-        # A stereo configuration on a 2.1 policy is reportable (Play refuses it); any other route is not.
-        if policy is not None and (not isinstance(policy,list) or outputs not in (policy,policy[:2])):
+        # A stereo configuration on a larger policy is reportable (Play refuses it), and so is the
+        # woofer-pair placeholder of an unconfigured bi-amp policy; any other route is not.
+        if policy is not None and (not isinstance(policy,list) or not (
+                outputs in (policy,policy[:2]) or (len(policy) == 4 and outputs == policy[2:]))):
             raise ValueError('Unexpected hardware output map')
     if 'headroom_db' in result and (type(result['headroom_db']) not in (int,float) or
             not math.isfinite(result['headroom_db']) or not -60 <= result['headroom_db'] <= -6):

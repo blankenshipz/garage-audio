@@ -1,7 +1,8 @@
 # Ops MCP room-correction workflow
 
 How an agent uses the [ops MCP server](ops-mcp.md) to turn measurements into bounded
-CamillaDSP corrections for the two mains and the sub. Measurements come from either:
+CamillaDSP corrections for the left and right speakers and any subs, in every layout: 2.0, 2.1,
+2.2 and bi-amp. Measurements come from either:
 
 * **the server's own measurement engine** ([ops MCP measurement](ops-mcp-measurement.md)):
   the agent runs a guided session (mic
@@ -22,7 +23,7 @@ the optional [human approval](ops-mcp.md#human-approval). Start with `tuning_sta
 reports the mode, what is allowed, the protection and any pending trial.
 
 The dashboard's own [measurement workflow](measurement-workflow.md) and calibration
-records are separate and unchanged. This workflow keeps its own history in the ops
+records are separate; see [the dashboard's own correction](#the-dashboards-own-correction). This workflow keeps its own history in the ops
 server's `state_dir`. It reuses the repository's REW text parser
 (`garage_audio/calibration.py`) so both accept the same export format.
 
@@ -32,8 +33,8 @@ server's `state_dir`. It reuses the repository's REW text parser
   which is on by default.
 * **Worker mode:** if the owner has a root-owned tuning policy file, it must say
   `"hardware_apply": true` (`tuning_status` shows `dsp_write_allowed`). Channels are the worker's
-  `left`, `right` and `sub`; `camilladsp.channels` is not used for the apply. The sub
-  exists only when the device policy routes output 5 (`outputs: [3, 4, 5]`).
+  `left`, `right` and `sub`; `camilladsp.channels` is not used for the apply. Which
+  speakers a channel drives depends on the layout; see the next section.
 * **Legacy mode:** map pipeline channels in the config: `camilladsp.channels` =
   `{"left": 2, "right": 3, "sub": 4}` for a graph that routes interface outputs 3/4/5
   (your indexes may differ; an index the live `route` mixer does not feed is refused
@@ -46,6 +47,26 @@ server's `state_dir`. It reuses the repository's REW text parser
   active, an imported REW measurement, or one taken before a crossover, routing or
   headroom change is refused as a fitting basis (`verification_only_measurement`).
   Applying `left` does not invalidate the `right` sweep from the same session.
+
+## Which speakers a correction reaches
+
+In worker mode a proposal for a channel goes to every speaker that channel drives:
+
+| Layout | `left` / `right` | `sub` |
+|---|---|---|
+| `2.0` | the left / right main | no sub: refused |
+| `2.1` | the left / right main | the sub |
+| `2.2` | the left / right main | the same filters on both subs |
+| `bi-amp` | the same filters on the tweeter and the woofer of that side | no sub: refused |
+
+* The same filters on both ways of a bi-amped side act like one filter on the full-range signal,
+  so measure the whole side, not one driver.
+* A correction changes only the `correction` key. Crossover, tweeter high-pass, trims, delays,
+  polarity and the limiter stay as they are. The filters are cuts between 20 and 1000 Hz (sub:
+  20 to 300 Hz) and come after the tweeter high-pass, so they cannot weaken it.
+* A role name (`sub_2`, `high_left`, …) as `channel` in `room_propose_peq` corrects one speaker.
+* Filters for a channel without a speaker are refused, never dropped. On a system without a sub,
+  measure only `left` and `right`.
 
 ## 1. Measure and export (person, in REW)
 
@@ -230,7 +251,7 @@ Refusals: `hardware_apply_disabled` (the owner's policy switch is off or policy 
 `trial_pending` (confirm or revert the earlier trial first), `trial_expired`,
 `verification_only_measurement`, `worker_rejected` with a reason such as
 `stale_proposal` (the configuration changed; propose again) or
-`outputs_differ_from_policy`.
+`outputs_differ_from_policy` or `layout_differs_from_policy`.
 
 What the worker adds to every graph, whatever the proposal says: the root policy's
 protection (`mains_highpass_hz`, `sub_highpass_hz`) and, last on every routed output,
@@ -270,3 +291,21 @@ modest level.
 Iterate in small steps: one channel at a time, sub first (largest modal problems),
 then the mains, then alignment. Predicted improvements are filter math on one
 measurement position, not proof of what you hear.
+
+## The dashboard's own correction
+
+The dashboard tools `room_correction_propose`, `room_correction_apply`, `calibration_apply` and
+`listening_profile_activate` map channels to speakers in the same way.
+
+* On a system without a sub, plan `["left", "right"]` in `calibration_start`, and give the
+  listening profile `"channels": ["left", "right"]`. The default is all three channels.
+* Refusals: `channel_not_routed` (filters for a channel without a speaker),
+  `correction_not_supported` (a filter or the active configuration is outside the worker limits;
+  the message gives up to three reasons) and `layout_not_supported`.
+* `dsp_revert` also undoes this correction. `calibration_status` then shows the transaction as
+  `rolled_back` with `rolled_back_by: "worker_revert"`, and the correction can be applied again.
+* If a different configuration was applied afterwards, the transaction shows `superseded`. It can
+  no longer be rolled back. A new correction can be prepared once no correction filters are active.
+* The attended microphone job (hardware measurement jobs) records one output at a time. It refuses
+  a channel that drives two speakers: `sub` in `2.2`, `left` and `right` in `bi-amp`. Use the
+  worker's sweep (`measurement_start` or `measure_sweep`) for those.

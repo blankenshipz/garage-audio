@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from garage_audio import measurement_correction as correction
+from garage_audio import audio_config, measurement_correction as correction
 from garage_audio.measurement_signal import excitation
 from garage_audio.measurement_verification import compare
 from measurement_hardware import SNAPSHOT, BOUND, CAL, FixtureApplication, provision
@@ -53,6 +53,25 @@ class Correction(unittest.TestCase):
                 values=[int.from_bytes(raw[i+6:i+9],'little',signed=True)/8388608 for i in range(0,len(raw),36)]
                 amplitudes.append(abs(sum(v*complex(math.cos(2*math.pi*80*n/48000),math.sin(2*math.pi*80*n/48000)) for n,v in enumerate(values))))
             self.assertAlmostEqual(20*math.log10(amplitudes[1]/amplitudes[0]),-6,delta=.1)
+
+    def test_destination_on_every_layout(self):
+        legacy=SNAPSHOT['configuration']
+        roles=lambda layout,**extra: {'layout':layout,'headroom_db':-6,**extra,
+            'outputs':{role:3+i for i,role in enumerate(audio_config.LAYOUTS[layout])}}
+        biamp=roles('bi-amp',crossover={'tweeter_highpass_hz':2500})
+        self.assertEqual([correction.destination(legacy,c) for c in ('left','right')],[legacy['left'],legacy['right']])
+        for spec,channel,output in [(roles('2.0'),'left',3),(roles('2.0'),'right',4),(roles('2.1'),'sub',5),
+                (roles('2.2'),'left',3),(roles('2.2'),'right',4)]:
+            self.assertEqual(correction.destination(spec,channel),output)
+            isolated=correction.compile_graph(dict(SNAPSHOT,configuration=spec),channel,'/unused')
+            self.assertEqual(isolated['mixers']['measurement_isolation']['mapping'],
+                [{'dest':output-1,'sources':[{'channel':output-1,'gain':0}]}])
+        for spec in (dict(audio_config.DEFAULT),roles('2.0'),biamp):
+            with self.assertRaisesRegex(ValueError,'not routed'): correction.destination(spec,'sub')
+        for spec,channel in [(roles('2.2'),'sub'),(biamp,'left'),(biamp,'right')]:
+            with self.assertRaisesRegex(ValueError,'drives 2 speakers'): correction.destination(spec,channel)
+        with self.assertRaisesRegex(PermissionError,'commissioned'):
+            correction.prepare(None,dict(SNAPSHOT,configuration=roles('2.0')),'left',4)
 
     def test_correction_revision_change_revokes_approved_job(self):
         from garage_audio import measurement_hardware as hardware

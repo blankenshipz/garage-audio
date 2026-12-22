@@ -2,6 +2,7 @@
 import copy
 import http.client
 import json
+import os
 from pathlib import Path
 import socket
 import tempfile
@@ -46,6 +47,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(self.runop('sessions.get',id='../secret')['ok'])
         self.assertFalse(self.runop('measurements.import',session_id=sid,filename='../secret',format='rew-response',text='20 0\n100 0')['ok'])
 
+    @patch.dict(os.environ,{'GARAGE_DEPLOYMENT_MODE':'legacy-native'})
     def test_consent_mute_and_profiles(self):
         for op in ('dsp.unmute','commissioning.start','playback.play','playback.next','playback.clear'):
             args = {'player_id':'arbitrary'} if op.startswith('playback.') else {}
@@ -188,9 +190,9 @@ class Tests(unittest.TestCase):
         finally:server.shutdown();server.server_close();t.join()
 
     def test_private_lan_authority_configuration(self):
-        for authority in ('192.168.1.10:8098','127.0.0.1:8098','localhost:8098','10.0.0.1:18098','172.16.0.1:8098','172.31.255.254:65535'):
+        for authority in ('192.168.1.10:8098','127.0.0.1:8098','localhost:8098','10.0.0.1:18098','172.16.0.1:8098','172.31.255.254:65535','100.64.0.1:8098','audio-host:8098','audio.example.test:8098'):
             validate_authority(authority)
-        for authority in ('*','*:8098','0.0.0.0:8098','8.8.8.8:8098','169.254.1.1:8098','100.64.0.1:8098','172.32.0.1:8098','127.0.0.2:8098','audio-host:8098','evil.example:8098','localhost.evil:8098','LOCALHOST:8098','user@192.168.1.10:8098','192.168.1.10:8098/path','192.168.1.10:8098?x=1','192.168.1.10:8098#x','http://192.168.1.10:8098','192.168.1.10','192.168.1.10:0','192.168.1.10:08098','192.168.1.10:65536','192.168.068.74:8098','192.168.1.999:8098','[::1]:8098','192.168.1.10:8098 ','192.168.1.10:8098\n'):
+        for authority in ('*','*:8098','0.0.0.0:8098','8.8.8.8:8098','169.254.1.1:8098','100.63.255.255:8098','100.128.0.1:8098','172.32.0.1:8098','127.0.0.2:8098','-audio:8098','audio-:8098','audio..host:8098','audio_host:8098','LOCALHOST:8098','Audio-Host:8098','user@192.168.1.10:8098','192.168.1.10:8098/path','192.168.1.10:8098?x=1','192.168.1.10:8098#x','http://192.168.1.10:8098','192.168.1.10','192.168.1.10:0','192.168.1.10:08098','192.168.1.10:65536','192.168.068.74:8098','192.168.1.999:8098','[::1]:8098','192.168.1.10:8098 ','192.168.1.10:8098\n'):
             with self.subTest(authority=authority),self.assertRaises(ValueError):
                 Server(('127.0.0.1',0),self.app,'t'*32,self.tmp.name,[authority])
 

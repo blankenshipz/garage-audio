@@ -40,6 +40,8 @@ DEFAULT_PROTECTION = {'limiter_db': -1.0, 'soft_clip': False,
 PROTECTION_LIMITS = {'mains_highpass_hz': (20, 120), 'sub_highpass_hz': (10, 40)}
 # Bi-amp tweeters: the lowest high-pass any proposal may ask for. The policy's optional
 # protection key ``tweeter_highpass_hz`` can only raise it (audio_tuning.TWEETER_HIGHPASS_HZ).
+# Must equal audio_device.TWEETER_FLOOR_HZ, the same floor checked on the finished graph
+# (tests/hardware_profiles.py compares them).
 TWEETER_HIGHPASS_MIN_HZ = 800
 TWEETER_HIGHPASS_MAX_HZ = 8000
 BIAMP_CROSSOVER_LIMITS = {'tweeter_highpass_hz': (TWEETER_HIGHPASS_MIN_HZ, TWEETER_HIGHPASS_MAX_HZ),
@@ -309,15 +311,21 @@ def validate_protection(protection):
     return dict(protection)
 
 
-def default_configuration(outputs):
-    """Before any approved apply, the root-owned device policy selects the layout.
+def default_configuration(outputs, layout=None):
+    """Before any accepted apply, the root-owned device policy selects the layout.
 
-    Four outputs say nothing about which sockets drive tweeters (2.2 or bi-amp), so no graph is
-    guessed for them: the stereo default does not match such a policy and hardware_graph refuses
-    to play until a human approves an explicit role assignment. An empty list (no policy outputs,
-    as when a room profile mutes the sub) also selects the stereo default."""
-    if not outputs or len(outputs) == 4: return copy.deepcopy(DEFAULT)
-    if len(outputs) not in (2, 3): raise ValueError('2 or 3 policy outputs required')
+    Four outputs need the policy's declared layout. A 2.2 policy gets a playable default. A tweeter
+    corner is never guessed, so for bi-amp (and for four outputs without a layout) the result is a
+    placeholder: stereo on two of the outputs, the woofers for bi-amp. It does not match the policy,
+    so Play is refused until an explicit configuration is applied. An empty list (no policy outputs,
+    as when a room profile mutes the sub) selects the stereo default."""
+    if not outputs: return copy.deepcopy(DEFAULT)
+    if len(outputs) not in (2, 3, 4): raise ValueError('2, 3 or 4 policy outputs required')
+    if len(outputs) == 4:
+        if layout == '2.2':
+            return {'schema': 2, 'layout': layout, 'outputs': dict(zip(LAYOUTS[layout], outputs)),
+                    'headroom_db': DEFAULT['headroom_db'], 'crossover_hz': DEFAULT['crossover_hz']}
+        outputs = outputs[2:] if layout == 'bi-amp' else outputs[:2]
     spec = dict(DEFAULT, left=outputs[0], right=outputs[1])
     return spec if len(outputs) == 2 else dict(spec, layout='powered-sub-2.1', sub=outputs[2])
 
@@ -419,8 +427,8 @@ class Configurations:
     worker reverts to the previous configuration (``expire_trial``, run by the guardian
     and again at construction, so a restart cannot outlive the window).
 
-    A saved state that is unusable, or that no longer matches the device policy's outputs, is
-    moved aside at construction and the policy default is used; ``reset_reason`` says why.
+    A saved state that is unusable, or that no longer matches the device policy's outputs and
+    layout, is moved aside at construction and the policy default is used; ``reset_reason`` says why.
 
     Lock order: worker.command_lock, then self.lock, then worker.children_lock.
     """
@@ -433,7 +441,8 @@ class Configurations:
         self.audit_path = worker.evidence / AUDIT_NAME
         self.binding = {'revision': 'file-12-v1' if worker.mode == 'file' else 'hardware-unverified-v1',
                         'kind': worker.mode, 'wiring': 'declared-virtual' if worker.mode == 'file' else 'unverified'}
-        default = default_configuration(worker.outputs) if worker.mode == 'hardware' else copy.deepcopy(DEFAULT)
+        default = (default_configuration(worker.outputs, self._policy_layout()) if worker.mode == 'hardware'
+                   else copy.deepcopy(DEFAULT))
         self.state = {'revision': 0, 'configuration': default, 'previous': None}
         self.trial_deadline = None  # monotonic; set only while a trial is pending
         self.reset_reason = None  # why the saved state was set aside; cleared by the next apply
@@ -469,7 +478,7 @@ class Configurations:
             pass
         else:
             # FILE mode has no device policy: any valid virtual route is kept.
-            if self.worker.mode != 'hardware' or routed_outputs(saved['configuration']) == list(self.worker.outputs):
+            if self.worker.mode != 'hardware' or self.matches_policy(saved['configuration']):
                 self.state = saved
                 return
             reason, suffix = RESET_OUTPUTS, f"superseded-{saved['revision']}"
@@ -515,9 +524,24 @@ class Configurations:
         return Approvals(getattr(self.worker, 'approvals', APPROVALS), ledger=self.worker.evidence / LEDGER_NAME,
                          owner_uid=getattr(self.worker, 'tuning_owner_uid', 0), clock=self.clock)
 
+    def _policy_layout(self):
+        """The device policy's speaker layout; None without a policy (FILE mode)."""
+        from .hardware_profile import policy_layout
+        return policy_layout(self.worker.device_policy)
+
+    def _layout_matches(self, spec):
+        return self._policy_layout() in (None, LAYOUT_ALIASES.get(spec['layout'], spec['layout']))
+
+    def matches_policy(self, spec):
+        """Whether a valid spec has exactly the device policy's outputs and speaker layout."""
+        return routed_outputs(spec) == list(self.worker.outputs) and self._layout_matches(spec)
+
     def _require_policy_outputs(self, spec):
         if routed_outputs(spec) != list(self.worker.outputs):
             raise PermissionError('proposed outputs differ from the root-owned device policy')
+        # The same four sockets can be 2.2 or bi-amp: a 2.2 graph would send bass to tweeters.
+        if not self._layout_matches(spec):
+            raise PermissionError('proposed layout differs from the root-owned device policy')
 
     def _audit(self, op, proposal_id, nonce, revision):
         """One JSON line per hardware apply/confirm/revert/expire/reset. Never blocks the action."""
@@ -562,6 +586,9 @@ class Configurations:
                 'load_verification': 'owned-process-launched-not-dsp-readback' if self.worker.loaded_configuration else 'not_running',
                 'runtime_state': 'not_running' if not self.worker.children else self.worker.state,
                 'physically_verified': False,
+                'policy_layout': self._policy_layout(),
+                # True: the placeholder of a bi-amp policy (or a stale route); Play is refused.
+                'configuration_required': mode == 'hardware' and not self.matches_policy(state['configuration']),
                 'hardware_apply_available': bool(policy and policy['hardware_apply'] is True),
                 'tuning_policy_status': 'not_applicable' if mode != 'hardware' else policy['status'] if policy else 'invalid',
                 # Display only (dashboard Tuning panel): the measurement switch and the protection
