@@ -27,7 +27,18 @@ measurements.import playback.clear playback.next playback.pause playback.play pl
 profiles.apply profiles.edit profiles.import_rew profiles.save
 rooms.annotate rooms.archive rooms.confirm rooms.create rooms.photo_upload rooms.update sessions.create
 setup.config.set setup.spotify.begin setup.spotify.configure setup.spotify.flow.abort setup.spotify.flow.get
-setup.spotify.flow.submit setup.spotify.reconfigure'''.split())
+setup.spotify.flow.submit setup.spotify.reconfigure
+audio.config.apply_direct audio.measure.start_direct calibration.correction.apply_direct agent_ask alsa_status
+audio_ab_compare audio_crossover_set audio_mute_set audio_preset_apply audio_preset_list audio_sub_trim_set
+audio_volume_get audio_volume_set calibration_apply calibration_start calibration_status dsp_eq_set
+dsp_filters_apply dsp_revert dsp_status hardware_inspect health_check listening_profile_activate
+listening_profile_create listening_profile_get listening_profile_guide listening_profile_list
+listening_profile_update logs_read ma_enrollment_status measurement_abort measurement_import measurement_read
+measurement_start measurement_status pipewire_status playback_browse playback_next playback_pause
+playback_play playback_previous playback_queue_add playback_queue_clear playback_queue_get playback_search
+playback_source_switch playback_status playback_stop recovery_run recovery_status room_annotate room_archive
+room_confirm room_correction_apply room_correction_propose room_create room_get room_list room_update
+setup_configure setup_status spotify_setup_status system_capabilities system_status'''.split())
 
 class RecordingApp(AppFixture):
     def __init__(self):

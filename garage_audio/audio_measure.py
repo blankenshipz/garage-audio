@@ -8,6 +8,9 @@ Admission is checked here, in the worker, on every start:
 hardware mode needs the root-owned tuning policy switch ``measurement`` and a root-written
 ``measure`` approval record (audio_tuning); the level cap is the lowest of the worker hard
 cap, the policy cap and the record's cap. FILE mode is software-only and needs neither.
+``audio.measure.start_direct`` (owner decision: the agent may just measure) needs no record;
+the worker hard cap and the policy cap still apply, and a policy file that is unusable or
+explicitly says ``measurement: false`` still refuses it.
 
 The stimulus enters a three-input copy of the production graph (logical left, right, sub)
 ahead of the same crossover, protection, alignment and limiter, so a measurement sees the
@@ -34,6 +37,10 @@ OPERATION_SCHEMAS = {op: {'type': 'object', 'additionalProperties': False, 'requ
                           'properties': {key: stimulus.PROGRAM_SCHEMA if key == 'program' else {'type': 'boolean'}
                                          for key in fields[0]}}
                      for op, fields in SCHEMAS.items()}
+DIRECT_START = 'audio.measure.start_direct'
+# Separate from SCHEMAS: that table is the approval-gated surface other modules enumerate.
+DIRECT_SCHEMAS = {DIRECT_START: SCHEMAS['audio.measure.start']}
+DIRECT_OPERATION_SCHEMAS = {DIRECT_START: OPERATION_SCHEMAS['audio.measure.start']}
 HARD_CAP_DBFS = -12.0  # equals audio_tuning.MEASUREMENT_HARD_CAP_DBFS; no policy or approval raises it
 LEAD_IN_SECONDS = 0.5  # silence first: the hardware start ramps up from mute over 400 ms
 TAIL_SECONDS = 0.25  # silence last, so buffered stimulus is played out before the stream ends
@@ -128,7 +135,9 @@ class Measurements:
         self.runs = 0
 
     def execute(self, operation, args):
-        if operation not in SCHEMAS or not isinstance(args, dict) or set(args) != set(SCHEMAS[operation][0]):
+        direct = operation == DIRECT_START
+        fields = DIRECT_SCHEMAS if direct else SCHEMAS
+        if operation not in fields or not isinstance(args, dict) or set(args) != set(fields[operation][0]):
             raise ValueError('exact operation arguments required')
         if operation == 'audio.measure.status':
             return self.status()
@@ -136,7 +145,7 @@ class Measurements:
             return self.abort()
         # Serialised with receiver events: a Play can never start underneath a launch.
         with self.worker.command_lock:
-            return self.start(args['program'], args['bypass_correction'])
+            return self.start(args['program'], args['bypass_correction'], direct)
 
     def status(self):
         with self.lock:
@@ -165,7 +174,7 @@ class Measurements:
         if run is not None:
             run.clipped = True
 
-    def _admit(self):
+    def _admit(self, direct=False):
         """Hardware only: (level cap, approvals, record, protection) from the root-owned inputs."""
         from . import audio_tuning
         worker = self.worker
@@ -173,8 +182,10 @@ class Measurements:
             policy = audio_tuning.load_tuning(worker.tuning_policy, owner_uid=worker.tuning_owner_uid)
         except (PermissionError, ValueError, OSError):
             raise PermissionError('tuning policy invalid') from None
-        if policy['measurement'] is not True:
+        if policy['measurement'] is not True and not (direct and policy['status'] == 'absent'):
             raise PermissionError('measurement disabled by root policy')
+        if direct:
+            return min(float(policy['measurement_max_dbfs']), HARD_CAP_DBFS), None, None, policy['protection']
         approvals = audio_tuning.Approvals(worker.approvals, ledger=worker.evidence / audio_tuning.LEDGER_NAME,
                                            owner_uid=worker.tuning_owner_uid, clock=self.clock)
         cap = min(float(policy['measurement_max_dbfs']), HARD_CAP_DBFS)
@@ -185,7 +196,7 @@ class Measurements:
         record = max(records, key=lambda item: item['max_level_dbfs'])
         return min(cap, float(record['max_level_dbfs'])), approvals, record, policy['protection']
 
-    def start(self, program, bypass_correction):
+    def start(self, program, bypass_correction, direct=False):
         """Caller holds worker.command_lock."""
         from .audio_config import DEFAULT_PROTECTION
         worker = self.worker
@@ -195,7 +206,7 @@ class Measurements:
             raise PermissionError('measurement needs file or hardware mode')
         cap, approvals, record, protection = HARD_CAP_DBFS, None, None, DEFAULT_PROTECTION
         if worker.mode == 'hardware':
-            cap, approvals, record, protection = self._admit()
+            cap, approvals, record, protection = self._admit(direct)
         program = stimulus.validate_program(program, cap)
         with worker.children_lock:
             state, pending, generation = worker.state, worker.pending_ticket, worker.stop_generation
@@ -225,8 +236,7 @@ class Measurements:
             # Reject an uncommissioned route before any approval is spent or device opened.
             graph = hardware_measurement_graph(graph, worker.outputs)
             # One use, recorded durably BEFORE any sound. Up to audio_tuning.MAX_USES per record.
-            used = approvals.consume(record['nonce'])
-            if used is None:
+            if not direct and approvals.consume(record['nonce']) is None:
                 raise PermissionError('human approval required')
         seconds = round(LEAD_IN_SECONDS + stimulus.program_seconds(program) + TAIL_SECONDS, 3)
         run = Run(generation, program, seconds, revision, correction_state(spec, bypass_correction),

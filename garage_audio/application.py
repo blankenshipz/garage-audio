@@ -21,6 +21,8 @@ from . import commissioning_proof
 from . import offline_candidate, private_records, setup, audio_public, spotify_setup
 from . import calibration_lifecycle
 from . import runtime_readback
+from .capability_registry import REGISTRY
+from .control_bridge import ControlBridge
 
 SCHEMAS = {
     'status':([],[]), 'capabilities':([],[]), 'sessions.list':([],[]),
@@ -89,6 +91,13 @@ SCHEMAS.update(spotify_setup.SCHEMAS)
 OPERATION_SCHEMAS.update(spotify_setup.OPERATION_SCHEMAS)
 SCHEMAS.update(calibration_lifecycle.SCHEMAS)
 OPERATION_SCHEMAS.update(calibration_lifecycle.OPERATION_SCHEMAS)
+# The shared agent tools (capability_registry). Each one runs through ControlBridge, which
+# calls back into the operations above, so their validation and locking stay in force.
+CONTROL_FIELDS, CONTROL_SCHEMAS = REGISTRY.operation_schemas()
+if set(CONTROL_FIELDS) & set(SCHEMAS): raise RuntimeError('tool name collides with an operation')
+CONTROL_OPERATIONS = frozenset(CONTROL_FIELDS)
+SCHEMAS.update(CONTROL_FIELDS)
+OPERATION_SCHEMAS.update(CONTROL_SCHEMAS)
 
 # Every operation an unauthenticated trusted-LAN (viewer) session may call. This is an
 # allowlist: a new operation is operator-only until it is deliberately added here.
@@ -146,6 +155,7 @@ class Application:
         self.jobs = Jobs(self,self.humans,**(job_options or {}))
         self.room_profiles = RoomProfileStore(self.root)
         self.agent_harness = AgentStore(self.root)
+        self.control = ControlBridge(self.execute,audit_path=self.root/'control-audit.jsonl')
 
     def path(self, collection, identifier):
         if not isinstance(identifier,str) or not re.fullmatch(r'[a-f0-9]{32}',identifier):
@@ -314,6 +324,10 @@ class Application:
 
     def execute(self, operation, args):
         try:
+            if isinstance(operation,str) and operation in CONTROL_OPERATIONS:
+                # Validated by the registry, so refusals keep their exact code. No lock is held
+                # here: each inner operation takes its own, and Stop never waits for one.
+                return self.control.call(operation,args)
             if operation not in SCHEMAS or not isinstance(args,dict):
                 raise ValueError('unknown operation or invalid arguments')
             required, optional = SCHEMAS[operation]

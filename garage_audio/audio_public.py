@@ -15,8 +15,15 @@ SCHEMAS.update(audio_config.SCHEMAS)
 OPERATION_SCHEMAS.update(audio_config.OPERATION_SCHEMAS)
 SCHEMAS.update(audio_measure.SCHEMAS)
 OPERATION_SCHEMAS.update(audio_measure.OPERATION_SCHEMAS)
+# Changes without a root-held approval record; the worker still enforces every hard limit.
+SCHEMAS.update(audio_config.DIRECT_SCHEMAS)
+OPERATION_SCHEMAS.update(audio_config.DIRECT_OPERATION_SCHEMAS)
+SCHEMAS.update(audio_measure.DIRECT_SCHEMAS)
+OPERATION_SCHEMAS.update(audio_measure.DIRECT_OPERATION_SCHEMAS)
+CONFIG_OPERATIONS = {*audio_config.SCHEMAS, *audio_config.DIRECT_SCHEMAS}
+MEASURE_OPERATIONS = {*audio_measure.SCHEMAS, *audio_measure.DIRECT_SCHEMAS}
 # Operations that carry an ``arguments`` object and return the worker's result as is.
-ARGUMENT_SCHEMAS = {**audio_config.SCHEMAS, **audio_measure.SCHEMAS}
+ARGUMENT_SCHEMAS = CONFIG_OPERATIONS | MEASURE_OPERATIONS
 MEASURE_STATES = ('idle', 'running', 'complete', 'aborted', 'failed')
 MAX_REPLY = 16384
 TIMEOUT = 2.0
@@ -131,7 +138,7 @@ def _status(result):
 
 def _measure(operation, result):
     """Shape check of a worker measurement reply (the worker is the authority, not this)."""
-    if operation == 'audio.measure.start':
+    if operation in ('audio.measure.start', audio_measure.DIRECT_START):
         if (set(result) != {'run_id','seconds','config_revision','correction','program_sha256'}
                 or not isinstance(result['run_id'],str) or not re.fullmatch(r'[a-f0-9]{32}',result['run_id'])
                 or type(result['seconds']) not in (int,float) or not math.isfinite(result['seconds']) or not 0<result['seconds']<=60
@@ -194,8 +201,8 @@ def request(operation, arguments=None):
             if set(reply) != {'ok','result'} or not isinstance(reply['result'],dict):
                 raise ValueError('Invalid success envelope')
             result = reply['result']
-            if operation in audio_measure.SCHEMAS: return _measure(operation,result)
-            return result if operation in audio_config.SCHEMAS else _status(result)
+            if operation in MEASURE_OPERATIONS: return _measure(operation,result)
+            return result if operation in CONFIG_OPERATIONS else _status(result)
     except AudioFailure:
         raise
     except (OSError,ValueError,TypeError,OverflowError,UnicodeError):

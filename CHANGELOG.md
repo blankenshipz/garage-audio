@@ -25,6 +25,21 @@ sweeps and apply a cut-only correction through the device worker, gated by a roo
 policy and a human approval record, with an automatic revert. All of it is tested with
 fakes only and has not been run on real hardware. It is off until the owner turns it on.
 
+### Added: shared agent tools with direct control
+
+- One tool registry (`garage_audio/capability_registry.py`) generates the MCP tools, the
+  OpenAI and Anthropic function schemas, the system prompt summary and the dashboard
+  operations, so they cannot drift apart. See [agent tools](docs/agent-tools.md).
+- The tools control playback through Music Assistant, and volume, EQ, crossover, sub trim,
+  presets, measurement and room correction through the device worker.
+- **Direct apply without an approval record.** The new worker operations
+  `audio.config.apply_direct` and `audio.measure.start_direct` need no root-written record
+  and no confirmation. With no tuning policy file they are allowed. A policy file that says
+  `hardware_apply: false` or `measurement: false`, or that is unusable, still refuses them.
+  The cut-only limits, the limiter, the -12 dBFS measurement ceiling and the 4-hour play cap
+  are unchanged. The older approval-gated operations are unchanged too.
+- Tested with fakes only; not run on real hardware.
+
 ### Breaking: ops MCP consent and the websocket path
 
 - **The `user_confirmed` argument is removed** from every ops MCP tool that had it

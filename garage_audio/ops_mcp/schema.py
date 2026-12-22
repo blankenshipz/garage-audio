@@ -5,8 +5,8 @@ import re
 from .errors import OpsError
 
 
-def _fail(path, message):
-    raise OpsError('invalid_argument', f"{path or 'arguments'}: {message}")
+def _fail(path, message, **details):
+    raise OpsError('invalid_argument', f"{path or 'arguments'}: {message}", **details)
 
 
 def validate(schema, value, path=''):
@@ -53,9 +53,9 @@ def validate(schema, value, path=''):
         if not math.isfinite(value):
             _fail(path, 'must be finite')
         if 'minimum' in schema and value < schema['minimum']:
-            _fail(path, f"must be >= {schema['minimum']}")
+            _fail(path, f"must be >= {schema['minimum']}", minimum=schema['minimum'])
         if 'maximum' in schema and value > schema['maximum']:
-            _fail(path, f"must be <= {schema['maximum']}")
+            _fail(path, f"must be <= {schema['maximum']}", maximum=schema['maximum'])
     elif kind == 'boolean':
         if not isinstance(value, bool):
             _fail(path, 'must be true or false')

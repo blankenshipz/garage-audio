@@ -13,7 +13,7 @@ from . import measurement_verification
 from . import runtime_readback
 
 SCHEMAS = {'calibration.capture.import': (['job_id'], []),
-           **{f'calibration.correction.{op}': (['id'], []) for op in ('prepare','get','apply','rollback','verify')}}
+           **{f'calibration.correction.{op}': (['id'], []) for op in ('prepare','get','apply','apply_direct','rollback','verify')}}
 OPERATION_SCHEMAS = {op: {'type':'object','additionalProperties':False,'required':fields[0],
     'properties': {key:{'type':'string','pattern':'^[a-f0-9]{32}$'} for key in fields[0]}}
     for op,fields in SCHEMAS.items()}
@@ -88,7 +88,10 @@ def execute(operation, args, app):
                 'remaining_requirement':'Matching qualified before/after acquisitions bound to exact baseline/correction revisions'}
     if session.get('state') == 'cancelled' and operation != 'calibration.correction.rollback':
         fail('workflow_cancelled','Cancelled workflow cannot change correction; owned rollback remains available')
-    if operation == 'calibration.correction.prepare':
+    # Direct: prepare and apply in one step, without a root-held approval record. The device
+    # worker still enforces cut-only limits, the device policy outputs and the limiter.
+    direct = operation == 'calibration.correction.apply_direct'
+    if direct or operation == 'calibration.correction.prepare':
         view = app.session_view(session); proposal = view.get('proposal')
         if not proposal or proposal.get('analysis_revision') != measurement.ANALYSIS_REVISION:
             fail('analysis_required','Current analyzed correction proposal required')
@@ -99,14 +102,15 @@ def execute(operation, args, app):
             fail('uncorrected_baseline_required','Existing correction must be explicitly rolled back before fitting an unbound new baseline')
         candidate['correction'] = {channel:copy.deepcopy(proposal['channels'].get(channel,{}).get('peq',[])) for channel in ('left','right','sub')}
         if not any(candidate['correction'].values()): fail('no_useful_cut','No useful conservative cut; leave configuration unchanged')
-        if runtime['binding']['kind'] != 'file':
+        if runtime['binding']['kind'] != 'file' and not direct:
             fail('hardware_authority_required','Hardware correction requires independently commissioned binding and exact-proposal authority; no FILE fallback')
         exact = audio_public.request('audio.config.propose',{'configuration':candidate})
         transaction = {'state':'prepared','inputs_sha256':inputs(session),'source':proposal['source'],
             'proposal_id':exact['proposal_id'],'base_revision':runtime['revision'],'configuration':candidate,
             'previous_configuration':runtime['configuration'],'acoustic_improvement_verified':False}
+        if direct: transaction['direct'] = True
         session['correction_transaction'] = transaction; app.save('sessions',session)
-        return transaction
+        if not direct: return transaction
     if not transaction or (operation != 'calibration.correction.rollback' and transaction['inputs_sha256'] != inputs(session)):
         fail('correction_stale','Correction inputs changed; old transaction is not current')
     runtime = audio_public.request('audio.config.get')
@@ -125,13 +129,13 @@ def execute(operation, args, app):
         except ValueError as error: fail('paired_capture_required',str(error))
         transaction['verification'] = report; app.save('sessions',session)
         return report
-    if operation == 'calibration.correction.apply':
+    if direct or operation == 'calibration.correction.apply':
         if transaction['state'] != 'prepared' or runtime['revision'] != transaction['base_revision']:
             fail('correction_stale','Apply requires current prepared proposal/base revision; reconcile uncertain prior attempts')
         exact = {'proposal_id':transaction['proposal_id']}
         audio_public.request('audio.config.validate',exact)
         transaction['state'] = 'apply_requested'; app.save('sessions',session)  # Write-ahead; never blindly replay after a crash.
-        result = audio_public.request('audio.config.apply',exact)
+        result = audio_public.request('audio.config.apply_direct' if direct else 'audio.config.apply',exact)
         transaction.update(state='accepted_for_next_play',accepted_revision=result['revision'])
     elif operation == 'calibration.correction.rollback':
         # Also recover an interrupted post-commit journal write, but never stomp a
@@ -142,7 +146,8 @@ def execute(operation, args, app):
         exact = audio_public.request('audio.config.propose',{'configuration':transaction['previous_configuration']})
         arguments = {'proposal_id':exact['proposal_id']}; audio_public.request('audio.config.validate',arguments)
         transaction['state'] = 'rollback_requested'; app.save('sessions',session)
-        result = audio_public.request('audio.config.rollback',arguments)
+        result = audio_public.request('audio.config.apply_direct' if transaction.get('direct')
+                                      else 'audio.config.rollback',arguments)
         transaction.update(state='rolled_back',rollback_revision=result['revision'])
     else: raise ValueError('unknown correction lifecycle operation')
     app.save('sessions',session)

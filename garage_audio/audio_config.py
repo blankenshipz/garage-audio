@@ -5,6 +5,11 @@ itself on every apply: the root-owned tuning policy switch (audio_tuning.load_tu
 root-written one-use approval record for the exact proposal id (audio_tuning.Approvals),
 and a confirmation inside the policy's dead-man window, else the worker reverts.
 
+``audio.config.apply_direct`` (owner decision: the agent may just make changes) needs neither
+the record nor the confirmation. It passes every other gate: a validated, current proposal
+inside the cut-only limits, the device policy's outputs and the protection limiter. A policy
+file that is unusable, or that explicitly says ``hardware_apply: false``, still refuses it.
+
 Every compiled graph is cut-only (EQ_LIMITS, no positive gain anywhere) and ends in the
 protection limiter on every routed output; audio_device.hardware_graph refuses one that
 does not.
@@ -210,6 +215,13 @@ def compile_graph(spec, output, protection=DEFAULT_PROTECTION):
     return with_limiter(graph, protection['limiter_db'], protection['soft_clip'])
 
 
+DIRECT_APPLY = 'audio.config.apply_direct'
+# Separate from SCHEMAS: that table is the approval-gated surface other modules enumerate.
+DIRECT_SCHEMAS = {DIRECT_APPLY: (['proposal_id'], [])}
+DIRECT_OPERATION_SCHEMAS = {DIRECT_APPLY: {'type': 'object', 'additionalProperties': False,
+                                           'required': ['proposal_id'], 'properties': {'proposal_id': IDENTITY}}}
+
+
 class Configurations:
     """Accepted configuration, proposals and (hardware only) the approval-gated trial.
 
@@ -368,7 +380,9 @@ class Configurations:
             del self.proposals[victim]
 
     def execute(self, operation, args):
-        if operation not in SCHEMAS or not isinstance(args, dict) or set(args) != set(SCHEMAS[operation][0]):
+        direct = operation == DIRECT_APPLY
+        fields = DIRECT_SCHEMAS if direct else SCHEMAS
+        if operation not in fields or not isinstance(args, dict) or set(args) != set(fields[operation][0]):
             raise ValueError('exact operation arguments required')
         if 'proposal_id' in args and (not isinstance(args['proposal_id'], str) or len(args['proposal_id']) != 64 or any(c not in 'abcdef0123456789' for c in args['proposal_id'])):
             raise ValueError('invalid proposal identity')
@@ -380,12 +394,15 @@ class Configurations:
         if operation == 'audio.config.confirm': return self.confirm(identity)
         if operation == 'audio.config.revert': return self.revert(identity)
         hardware = self.worker.mode == 'hardware'
-        applying = operation in ('audio.config.apply', 'audio.config.rollback')
+        applying = direct or operation in ('audio.config.apply', 'audio.config.rollback')
         policy = None
         if hardware and applying:
             # First gate, before anything about the proposal: the root-owned switch.
             policy = self._policy()
-            if policy is None or policy['hardware_apply'] is not True:
+            if direct and policy is None: raise PermissionError('tuning policy invalid')
+            # Direct apply needs no root setup: only an explicit "false" switches it off.
+            unset = direct and policy['status'] == 'absent'
+            if policy is None or (policy['hardware_apply'] is not True and not unset):
                 raise PermissionError('hardware apply disabled by root policy')
         with self.lock:
             if identity not in self.proposals: raise ValueError('unknown proposal')
@@ -432,6 +449,7 @@ class Configurations:
                     if self.state.get('trial') is not None:
                         raise ValueError('configuration trial pending; confirm or revert it first')
                 self._require_policy_outputs(proposal['configuration'])  # re-checked by hardware_graph at Play
+            if hardware and not direct:
                 approvals = self._approvals()
                 approval = approvals.find_apply(identity)
                 if approval is None: raise PermissionError('human approval required')
@@ -441,11 +459,11 @@ class Configurations:
                 trial = {'proposal_id': identity, 'nonce': used['nonce'],
                          'expires_unix': self.clock() + policy['confirm_seconds']}
             return self.commit(proposal, identity, generation, trial,
-                               None if policy is None else policy['confirm_seconds'])
+                               None if policy is None else policy['confirm_seconds'], direct=direct)
 
-    def commit(self, proposal, identity, generation, trial=None, trial_seconds=None):
+    def commit(self, proposal, identity, generation, trial=None, trial_seconds=None, *, direct=False):
         hardware = self.worker.mode == 'hardware'
-        if hardware and (trial is None or trial_seconds is None):
+        if hardware and not direct and (trial is None or trial_seconds is None):
             raise PermissionError('human approval required')
         self.worker.halt('configuration_apply')
         with self.lock:
@@ -453,7 +471,7 @@ class Configurations:
             if self.state.get('trial') is not None: raise ValueError('configuration trial pending; confirm or revert it first')
             saved = {'revision': self.state['revision'] + 1, 'configuration': proposal['configuration'],
                      'previous': self.state['configuration'], 'binding': self.binding, 'proposal_id': identity}
-            if hardware: saved['trial'] = dict(trial)  # durable: a restart inside the window still reverts
+            if hardware: saved['trial'] = None if direct else dict(trial)  # durable: a restart inside the window still reverts
             temporary = self._stage(saved)
             # Slow staging/fsync must not block emergency Stop's state lock.
             # Only atomic publication is inside the short generation transition.
@@ -461,8 +479,9 @@ class Configurations:
                 if self.worker.stop_generation != generation + 1: raise ValueError('configuration commit cancelled by Stop')
                 os.replace(temporary, self.path)
                 self.state = saved
-                self.trial_deadline = self.monotonic() + trial_seconds if hardware else None
-            if hardware: self._audit('apply', identity, trial['nonce'], saved['revision'])
+                self.trial_deadline = self.monotonic() + trial_seconds if hardware and not direct else None
+            if hardware: self._audit('apply_direct' if direct else 'apply', identity,
+                                     None if direct else trial['nonce'], saved['revision'])
             return self.get()
 
     def confirm(self, identity):

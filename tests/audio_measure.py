@@ -637,6 +637,27 @@ class HardwareAdmissionTests(Base):
         self.assertEqual((end['op'], end['nonce'], end['cap_dbfs'], end['mode'], end['outcome'], end['run_id']),
                          ('measure_end', record['nonce'], -18.0, 'hardware', 'complete', result['run_id']))
 
+    def test_direct_start_runs_without_a_record_inside_the_same_limits(self):
+        def direct(segment):
+            return self.worker.measurements.execute(audio_measure.DIRECT_START, start_args(segment))
+        with self.assertRaisesRegex(ValueError, 'above the allowed'):
+            direct(tone(level_dbfs=-11))  # above the worker's hard cap, with no policy file
+        self.policy(measurement=True, measurement_max_dbfs=-30.0)
+        with self.assertRaisesRegex(ValueError, 'above the allowed -30 dBFS'):
+            direct(tone(level_dbfs=-29))
+        self.policy(measurement=False)  # the owner's explicit off switch
+        with self.assertRaisesRegex(PermissionError, 'measurement disabled by root policy'):
+            direct(tone(level_dbfs=-30))
+        self.assertEqual(self.children.calls, [])
+        self.worker.tuning_policy.unlink()
+        result = direct(tone(level_dbfs=-30))
+        self.assertEqual(self.settle()['state'], 'complete')
+        graph = json.loads(Path(self.children.calls[0][0][-1]).read_text())
+        self.assertEqual(graph['filters'][LIMITER]['parameters']['clip_limit'], -1.0)
+        self.assertEqual(self.ledger(), {})
+        end = self.audit()[1]
+        self.assertEqual((end['op'], end['nonce'], end['run_id']), ('measure_end', None, result['run_id']))
+
     def test_grant_is_exhausted_after_its_run_limit(self):
         self.policy(measurement=True)
         record = self.approve()

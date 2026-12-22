@@ -24,6 +24,10 @@ services:
       GARAGE_DEPLOYMENT_MODE: docker
       GARAGE_AUDIO_CONTROL_SOCKET: /run/garage-audio/public/control.sock
       MA_URL: http://music-assistant:8095
+      # Agent playback control. Both are optional: until the token file exists and the player
+      # is set, playback tools answer ma_not_configured and Stop still works.
+      GARAGE_MA_TOKEN_FILE: /auth/ma-token
+      GARAGE_MA_PLAYER_ID: ${GARAGE_MA_PLAYER_ID:-}
     volumes:
       - ${GARAGE_DASHBOARD_DATA_DIR:?set GARAGE_DASHBOARD_DATA_DIR in .env (see .env.example)}:/state
       - ${GARAGE_DASHBOARD_AUTH_DIR:?set GARAGE_DASHBOARD_AUTH_DIR in .env (see .env.example)}:/auth:ro

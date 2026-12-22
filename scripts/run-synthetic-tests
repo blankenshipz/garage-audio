@@ -33,6 +33,7 @@ TESTS = (
     'audio_device_identity.py',
     'host_config_pins.py',
     'audio_tuning.py',
+    'capability_registry.py',
     'measurement_stimulus.py',
     'audio_measure.py',
     'dashboard_packaging.py',
