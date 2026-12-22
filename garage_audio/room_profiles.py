@@ -59,12 +59,15 @@ VERIFY = {'type': 'array', 'minItems': 1, 'maxItems': 8, 'uniqueItems': True, 'i
 TARGET = obj({'low_hz': number(20, 20000), 'high_hz': number(20, 20000), 'tilt_db': number(-12, 12)})
 BINDING = obj({'position_id': ID, 'channel': {'enum': ['left', 'right', 'sub']},
                'session_id': ID, 'measurement_id': ID})
+CHANNELS = ('left', 'right', 'sub')
 FIELDS = {'id': ID, 'room_id': ID, 'photo_id': ID, 'name': NAME,
           'notes': {'type': 'string', 'maxLength': 2000},
           'expected_version': {'type': 'integer', 'minimum': 1},
           'kind': {'enum': ['whole-room', 'seat', 'area', 'custom']},
           'annotations': {'type': 'array', 'maxItems': 32, 'items': ANNOTATION},
           'fit_positions': FIT, 'verify_positions': VERIFY, 'target': TARGET,
+          'channels': {'type': 'array', 'minItems': 2, 'maxItems': 3, 'uniqueItems': True,
+                       'items': {'enum': list(CHANNELS)}},
           'bindings': {'type': 'array', 'maxItems': 48, 'items': BINDING},
           'data_base64': {'type': 'string', 'minLength': 4, 'maxLength': 700000}}
 SCHEMAS = {
@@ -76,9 +79,9 @@ SCHEMAS = {
     'rooms.photo_upload': (['id', 'expected_version', 'data_base64'], []),
     'rooms.photo_get': (['id', 'photo_id'], []),
     'listening_profiles.list': ([], ['room_id']),
-    'listening_profiles.create': (['room_id', 'name', 'kind', 'fit_positions', 'verify_positions'], ['target', 'notes']),
+    'listening_profiles.create': (['room_id', 'name', 'kind', 'fit_positions', 'verify_positions'], ['channels', 'target', 'notes']),
     'listening_profiles.get': (['id'], []),
-    'listening_profiles.update': (['id', 'expected_version'], ['name', 'fit_positions', 'verify_positions', 'target', 'notes']),
+    'listening_profiles.update': (['id', 'expected_version'], ['name', 'fit_positions', 'verify_positions', 'channels', 'target', 'notes']),
     'listening_profiles.clone': (['id', 'expected_version', 'name'], []),
     'listening_profiles.archive': (['id', 'expected_version'], []),
     'listening_profiles.bind': (['id', 'expected_version', 'bindings'], []),
@@ -87,7 +90,6 @@ SCHEMAS = {
 OPERATION_SCHEMAS = {op: obj({k: FIELDS[k] for k in required + optional}, required)
                      for op, (required, optional) in SCHEMAS.items()}
 DEFAULT_TARGET = {'low_hz': 30, 'high_hz': 200, 'tilt_db': 0}
-CHANNELS = ('left', 'right', 'sub')
 MAX_RECORD = 1048576
 MAX_BYTES = 64 * 1048576
 LIMITS = {'rooms': 128, 'profiles': 128, 'photos': 512}
@@ -118,6 +120,12 @@ def fresh(name):
     now = time.time()
     return {'id': uuid.uuid4().hex, 'name': name, 'version': 1,
             'created_at': now, 'updated_at': now, 'archived': False}
+
+
+def _channels(profile):
+    """The channels a profile measures, in order. Records from before the field have all three."""
+    chosen = profile.get('channels', CHANNELS)
+    return tuple(channel for channel in CHANNELS if channel in chosen)
 
 
 def room_hash(room):
@@ -407,6 +415,8 @@ class Store:
             raise ValueError('seat requires one fit position')
         if profile['kind'] == 'whole-room' and len(fit) < 2:
             raise ValueError('whole-room requires at least two fit positions')
+        if not {'left', 'right'} <= set(_channels(profile)):
+            raise ValueError('channels must include left and right')
         if profile['target']['low_hz'] >= profile['target']['high_hz']:
             raise ValueError('target frequency order')
 
@@ -424,7 +434,8 @@ class Store:
         if op == 'create':
             room = self._read('rooms', a['room_id'])
             p = fresh(a['name']) | {k: a[k] for k in ('room_id', 'kind', 'fit_positions', 'verify_positions')}
-            p.update(target=a.get('target', copy.deepcopy(DEFAULT_TARGET)), notes=a.get('notes', ''))
+            p.update(target=a.get('target', copy.deepcopy(DEFAULT_TARGET)), notes=a.get('notes', ''),
+                     channels=list(_channels(a)))
             self._validate_plan(p, room)
             self._reset(p, room, 'new-profile')
             return self._view(self._save('profiles', p), app)
@@ -447,8 +458,9 @@ class Store:
             if not fields:
                 raise ValueError('empty edit')
             p.update({k: a[k] for k in fields})
+            p['channels'] = list(_channels(p))
             self._validate_plan(p, room)
-            if fields & {'fit_positions', 'verify_positions', 'target'}:
+            if fields & {'fit_positions', 'verify_positions', 'channels', 'target'}:
                 self._reset(p, room, 'plan-edited')
         elif op == 'bind':
             self._validate_plan(p, room)
@@ -472,11 +484,11 @@ class Store:
         positions = {item['id']: item for item in room['annotations']}
         allowed = {item['position_id'] for item in profile['fit_positions']} | set(profile['verify_positions'])
         seen, sources, result, cache = set(), set(), [], {}
-        rates, calibration = set(), {channel: set() for channel in CHANNELS}
+        rates, calibration = set(), {channel: set() for channel in _channels(profile)}
         for binding in inputs:
             key = (binding['position_id'], binding['channel'])
             source_key = (binding['session_id'], binding['measurement_id'])
-            if key in seen or source_key in sources or key[0] not in allowed:
+            if key in seen or source_key in sources or key[0] not in allowed or key[1] not in calibration:
                 raise ValueError('duplicate or foreign source binding')
             seen.add(key)
             sources.add(source_key)
@@ -505,6 +517,8 @@ class Store:
 
     def _view(self, profile, app):
         p = copy.deepcopy(profile)
+        channels = _channels(p)
+        p['channels'] = list(channels)
         room = self._read('rooms', p['room_id'])
         p.update(applied=False, verified_acoustically=False, sound_disabled=True,
                  analysis_available=False, proposal_available=False, analysis_references=[], proposal_references=[],
@@ -537,8 +551,8 @@ class Store:
             p['status'] = 'invalidated'
             return p
         p['binding_valid'] = bool(p['bindings'])
-        fit_expected = {(x['position_id'], c) for x in p['fit_positions'] for c in CHANNELS}
-        verify_expected = {(x, c) for x in p['verify_positions'] for c in CHANNELS}
+        fit_expected = {(x['position_id'], c) for x in p['fit_positions'] for c in channels}
+        verify_expected = {(x, c) for x in p['verify_positions'] for c in channels}
         actual = {(b['position_id'], b['channel']) for b in p['bindings']}
         p['fit_complete'] = fit_expected <= actual
         p['held_out_complete'] = verify_expected <= actual
@@ -552,8 +566,8 @@ class Store:
                 plan = raw.get('plan', {})
                 bound_ids = {b['measurement_id'] for b in p['bindings'] if b['session_id'] == session_id and b['position_id'] in fit}
                 response_ids = {f['id'] for f in raw.get('files', []) if f.get('format') == 'rew-response'}
-                if (set(plan.get('positions', [])) != fit or set(plan.get('channels', [])) != set(CHANNELS) or
-                        bound_ids != response_ids or len(bound_ids) != len(fit) * 3):
+                if (set(plan.get('positions', [])) != fit or set(plan.get('channels', [])) != set(channels) or
+                        bound_ids != response_ids or len(bound_ids) != len(fit) * len(channels)):
                     continue
                 if view.get('analysis_available') and view.get('analysis', {}).get('source') == 'measured':
                     p['analysis_references'].append({'session_id': session_id, 'session_sha256': session_hash(raw)})
@@ -583,6 +597,7 @@ class Store:
             return base | {'action': 'confirm-room-and-update-profile-plan'}
         if view['invalidated_reason']:
             return base | {'action': 'rebind-current-measurement-sources'}
+        channels = _channels(profile)
         actual = {(b['position_id'], b['channel']) for b in profile['bindings']}
         positions = {item['id']: item for item in room['annotations']}
         ordered = [(x['position_id'], 'fit') for x in profile['fit_positions']]
@@ -595,7 +610,7 @@ class Store:
                 for sid in sorted({b['session_id'] for b in profile['bindings'] if b['position_id'] in fit}):
                     raw, projected = self._source(app, sid)
                     plan = raw.get('plan', {})
-                    if (set(plan.get('positions', [])) == fit and set(plan.get('channels', [])) == set(CHANNELS) and
+                    if (set(plan.get('positions', [])) == fit and set(plan.get('channels', [])) == set(channels) and
                             {f['id'] for f in raw.get('files', []) if f.get('format') == 'rew-response'} ==
                             {b['measurement_id'] for b in profile['bindings'] if b['session_id'] == sid and b['position_id'] in fit} and
                             profile['target'] == DEFAULT_TARGET):
@@ -607,7 +622,7 @@ class Store:
                                'warning': 'Current profile target is planning only; existing engine cannot implement arbitrary targets. Fit session must contain only fit sources, never held-out imports.'}
             ordered += [(x, 'verify-held-out') for x in profile['verify_positions']]
         for position, role in ordered:
-            for channel in CHANNELS:
+            for channel in channels:
                 if (position, channel) not in actual:
                     return base | {'action': 'import-and-bind-rew-response', 'position_id': position,
                                    'position': positions[position], 'role': role, 'channel': channel,

@@ -42,6 +42,20 @@ and has not been run on real hardware.
   update the pin when you deploy this release.
 - Tested with fakes only; not run on real hardware.
 
+### Added: measured room correction on every speaker layout
+
+- `room_correction_apply`, `calibration_apply` and `listening_profile_activate` now work on role-based
+  2.0, 2.2 and bi-amp configurations, not only on 2.1. A channel's cuts go to every speaker it
+  drives. The crossover, tweeter high-pass, alignment and limiter are not changed.
+- Cuts for a channel without a speaker are refused (`channel_not_routed`), not dropped.
+- Listening profiles take an optional `channels` list, so a system without a sub can complete a
+  profile with left and right only. The default is still all three.
+- After `dsp_revert`, the calibration transaction reads `rolled_back` and the correction can be applied
+  again. Before, it stayed active and blocked the next one. If another configuration was applied, it
+  reads `superseded`.
+- The attended microphone job refuses a channel that drives two speakers, with a clear message.
+- Tested with fakes only; not run on real hardware.
+
 ### Added: shared agent tools with direct control
 
 - One tool registry (`garage_audio/capability_registry.py`) generates the MCP tools, the

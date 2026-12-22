@@ -232,6 +232,10 @@ ANNOTATIONS = {'type': 'array', 'maxItems': 32, 'items': obj({
 FIT = {'type': 'array', 'minItems': 1, 'maxItems': 8,
        'items': obj({'position_id': ID, 'weight': _range(0, 100, description='Above 0.')}, ('position_id', 'weight'))}
 VERIFY = {'type': 'array', 'minItems': 1, 'maxItems': 8, 'uniqueItems': True, 'items': ID}
+PROFILE_CHANNELS = {'type': 'array', 'minItems': 2, 'maxItems': 3, 'uniqueItems': True,
+                    'items': {'type': 'string', 'enum': list(CHANNELS)},
+                    'description': 'Channels to measure at every position; must include left and right. Default: '
+                                   'all three. Use left and right on a system without a sub (2.0, bi-amp).'}
 TARGET = obj({'low_hz': _range(20, 20000), 'high_hz': _range(20, 20000), 'tilt_db': _range(-12, 12)},
              ('low_hz', 'high_hz', 'tilt_db'))
 METADATA = obj({**{k: _text(2000, 0) for k in ('room', 'position', 'profile', 'timing_reference', 'notes')},
@@ -372,11 +376,12 @@ def _build():
                 'which microphone positions to fit and which to hold back for verification.',
                 obj({'room_id': ID, 'name': _text(120),
                      'kind': {'type': 'string', 'enum': ['whole-room', 'seat', 'area', 'custom']},
-                     'fit_positions': FIT, 'verify_positions': VERIFY, 'target': TARGET, 'notes': NOTES},
+                     'fit_positions': FIT, 'verify_positions': VERIFY, 'channels': PROFILE_CHANNELS,
+                     'target': TARGET, 'notes': NOTES},
                     ('room_id', 'name', 'kind', 'fit_positions', 'verify_positions'))),
         room_op(CONTROL, 'listening_profile_update', 'listening_profiles.update', 'Edit a listening profile.',
                 obj({**versioned, 'name': _text(120), 'fit_positions': FIT, 'verify_positions': VERIFY,
-                     'target': TARGET, 'notes': NOTES}, versioned)),
+                     'channels': PROFILE_CHANNELS, 'target': TARGET, 'notes': NOTES}, versioned)),
         room_op(READ, 'listening_profile_guide', 'listening_profiles.guide', 'The next step to complete a listening '
                 'profile.', session),
         rooms(TUNE, 'listening_profile_activate', 'Apply the room correction measured for a listening profile. The '
@@ -407,7 +412,8 @@ def _build():
         measuring(READ, 'calibration_status', 'State of a calibration session: imports, analysis, proposal and '
                   'whether its correction is active.', session),
         measuring(CONTROL, 'calibration_start', 'Start a calibration session: a plan of positions and channels to '
-                  'measure. Plays nothing.',
+                  'measure. Plays nothing. The default is all three channels; a system without a sub (2.0, bi-amp) plans '
+                  '["left", "right"], or its correction cannot be applied.',
                   obj({'name': _text(120), 'positions': {'type': 'array', 'minItems': 1, 'maxItems': 8,
                        'uniqueItems': True, 'items': _text(80)},
                        'channels': {'type': 'array', 'minItems': 1, 'maxItems': 3, 'uniqueItems': True,

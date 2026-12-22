@@ -12,7 +12,7 @@ import struct
 import subprocess
 import sys
 import time
-from . import audio_config, audio_device, audio_public, measurement_artifacts as artifacts, measurement_route
+from . import audio_config, audio_device, audio_public, dsp_model, measurement_artifacts as artifacts, measurement_route
 from .measurement_signal import read_wav
 
 FRESH = ('correction-input.f32','correction-output.f32','correction.stdout','correction.stderr')
@@ -45,20 +45,33 @@ def snapshot():
     return {**{key:first[key] for key in keys}, 'generation':status['generation']}
 
 
+def destination(spec, channel):
+    """The one physical output (1-based) that ``channel`` drives, for either configuration form.
+
+    This job isolates a single socket, so a channel with several speakers is refused.
+    """
+    spec = audio_config.validate_spec(spec,audio_config.MAX_CHANNELS)
+    roles = dsp_model.speakers(spec,channel)
+    if not roles: raise ValueError('measurement channel is not routed')
+    if len(roles) > 1:
+        raise ValueError(f"measurement channel {channel} drives {len(roles)} speakers ({', '.join(roles)}); "
+                         'this job isolates one output, use the worker-run sweep (measurement_start)')
+    return audio_config.output_roles(spec)[roles[0]]
+
+
 def compile_graph(binding, channel, output, channels=audio_config.CHANNELS):
     spec = audio_config.validate_spec(binding['configuration'],channels)
     if binding['compiler_revision'] != audio_config.COMPILER: raise ValueError('correction compiler superseded')
-    destination = spec[channel]
-    if destination is None: raise ValueError('measurement channel is not routed')
+    index = destination(spec,channel)-1
     graph = audio_config.compile_graph(spec,output,channels=channels)
     graph['mixers']['measurement_isolation'] = {'channels':{'in':channels,'out':channels},
-        'mapping':[{'dest':destination-1,'sources':[{'channel':destination-1,'gain':0}]}]}
+        'mapping':[{'dest':index,'sources':[{'channel':index,'gain':0}]}]}
     graph['pipeline'].append({'type':'Mixer','name':'measurement_isolation'})
     return graph
 
 
 def prepare(directory, binding, channel, commissioned_output, channels=audio_config.CHANNELS):
-    if binding['configuration'][channel] != commissioned_output: raise PermissionError('accepted routing differs from commissioned microphone test branch')
+    if destination(binding['configuration'],channel) != commissioned_output: raise PermissionError('accepted routing differs from commissioned microphone test branch')
     measurement_route.pinned_binary()
     graph = compile_graph(binding,channel,str(directory/'correction-output.f32'),channels)
     raw = json.dumps(graph,sort_keys=True).encode(); artifacts.write(directory,'correction-config.json',raw)
@@ -103,9 +116,9 @@ def render(directory, manifest, guard):
     if sys.byteorder != 'little': data.byteswap()
     if not spec['sample_frames']*channels <= len(data) <= (spec['sample_frames']+1024)*channels or len(data)%channels:
         raise ValueError('correction render frame mismatch')
-    destination = binding['configuration'][channel]-1; output = bytearray(); peak = 0
+    isolated = destination(binding['configuration'],channel)-1; output = bytearray(); peak = 0
     for index,value in enumerate(data[:spec['sample_frames']*channels]):
-        if not math.isfinite(value) or (index%channels != destination and value != 0): raise ValueError('correction output isolation failed')
+        if not math.isfinite(value) or (index%channels != isolated and value != 0): raise ValueError('correction output isolation failed')
         peak = max(peak,abs(value)); output.extend(encode(value,device['format']))
     if peak > 10**(manifest['hardware_admission']['policy']['peak_dbfs']/20): raise ValueError('render exceeds commissioned peak; never renormalize away correction')
     evidence = {'binding':binding,'graph_sha256':bound['graph_sha256'],'config_sha256':bound['config_sha256'],

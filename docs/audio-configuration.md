@@ -160,6 +160,8 @@ Required keys: `layout`, `outputs`, `headroom_db`. `schema` is optional and must
 - With a `bi-amp` policy, `hardware_graph` also checks the finished graph: the first filter step
   on both tweeter outputs must be a high-pass at 800 Hz or above, else
   `tweeter protection missing`.
+- [Measured room correction](ops-mcp-room-correction.md#which-speakers-a-correction-reaches) works in
+  every layout. A channel's filters go to every speaker it drives and change only `correction`.
 - Four-output playback has been tested with fakes only, not on real hardware.
 
 Every compiled graph applies, per output channel and in this order: headroom and
