@@ -13,10 +13,11 @@ Where each value lives (see docs/operations/host-config-migration.md):
   must equal ``install_root + '/state/ma/settings.json'``. Optional: ``ma_enrollment``
   (``disabled``, the default, or ``enabled``).
 * ``/etc/garage-audio/docker-device.json`` (root-owned device policy):
-  ``identity.serial`` (validated by :func:`validate_serial`).
+  ``identity`` (validated by :func:`validate_device_identity`): the USB serial, or an
+  explicit opt-in USB port for devices that have no usable serial.
 
-The hardware MODEL (USB 1397:0514, ALSA card UMC1820, 12ch S24_3LE 48 kHz, outputs)
-stays pinned in ``garage_audio/audio_device.py``; only per-install values live here.
+A version 1 device policy admits only the hardware MODEL pinned in
+``garage_audio/audio_device.py`` (UMC1820); a version 2 policy declares the model itself.
 """
 import ipaddress
 import json
@@ -43,7 +44,13 @@ PLACEHOLDERS = frozenset({
 })
 PATH_PLACEHOLDERS = frozenset({'changeme', 'change_me', 'replaceme', 'replace_me', 'placeholder',
                                'install_root', 'install-root', 'your-install-root'})
-SERIAL = re.compile(r'[A-Za-z0-9]{1,32}')
+# At least one letter or digit. No whitespace, quotes, backslashes, globs or control characters.
+SERIAL = re.compile(r'(?=.*[A-Za-z0-9])[A-Za-z0-9._:-]{1,64}')
+USB_ID = re.compile(r'[0-9a-f]{4}')
+CARD_ID = re.compile(r'[A-Za-z0-9_-]{1,32}')
+USB_PORT = re.compile(r'[0-9]+-[0-9]+(\.[0-9]+)*')  # sysfs name of a USB device: bus-port[.port...]
+MAX_USB_PORT_LENGTH = 32
+MAX_PCM = 31
 MAC = re.compile(r'[0-9a-f]{2}(?::[0-9a-f]{2}){5}')
 INTERFACE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,14}')
 IMAGE_ID = re.compile(r'sha256:([0-9a-f]{64})')
@@ -73,18 +80,80 @@ def _placeholder(value):
 
 
 def validate_serial(value, key='identity.serial'):
-    """USB serial of THIS installation's interface: 1-32 ASCII letters/digits.
+    """USB serial of THIS installation's interface: 1-64 ASCII letters, digits, '-', '_', '.', ':'.
 
-    Alphanumeric only on purpose: the value is quoted into udev rules (ATTRS{serial}=="...")
-    where quotes, backslashes and the glob characters * ? [ would change the match.
+    Bounded on purpose: the value is quoted into udev rules (ATTRS{serial}=="...") where
+    quotes, backslashes and the glob characters * ? [ | would change the match.
     """
     if type(value) is not str:
         raise ValueError(f'{key}: string required (see {MIGRATION_DOC})')
     if not SERIAL.fullmatch(value):
-        raise ValueError(f'{key}: 1-32 ASCII letters/digits required; no fallback to discovery')
-    if _placeholder(value):
+        raise ValueError(f'{key}: 1-64 ASCII letters, digits or - _ . : required; no fallback to discovery')
+    if _placeholder(value) or _placeholder(re.sub('[-.:]', '_', value)):
         raise ValueError(f'{key}: placeholder value; set the real USB serial of this interface')
     return value
+
+
+def escape_udev_value(value):
+    """Text for a double-quoted udev match value that matches ``value`` literally.
+
+    udev treats * ? [ as globs (escaped here as one-character classes) and | as "or", and has
+    no portable escape for the latter, quotes or backslashes: those, and anything that is not
+    printable ASCII, are refused. Defence in depth: validated identities need no escaping.
+    """
+    if type(value) is not str or not value or not value.isascii() or not value.isprintable() \
+            or any(character in value for character in '"\\|'):
+        raise ValueError('udev value: printable ASCII without quotes, backslashes or | required')
+    return re.sub(r'[*?\[]', lambda match: f'[{match.group()}]', value)
+
+
+def validate_usb_port(path, key='identity.binding.path'):
+    """USB port path as sysfs names it, e.g. ``1-2.3`` (bus 1, port 2, then hub port 3)."""
+    if type(path) is not str:
+        raise ValueError(f'{key}: string required')
+    if len(path) > MAX_USB_PORT_LENGTH or not USB_PORT.fullmatch(path):
+        raise ValueError(f'{key}: USB port path such as 1-2.3 required')
+    return path
+
+
+def validate_device_identity(identity):
+    """USB/ALSA identity of one playback device, returned unchanged.
+
+    vendor, product, alsa_card and pcm, plus exactly one of ``serial`` (the version 1 form,
+    also valid in version 2) or ``binding``: ``{"kind": "serial", "value": ...}`` or
+    ``{"kind": "usb-port", "path": ...}``.
+    """
+    common = {'vendor', 'product', 'alsa_card', 'pcm'}
+    if not isinstance(identity, dict) or set(identity) not in (common | {'serial'}, common | {'binding'}):
+        raise ValueError('identity: vendor, product, alsa_card, pcm and exactly one of serial or binding required')
+    for key in ('vendor', 'product'):
+        if type(identity[key]) is not str or not USB_ID.fullmatch(identity[key]):
+            raise ValueError(f'identity.{key}: four lower-case hex digits required')
+    if type(identity['alsa_card']) is not str or not CARD_ID.fullmatch(identity['alsa_card']):
+        raise ValueError('identity.alsa_card: ALSA card id of 1-32 characters [A-Za-z0-9_-] required')
+    if type(identity['pcm']) is not int or not 0 <= identity['pcm'] <= MAX_PCM:
+        raise ValueError(f'identity.pcm: integer from 0 to {MAX_PCM} required')
+    if 'serial' in identity:
+        validate_serial(identity['serial'])
+        return identity
+    binding = identity['binding']
+    kind = binding.get('kind') if isinstance(binding, dict) else None
+    if kind == 'serial' and set(binding) == {'kind', 'value'}:
+        validate_serial(binding['value'], 'identity.binding.value')
+    elif kind == 'usb-port' and set(binding) == {'kind', 'path'}:
+        validate_usb_port(binding['path'])
+    else:
+        raise ValueError('identity.binding: {"kind": "serial", "value": ...} or '
+                         '{"kind": "usb-port", "path": ...} required')
+    return identity
+
+
+def identity_binding(identity):
+    """('serial', value) or ('usb-port', path) of a validated identity in either form."""
+    if 'serial' in identity:
+        return 'serial', identity['serial']
+    binding = identity['binding']
+    return binding['kind'], binding['value' if binding['kind'] == 'serial' else 'path']
 
 
 def validate_mac(value, key='carrier_mac'):

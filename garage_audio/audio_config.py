@@ -64,6 +64,8 @@ SUB_FEEDS = ('mono', 'stereo')
 RESET_INVALID = 'configuration_reset_invalid'
 RESET_OUTPUTS = 'configuration_reset_policy_outputs_changed'
 MAX_PROPOSALS = 64
+CHANNELS = 12  # outputs of the virtual FILE device; hardware uses the device policy's count
+MAX_CHANNELS = 32  # widest device a policy can declare (hardware_profile.POLICY_CHANNELS)
 MAX_PENDING = 4  # validated proposals listed by audio.config.get (bounded reply)
 MAX_READBACK = 16000  # bytes; the reply envelope must stay inside audio_public.MAX_REPLY
 MAX_TRIAL_SECONDS = 3600  # audio_tuning.CONFIRM_SECONDS upper bound; clamps a saved trial
@@ -83,8 +85,8 @@ def _alignment_schema(invert=False):
 
 SPEC = {'type': 'object', 'additionalProperties': False, 'required': list(DEFAULT),
         'properties': {'layout': {'enum': list(LEGACY_LAYOUTS)},
-                       **{k: {'type': 'integer', 'minimum': 1, 'maximum': 12} for k in ('left', 'right')},
-                       'sub': {'anyOf': [{'type': 'null'}, {'type': 'integer', 'minimum': 1, 'maximum': 12}]},
+                       **{k: {'type': 'integer', 'minimum': 1, 'maximum': MAX_CHANNELS} for k in ('left', 'right')},
+                       'sub': {'anyOf': [{'type': 'null'}, {'type': 'integer', 'minimum': 1, 'maximum': MAX_CHANNELS}]},
                        'crossover_hz': {'type': 'number', 'minimum': 40, 'maximum': 160},
                         'headroom_db': {'type': 'number', 'minimum': -60, 'maximum': -6}}}
 EQ_SPEC = {'type': 'object', 'additionalProperties': False, 'required': ['freq', 'q', 'gain'],
@@ -123,7 +125,7 @@ def _role_correction_schema(name):
 # The role-based form. Which roles and keys belong to which layout is checked by validate_spec.
 ROLE_SPEC = {'type': 'object', 'additionalProperties': False, 'required': list(ROLES_REQUIRED), 'properties': {
     'schema': {'enum': [2]}, 'layout': {'enum': [*LAYOUTS, *LAYOUT_ALIASES]},
-    'outputs': _roles_schema(lambda name: {'type': 'integer', 'minimum': 1, 'maximum': 12}),
+    'outputs': _roles_schema(lambda name: {'type': 'integer', 'minimum': 1, 'maximum': MAX_CHANNELS}),
     'headroom_db': dict(SPEC['properties']['headroom_db']),
     'crossover_hz': dict(SPEC['properties']['crossover_hz']),
     'crossover': {'anyOf': [copy.deepcopy(SPEC['properties']['crossover']),
@@ -152,8 +154,8 @@ def _finite(value, limits):
     return type(value) in (int, float) and limits[0] <= value <= limits[1]
 
 
-def _check_output(value, message='invalid output'):
-    if type(value) is not int or not 1 <= value <= 12: raise ValueError(message)
+def _check_output(value, message='invalid output', channels=CHANNELS):
+    if type(value) is not int or not 1 <= value <= channels: raise ValueError(message)
 
 
 def _check_filters(filters, sub):
@@ -179,14 +181,14 @@ def _check_sub_crossover(crossover):
         raise ValueError('invalid crossover')
 
 
-def validate_spec(spec):
+def validate_spec(spec, channels=CHANNELS):
     """A checked copy of either spec form. Legacy specs come back unchanged; role-based specs
     come back canonical (schema 2, canonical layout and role names)."""
-    if isinstance(spec, dict) and ('schema' in spec or 'outputs' in spec): return _validate_roles(spec)
+    if isinstance(spec, dict) and ('schema' in spec or 'outputs' in spec): return _validate_roles(spec, channels)
     if not isinstance(spec, dict) or set(spec) - set(OPTIONAL) != set(DEFAULT): raise ValueError('exact configuration fields required')
     if spec['layout'] not in LEGACY_LAYOUTS: raise ValueError('unknown layout')
-    for key in ('left', 'right'): _check_output(spec[key])
-    if spec['sub'] is not None: _check_output(spec['sub'], 'invalid sub output')
+    for key in ('left', 'right'): _check_output(spec[key], channels=channels)
+    if spec['sub'] is not None: _check_output(spec['sub'], 'invalid sub output', channels)
     for key, lo, hi in [('crossover_hz', 40, 160), ('headroom_db', -60, -6)]:
         if not _finite(spec[key], (lo, hi)): raise ValueError('invalid filter or level')
     outputs = [spec['left'], spec['right']]
@@ -233,7 +235,7 @@ def _canonical_roles(value, layout, what):
     return {role: found[role] for role in LAYOUTS[layout] if role in found}
 
 
-def _validate_roles(spec):
+def _validate_roles(spec, channels=CHANNELS):
     if not set(ROLES_REQUIRED) <= set(spec) or set(spec) - set(ROLES_REQUIRED) - set(ROLES_OPTIONAL):
         raise ValueError('exact configuration fields required')
     if type(spec.get('schema', 2)) is not int or spec.get('schema', 2) != 2: raise ValueError('unknown configuration schema')
@@ -243,7 +245,7 @@ def _validate_roles(spec):
     spec = dict(copy.deepcopy(spec), schema=2, layout=layout)
     outputs = spec['outputs'] = _canonical_roles(spec['outputs'], layout, 'outputs')
     if set(outputs) != set(LAYOUTS[layout]): raise ValueError('every role of the layout needs an output')
-    for output in outputs.values(): _check_output(output)
+    for output in outputs.values(): _check_output(output, channels=channels)
     if len(set(outputs.values())) != len(outputs): raise ValueError('output routes must be unique')
     if not _finite(spec['headroom_db'], (-60, -6)): raise ValueError('invalid filter or level')
     if layout == 'bi-amp':
@@ -307,20 +309,22 @@ def default_configuration(outputs):
 
     Four outputs say nothing about which sockets drive tweeters (2.2 or bi-amp), so no graph is
     guessed for them: the stereo default does not match such a policy and hardware_graph refuses
-    to play until a human approves an explicit role assignment."""
-    if outputs == [3, 4, 5]:
-        return dict(DEFAULT, layout='powered-sub-2.1', sub=5)
-    return copy.deepcopy(DEFAULT)
+    to play until a human approves an explicit role assignment. An empty list (no policy outputs,
+    as when a room profile mutes the sub) also selects the stereo default."""
+    if not outputs or len(outputs) == 4: return copy.deepcopy(DEFAULT)
+    if len(outputs) not in (2, 3): raise ValueError('2 or 3 policy outputs required')
+    spec = dict(DEFAULT, left=outputs[0], right=outputs[1])
+    return spec if len(outputs) == 2 else dict(spec, layout='powered-sub-2.1', sub=outputs[2])
 
 
-def compile_graph(spec, output, protection=DEFAULT_PROTECTION):
+def compile_graph(spec, output, protection=DEFAULT_PROTECTION, channels=CHANNELS):
     """Pipeline per output: headroom, route, crossover, protection high-pass, alignment,
     cut-only correction, then the protection limiter as the last step on every routed output."""
     from .audio_container import line_graph
     from .audio_device import with_limiter
-    spec = validate_spec(spec)
+    spec = validate_spec(spec, channels)
     protection = validate_protection(protection)
-    graph = line_graph(output)
+    graph = line_graph(output, channels)
     filters, pipeline = graph['filters'], graph['pipeline']
     graph['title'] = 'Garage declarative ' + spec['layout']
     filters['headroom']['parameters']['gain'] = spec['headroom_db']
@@ -439,8 +443,10 @@ class Configurations:
         reason, suffix = RESET_INVALID, f'invalid-{int(self.clock())}'
         try:
             saved = json.loads(self.path.read_text())
-            saved['configuration'] = validate_spec(saved['configuration'])  # canonical role names
-            if saved.get('previous') is not None: saved['previous'] = validate_spec(saved['previous'])
+            # The device policy may name another device by now. Its limits apply on propose and
+            # Play; a saved route that no longer fits must not stop the worker from starting.
+            saved['configuration'] = validate_spec(saved['configuration'], MAX_CHANNELS)  # canonical role names
+            if saved.get('previous') is not None: saved['previous'] = validate_spec(saved['previous'], MAX_CHANNELS)
             if saved['binding'] != self.binding: raise ValueError('saved binding changed')
             if type(saved['revision']) is not int or saved['revision'] < 0: raise ValueError('invalid saved revision')
             if not isinstance(saved.get('proposal_id'), (str, type(None))): raise ValueError('invalid saved proposal')
@@ -561,7 +567,7 @@ class Configurations:
         return result
 
     def propose(self, spec):
-        spec = validate_spec(spec)
+        spec = validate_spec(spec, self.worker.channels)
         proposal = {'base_revision': self.state['revision'], 'configuration': spec,
                     'compiler_revision': COMPILER, 'binding': self.binding, 'capability_revision': 1,
                      'diff': {k: {'before': self.state['configuration'].get(k), 'after': spec.get(k)}
@@ -623,7 +629,7 @@ class Configurations:
                 self._require_policy_outputs(proposal['configuration'])
             path = self.worker.evidence / (identity + '.yaml')
             # JSON is a strict YAML subset and needs no additional worker dependency.
-            path.write_text(json.dumps(compile_graph(proposal['configuration'], self.worker.evidence / 'configuration-validation.f32', protection), allow_nan=False))
+            path.write_text(json.dumps(compile_graph(proposal['configuration'], self.worker.evidence / 'configuration-validation.f32', protection, self.worker.channels), allow_nan=False))
             # Pinned container executable, no shell, client paths or DSP fragments.
             result = subprocess.run(['/opt/garage-audio/dsp/camilladsp', '--check', str(path)],
                                     capture_output=True, timeout=10,

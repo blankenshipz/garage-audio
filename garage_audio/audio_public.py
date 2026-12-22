@@ -112,10 +112,17 @@ def _status(result):
         raise ValueError('Invalid child readback')
     if 'outputs' in result:
         outputs = result['outputs']
-        if result['device_mode'] != 'file' and outputs not in ([3,4],[3,4,5],[3,4,5,6]): raise ValueError('Unexpected hardware output map')
+        # The worker reports its root-owned policy's channel count and outputs. Without them (FILE
+        # and standby, or an older worker) only the general shape can be checked here.
+        channels,policy = result.get('policy_channels'),result.get('policy_outputs')
+        if channels is None: channels = 12 if result['device_mode'] == 'file' else audio_config.MAX_CHANNELS
+        if type(channels) is not int or not 2 <= channels <= audio_config.MAX_CHANNELS: raise ValueError('Invalid channel count')
         if (not isinstance(outputs,list) or not 2 <= len(outputs) <= 4 or
-                any(type(v) is not int or not 1 <= v <= 12 for v in outputs) or len(set(outputs)) != len(outputs)):
+                any(type(v) is not int or not 1 <= v <= channels for v in outputs) or len(set(outputs)) != len(outputs)):
             raise ValueError('Invalid output map')
+        # A stereo configuration on a 2.1 policy is reportable (Play refuses it); any other route is not.
+        if policy is not None and (not isinstance(policy,list) or outputs not in (policy,policy[:2])):
+            raise ValueError('Unexpected hardware output map')
     if 'headroom_db' in result and (type(result['headroom_db']) not in (int,float) or
             not math.isfinite(result['headroom_db']) or not -60 <= result['headroom_db'] <= -6):
         # Hardware may run any accepted headroom in the same -60..-6 range the worker enforces.

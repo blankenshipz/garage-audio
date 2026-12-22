@@ -192,7 +192,8 @@ class Jobs:
                 spec = excitation(directory/'excitation.wav',plan['sample_rate'],channel)
                 try:
                     bound = measurement_hardware.prepare(directory,channel,spec,plan['orientation'])
-                    correction = measurement_correction.prepare(directory,measurement_correction.snapshot(),channel,bound['policy']['outputs'][channel])
+                    correction = measurement_correction.prepare(directory,measurement_correction.snapshot(),channel,bound['policy']['outputs'][channel],
+                                                                measurement_correction.playback(bound)['channels'])
                 except (OSError,ValueError,KeyError,TypeError,measurement_correction.audio_public.AudioFailure):
                     raise JobFailure('hardware_prerequisites_required','Calibrated microphone/commissioned route admission failed',measurement_hardware.readiness().get('requirements',[])) from None
                 try: realm = self.verifier.load()[0]['realm']

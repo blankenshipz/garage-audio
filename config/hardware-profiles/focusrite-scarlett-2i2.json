@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "id": "focusrite-scarlett-2i2",
+  "name": "Focusrite Scarlett 2i2",
+  "status": "community",
+  "match": {
+    "vendor": "1235",
+    "alsa_card_pattern": "^Scarlett.*",
+    "pipewire_node_pattern": "usb-Focusrite_Scarlett_2i2",
+    "pcm": 0
+  },
+  "playback": {"channels": 2, "format": "S32_LE", "rate": 48000},
+  "outputs": [1, 2],
+  "capture_optional": true,
+  "notes": "Not tested by the maintainers. The USB product id varies by generation, so it is not pinned."
+}

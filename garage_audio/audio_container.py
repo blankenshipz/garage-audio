@@ -20,6 +20,7 @@ import sys
 import stat
 
 RATE = 48000
+FILE_CHANNELS = 12  # virtual FILE output; hardware uses the device policy's channel count
 WATCHDOG = 3.0
 MAX_PLAY = 4 * 3600
 CAPTURE_STARTUP_WINDOW = .5  # a capture child that exits within this window failed to connect
@@ -27,16 +28,17 @@ MAX_PAUSE = 600
 TICKET_SECONDS = 1.5
 
 
-def line_graph(output):
-    return {'title': 'Garage fixed fullrange OUT3/4 -6dB FILE',
+def line_graph(output, channels=FILE_CHANNELS, outputs=(3, 4)):
+    left, right = outputs
+    return {'title': f'Garage fixed fullrange OUT{left}/{right} -6dB FILE',
             'devices': {'samplerate': RATE, 'chunksize': 1024,
                         'capture': {'type': 'Stdin', 'channels': 2, 'format': 'F32_LE'},
-                        'playback': {'type': 'File', 'channels': 12,
+                        'playback': {'type': 'File', 'channels': channels,
                                      'filename': str(output), 'format': 'F32_LE'}},
             'filters': {'headroom': {'type': 'Gain', 'parameters': {'gain': -6.0}}},
-            'mixers': {'route': {'channels': {'in': 2, 'out': 12}, 'mapping': [
-                {'dest': 2, 'sources': [{'channel': 0, 'gain': 0}]},
-                {'dest': 3, 'sources': [{'channel': 1, 'gain': 0}]}]}},
+            'mixers': {'route': {'channels': {'in': 2, 'out': channels}, 'mapping': [
+                {'dest': left - 1, 'sources': [{'channel': 0, 'gain': 0}]},
+                {'dest': right - 1, 'sources': [{'channel': 1, 'gain': 0}]}]}},
             'pipeline': [{'type': 'Filter', 'channels': [0, 1], 'names': ['headroom']},
                          {'type': 'Mixer', 'name': 'route'}]}
 
@@ -73,6 +75,7 @@ class Worker:
         self.clipped_start = None
         if (qualification_policy or qualification_store) and mode not in ('scalar', 'standby'):
             raise PermissionError('qualification cannot be bypassed by changing audio mode')
+        self.device_policy = None  # root-owned; hardware mode only
         self.outputs = [3, 4]
         from .audio_tuning import TUNING_POLICY
         from .audio_tuning import APPROVALS
@@ -81,7 +84,8 @@ class Worker:
         self.tuning_owner_uid = 0  # required owner of both; another value is for tests only
         if mode == 'hardware':
             from .audio_device import load_policy
-            self.outputs = list(load_policy('/device-policy.json')['outputs'])
+            self.device_policy = load_policy('/device-policy.json')
+            self.outputs = list(self.device_policy['outputs'])
         if mode in ('scalar', 'standby') and any(Path(p).exists() for p in ('/dev/snd', '/host-snd', '/host-asound', '/device-policy.json', '/device-lock')):
             raise PermissionError('scalar mode forbids sound device/policy mounts')
         self.root, self.evidence = Path(root), Path(evidence)
@@ -137,6 +141,11 @@ class Worker:
         self.guardian.start()
         if mode == 'hardware':
             threading.Thread(target=self.monitor_device, daemon=True).start()
+
+    @property
+    def channels(self):
+        """Output channel count of the loaded device policy, or of the virtual FILE output."""
+        return FILE_CHANNELS if self.device_policy is None else self.device_policy['capabilities']['channels']
 
     def halt(self, reason, paused=False, generation=None):
         """Stop owned audio. With ``generation``, only if nothing halted since it was read."""
@@ -272,7 +281,7 @@ class Worker:
             self.check_scalar(started_generation)
         output = f'/proc/self/fd/{scalar_fd}' if self.scalar else self.evidence / f'{self.generation}-{self.segment}.f32'
         config = self.evidence / f'{self.generation}-{self.segment}.yaml'
-        graph = line_graph(output)
+        graph = line_graph(output, self.channels, self.outputs[:2])
         loaded_configuration = None
         if self.mode in ('file', 'hardware'):
             from .audio_config import DEFAULT_PROTECTION, compile_graph
@@ -289,12 +298,13 @@ class Worker:
                     self.startup_failed = 'tuning_policy_invalid'  # survives the caller's generic halt
                     raise PermissionError('tuning_policy_invalid') from None
             with self.configurations.lock:
-                graph = compile_graph(self.configurations.state['configuration'], output, protection)
+                graph = compile_graph(self.configurations.state['configuration'], output, protection,
+                                      self.channels)
                 loaded_configuration = dict(self.configurations.state['configuration'])
         if self.mode == 'hardware':
-            from .audio_device import DeviceLease, hardware_graph
+            from .audio_device import DeviceLease, alsa_device, hardware_graph
             # Reject uncommissioned routes before acquiring or opening a device.
-            graph = hardware_graph(graph, 'hw:CARD=UMC1820,DEV=0', self.outputs)
+            graph = hardware_graph(graph, alsa_device(self.device_policy), self.outputs, policy=self.device_policy)
             lease = DeviceLease()
             with self.children_lock:
                 if self.stop_generation != started_generation:
@@ -415,7 +425,10 @@ class Worker:
             readiness = 'awaiting_source'
         else:
             readiness = 'waiting_for_play'
-        return {'state': self.state, 'reason': self.reason, 'generation': self.generation,
+        # What the public client checks the reported outputs against (audio_public._status).
+        device = {} if self.device_policy is None else {
+            'policy_outputs': list(self.outputs), 'policy_channels': self.channels}
+        return {**device, 'state': self.state, 'reason': self.reason, 'generation': self.generation,
                 'observer_available': bool(observed), 'receiver_available': bool(receiver),
                 'readiness': readiness,
                 'device_mode': self.mode, 'device_open': self.device_lease is not None,

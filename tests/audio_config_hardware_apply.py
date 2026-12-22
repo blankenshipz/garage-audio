@@ -349,7 +349,7 @@ class HardwareApply(unittest.TestCase):
         self.store.execute('audio.config.confirm', args)
         seen = {}
 
-        def capture(graph, alsa, outputs):
+        def capture(graph, alsa, outputs, policy=None):
             seen['graph'] = graph
             raise RuntimeError('graph captured before any device')
         with patch.object(self.worker, 'network_valid', return_value=True), \

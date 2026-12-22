@@ -80,7 +80,7 @@ class Boot:
                               {'source':control,'target':control,'permissions':'rw'}]
             read_control=[expected_devices[0],dict(expected_devices[1],permissions='r')]
             if worker.get('devices') not in (expected_devices,read_control) or worker.get('privileged') or worker.get('cap_add') or worker.get('device_cgroup_rules'):
-                raise PermissionError('exact identity-resolved UMC mapping and least privilege required')
+                raise PermissionError('exact identity-resolved device mapping and least privilege required')
             expected_devices=worker['devices']
         elif worker.get('devices'):
             raise PermissionError('sound devices require explicit hardware mode')
@@ -103,7 +103,7 @@ class Boot:
                     actual=value['HostConfig']
                     devices=[{'source':d['PathOnHost'],'target':d['PathInContainer'],'permissions':d['CgroupPermissions']} for d in actual.get('Devices',[])]
                     if devices!=expected_devices or actual.get('Privileged') or actual.get('CapAdd') or actual.get('DeviceCgroupRules'):
-                        raise PermissionError('created worker differs from identity-resolved UMC mapping')
+                        raise PermissionError('created worker differs from identity-resolved device mapping')
                 mounts=[m for m in value['Mounts'] if m['Destination']=='/evidence']
                 if len(mounts)!=1:raise PermissionError('worker acknowledgement mount required')
                 ack=Path(mounts[0]['Source'])/'network-closed.json'
@@ -159,7 +159,7 @@ def main():
     receipt=root/('generation-'+str(time.time_ns()))
     c=Carrier(receipt)
     try:
-        c.start(config['hook'],host_config.carrier_link(config));transaction=Boot(c,config)
+        c.start(config['hook'],host_config.carrier_link(config),image=host_config.carrier_image(config));transaction=Boot(c,config)
         network=transaction.create();transaction.start(network)
         from .audio_receiver import ReceiverEndpoint,advertised_pairing,pairing_instances,verify_pairing_instances
         receiver=ReceiverEndpoint(config['receiver_binary_sha256']);observed=None;deadline=time.monotonic()+60

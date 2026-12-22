@@ -20,7 +20,7 @@ Version 0.1.0. MIT licensed, with separately licensed components under `vendor/`
 | **Works on the reference host** | Spotify Connect stereo playback on UMC1820 outputs 3 and 4 | Reported by the author. Nobody else has reproduced it |
 | **Works as software, no hardware needed** | The synthetic tests; the web tests; the ops MCP server in read-only mode, including its room model and correction-proposal math; the image builds | Tests in `tests/` and `web/tests/`; CI runs the synthetic subset and the web tests, and builds the dashboard, audio and Music Assistant images |
 | **Implemented but unverified on real hardware** | [Agent tuning](#agent-tuning): worker-run measurement sweeps, microphone capture (including a USB calibrated mic), applying a DSP configuration to hardware with a human approval record, the automatic revert, the protection limiter; room-correction results; the powered sub on output 5 (level and phase); calibration-file download | The documentation for each says so. See [measure, improve, verify](docs/guides/measure-improve-verify.md) |
-| **Not supported** | Any audio interface model other than the Behringer UMC1820 without source edits (another UMC1820 needs only its serial in the device policy); the legacy native generation A; arm64; non-Linux hosts; installing from published images (none exist) | [Quickstart, path 3](docs/guides/quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) |
+| **Not supported** | Audio interfaces other than the Behringer UMC1820 on real hardware (another USB DAC can be [described in the device policy](docs/operations/porting.md#to-use-a-different-interface), tested with synthetic devices only); the legacy native generation A; arm64; non-Linux hosts; installing from published images (none exist) | [Quickstart, path 3](docs/guides/quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) |
 | **Source only, not deployed** | The remote read-only MCP connector; the embedded chat (inference is disabled in code) | [remote-mcp.md](docs/remote-mcp.md), [agent-sdk.md](docs/agent-sdk.md) |
 
 **Docker is the supported stack.** The Docker "network owner" stack (generation B) is the
@@ -80,7 +80,20 @@ It ships read-only. Its tools have been tested against fakes, not against a seco
 installation. See [quickstart, path 2](docs/guides/quickstart.md#path-2-the-ops-mcp-server-against-your-own-music-assistant-or-camilladsp)
 and [ops-mcp.md](docs/ops-mcp.md).
 
-### 3. The full stack is a porting job
+### 3. Check a host and prepare its configuration
+
+From a checkout, with Python 3.13 or newer and no root:
+
+```sh
+scripts/install.sh --dry-run     # show what it would write
+scripts/install.sh               # write candidates to ./garage-audio-setup, then check the host
+```
+
+This installs nothing in `/etc` and starts nothing. No DAC is needed; `--dashboard-only`
+prepares the dashboard alone. The [`garage-audio` command](docs/guides/cli.md) behind it has
+`doctor`, `status`, `init` and `version`.
+
+### 4. The full stack is a porting job
 
 The hardware path admits exactly one UMC1820, the one whose serial is in the root-owned
 device policy. The install root, the network interface and the carrier MAC come from the
@@ -318,7 +331,10 @@ Rule zero: the generation's containers are `restart: "no"` on purpose. **Never
 `docker start` or `docker rm -f` them.** Recover only by starting or restarting the owner
 unit, `garage-audio-network.service`, and know that doing so can resume playback audibly.
 
-Read-only first look, on the audio host:
+Start with `garage-audio doctor`: it is read-only and gives a fix for each problem it finds
+([how](docs/guides/troubleshooting.md#start-with-garage-audio-doctor)).
+
+Then a read-only first look, on the audio host:
 
 ```sh
 systemctl status garage-audio-network --no-pager

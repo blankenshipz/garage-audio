@@ -1,0 +1,126 @@
+"""The `garage-audio` command. Standard library only.
+
+Every subcommand is read-only except `init`, which writes candidates into one directory.
+Exit status: 0 on success, 1 when `doctor` finds a failed check or `init` refuses to
+replace a file, 2 on a usage error or an invalid value, 130 when interrupted.
+"""
+import argparse
+import importlib.metadata
+import json
+import os
+import sys
+
+VERSION = '0.1.0'  # pyproject.toml [project] version, for running from a checkout
+
+
+def version():
+    try:
+        return importlib.metadata.version('garage-audio')
+    except importlib.metadata.PackageNotFoundError:
+        return VERSION
+
+
+def run_version(args, host):
+    print(version())
+    return 0
+
+
+def run_doctor(args, host):
+    from . import doctor
+    report = doctor.run_checks(host, config=args.config, phase=args.phase)
+    print(json.dumps(report, indent=2) if args.json else doctor.format_report(report))
+    return 0 if report['ok'] else 1
+
+
+def run_status(args, host):
+    from . import doctor
+    report = doctor.collect_status(host)
+    print(json.dumps(report, indent=2) if args.json else doctor.format_status(report))
+    return 0
+
+
+def run_init(args, host):
+    from . import host_setup
+    interactive = not args.answers and not args.json and sys.stdin is not None and sys.stdin.isatty()
+    try:
+        answers = host_setup.read_answers(args.answers) if args.answers else {}
+        answers.update({key: getattr(args, key) for key in host_setup.VALIDATORS if getattr(args, key) is not None})
+        report = host_setup.prepare(args.output, answers, source=args.source, dashboard_only=args.dashboard_only,
+                                    force=args.force, dry_run=args.dry_run,
+                                    prompt=host_setup.ask if interactive else None)
+    except (host_setup.SetupError, OSError) as error:
+        print(f'garage-audio init: {error}', file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2) if args.json else host_setup.format_report(report),
+          file=sys.stdout if report['ok'] or args.json else sys.stderr)
+    return 0 if report['ok'] else 1
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
+    commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
+
+    command = commands.add_parser('version', help='print the package version')
+    command.set_defaults(run=run_version)
+
+    command = commands.add_parser(
+        'doctor', help='check this host and say how to fix what is missing',
+        description='Read-only checks. Changes nothing, opens no sound device and prints no secrets.',
+        epilog='Exit status: 0 if no check failed (warnings do not count), 1 if any did, 2 on a usage error.')
+    command.add_argument('--json', action='store_true', help='print JSON')
+    command.add_argument('--config', metavar='PATH', help='boot configuration to check (default: '
+                         'GARAGE_AUDIO_BOOT_CONFIG, then /etc/garage-audio/audio-boot.json)')
+    command.add_argument('--phase', choices=('preinstall', 'installed', 'running'),
+                         help='how far along the host should be: preinstall skips service checks, installed requires '
+                              'the boot configuration, running also requires configured services to answer')
+    command.set_defaults(run=run_doctor)
+
+    command = commands.add_parser('status', help='show whether this host is set up and its last recorded state')
+    command.add_argument('--json', action='store_true', help='print JSON')
+    command.set_defaults(run=run_status)
+
+    command = commands.add_parser(
+        'init', help='write configuration candidates for review', allow_abbrev=False,
+        description='Write configuration candidates, filled in from the examples, into a directory for review. '
+                    'Needs no root and no DAC, installs nothing and starts nothing. Asks for missing values only on '
+                    'a terminal; otherwise it uses the documented defaults and says which.',
+        epilog='The same answers give the same files. A generated carrier MAC is recorded in answers.json and reused '
+               'by later runs into the same directory. Exit status: 0 on success, 1 if existing files differ and '
+               'were left alone, 2 on an invalid value.')
+    command.add_argument('--output', metavar='DIR', default='garage-audio-setup',
+                         help='where to write (default: ./garage-audio-setup)')
+    command.add_argument('--dashboard-only', action='store_true',
+                         help='write only what the dashboard needs and print the commands that start it, without a DAC')
+    command.add_argument('--install-root', metavar='PATH', help='install root on the audio host')
+    command.add_argument('--parent-interface', metavar='NAME', help='wired network interface of the audio host')
+    command.add_argument('--lan-ip', metavar='IP', help='LAN address of the audio host')
+    command.add_argument('--carrier-mac', metavar='MAC',
+                         help='locally administered MAC for the carrier (default: generate one)')
+    command.add_argument('--answers', metavar='FILE',
+                         help='JSON object with install_root, parent_interface, lan_ip and carrier_mac, all optional; '
+                              'asks nothing. Options win over the file')
+    command.add_argument('--force', action='store_true', help='replace files this command wrote earlier')
+    command.add_argument('--dry-run', action='store_true', help='show what would be written; write nothing')
+    command.add_argument('--json', action='store_true', help='print JSON and ask nothing')
+    command.add_argument('--source', metavar='DIR', help='checkout with the example files (default: found by itself)')
+    command.set_defaults(run=run_init)
+    return parser
+
+
+def main(argv=None, host=None):
+    args = build_parser().parse_args(argv)
+    try:
+        code = args.run(args, host)
+        sys.stdout.flush()
+        return code
+    except KeyboardInterrupt:
+        print('\ngarage-audio: interrupted', file=sys.stderr)
+        return 130
+    except BrokenPipeError:
+        # The reader (head, less) left. Keep the flush at exit from failing again.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 141  # as if ended by SIGPIPE, so that a cut-off report never looks like success
+
+
+if __name__ == '__main__':
+    sys.exit(main())

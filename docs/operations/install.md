@@ -81,6 +81,10 @@ The values that bind an installation to a host are configuration, read from root
 files and validated by `garage_audio/host_config.py`. Decide them now; you write them in
 steps 5 and 7. Formats and error messages are in [porting](porting.md).
 
+`scripts/install.sh` (or `garage-audio init`) writes candidates with these values filled in
+and generates a carrier MAC if you give none. It installs nothing: review the files, then
+use them in steps 3 and 7. Hashes, image ids and the serial stay as placeholders.
+
 | Value | Goes into | Written in |
 |---|---|---|
 | `install_root`, for example `/srv/garage-audio` | `/etc/garage-audio/audio-boot.json`; `ma_settings` is derived from it, and `.env` must agree | Step 3 (`.env`), step 7 |
@@ -291,9 +295,10 @@ It needs exactly one of `--serial <SERIAL>` (your unit's serial, checked by
 device policy). There is no discovery fallback.
 
 It prints a JSON object with `"inspect_only": true`, the identity, and the PCM and control
-node paths. It fails with `exact UMC descriptors required` if the connected interface does
+node paths. It fails with `USB identity/capabilities changed; no remap or fallback` or
+`no playback alternate setting offers ...` if the connected interface does
 not match `audio_device.identity(<SERIAL>)` and `CAPABILITIES`, with
-`UMC card missing or ambiguous; no fallback` if no card has the id `UMC1820`, and with
+`configured audio device not present` if no card has the id `UMC1820`, and with
 `identity.serial: ...` if the serial is malformed or a placeholder.
 
 Apply, as root:
@@ -495,10 +500,9 @@ A layout consistent with all of the above:
   compose*.yaml  deployment.env              the frozen inputs from step 7
 ```
 
-**Restart policy.** The base unit has `Restart=on-failure` and the drop-in does not
-override it, although the drop-in's comment says `Restart=no` is retained for ordinary
-failures. If you want the documented behaviour (only exit status 75 is retried by
-systemd), add `Restart=no` to your copy of the drop-in. See
+**Restart policy.** The base unit has `Restart=no` and the drop-in keeps it, so systemd
+retries only exit status 75 (`RestartForceExitStatus=75`). Every other failure stays stopped
+until you start the owner. Do not add a restart policy. See
 [troubleshooting](../guides/troubleshooting.md#dns-and-transient-network-errors-at-startup).
 This reading of the two files was not tested against systemd.
 
@@ -730,7 +734,7 @@ applies above; this is the list in one place.
 | 6 | Which overlay mounts `/auth-ma` in the owner-managed stack | The policy script may not find its token | `compose.dashboard-enrollment.yaml` versus the order in `docs/audio-boot.md` |
 | 7 | No documented way to onboard Music Assistant and Spotify Connect on a fresh state directory | Step 4 has no supported path | `audio_boot.py`: "existing retained MA data only" |
 | 8 | Soloist binary: origin, version, license and how it gets into the state directory | `receiver_binary_sha256` cannot be chosen with confidence | Not in the repository |
-| 9 | Base unit `Restart=on-failure` versus the drop-in's "Restart=no is retained" | A terminal failure may be restarted by systemd | The two unit files |
+| 9 | **Resolved by PR #9.** The base unit had `Restart=on-failure`; it now has `Restart=no` | None with the current files: only exit 75 is retried. A host with an older base unit must install the current one | The two unit files |
 | 10 | `Dockerfile.audio` and `Dockerfile.ma` are not built in CI; `Dockerfile.audio` has unpinned `apt-get` installs | Builds may break or differ over time | `.github/workflows/ci.yml`, `Dockerfile.audio` |
 | 11 | The carrier image id is edited after the audio image is built | Image and host copies of `audio_network.py` differ | Ordering of steps 1 and 2 |
 | 12 | No images are published | Everything is a local build | Compose files |

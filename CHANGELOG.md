@@ -90,6 +90,18 @@ fakes only and has not been run on real hardware. It is off until the owner turn
 
 ### Added
 
+- `garage-audio` command with `doctor` (read-only host checks with a fix for each finding,
+  `--json`, `--phase`), `status`, `version` and `init`.
+- `garage-audio init` writes configuration candidates from the examples into a directory
+  for review. It needs no root and no DAC, installs nothing, and never replaces a file
+  without `--force`. `--dashboard-only` writes a dashboard environment file and prints the
+  commands that start the dashboard alone. `scripts/install.sh` runs `init` and then the
+  preinstall checks from a checkout.
+- `garage-audio status` and `doctor` report a setup mode: `setup_required`,
+  `config_invalid`, `dac_missing`, `configured`, `ready` or `unknown`.
+- Documentation: [the `garage-audio` command](docs/guides/cli.md), a first-run path in the
+  quickstart that starts with the dashboard when there is no DAC, and "Start with
+  `garage-audio doctor`" in the troubleshooting guide.
 - Agent tuning on the worker path
   ([README](README.md#agent-tuning), [ops-mcp.md](docs/ops-mcp.md)):
   - A root-owned tuning policy, `/etc/garage-audio/tuning/tuning.json`
@@ -122,6 +134,14 @@ fakes only and has not been run on real hardware. It is off until the owner turn
     approval command to copy, trial countdown with Confirm and Revert, active protection.
     It has no approve button.
   - The 4-hour playback cap is unchanged and now has a test.
+- **Ordinary USB DACs (device policy version 2).** The root-owned policy can now describe any
+  USB DAC with 2 to 32 channels, including playback-only devices, devices with several
+  alternate settings and, by opt-in USB port binding, devices without a serial.
+  `scripts/bootstrap-container-audio.py` gains `--inspect` and the options that describe a
+  device. Version 1 (UMC1820) policies and their DSP graphs are unchanged. Tested with
+  synthetic devices only.
+- **`waiting_for_device`.** A device that is absent or powered off when a generation starts is
+  waited for without a retry limit instead of ending the owner as `terminal`.
 - **DHCP lease loss recovery.** A lost carrier lease (`deconfig`, `leasefail`, `nak` or
   `lease_expired`) is recorded write-once as guard kind `dhcp_lease_lost`, classified
   `lease_outage` and retried by the Supervisor in a persistent `waiting_for_dhcp` mode: 5,
@@ -198,6 +218,10 @@ fakes only and has not been run on real hardware. It is off until the owner turn
 
 ### Changed
 
+- **The owner's base unit has `Restart=no`** instead of `Restart=on-failure`, so systemd
+  retries only exit status 75, through the recovery drop-in. A host with the earlier
+  `garage-audio-network.service` keeps the old behaviour until the new file is installed.
+  The documentation now says so.
 - **Compose files no longer default to the author's paths and address.**
   `GARAGE_MA_STATE_DIR`, `GARAGE_MUSIC_DIR`, `GARAGE_DASHBOARD_DATA_DIR`,
   `GARAGE_DASHBOARD_AUTH_DIR`, `GARAGE_LAN_IP`, `GARAGE_APP_AUTHORITIES` and, for the

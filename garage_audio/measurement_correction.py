@@ -8,10 +8,11 @@ import hashlib
 import json
 import math
 import os
+import struct
 import subprocess
 import sys
 import time
-from . import audio_config, audio_public, measurement_artifacts as artifacts, measurement_route
+from . import audio_config, audio_device, audio_public, measurement_artifacts as artifacts, measurement_route
 from .measurement_signal import read_wav
 
 FRESH = ('correction-input.f32','correction-output.f32','correction.stdout','correction.stderr')
@@ -20,6 +21,18 @@ EXISTING = ('correction-config.json',)
 
 def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+
+def playback(admission):
+    """PCM parameters of the admitted device; the version 1 device for older manifests."""
+    return admission.get('output',{}).get('capabilities') or audio_device.capabilities()
+
+
+def encode(value, sample_format):
+    """One little-endian sample in an ALSA format; integers truncate towards zero."""
+    if sample_format == 'FLOAT_LE': return struct.pack('<f',value)
+    bits,size = {'S16_LE':(16,2),'S24_3LE':(24,3),'S24_LE':(24,4),'S32_LE':(32,4)}[sample_format]
+    return int(value*(2**(bits-1)-1)).to_bytes(size,'little',signed=True)
 
 
 def snapshot():
@@ -32,33 +45,34 @@ def snapshot():
     return {**{key:first[key] for key in keys}, 'generation':status['generation']}
 
 
-def compile_graph(binding, channel, output):
-    spec = audio_config.validate_spec(binding['configuration'])
+def compile_graph(binding, channel, output, channels=audio_config.CHANNELS):
+    spec = audio_config.validate_spec(binding['configuration'],channels)
     if binding['compiler_revision'] != audio_config.COMPILER: raise ValueError('correction compiler superseded')
     destination = spec[channel]
     if destination is None: raise ValueError('measurement channel is not routed')
-    graph = audio_config.compile_graph(spec,output)
-    graph['mixers']['measurement_isolation'] = {'channels':{'in':12,'out':12},
+    graph = audio_config.compile_graph(spec,output,channels=channels)
+    graph['mixers']['measurement_isolation'] = {'channels':{'in':channels,'out':channels},
         'mapping':[{'dest':destination-1,'sources':[{'channel':destination-1,'gain':0}]}]}
     graph['pipeline'].append({'type':'Mixer','name':'measurement_isolation'})
     return graph
 
 
-def prepare(directory, binding, channel, commissioned_output):
+def prepare(directory, binding, channel, commissioned_output, channels=audio_config.CHANNELS):
     if binding['configuration'][channel] != commissioned_output: raise PermissionError('accepted routing differs from commissioned microphone test branch')
     measurement_route.pinned_binary()
-    graph = compile_graph(binding,channel,str(directory/'correction-output.f32'))
+    graph = compile_graph(binding,channel,str(directory/'correction-output.f32'),channels)
     raw = json.dumps(graph,sort_keys=True).encode(); artifacts.write(directory,'correction-config.json',raw)
     return {'binding':binding,'config_sha256':hashlib.sha256(raw).hexdigest(),
-            'graph_sha256':digest(compile_graph(binding,channel,'GENERATED_JOB_OUTPUT')),
+            'graph_sha256':digest(compile_graph(binding,channel,'GENERATED_JOB_OUTPUT',channels)),
             'binary_sha256':measurement_route.BINARY_SHA256,'channel':channel,
             'reference':'unfiltered excitation with fixed -12dB safety reserve; graph remains in measured transfer'}
 
 
 def render(directory, manifest, guard):
     bound = manifest['correction_render']; spec = manifest['signal']; binding = bound['binding']
+    device = playback(manifest['hardware_admission']); channels = device['channels']
     raw = artifacts.read(directory,'correction-config.json',65536)
-    if hashlib.sha256(raw).hexdigest() != bound['config_sha256'] or json.loads(raw) != compile_graph(binding,manifest['channel'],str(directory/'correction-output.f32')):
+    if hashlib.sha256(raw).hexdigest() != bound['config_sha256'] or json.loads(raw) != compile_graph(binding,manifest['channel'],str(directory/'correction-output.f32'),channels):
         raise ValueError('bound correction graph changed')
     measurement_route.pinned_binary(); artifacts.admit(directory,FRESH,EXISTING)
     reference = read_wav(directory/'excitation.wav',spec['sample_rate'],spec['sample_frames'])
@@ -85,14 +99,14 @@ def render(directory, manifest, guard):
         finally:
             if child.poll() is None: child.kill()
             child.wait(timeout=2)
-    data = array.array('f'); data.frombytes(artifacts.read(directory,'correction-output.f32',(spec['sample_frames']+1024)*12*4))
+    data = array.array('f'); data.frombytes(artifacts.read(directory,'correction-output.f32',(spec['sample_frames']+1024)*channels*4))
     if sys.byteorder != 'little': data.byteswap()
-    if not spec['sample_frames']*12 <= len(data) <= (spec['sample_frames']+1024)*12 or len(data)%12:
+    if not spec['sample_frames']*channels <= len(data) <= (spec['sample_frames']+1024)*channels or len(data)%channels:
         raise ValueError('correction render frame mismatch')
     destination = binding['configuration'][channel]-1; output = bytearray(); peak = 0
-    for index,value in enumerate(data[:spec['sample_frames']*12]):
-        if not math.isfinite(value) or (index%12 != destination and value != 0): raise ValueError('correction output isolation failed')
-        peak = max(peak,abs(value)); output.extend(int(value*8388607).to_bytes(3,'little',signed=True))
+    for index,value in enumerate(data[:spec['sample_frames']*channels]):
+        if not math.isfinite(value) or (index%channels != destination and value != 0): raise ValueError('correction output isolation failed')
+        peak = max(peak,abs(value)); output.extend(encode(value,device['format']))
     if peak > 10**(manifest['hardware_admission']['policy']['peak_dbfs']/20): raise ValueError('render exceeds commissioned peak; never renormalize away correction')
     evidence = {'binding':binding,'graph_sha256':bound['graph_sha256'],'config_sha256':bound['config_sha256'],
         'binary_sha256':measurement_route.BINARY_SHA256,'native_exit_status':0,'input_sha256':hashlib.sha256(stereo.tobytes()).hexdigest(),

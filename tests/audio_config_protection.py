@@ -535,8 +535,8 @@ class WorkerPolicyTests(unittest.TestCase):
     def start(self, worker):
         """Runs start_owned up to the (patched) device lease; returns the admitted graph or the error."""
         seen = {}
-        def admit(graph, alsa, outputs):
-            seen['graph'] = copy.deepcopy(hardware_graph(graph, alsa, outputs))
+        def admit(graph, alsa, outputs, policy=None):
+            seen['graph'] = copy.deepcopy(hardware_graph(graph, alsa, outputs, policy=policy))
             return seen['graph']
         with patch.object(worker, 'network_valid', return_value=True), \
              patch('garage_audio.audio_device.hardware_graph', side_effect=admit), \
