@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "id": "generic-usb-stereo",
+  "name": "Generic stereo USB DAC",
+  "status": "generic",
+  "match": {"pcm": 0},
+  "playback": {
+    "channels": 2,
+    "format": "S32_LE",
+    "rate": 48000,
+    "supported_formats": ["S32_LE", "S24_3LE", "S24_LE", "S16_LE"]
+  },
+  "outputs": [1, 2],
+  "capture_optional": true,
+  "notes": "Fallback for ordinary two-channel USB DACs (Schiit, Topping, JDS Labs, SMSL, Apple USB-C). Confirm the format against the device's USB descriptor."
+}

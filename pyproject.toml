@@ -53,4 +53,5 @@ include-package-data = false
 [tool.setuptools.data-files]
 "share/garage-audio/web" = ["web/*.html", "web/*.js", "web/*.css", "web/*.svg"]
 "share/garage-audio/profiles" = ["profiles/*.json"]
+"share/garage-audio/hardware-profiles" = ["config/hardware-profiles/*.json"]
 "share/garage-audio" = ["THIRD_PARTY_NOTICES.md"]

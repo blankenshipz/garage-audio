@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "behringer-umc1820",
+  "name": "Behringer UMC1820",
+  "status": "verified",
+  "match": {
+    "vendor": "1397",
+    "product": "0514",
+    "alsa_card": "UMC1820",
+    "pipewire_node_pattern": "usb-BEHRINGER_UMC1820",
+    "pcm": 0
+  },
+  "playback": {"channels": 12, "format": "S24_3LE", "rate": 48000},
+  "outputs": [3, 4],
+  "sub_outputs": [3, 4, 5],
+  "capture_optional": false,
+  "notes": "Reference interface. Main speakers on OUT3/4, optional powered subwoofer on OUT5."
+}
