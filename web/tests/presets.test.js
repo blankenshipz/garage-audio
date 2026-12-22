@@ -90,6 +90,25 @@ test('a custom correction is replaced only after the inline confirmation',async(
   button('Keep my correction').onclick();assert.equal(view.confirm.hidden,true);assert.deepEqual(changes(),[]);
   button(NIGHT.name).onclick();await button('Replace').onclick();assert.deepEqual(changes(),[['audio_preset_apply',{preset:NIGHT.id}]]);assert.equal(view.confirm.hidden,true);
 });
+test('a second preset asks again before the correction leaves the previous step',async()=>{
+  const {view,button,changes}=await panel(status({active:'custom'}),{reply:(server,_,args)=>{server.dsp=status({active:args.preset,previous:server.dsp.tone.active,tone_only:true});return {changed:true,notes:[]};}});
+  button(NIGHT.name).onclick();assert.match(view.question.textContent,/Switch brings it back one step/);await button('Replace').onclick();
+  assert.equal(view.pair.textContent,'A: Your correction ⇄ B: Late Night (Reduced Bass)');assert.equal(changes().length,1);
+  button(NIGHT.name).onclick();assert.equal(view.confirm.hidden,true);assert.equal(changes().length,1);  // already active: nothing is lost
+  button(FLAT.name).onclick();assert.equal(view.confirm.hidden,false);assert.equal(changes().length,1);
+  assert.equal(view.question.textContent,'Your correction will no longer be one step away: after this change, Switch cannot bring it back.');
+  button('Keep my correction').onclick();assert.equal(view.confirm.hidden,true);assert.equal(changes().length,1);
+  button(SAVED.name).onclick();assert.match(view.question.textContent,/Switch cannot bring it back\. This also changes levels, delays and crossover\.$/);
+  button(FLAT.name).onclick();await button('Replace').onclick();assert.deepEqual(changes().at(-1),['audio_preset_apply',{preset:FLAT.id}]);assert.equal(changes().length,2);
+  await button(NIGHT.name).onclick();assert.equal(view.confirm.hidden,true);assert.equal(changes().length,3);  // previous is not custom: no question
+});
+test('a preset list reply without presets leaves the panel usable',async()=>{
+  const {view,host}=await panel(status({}));
+  for(const reply of [{},null,{presets:'x'}]){
+    view.api={operation:async operation=>operation==='dsp_status'?status({}):reply};await view.refresh();
+    assert.deepEqual(view.presets,[]);assert.equal(view.pill.textContent,'Reference / Flat');assert.equal(host.hidden,false);
+  }
+});
 test('a refusal is explained and nothing is claimed as set',async()=>{
   const {view,button,seen}=await panel(status({}),{reply:()=>{throw new ApiError({code:'audio_operation_rejected',message:'Rejected',details:{reason:'hardware_apply_disabled'}},409);}});
   await button(NIGHT.name).onclick();assert.equal(view.feedback.textContent,'Hardware apply is disabled by the root tuning policy.');

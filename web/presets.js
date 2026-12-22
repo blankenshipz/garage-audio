@@ -42,9 +42,12 @@ export function compareView(dsp,presets=[],phase='idle'){
     tone.tone_only!==true?'The previous setup differs in more than its correction, so this is not a sound comparison. Open Tune to go back.':null);
   return {a:previous===null?'none yet':toneLabel(previous,presets),b:toneLabel(tone?.active,presets),enabled:reason===null,reason};
 }
-// The question to answer before a preset replaces a correction that is not a built-in one; null: just apply.
+// The question to answer before a preset replaces a correction that is not a built-in one, or drops it
+// from the single previous step the server keeps; null: just apply. No preset is a way back to 'custom'
+// (only Switch is), and choose() has already left out the built-in preset that is active.
 export function confirmation(dsp,preset){
-  if(dsp?.tone?.active!=='custom')return null;
+  if(dsp?.tone?.active!=='custom')return dsp?.tone?.previous!=='custom'?null:
+    `Your correction will no longer be one step away: after this change, Switch cannot bring it back.${preset?.kind==='saved'?' This also changes levels, delays and crossover.':''}`;
   return preset?.kind==='saved'?'This replaces your measured correction, and levels, delays and crossover with it. Tune can bring the current setup back one step.':
     'This replaces your measured correction; Switch brings it back one step.';
 }
@@ -95,7 +98,7 @@ export class TonePanel {
     if(generation!==this.generation||read!==this.read)return;
     if([status,list].some(result=>result.reason?.status===401)){await this.onUnauthorized();return;}
     this.dsp=status.status==='fulfilled'?status.value:null;
-    if(list.status==='fulfilled')this.presets=list.value.presets;
+    if(list.status==='fulfilled')this.presets=Array.isArray(list.value?.presets)?list.value.presets:[];
     const failed=[status,list].find(result=>result.status==='rejected');
     this.readError=failed?refusalText(failed.reason):'';
     this.render();
