@@ -374,6 +374,11 @@ class Supervisor:
                 if self.stop.is_set() or result=='stopped':
                     self.publish('stopped');return 'stopped'
                 failure=latest_failure(self.root)  # classification only, for operators
+                now=self.clock()
+                # Only sustained ready operation gives the budget back; elapsed time alone never does.
+                # Checked for every result: a healthy generation may also end by losing its lease.
+                if self.ready_at is not None and now-self.ready_at>=self.healthy_reset_sec:
+                    total=0;attempts=[];self.retries=0
                 # A guard-classified lost lease enters the mode. Such a generation had obtained its
                 # lease (which ends any earlier outage), so each one starts a new outage schedule.
                 # A carrier that cannot obtain a lease (DhcpUnavailable before any dependent, e.g.
@@ -393,10 +398,6 @@ class Supervisor:
                     continue
                 if result not in ('recoverable','preadmission'):
                     self.publish('terminal',last_failure=failure);return 'terminal'
-                now=self.clock()
-                # Only sustained ready operation gives the budget back; elapsed time alone never does.
-                if self.ready_at is not None and now-self.ready_at>=self.healthy_reset_sec:
-                    total=0;attempts=[]
                 attempts=[x for x in attempts if now-x<self.window]
                 if total>=len(self.delays) or len(attempts)>=3:
                     self.publish('exhausted',last_failure=failure);return 'exhausted'

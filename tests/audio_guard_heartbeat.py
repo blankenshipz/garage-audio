@@ -2136,7 +2136,7 @@ class LeaseSupervisor(unittest.TestCase):
 
     def test_lost_lease_waits_for_dhcp_for_many_hours_then_ready_ends_the_mode(self):
         outage = 80
-        result = self.run_steps(['lost'] + ['dhcp', 'timeout']*(outage//2) + ['ready', 'dhcp', 'dhcp', 'dhcp'])
+        result = self.run_steps(['lost'] + ['dhcp', 'timeout']*(outage//2) + ['ready', 'other', 'other', 'other'])
         waiting = [5, 30, 60, 120] + [300]*(outage-3)
         self.assertEqual(self.delays, waiting + [5, 30, 120])
         self.assertGreater(sum(waiting), 6*3600)
@@ -2169,10 +2169,11 @@ class LeaseSupervisor(unittest.TestCase):
             seen.append(self.supervisor.outage_attempts)
             self.supervisor.failed(network.DhcpUnavailable('x'))  # artificial: isolates ready's reset
             return 'preadmission'
-        calls = iter([generation]*5)
-        self.assertEqual(self.supervisor.run(lambda: next(calls)()), 'exhausted')
-        self.assertEqual(seen, ['lost', None, None, None, None])
-        self.assertEqual(self.delays, [5, 5, 30, 120])
+        calls = iter([generation]*4 + [lambda: 'terminal'])
+        self.assertEqual(self.supervisor.run(lambda: next(calls)()), 'terminal')
+        self.assertEqual(seen, ['lost', None, None, None])
+        # every generation that was ready starts a NEW outage schedule instead of continuing the old one
+        self.assertEqual(self.delays, [5, 5, 5, 5])
 
     def test_starting_state_carries_the_outage_attempt(self):
         starting = []
@@ -2191,11 +2192,22 @@ class LeaseSupervisor(unittest.TestCase):
         self.assertEqual(self.delays, [5, 30, 60])
         self.assertEqual(self.published[0]['last_failure']['guard_failure'], {'kind': 'dhcp_lease_lost'})
 
-    def test_dhcp_unavailable_without_a_lost_lease_keeps_the_finite_retries(self):
-        for steps in (['dhcp']*4, ['timeout', 'dhcp', 'timeout', 'dhcp']):
-            with self.subTest(steps=steps):
+    def test_cold_start_without_dhcp_waits_persistently_then_ready_ends_the_mode(self):
+        for first in ('dhcp', 'timeout'):
+            with self.subTest(first=first):
                 self.setUp()
-                self.assertEqual(self.run_steps(steps), 'exhausted')
+                self.assertEqual(self.run_steps([first] + ['timeout', 'dhcp']*4 + ['ready', 'terminal']), 'terminal')
+                self.assertEqual(self.delays, [5, 30, 60, 120] + [300]*5 + [5])
+                self.assertEqual([(s['state'], s.get('outage_attempts'), s['retries']) for s in self.published],
+                                 [('waiting_for_dhcp', n, 0) for n in range(1, 10)] + [('backoff', None, 1)])
+                self.assertEqual(self.published[0]['last_failure'], {'driver_class': 'DhcpUnavailable',
+                                                                      'driver_recovery': 'preadmission'})
+
+    def test_other_preadmission_at_cold_start_keeps_the_finite_retries(self):
+        for step in ('other', 'silent'):
+            with self.subTest(step=step):
+                self.setUp()
+                self.assertEqual(self.run_steps([step]*4), 'exhausted')
                 self.assertEqual((self.delays, self.supervisor.retries, self.supervisor.last),
                                  ([5, 30, 120], 3, 'preadmission'))
                 self.assertEqual([s['state'] for s in self.published], ['backoff']*3)
@@ -2236,21 +2248,21 @@ class LeaseSupervisor(unittest.TestCase):
         self.assertEqual(self.published[0]['last_failure']['guard_failure'], {'kind': 'dhcp_address_changed'})
         # and a changed address does not continue an outage either
         self.setUp()
-        self.assertEqual(self.run_steps(['lost', 'dhcp', 'changed', 'dhcp', 'dhcp', 'dhcp']), 'exhausted')
+        self.assertEqual(self.run_steps(['lost', 'dhcp', 'changed', 'other', 'other', 'other']), 'exhausted')
         self.assertEqual(self.delays, [5, 30, 5, 30, 120])
 
     def test_other_preadmission_leaves_the_mode_and_follows_the_finite_rules(self):
         for other in ('other', 'silent'):
             with self.subTest(other=other):
                 self.setUp()
-                self.assertEqual(self.run_steps(['lost', 'dhcp', other, 'dhcp', 'dhcp', 'dhcp']), 'exhausted')
+                self.assertEqual(self.run_steps(['lost', 'dhcp', other, 'other', 'other', 'other']), 'exhausted')
                 self.assertEqual(self.delays, [5, 30, 5, 30, 120])
                 self.assertEqual([s['state'] for s in self.published],
                                  ['waiting_for_dhcp']*2 + ['backoff']*3)
                 self.assertEqual(self.supervisor.last, 'preadmission')
 
     def test_recoverable_during_the_outage_leaves_the_mode(self):
-        self.assertEqual(self.run_steps(['lost', 'dhcp', 'crash', 'dhcp', 'dhcp', 'dhcp']), 'exhausted')
+        self.assertEqual(self.run_steps(['lost', 'dhcp', 'crash', 'other', 'other', 'other']), 'exhausted')
         self.assertEqual(self.delays, [5, 30, 5, 30, 120])
 
     def test_a_new_lost_lease_restarts_the_outage_schedule(self):
