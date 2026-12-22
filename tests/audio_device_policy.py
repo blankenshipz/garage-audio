@@ -4,6 +4,7 @@ Standard library only. Every device is a synthetic sysfs/procfs tree; nothing is
 """
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import os
@@ -22,6 +23,10 @@ from garage_audio.audio_device import DeviceUnavailable, inventory, playback_alt
 
 ROOT = Path(__file__).resolve().parents[1]
 UMC_ALSA = 'hw:CARD=UMC1820,DEV=0'
+# sha256 of the JSON graph that the code before policy version 2 (commit 55f8f80) built for the
+# default UMC1820 configurations. A change here changes what existing installations play.
+UMC_GOLDEN = {(3, 4): '61758e2761d98fecd24d8837126bf291b4d3540b850280a41b5375d9858a1224',
+              (3, 4, 5): '95bc87c15473cfa520f0b949f846bea6c4d7386cb42b2af53afa8e220ae4ce53'}
 DAC = {'vendor': '30be', 'product': '0101', 'alsa_card': 'DAC', 'pcm': 0}
 
 
@@ -300,7 +305,7 @@ class GraphTests(unittest.TestCase):
         self.assertEqual((devices['playback']['format'], devices['samplerate'], devices['capture_samplerate'],
                           devices['chunksize'], devices['target_level']), ('S24_4_LE', 96000, 48000, 2048, 4096))
 
-    def test_umc1820_is_the_same_graph_from_either_version(self):
+    def test_umc1820_graph_is_byte_identical_to_the_golden_from_either_version(self):
         def build(value, outputs):
             spec = audio_config.default_configuration(outputs)
             arguments = {} if value is None else {'policy': value}
@@ -308,8 +313,10 @@ class GraphTests(unittest.TestCase):
         for outputs in ([3, 4], [3, 4, 5]):
             v1 = {'version': 1, 'identity': audio_device.identity('SYNTHETIC0001'), 'outputs': outputs,
                   'capabilities': audio_device.CAPABILITIES, 'device_uid': 1002, 'device_gid': 1003}
-            self.assertEqual(build(None, outputs), build(validate_policy(v1), outputs))
-            self.assertEqual(build(None, outputs), build(validate_policy({**v1, 'version': 2}), outputs))
+            for value in (None, validate_policy(v1), validate_policy({**v1, 'version': 2})):
+                with self.subTest(outputs=outputs, version=value and value['version']):
+                    self.assertEqual(hashlib.sha256(build(value, outputs).encode()).hexdigest(),
+                                     UMC_GOLDEN[tuple(outputs)])
 
     def test_refusals(self):
         value = policy(channels=4)
