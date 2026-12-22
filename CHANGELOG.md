@@ -72,6 +72,9 @@ fakes only and has not been run on real hardware. It is off until the owner turn
 
 ### Added
 
+- `garage-audio` command with `doctor` (read-only host checks with a fix for each finding,
+  `--json`, `--phase`), `status`, `version` and `init` (shows the setup steps; writes
+  nothing yet).
 - Agent tuning on the worker path
   ([README](README.md#agent-tuning), [ops-mcp.md](docs/ops-mcp.md)):
   - A root-owned tuning policy, `/etc/garage-audio/tuning/tuning.json`
