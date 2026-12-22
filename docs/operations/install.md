@@ -291,9 +291,10 @@ It needs exactly one of `--serial <SERIAL>` (your unit's serial, checked by
 device policy). There is no discovery fallback.
 
 It prints a JSON object with `"inspect_only": true`, the identity, and the PCM and control
-node paths. It fails with `exact UMC descriptors required` if the connected interface does
+node paths. It fails with `USB identity/capabilities changed; no remap or fallback` or
+`no playback alternate setting offers ...` if the connected interface does
 not match `audio_device.identity(<SERIAL>)` and `CAPABILITIES`, with
-`UMC card missing or ambiguous; no fallback` if no card has the id `UMC1820`, and with
+`configured audio device not present` if no card has the id `UMC1820`, and with
 `identity.serial: ...` if the serial is malformed or a placeholder.
 
 Apply, as root:

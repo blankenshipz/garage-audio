@@ -104,6 +104,14 @@ fakes only and has not been run on real hardware. It is off until the owner turn
     approval command to copy, trial countdown with Confirm and Revert, active protection.
     It has no approve button.
   - The 4-hour playback cap is unchanged and now has a test.
+- **Ordinary USB DACs (device policy version 2).** The root-owned policy can now describe any
+  USB DAC with 2 to 32 channels, including playback-only devices, devices with several
+  alternate settings and, by opt-in USB port binding, devices without a serial.
+  `scripts/bootstrap-container-audio.py` gains `--inspect` and the options that describe a
+  device. Version 1 (UMC1820) policies and their DSP graphs are unchanged. Tested with
+  synthetic devices only.
+- **`waiting_for_device`.** A device that is absent or powered off when a generation starts is
+  waited for without a retry limit instead of ending the owner as `terminal`.
 - **DHCP lease loss recovery.** A lost carrier lease (`deconfig`, `leasefail`, `nak` or
   `lease_expired`) is recorded write-once as guard kind `dhcp_lease_lost`, classified
   `lease_outage` and retried by the Supervisor in a persistent `waiting_for_dhcp` mode: 5,

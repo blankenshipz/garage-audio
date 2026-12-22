@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import re
 import sys
-from .host_config import strict_json
+from .host_config import CARD_ID, MAX_PCM, USB_ID, strict_json, validate_device_identity
 
 SCHEMA = 1
 STATUSES = ('verified', 'community', 'generic')
@@ -30,9 +30,13 @@ MAX_CHANNELS = 64
 MAX_RATE = 768000
 MAX_BYTES = 16384
 SLUG = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
-USB_ID = re.compile(r'[0-9a-f]{4}')
-CARD_ID = re.compile(r'[A-Za-z0-9_-]{1,32}')
-IDENTITY_KEYS = ('vendor', 'product', 'serial', 'alsa_card', 'pcm')
+IDENTITY_KEYS = ('vendor', 'product', 'serial', 'binding', 'alsa_card', 'pcm')
+# Device policy version 2 (the root-owned docker-device.json). Narrower than a profile:
+# one device, two or three outputs, and only what the audio pipeline can drive.
+POLICY_KEYS = ('version', 'identity', 'capabilities', 'device_uid', 'device_gid', 'outputs')
+POLICY_CHANNELS = (2, 32)
+POLICY_RATES = (44100, 192000)
+POLICY_OUTPUTS = (2, 3)
 
 
 def alsa_to_camilla_format(fmt):
@@ -75,6 +79,34 @@ def _outputs(value, key, channels, minimum=2):
     return result
 
 
+def validate_policy_v2(value):
+    """The one version 2 device policy schema (pure): used to write policies and to load them."""
+    if not isinstance(value, dict) or set(value) - {'profile_id'} != set(POLICY_KEYS):
+        raise ValueError('device policy version 2: keys ' + ', '.join(POLICY_KEYS)
+                         + ' (and optional profile_id) required')
+    if type(value['version']) is not int or value['version'] != 2:
+        raise ValueError('version: 2 required')
+    validate_device_identity(value['identity'])
+    capabilities = value['capabilities']
+    if not isinstance(capabilities, dict) or set(capabilities) != {'channels', 'format', 'samplerate'}:
+        raise ValueError('capabilities: exactly channels, format and samplerate required')
+    channels = _integer(capabilities['channels'], 'capabilities.channels', *POLICY_CHANNELS)
+    try:
+        alsa_to_camilla_format(capabilities['format'])
+    except ValueError as error:
+        raise ValueError(f'capabilities.format: {error}') from None
+    _integer(capabilities['samplerate'], 'capabilities.samplerate', *POLICY_RATES)
+    for key in ('device_uid', 'device_gid'):
+        _integer(value[key], key, 1, 2**32 - 2)  # never root; 2**32-1 means "unchanged" to chown
+    if not isinstance(value['outputs'], list):
+        raise ValueError('outputs: list required')
+    if len(_outputs(value['outputs'], 'outputs', channels)) not in POLICY_OUTPUTS:
+        raise ValueError('outputs: 2 or 3 outputs required')
+    if 'profile_id' in value:
+        _text(value['profile_id'], 'profile_id', SLUG)
+    return value
+
+
 @dataclass(frozen=True)
 class Match:
     """How to recognise the model. Every field except pcm is optional."""
@@ -97,7 +129,7 @@ class Match:
                     re.compile(_text(getattr(self, key), 'match.' + key))
                 except re.error as error:
                     raise ValueError(f'match.{key}: invalid regular expression: {error}') from None
-        _integer(self.pcm, 'match.pcm', 0, 31)
+        _integer(self.pcm, 'match.pcm', 0, MAX_PCM)
 
     def rank(self, vendor=None, product=None, alsa_card=None, pipewire_node=None):
         """Specificity of the match: 4 is vendor+product, 1 is PipeWire node only, 0 is none."""
@@ -208,38 +240,32 @@ class HardwareProfile:
         if card is None:
             raise ValueError(f'profile {self.id} does not fix an ALSA card id; pass card=')
         _text(card, 'card', CARD_ID)
-        pcm = _integer(self.match.pcm if pcm is None else pcm, 'pcm', 0, 31)
+        pcm = _integer(self.match.pcm if pcm is None else pcm, 'pcm', 0, MAX_PCM)
         return f'hw:CARD={card},DEV={pcm}'
 
     def camilla_format(self):
         return alsa_to_camilla_format(self.playback.format)
 
-    def to_policy_dict(self, identity, device_uid=1002, device_gid=1003, outputs=None):
-        """Device policy version 2 for one actual device (same keys as version 1).
+    def to_policy_dict(self, identity, device_uid=1002, device_gid=1003, outputs=None, capabilities=None):
+        """Valid device policy version 2 for one actual device (same keys as version 1).
 
-        identity: vendor, product, serial, alsa_card and pcm of the device. Fields the
-        profile fixes may be omitted; supplied ones win. The serial is included only when
-        supplied. The policy loader, not this function, decides whether it is acceptable.
+        identity: vendor, product, alsa_card and pcm of the device, plus its serial or an
+        explicit binding. Fields the profile fixes may be omitted; supplied ones win.
+        capabilities: overrides for the profile's channels, format or samplerate.
+        The result always passes validate_policy_v2; anything else raises ValueError.
         """
         if not isinstance(identity, dict) or set(identity) - set(IDENTITY_KEYS):
             raise ValueError('identity: object with only ' + ', '.join(IDENTITY_KEYS) + ' required')
         found = {key: getattr(self.match, key, None) for key in IDENTITY_KEYS}
         found.update({key: item for key, item in identity.items() if item is not None})
-        for key, pattern in (('vendor', USB_ID), ('product', USB_ID), ('alsa_card', CARD_ID)):
-            _text(found[key], 'identity.' + key, pattern)
-        _integer(found['pcm'], 'identity.pcm', 0, 31)
-        if found['serial'] is None:
-            del found['serial']
-        else:
-            _text(found['serial'], 'identity.serial')
-        chosen = self.outputs if outputs is None else \
-            _outputs(outputs, 'outputs', self.playback.channels)
-        return {'version': 2, 'identity': found,
-                'capabilities': {'channels': self.playback.channels, 'format': self.playback.format,
-                                 'samplerate': self.playback.rate},
-                'device_uid': _integer(device_uid, 'device_uid', 0, 2**32 - 2),
-                'device_gid': _integer(device_gid, 'device_gid', 0, 2**32 - 2),
-                'outputs': list(chosen)}
+        found = {key: item for key, item in found.items()
+                 if item is not None or key not in ('serial', 'binding')}
+        return validate_policy_v2({
+            'version': 2, 'identity': found,
+            'capabilities': {'channels': self.playback.channels, 'format': self.playback.format,
+                             'samplerate': self.playback.rate, **(capabilities or {})},
+            'device_uid': device_uid, 'device_gid': device_gid,
+            'outputs': list(self.outputs if outputs is None else outputs)})
 
 
 _REQUIRED = {HardwareProfile: {'schema', 'id', 'name', 'status', 'match', 'playback', 'outputs'},

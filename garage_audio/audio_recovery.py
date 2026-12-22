@@ -1,6 +1,7 @@
 """Private lifecycle recovery: classified workload exits only, never authority renewal."""
 import argparse,errno,fcntl,json,math,os,shutil,signal,socket,stat,subprocess,sys,time,uuid
 from pathlib import Path
+from .audio_device import DeviceUnavailable
 from .audio_network import (DHCP_ADDRESS_CHANGED_KIND,DHCP_LEASE_LOST_KIND,DRIVER_TIMEOUT_KIND,HEARTBEAT_TOLERANCE_DEFAULT,
     HEARTBEAT_TOLERANCE_ENV,HEARTBEAT_TOLERANCE_MAX,HEARTBEAT_TOLERANCE_MIN,LEASE_KINDS,STALL_KIND,DhcpUnavailable,
     atomic,docker,heartbeat_tolerance)
@@ -151,6 +152,17 @@ def driver_timeout(error):
 def dhcp_unavailable(error):
     """The carrier could not obtain its DHCP lease (anywhere in the error graph)."""
     return any(isinstance(node,DhcpUnavailable) for node in _chain(error))
+
+def device_unavailable(error):
+    """The configured audio device is not attached or is powered off (anywhere in the error graph)."""
+    return any(isinstance(node,DeviceUnavailable) for node in _chain(error))
+
+def outage_kind(error):
+    """The Supervisor's outage state for an error that waits without a retry limit, or None.
+    The result must still be 'preadmission'; this never makes a terminal failure retryable."""
+    if dhcp_unavailable(error):return 'waiting_for_dhcp'
+    if device_unavailable(error):return 'waiting_for_device'
+    return None
 
 def classify_failure(error,receipt,carrier):
     """'recoverable' | 'preadmission' | 'lease_outage' | 'terminal' for a generation failure.
@@ -344,32 +356,34 @@ HEALTHY_RESET_SECONDS=21600
 class Supervisor:
     delays=(5,30,120)
     window=600
-    # Persistent DHCP-outage mode: unbounded, last delay repeated, separate from the lifetime cap.
+    # Persistent outage mode (no DHCP lease, or the audio device absent): unbounded, last delay
+    # repeated, separate from the lifetime cap.
     outage_delays=(5,30,60,120,300)
     def __init__(self,root,stop,clock=time.monotonic,healthy_reset_sec=HEALTHY_RESET_SECONDS):
         self.root=Path(root);self.stop=stop;self.clock=clock
         self.healthy_reset_sec=healthy_reset_sec
         self.ready_at=None  # clock() when the running generation reached ready, else None
         self.invocation=uuid.uuid4().hex;self.retries=0;self.generation=None;self.last=None
-        self.outage_attempts=None  # None: not in DHCP-outage mode
-        self.dhcp_unavailable=False
+        self.outage_attempts=None  # None: not in an outage mode
+        self.outage=None  # the published outage state while in that mode
+        self.failure_outage=None  # outage_kind of the running generation's failure
     def publish(self,state,**fields):
         atomic(self.root/'recovery-state.json',{'schema':1,'invocation':self.invocation,
             'state':state,'retries':self.retries,'generation':self.generation,
             'observed':time.monotonic(),**fields})
     def ready(self,generation):
         self.generation=generation;self.ready_at=self.clock()
-        self.outage_attempts=None  # a generation that reached ready ends any DHCP-outage mode
+        self.outage_attempts=None  # a generation that reached ready ends any outage mode
         self.publish('ready')  # diagnostic only; never consumed as sound authority
     def failed(self,error):
         """Driver callback with the classified generation error (never its message)."""
-        self.dhcp_unavailable=dhcp_unavailable(error)
+        self.failure_outage=outage_kind(error)
     def run(self,generation):
         attempts=[];total=0
         try:
             while not self.stop.is_set():
-                self.generation=None;self.dhcp_unavailable=False;self.ready_at=None
-                self.publish('starting',**({} if self.outage_attempts is None else {'outage_attempts':self.outage_attempts}))
+                self.generation=None;self.failure_outage=None;self.ready_at=None
+                self.publish('starting',**({} if self.outage_attempts is None else {'outage_attempts':self.outage_attempts,'outage':self.outage}))
                 result=generation();self.last=result
                 if self.stop.is_set() or result=='stopped':
                     self.publish('stopped');return 'stopped'
@@ -383,16 +397,19 @@ class Supervisor:
                 # lease (which ends any earlier outage), so each one starts a new outage schedule.
                 # A carrier that cannot obtain a lease (DhcpUnavailable before any dependent, e.g.
                 # a cold boot before the router is up) enters the mode too, or keeps waiting in it.
+                # An absent or powered-off audio device (DeviceUnavailable, likewise before any
+                # dependent) waits the same way. A different cause starts a new outage schedule.
                 # Any other result, including every other preadmission cause, leaves the mode and
                 # follows the normal rules; a terminal result is never overridden.
-                if result=='lease_outage':self.outage_attempts=0
-                elif result=='preadmission' and self.dhcp_unavailable:
-                    if self.outage_attempts is None:self.outage_attempts=0
+                if result=='lease_outage':self.outage='waiting_for_dhcp';self.outage_attempts=0
+                elif result=='preadmission' and self.failure_outage:
+                    if self.outage_attempts is None or self.outage!=self.failure_outage:self.outage_attempts=0
+                    self.outage=self.failure_outage
                 else:self.outage_attempts=None
                 if self.outage_attempts is not None:
                     delay=self.outage_delays[min(self.outage_attempts,len(self.outage_delays)-1)]
                     self.outage_attempts+=1
-                    self.publish('waiting_for_dhcp',delay=delay,outage_attempts=self.outage_attempts,last_failure=failure)
+                    self.publish(self.outage,delay=delay,outage_attempts=self.outage_attempts,last_failure=failure)
                     if self.stop.wait(delay):
                         self.publish('stopped');return 'stopped'
                     continue
@@ -442,6 +459,11 @@ STATE_HELP={
   'these retries do not use the 3-retry cap.',
   'Check the router/DHCP server and the carrier link. The owner resumes by itself once a lease is obtained; '
   f'do not restart it. To give up, stop it: systemctl stop {SERVICE}.'),
+ 'waiting_for_device':('The configured audio device is not attached or is powered off. No audio container was started. '
+  'The owner keeps retrying without a count limit, waiting 5, 30, 60, 120, then every 300 seconds; '
+  'these retries do not use the 3-retry cap.',
+  'Switch the device on and check its USB cable. The owner resumes by itself, up to 300 seconds later; '
+  f'to resume at once, or to give up, use the service manager: systemctl restart {SERVICE} or systemctl stop {SERVICE}.'),
  'stopped':('The owner was stopped deliberately (service stop / signal) and the generation closed.',
   f'Start the owner with the service manager when ready: systemctl start {SERVICE}.'),
  'terminal':('A security, ownership, identity, lease, permission or unclassified failure closed the generation. '
@@ -490,7 +512,9 @@ def collect_status(root=DEFAULT_ROOT,now=None):
             generation=state.get('generation'),invocation=state.get('invocation'),
             state_age_seconds=_age(now,state.get('observed')))
         if 'delay' in state:report['backoff_delay_seconds']=state['delay']
-        if isinstance(state.get('outage_attempts'),int):report['dhcp_outage_attempts']=state['outage_attempts']
+        if isinstance(state.get('outage_attempts'),int):
+            device='waiting_for_device' in (name,state.get('outage'))
+            report['device_outage_attempts' if device else 'dhcp_outage_attempts']=state['outage_attempts']
         if isinstance(state.get('last_failure'),dict):report['recorded_failure']=state['last_failure']
     receipt=latest_generation(root)
     if receipt is not None:
@@ -515,7 +539,7 @@ def collect_status(root=DEFAULT_ROOT,now=None):
         notes.append('Monotonic timestamps are ahead of this boot (host restarted since they were written); ages are not meaningful.')
         for key in ('state_age_seconds','heartbeat_age_seconds'):
             if isinstance(report.get(key),(int,float)) and report[key]<0:report[key]=None
-    if receipt is not None and report['state'] in ('terminal','exhausted','backoff','waiting_for_dhcp','stopped'):
+    if receipt is not None and report['state'] in ('terminal','exhausted','backoff','waiting_for_dhcp','waiting_for_device','stopped'):
         notes.append('The heartbeat stops when a generation closes; its age is only live while state is starting/ready.')
     notes.append('Diagnostic only: this reads receipts and never proves the owner or its containers are running. '
                  f'Confirm with the service manager (systemctl status {SERVICE}).')
@@ -524,7 +548,8 @@ def collect_status(root=DEFAULT_ROOT,now=None):
 def format_status(report):
     lines=[f"state: {report['state']}",f"  {report['explanation']}"]
     for label,key in (('generation','generation'),('receipt','receipt'),('retries','retries'),('retries remaining','retries_remaining'),
-            ('dhcp outage attempts','dhcp_outage_attempts'),('state age (s)','state_age_seconds'),('heartbeat age (s)','heartbeat_age_seconds')):
+            ('dhcp outage attempts','dhcp_outage_attempts'),('device outage attempts','device_outage_attempts'),
+            ('state age (s)','state_age_seconds'),('heartbeat age (s)','heartbeat_age_seconds')):
         if report.get(key) is not None:lines.append(f'{label}: {report[key]}')
     failure=report.get('guard_failure')
     if failure:

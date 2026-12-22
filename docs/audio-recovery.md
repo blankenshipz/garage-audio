@@ -197,6 +197,11 @@ revokes the generation, and the classification is write-once, like `driver_timeo
   dependent) keeps the mode instead of ending it. It ends on `ready`, on operator stop, or
   on any other result, which then follows its own rule.
 - `audio_recovery status` shows state `waiting_for_dhcp` and `dhcp outage attempts`.
+- **Absent audio device.** `DeviceUnavailable` before any dependent (the configured device is
+  unplugged or powered off when a generation starts) waits the same way, as state
+  `waiting_for_device` with `device outage attempts`. Changing from one cause to the other
+  restarts the delays. A device that is present but has the wrong identity, descriptor or
+  permissions stays terminal, and so does unplugging it from a running generation.
 - The strict proof: the driver's error is exactly the generation revocation, with no
   permission, OS or value error nested in it; the guard finishes its own revocation and exits
   with status 0 within 30 s; its record is unchanged; and the revocation log holds only the
@@ -270,6 +275,7 @@ age from another boot is shown as unknown), plus a plain explanation of each sta
 | starting / ready | a generation is being admitted / admitted (not playback proof) | none |
 | backoff | a recoverable failure (owned workload crash, guard heartbeat stall, driver timeout, changed DHCP address); the Supervisor will retry on its own | wait; do not restart |
 | waiting_for_dhcp | the DHCP lease was lost or cannot be obtained again; retried without a count limit | check the router and link; do not restart |
+| waiting_for_device | the configured audio device is absent or powered off; retried without a count limit | switch the device on |
 | stopped | deliberate stop | start the owner when wanted |
 | terminal | a security or ownership failure or unrecoverable cleanup | find the cause first; then `systemctl start` the owner |
 | exhausted | recoverable failures hit the retry or lifetime cap | fix the underlying load/fault, then `systemctl start` the owner |

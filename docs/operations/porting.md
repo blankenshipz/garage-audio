@@ -33,7 +33,7 @@ earlier, compiled-in version), [architecture](../design/architecture.md),
 | # | What | Where | Kind of change |
 |---|---|---|---|
 | 1 | [Install root and Music Assistant paths](#install-root-and-music-assistant-paths) | `install_root` and `ma_settings` in `/etc/garage-audio/audio-boot.json`; `.env` | Configuration |
-| 2 | [USB serial and the hardware model](#usb-serial-and-the-hardware-model) | `identity.serial` in `/etc/garage-audio/docker-device.json`; model in `garage_audio/audio_device.py` | Serial: configuration. Another interface model: code edit |
+| 2 | [USB serial and the hardware model](#usb-serial-and-the-hardware-model) | `identity.serial` in `/etc/garage-audio/docker-device.json`; model in `garage_audio/audio_device.py` | Configuration |
 | 3 | [Network: parent interface, carrier MAC, carrier image](#network-parent-interface-carrier-mac-carrier-image) | `parent_interface` and `carrier_mac` in `/etc/garage-audio/audio-boot.json`; `IMAGE` in `garage_audio/audio_network.py` | Interface and MAC: configuration. Carrier image: code edit |
 | 4 | [Fixed uids and gids 1000 to 1003](#fixed-uids-and-gids-1000-to-1003) | Compose files, `Dockerfile.audio`, several modules | Host preparation; not parametrised |
 | 5 | [Images: build and pin](#images-build-and-pin) | `Dockerfile.*`, `/etc/garage-audio/audio-boot.json` | Procedure |
@@ -156,12 +156,12 @@ The helper scripts take their paths from the environment: `scripts/stage`,
 **The stack opens exactly one physical USB audio interface.** The worker can never open a
 different device (a default sound card, another interface, a replaced unit) and send it
 full-scale audio. That property is unchanged. What changed is where the serial comes
-from: the hardware **model** is pinned in code, the **serial** of your unit is
-configuration.
+from: a version 1 policy admits the **model** pinned in code (UMC1820) with the **serial** of
+your unit; a version 2 policy describes [another interface](#to-use-a-different-interface).
 
 ### Where it is
 
-`garage_audio/audio_device.py` pins the model:
+`garage_audio/audio_device.py` pins the version 1 model:
 
 | Symbol | Content |
 |---|---|
@@ -181,15 +181,15 @@ current generation (`device policy identity changed; revoke current generation`)
 
 ### `identity.serial` (`validate_serial`)
 
-1 to 32 ASCII letters and digits. Alphanumeric only on purpose: the serial is written into
+1 to 64 ASCII letters, digits, `-`, `_`, `.` or `:`. Restricted on purpose: the serial is written into
 a udev rule as `ATTRS{serial}=="..."`, where quotes, backslashes and `* ? [` would change
 what the rule matches. Do not loosen the check; if your interface reports a serial with
-other characters, raise an issue.
+other characters, use a USB port binding.
 
 | Failure | Message |
 |---|---|
 | Not a string | `identity.serial: string required (see docs/operations/host-config-migration.md)` |
-| Empty, too long, any punctuation | `identity.serial: 1-32 ASCII letters/digits required; no fallback to discovery` |
+| Empty, too long, any other character | `identity.serial: 1-64 ASCII letters, digits or - _ . : required; no fallback to discovery` |
 | `CHANGEME`, `serial`, `none`, one repeated character and similar (`<SERIAL>` already fails the shape check) | `identity.serial: placeholder value; set the real USB serial of this interface` |
 | Any other key or value differs from the model | `exact reviewed UMC policy required` (with `: keys ...` or `: identity keys` when the key set is wrong) |
 | Ownership, mode or size wrong | `immutable root-owned device policy required` |
@@ -227,25 +227,36 @@ Tests that exercise this code: `tests/audio_device_identity.py` and
 
 ### To use a different interface
 
-That is a code edit, and nothing in the repository has been tried with one. At minimum
-you would have to change, consistently:
+A version 2 device policy describes another USB DAC without a source edit. It is tested with
+synthetic devices only; no maintainer has run one on real hardware yet.
 
-* `MODEL` (vendor, product, ALSA card id) and `CAPABILITIES` (channel count, format,
-  rate) in `audio_device.py`;
-* the literal card id `UMC1820` in `inventory`, `DeviceLease.verify` and `hardware_graph`
-  in the same file, and the playback device block in `hardware_graph` (channel count and
-  CamillaDSP sample format);
-* the descriptor parsing in `inventory`, which expects exactly one playback alternate
-  setting in `/proc/asound/cardN/stream0`;
-* `STEREO_OUTPUTS` and `SUB_OUTPUTS`, if your outputs are numbered differently, together
-  with the output range accepted by `garage_audio/audio_config.py`;
-* other files that mention the card id: `garage_audio/audio_container.py` and
-  `garage_audio/hardware.py` (and, in the legacy native files, `human_playback.py`,
-  `scripts/provision.py`, `scripts/prepare-umc1820-silent.py`).
+```json
+{"version": 2,
+ "identity": {"vendor": "<VID>", "product": "<PID>", "alsa_card": "<CARD>", "pcm": 0, "serial": "<SERIAL>"},
+ "capabilities": {"channels": 2, "format": "S32_LE", "samplerate": 48000},
+ "device_uid": 1002, "device_gid": 1003, "outputs": [1, 2], "profile_id": "generic-usb-stereo"}
+```
 
-Then rebuild the audio image and regenerate the input manifest (item 7). You would be
-replacing a reviewed, exact-match admission with your own. Keep the structure (one exact
-identity, no fallback, no default device) rather than loosening it.
+1. List what is attached: `scripts/bootstrap-container-audio.py --inspect`. It prints each USB
+   card's ids, serial, USB port, playback alternate settings and matching built-in profile
+   (`config/hardware-profiles/`).
+2. Check the device (add `--apply` and its arguments as in install step 5 to write the policy):
+
+   ```sh
+   scripts/bootstrap-container-audio.py --serial <SERIAL> --vendor <VID> --product <PID> \
+     --card-id <CARD> --channels 2 --format S32_LE --rate 48000 --outputs 1,2
+   ```
+
+   `--profile <ID>` supplies defaults for anything omitted. Channels, format and rate must equal
+   one playback alternate setting exactly; otherwise the error lists the available ones.
+3. **No usable serial?** Use `--usb-port 1-2.3` instead of `--serial`. This is opt-in because it
+   identifies the port, not the DAC: moving the DAC stops audio until the bootstrap is repeated,
+   and another unit of the same model in that port is accepted. Two attached DACs that match the
+   same identity are always refused as ambiguous.
+
+Limits: 2 to 32 channels, 44.1 to 192 kHz, two outputs or three (the third is the subwoofer).
+The pipeline itself runs at 48 kHz and is resampled for any other device rate; measurement
+needs a 48 kHz policy. The worker always runs as uid 1002.
 
 ## Network: parent interface, carrier MAC, carrier image
 

@@ -17,7 +17,8 @@ from garage_audio.audio_container import line_graph
 # Clearly synthetic per-install serial; the real one lives only in the host's root policy.
 SERIAL = 'SYNTHETIC0001'
 IDENTITY = identity(SERIAL)
-POLICY = {'identity': IDENTITY}
+POLICY = {'version': 1, 'identity': IDENTITY, 'capabilities': CAPABILITIES, 'device_uid': 1002,
+          'device_gid': 1003, 'outputs': [3, 4]}
 
 
 def fixture():
@@ -106,7 +107,7 @@ class IdentityTests(unittest.TestCase):
             path = Path(root)/'owner.lock'
             path.touch(mode=0o600)
             with patch('garage_audio.audio_device.load_policy', return_value=POLICY), \
-                 patch('garage_audio.audio_device.inventory', side_effect=lambda: fixture()), \
+                 patch('garage_audio.audio_device.inventory', side_effect=lambda **_: fixture()), \
                  patch('garage_audio.audio_device.validate_inventory', side_effect=lambda v, *_: v):
                 first = DeviceLease(lock=str(path))
                 child = subprocess.Popen(['sleep', '30'], pass_fds=(first.fd,))

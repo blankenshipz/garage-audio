@@ -10,8 +10,9 @@ PROC_ROOT = Path('/proc/asound')
 FORMATS = {'S24_3LE': 'S24_3_LE', 'S32_LE': 'S32_LE'}
 
 def validate_identity(value):
-    if set(value) != {'model','vendor','product','serial','alsa_card','pcm'} or value['model']!='UMC1820':
-        raise ValueError('explicit UMC1820 identity fields required')
+    if not isinstance(value,dict) or set(value) != {'model','vendor','product','serial','alsa_card','pcm'} \
+            or not isinstance(value['model'],str) or not re.fullmatch('[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}',value['model']):
+        raise ValueError('explicit hardware identity fields required')
     for key in ('vendor','product'):
         if not isinstance(value[key],str) or not re.fullmatch('[0-9a-f]{4}',value[key]):raise ValueError('verified lowercase USB VID/PID required')
     if not isinstance(value['serial'],str) or not re.fullmatch('[A-Za-z0-9_.:-]+',value['serial']):raise ValueError('unique verified USB serial required')

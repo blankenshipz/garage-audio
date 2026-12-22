@@ -181,12 +181,14 @@ class DecisionTrace:
                         'owned_child_exited': 'owned_child_exited'}.get(str(error), 'other')
             category = {
                 'exclusive numeric UID1002/GID1003 mode0600 required': 'device_ownership',
-                'verified UMC node missing from container; recreate identity-bound mapping': 'device_mapping',
+                'verified device node missing from container; recreate identity-bound mapping': 'device_mapping',
                 'exact mapped node identity/permissions required': 'device_mapping',
                 'USB identity/capabilities changed; no remap or fallback': 'device_identity',
                 'USB connection or node identity changed; revoke current generation': 'device_identity',
-                'UMC card missing or ambiguous; no fallback': 'device_identity',
+                'configured audio device not present': 'device_identity',
             }.get(str(error), category)
+            if str(error).startswith(('no playback alternate setting', 'ambiguous audio device', 'configured USB device')):
+                category = 'device_identity'  # the rest of these texts varies with the device
             self.record('ipc', ok=False, ipc_error=category,
                         error=type(error).__name__ if type(error).__name__ in self.ENUMS['error'] else 'other', **fields)
         except Exception:

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from garage_audio import audio_recovery as recovery
 from garage_audio import audio_network as network
+from garage_audio.audio_device import DeviceUnavailable
 
 spec=importlib.util.spec_from_file_location('lifecycle',Path(__file__).parents[1]/'scripts/audio-lifecycle.py')
 lifecycle=importlib.util.module_from_spec(spec);spec.loader.exec_module(lifecycle)
@@ -762,6 +763,37 @@ class DhcpLeaseLifecycle(unittest.TestCase):
   result,supervisor,delays,events,seen=self.supervised(['dhcp','timeout']*4+['stop'])
   self.assertEqual((result,delays,supervisor.retries),('stopped',[5,30,60,120,300,300,300,300],0))
   self.assertEqual([(f['class'],f['recovery']) for f in self.driver_failures(seen)],[('DhcpUnavailable','preadmission')]*8)
+ def test_absent_device_waits_past_the_retry_cap_then_resumes(self):
+  absent=DeviceUnavailable('configured audio device not present')
+  states=[];publish=recovery.Supervisor.publish
+  with patch.object(recovery.Supervisor,'publish',lambda s,state,**f:states.append((state,f.get('outage'))) or publish(s,state,**f)):
+   result,supervisor,delays,events,seen=self.supervised([absent]*6+['stop'])
+  self.assertEqual((result,delays,supervisor.retries),('stopped',[5,30,60,120,300,300],0))
+  self.assertEqual([s for s,_ in states],['starting','waiting_for_device']*6+['starting','stopped'])
+  self.assertEqual(states[2],('starting','waiting_for_device'))
+  self.assertEqual([(f['class'],f['recovery']) for f in self.driver_failures(seen)],[('DeviceUnavailable','preadmission')]*6)
+  self.assertTrue(all(c.closed for c in seen['carriers']))
+ def test_a_different_outage_cause_starts_a_new_schedule(self):
+  absent=DeviceUnavailable('configured audio device not present')
+  result,_,delays,_,_=self.supervised(['dhcp','dhcp',absent,absent,'dhcp','stop'])
+  self.assertEqual((result,delays),('stopped',[5,30,5,30,5]))
+ def test_device_mismatch_during_the_wait_is_terminal(self):
+  absent=DeviceUnavailable('configured audio device not present')
+  denied=DeviceUnavailable('absent');denied.__cause__=PermissionError('fixture denial')
+  for error in (ValueError('USB identity/capabilities changed'),PermissionError('exclusive numeric UID'),denied):
+   with self.subTest(error=type(error).__name__):
+    self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
+    result,_,delays,_,_=self.supervised([absent,error,absent])
+    self.assertEqual((result,delays),('terminal',[5]));patch.stopall()
+ def test_absence_after_a_dependent_was_registered_is_terminal(self):
+  carrier=SimpleNamespace(dependents=['ma'],worker_ack=None,await_guard_verdict=lambda:True)
+  self.assertEqual(recovery.classify_failure(DeviceUnavailable('absent'),self.root,carrier),'terminal')
+ def test_waiting_for_device_status(self):
+  recovery.atomic(self.root/'recovery-state.json',{'state':'waiting_for_device','retries':0,'observed':1,'delay':60,'outage_attempts':3})
+  report=recovery.collect_status(self.root,now=2)
+  self.assertEqual((report['device_outage_attempts'],report['backoff_delay_seconds']),(3,60))
+  self.assertNotIn('dhcp_outage_attempts',report)
+  self.assertIn('powered off',report['explanation']);self.assertIn('device outage attempts: 3',recovery.format_status(report))
  def test_non_dhcp_preadmission_still_exhausts(self):
   result,supervisor,delays,events,seen=self.supervised([RuntimeError('fixture: Docker not ready') for _ in range(4)])
   self.assertEqual((result,delays,supervisor.last),('exhausted',[5,30,120],'preadmission'))

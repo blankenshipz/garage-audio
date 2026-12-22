@@ -6,6 +6,7 @@ services:
       - ./garage_audio/audio_container.py:/app/garage_audio/audio_container.py:ro
       - ./garage_audio/audio_child.py:/app/garage_audio/audio_child.py:ro
       - ./garage_audio/audio_device.py:/app/garage_audio/audio_device.py:ro
+      - ./garage_audio/hardware_profile.py:/app/garage_audio/hardware_profile.py:ro
       - ./garage_audio/host_config.py:/app/garage_audio/host_config.py:ro
       - ./garage_audio/audio_config.py:/app/garage_audio/audio_config.py:ro
       - ./garage_audio/audio_tuning.py:/app/garage_audio/audio_tuning.py:ro

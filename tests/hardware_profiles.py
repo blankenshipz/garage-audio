@@ -286,18 +286,33 @@ class HelperTests(unittest.TestCase):
             'version': 2, 'identity': {**identity, 'pcm': 0},
             'capabilities': {'channels': 8, 'format': 'S32_LE', 'samplerate': 48000},
             'device_uid': 2000, 'device_gid': 2001, 'outputs': [1, 2, 3]})
-        policy = generic.to_policy_dict({**identity, 'serial': None})
+        port = {'kind': 'usb-port', 'path': '1-2.3'}
+        policy = generic.to_policy_dict({**identity, 'serial': None, 'binding': port})
         self.assertNotIn('serial', policy['identity'])
+        self.assertEqual(policy['identity']['binding'], port)
         self.assertEqual((policy['device_uid'], policy['device_gid'], policy['outputs']),
                          (1002, 1003, [1, 2]))
         json.dumps(policy)
         for bad in ({}, None, {**identity, 'extra': 1}, {**identity, 'vendor': 'nope'},
-                    {**identity, 'serial': ''}):
+                    {**identity, 'serial': ''}, {**identity, 'serial': None}, {**identity, 'binding': port}):
             with self.subTest(bad), self.assertRaisesRegex(ValueError, 'identity'):
                 generic.to_policy_dict(bad)
-        for outputs in ([1, 9], [1, 1], []):
+        for outputs in ([1, 9], [1, 1], [], [1], [1, 2, 3, 4]):
             with self.subTest(outputs), self.assertRaisesRegex(ValueError, 'outputs'):
                 generic.to_policy_dict(identity, outputs=outputs)
+        stereo = generic.to_policy_dict(identity, capabilities={'channels': 2, 'format': 'S16_LE'})
+        self.assertEqual(stereo['capabilities'], {'channels': 2, 'format': 'S16_LE', 'samplerate': 48000})
+        for wrong in ({'channels': 33}, {'channels': 1}, {'samplerate': 384000}, {'format': 'MP3'}, {'bits': 24}):
+            with self.subTest(wrong), self.assertRaisesRegex(ValueError, 'capabilities'):
+                generic.to_policy_dict(identity, capabilities=wrong)
+
+    def test_the_policy_writer_and_the_loader_share_one_schema(self):
+        for profile in hp.list_profiles():
+            identity = {'vendor': '30be', 'product': '0001', 'alsa_card': 'DAC', 'serial': 'A-1.b:2_c'}
+            policy = profile.to_policy_dict(identity)
+            with self.subTest(profile.id):
+                self.assertIs(audio_device.validate_policy(policy), policy)
+                self.assertEqual(audio_device.validate_policy({**policy, 'profile_id': profile.id})['profile_id'], profile.id)
 
 
 if __name__ == '__main__':
