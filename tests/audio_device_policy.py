@@ -383,11 +383,33 @@ class WorkerTests(unittest.TestCase):
         (self.root/'evidence/accepted-configuration.json').write_text(json.dumps({
             'revision': 1, 'configuration': dict(audio_config.DEFAULT, left=7, right=8), 'previous': None,
             'binding': {'revision': 'hardware-unverified-v1', 'kind': 'hardware', 'wiring': 'unverified'}}))
+        saved = (self.root/'evidence/accepted-configuration.json').read_bytes()
         worker = self.worker(policy())
+        # The stale route is set aside (not deleted) and the policy default takes its place.
+        reason = 'configuration_reset_policy_outputs_changed'
+        self.assertEqual((worker.configurations.reset_reason, worker.status()['reason']), (reason, reason))
+        self.assertEqual(worker.configurations.state['configuration'], audio_config.default_configuration([1, 2]))
+        self.assertFalse((self.root/'evidence/accepted-configuration.json').exists())
+        self.assertEqual((self.root/'evidence/accepted-configuration.json.superseded-1').read_bytes(), saved)
+        self.assertEqual(audio_public._status(worker.status())['outputs'], [1, 2])
+        # Play gets as far as the (patched) device lease, with the policy route only.
+        graphs, real = [], audio_device.hardware_graph
+
+        def record(*args, **kwargs):
+            graphs.append(real(*args, **kwargs))
+            return graphs[-1]
         with patch.object(worker, 'network_valid', return_value=True), \
-                patch.object(audio_device, 'DeviceLease', side_effect=AssertionError('device reached')), \
-                self.assertRaises(ValueError):
-            worker.start_owned(None)
+                patch.object(audio_device, 'hardware_graph', side_effect=record), \
+                patch.object(audio_device, 'DeviceLease', side_effect=RuntimeError('stop before device')) as lease:
+            with self.assertRaisesRegex(RuntimeError, 'stop before device'):
+                worker.start_owned(None)
+            self.assertEqual([[row['dest'] for row in graph['mixers']['route']['mapping']] for graph in graphs], [[0, 1]])
+            # Second line of defence: a stale route that were still loaded is refused before the lease.
+            lease.reset_mock()
+            worker.configurations.state['configuration'] = dict(audio_config.DEFAULT, left=7, right=8)
+            with self.assertRaisesRegex(ValueError, 'invalid output'):
+                worker.start_owned(None)
+            lease.assert_not_called()
 
 
 class StatusTests(unittest.TestCase):
@@ -396,12 +418,16 @@ class StatusTests(unittest.TestCase):
                                      'physical_verified': False, 'outputs': outputs, **extra})
 
     def test_outputs(self):
-        for outputs in ([1, 2], [3, 4], [3, 4, 5], [31, 32]):
+        for outputs in ([1, 2], [3, 4], [3, 4, 5], [31, 32], [1, 2, 3, 4], [3, 4, 5, 6]):  # four: 2.2 or bi-amp
             self.assertEqual(self.status(outputs)['outputs'], outputs)
         reported = {'policy_channels': 4, 'policy_outputs': [1, 2, 3]}
         for outputs in ([1, 2], [1, 2, 3]):
             self.assertNotIn('policy_outputs', self.status(outputs, **reported))
-        for outputs, extra in (([1], {}), ([1, 1], {}), ([1, 2, 3, 4], {}), ([1, 33], {}), ([0, 1], {}), ('12', {}),
+        four = {'policy_channels': 8, 'policy_outputs': [3, 4, 5, 6]}
+        self.assertEqual(self.status([3, 4, 5, 6], **four)['outputs'], [3, 4, 5, 6])
+        for outputs, extra in (([1], {}), ([1, 1], {}), ([1, 2, 3, 4, 5], {}), ([1, 2, 3, 3], {}), ([1, 2, 3, 33], {}),
+                               ([1, 33], {}), ([0, 1], {}), ('12', {}), ([1, 2, 3, 4], reported),
+                               ([1, 2, 3, 4], four), ([3, 4, 6, 5], four), ([1, 2, 3, 4], {'policy_channels': 3}),
                                ([1, 5], reported), ([2, 3], reported), ([1, 2], {'policy_channels': True}),
                                ([1, 2], {'policy_channels': 2, 'policy_outputs': '12'})):
             with self.subTest(outputs=outputs, extra=extra), self.assertRaises(ValueError):

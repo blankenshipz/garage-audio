@@ -117,7 +117,7 @@ def _status(result):
         channels,policy = result.get('policy_channels'),result.get('policy_outputs')
         if channels is None: channels = 12 if result['device_mode'] == 'file' else audio_config.MAX_CHANNELS
         if type(channels) is not int or not 2 <= channels <= audio_config.MAX_CHANNELS: raise ValueError('Invalid channel count')
-        if (not isinstance(outputs,list) or not 2 <= len(outputs) <= 3 or
+        if (not isinstance(outputs,list) or not 2 <= len(outputs) <= 4 or
                 any(type(v) is not int or not 1 <= v <= channels for v in outputs) or len(set(outputs)) != len(outputs)):
             raise ValueError('Invalid output map')
         # A stereo configuration on a 2.1 policy is reportable (Play refuses it); any other route is not.

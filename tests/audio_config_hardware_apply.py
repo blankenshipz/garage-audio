@@ -484,6 +484,7 @@ class HardwareApply(unittest.TestCase):
         self.clock.advance(3600)
         self.assertIs(restarted.expire_trial(), True)
         for broken in ({'proposal_id': 'a' * 64}, 'yes', {'proposal_id': 'a' * 64, 'nonce': 'b' * 32, 'expires_unix': None},
+                       {'proposal_id': 'a' * 64, 'nonce': 'b' * 32, 'expires_unix': 10 ** 400},
                        {'proposal_id': 'a' * 64, 'nonce': 'b' * 32, 'expires_unix': float('inf')}):
             with self.subTest(trial=broken):
                 path = self.worker.evidence / 'accepted-configuration.json'
@@ -493,8 +494,10 @@ class HardwareApply(unittest.TestCase):
                 self.assertEqual(self.fresh().state['configuration'], DEFAULT)
         state.update(previous=None, trial={'proposal_id': 'a' * 64, 'nonce': 'b' * 32, 'expires_unix': NOW})
         path.write_text(json.dumps(state))
-        with self.assertRaises(ValueError): self.fresh()
-        path.unlink()
+        store = self.fresh()  # set aside, not a crash at every start
+        self.assertEqual(store.state['configuration'], DEFAULT)
+        self.assertEqual(store.reset_reason, 'configuration_reset_invalid')
+        self.assertFalse(path.exists())
 
     def test_expiry_survives_a_storage_fault_and_a_busy_lock(self):
         self.applied(confirm_seconds=60)
@@ -587,6 +590,96 @@ class HardwareApply(unittest.TestCase):
             self.validated(dict(DEFAULT, layout='powered-sub-2.1', sub=5, headroom_db=-20 - i))
         reply = json.dumps({'ok': True, 'result': self.store.execute('audio.config.get', {})}).encode() + b'\n'
         self.assertLessEqual(len(reply), audio_public.MAX_REPLY)
+
+    # --- saved state that cannot be used ---------------------------------------------------
+
+    def aside(self):
+        names = [p.name for p in self.worker.evidence.iterdir() if p.name.startswith('accepted-configuration.json')]
+        return sorted(names)
+
+    def test_changed_policy_outputs_reset_to_the_policy_default(self):
+        args, _, _ = self.applied()  # a pending trial for the old outputs goes with it
+        original = self.store.path.read_bytes()
+        self.worker.outputs = [3, 4, 5]
+        store = self.store = self.fresh()
+        reason = 'configuration_reset_policy_outputs_changed'
+        self.assertEqual(store.state, {'revision': 0, 'configuration': dict(DEFAULT, layout='powered-sub-2.1', sub=5), 'previous': None})
+        self.assertEqual((store.reset_reason, store.get()['reset_reason'], self.worker.status()['reason']), (reason,) * 3)
+        self.assertEqual(audio_public._status(self.worker.status())['reason'], reason)
+        self.assertEqual(self.aside(), ['accepted-configuration.json.superseded-1'])
+        self.assertEqual((store.path.parent / self.aside()[0]).read_bytes(), original)
+        self.assertEqual(self.audit()[-1]['op'], reason)
+        self.assertIsNone(store.trial_deadline)
+        with self.assertRaisesRegex(ValueError, 'no trial pending'): store.execute('audio.config.confirm', args)
+        hardware_graph(compile_graph(store.state['configuration'], '/unused'), 'hw:CARD=UMC1820,DEV=0', [3, 4, 5])
+        # The next accepted change clears the notice; a second reset keeps the first file.
+        self.applied(dict(DEFAULT, layout='powered-sub-2.1', sub=5, headroom_db=-9))
+        self.assertIsNone(self.store.get()['reset_reason'])
+        self.worker.outputs = [3, 4]
+        self.assertEqual(self.fresh().state['configuration'], DEFAULT)
+        self.assertEqual(self.aside(), ['accepted-configuration.json.superseded-1', 'accepted-configuration.json.superseded-1-1'])
+        self.assertIsNone(self.fresh().reset_reason)
+
+    def test_unusable_saved_state_is_moved_aside(self):
+        path = self.worker.evidence / 'accepted-configuration.json'
+        good = {'revision': 2, 'configuration': corrected(), 'previous': dict(DEFAULT), 'binding': self.store.binding, 'proposal_id': 'a' * 64}
+        cases = [b'', b'{', b'\xff\xfe', b'[]', b'null', b'[' * 100000,
+                 *(json.dumps(value).encode() for value in (
+                     dict(good, configuration=dict(DEFAULT, headroom_db=0)), dict(good, configuration=None),
+                     dict(good, previous={'layout': 'stereo'}), dict(good, binding={'kind': 'file'}),
+                     dict(good, revision='../2'), dict(good, revision=True),
+                     dict(good, proposal_id=float('nan')), dict(good, configuration=dict(DEFAULT, headroom_db=-10 ** 400)),
+                     dict(good, previous=None, trial={'proposal_id': 'a' * 64, 'nonce': 'b' * 32, 'expires_unix': NOW + 60}), {k: v for k, v in good.items() if k != 'binding'}))]
+        for index, data in enumerate(cases):
+            with self.subTest(data=data[:60]):
+                path.write_bytes(data)
+                store = self.fresh()
+                self.assertEqual((store.state['configuration'], store.state['revision']), (DEFAULT, 0))
+                self.assertEqual(store.reset_reason, 'configuration_reset_invalid')
+                name = f'accepted-configuration.json.invalid-{int(NOW)}' + (f'-{index}' if index else '')
+                self.assertEqual((self.worker.evidence / name).read_bytes(), data)
+                self.assertFalse(path.exists())
+        path.write_text('{')
+        with patch('garage_audio.audio_config.os.replace', side_effect=OSError('read-only')):
+            self.assertEqual(self.fresh().state['configuration'], DEFAULT)  # still no crash
+        path.write_text(json.dumps(good))
+        store = self.fresh()
+        self.assertEqual((store.state, store.reset_reason), (good, None))
+
+    def test_file_mode_keeps_any_valid_virtual_route(self):
+        self.worker.mode = 'file'
+        path = self.worker.evidence / 'accepted-configuration.json'
+        saved = {'revision': 1, 'configuration': dict(DEFAULT, layout='powered-sub-2.1', left=7, right=8, sub=9),
+                 'previous': None, 'binding': self.fresh().binding}
+        path.write_text(json.dumps(saved))
+        store = self.fresh()
+        self.assertEqual((store.state, store.reset_reason), (saved, None))
+        saved['configuration'] = {'layout': 'powered-sub-2.1', 'headroom_db': -6, 'outputs': {'sub': 9, 'left': 7, 'right': 8}}
+        path.write_text(json.dumps(saved))
+        self.assertEqual(self.fresh().state['configuration']['outputs'], {'main_left': 7, 'main_right': 8, 'sub_1': 9})
+        self.assertEqual(self.worker.status()['outputs'], [7, 8, 9])
+
+    def test_four_role_readback_stays_within_the_reply_limit(self):
+        full = [{'freq': 123.456 + i, 'q': 2.3456, 'gain': -11.2345} for i in range(6)]
+        roles = ('main_left', 'main_right', 'sub_1', 'sub_2')
+
+        def spec(headroom):
+            return {'schema': 2, 'layout': '2.2', 'headroom_db': headroom, 'outputs': dict(zip(roles, (3, 4, 5, 6))),
+                    'sub_feed': 'stereo', 'crossover_hz': 77.5, 'crossover': {'mains_highpass_hz': 90.5, 'sub_lowpass_hz': 70.5},
+                    'alignment': {role: {'trim_db': -3.25, 'delay_ms': 12.25} for role in roles},
+                    'correction': {role: [dict(eq) for eq in full] for role in roles}}
+        self.worker.outputs = [3, 4, 5, 6]
+        self.applied(spec(-10.5))
+        self.store.state['previous'] = self.worker.loaded_configuration = self.store.state['configuration']
+        changed = spec(-20.5)
+        for role in roles:
+            for eq in changed['correction'][role]: eq['gain'] = -9.8765
+        for i in range(4): self.validated(dict(changed, headroom_db=-20.5 - i))
+        state = self.store.execute('audio.config.get', {})
+        size = len(json.dumps({'ok': True, 'result': state}).encode()) + 1
+        self.assertLessEqual(size, audio_public.MAX_REPLY)
+        self.assertGreaterEqual(len(state['pending']), 1)
+        self.assertEqual(state['pending'][-1]['diff']['headroom_db']['after'], -23.5)  # newest kept
 
     def test_file_mode_is_unchanged_no_approval_no_trial(self):
         import subprocess

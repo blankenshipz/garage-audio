@@ -42,7 +42,7 @@ DEADLINE_GRACE = 3.0
 MIN_INTERVAL = 2.0  # seconds between the end of one run and the start of the next
 STARTUP_WINDOW = 0.2  # a DSP child that exits this soon failed to start
 ALSA = alsa_device()  # version 1 device; a loaded policy names its own
-CORRECTION_FILTER = re.compile(r'(left|right|sub)_correction_\d+')
+CORRECTION_FILTER = re.compile(r'(left|right|sub|(main|high|low)_(left|right)|sub_[12])_correction_\d+')
 # A halt for one of these reasons is a deliberate stop, not a fault.
 ABORT_REASONS = frozenset({'measurement_aborted', 'measurement_preempted_by_play', 'public_silence_only',
                            'configuration_apply', 'configuration_reverted', 'configuration_trial_expired',
@@ -63,7 +63,7 @@ def measurement_graph(spec, output, protection=None, bypass_correction=False, ch
     route mixer is exactly what ``audio_config.compile_graph`` emits, limiter last. The same
     mono signal on all three inputs equals what production derives from a mono source.
     """
-    from .audio_config import CHANNELS, DEFAULT_PROTECTION, compile_graph
+    from .audio_config import CHANNELS, DEFAULT_PROTECTION, compile_graph, output_roles
     graph = compile_graph(spec, output, DEFAULT_PROTECTION if protection is None else protection,
                           CHANNELS if channels is None else channels)
     pipeline = graph['pipeline']
@@ -74,9 +74,10 @@ def measurement_graph(spec, output, protection=None, bypass_correction=False, ch
     pipeline[0]['channels'] = list(range(stimulus.CHANNELS))
     route = graph['mixers']['route']
     route['channels'] = {'in': stimulus.CHANNELS, 'out': route['channels']['out']}
-    # compile_graph orders the mapping left, right, sub: the index is the logical input.
-    route['mapping'] = [{'dest': row['dest'], 'sources': [{'channel': index, 'gain': 0}]}
-                        for index, row in enumerate(route['mapping'])]
+    # Both subs of a 2.2 share the logical sub input; both ways of a bi-amped speaker share its side.
+    route['mapping'] = [{'dest': number - 1, 'sources': [
+                            {'channel': 2 if role.startswith('sub_') else 0 if role.endswith('_left') else 1, 'gain': 0}]}
+                        for role, number in output_roles(spec).items()]
     if bypass_correction:
         dropped = {name for name in graph['filters'] if CORRECTION_FILTER.fullmatch(name)}
         for name in dropped:
@@ -191,7 +192,7 @@ class Measurements:
 
     def start(self, program, bypass_correction):
         """Caller holds worker.command_lock."""
-        from .audio_config import DEFAULT_PROTECTION
+        from .audio_config import DEFAULT_PROTECTION, output_roles
         worker = self.worker
         if type(bypass_correction) is not bool:
             raise ValueError('bypass_correction must be true or false')
@@ -218,7 +219,7 @@ class Measurements:
         with worker.configurations.lock:
             spec = copy.deepcopy(worker.configurations.state['configuration'])
             revision = worker.configurations.state['revision']
-        if spec['sub'] is None and stimulus.uses_sub(program):
+        if not any(role.startswith('sub_') for role in output_roles(spec)) and stimulus.uses_sub(program):
             raise ValueError('no sub is routed; channel 2 is unavailable')
         index = self.runs + 1
         name = f'{worker.generation}-measure-{index}'

@@ -51,10 +51,15 @@ CONFIRM_SECONDS = (60, 3600)
 LIMITER_DB = (-12.0, -0.1)
 MAINS_HIGHPASS_HZ = (20.0, 120.0)
 SUB_HIGHPASS_HZ = (10.0, 40.0)
+# Lowest tweeter high-pass a bi-amp proposal may use. The minimum is the built-in floor, so the
+# policy can only raise it.
+TWEETER_HIGHPASS_HZ = (800.0, 8000.0)
 
 POLICY_KEYS = frozenset({'version', 'hardware_apply', 'measurement', 'confirm_seconds',
                          'measurement_max_dbfs', 'protection'})
 PROTECTION_KEYS = frozenset({'limiter_db', 'soft_clip', 'mains_highpass_hz', 'sub_highpass_hz'})
+# Absent in policy files written before bi-amp support; absent means the built-in floor.
+PROTECTION_OPTIONAL = frozenset({'tweeter_highpass_hz'})
 
 ACTIONS = ('apply', 'measure', 'dsp')
 # Longest lifetime (expires - issued) a record of each action may have, in seconds.
@@ -116,13 +121,15 @@ def _optional_number(value, key, low, high):
 def validate_tuning(value):
     """Exact tuning policy schema (pure; no I/O). Returns a normalized copy.
 
-    Every key is required in a file that exists: a typo must not fall back to a default.
+    Every key except PROTECTION_OPTIONAL is required in a file that exists, and unknown keys are
+    refused: a typo must not fall back to a default.
     """
     _exact_keys(value, POLICY_KEYS, 'tuning policy')
     if type(value['version']) is not int or value['version'] != VERSION:
         raise ValueError(f'version: exactly {VERSION} required')
     protection = value['protection']
-    _exact_keys(protection, PROTECTION_KEYS, 'protection')
+    optional = PROTECTION_OPTIONAL & set(protection) if type(protection) is dict else frozenset()
+    _exact_keys(protection, PROTECTION_KEYS | optional, 'protection')
     seconds = value['confirm_seconds']
     if type(seconds) is not int or not CONFIRM_SECONDS[0] <= seconds <= CONFIRM_SECONDS[1]:
         raise ValueError(f'confirm_seconds: integer from {CONFIRM_SECONDS[0]} to {CONFIRM_SECONDS[1]} required')
@@ -141,6 +148,7 @@ def validate_tuning(value):
                                                   'protection.mains_highpass_hz', *MAINS_HIGHPASS_HZ),
             'sub_highpass_hz': _optional_number(protection['sub_highpass_hz'],
                                                 'protection.sub_highpass_hz', *SUB_HIGHPASS_HZ),
+            **{key: _number(protection[key], 'protection.' + key, *TWEETER_HIGHPASS_HZ) for key in optional},
         },
     }
 

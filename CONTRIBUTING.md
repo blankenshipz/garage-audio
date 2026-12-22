@@ -60,7 +60,7 @@ a browser against a real dashboard. `python3 -m unittest discover -s tests -p '*
 ### The safe set
 
 ```sh
-python3 scripts/run-synthetic-tests            # 15 standard-library test files
+python3 scripts/run-synthetic-tests            # 23 standard-library test files
 python3 scripts/run-synthetic-tests --web      # plus node --test web/tests/*.test.js
 python3 scripts/run-synthetic-tests --list     # show the list
 python3 scripts/run-synthetic-tests ops_mcp_room.py --verbose   # one file
@@ -72,10 +72,10 @@ files (never a glob), one process per file, with the repository root on `PYTHONP
 runs in its own network namespace with only a loopback interface, so nothing can reach
 another machine. Otherwise it says so and runs them directly; `--require-isolation` makes
 that an error instead. It also removes the environment variables that switch the live
-checks on. It is **not** run by CI.
+checks on. CI runs it with `--web --require-isolation`.
 
 Observed on Linux with Python 3.13.5 and Node 24, isolated, no dependencies installed:
-all 15 files and the web tests pass.
+all 23 files and the web tests pass.
 
 ### One file by hand
 

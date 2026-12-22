@@ -23,6 +23,9 @@ CAPABILITIES = {'channels': 12, 'format': 'S24_3LE', 'samplerate': 48000}
 STEREO_OUTPUTS = [3, 4]
 # Operator-wired powered sub on OUT5, fed from the declarative 2.1 graph.
 SUB_OUTPUTS = [3, 4, 5]
+# Route shape of the 2.2 and bi-amp graphs. validate_policy does not admit it (the list does not
+# say which sockets drive tweeters), so no installed policy can reach it yet.
+QUAD_OUTPUTS = [3, 4, 5, 6]
 DEVICE_UID, DEVICE_GID = 1002, 1003
 HOST_POLICY = Path('/etc/garage-audio/docker-device.json')
 POLICY_KEYS = ('version', 'identity', 'capabilities', 'device_uid', 'device_gid', 'outputs')
@@ -402,7 +405,8 @@ def hardware_graph(graph, alsa, outputs=STEREO_OUTPUTS, policy=None):
         raise ValueError('no default DAC or alternate target')
     # Declarative state is not commissioning authority. The route must match the
     # immutable root-owned policy's outputs exactly (callers pass them from it).
-    if outputs not in ((STEREO_OUTPUTS, SUB_OUTPUTS) if policy is None else (policy['outputs'],)):
+    reviewed = (STEREO_OUTPUTS, SUB_OUTPUTS, QUAD_OUTPUTS) if policy is None else (policy['outputs'],)
+    if outputs not in reviewed:
         raise PermissionError('outputs are not a reviewed policy layout')
     label = 'OUT' + '/'.join(map(str, outputs))
     mapping = graph['mixers']['route']['mapping']

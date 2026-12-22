@@ -401,10 +401,9 @@ class Worker:
             time.sleep(.02)
 
     def status(self):
+        from .audio_config import routed_outputs
         configuration = self.loaded_configuration or self.configurations.state['configuration']
-        outputs = [configuration['left'], configuration['right']]
-        if configuration['sub'] is not None:
-            outputs.append(configuration['sub'])
+        outputs = routed_outputs(configuration)
         now = time.monotonic()
         observed = self.baseline and self.last_event_received is not None and 0 <= now-self.last_event_received <= WATCHDOG
         receiver = observed and self.active and self.logged_in

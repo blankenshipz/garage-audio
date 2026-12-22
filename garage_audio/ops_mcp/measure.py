@@ -56,7 +56,7 @@ import threading
 import time
 from pathlib import Path
 
-from .. import audio_tuning, calibration
+from .. import audio_tuning, calibration, dsp_model
 from .. import measurement_stimulus as stimulus
 from . import approval, health, safety
 from .backups import Journal, _ensure_private_dir, atomic_write_bytes, atomic_write_json, new_id
@@ -344,23 +344,33 @@ def _legacy_stack(ctx, stack):
     stack['ops_delays_ms'], stack['dsp_mixers_sha256'] = _dsp_snapshot(cam)
 
 
+def _spec_digest(spec, without):
+    kept = {key: value for key, value in spec.items() if key not in without}
+    return hashlib.sha256(json.dumps(kept, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
 def worker_basis(spec):
     """Digest of everything in a worker configuration that shapes a single channel's response except
     the correction filters and the alignment (trim, delays): layout, outputs, crossover, headroom.
 
     A measurement taken with the correction bypassed stays a valid fitting basis while this is
-    unchanged, e.g. after another channel's correction was applied.
+    unchanged, e.g. after another channel's correction was applied. The per-role ``alignment`` of a
+    layout where one channel drives several speakers does shape the response, so it counts there.
     """
-    basis = {key: value for key, value in spec.items()
-             if key not in ('correction', 'sub_alignment', 'mains_delay_ms')}
-    return hashlib.sha256(json.dumps(basis, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    shared = any(len(dsp_model.speakers(spec, name)) > 1 for name in ('left', 'right', 'sub'))
+    return _spec_digest(spec, ('correction', 'sub_alignment', 'mains_delay_ms', 'mains_alignment',
+                               *(() if shared else ('alignment',))))
+
+
+def worker_level_basis(spec):
+    """What a confirmed measurement level is bound to. Unlike ``worker_basis`` it includes the per-speaker
+    trims: removing one makes the same sweep louder, so the level must be confirmed again."""
+    return _spec_digest(spec, ('correction', 'sub_alignment', 'mains_delay_ms'))
 
 
 def worker_delays(spec):
     """The alignment delays (ms) the worker configuration applies per channel."""
-    mains = float(spec.get('mains_delay_ms') or 0.0)
-    sub = float((spec.get('sub_alignment') or {}).get('delay_ms') or 0.0)
-    return {'left': mains, 'right': mains, 'sub': sub}
+    return dsp_model.channel_delays(spec)
 
 
 def _worker_stack(ctx, stack):
@@ -395,11 +405,12 @@ def _worker_stack(ctx, stack):
                  correction_present=any((spec.get('correction') or {}).values()),
                  trial_pending=config.get('trial') is not None,
                  # What a confirmed level is bound to in this mode: headroom and the uncorrected chain.
-                 main_volume_db=spec.get('headroom_db'), mute=False, dsp_mixers_sha256=basis,
+                 main_volume_db=spec.get('headroom_db'), mute=False,
+                 dsp_mixers_sha256=worker_level_basis(spec),
                  ops_delays_ms=worker_delays(spec),
                  # The worker's own hard cap; its policy and the approval record may be lower still.
                  level_cap_dbfs=audio_tuning.MEASUREMENT_HARD_CAP_DBFS)
-    if spec.get('sub') is None:
+    if not dsp_model.speakers(spec, 'sub'):
         stack['sub_routed'] = False
 
 
