@@ -90,6 +90,31 @@ OPERATION_SCHEMAS.update(spotify_setup.OPERATION_SCHEMAS)
 SCHEMAS.update(calibration_lifecycle.SCHEMAS)
 OPERATION_SCHEMAS.update(calibration_lifecycle.OPERATION_SCHEMAS)
 
+# Every operation an unauthenticated trusted-LAN (viewer) session may call. This is an
+# allowlist: a new operation is operator-only until it is deliberately added here.
+# Excluded although they sound like reads or stops:
+#   setup.spotify.flow.get  may complete a flow and persist the provider binding
+#   audio.measure.abort, jobs.cancel, playback.pause/stop, dsp.mute  change operator work
+VIEWER_READ_OPERATIONS = frozenset({
+    'status', 'capabilities', 'audio.status', 'audio.config.get', 'audio.measure.status',
+    'sessions.list', 'sessions.get', 'measurements.compare',
+    'profiles.list', 'profiles.get', 'profiles.preview',
+    'rooms.list', 'rooms.get', 'rooms.photo_get',
+    'listening_profiles.list', 'listening_profiles.get', 'listening_profiles.guide',
+    'calibration.guide', 'calibration.get', 'calibration.correction.get',
+    'commissioning_proof.list', 'commissioning_proof.get',
+    'jobs.list', 'jobs.get', 'measurement.hardware.status',
+    'playback.status', 'playback.queue',
+    'setup.status', 'setup.config.get', 'setup.spotify.status',
+    'agent.status', 'agent.config.get', 'agent.session.list', 'agent.session.get'})
+SILENCE_OPERATIONS = frozenset({'audio.stop', 'audio.pause'})
+VIEWER_OPERATIONS = VIEWER_READ_OPERATIONS | SILENCE_OPERATIONS
+# Reads of external live state that never write the store. They run without the
+# application lock, so neither they nor a slow mutation can delay each other. Store
+# reads stay locked: several of them migrate manifests or expire jobs.
+LIVE_READ_OPERATIONS = frozenset({'status', 'audio.status', 'audio.config.get',
+                                  'audio.measure.status', 'playback.status', 'playback.queue'})
+
 MAX_RECORD_BYTES = 4 * 1024 * 1024
 MAX_STORAGE_BYTES = 32 * 1024 * 1024
 MAX_PROFILES = 128
@@ -281,6 +306,12 @@ class Application:
             raise Requirement('dsp_unavailable','Policy broker unavailable or operation rejected',
                               ['Install and commission native DSP and bound UMC hardware; inspect private broker diagnostics'])
 
+    def _readiness(self, result):
+        result['agent'] = self.agent_harness.status()
+        result.update(measurement_route.readiness())
+        result['human_approval_available'] = self.human_approval_available
+        result['human_approval_unavailable_reason'] = None if self.human_approval_available else self.human_approval_unavailable_reason
+
     def execute(self, operation, args):
         try:
             if operation not in SCHEMAS or not isinstance(args,dict):
@@ -290,10 +321,14 @@ class Application:
                 raise ValueError('missing or unknown argument fields')
             if not Draft202012Validator(OPERATION_SCHEMAS[operation]).is_valid(args):
                 raise ValueError('argument schema violation')
-            if operation in ('audio.stop','audio.pause'):
+            if operation in SILENCE_OPERATIONS:
                 # Silence-only IPC has no store writes. It must not wait behind
                 # chat, migrations, file jobs or the application persistence lock.
                 return {'ok':True,'result':self._execute(operation,args),'error':None}
+            if operation in LIVE_READ_OPERATIONS:
+                result = self._execute(operation,args)
+                if operation == 'status': self._readiness(result)
+                return {'ok':True,'result':result,'error':None}
             with self.lock, private_records.directory(self.root) as root_fd:
                 lock_fd = os.open('application.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600,dir_fd=root_fd)
                 try:
@@ -304,11 +339,7 @@ class Application:
                 with os.fdopen(lock_fd,'a') as lock:
                     fcntl.flock(lock,fcntl.LOCK_EX)
                     result = self._execute(operation,args)
-                if operation in ('capabilities','status'):
-                    result['agent'] = self.agent_harness.status()
-                    result.update(measurement_route.readiness())
-                    result['human_approval_available'] = self.human_approval_available
-                    result['human_approval_unavailable_reason'] = None if self.human_approval_available else self.human_approval_unavailable_reason
+                if operation == 'capabilities': self._readiness(result)
             if operation == 'agent.run':
                 # Persist the user turn under the normal short store boundary,
                 # but NEVER retain the application/flock lock across SDK work.

@@ -1,5 +1,6 @@
 // Backend-authorized lifecycle. No client consent, capture promotion or fake success.
 export function sourceLabel(source){return source==='synthetic'?'SYNTHETIC · no acoustic proof':source==='measured'?'Measured source · inspect acquisition provenance':'Source not verified';}
+import {operatorOnly} from './access.js';
 export function lifecyclePermissions(state){
   if(state?.runtime?.configuration_readback_available===false)return {apply:false,rollback:false,verify:false};
   const tx=state?.transaction,runtime=state?.runtime,owned=tx&&runtime?.configuration&&JSON.stringify(runtime.configuration)===JSON.stringify(tx.configuration)&&runtime.revision===(tx.accepted_revision??tx.base_revision+1);
@@ -12,7 +13,7 @@ export class CalibrationRunPanel {
     this.beforeID=storage?.getItem('garage-correction-before')||'';this.afterID=storage?.getItem('garage-correction-after')||'';
     host.id='calibration-lifecycle';host.className='card calibration-run';host.setAttribute('aria-labelledby','correction-title');
     this.el=(tag,text)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;return el;};
-    host.append(this.el('p','ACQUIRE → RECOMMEND → ACCEPT → VERIFY'),Object.assign(this.el('h2','Correction & paired verification'),{id:'correction-title'}),this.el('p','Choose a before session and a separate matching after session. Accepting a FILE correction is for next Play only: it does not start sound or prove the room improved. Hardware apply still needs an independent authorized implementation.'));
+    host.append(this.el('p','ACQUIRE → RECOMMEND → ACCEPT → VERIFY'),Object.assign(this.el('h2','Correction & paired verification'),{id:'correction-title'}),this.el('p','Choose a before session and a separate matching after session. Nothing here starts sound or proves the room improved.'));
     this.feedback=this.el('p','Unlock to inspect correction state.');this.feedback.id='correction-feedback';this.feedback.setAttribute('role','status');
     const choices=this.el('div');choices.className='correction-choices';
     this.before=this.select('correction-before','Before / fitting session',choices);this.after=this.select('correction-after','After / verification session',choices);
@@ -27,11 +28,11 @@ export class CalibrationRunPanel {
     const capture=this.el('details');capture.id='correction-acquisition';capture.append(this.el('summary','Bring a completed hardware capture into its plan'));
     this.capture=this.select('correction-capture','Completed job',capture);this.importButton=this.el('button','Import qualified capture');this.importButton.id='correction-import';this.importButton.onclick=()=>this.run(()=>this.importCapture());capture.append(this.importButton,this.el('p','Only completed measured hardware jobs with retained raw data and passing QC can be imported. Synthetic FILE jobs cannot be promoted to microphone measurements.'));
     this.report=this.el('div');this.report.id='correction-report';this.report.setAttribute('aria-live','polite');
-    host.append(this.feedback,choices,this.actions,this.summary,this.provenance,capture,this.report);this.controls();
+    host.append(this.feedback,choices,this.actions,this.summary,this.provenance,capture,this.report);operatorOnly(...Object.entries(this.buttons).filter(([key])=>key!=='refresh').map(([,button])=>button),capture);this.controls();
   }
   select(id,title,host){const label=this.el('label',title),select=this.el('select');select.id=id;label.htmlFor=id;label.append(select);host.append(label);return select;}
   supports(op){return this.authenticated&&!!this.capabilities?.operations?.[op];}
-  setContext({authenticated,capabilities}){
+  setContext({authenticated,capabilities,bindingKind=null}){this.bindingKind=bindingKind;
     const wasSupported=this.supports('calibration.correction.get');this.authenticated=authenticated;this.capabilities=capabilities;
     if(!authenticated){this.generation++;this.state=null;this.beforeSession=null;this.afterSession=null;this.sessions=[];this.jobs=[];this.summary.replaceChildren();this.report.replaceChildren();this.provenance.replaceChildren();this.feedback.textContent='Unlock to inspect correction state.';}
     this.controls();if(!wasSupported&&this.supports('calibration.correction.get'))this.run(()=>this.refresh());
@@ -63,7 +64,7 @@ export class CalibrationRunPanel {
   }
   async importCapture(){const generation=this.generation,job=this.jobs.find(j=>j.id===this.capture.value);if(!job)return;await this.api.operation('calibration.capture.import',{job_id:job.id});if(generation!==this.generation)return;this.beforeID=job.session_id;this.storage?.setItem('garage-correction-before',this.beforeID);await this.refresh();}
   controls(){
-    const disabled=!this.authenticated||this.pending,p=lifecyclePermissions(this.state),selected=!!this.beforeSession;
+    const disabled=!this.authenticated||this.pending,p=lifecyclePermissions(this.state),selected=!!this.beforeSession,kind=this.state?.runtime?.binding?.kind||this.bindingKind;
     for(const select of [this.before,this.after,this.capture])select.disabled=disabled;
     for(const [key,button] of Object.entries(this.buttons)){
       const op=key==='refresh'?'sessions.list':key==='analyze'||key==='propose'?`calibration.${key}`:`calibration.correction.${key}`;
@@ -73,7 +74,11 @@ export class CalibrationRunPanel {
       if(key==='analyze'||key==='propose')allowed&&=this.beforeSession?.state!=='cancelled';
       if(key==='verify')allowed&&=p.verify&&!!this.afterSession&&this.afterID!==this.beforeID;
       button.disabled=disabled||!allowed;
+      // Only a FILE binding can use these; elsewhere they would stay disabled for good.
+      button.hidden=!!kind&&kind!=='file'&&(key==='prepare'||key==='apply'||key==='rollback'&&!p.rollback||key==='verify'&&!p.verify);
     }
+    this.after.parentElement.hidden=this.buttons.verify.hidden;
+    this.importButton.parentElement.hidden=!this.jobs.some(j=>j.state==='completed'&&j.adapter==='hardware');
     const job=this.jobs.find(j=>j.id===this.capture.value);
     this.importButton.disabled=disabled||!this.supports('calibration.capture.import')||job?.adapter!=='hardware'||job?.evidence?.source!=='measured'||job?.evidence?.supported_magnitude!==true;
   }
@@ -82,7 +87,7 @@ export class CalibrationRunPanel {
     this.summary.append(this.el('p',tx?`Transaction: ${tx.state.replaceAll('_',' ')} · ${sourceLabel(tx.source)}`:'No correction transaction in the selected session.'));
     if(runtime?.configuration_readback_available===false)this.summary.append(this.el('p',runtime.unavailable_reason),this.el('p',`Status only: ${runtime.observed_status?.device_mode||'unknown'} / ${runtime.observed_status?.state||'unknown'}. No configuration inferred.`));
     else if(runtime)this.summary.append(this.el('p',`Runtime: ${runtime.binding.kind} · accepted revision ${runtime.revision} · loaded ${runtime.loaded?'reported (process launch only)':'not running / not loaded'}`));
-    if(runtime?.binding?.kind==='hardware')this.summary.append(this.el('p','Hardware correction apply unavailable: independent exact-proposal hardware authority is not implemented. This panel cannot grant it.'));
+    if(runtime?.binding?.kind==='hardware')this.summary.append(this.el('p','This page accepts corrections only for a virtual FILE output. On a real audio interface, corrections go through Tune with an approval on the audio host.'));
     if(tx&&!this.state.inputs_current)this.summary.append(this.el('p','Inputs changed. Apply/compare blocked; rollback remains available only while this transaction still owns the runtime revision.'));
     for(const [name,session] of [['Before',this.beforeSession],['After',this.afterSession]]){
       const detail=this.el('details');detail.append(this.el('summary',`${name} source, QC & provenance`));

@@ -1,3 +1,4 @@
+import {operatorOnly} from './access.js';
 const FLOW_KEY='garage-spotify-setup-flow';
 const OFFICIAL_LINKS={documentation:'https://developer.spotify.com/documentation/soloist',policy:'https://developer.spotify.com/policy',key_page:'https://developer.spotify.com/dashboard/soloist'};
 export function flowSubmitArgs(flow,{acceptTerms=false,keepStoredKey=false}={}){
@@ -29,12 +30,12 @@ export class SpotifySetupPanel {
     const policy=document.createElement('p');policy.id='spotify-volume-policy';policy.className='setup-message';policy.setAttribute('role','status');this.el('spotify-setup-error').before(policy);
     const values=document.createElement('p');values.id='spotify-policy-values';values.className='hint';policy.after(values);
     this.el('spotify-begin').onclick=()=>this.mutate('setup.spotify.begin');this.el('spotify-reconfigure').onclick=()=>this.mutate('setup.spotify.reconfigure');
-    this.el('spotify-name-form').onsubmit=e=>{e.preventDefault();const args={advertised_name:new FormData(e.target).get('advertised_name').trim()};this.mutate('setup.spotify.configure',args);};this.render();
+    this.el('spotify-name-form').onsubmit=e=>{e.preventDefault();const args={advertised_name:new FormData(e.target).get('advertised_name').trim()};this.mutate('setup.spotify.configure',args);};operatorOnly(this.el('spotify-begin').closest('.control-row'),this.el('spotify-flow'),this.el('spotify-name-form'));this.render();
   }
   storedID(){try{return this.storage.getItem(FLOW_KEY);}catch{return null;}}
   remember(id){try{this.storage.setItem(FLOW_KEY,id);}catch{/* Server status remains authoritative. */}}
   setAuthenticated(value){this.authenticated=value;if(!value){this.status=null;this.flow=null;this.error=null;}this.render();}
-  async acceptStatus(envelope){this.status=envelope?.ok?envelope.result:null;this.error=envelope?.ok?null:envelope?.error||null;if(this.authenticated&&this.status){const flow=retainedFlow(this.status),id=flow?.id||this.storedID();if(flow){this.flow=flow;this.remember(id);}if(id){try{this.flow=await this.api.operation('setup.spotify.flow.get',{id});}catch(e){this.error=e;}}}this.render();}
+  async acceptStatus(envelope){this.status=envelope?.ok?envelope.result:null;this.error=envelope?.ok?null:envelope?.error||null;if(this.authenticated&&this.status){const flow=retainedFlow(this.status),id=flow?.id||this.storedID();if(flow){this.flow=flow;this.remember(id);}if(id&&this.canMutate!==false){try{this.flow=await this.api.operation('setup.spotify.flow.get',{id});}catch(e){this.error=e;}}}this.render();}
   async refresh(){await this.action(async()=>{const status=await this.api.operation('setup.spotify.status');await this.acceptStatus({ok:true,result:status});});}
   async action(fn){if(!this.authenticated||this.pending)return;this.pending=true;this.error=null;this.render();try{await fn();}catch(e){this.error=e;if(['setup_step_changed','setup_restart_required'].includes(e.code)&&this.flow){try{this.flow=await this.api.operation('setup.spotify.flow.get',{id:this.flow.id});}catch{/* Keep the original structured failure; never replay a submit. */}}}finally{if(this.authenticated){try{await this.onReadback();}catch(e){this.error=this.error||e;}}if(!this.authenticated){this.status=null;this.flow=null;this.error=null;}this.pending=false;this.render();}}
   async mutate(operation,args={}){await this.action(async()=>{const result=await this.api.operation(operation,args);if(operation.startsWith('setup.spotify.flow.')||['setup.spotify.begin','setup.spotify.reconfigure'].includes(operation)){this.flow=result;this.remember(result.id);}if(operation==='setup.spotify.configure')this.el('spotify-name-form').elements.advertised_name.value=result.advertised_name;const status=await this.api.operation('setup.spotify.status');this.status=status;this.flow=retainedFlow(status,this.flow);if(this.flow)this.remember(this.flow.id);});}

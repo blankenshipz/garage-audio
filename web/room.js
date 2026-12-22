@@ -1,4 +1,5 @@
 import {ApiError} from './api.js';
+import {operatorOnly} from './access.js';
 export const MAX_PHOTO_BASE64=700000;
 const el=(tag,text,className)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(className)node.className=className;return node;};
 export function normalizedPoint(clientX,clientY,rect){
@@ -45,6 +46,14 @@ function disclosure(parent,title){const d=el('details',undefined,'stage-disclosu
 export class RoomPanel{
   constructor(api,{host,onImport=()=>{},onPlan=()=>{},onChange=()=>{},onUnauthorized=()=>{}}){this.api=api;this.host=host;this.onImport=onImport;this.onPlan=onPlan;this.onChange=onChange;this.onUnauthorized=onUnauthorized;this.rooms=[];this.room=null;this.profiles=[];this.profile=null;this.draft=[];this.url=null;this.generation=0;this.context={};this.pending=false;this.editIndex=-1;this.activity=[];this.render();}
   setContext(context){const changed=this.context.authenticated!==context.authenticated||this.context.capabilities!==context.capabilities||this.context.busy!==context.busy;this.context=context;if(!context.authenticated){this.generation++;this.clearPhoto();this.room=null;this.rooms=[];this.profiles=[];this.profile=null;this.draft=[];this.activity=[];this.sourceInventory=[];this.guide=null;this.formDraft=null;sessionStorage.removeItem('garage-room');sessionStorage.removeItem('garage-goal');}if(changed)this.render();}
+  // Editing disclosures and confirmations need an operator session; provenance and activity are readbacks.
+  markOperatorControls(){
+    for(const node of this.host.children){
+      const summary=node.tagName==='DETAILS'?node.querySelector('summary')?.textContent:null;
+      if(summary&&!/^(Profile provenance|Recent room)/.test(summary)||node.tagName==='BUTTON'&&/^I confirm/.test(node.textContent))operatorOnly(node);
+    }
+    operatorOnly(...this.host.querySelectorAll('.next-action>button'));
+  }
   clearPhoto(){if(this.url)URL.revokeObjectURL(this.url);this.url=null;}
   async action(label,fn){if(this.pending)return;this.pending=true;this.message=`${label}…`;this.error=false;this.render();try{await fn();this.message=`${label}: server readback received.`;this.activity.unshift(label);this.activity=this.activity.slice(0,5);}catch(e){this.message=e.code==='version_conflict'?'Another client changed this record. Reload the room before editing; your unsaved map is retained below.':e.message;this.error=true;if(e.status===401)this.onUnauthorized();}finally{this.pending=false;this.render();}}
   async refresh(){if(!this.context.authenticated||!this.context.capabilities?.operations?.['rooms.list'])return;await this.action('Read rooms',async()=>{this.rooms=await this.api.operation('rooms.list');const id=this.room?.id||sessionStorage.getItem('garage-room');if(id&&this.rooms.some(r=>r.id===id&&!r.archived))await this.load(id);});}
@@ -71,6 +80,7 @@ export class RoomPanel{
     if(this.room)sessionStorage.setItem('garage-room',this.room.id);if(this.profile)sessionStorage.setItem('garage-goal',this.profile.id);this.onChange({room:this.room,profile:this.profile});
     const coords=this.host.querySelector('[name="map_x"]')?.closest('.form-grid');if(coords){const d=disclosure(coords,'Optional photo coordinates');for(const k of ['map_x','map_y'])d.append(coords.querySelector(`[name="${k}"]`).closest('label'));}
     for(const row of this.host.querySelectorAll('.room-plan-position')){const weight=row.querySelector('[name^="weight_"]');if(weight){const d=disclosure(row,'Advanced weight · equal weights recommended');d.append(weight.closest('label'));}}
+    this.markOperatorControls();
     if(this.pending||this.context.busy)this.host.querySelectorAll('button,input,select').forEach(n=>n.disabled=true);
   }
   renderMap(){const r=this.room;this.host.append(el('h3',r.name),el('p',`Version ${r.version} · ${r.annotations_confirmed?'Map confirmed':'Map needs explicit confirmation'}`,'metadata'));

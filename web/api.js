@@ -8,6 +8,7 @@ export class ApiError extends Error {
     // Optional whitelisted worker refusal code (never worker text), e.g. 'approval_required'.
     this.reason = typeof error?.reason === 'string' ? error.reason : null;
     this.status = status;
+    this.retryAfter = null; // seconds, from Retry-After on a throttled response
   }
 }
 export class GarageAPI {
@@ -21,7 +22,11 @@ export class GarageAPI {
     } catch { throw new ApiError({code:'connection_unavailable',message:'Cannot reach the private service.',requirements:['Check the SSH tunnel and dashboard service. No action is confirmed.']}); }
     let envelope;
     try { envelope = await response.json(); } catch { throw new ApiError({code:'invalid_response',message:'The service returned an unreadable response.'},response.status); }
-    if (!response.ok || envelope.ok !== true) throw new ApiError(envelope.error,response.status);
+    if (!response.ok || envelope.ok !== true) {
+      const error = new ApiError(envelope.error,response.status), wait = Number(response.headers?.get?.('Retry-After'));
+      if (Number.isInteger(wait) && wait > 0) error.retryAfter = wait;
+      throw error;
+    }
     return envelope.result;
   }
   async resume() { const result = await this.request('/api/session'); this.csrf = result.csrf; return result; }

@@ -12,7 +12,8 @@ Entrypoints are `garage_audio.webserver` and `garage_audio.mcp_server`;
 `GARAGE_APP_BIND=0.0.0.0` enables the explicitly supported container bind option;
 published access is restricted to loopback and the explicitly authorized private
 LAN IPv4 address `192.0.2.10`, both port8098. Accepted Host/Origin authorities
-must exactly match `127.0.0.1:8098`, `localhost:8098`, or `192.0.2.10:8098`. The
+are an exact list, here `127.0.0.1:8098`, `localhost:8098` and `192.0.2.10:8098`
+(see [Tailscale, hostnames and HTTPS](#tailscale-hostnames-and-https)). The
 MA adapter honors `MA_URL` for service-network access. Do not pass
 `--contract-confirmed` until final app tests/review, exact LAN authority support,
 and MCP dependency lock complete. Never substitute wildcard CORS/hosts or bind the
@@ -57,19 +58,109 @@ LAN HTTP is **not encrypted**: tokens/cookies can be observed by a malicious LAN
 participant. Use only the trusted home LAN; prefer the SSH tunnel where practical.
 Do not forward this port publicly or use untrusted/guest Wi-Fi.
 
-Explicit user-authorized trusted-LAN mode is selected by
-`GARAGE_TRUSTED_LAN_AUTHORITY=192.0.2.10:8098` in this project's Compose.
-Only that exact accepted private LAN authority auto-provisions an ordinary
-automation-level HttpOnly session on GET `/api/session`. The UI has no lock,
-token, phone-access request or dashboard pairing ceremony. Anyone on the home LAN
-can access ordinary room/photo/control data. Mutations still require session CSRF
-and exact Origin/Host; cross-site Fetch Metadata is denied. Admission is capped at
-128 live sessions and 60 new LAN sessions/minute without evicting existing users.
-This does not auto-pair, start Setup or grant sound. Native playback pairing and
-explicit Enable remain separate; see `phone-speaker-controls.md`.
-Default configuration and accepted localhost/loopback authorities retain token
-authentication. LAN-issued sessions are rejected on other authorities. Private
-token files remain untouched for supported MCP; token login is retained below.
+### View-only and operator sessions
+
+| | View only (`viewer`) | Operator (`automation`) |
+|---|---|---|
+| How it starts | Opening the trusted-LAN address | Entering the access token |
+| `can_mutate` | `false` | `true` |
+| Can do | Read every page, Stop, Pause, log out, connect Music Assistant | Everything except connecting Music Assistant |
+| Cannot do | Change configuration, run measurements, save profiles or rooms (`403 operator_session_required`) | Approve sound or a hardware change |
+
+`GARAGE_TRUSTED_LAN_AUTHORITY=192.0.2.10:8098` selects trusted-LAN mode. Only that
+one literal RFC1918 `host:port` opens a view-only session without a token, on GET
+`/api/session`. Anyone on that network can read ordinary room, photo and status
+data and can stop the speakers.
+
+To change something from the LAN page, press **Unlock for changes** and enter the
+token. **Lock changes** returns to view only. Connecting Music Assistant is accepted
+only from the view-only LAN session, so do that before unlocking. Operator access
+does not replace the approval a person writes on the audio host for a hardware change.
+
+Every POST needs the session's CSRF token and an exact Origin and Host. Requests
+marked cross-site are refused.
+
+### Host checks and their limit on Docker
+
+A trusted-LAN session needs the exact LAN `Host`. Where the server can see the
+address a connection arrived on, that must match too, so a local process on
+loopback cannot claim the LAN Host.
+
+**Docker hides this.** With the usual `0.0.0.0` bind inside a container, the loopback
+and LAN ports both arrive on the bridge address and look the same. A process on the
+Docker host can therefore still claim the LAN Host. It gets a view-only session and
+nothing more, which is why LAN sessions cannot change settings.
+
+### Login throttling and session limits
+
+- Four wrong tokens from one address are free. After that each failure adds a delay
+  that doubles from 2 seconds up to 60.
+- 60 failures in a minute from all addresses together pause every login, including a
+  correct one. Existing sessions keep working.
+- A paused login returns `429 login_throttled` with `Retry-After`. The token is not
+  checked, and the page shows how long to wait.
+- Behind a reverse proxy or Docker NAT, clients can share one address and so share
+  one delay.
+- Sessions last one hour, and at most 128 exist. A new token login at the limit
+  removes the session closest to expiry. A new LAN visitor never removes anyone: it
+  gets `429 session_limit`, as it does above 60 new LAN sessions a minute.
+- Restarting the dashboard ends all sessions.
+
+### Health check
+
+`GET` or `HEAD /healthz` returns `200 {"ok":true}` without a session. It only says the
+web server answers; it reports nothing about audio. It still needs an accepted
+`Host`, so a probe must use one, such as `http://127.0.0.1:8098/healthz`.
+
+### Tailscale, hostnames and HTTPS
+
+`GARAGE_APP_AUTHORITIES` is a comma-separated list of the exact `host:port` values
+browsers may use. Each is one of: `localhost` or `127.0.0.1`, an RFC1918 address, a
+Tailscale address in `100.64.0.0/10`, or a lowercase DNS name. There are no wildcards.
+Tailscale addresses and names always need the token; they never open a view-only
+session by themselves.
+
+`GARAGE_APP_HTTPS_AUTHORITIES` lists the entries that browsers reach over HTTPS. For
+those the server expects an `https://` Origin and marks cookies `Secure`. Rules:
+
+- Every entry must also be in `GARAGE_APP_AUTHORITIES`, spelled the same way.
+- Leave the port off when it is 443, because browsers do.
+- The trusted-LAN authority cannot be an HTTPS entry.
+- `X-Forwarded-*` headers are ignored. The proxy must pass the original `Host`.
+
+The server itself speaks plain HTTP, so a proxy must provide TLS. The Compose file
+must pass `GARAGE_APP_HTTPS_AUTHORITIES` into the dashboard container. At the time of
+writing `compose.dashboard.yaml` does not list it; without that line, setting it in
+`.env` has no effect: the server refuses to start on a name without a port, and
+rejects HTTPS logins (`origin_rejected`) on a name with one.
+
+Example environment for one HTTPS name:
+
+```sh
+GARAGE_APP_AUTHORITIES=127.0.0.1:8098,localhost:8098,garage.example.net
+GARAGE_APP_HTTPS_AUTHORITIES=garage.example.net
+```
+
+**Caddy**, on the audio host. Caddy keeps the original `Host` by default:
+
+```caddyfile
+garage.example.net {
+    reverse_proxy 127.0.0.1:8098
+}
+```
+
+**Tailscale Serve**, reachable only inside your tailnet. Use the machine's full
+`<machine>.<tailnet>.ts.net` name in both variables:
+
+```sh
+tailscale serve --bg 8098
+tailscale serve status
+```
+
+Do not use Tailscale Funnel or a public port forward: the dashboard is not meant for
+the internet.
+
+### Token login
 
 Authentication must use the app's confirmed login
 workflow, not a token in a URL. The server generates a private 0600 token file at
@@ -119,16 +210,41 @@ pointers: verify the running image and explicit release path before rollback.
 Older releases may have a stale `dashboard-previous`; never infer the rollback
 target from that pointer without checking it and its `image-id`.
 
-## Agent-first screen sequence
+## Page layout
 
-Unlock → **Connect** (copy SSH MCP config; connection is not inferred) → **Check**
-(reported readiness and missing hardware) → **Measure** (save a quiet plan, or
-select an existing session; import text with analysis provenance) → **Improve**
-(Analyze imports, Prepare offline proposal) → **Verify** (inspect source labels,
-original acoustic imports versus electrical predictions). Synthetic fixtures must
-select the synthetic source before import and stay labeled through proposal.
-The configuration copy button may select text instead of clipboard-copy on plain
-HTTP; use the device's Copy action. Advanced profile controls remain secondary.
+**Stop speaker output** stays at the top of every page. It works in view-only and
+operator sessions and does not wait for any other action.
+
+| Page | What it is for |
+|---|---|
+| **Listen** (default) | State, source, speaker layout and outputs, Stop, and what to do next |
+| **Setup** | Connect Music Assistant, set up Spotify Connect, room name |
+| **Tune** · Configuration | Speaker layout, crossover, proposals, trial countdown and protection |
+| **Tune** · Profiles | Offline profiles, analysis and recommendations |
+| **Measure** · Rooms, Measurements, Evidence | Listening positions, REW imports, before/after comparison |
+| **Advanced** | Connecting your own agent, players, diagnostics |
+
+Listen reads the layout (2.0, 2.1 or discovery-only standby), output numbers,
+crossover and headroom from `audio.status` and `audio.config.get`. These are
+configured values; they do not prove which speaker is plugged in where. It also shows
+the Spotify volume and, while playing or paused, the time left before output stops by
+itself. If there is no sound, follow **What to do**: it turns the worker's readiness
+and reason codes into one instruction.
+
+On Docker, volume, mute, subwoofer trim and profile apply are not shown because the
+server cannot offer them there. They appear only when the server reports
+`legacy-native`. In a view-only session, controls that need the token are hidden and
+each page offers **Unlock for changes**. Chat appears only if the server reports that
+inference is enabled, which it currently never does.
+
+Older links such as `#check`, `#calibration`, `#improve`, `#verify` and `#advanced`
+still work. `#connect` opens Listen while Chat is hidden.
+
+To work through a measurement: **Rooms** (positions and goal) → **Measurements** (save
+a quiet plan, import exports with their provenance) → **Profiles** (analyze, prepare a
+proposal) → **Evidence** (compare). Synthetic files must be marked synthetic on import
+and stay labelled that way. On plain HTTP the copy buttons may select text instead of
+copying it.
 
 No production hardware capture/executor, hardware sound approval or proposal application is available. Default
 server-attached UMIK/UMC planning and laptop REW imports are specifications/import
@@ -149,9 +265,7 @@ electrical validation nor sampled prediction establishes measured improvement.
 
 ## Job workspace and separate human verifier
 
-Next source UI shows one focused stage, not a page-length wall. Navigate to the
-matching step and open its disclosure before interacting; safety/next action and
-active-job cancellation remain available across steps. Release acceptance pending.
+Jobs are under Measure → Measurements. Open a disclosure before using what is in it.
 
 Source jobs UI adds Activity/action manifest, actual readback/history, Cancel and
 strictly gated Execute. Select a versioned plan, choose its position/channel, then
