@@ -3,7 +3,9 @@
 No fake worker or provider. Bridge exists only because Docker Desktop cannot share
 Linux Unix sockets with macOS. Container worker/bridge retain UID1002/1000 checks.
 Run --serve DIR to retain a visual target; --journey DIR exercises both transports.
+GARAGE_AUDIO_TEST_IMAGE selects another locally built worker image for --serve.
 """
+import argparse
 import asyncio
 import http.cookiejar
 from http.cookiejar import CookieJar
@@ -66,7 +68,7 @@ def serve(root):
              '-p','127.0.0.1::18742','-v',str(REPO/'garage_audio')+':/app/garage_audio:ro',
              '-v',str(Path(__file__).resolve())+':/app/config_transport.py:ro',
              '-v',str(volume)+':/evidence:rw','--entrypoint','python',
-             'garage-room-test:gate-room-ready-rcrpgpdk','/app/config_transport.py','--docker-worker']
+             os.environ.get('GARAGE_AUDIO_TEST_IMAGE','garage-room-test:gate-room-ready-rcrpgpdk'),'/app/config_transport.py','--docker-worker']
     subprocess.run(command,check=True,stdout=open(root/'docker-id','w'),stderr=open(root/'docker-start.stderr','w'))
     path=root/'control.sock'
     path.unlink(missing_ok=True)
@@ -200,6 +202,12 @@ async def journey(root):
 
 
 if __name__=='__main__':
-    if sys.argv[1]=='--docker-worker': docker_worker()
-    elif sys.argv[1]=='--serve': serve(Path(sys.argv[2]))
-    else: asyncio.run(journey(Path(sys.argv[2])))
+    parser=argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    mode=parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--docker-worker',action='store_true',help='run the worker and TCP relay (inside the test container)')
+    mode.add_argument('--serve',type=Path,metavar='DIR',help='start the container and dashboard; keep state in DIR')
+    mode.add_argument('--journey',type=Path,metavar='DIR',help='exercise HTTP and MCP against a running --serve DIR')
+    args=parser.parse_args()
+    if args.docker_worker: docker_worker()
+    elif args.serve is not None: serve(args.serve)
+    else: asyncio.run(journey(args.journey))
