@@ -46,6 +46,14 @@ test('renderBandChart draws noise floors as faint dashes without markers, and th
   assert.equal(host.children[0].withClass('marker').length,2);assert.equal(host.withClass('reference').length,1);assert.ok(host.find('text').some(el=>el.textContent==='5 %'));
   assert.doesNotMatch(host.text(),/Hollow/);
 });
+test('renderBandChart in log mode draws a measured zero at the bottom; only null is a gap',()=>{
+  const host=new El('div'),draw=values=>renderBandChart(host,{title:'T',bands:[100,200,400],log:true,series:[{label:'H2',values}],reference:{value:5,label:'5 %'},format:v=>`${v} %`});
+  draw([.5,0,.2]);const [curve]=curves(host);assert.equal(curve.attributes.d.match(/M/g).length,1);
+  assert.equal(host.children[0].withClass('marker').length,3);assert.match(curve.attributes.d,/L[\d.]+,205\.00L/);
+  assert.equal(host.find('g')[1].children[0].textContent,'H2 · 200 Hz · 0 %');
+  draw([.5,null,.2]);assert.equal(curves(host)[0].attributes.d.match(/M/g).length,2);assert.equal(host.children[0].withClass('marker').length,2);
+  draw([0,.00001,0]);assert.equal(curves(host)[0].attributes.d.match(/,205\.00/g).length,3);
+});
 test('renderBandChart says so when every value is null, also with a reference line',()=>{
   const host=new El('div');renderBandChart(host,{title:'T',bands:[100],series:[{label:'H2',values:[null]}],reference:{value:5,label:'5 %'},empty:'Nothing.'});
   assert.equal(host.find('svg').length,0);assert.equal(host.text(),'Nothing.');

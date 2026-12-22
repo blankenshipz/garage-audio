@@ -12,10 +12,10 @@ const DISTORTION={bands:[harmonic(99.2,1.2,.3),harmonic(125,null,.2),harmonic(15
   summary:{band_hz:[99.2,157.5],bands_evaluated:3,bands_measured:3,median_thd_percent:.8,max_thd_percent:1.237,max_thd_freq_hz:99.2}};
 const PLOT={units:'dB re digital transfer',units_kind:'relative_db',estimated_spl:null,smoothing:'1/48',smoothing_octaves:1/48,smoothing_note:'fractional-octave power smoothing',grid:'logarithmic',grid_points_per_octave:48,
   freq_range_hz:[20,20000],points:3,level_reference:'0 dB = capture level equals play level (digital transfer); not normalised to a target or passband',calibration_applied:true,calibration_id:'c'};
-const GET={id:'m1',label:'left seat',channel:'left',artifact_id:'a',settings:{smoothing:'1/48'},plot:PLOT,points:[20,200,2000].map((f,i)=>({frequency_hz:f,db:-30-i,phase_deg:0})),decay:DECAY,distortion:DISTORTION};
+const GET={id:'m1',label:'left seat',channel:'left',artifact_id:'a',settings:{smoothing:'1/48',backend:'builtin'},plot:PLOT,points:[20,200,2000].map((f,i)=>({frequency_hz:f,db:-30-i,phase_deg:0})),decay:DECAY,distortion:DISTORTION};
 const COMPARE={measurement_id:'m1',channel:'left',reference_offset_db:-31.25,reference_method:'passband_200_2000',target_name:'tilt',target_description:'-1 dB/octave tilt around 1 kHz',
   target_curve:[100,200,400].map(freq_hz=>({freq_hz,target_db:-31})),measured_curve:[100,200,400].map(freq_hz=>({freq_hz,measured_db:-30})),curve_units:'dB, relative',smoothing_octaves:.1667,grid_points_per_octave:12};
-const FILE={artifact_id:'a',channel:'sub',label:'sub seat',settings:{smoothing:'1/12'},units:'dB re digital transfer',decay:DECAY,distortion:DISTORTION,group_delay_ms:[1,2],files:['response.frd']};
+const FILE={artifact_id:'a',channel:'sub',label:'sub seat',settings:{smoothing:'1/12',backend:'builtin'},units:'dB re digital transfer',decay:DECAY,distortion:DISTORTION,group_delay_ms:[1,2],files:['response.frd']};
 const json=JSON.stringify,settle=()=>new Promise(resolve=>setImmediate(resolve));
 function panel(){const host=new El('section'),view=new ReportPanel({host});view.setAuthenticated(true);return {host,view};}
 
@@ -71,6 +71,13 @@ test('the caption states smoothing, grid, target, units and normalisation',()=>{
   const rew=plotCaption(parseReport({points:[],plot:{smoothing:null,smoothing_octaves:null,smoothing_note:'unknown: as exported by REW',grid:'as imported',grid_points_per_octave:null}}));
   assert.equal(rew,'Smoothing unknown: as exported by REW. Grid: as imported. Units: not reported. Level: normalisation not reported.');
   assert.match(plotCaption(parseReport({...COMPARE,smoothing_octaves:0,target_name:'flat',target_description:'flat'})),/^No smoothing\. .*Target: flat\. /);
+});
+test('the smoothing setting is not claimed for a curve exported by REW',()=>{
+  const settings={smoothing:'1/6',backend:'rew'};
+  const get={...GET,source:'rew',settings,plot:{...PLOT,smoothing:null,smoothing_octaves:null,smoothing_note:'unknown: as exported by REW',grid:'as imported',grid_points_per_octave:null}};
+  assert.match(plotCaption(parseReport(json(get))),/^Smoothing unknown: as exported by REW\. /);
+  assert.match(plotCaption(parseReport(json({...FILE,settings}))),/^Smoothing unknown\. /);
+  assert.match(plotCaption(parseReport(json({...FILE,settings:{...settings,backend:'builtin'}}))),/^1\/6-octave smoothing\. /);
 });
 test('the table of a dense curve is thinned and says so',()=>{
   const points=Array.from({length:480},(_,i)=>({frequency_hz:20+i,db:0})),table=curveTable(parseReport({points}));

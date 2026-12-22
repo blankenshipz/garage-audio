@@ -67,7 +67,7 @@ test('only a custom correction needs a confirmation, and a saved profile does no
 });
 test('the panel marks the active preset, applies another one and rereads the result',async()=>{
   const {view,host,calls,seen,button,changes}=await panel(status({}),{reply:(server,_,args)=>{server.dsp=status({active:args.preset,previous:'flat',tone_only:true});return {changed:true,notes:['no subwoofer is routed']};}});
-  assert.equal(view.pill.textContent,'Reference / Flat');assert.equal(view.row.attributes.role,'radiogroup');
+  assert.equal(view.pill.textContent,'Reference / Flat');assert.equal(view.row.attributes.role,'group');
   assert.deepEqual(view.row.children.map(el=>el.attributes['aria-pressed']),['true','false']);assert.ok(host.text().includes(COMPARE_NOTE));
   assert.ok(host.text().includes('also changes levels, delays and crossover'));assert.ok(host.text().includes('<b>Mine</b>'));assert.equal(button('Switch to A').disabled,true);
   const done=button(NIGHT.name).onclick();
@@ -111,6 +111,11 @@ test('a viewer gets the read-only summary and sends nothing; a locked page shows
   view.setState({revision:1,configuration:{correction:{left:[{}],right:[{}],sub:[]}}});
   assert.match(host.text(),/Correction: 2 filters\nUnlock with the access token to change settings\./);assert.deepEqual(host.buttons(),[]);assert.deepEqual(calls,[]);
   view.setAccess({authenticated:false,canMutate:false});assert.equal(host.text(),'');
+});
+test('locking forgets a read error, so it cannot show again after the next unlock',async()=>{
+  const {view}=await panel(status({}));view.readError='Old error.';view.render();assert.match(view.feedback.textContent,/Old error/);
+  view.setAccess({authenticated:false,canMutate:false});view.setAccess({authenticated:true,canMutate:true});
+  assert.equal(view.feedback.textContent,'');  // before the new read has finished
 });
 test('the module writes text only and keeps no browser state',()=>{
   assert.doesNotMatch(readFileSync(new URL('../presets.js',import.meta.url),'utf8'),/innerHTML|insertAdjacentHTML|localStorage|sessionStorage/);

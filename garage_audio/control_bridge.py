@@ -391,8 +391,9 @@ class ControlBridge:
 
     @staticmethod
     def _bare(spec):
-        """No correction and an empty correction are the same sound."""
-        return {k: v for k, v in spec.items() if k != 'correction' or any(v.values())}
+        """No correction, a null one and an empty one are the same sound."""
+        return {k: v for k, v in spec.items() if k != 'correction' or
+                (any(v.values()) if isinstance(v, dict) else v is not None)}
 
     @staticmethod
     def _require_sub(spec):
@@ -479,6 +480,7 @@ class ControlBridge:
         """Which listening preset the active and the previous configuration are. ``tone_only``: a swap
         between the two changes the correction EQ and nothing else."""
         active, previous = state['configuration'], state.get('previous')
+        if not isinstance(previous, dict): previous = None
         return {'active': listening_presets.identify(active),
                 'previous': listening_presets.identify(previous) if previous else None,
                 'tone_only': bool(previous) and list(self._difference(self._bare(previous), self._bare(active)))
@@ -546,7 +548,9 @@ class ControlBridge:
                 return spec
             return {**self._change(convert), 'preset': preset, 'notes': notes}
         if not re.fullmatch('[a-f0-9]{32}', preset):
-            raise CapabilityError('unknown_preset', 'No such preset', ['Use an id from audio_preset_list, or "flat"'])
+            raise CapabilityError('unknown_preset', 'No such preset',
+                                  ['Use an id from audio_preset_list: a built-in one ("builtin:*" or "flat") or a '
+                                   '32-character saved preset id'])
         record = self._run('profiles.get', {'id': preset})
         if record.get('candidate_stale'):
             raise CapabilityError('preset_stale', 'The measurements behind this preset changed', ['Create it again'])

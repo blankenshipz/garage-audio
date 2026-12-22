@@ -95,6 +95,8 @@ export function parseReport(input) {
   if(!comparison&&rawPoints===null&&!['plot','decay','distortion','artifact_id'].some(key=>key in data))
     fail('This JSON is not a measurement report. Use a measure_get or room_compare_to_target result, or a measurement.json file.');
   const settings=isObject(data.settings)?data.settings:{};
+  // Only the builtin engine applies settings.smoothing; a REW curve is as REW exported it. A plot block already says what is known.
+  const settingsSmoothing=!('plot' in data)&&settings.backend==='builtin'?settings.smoothing:null;
   return {
     kind:comparison?'comparison':'group_delay_ms' in data||!('plot' in data)&&rawPoints===null?'file':'measurement',
     id:string(data.measurement_id??data.id,120),label:string(data.label,120),channel:string(data.channel,40),
@@ -102,7 +104,7 @@ export function parseReport(input) {
     target:curve(data.target_curve,'target_curve','freq_hz','target_db'),
     targetName:string(data.target_name),targetDescription:string(data.target_description),
     units:string(data.curve_units)??string(plot.units)??string(data.units),
-    smoothing:string(plot.smoothing,40)??string(comparison?data.smoothing:settings.smoothing,40),
+    smoothing:string(plot.smoothing,40)??string(comparison?data.smoothing:settingsSmoothing,40),
     smoothingOctaves:number(data.smoothing_octaves??plot.smoothing_octaves,'smoothing_octaves',{min:0}),smoothingNote:string(plot.smoothing_note),
     gridPerOctave:number(data.grid_points_per_octave??plot.grid_points_per_octave,'grid_points_per_octave',{min:0}),grid:string(plot.grid,40),
     levelReference:string(plot.level_reference),referenceMethod:string(data.reference_method,80),referenceOffsetDb:number(data.reference_offset_db,'reference_offset_db'),

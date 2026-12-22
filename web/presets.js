@@ -56,7 +56,7 @@ export class TonePanel {
     const heading=node('div'),title=node('h2','Sound');heading.className='card-heading';title.id='tone-title';
     this.pill=node('span');this.pill.className='badge tone-active';heading.append(title,this.pill);
     this.controls=node('div');this.row=node('div');this.savedGroup=node('div');this.savedGroup.className='tone-saved';this.saved=node('div');
-    for(const [row,label] of [[this.row,'Listening presets'],[this.saved,'Saved profiles']]){row.className='tone-presets';row.setAttribute('role','radiogroup');row.setAttribute('aria-label',label);}
+    for(const [row,label] of [[this.row,'Listening presets'],[this.saved,'Saved profiles']]){row.className='tone-presets';row.setAttribute('role','group');row.setAttribute('aria-label',label);}
     const savedNote=node('p','Saved profiles · also changes levels, delays and crossover');savedNote.className='hint';this.savedGroup.append(savedNote,this.saved);
     this.confirm=node('div');this.confirm.className='tone-confirm';this.confirm.setAttribute('role','group');this.confirm.setAttribute('aria-label','Replace your correction?');
     this.question=node('p');this.accept=node('button','Replace');this.accept.type='button';this.accept.className='primary';this.dismiss=node('button','Keep my correction');this.dismiss.type='button';
@@ -73,7 +73,7 @@ export class TonePanel {
     this.viewer=node('div');this.viewerText=node('p');const unlock=node('p',VIEWER_NOTE);unlock.className='hint';this.viewer.append(this.viewerText,unlock);
     host.append(heading,this.controls,this.viewer);this.render();
   }
-  reset(){this.state=null;this.dsp=null;this.presets=[];this.selected=null;this.confirming=null;this.phase='idle';this.seen=null;this.message='';this.generation=(this.generation||0)+1;}
+  reset(){this.state=null;this.dsp=null;this.presets=[];this.selected=null;this.confirming=null;this.phase='idle';this.seen=null;this.message='';this.readError='';this.tableKey=null;this.generation=(this.generation||0)+1;}
   setAccess({authenticated,canMutate}){
     const operator=authenticated&&canMutate===true;
     if(authenticated===this.authenticated&&operator===this.operator)return;

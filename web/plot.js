@@ -29,6 +29,8 @@ export function renderPlot(container, series, title, {yLabel='dB',caption}={}) {
 }
 
 const FRAME={left:49,right:500,top:26,bottom:205};
+// The bottom of a log axis for a measured zero, which has no logarithm; in percent the smallest value the text shows.
+const LOG_FLOOR=.001;
 const usable=(value,log)=>typeof value==='number'&&Number.isFinite(value)&&(log?value>0:value>=0);
 const hz=f=>f>=1000?`${Number((f/1000).toFixed(2))}k`:String(Number(f.toFixed(1)));
 // Layout of values per frequency band: bands on a log-frequency axis with half a band of room at both
@@ -70,7 +72,9 @@ function legend(entries) {
 // bound, hollow marker), slot (colour and marker), noise (faint dashed line without markers)}.
 export function renderBandChart(container,{title,bands,series,yLabel='',xLabel='Hz',log=false,reference,limitedLabel,caption,empty='No band could be measured.',format=String}) {
   container.replaceChildren();
-  const geometry=series.some(s=>s.values.some(value=>usable(value,log)))?bandGeometry(bands,[...series.flatMap(s=>s.values),...(reference?[reference.value]:[])],{log}):null;
+  // Smaller values share the floor with zero, so that zero is never drawn above them. Labels keep the real value.
+  const place=value=>log&&usable(value,false)?Math.max(value,LOG_FLOOR):value;
+  const geometry=series.some(s=>s.values.some(value=>usable(value,false)))?bandGeometry(bands,[...series.flatMap(s=>s.values.map(place)),...(reference?[reference.value]:[])],{log}):null;
   if(!geometry){container.append(htmlNode('p',empty,'empty'));return;}
   const {x,y,slot,ticks}=geometry,{left,right,top,bottom}=FRAME,label={fill:'#a1a49b','font-size':11};
   const svg=svgNode('svg',{viewBox:'0 0 520 244',role:'img','aria-label':title});svg.append(svgNode('title',{},title),svgNode('text',{x:12,y:14,...label},yLabel),svgNode('text',{x:right,y:240,...label,'text-anchor':'end'},xLabel));
@@ -81,8 +85,8 @@ export function renderBandChart(container,{title,bands,series,yLabel='',xLabel='
   const marks=series.filter(s=>!s.noise),spread=Math.min(7,slot/4),entries=[];let anyLimited=false;
   series.forEach((s,index)=>{
     const n=(s.slot??index)%3,color=BAND_COLORS[n],shape=SHAPES[n],shift=s.noise?0:(marks.indexOf(s)-(marks.length-1)/2)*spread,points=[];let path='',open=false;
-    bands.forEach((f,i)=>{const value=s.values[i];if(!usable(value,log)){open=false;return;}
-      const point=[x(f)+shift,y(value)];path+=`${open?'L':'M'}${point[0].toFixed(2)},${point[1].toFixed(2)}`;open=true;points.push([point,value,f,s.limited?.[i]===true]);});
+    bands.forEach((f,i)=>{const value=s.values[i];if(!usable(value,false)){open=false;return;}
+      const point=[x(f)+shift,y(place(value))];path+=`${open?'L':'M'}${point[0].toFixed(2)},${point[1].toFixed(2)}`;open=true;points.push([point,value,f,s.limited?.[i]===true]);});
     svg.append(svgNode('path',{d:path,fill:'none',stroke:color,'stroke-width':s.noise?1.2:1.8,...(s.noise&&{'stroke-dasharray':'3 4','stroke-opacity':.65,class:'noise-floor'})}));
     entries.push({label:s.label,color,...(s.noise?{dash:'3 4'}:{shape})});
     if(s.noise)return;

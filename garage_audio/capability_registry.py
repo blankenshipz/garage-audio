@@ -335,7 +335,8 @@ def _build():
              'also a measured one; "flat" removes all correction EQ. A saved profile (32-character id) also sets '
              'levels, delays and crossover. A preset the device cannot reproduce exactly is refused with the '
              'reasons; nothing is silently dropped.',
-             obj({'preset': _text(32, description='A 32-character preset id, or "flat".')}, ('preset',)),
+             obj({'preset': _text(32, description='A built-in preset id ("builtin:*" or "flat"), or a '
+                                               '32-character saved preset id.')}, ('preset',)),
              safety=EQ_NOTE + APPLY_NOTE),
         live(TUNE, 'audio_ab_compare', 'Compare the active DSP configuration with the previous one. action: status '
              'shows both and their differences; swap makes the previous one active (swap again to go back). Levels '

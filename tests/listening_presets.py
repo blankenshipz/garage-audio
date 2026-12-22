@@ -235,6 +235,18 @@ class Tools(unittest.TestCase):
         self.worker.state['previous'] = {**SUB, 'correction': {'left': [], 'right': [], 'sub': []}}
         self.assertEqual(self.tone(), ('flat', 'flat', False))
 
+    def test_an_unreadable_previous_configuration_or_null_correction_does_not_raise(self):
+        for previous in ('text', ['list'], 7):
+            self.worker.state['previous'] = previous
+            tone = self.ok('dsp_status')['tone']
+            self.assertEqual(tone, {'active': 'flat', 'previous': None, 'tone_only': False})
+        for base in (SUB, ROLES_21):
+            self.worker.state['configuration'] = copy.deepcopy(base)
+            self.worker.state['previous'] = {**base, 'correction': None}
+            self.assertEqual(self.tone(), ('flat', 'custom', False))
+            self.worker.state.update(configuration={**base, 'correction': None}, previous=measured(base))
+            self.assertEqual(self.tone(), ('custom', 'custom', True))
+
     def test_a_stereo_system_gets_a_note(self):
         self.worker.state['configuration'] = dict(STEREO)
         notes = self.ok('audio_preset_apply', preset=NIGHT)['notes']
