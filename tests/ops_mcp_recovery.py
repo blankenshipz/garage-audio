@@ -43,6 +43,29 @@ class Recovery(unittest.TestCase):
         self.assertEqual(h.system.actions, ['restart'])
         self.assertTrue(any('backoff' in n for n in result['plan']['notes']))
 
+    def test_waiting_for_dhcp_refused_unless_forced(self):
+        h = self.harness('waiting_for_dhcp', active='active', outage_attempts=3, delay=120)
+        plan = tools.call(h.ctx, 'plan_recovery', {})
+        self.assertFalse(plan['allowed'])
+        self.assertEqual(plan['action'], 'restart')
+        with self.assertRaises(OpsError) as caught:
+            tools.call(h.ctx, 'recover_audio_stack', {})
+        self.assertEqual(caught.exception.code, 'recovery_refused')
+        for needle in ('waiting_for_dhcp', 'router/DHCP server', 'DHCP outage attempts 3', 'current wait 120 s',
+                       'bounded retries'):
+            self.assertIn(needle, caught.exception.message)
+        self.assertEqual(h.system.actions, [])
+        self.assertFalse((h.state_dir / recovery.ACTIONS_FILE).exists())
+        result = tools.call(h.ctx, 'recover_audio_stack', {'force': True})
+        self.assertTrue(result['ok'])
+        self.assertEqual(h.system.actions, ['restart'])
+        self.assertTrue(any('leave the DHCP-outage mode' in n for n in result['plan']['notes']))
+
+    def test_waiting_for_dhcp_without_details(self):
+        plan = recovery.plan(self.harness('waiting_for_dhcp').ctx)
+        self.assertFalse(plan['allowed'])
+        self.assertIn('once a lease is obtained. Restarting', plan['refusal_reasons'][0])
+
     def test_starting_and_busy_unit_refused(self):
         for state, active in (('starting', 'active'), ('ready', 'activating'), ('ready', 'deactivating')):
             h = self.harness(state, active=active)

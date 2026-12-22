@@ -426,6 +426,7 @@ defaults to `auto`, which means restart if the unit is active, otherwise start.
 | `ready` | allowed. The plan notes that a restart interrupts current playback |
 | `starting`, or unit activating/deactivating/reloading | refused unless `force=true` |
 | `backoff` | refused unless `force=true`. The supervisor is already retrying, and a restart resets its bounded retry accounting |
+| `waiting_for_dhcp` | refused unless `force=true`. The supervisor has no DHCP lease (check the router/DHCP server) and retries by itself without a count limit; a restart leaves the DHCP-outage mode, so later lease failures fall back to the bounded retries |
 | `terminal` / `exhausted` | refused unless `force=true`. The supervisor stopped retrying on purpose; the refusal includes the recorded explanation and guidance. Find and fix the cause first, then use `force=true` |
 | unknown / unavailable | allowed. The service-manager state is the only evidence |
 

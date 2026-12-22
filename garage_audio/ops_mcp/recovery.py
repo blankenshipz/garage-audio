@@ -1,9 +1,10 @@
 """Recovery through the supervisor's sanctioned path only: the service manager on the owner unit.
 
 Never touches containers directly. Refuses while the owner is already retrying
-(``backoff``), mid-transition, or has stopped on purpose (``terminal``/``exhausted``,
-whose cause must be found first) unless ``force`` is set. The action rate limit
-applies even with ``force``.
+(``backoff``) or waiting out a DHCP outage (``waiting_for_dhcp``, where a restart would
+lose the unlimited-retry mode), mid-transition, or has stopped on purpose
+(``terminal``/``exhausted``, whose cause must be found first) unless ``force`` is set.
+The action rate limit applies even with ``force``.
 """
 from . import health
 from .backups import atomic_write_json, read_json, _ensure_private_dir
@@ -34,6 +35,16 @@ def plan(ctx, action='auto', force=False):
         msg = ('The owner is in backoff: it is already waiting to retry by itself '
                f"(delay {rec.get('backoff_delay_seconds', '?')} s, retries used {rec.get('retries')}). "
                'Restarting now would reset its bounded retry accounting.')
+        (notes if force else reasons).append(msg)
+    if state == 'waiting_for_dhcp':
+        progress = [f'{label} {rec[key]}{suffix}' for label, key, suffix in (
+            ('DHCP outage attempts', 'dhcp_outage_attempts', ''), ('current wait', 'backoff_delay_seconds', ' s'))
+            if rec.get(key) is not None]
+        msg = ('The owner is in waiting_for_dhcp: it has no DHCP lease, most likely because the router/DHCP server '
+               'is down or unreachable. It keeps retrying by itself without a retry-count limit and resumes once a '
+               f"lease is obtained{' (' + ', '.join(progress) + ')' if progress else ''}. Restarting now would leave "
+               'the DHCP-outage mode, so later lease failures fall back to the bounded retries and can end in a '
+               'stopped owner.')
         (notes if force else reasons).append(msg)
     if state == 'starting':
         msg = 'A generation is being created or admitted right now; a restart would interrupt it.'

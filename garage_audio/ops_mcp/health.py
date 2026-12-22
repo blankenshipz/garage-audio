@@ -135,6 +135,13 @@ def diagnose(ctx):
         if active in ('inactive', 'failed') and state == 'backoff':
             findings.append('The recovery record says backoff but the unit is not running; the owner exited during '
                             'a retry wait. Treat as stopped and use the sanctioned start once the cause is understood.')
+        if active == 'active' and state == 'waiting_for_dhcp':
+            findings.append('The owner is waiting for a DHCP lease (router/DHCP outage) and keeps retrying by itself.')
+            steps.append('Check the router/DHCP server and the carrier link; do not restart the owner.')
+        if active in ('inactive', 'failed') and state == 'waiting_for_dhcp':
+            findings.append('The recovery record says waiting_for_dhcp but the unit is not running; the owner exited '
+                            'while waiting for DHCP. Treat as stopped and use the sanctioned start once the '
+                            'router/DHCP server is back.')
     age = rec.get('heartbeat_age_seconds')
     tolerance = (rec.get('tolerance') or {}).get('effective_seconds')
     if state in ('starting', 'ready') and isinstance(age, (int, float)):

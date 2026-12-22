@@ -121,8 +121,8 @@ TOOLS = [
          obj({'action': {'type': 'string', 'enum': ['auto', 'start', 'restart']}, 'force': {'type': 'boolean'}}),
          lambda ctx, a: recovery.plan(ctx, a.get('action', 'auto'), a.get('force', False))),
     Tool('recover_audio_stack', WRITE, "Start or restart the owner unit through the service manager (the supervisor's "
-         'sanctioned recovery path; never touches containers). Refused during backoff/starting, an in-progress '
-         'job or terminal/exhausted (fix the cause first) unless force=true; rate-limited even with force.',
+         'sanctioned recovery path; never touches containers). Refused during backoff/waiting_for_dhcp/starting, '
+         'an in-progress job or terminal/exhausted (fix the cause first) unless force=true; rate-limited even with force.',
          obj({'action': {'type': 'string', 'enum': ['auto', 'start', 'restart']}, 'force': {'type': 'boolean'}}),
          recovery.recover),
     # 3 Music Assistant --------------------------------------------------------------
