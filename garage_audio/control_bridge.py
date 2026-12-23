@@ -1184,19 +1184,47 @@ class ControlBridge:
         return out
 
     # ---- delegation --------------------------------------------------------------------
+    @staticmethod
+    def _check_agent_budget(budget):
+        """Refuse before a conversation exists. ``agent.run`` still decides; this only avoids a leftover."""
+        spent = [entry for entry in budget.values() if entry['remaining'] == 0]
+        if not spent:
+            return
+        resets = [entry['resets_at'] for entry in spent if entry['resets_at'] is not None]
+        requirements = ['The other tools give the same control directly']
+        if resets:  # every used-up limit must reset before a run is accepted
+            when = time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(max(resets)))
+            requirements.insert(0, f'Try again after {when}')
+        raise CapabilityError('agent_budget_exhausted', 'The on-platform agent has used up its budget for now',
+                              requirements, budget=budget)
+
+    def _discard_empty_session(self, identifier):
+        """Delete a conversation whose first message was refused. True when it holds no message, even if
+        the deletion failed; False when it does, or could not be read."""
+        session, error = self._try(self._run, 'agent.session.get', {'id': identifier})
+        if error is not None or session['items']:
+            return False
+        self._try(self._run, 'agent.session.delete', {'id': identifier, 'expected_version': session['version']})
+        return True
+
     def do_agent_ask(self, message, session_id=None):
         status = self._run('agent.status')
         if status.get('inference_enabled') is not True:
             raise CapabilityError(status.get('state') or 'agent_not_configured',
                                   status.get('reason') or 'The on-platform agent is not configured',
                                   [*status.get('requirements', []), 'The other tools give the same control directly'])
-        session = (self._run('agent.session.get', {'id': session_id}) if session_id
-                   else self._run('agent.session.create', {'name': 'Agent request'}))
+        created_session = session_id is None
+        if created_session:
+            self._check_agent_budget(status['budget'])
+            session = self._run('agent.session.create', {'name': 'Agent request'})
+        else:
+            session = self._run('agent.session.get', {'id': session_id})
         try:
             record = self._run('agent.run', {'id': session['id'], 'expected_version': session['version'],
                                              'message': message})
         except CapabilityError as error:
-            error.details['session_id'] = session['id']
+            if not (created_session and self._discard_empty_session(session['id'])):
+                error.details['session_id'] = session['id']
             raise
         last, run = record['items'][-1], record['runs'][-1]
         return {'session_id': record['id'], 'state': record['state'],
