@@ -3,12 +3,14 @@
 Synthetic data only; no service manager, Music Assistant or CamillaDSP is contacted.
 """
 import cmath
+import copy
 import importlib.util
 import math
 import unittest
 from pathlib import Path
 
-from garage_audio.ops_mcp import safety
+from garage_audio.ops_mcp import safety, tools
+from garage_audio.ops_mcp.errors import SafetyError
 
 _spec = importlib.util.spec_from_file_location('ops_mcp_fakes', Path(__file__).parent / 'fixtures/ops_mcp/fakes.py')
 fakes = importlib.util.module_from_spec(_spec)
@@ -87,6 +89,63 @@ class ResonanceAudit(unittest.TestCase):
         config['filters']['sub_lowpass']['parameters']['q'] = 50
         self.assertEqual(safety.audit_config(POLICY, config),
                          ['sub_lowpass: q=50 gives a +34.0 dB resonance, above 6.0 dB'])
+
+
+class ResonanceWritePath(unittest.TestCase):
+    VIOLATION = 'corner: q=50 gives a +34.0 dB resonance, above 6.0 dB'
+
+    def config(self, q):
+        """The base configuration with a second-order high-pass on the left main."""
+        config = fakes.base_config()
+        config['filters']['corner'] = {'type': 'Biquad', 'parameters': {'type': 'Highpass', 'freq': 80, 'q': q}}
+        config['pipeline'][1]['names'].append('corner')
+        return config
+
+    def harness(self, live):
+        return fakes.Harness(self, {'allow_write': True}, camilla=fakes.FakeCamilla(live))
+
+    def save(self, h, config):
+        return h.ctx.backups.save({'tool': 'synthetic', 'reason': 'x', 'volume_db': -20.0, 'mute': True,
+                                   'config': config})['id']
+
+    def test_restore_refuses_a_resonant_filter_even_if_already_live(self):
+        for case, live in (('new', fakes.base_config()), ('already live', self.config(50))):
+            with self.subTest(case=case):
+                h = self.harness(live)
+                backup_id = self.save(h, self.config(50))
+                with self.assertRaises(SafetyError) as caught:
+                    tools.call(h.ctx, 'dsp_restore_backup', {'backup_id': backup_id, 'restore_volume': True})
+                self.assertIn('cannot bound', caught.exception.message)
+                self.assertEqual(caught.exception.details['violations'], [self.VIOLATION])
+                self.assertEqual(h.camilla.config, live)
+                self.assertNotIn('set_config', h.camilla.events)
+                self.assertNotIn(('set_volume', -20.0), h.camilla.events)
+                self.assertNotIn(('set_mute', True), h.camilla.events)
+                self.assertEqual(h.ctx.backups.list(), [backup_id])  # no new backup written
+
+    def test_get_config_lists_a_live_resonant_filter(self):
+        h = self.harness(self.config(50))
+        self.assertEqual(tools.call(h.ctx, 'dsp_get_config', {})['limit_violations'], [self.VIOLATION])
+
+    def test_unrelated_peq_change_works_beside_a_live_resonant_filter(self):
+        live = self.config(50)
+        h = self.harness(live)
+        result = tools.call(h.ctx, 'dsp_update_peq', {'filter': 'peq_left_1', 'gain': -4})
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['preexisting_limit_violations'], [self.VIOLATION])
+        expected = copy.deepcopy(live)
+        expected['filters']['peq_left_1']['parameters']['gain'] = -4
+        self.assertEqual(h.camilla.config, expected)
+
+    def test_restore_accepts_an_ordinary_pass_filter(self):
+        h = self.harness(fakes.base_config())
+        target = self.config(0.707)
+        backup_id = self.save(h, target)
+        result = tools.call(h.ctx, 'dsp_restore_backup', {'backup_id': backup_id})
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['changed_filters'], ['corner'])
+        self.assertEqual(h.camilla.config, target)
+        self.assertEqual(len(h.ctx.backups.list()), 2)  # the replaced configuration was saved
 
 
 if __name__ == '__main__':
