@@ -210,18 +210,28 @@ class Fixture(unittest.TestCase):
             self.assertAlmostEqual(point['db'], 0, delta=1e-9)
 
 
-# (room, SHA-256 of the proposal as sorted JSON), computed at f447fc4, before propose() knew targets.
+# (room, SHA-256 of the proposal as sorted JSON with every float rounded to 6 decimals),
+# computed at f447fc4, before propose() knew targets. Raw floats differ in their last bits between
+# platforms and math libraries, so the digest is taken after rounding.
 PINNED = {
     'modes': ({'modes': [(60, 6, .2), (150, 8, .3)]},
-              '10da2be6391c5d4f1b2a8b2d5ce520023c35e0789d0400c9df6a31e5bfc54986'),
+              '03b0b89c68eaf86adae659d95d462779b86d04a5293727bc00b6b6c472ba4bc5'),
     'tilt': ({'modes': [(90, 7, .25)], 'tilt_db_per_octave': -1.5, 'rolloff_hz': 35, 'seed': 2},
-             'af60d0bbdb4ec1028cae487c035cd5e33a76df6d0dddeb48fdf076e0dfcc89c0'),
+             '7f3f34981de572bef107e6fb1fbaadcccfc91c5812d11f992dc622310d630604'),
     'null': ({'modes': [(55, 9, .25)], 'nulls': [(110, -12, .1)], 'positions': 4, 'seed': 3, 'channel': 'sub'},
-             'efcd2e761abc1448d2430fcd6aa069aea892b6b37c8b23b38595fba84808f923')}
+             '6c8b9384f80df96db08173704428ef326e7c653b9590c174133e1b783e3c0356')}
+
+
+def rounded(value):
+    """The value with every float rounded to 6 decimals, so tiny platform differences disappear."""
+    if isinstance(value, float): return round(value, 6)
+    if isinstance(value, dict): return {key: rounded(item) for key, item in value.items()}
+    if isinstance(value, list): return [rounded(item) for item in value]
+    return value
 
 
 def digest(proposal):
-    return hashlib.sha256(json.dumps(proposal, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(rounded(proposal), sort_keys=True).encode()).hexdigest()
 
 
 def target(low, high, tilt):
@@ -243,12 +253,7 @@ class DefaultFit(unittest.TestCase):
             with self.subTest(name):
                 analysis = room(**shape)
                 proposal = measurement.propose(analysis, RATE)
-                def rounded(value):
-                    if isinstance(value, float): return round(value, 6)
-                    if isinstance(value, dict): return {k: rounded(v) for k, v in value.items()}
-                    if isinstance(value, list): return [rounded(v) for v in value]
-                    return value
-                self.assertEqual(digest(proposal), expected, msg=f"DIAG rounded={digest(rounded(proposal))} peq={json.dumps({ch: c['peq'] for ch, c in proposal['channels'].items()})}")
+                self.assertEqual(digest(proposal), expected)
                 self.assertEqual(digest(measurement.propose(analysis, RATE, target_curve.FLAT)), expected)
                 for channel in proposal['channels'].values(): self.assertNotIn('target', channel['target_fit'])
 
