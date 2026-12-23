@@ -129,18 +129,21 @@ class CreateTests(Case):
         listener = socket.socket(socket.AF_UNIX)
         self.addCleanup(listener.close)
         listener.bind(str(self.state / 'sock'))
-        write(self.state, {'application.lock': b'', 'half.tmp': b'x', 'half.next': b'x', 'line\nbreak': b'x'})
+        temporary = {name: 'lock or temporary file' for name in (
+            'application.lock', 'jobs.lock', 'execution.lock', 'half.tmp', 'half.next', 'rooms/.write-' + 'b' * 32)}
+        write(self.state, {**dict.fromkeys(temporary, b'x'), 'line\nbreak': b'x'})
+        kept = {'.write-notes', 'rooms/.write-' + 'b' * 31}  # only the exact form is temporary
+        write(self.state, dict.fromkeys(kept, b'x'))
         archive, report = self.create()
         reasons = {'state/agent-token': 'may hold a credential', 'state/passwd': 'symbolic link',
                    'state/linked-directory': 'symbolic link', 'state/pipe': 'named pipe', 'state/hard': 'hard link',
-                   'state/sock': 'socket', 'state/application.lock': 'lock or temporary file',
-                   'state/half.tmp': 'lock or temporary file', 'state/half.next': 'lock or temporary file',
-                   'state/line\nbreak': 'unsupported name'}
+                   'state/sock': 'socket', 'state/line\nbreak': 'unsupported name',
+                   **{'state/' + name: reason for name, reason in temporary.items()}}
         self.assertEqual(self.skipped(report), reasons)
         members = self.members(archive)
         self.assertEqual(self.skipped(json.loads(members[0][1])), reasons)
         self.assertEqual({info.name for info, _ in members[1:] if info.name.startswith('state/')},
-                         {'state/' + name for name in STATE})
+                         {'state/' + name for name in {*STATE, *kept}})
         self.assertNotIn(MARKER.encode(), b''.join(data for _, data in members))
         self.assertTrue(backup.verify(archive)['ok'])
         self.assertIn(r"'state/line\nbreak'", backup.format_created(report))
@@ -190,6 +193,16 @@ class CreateTests(Case):
         for output in (self.state, self.state / 'rooms', self.config, self.root / 'alias'):
             with self.subTest(output), self.assertRaisesRegex(backup.BackupError, 'inside a directory being backed up'):
                 backup.create(backup.plan(self.state, self.config), output, lambda: NOW)
+
+    def test_never_writes_into_another_live_state_directory(self):
+        self.assertNotIn('GARAGE_DASHBOARD_DATA_DIR', os.environ)  # as under sudo
+        for marker in backup.STATE_MARKERS:
+            live = self.root / ('live-' + marker)
+            write(live, {marker: b'', 'rooms/a.json': b'{}'})
+            for output in (live, live / 'rooms'):
+                with self.subTest(output), self.assertRaisesRegex(backup.BackupError, 'is inside a dashboard state'):
+                    backup.create(backup.plan(self.state), output, lambda: NOW)
+            self.assertEqual({path.name for path in live.rglob('*')}, {marker, 'rooms', 'a.json'})
 
     def test_a_failed_write_leaves_nothing(self):
         for error in (OSError(28, 'No space left on device'), KeyboardInterrupt()):
@@ -279,6 +292,30 @@ class VerifyTests(Case):
             with self.subTest(name):
                 self.assertIn(text, self.problems(self.build((name, b'good'))))
 
+    def test_names_that_create_never_writes(self):
+        long = '/'.join(['d' * 200] * 21)
+        for name, text in (('state/line\nbreak', 'control'), ('state/\x1b[2J', 'control'),
+                           ('state/\u202ex', 'control'),
+                           ('state/\udcff', 'control'), ('state/' + 'n' * 256, 'longer than 255'),
+                           ('state/' + '\u00e9' * 128 + '/x', 'longer than 255'), ('state/' + long, 'longer than 4096')):
+            with self.subTest(name[:20]):
+                self.assertIn(text, backup.name_problem(name))
+                self.assertIn(text, self.problems(self.build((name, b''))))
+                listed = self.build(manifest=self.entry(name=name), files={name: b'good'})
+                self.assertIn('invalid', self.problems(listed))
+        for name in ('state/' + 'n' * 255, 'state/' + '\u00e9' * 127, 'state/a b'):
+            self.assertIsNone(backup.name_problem(name))
+
+    def test_a_name_cannot_be_both_file_and_directory(self):
+        for names, clash in ((('state/a', 'state/a/b'), True), (('state/a/b/c', 'state/a-b', 'state/a'), True),
+                             (('state/a/b', 'state/a.json', 'state/a-b'), False)):
+            manifest = self.entry()
+            manifest['entries'] = [{**manifest['entries'][0], 'name': name} for name in names]
+            problems = self.problems(self.build(manifest=manifest, files=dict.fromkeys(names, b'good')))
+            with self.subTest(names):
+                self.assertEqual('both as a file and as a directory' in problems, clash)
+                self.assertEqual(bool(problems), clash)
+
     def test_members_that_are_not_regular_files(self):
         for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE, tarfile.CHRTYPE, tarfile.BLKTYPE,
                      tarfile.DIRTYPE):
@@ -313,6 +350,13 @@ class VerifyTests(Case):
         path = self.root / 'bomb.tar.gz'
         path.write_bytes(gzip.compress(info.tobuf(tarfile.GNU_FORMAT) + b'0' * 10240))
         self.assertIn('asks for more data', self.problems(path))
+
+    def test_an_endless_tail_of_zeros_is_refused(self):
+        path = self.build()
+        path.write_bytes(gzip.compress(gzip.decompress(path.read_bytes()) + b'\0' * 200_000))
+        self.assertEqual(self.problems(path), '')  # padding by itself is harmless
+        with patch.multiple(backup, MAX_TOTAL=100, MAX_FILE=4096, MAX_FILES=3, CHUNK=1024):
+            self.assertIn('unpacks to more than the size limit', self.problems(path))
 
     def test_hidden_or_missing_content(self):
         path = self.build()

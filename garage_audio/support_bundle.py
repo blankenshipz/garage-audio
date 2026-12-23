@@ -28,10 +28,30 @@ JOURNAL_SECONDS = 20
 REVIEW = 'Review the file before attaching it to an issue.'
 
 # What doctor.REDACTIONS does not need for its own messages, but log lines do.
+SEPARATOR = r'(?:\\*["\'])?\s*[=:]\s*'
+QUOTED = r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\''
+VALUE = rf'(?:{QUOTED}|(?:bearer|basic)\s+[^\s,;]+|[^\s,;]+)'
+# Applied in this order, before doctor's own: a rule that knows the whole value must see it unbroken.
 EXTRA = (
+    # The second form allows a slash in the password, but not what looks like a port and a path.
+    ('URL credentials', re.compile(r'(://)(?:[^\s/"]*|[^\s/":]*:(?!\d+/)[^\s"]*)@'), r'\1<redacted>@'),
+    ('JSON web token', re.compile(r'(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)*'), '<token>'),
+    ('GitHub token', re.compile(r'(?<![A-Za-z0-9])(?:gh[a-z]|github_pat)_[A-Za-z0-9_]{8,}'), '<token>'),
+    ('AWS access key', re.compile(r'(?<![A-Za-z0-9])A[KS]IA[A-Z0-9]{12,}'), '<token>'),
+    # The end of the name must be one that no systemd unit has: user@1000.service is not an address.
+    ('e-mail address', re.compile(
+        r'(?i)(?<![\w.%+-])[\w.%+-]+(?:@|%40)(?:[\w-]+\.)+'
+        r'(?!(?:service|socket|target|timer|mount|automount|slice|scope|path|device|swap)(?![\w-]))[^\W\d_]{2,}'),
+     '<email>'),
     ('credential', re.compile(
-        r'(?i)((?:serial|token|passw(?:or)?d|secret|credential|api[_-]?key|authorization|cookie)s?["\']?\s*[=:]\s*)'
-        r'(?:"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|(?:bearer|basic)\s+[^\s,;]+|[^\s,;]+)'), r'\1<redacted>'),
+        r'(?i)((?:serial(?:[ _-]?(?:number|num|no|nr|short))?|token|passw(?:or)?d|secret|credential|api[_-]?key'
+        rf'|authorization|cookie)s?{SEPARATOR}){VALUE}'), r'\1<redacted>'),
+    # `key` and `session` only as a word of their own (client_key, sshKey), not as the end of one (monkey).
+    ('key or session', re.compile(
+        r'(?i)((?:(?:(?<![^\W_])|(?-i:(?<=[a-z0-9])(?=K))|private|access|shared|encryption|signing)key'
+        rf'|psk|(?<![^\W_])session(?:[ _-]?id)?|sessid){SEPARATOR}){VALUE}'), r'\1<redacted>'),
+    # May contain spaces and commas, so without quotes it lasts to the end of the line.
+    ('passphrase', re.compile(rf'(?i)(passphrase{SEPARATOR})(?!\s*<redacted>)(?:{QUOTED}|[^\n]+)'), r'\1<redacted>'),
     ('bearer token', re.compile(r'(?i)\b(bearer\s+)[a-z0-9._~+/=-]{8,}'), r'\1<redacted>'),
     # Also at the end of a sentence, or followed by a colon.
     ('IPv4 address', re.compile(r'(?<!\d)(?<!\d\.)\d{1,3}(?:\.\d{1,3}){3}(?!\d)(?!\.\d)'), '<ip>'),
@@ -39,7 +59,7 @@ EXTRA = (
 )
 COLOUR = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
 # Names that identify nobody, or that are part of a placeholder.
-GENERIC = {'root', 'localhost', 'user', 'host', 'ip', 'mac', 'hex', 'token', 'redacted'}
+GENERIC = {'root', 'localhost', 'user', 'host', 'ip', 'mac', 'hex', 'token', 'redacted', 'email'}
 
 
 class BundleError(ValueError):
@@ -51,36 +71,48 @@ class Unsafe(Exception):
 
 
 class Offline:
-    """A doctor.Host whose Docker and network probes never happen; everything else is passed on."""
-    BLOCKED = {'run': ('docker', 'docker-compose'), 'http_status': ('music-assistant',),
-               'tcp_open': ('mcp-endpoint',)}
+    """A doctor.Host reduced to what is known to be local.
 
-    def __init__(self, host):
+    Anything not in ALLOWED is refused, so a probe that doctor.Host gains later stays out of a bundle until
+    someone adds it here. The one program that can run is journalctl, and only with `journal`."""
+    ALLOWED = frozenset({'path', 'read', 'text', 'free_bytes', 'euid', 'group_ids', 'group_id', 'has_module', 'which',
+                         'redact', 'root', 'environ', 'owner_uid', 'python', 'sensitive'})
+
+    def __init__(self, host, journal=False):
         self._host = host
-        self.blocked = set()
+        self._journal = journal
+        self.blocked = False  # was anything refused?
 
-    def __getattr__(self, name):
-        if name not in self.BLOCKED:
-            return getattr(self._host, name)
+    def _refuse(self):
+        self.blocked = True
+        raise OSError('not probed for a support bundle')  # an error that every probe may raise
 
-        def refuse(*args, **options):
-            self.blocked.update(self.BLOCKED[name])
-            raise OSError('not probed for a support bundle')
-        return refuse
+    def __getattr__(self, name):  # only for what this class does not define
+        return getattr(self._host, name) if name in self.ALLOWED else self._refuse()
+
+    def run(self, argv, **options):
+        if not self._journal or tuple(argv) != JOURNAL:
+            self._refuse()
+        return self._host.run(argv, **options)
 
 
 def run_doctor(host):
-    """doctor.run_checks, with `skip` for each check that would have needed Docker or the network."""
-    offline = Offline(host)
-    report = doctor.run_checks(offline)
-    report['checks'] = [doctor.result(
-        item['id'], doctor.SKIP, 'not checked for a support bundle',
-        'Collecting a bundle contacts neither Docker nor the network.', 'Run: garage-audio doctor', item['docs'])
-        if item['id'] in offline.blocked else item for item in report['checks']]
-    report['summary'] = {status: sum(item['status'] == status for item in report['checks'])
-                         for status in doctor.STATUSES}
-    report['ok'] = not report['summary'][doctor.FAIL]
-    return report
+    """What doctor.run_checks reports, with `skip` for each check that asked for something Offline refuses.
+
+    Every check gets its own Offline: one that finished without the refused probe keeps its result."""
+    checks = []
+    for identifier, check in doctor.CHECKS:
+        offline = Offline(host)
+        item = doctor.run_check(identifier, check, offline, {'config': None, 'phase': None})
+        if offline.blocked:
+            item = doctor.result(
+                identifier, doctor.SKIP, 'not checked for a support bundle',
+                'Collecting a bundle contacts neither Docker nor the network.', 'Run: garage-audio doctor',
+                item['docs'])
+        checks.append(item)
+    summary = {status: sum(item['status'] == status for item in checks) for status in doctor.STATUSES}
+    return {'ok': not summary[doctor.FAIL], 'mode': doctor.setup_mode({item['id']: item for item in checks}),
+            'checks': checks, 'summary': summary}
 
 
 def names(host):
@@ -99,11 +131,12 @@ def names(host):
 
 def rules(host):
     """Every (label, pattern, replacement) that the finished document must not match."""
-    found = [(re.sub(r'\\\d', '', replacement), pattern, replacement) for pattern, replacement in doctor.REDACTIONS]
+    found = [('device serial', re.compile(re.escape(serial)), '<redacted>')
+             for serial in sorted(host.sensitive, key=len, reverse=True)]
     found += EXTRA
-    found += [('host name' if label == '<host>' else 'user name',
-               re.compile(rf'(?i)(?<![^\W_]){re.escape(name)}(?![^\W_])'), label) for name, label in names(host)]
-    return found + [('device serial', re.compile(re.escape(serial)), '<redacted>') for serial in host.sensitive]
+    found += [(re.sub(r'\\\d', '', replacement), pattern, replacement) for pattern, replacement in doctor.REDACTIONS]
+    return found + [('host name' if label == '<host>' else 'user name',
+                      re.compile(rf'(?i)(?<![^\W_]){re.escape(name)}(?![^\W_])'), label) for name, label in names(host)]
 
 
 def each_string(value):
@@ -130,8 +163,8 @@ def redact(host, document):
 
     def clean(text):
         text = COLOUR.sub('', text)
-        for _ in range(4):  # one replacement can uncover another match
-            before, text = text, host.redact(text)
+        for _ in range(8):  # one replacement can uncover another match
+            before = text
             for _, pattern, replacement in found:
                 text = pattern.sub(replacement, text)
             if text == before:
@@ -170,9 +203,9 @@ def collect(host=None, logs=False, clock=time.time):
                 'platform': {'system': platform.system(), 'release': platform.release(),
                              'machine': platform.machine()},
                 'doctor': run_doctor(host), 'status': doctor.collect_status(Offline(host)),
-                'recovery': doctor.recovery_status(host), 'logs': None}
+                'recovery': doctor.recovery_status(Offline(host)), 'logs': None}
     if logs:
-        document['logs'], problem = read_logs(host)
+        document['logs'], problem = read_logs(Offline(host, journal=True))
         if problem:
             document['logs_error'] = problem
     # Last, because every step above may have taught the host a serial number to hide.

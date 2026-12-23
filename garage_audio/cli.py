@@ -98,7 +98,8 @@ def run_restore(args, host):
     try:
         report = backup.restore(args.archive, args.output)
     except (backup.BackupError, OSError) as error:
-        print(f'garage-audio restore: {error}', file=sys.stderr)
+        for text in (error, *getattr(error, '__notes__', ())):
+            print(f'garage-audio restore: {text}', file=sys.stderr)
         return 2
     print(json.dumps(report, indent=2) if args.json else backup.format_restored(report),
           file=sys.stdout if report['ok'] or args.json else sys.stderr)
@@ -196,8 +197,8 @@ def add_support_bundle(commands):
     command = commands.add_parser(
         'support-bundle', help='write redacted diagnostics to attach to an issue', allow_abbrev=False,
         description='Write the results of `doctor` and `status` to one new private file (mode 0600), with addresses, '
-                    'serials, credentials, host and user names masked. Contacts neither Docker nor the network. '
-                    'Review the file before attaching it to an issue.',
+                    'serials, credentials, e-mail addresses, host and user names masked. Contacts '
+                    'neither Docker nor the network. Review the file before attaching it to an issue.',
         epilog='Exit status: 0 on success, 1 if something could not be redacted (nothing is written), 2 on a usage '
                'error or a file it cannot create.')
     command.add_argument('--output', metavar='FILE',

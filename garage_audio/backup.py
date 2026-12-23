@@ -17,6 +17,7 @@ import errno
 import gzip
 import hashlib
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -42,13 +43,16 @@ MAX_FILE = 16 * 1024 * 1024
 MAX_TOTAL = 512 * 1024 * 1024
 MAX_FILES = 20_000
 MAX_NAME = 4096
+MAX_COMPONENT = 255  # bytes, on every Linux filesystem
 CHUNK = 1024 * 1024
 NOTE = 'Contains your host configuration (device serial, interface name). Keep it private.'
 
 # Matched against every component of a path below the state directory, not only the file name.
 SECRET = re.compile(r'(?i)token|secret|password|credential|\.key$|human')
 PRIVATE_DIRECTORIES = ('auth', 'approvals')
-TRANSIENT = re.compile(r'(?i)application\.lock$|.*\.(?:tmp|next)$')
+TRANSIENT = re.compile(r'(?i)(?:.*\.(?:lock|tmp|next)|\.write-[0-9a-f]{32})\Z')
+# Files the dashboard keeps at the top of its state directory, whatever that directory is called.
+STATE_MARKERS = ('application.lock', 'control-audit.jsonl')
 
 
 class BackupError(ValueError):
@@ -387,8 +391,15 @@ def name_problem(name):
         return None
     if len(parts) < 2 or parts[0] not in SECTIONS:
         return 'name is outside ' + ', '.join(f'{section}/' for section in SECTIONS)
-    if '' in parts or '.' in parts or '\0' in name:
+    if '' in parts or '.' in parts:
         return 'malformed name'
+    # `create` never writes the names below, so they were made by something else.
+    if not name.isprintable():
+        return 'name contains control or unprintable characters'
+    if any(len(os.fsencode(part)) > MAX_COMPONENT for part in parts):
+        return f'name has a component longer than {MAX_COMPONENT} bytes'
+    if len(os.fsencode(name.partition('/')[2])) > MAX_NAME:
+        return f'name is longer than {MAX_NAME} bytes'
     return None
 
 
@@ -414,6 +425,10 @@ def read_manifest(data):
                 or entry['name'] in expected):
             raise Damaged(f'{MANIFEST} has an invalid or repeated entry')
         expected[entry['name']] = entry
+    # Sorted by component, a file directly precedes whatever claims to be below it.
+    for above, below in itertools.pairwise(sorted(name.split('/') for name in expected)):
+        if below[:len(above)] == above:
+            raise Damaged(f'{MANIFEST} lists {shown("/".join(above))} both as a file and as a directory')
     return manifest, expected
 
 
@@ -523,7 +538,15 @@ def protected(path):
             ('/var/lib/docker', "Docker's own storage")]
     if os.environ.get('GARAGE_DASHBOARD_DATA_DIR'):
         live.append((os.environ['GARAGE_DASHBOARD_DATA_DIR'], 'the live dashboard state'))
-    return next((text for root, text in live if Path(path).is_relative_to(os.path.realpath(root))), None)
+    path = Path(path)
+    if reason := next((text for root, text in live if path.is_relative_to(os.path.realpath(root))), None):
+        return reason
+    # sudo normally drops the variable, so also recognise a state directory by what is in it.
+    for directory in (path, *path.parents):
+        for marker in STATE_MARKERS:
+            if os.path.lexists(directory / marker):
+                return f'a dashboard state directory ({shown(directory)} contains {marker})'
+    return None
 
 
 @contextlib.contextmanager
@@ -646,10 +669,14 @@ def restore(archive, output):
         finally:
             os.close(root_fd)
     except BaseException as error:  # also on Ctrl-C: half a restore must not look like one
-        discard(directory)
-        if isinstance(error, OSError):
-            raise problem(directory, error) from None
-        raise
+        original = problem(directory, error) if isinstance(error, OSError) else error
+        try:
+            discard(directory)
+        except BackupError as left_behind:  # must not hide why the restore failed
+            original.add_note(str(left_behind))
+        if original is error:
+            raise
+        raise original from None
     report.update(checked)
     if not checked['ok']:
         discard(directory)

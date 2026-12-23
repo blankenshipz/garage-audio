@@ -161,10 +161,15 @@ It writes one JSON file, `garage-audio-support-<UTC>.json` or the one named with
 with mode 0600. It never replaces a file and sends nothing anywhere. **Review the file before
 attaching it to an issue.**
 
-It masks MAC and IP addresses, the DAC's serial, tokens and keys, long hexadecimal strings,
-home directories, and this machine's host and user names. It does not recognise other names,
-such as those of rooms, network interfaces or people. If something it should have masked is
-still there, it writes nothing, names the kind of value and exits with 1.
+It masks MAC and IP addresses, serial numbers, passwords, tokens and keys, credentials in URLs,
+e-mail addresses, long hexadecimal strings, home directories, and this machine's host name and
+your own user name. It does not recognise other names, such as those of rooms, network
+interfaces, people or other accounts, including account names that are not part of an e-mail
+address, or a secret that nothing labels as one. If something it should have masked is still
+there, it writes nothing, names the kind of value and exits with 1.
+
+Clock times such as `12:34:56` and four-part version numbers look like addresses and become
+`<ip>` too.
 
 Docker, Music Assistant and MCP addresses are not contacted, so those checks are `skip` in the
 file; add the output of `garage-audio doctor` if they matter. With `sudo`, more can be read, and

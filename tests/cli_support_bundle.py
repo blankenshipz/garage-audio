@@ -12,6 +12,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -28,6 +29,42 @@ SECRETS = {'serial': SERIAL, 'mac': MAC, 'address': ADDRESS, 'bearer': 'syntheti
            'numbered bearer': 'synthetic0123456789', 'key': 'sk-synthetic-0123456789', 'host': 'synthetic-box',
            'home': '/home/someone', 'user': 'fixtureperson', 'json': 'jsonsecretvalue', 'env': 'envsecretvalue',
            'hex': 'abcdef0123456789abcdef0123456789', 'ipv6': '2001:db8:1:2:3:4:5:6'}
+JWT = 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJzeW50aGV0aWMifQ.c3ludGhldGlj'
+# name: (log line, what must not survive, what must)
+LEAKS = {
+    'URL password': ('GET https://urluser:urlpass@music.example/info', ('urluser', 'urlpass'), '@music.example/info'),
+    'URL user': ('clone ssh://urluser@music.example/x', ('urluser',), '@music.example/x'),
+    'URL with an odd password': ('GET http://urluser:ur/l@pa#ss@music.example/x', ('urluser', 'ur/l', 'pa#ss'),
+                                 '@music.example/x'),
+    'URL to an address': (f'GET http://urluser:urlpass@{ADDRESS}:8095/', ('urluser', 'urlpass', ADDRESS), ':8095/'),
+    'bare JWT': (f'sent {JWT} twice', (JWT, *JWT.split('.')), ' twice'),
+    'half a JWT': ('sent eyJhbGciOiJub25lIn0 cut', ('eyJhbGciOiJub25lIn0',), ' cut'),
+    'Serial Number': ('Serial Number: QX-one-77', ('QX-one-77',), 'Serial Number: '),
+    'SerialNumber': ('usb 1-2: SerialNumber=QXtwo', ('QXtwo',), 'usb 1-2: SerialNumber='),
+    'udev serial': ('ID_SERIAL_SHORT=QXthree', ('QXthree',), 'ID_SERIAL_SHORT='),
+    'key': ('opened with key=keyvalue, ok', ('keyvalue',), 'opened with key=<redacted>, ok'),
+    'named key': ('client_key: keyvalue sshKey=othervalue', ('keyvalue', 'othervalue'),
+                  'client_key: <redacted> sshKey='),
+    'quoted key': ('{"key": "two words", "volume": 3}', ('two', 'words'), '"volume": 3'),
+    'escaped JSON': (r'{\\"key\\":\\"keyvalue\\"}', ('keyvalue',), 'key'),
+    'quoted password': ('password="two words" next', ('two', 'words'), ' next'),
+    'psk': ('wpa_psk=pskvalue', ('pskvalue',), 'wpa_psk='),
+    'passphrase': ('passphrase: correct horse, battery', ('correct', 'horse', 'battery'), 'passphrase: '),
+    'quoted passphrase': ('"passphrase": "correct horse", "ok": 1', ('correct', 'horse'), '"ok": 1'),
+    'session': ('session=sessionvalue; path=/', ('sessionvalue',), 'session=<redacted>; path=/'),
+    'session id': ('session_id: sessionvalue', ('sessionvalue',), 'session_id: '),
+    'e-mail': ('login of some.one+tag@mail.example.', ('some.one', 'tag', 'mail.example'), 'login of <email>.'),
+    'encoded e-mail': ('GET /x?login=someone%40mail.example&y=1', ('someone', 'mail.example'), '&y=1'),
+    'GitHub token': ('used ghp_synthetic0000000000 once', ('ghp_', 'synthetic0'), ' once'),
+    'fine-grained GitHub token': ('used github_pat_synthetic_00000000 once', ('github_pat', 'synthetic_0'), ' once'),
+    'AWS key': ('used AKIAIOSFODNN7EXAMPLE once', ('AKIA',), ' once'),
+}
+ORDINARY = (
+    'Correct the named key, then run this again.', 'monkey=1 hotkey: play', 'keys: volume, balance', 'keyboard: none',
+    'sessions=2', 'Session opened for the audio service', 'user@1000.service: Deactivated successfully.',
+    'Started getty@tty1.service - Getty on tty1.', 'image name@sha256 pinned by registry digest',
+    'GET http://music.example:8095/a@b answered', 'media.session.quantum = 1024', 'usb 1-2: new high-speed USB device',
+    'the ops MCP configuration cannot be used', 'the boot configuration is private to root')
 JOURNAL = f'''started on {HOSTNAME} (SYNTHETIC-BOX) by fixtureperson
 identity serial={SERIAL} carrier {MAC}
 no answer from {ADDRESS}. Retrying {ADDRESS}: refused; [{SECRETS['ipv6']}] and {SECRETS['ipv6']}: refused
@@ -36,6 +73,7 @@ sent Bearer {SECRETS['bearer']} and bearer {SECRETS['numbered bearer']}
 key {SECRETS['key']} in /home/someone/keys
 {{"access_token": "{SECRETS['json']}", "interface": {{"Serial": "{SERIAL}"}}}}
 GARAGE_AGENT_TOKEN={SECRETS['env']} image {SECRETS['hex']}
+{chr(10).join(line for line, _, _ in LEAKS.values())}
 \x1b[32m{ADDRESS}\x1b[0m playing normally'''
 
 
@@ -115,6 +153,36 @@ class RestoreTests(cli_backup.Case):
                            '/var/lib/docker/volumes/new'):
                 with self.subTest(output), self.assertRaisesRegex(backup.BackupError, 'is inside'):
                     backup.restore(self.archive, output)
+
+    def test_a_live_state_directory_is_recognised_without_the_variable(self):
+        self.assertNotIn('GARAGE_DASHBOARD_DATA_DIR', os.environ)  # as under sudo
+        for marker in backup.STATE_MARKERS:
+            live = self.root / ('live-' + marker)
+            cli_backup.write(live, {marker: b'', 'rooms/a.json': b'{}'})
+            alias = self.root / ('alias-' + marker)
+            alias.symlink_to(live / 'rooms')
+            for output in (live / 'new', live / 'rooms/new', alias / 'new'):
+                with self.subTest(output):
+                    code, out, err = run_cli(['restore', self.archive, '--output', output])
+                    self.assertEqual((code, out), (2, ''))
+                    self.assertIn('is inside a dashboard state directory', err)
+                    self.assertFalse(output.exists())
+
+    def test_the_first_error_survives_a_failed_cleanup(self):
+        full = OSError(28, 'No space left on device')
+        for first, error, text in ((full, backup.BackupError, 'No space left'),
+                                   (KeyboardInterrupt(), KeyboardInterrupt, '')):
+            with patch.object(backup, 'scan', side_effect=[backup.verify(self.archive), first]), \
+                    patch.object(backup.shutil, 'rmtree', side_effect=OSError(16, 'Device or resource busy')), \
+                    self.assertRaisesRegex(error, text) as caught:
+                backup.restore(self.archive, self.target)
+            self.assertIn('could not be removed', ''.join(caught.exception.__notes__))
+            self.target.rmdir()
+        with patch.object(backup, 'scan', side_effect=[backup.verify(self.archive), full]), \
+                patch.object(backup.shutil, 'rmtree', side_effect=OSError(16, 'Device or resource busy')):
+            code, _, err = run_cli(['restore', self.archive, '--output', self.target])
+        self.assertEqual(code, 2)
+        self.assertRegex(err, r'(?s)No space left.*could not be removed')
 
     def test_a_tampered_archive_leaves_nothing(self):
         link = tarfile.TarInfo('state/link')
@@ -211,9 +279,12 @@ class BundleTests(cli_doctor.Case):
         self.root, self.top = self.root / 'host', self.root
         self.install()
         self.output = self.top / 'bundle.json'
-        patcher = patch.object(support_bundle.socket, 'gethostname', return_value=HOSTNAME)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        # Never the names of the machine and the account that run the tests.
+        for patcher in (patch.object(support_bundle.socket, 'gethostname', return_value=HOSTNAME),
+                        patch.object(support_bundle.pwd, 'getpwuid',
+                                     return_value=SimpleNamespace(pw_name='fixtureaccount'))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def bundle(self, *argv):
         code, out, err = run_cli(['support-bundle', '--output', self.output, *argv], self.host)
@@ -227,6 +298,12 @@ class BundleTests(cli_doctor.Case):
             with self.subTest(name):
                 self.assertIn(value, JOURNAL)
                 self.assertNotIn(value.lower(), text.lower())
+        logs = '\n'.join(document['logs'])
+        for name, (_, values, kept) in LEAKS.items():
+            with self.subTest(name):
+                self.assertIn(kept, logs)
+                for value in values:
+                    self.assertNotIn(value, logs)
         self.assertIsNone(cli_mcp_config.host_value_pattern().search(text))
         self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)
         self.assertEqual(document['logs'][0], 'started on <host> (<host>) by <user>')
@@ -254,6 +331,47 @@ class BundleTests(cli_doctor.Case):
         self.assertTrue(document['doctor']['ok'])
         self.assertEqual(sum(document['doctor']['summary'].values()), len(checks))
         self.assertEqual(document['doctor']['summary']['fail'], 0)
+
+    def test_only_known_local_probes_are_passed_on(self):
+        self.host.new_probe = lambda: self.fail('must not be called')
+        self.host.new_value = 'unreviewed'
+        for journal in (False, True):
+            for name in ('new_probe', 'new_value', 'absent', 'http_status', 'tcp_open'):
+                offline = support_bundle.Offline(self.host, journal=journal)
+                with self.subTest(name), self.assertRaises(OSError):
+                    getattr(offline, name)
+                self.assertTrue(offline.blocked)
+            for name in support_bundle.Offline.ALLOWED:
+                offline = support_bundle.Offline(self.host, journal=journal)
+                self.assertEqual(getattr(offline, name), getattr(self.host, name))
+                self.assertFalse(offline.blocked)
+        journal = list(support_bundle.JOURNAL)
+        for allowed, argv in ((False, journal), (True, ['docker', 'version']), (True, [*journal, '--follow'])):
+            with self.assertRaises(OSError):
+                support_bundle.Offline(self.host, journal=allowed).run(argv)
+        self.assertEqual((self.host.calls, self.host.network_calls), ([], []))
+        self.assertEqual(support_bundle.Offline(self.host, journal=True).run(journal), self.host.journal)
+
+    def test_a_check_that_gains_an_unknown_probe_is_skipped(self):
+        self.host.new_probe = lambda: self.fail('must not be called')
+
+        def check(host, options):
+            host.new_probe()
+        with patch.object(doctor, 'CHECKS', tuple((name, check if name == 'numpy' else function)
+                                                  for name, function in doctor.CHECKS)):
+            document, _ = self.bundle()
+        checks = {item['id']: item for item in document['doctor']['checks']}
+        self.assertIn('support bundle', checks['numpy']['summary'])
+        self.assertEqual((checks['numpy']['status'], checks['python']['status']), ('skip', 'pass'))
+
+    def test_a_check_that_needed_no_blocked_probe_keeps_its_result(self):
+        self.host.environ['DOCKER_HOST'] = 'tcp://docker.example:2376'
+        del self.host.environ['MA_URL']
+        checks = {item['id']: item for item in self.bundle()[0]['doctor']['checks']}
+        self.assertEqual((checks['docker']['status'], checks['docker']['summary']),
+                         ('warn', 'DOCKER_HOST points at another machine'))
+        self.assertIn('support bundle', checks['docker-compose']['summary'])
+        self.assertEqual(checks['music-assistant']['summary'], 'not configured here')
 
     def test_logs_that_cannot_be_read(self):
         for answer, text in ((FileNotFoundError(2, 'No such file or directory'), 'cannot be run'),
@@ -283,6 +401,28 @@ class BundleTests(cli_doctor.Case):
             with self.subTest(name):
                 self.assertTrue(support_bundle.check(self.host, text))
         self.assertEqual(support_bundle.check(self.host, json.dumps({'a': ['fine', None, 1]})), [])
+
+    def test_every_leak_is_masked_checked_and_stable(self):
+        for name, (line, values, kept) in LEAKS.items():
+            with self.subTest(name):
+                self.assertTrue(support_bundle.check(self.host, json.dumps([line])))
+                once = support_bundle.redact(self.host, [line])
+                self.assertIn(kept, once[0])
+                for value in values:
+                    self.assertNotIn(value, once[0])
+                self.assertEqual(support_bundle.redact(self.host, once), once)
+                self.assertEqual(support_bundle.check(self.host, json.dumps(once)), [])
+        # Also as one long string, where a rule could reach into its neighbour.
+        once = support_bundle.redact(self.host, [' '.join(JOURNAL.splitlines()), JOURNAL])
+        self.assertEqual(support_bundle.redact(self.host, once), once)
+
+    def test_ordinary_text_is_left_alone(self):
+        self.assertEqual(support_bundle.redact(self.host, list(ORDINARY)), list(ORDINARY))
+        self.assertEqual(support_bundle.check(self.host, json.dumps(ORDINARY)), [])
+        for phase in doctor.PHASES:  # doctor has already masked its own report
+            for host in (cli_doctor.FakeHost(self.root), cli_doctor.FakeHost(self.top / 'empty')):
+                report = doctor.run_checks(host, phase=phase)
+                self.assertEqual(support_bundle.redact(self.host, report), report)
 
     def test_generic_and_partial_names(self):
         for hostname in ('localhost', 'user', 'host', 'redacted'):  # would break the placeholders themselves

@@ -32,7 +32,7 @@ conversations. It is not encrypted; its mode is 0600.
   name contains `token`, `secret`, `password`, `credential` or `human`, or ends in `.key`. Only
   names are checked: a secret typed into a conversation is saved with it.
 - The environment file, Compose files, images and systemd units.
-- Links, sockets, devices and temporary files.
+- Links, sockets, devices, lock files and temporary files.
 
 The command lists what it skipped below those directories. Read that list once.
 
@@ -74,7 +74,13 @@ file again while writing it, and prints the next steps. It refuses:
 
 - a directory that exists. There is no `--force`;
 - a directory below `/etc`, `/var/lib/docker` or `GARAGE_DASHBOARD_DATA_DIR`;
+- a directory inside any dashboard state directory, recognised by its `application.lock` or
+  `control-audit.jsonl`. This also works under `sudo`, which normally drops the variable;
 - an archive with any mismatch, or with a manifest schema it does not know.
+
+`backup --output` refuses the same live locations. Docker's storage is recognised only at
+`/var/lib/docker`: a custom `data-root` or rootless Docker is not detected, so do not name a
+directory inside it.
 
 After a failure the new directory is removed. An archive written by a newer version gives a
 warning and is unpacked.
