@@ -176,6 +176,18 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   `measurement.json` file. The file stays in the browser.
 - Tested with fakes and synthetic data only; not run on real hardware.
 
+### Added: target curves and room-measurement diagnostics
+
+- `calibration.propose` takes an optional `target_curve`: a frequency band and a tilt, instead of
+  always aiming at flat. The filters still only cut, by at most 6 dB, with at most four per channel.
+  Without the argument the proposals are the same as before.
+- `python3 -m garage_audio.measurement_diagnostics FILE` describes a saved measurement: which peaks
+  are stable enough to cut, which dips are nulls that must not be equalised, where the positions
+  disagree, and where the low end rolls off. It also exports the curves as CSV and the proposed
+  filters as REW text. It reads one file and writes nothing.
+- See [targets and diagnostics](docs/measurement-workflow.md#targets-and-diagnostics). Tested with
+  synthetic data only; not acoustic proof.
+
 ### Added: decay and distortion metrics
 
 - Built-in sweeps store decay times (EDT, T20, T30 per octave band) and second and third harmonic
