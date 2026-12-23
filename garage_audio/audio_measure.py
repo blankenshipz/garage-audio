@@ -342,10 +342,13 @@ class Measurements:
                          LD_LIBRARY_PATH='/opt/garage-audio/dsp/lib')
         options = ['-a', '127.0.0.1', '-p', '1234', '--gain=-90', '--mute'] if hardware else []
         log = open(worker.evidence / (name + '.stderr'), 'ab', buffering=0)
+        # Not on this thread: it ends with the request, and the kernel would then kill the child
+        # (audio_container.Spawner). A real worker always has spawn_popen; only a test double may not.
+        spawn = getattr(worker, 'spawn_popen', None) or subprocess.Popen
         try:
-            dsp = subprocess.Popen([sys.executable, '-m', 'garage_audio.audio_child', 'dsp', *options, str(config)],
-                                   stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log, env=child_env,
-                                   pass_fds=(lease.fd,) if hardware else ())
+            dsp = spawn([sys.executable, '-m', 'garage_audio.audio_child', 'dsp', *options, str(config)],
+                        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log, env=child_env,
+                        pass_fds=(lease.fd,) if hardware else ())
         finally:
             log.close()
         with worker.children_lock:

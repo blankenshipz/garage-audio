@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import queue
 import signal
 import socket
 import struct
@@ -103,6 +104,62 @@ def request(path, value):
         return result['result']
 
 
+class Spawner:
+    """One thread that creates every owned audio child, for as long as the worker lives.
+
+    audio_child sets PR_SET_PDEATHSIG, and Linux sends that signal when the THREAD that created
+    the child exits, not only when its process does. A child created by a thread that serves one
+    request would be killed as soon as the request was answered. The end of this thread still
+    kills the children, and so does the end of the process.
+
+    It holds no reference to the worker and takes none of its locks, so it can never wait for a
+    caller."""
+
+    def __init__(self):
+        self.jobs = queue.Queue()
+        self.lock = threading.Lock()  # orders popen() against close(): no job follows the sentinel
+        self.closed = False
+        self.thread = threading.Thread(target=self._run, name='audio-spawner', daemon=True)
+        self.thread.start()
+
+    def popen(self, *args, **kwargs):
+        """subprocess.Popen on the spawner thread: its result, or its exception. Never on the caller's."""
+        job = {'args': args, 'kwargs': kwargs, 'done': threading.Event(), 'child': None, 'error': None}
+        with self.lock:
+            if self.closed or not self.thread.is_alive() or threading.current_thread() is self.thread:
+                raise RuntimeError('audio spawner unavailable')
+            self.jobs.put(job)
+        while not job['done'].wait(.5):
+            if not self.thread.is_alive() and not job['done'].is_set():
+                raise RuntimeError('audio spawner unavailable')
+        if job['error'] is not None:
+            raise job['error']
+        return job['child']
+
+    def _run(self):
+        while self._serve(self.jobs.get()):
+            pass
+
+    @staticmethod
+    def _serve(job):  # its own frame, so an idle spawner keeps no child or pipe referenced
+        if job is None:
+            return False
+        try:
+            job['child'] = subprocess.Popen(*job['args'], **job['kwargs'])
+        except BaseException as error:  # the caller's to handle; it must not end this thread
+            job['error'] = error
+        job['done'].set()
+        return True
+
+    def close(self):
+        """End the thread after the jobs already accepted. Any child still alive dies with it."""
+        with self.lock:
+            if not self.closed:
+                self.closed = True
+                self.jobs.put(None)
+        self.thread.join(timeout=2)
+
+
 class Worker:
     def __init__(self, root, evidence, mode='file', network_lease=None, network_generation=None,
                  qualification_policy=None, qualification_store=None):
@@ -188,6 +245,7 @@ class Worker:
         self.configurations = Configurations(self)
         from .audio_measure import Measurements
         self.measurements = Measurements(self)  # worker-run stimulus; state 'measuring'
+        self.spawner = Spawner()  # before anything can start audio; ended by run()
         self.guardian = threading.Thread(target=self.guard, daemon=True)
         self.guardian.start()
         if mode == 'hardware':
@@ -197,6 +255,10 @@ class Worker:
     def channels(self):
         """Output channel count of the loaded device policy, or of the virtual FILE output."""
         return FILE_CHANNELS if self.device_policy is None else self.device_policy['capabilities']['channels']
+
+    def spawn_popen(self, *args, **kwargs):
+        """The only way to create an owned audio child; see Spawner. Raises if its thread is gone."""
+        return self.spawner.popen(*args, **kwargs)
 
     def halt(self, reason, paused=False, generation=None):
         """Stop owned audio. With ``generation``, only if nothing halted since it was read."""
@@ -477,7 +539,7 @@ class Worker:
         try:
             self.check_scalar(started_generation)
             self.refuse_without_guardian()
-            capture = subprocess.Popen([sys.executable, '-m', 'garage_audio.audio_child', 'capture'],
+            capture = self.spawn_popen([sys.executable, '-m', 'garage_audio.audio_child', 'capture'],
                 stdout=subprocess.PIPE, stderr=capture_log, env=child_env)
         finally:
             capture_log.close()
@@ -498,7 +560,7 @@ class Worker:
                 meter_log = open(self.scalar.root/f'{self.segment}.input.stderr', 'ab', buffering=0)
                 try:
                     self.check_scalar(started_generation)
-                    meter = subprocess.Popen([sys.executable, '-m', 'garage_audio.audio_child',
+                    meter = self.spawn_popen([sys.executable, '-m', 'garage_audio.audio_child',
                         'scalar-input', str(self.scalar.root/f'{self.segment}.input.jsonl')],
                         stdin=source, stdout=subprocess.PIPE, stderr=meter_log, env=child_env)
                 finally:
@@ -511,7 +573,7 @@ class Worker:
                 options = [] if self.mode != 'hardware' else ['-a', '127.0.0.1', '-p', '1234', '--gain=-90', '--mute']
                 lease_fd = (scalar_fd,) if self.scalar else (() if self.mode == 'file' else (lease.fd,))
                 self.check_scalar(started_generation)
-                dsp = subprocess.Popen([sys.executable, '-m', 'garage_audio.audio_child', 'dsp', *options, str(config)],
+                dsp = self.spawn_popen([sys.executable, '-m', 'garage_audio.audio_child', 'dsp', *options, str(config)],
                     stdin=source, stdout=subprocess.DEVNULL, stderr=log,
                     env=child_env, pass_fds=lease_fd)
             finally:
@@ -904,6 +966,7 @@ class Worker:
         for thread in threads:
             thread.join()
         self.halt('worker_closed')
+        self.spawner.close()  # after the halt has reaped the children; refuses any later spawn
         if self.scalar:
             self.scalar.close()
 
