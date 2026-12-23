@@ -33,6 +33,9 @@ def scripted(settings):
                 run.text(word + ' ')
                 run.wait(.15)
             return Reply(run.partial)
+        if items[-1]['content'] == 'change':
+            return Reply(calls=[Call('call2', 'room_create', {'name': 'Synthetic room'}),
+                                Call('call3', 'audio_volume_set', {'level': 999})])
         if items[-1]['content'] == 'wait':
             run.text('Waiting')
             run.wait(60)

@@ -23,14 +23,16 @@ import re
 import stat
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+from . import listening_presets
 from .agent_guard import REPEAT_LIMIT, REPEAT_LIMITED, mark_untrusted, redact
-from .capability_registry import BOUNDS, PLAY_CAP_SECONDS, REGISTRY
+from .capability_registry import BOUNDS, PLAY_CAP_SECONDS, READ, REGISTRY, TUNE, CapabilityError
 
 ANTHROPIC, OPENAI, COMPATIBLE = PROVIDERS = ('anthropic', 'openai', 'openai_compatible')
 DEFAULT_MODELS = {ANTHROPIC: 'claude-opus-5-6', OPENAI: 'gpt-4.1-mini'}
@@ -701,6 +703,157 @@ class Provider:
                             'output_tokens': _count(usage.get('completion_tokens'))})
 
 
+# ---- what the agent changed ------------------------------------------------------------------
+# Every tool of the agent that is not a plain read. A test fails when a new one has no label.
+LABELS = {
+    'playback_play': 'Started playback', 'playback_pause': 'Paused playback', 'playback_stop': 'Stopped playback',
+    'playback_next': 'Skipped to the next track', 'playback_previous': 'Went back a track',
+    'playback_queue_add': 'Added to the queue', 'playback_queue_clear': 'Cleared the queue',
+    'playback_source_switch': 'Switched the source', 'playback_group_set': 'Changed the room group',
+    'playback_sleep_timer_set': 'Set the sleep timer', 'audio_volume_set': 'Set the volume',
+    'audio_mute_set': 'Changed mute', 'audio_sub_trim_set': 'Adjusted subwoofer trim',
+    'audio_speaker_align_set': 'Adjusted speaker delay and trim', 'audio_crossover_set': 'Changed the crossover',
+    'audio_layout_apply': 'Applied the speaker layout', 'audio_biamp_crossover_set': 'Changed the bi-amp crossover',
+    'audio_preset_apply': 'Switched preset', 'audio_ab_compare': 'Swapped to the previous sound',
+    'dsp_eq_set': 'Applied EQ filters', 'dsp_filters_apply': 'Applied EQ filters', 'dsp_revert': 'Reverted DSP',
+    'dsp_snapshot_save': 'Saved a DSP snapshot', 'dsp_snapshot_restore': 'Restored a DSP snapshot',
+    'dsp_snapshot_delete': 'Deleted a DSP snapshot', 'room_create': 'Created a room', 'room_update': 'Updated a room',
+    'room_archive': 'Archived a room', 'room_annotate': 'Updated a room map', 'room_confirm': 'Confirmed a room map',
+    'listening_profile_create': 'Created a listening profile', 'listening_profile_update': 'Updated a listening profile',
+    'listening_profile_activate': 'Applied room correction', 'measurement_start': 'Played a measurement signal',
+    'speaker_identify': 'Played a speaker test tone', 'measurement_abort': 'Stopped the measurement signal',
+    'measurement_import': 'Imported a measurement', 'calibration_start': 'Started a calibration session',
+    'calibration_apply': 'Applied room correction', 'room_correction_propose': 'Computed a room correction',
+    'room_correction_apply': 'Applied room correction', 'recovery_run': 'Restarted the audio stack',
+    'setup_configure': 'Changed the setup names',
+}
+MAX_TARGET_CHARS, MAX_CHANGE_ERROR_CHARS = 80, 200
+
+
+def is_mutating(name, arguments=None, registry=REGISTRY):
+    """Whether a tool call can change something: every access level except read. Unknown tools cannot."""
+    try:
+        spec = registry.get(name)
+    except CapabilityError:
+        return False
+    # The one tool that both reads and changes, by its argument.
+    if spec.name == 'audio_ab_compare' and isinstance(arguments, dict) and arguments.get('action') == 'status':
+        return False
+    return spec.access_level != READ
+
+
+def _label(name, arguments):
+    if name == 'audio_speaker_align_set':
+        fields = {field for change in arguments['speakers'].values() for field in change}
+        if len(fields) == 1:
+            return 'Adjusted speaker ' + ('trim' if fields == {'trim_db'} else 'delay')
+    return LABELS.get(name) or name.replace('_', ' ').capitalize()
+
+
+def _speaker_names(names):
+    return ', '.join('left and right' if name == 'mains' else name.replace('_', ' ') for name in names).capitalize()
+
+
+def _target(name, arguments, result):
+    """What a call acted on, in plain words, or None. The caller handles unexpected shapes."""
+    if name == 'audio_volume_set':
+        return f"{arguments['level']}%"
+    if name == 'audio_mute_set':
+        return 'Muted' if arguments['muted'] else 'Unmuted'
+    if name == 'audio_sub_trim_set':
+        return f"Subwoofer, {arguments['trim_db']:g} dB"
+    if name == 'audio_speaker_align_set':
+        return _speaker_names(arguments['speakers'])
+    if name in ('audio_crossover_set', 'audio_biamp_crossover_set'):
+        words = {'frequency_hz': '', 'mains_highpass_hz': 'mains ', 'sub_lowpass_hz': 'subwoofer ',
+                 'tweeter_highpass_hz': 'tweeters ', 'woofer_lowpass_hz': 'woofers '}
+        text = ', '.join(f'{word}{arguments[key]:g} Hz' for key, word in words.items() if key in arguments)
+        return text[:1].upper() + text[1:]
+    if name == 'audio_layout_apply':
+        return result.get('layout')
+    if name == 'audio_preset_apply':
+        preset = listening_presets.get(arguments['preset'])
+        return preset['name'] if preset else 'Saved profile ' + arguments['preset'][:8]
+    if name == 'dsp_eq_set':
+        return _speaker_names([arguments['channel']])
+    if name == 'dsp_filters_apply':
+        return _speaker_names(arguments)
+    if name == 'playback_sleep_timer_set':
+        return f"{arguments['minutes']} minutes" if arguments['minutes'] else 'Off'
+    if name in ('measurement_start', 'speaker_identify'):
+        return _speaker_names([arguments['channel' if name == 'measurement_start' else 'speaker']])
+    if name == 'setup_configure':
+        return ', '.join(arguments[key] for key in ('display_name', 'spotify_name') if key in arguments)
+    for source, key in ((arguments, 'name'), (result.get('snapshot'), 'name'), (result, 'name'),
+                        (arguments, 'filename'), (arguments, 'source')):
+        if isinstance(source, dict) and isinstance(source.get(key), str):
+            return source[key]
+    return None
+
+
+def describe_change(name, arguments, envelope, duration_ms):
+    """One ``changes_made`` entry for a mutating call. ``envelope``: the redacted result.
+
+    ``changed`` is False when the tool did nothing: it failed, or the setting was already in place.
+    """
+    ok, arguments = envelope['ok'] is True, arguments if isinstance(arguments, dict) else {}
+    result = envelope.get('result') if isinstance(envelope.get('result'), dict) else {}
+    error = envelope.get('error') if isinstance(envelope.get('error'), dict) else {}
+    try:
+        label = _label(name, arguments)
+    except (AttributeError, KeyError, TypeError, ValueError):  # refused arguments can have any shape
+        label = LABELS[name]
+    try:
+        target = _target(name, arguments, result)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        target = None
+    # The arguments come from the model, so they get the same cleaning as a result.
+    target = plain_text(redact(target), MAX_TARGET_CHARS) if isinstance(target, str) else None
+    changed = ok and result.get('changed') is not False
+    revertible = changed and name != 'dsp_revert' and REGISTRY.get(name).access_level == TUNE
+    revision = None
+    for source in (result, result.get('transaction'), result.get('runtime')):
+        source = source if isinstance(source, dict) else {}
+        # The correction tools nest it: {transaction: {accepted_revision}, runtime: {revision}}.
+        nested = source.get('transaction') if isinstance(source.get('transaction'), dict) else {}
+        for value in (source.get('revision'), source.get('accepted_revision'), nested.get('accepted_revision')):
+            if revision is None and type(value) is int:
+                revision = value
+    message = error.get('message') if isinstance(error.get('message'), str) else 'The tool failed'
+    return {'tool': name, 'label': label, 'target': target or None, 'status': 'ok' if ok else 'error',
+            'error': None if ok else plain_text(message, MAX_CHANGE_ERROR_CHARS), 'changed': changed,
+            'duration_ms': duration_ms, 'revert_available': revertible,
+            'revert_action': 'dsp_revert' if revertible else None,
+            'dsp_revision': revision if changed and REGISTRY.get(name).access_level == TUNE else None}
+
+
+def settle_reverts(changes):
+    """dsp_revert goes back one step only, so at most the last DSP change of a turn can offer it."""
+    last = next((c for c in reversed(changes) if c['changed'] and (c['revert_available'] or c['tool'] == 'dsp_revert')), None)
+    for change in changes:
+        if change is not last:
+            change.update(revert_available=False, revert_action=None)
+    return changes
+
+
+def summarize_changes(changes):
+    """The turn as a whole. ``dsp_revision`` is the configuration that dsp_revert would leave."""
+    offered = next((c for c in changes if c['revert_available']), None)
+    return {'mutating_calls': len(changes), 'failed': sum(c['status'] == 'error' for c in changes),
+            'dsp_changes': sum(c['dsp_revision'] is not None or c['revert_available'] for c in changes),
+            'dsp_revert_available': offered is not None,
+            'revert_action': 'dsp_revert' if offered else None,
+            'dsp_revision': offered['dsp_revision'] if offered else None}
+
+
+def plain_text(value, limit):
+    """One line without control, invisible or surrogate characters, cut to ``limit``."""
+    kept = ''.join(' ' if c.isspace() else c for c in value
+                   if c.isspace() or unicodedata.category(c) not in ('Cc', 'Cf', 'Cs'))
+    text = ' '.join(kept.split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
+
+
 # ---- tool loop -----------------------------------------------------------------------------
 def _summary(arguments):
     text = ', '.join(f'{k}={json.dumps(v, ensure_ascii=False)}' for k, v in arguments.items())
@@ -731,6 +884,7 @@ class ToolLoop:
         self.provider, self.execute, self.run_state, self.max_turns = provider, execute, run, max_turns
         self.allowed = {spec.name for spec in registry.select('agent')}
         self.trace, self.usage = [], {'input_tokens': 0, 'output_tokens': 0}
+        self.changes = []  # one entry per mutating call of this run
         self.repeats = dict.fromkeys(REPEAT_LIMITED, 0)
 
     def __call__(self, items):
@@ -759,6 +913,14 @@ class ToolLoop:
                 raise
             raise AgentFailure('service_unavailable', 'The agent run could not complete',
                                ['Read the current state, then try again']) from None
+        finally:  # a run that failed or was cancelled may have changed something too
+            self._attach(items[start:])
+
+    def _attach(self, turn):
+        """Put the changes on the last assistant item of the turn. Providers never see these keys."""
+        item = next((item for item in reversed(turn) if item['role'] == 'assistant'), None)
+        if self.changes and item is not None:
+            item.update(changes_made=self.changes, change_summary=summarize_changes(self.changes))
 
     def _answer(self, items, reply):
         if not reply.text.strip():
@@ -808,7 +970,7 @@ class ToolLoop:
         items.append({'role': 'tool', 'tool_call_id': call.id, 'name': _string(call.name), 'ok': ok, 'content': text})
 
     def _tool(self, call):
-        run, name = self.run_state, _string(call.name)
+        run, name, started = self.run_state, _string(call.name), time.monotonic()
         run.emit('tool_call', id=call.id, name=name, summary=_summary(call.arguments or {}))
         if run.cancel.is_set():
             envelope = _refusal('cancelled', 'The user cancelled the run; this tool did not run')
@@ -841,7 +1003,12 @@ class ToolLoop:
                                                        'have acted; read the current state before trying again')
         error = envelope.get('error') if isinstance(envelope.get('error'), dict) else {}
         entry = {'id': call.id, 'name': name, 'ok': envelope['ok'] is True,
-                 'error': {'code': error.get('code'), 'message': error.get('message')} if error else None}
+                 'error': {'code': error.get('code'), 'message': error.get('message')} if error else None,
+                 'duration_ms': max(0, round((time.monotonic() - started) * 1000)),
+                 'mutating': name in self.allowed and is_mutating(name, call.arguments)}
         self.trace.append(entry)
+        if entry['mutating']:
+            self.changes.append(describe_change(name, call.arguments, envelope, entry['duration_ms']))
+            settle_reverts(self.changes)
         run.emit('tool_result', **entry)
         return envelope

@@ -523,7 +523,9 @@ class Tools(Case):
         record = self.reply('Turn the correction off', events=events)
         self.assertIn('audio.config.apply_direct', self.worker.calls)
         self.assertNotIn('correction', self.worker.configuration)
-        self.assertEqual(record['runs'][0]['tool_calls'], [{'id': 't1', 'name': 'audio_preset_apply', 'ok': True, 'error': None}])
+        trace = record['runs'][0]['tool_calls']
+        self.assertGreaterEqual(trace[0].pop('duration_ms'), 0)
+        self.assertEqual(trace, [{'id': 't1', 'name': 'audio_preset_apply', 'ok': True, 'error': None, 'mutating': True}])
         self.assertIn({'type': 'tool_call', 'id': 't1', 'name': 'audio_preset_apply', 'summary': 'preset="flat"'}, events)
 
     def test_agent_sets_the_volume_in_music_assistant(self):
@@ -741,7 +743,8 @@ class Stream(Case):
         start = events[0][1]
         self.assertEqual((start['provider'], start['model'], start['version']), ('anthropic', 'claude-opus-5-6', 2))
         self.assertEqual(events[3][1], {'id': 't1', 'name': 'room_list', 'summary': ''})
-        self.assertEqual(events[4][1], {'id': 't1', 'name': 'room_list', 'ok': True, 'error': None})
+        self.assertGreaterEqual(events[4][1].pop('duration_ms'), 0)
+        self.assertEqual(events[4][1], {'id': 't1', 'name': 'room_list', 'ok': True, 'error': None, 'mutating': False})
         self.assertEqual(''.join(d['text'] for n, d in events if n == 'delta'), 'Let me look.No\nrooms.')
         self.assertEqual(events[-1][1]['session'], self.ok('agent.session.get', {'id': start['session_id']}))
 

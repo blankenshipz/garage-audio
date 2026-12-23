@@ -55,6 +55,7 @@ TESTS = (
     'unified_mcp.py',
     'dsp_snapshot_names.py',
     'agent_harness.py',
+    'agent_sessions_audit.py',
     'agent_runtime.py',
     'agent_tool_call_hygiene.py',
     'measurement_stimulus.py',

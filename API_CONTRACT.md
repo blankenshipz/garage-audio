@@ -21,8 +21,14 @@ alone cannot supply response measurements, exact geometry or delay corrections.
 `agent.status`, `agent.config.*`, `agent.session.*`, `agent.run`, `agent.cancel` and
 `agent_ask` run the on-platform agent when a provider is configured; otherwise a run answers
 `agent_not_configured`. `POST /api/chat/stream` is `agent.run` as server-sent events for an
-operator session. `agent.session.delete {id,expected_version}` needs an operator session and
-returns `{deleted:true,id}`, or `not_found` / `agent_busy` / `version_conflict`. See
+operator session. These need an operator session too:
+`agent.session.rename {id,expected_version,title}` and `agent.session.clear {id,expected_version}` return the
+conversation, `agent.session.delete {id,expected_version}` returns `{deleted:true,id}`, and
+`agent.session.export {id}` returns the redacted transcript and tool log. Errors: `not_found`,
+`version_conflict` (not export), `agent_busy` (clear, delete), `export_unavailable` (export).
+`agent.session.list` entries add `title`, `message_count`, `last_activity` and `mutating_tool_call_count`.
+The last assistant message of a turn with mutating calls has `changes_made` and `change_summary`; the `done`
+and `error` events always have both. See
 [the on-platform agent](docs/agent-sdk.md) for schemas and events. MCP uses
 `garage_operation`, never a separate runner. Unknown key/enable fields fail validation.
 

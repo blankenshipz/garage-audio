@@ -411,10 +411,29 @@ Chat talks to the [on-platform agent](agent-sdk.md).
   When a [limit](agent-sdk.md#budget) is used up, the line says until when the agent is paused, in your
   local time. The other controls still work. The line is hidden when no provider is set or the server
   reports no budget.
-- **Delete conversation**, next to the list of saved conversations, asks first and then removes the open
-  conversation from the server. This cannot be undone; changes the agent made stay in place. The button
-  needs an operator session and is off while the agent is working. If the server refuses, or
-  does not support deletion yet, Chat shows the error and keeps the conversation.
+- **Saved conversation** lists every conversation with its title, number of messages, last activity and the
+  number of *change calls*: tool calls that can change something, failed ones included. The line below shows the
+  same for the open conversation. **New conversation** starts another one; the earlier ones stay.
+- **Rename** asks for a title of up to 120 characters. Without one, the title is your first message.
+- **Export JSON** downloads the transcript and the log of all tool calls. Recognized credentials are redacted,
+  but your messages and room names are in it, so check the file before you share it
+  ([contents](agent-sdk.md#export)).
+- **Clear history** asks first, then removes the messages and the tool log but keeps the conversation.
+- **Delete conversation** asks first and then removes the open conversation from the server. Neither can be
+  undone, and changes the agent made stay in place.
+- These four buttons need an operator session: a view-only session does not show them. They are off while the
+  agent is working. If the server refuses, Chat shows the error and keeps the conversation. After
+  "Agent session changed", press **Reload conversation** and try again.
+
+**Changes made.** Under a reply, a card lists every change call of that turn: what it did, to what, whether
+it worked and how long it took. It also appears when a run failed or was cancelled. A turn that only read
+something has no card.
+
+**Undo DSP change** appears on the last reply that changed the DSP settings, for example the EQ or a preset. One
+click goes back one step and stops playback; press Play to hear the result. Before it acts, Chat checks that
+nothing else has changed the DSP settings since. If something has, it undoes nothing and says so. The button
+then disappears, as it does after a successful undo. A view-only session shows the card without the button.
+Volume, playback and room changes have no undo button.
 
 ### Other controls
 

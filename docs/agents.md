@@ -307,6 +307,19 @@ it. Through `garage_operation`, `agent_ask` hands a request to that agent, and `
 the other `agent.*` operations gives access to saved conversations. `agent.status` says whether
 it is ready and what is missing. No operation accepts or returns a key.
 
+- `agent.session.list` shows the title, `message_count`, `last_activity` and `mutating_tool_call_count` of
+  each conversation. `agent.session.rename`, `.clear` and `.delete` need `expected_version` from a fresh
+  read; clear and delete cannot be undone, so ask the user first.
+- `agent.session.export` returns the transcript and the tool log as JSON. Recognized credentials are redacted; the
+  rest is still private.
+- After a turn that called a tool that can change something, the last assistant message and the `done` or
+  `error` event list the calls in `changes_made`, with a label, target, status and duration, and sum them up in
+  `change_summary`. When `change_summary.dsp_revert_available` is true, `dsp_revert` undoes the last DSP change
+  of that turn, as long as `dsp_status` still reports the same revision as `change_summary.dsp_revision`.
+
+Fields and errors: [managing conversations](agent-sdk.md#managing-conversations) and
+[what a turn changed](agent-sdk.md#what-a-turn-changed).
+
 ## Older dashboard operations
 
 The Docker-first candidate adds public `audio.status`, `audio.stop`, `audio.pause`
