@@ -5,12 +5,14 @@ Every subcommand is read-only except `init`, which writes candidates into one di
 writes nothing), `restore`, which writes only inside a directory it creates, `tune`, which
 keeps its session and profiles in the state directory (`tune status` writes nothing),
 `bundle`: `bundle export` writes one new file, `bundle import` and `bundle rollback` change stored
-records in the state directory after a backup (`bundle validate` and `bundle diff` write nothing), and
-`routing`, whose `add`, `remove`, `enable` and `disable` change the rule file in the state directory.
+records in the state directory after a backup (`bundle validate` and `bundle diff` write nothing),
+`routing`, whose `add`, `remove`, `enable` and `disable` change the rule file in the state directory, and
+`playbook`, whose `save` and `delete` change the playbook file in the state directory.
 Exit status: 0 on success, 1 when `doctor` finds a failed check, `init` refuses to replace a
 file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds something it could
 not redact, `status-page` cannot listen on its address, `tune` refuses a step, `bundle` refuses
-a bundle, a file or a state directory or `routing` refuses a rule, a value or a file, 2 on a usage error or an invalid value, 130 when interrupted.
+a bundle, a file or a state directory, `routing` refuses a rule, a value or a file or `playbook` refuses
+a playbook, a parameter or a file, 2 on a usage error or an invalid value, 130 when interrupted.
 """
 import argparse
 import importlib.metadata  # noqa: F401 - callers patch it through this module
@@ -254,6 +256,41 @@ def run_routing(args, host):
     return 0
 
 
+def _playbook_params(args):
+    """The --param options as an object. A malformed or repeated one is a usage error."""
+    params = {}
+    for text in args.param or ():
+        key, separator, value = text.partition('=')
+        if not separator or not key.strip():
+            args.usage_error('--param: must be KEY=VALUE')
+        if key.strip() in params:
+            args.usage_error('--param: the same key is given twice')
+        params[key.strip()] = value
+    return params
+
+
+def run_playbook(args, host):
+    from . import playbooks
+    action = args.playbook_command
+    if action == 'list' and args.category not in (None, *playbooks.CATEGORIES):
+        args.usage_error('--category: must be one of ' + ', '.join(playbooks.CATEGORIES))
+    if action == 'render':
+        args.params = _playbook_params(args)
+    state = os.path.abspath(args.state_dir or os.environ.get('GARAGE_DASHBOARD_DATA_DIR') or 'state')
+    try:
+        report = playbooks.run_action(action, state, args)
+    except (ValueError, LookupError, OSError) as error:
+        payload = playbooks.error_payload(error)
+        if args.json:
+            print(json.dumps({'ok': False, 'error': payload}, indent=2))
+        else:
+            print(f"garage-audio playbook {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
+        return 1
+    print(json.dumps(report, indent=2) if args.json else playbooks.format_report(action, report),
+          file=sys.stdout if report['ok'] or args.json else sys.stderr)
+    return 0 if report['ok'] else 1
+
+
 class RefuseToken(argparse.Action):
     """Stops at once: argparse would otherwise repeat the token in its "unrecognized arguments" message."""
 
@@ -493,6 +530,38 @@ def add_routing(commands):
         action.set_defaults(run=run_routing, routing_action=name, usage_error=action.error)
 
 
+def add_playbook(commands):
+    command = commands.add_parser(
+        'playbook', help='bounded step plans that an agent can follow', allow_abbrev=False,
+        description='Show, check and store playbooks: step plans for an agent, with typed parameters and fixed '
+                    'speaker-safety limits. `playbook render` prints the brief to give to an agent. Runs no step: plays '
+                    'nothing, sets no volume and does not change the sound configuration in use.',
+        epilog='Exit status: 0 on success, 1 if a playbook, a parameter or a file is refused or not found, 2 on a usage '
+               'error.')
+    actions = command.add_subparsers(dest='playbook_command', required=True, metavar='ACTION')
+    for name, text in (('list', 'show the built-in and custom playbooks; writes nothing'),
+                       ('show', 'show one playbook with its parameters and steps; writes nothing'),
+                       ('render', 'print the brief for an agent, with the parameters filled in; writes nothing'),
+                       ('validate', 'check a playbook file; needs no state directory and writes nothing'),
+                       ('save', 'store a custom playbook, replacing one with the same id'),
+                       ('delete', 'delete a custom playbook')):
+        action = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False)
+        action.add_argument('--state-dir', metavar='DIR', help='directory with the custom playbooks '
+                            '(default: GARAGE_DASHBOARD_DATA_DIR, otherwise ./state)')
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal')
+        if name == 'list':
+            action.add_argument('--category', metavar='CATEGORY', help='setup, listening, acoustics, safety, '
+                                'maintenance or fleet (default: all)')
+        elif name in ('validate', 'save'):
+            action.add_argument('file', metavar='FILE', help='JSON file with one playbook')
+        else:
+            action.add_argument('playbook_id', metavar='ID', help='id of the playbook')
+        if name == 'render':
+            action.add_argument('--param', metavar='KEY=VALUE', action='append',
+                                help='value of a parameter; can be repeated (default: the defaults of the playbook)')
+        action.set_defaults(run=run_playbook, usage_error=action.error)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -550,6 +619,7 @@ def build_parser():
     add_tune(commands)
     add_bundle(commands)
     add_routing(commands)
+    add_playbook(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')
