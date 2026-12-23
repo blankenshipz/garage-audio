@@ -2,18 +2,23 @@
 
 Synthetic only: a fake device worker (tests/fixtures/ops_mcp/fakes.py:FakeWorker) stands behind the
 worker client, a fake HTTP opener behind ``WorkerClient``, and a simulated room replaces the
-microphone. Nothing here opens a socket, a sound device or a real approvals directory.
+microphone. ``WorkerReplies`` serves scripted replies on a Unix socket in a temporary directory. Nothing
+here opens a network socket, a sound device or a real approvals directory.
 """
 import copy
 import importlib.util
 import io
 import json
 import os
+import random
+import socket
+import tempfile
 import threading
 import time
 import unittest
 import urllib.error
 from pathlib import Path
+from unittest.mock import patch
 
 from garage_audio import audio_config, audio_measure, audio_public, measurement_stimulus
 from garage_audio.ops_mcp import approval, clients, dsp, measure, measure_io, room, tools
@@ -228,6 +233,110 @@ class RejectionReasons(unittest.TestCase):
         failure = audio_public.AudioFailure('audio_operation_rejected', 'm', 'approval_required')
         self.assertEqual((failure.code, failure.reason), ('audio_operation_rejected', 'approval_required'))
         self.assertIsNone(audio_public.AudioFailure('audio_unavailable', 'm').reason)
+
+
+class WorkerReplies(unittest.TestCase):
+    """``audio_public.request`` against a real Unix socket: any bad reply is an AudioFailure."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='ga-')      # a socket path has at most 103 bytes
+        self.addCleanup(directory.cleanup)
+        path = os.path.join(directory.name, 's')
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(self.listener.close)
+        self.listener.bind(path)
+        self.listener.listen(1)
+        self.listener.settimeout(5)
+        for patcher in (patch.dict(os.environ, {'GARAGE_AUDIO_CONTROL_SOCKET': path}),
+                        patch.object(audio_public.struct, 'unpack', return_value=(1, 1002, 1002))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def exchange(self, reply, operation='audio.config.get', arguments=None):
+        """Send one request to a server that answers ``reply``; returns the frame the server got."""
+        self.frame = None
+
+        def serve():
+            connection, _ = self.listener.accept()
+            with connection:
+                connection.settimeout(5)
+                data = b''
+                while not data.endswith(b'\n'):
+                    part = connection.recv(4096)
+                    if not part:                                   # the client closed without a whole frame
+                        break
+                    data += part
+                self.frame = data
+                if data.endswith(b'\n'):
+                    connection.sendall(reply)
+
+        server = threading.Thread(target=serve, daemon=True)
+        server.start()
+        try:
+            return audio_public.request(operation, arguments)
+        finally:
+            server.join(10)
+            self.assertFalse(server.is_alive())
+
+    def fails(self, reply, code='audio_unavailable', **request):
+        with self.assertRaises(audio_public.AudioFailure) as caught:
+            self.exchange(reply, **request)
+        self.assertEqual((caught.exception.code, caught.exception.reason), (code, None))
+        return caught.exception
+
+    def test_deeply_nested_reply_is_unavailable(self):
+        failure = self.fails(b'[' * 16000 + b'\n')
+        self.assertNotIn('[', failure.message)
+
+    def test_non_finite_numbers_are_unavailable(self):
+        for number in ('1e999', '-1e999', 'NaN', 'Infinity', '-Infinity'):
+            with self.subTest(number=number):
+                failure = self.fails(b'{"ok":true,"result":{"x":%s}}\n' % number.encode())
+                self.assertNotIn(number, failure.message)
+
+    def test_finite_numbers_are_returned_unchanged(self):
+        self.assertEqual(self.exchange(b'{"ok":true,"result":{"x":1.5}}\n'), {'x': 1.5})
+        self.assertEqual(json.loads(self.frame), {'operation': 'audio.config.get', 'arguments': {}})
+
+    def test_non_finite_arguments_are_never_sent(self):
+        for number in (float('nan'), float('inf'), float('-inf')):
+            with self.subTest(number=number):
+                self.fails(b'{"ok":true,"result":{}}\n', arguments={'x': number})
+                self.assertEqual(self.frame, b'')
+
+    def test_unknown_refusal_text_stays_private(self):
+        failure = self.fails(b'{"ok":false,"error":"synthetic private detail"}\n', 'audio_operation_rejected')
+        self.assertNotIn('synthetic', failure.message)
+
+    def test_mutated_replies_give_a_result_or_an_audio_failure(self):
+        valid = [
+            ('audio.status', {'ok': True, 'result': {
+                'state': 'playing', 'device_mode': 'file', 'device_open': True, 'physical_verified': False,
+                'headroom_db': -12.5, 'outputs': [1, 2], 'owned_children': [7],
+                'signal': {'age_seconds': 0.5, 'clipped_samples': 0, 'peak_dbfs': [-9.5], 'rms_dbfs': [-20.5]}}}),
+            ('audio.config.get', {'ok': True, 'result': {'revision': 3, 'gain': -1.5, 'names': ['a', None]}}),
+            ('audio.measure.status', {'ok': True, 'result': {
+                'state': 'complete', 'run_id': 'ab' * 16, 'reason': None, 'clipped': False}}),
+            ('audio.config.get', {'ok': False, 'error': 'human approval required'}),
+        ]
+        valid = [(operation, json.dumps(reply).encode() + b'\n') for operation, reply in valid]
+        for operation, reply in valid[:3]:
+            self.assertIsInstance(self.exchange(reply, operation), dict)
+        tokens = (b'1e999', b'-1e999', b'NaN', b'null', b'true', b'{}', b'[]', b'""', b'"', b',', b'\n', b'\xff',
+                  b'\\ud800', b'9' * 5000, b'[' * 12000, b'{"a":' * 3000)
+        rng = random.Random(13)
+        for number in range(300):
+            operation, reply = rng.choice(valid)
+            for _ in range(rng.randint(1, 3)):
+                start = rng.randrange(len(reply) + 1)
+                end = min(len(reply), start + rng.choice((0, 1, 1, 4)))
+                reply = reply[:start] + rng.choice((b'', bytes([rng.randrange(256)]), rng.choice(tokens))) + reply[end:]
+            with self.subTest(number=number, operation=operation, reply=reply[:200]):
+                try:
+                    result = self.exchange(reply, operation)
+                except audio_public.AudioFailure:
+                    continue
+                self.assertIsInstance(result, dict)
 
 
 class WorkerConfig(unittest.TestCase):
