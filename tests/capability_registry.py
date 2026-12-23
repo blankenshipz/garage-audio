@@ -18,7 +18,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from garage_audio import audio_container, audio_public, audio_tuning, calibration_lifecycle, control_bridge, measurement
-from garage_audio.audio_config import DEFAULT, EQ_LIMITS, Configurations, compile_graph, routed_outputs, validate_spec
+from garage_audio.audio_config import (BIAMP_CROSSOVER_LIMITS, DEFAULT, EQ_LIMITS, Configurations, compile_graph,
+                                       routed_outputs, validate_spec)
 from garage_audio.audio_device import LIMITER
 from garage_audio.audio_measure import DIRECT_START
 from garage_audio.capability_registry import (BOUNDS, BRIDGE, CATEGORIES, DELEGATE, OPERATION, PLAY_CAP_SECONDS, READ,
@@ -43,7 +44,7 @@ REQUIRED = {
         playback_sleep_timer_get''',
     'live_audio': '''audio_volume_get audio_volume_set audio_mute_set audio_sub_trim_set audio_crossover_set
         audio_preset_apply audio_ab_compare dsp_status dsp_eq_set dsp_filters_apply dsp_revert audio_speaker_align_set
-        dsp_snapshot_list dsp_snapshot_save dsp_snapshot_restore dsp_snapshot_delete''',
+        audio_layout_apply audio_biamp_crossover_set dsp_snapshot_list dsp_snapshot_save dsp_snapshot_restore dsp_snapshot_delete''',
     'rooms': '''room_list room_get room_create room_update room_archive room_annotate room_confirm
         listening_profile_list listening_profile_get listening_profile_create listening_profile_update
         listening_profile_guide listening_profile_activate''',
@@ -151,6 +152,7 @@ class Registry(unittest.TestCase):
         self.assertEqual(BOUNDS['measurement_dbfs'][1], -12)
         self.assertEqual(BOUNDS['sleep_minutes'], (0, 240))
         self.assertEqual(BOUNDS['eq_freq_hz'], EQ_LIMITS['freq'])
+        self.assertEqual({k: BOUNDS[k] for k in BIAMP_CROSSOVER_LIMITS}, BIAMP_CROSSOVER_LIMITS)
         for spec in REGISTRY:  # no tool takes a play time, a limiter setting or an MA player
             self.assertFalse({'max_play', 'hours', 'deadline', 'limiter_db', 'player_id'} & set(spec.input_schema['properties']))
 

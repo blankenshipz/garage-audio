@@ -14,7 +14,8 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 
-from .audio_config import ALIGNMENT_LIMITS, CROSSOVER_LIMITS, EQ_LIMITS, LAYOUTS, SPEC
+from .audio_config import (ALIGNMENT_LIMITS, BIAMP_CROSSOVER_LIMITS, CROSSOVER_LIMITS, CROSSOVER_TYPES, EQ_LIMITS,
+                           LAYOUTS, SPEC, SUB_FEEDS)
 from .audio_container import MAX_PLAY
 from .audio_tuning import MEASUREMENT_HARD_CAP_DBFS, MEASUREMENT_MIN_DBFS
 from .ops_mcp.errors import OpsError
@@ -33,6 +34,8 @@ BOUNDS = {
     'crossover_hz': (_CROSSOVER['minimum'], _CROSSOVER['maximum']),
     'mains_highpass_hz': CROSSOVER_LIMITS['mains_highpass_hz'],
     'sub_lowpass_hz': CROSSOVER_LIMITS['sub_lowpass_hz'],
+    'tweeter_highpass_hz': BIAMP_CROSSOVER_LIMITS['tweeter_highpass_hz'],
+    'woofer_lowpass_hz': BIAMP_CROSSOVER_LIMITS['woofer_lowpass_hz'],
     'eq_gain_db': EQ_LIMITS['gain'],
     'eq_q': EQ_LIMITS['q'],
     'eq_freq_hz': EQ_LIMITS['freq'],
@@ -230,6 +233,11 @@ EQ_FILTERS = {'type': 'array', 'maxItems': EQ_LIMITS['max_filters'], 'items': ob
     'freq': _number('eq_freq_hz'), 'q': _number('eq_q'), 'gain': _number('eq_gain_db')}, ('freq', 'q', 'gain'))}
 # Channel names, then every speaker role of every layout. Which of them exist depends on the active layout.
 SPEAKERS = tuple(dict.fromkeys((*CHANNELS, *(role for roles in LAYOUTS.values() for role in roles))))
+# Bi-amp corners. Numbers only, so that no argument can ask for a tweeter without a high-pass.
+BIAMP_CROSSOVER = {'tweeter_highpass_hz': _number('tweeter_highpass_hz'),
+                   'woofer_lowpass_hz': _number('woofer_lowpass_hz'),
+                   'crossover_type': {'type': 'string', 'enum': list(CROSSOVER_TYPES)}}
+_HEADROOM = SPEC['properties']['headroom_db']
 ANNOTATIONS = {'type': 'array', 'maxItems': 32, 'items': obj({
     'id': ID, 'kind': {'type': 'string', 'enum': ['speaker', 'listening-area', 'fit', 'verify']},
     'label': _text(80), 'x': _range(0, 1), 'y': _range(0, 1), 'mic_height_m': _range(.1, 3),
@@ -269,6 +277,10 @@ def _span(bound, unit):
 EQ_NOTE = (f"Cut-only: gain {_span('eq_gain_db', 'dB')}, Q {_span('eq_q', '').strip()}, {_span('eq_freq_hz', 'Hz')} "
            f"(sub up to {EQ_LIMITS['sub_freq_max']} Hz), at most {EQ_LIMITS['max_filters']} filters per channel. "
            'The protection limiter always stays on. ')
+
+
+TWEETER_NOTE = (f"Tweeter high-pass {_span('tweeter_highpass_hz', 'Hz')}, never below the floor in the owner's protection "
+                'policy: too low a corner can destroy a tweeter, so use the lowest crossover its maker allows, or higher. ')
 
 
 def _spec(category, access, name, description, schema=None, handler=None, safety='', aliases=()):
@@ -366,6 +378,22 @@ def _build():
                   'sub_lowpass_hz': _number('sub_lowpass_hz')}, minProperties=1),
              safety=f"Shared corner and mains high-pass {_span('crossover_hz', 'Hz')}, sub low-pass "
              f"{_span('sub_lowpass_hz', 'Hz')}. {APPLY_NOTE}"),
+        live(TUNE, 'audio_layout_apply', 'First-time speaker setup: make the speaker layout of the owner device policy '
+             '(2.0, 2.1, 2.2 or bi-amp; policy_layout in dsp_status) the active configuration. Layout and outputs come '
+             'from that policy and cannot be given. bi-amp: tweeter_highpass_hz is required and has no default, so ask '
+             'the user for it; woofer_lowpass_hz (default: the same corner) and crossover_type (default LR4) are '
+             'optional. 2.1 and 2.2: crossover_hz (default 80); 2.2 also sub_feed: mono (default) or stereo, one side '
+             'per subwoofer. headroom_db stays as it is when not given. Delays, trims and EQ are kept only when layout '
+             'and outputs stay the same.',
+             obj({**BIAMP_CROSSOVER, 'crossover_hz': _number('crossover_hz'),
+                  'sub_feed': {'type': 'string', 'enum': list(SUB_FEEDS)},
+                  'headroom_db': _range(_HEADROOM['minimum'], _HEADROOM['maximum'])}),
+             safety=f"{TWEETER_NOTE}Headroom {_HEADROOM['minimum']:g} to {_HEADROOM['maximum']:g} dB. The protection "
+             f'limiter always stays on. {APPLY_NOTE}'),
+        live(TUNE, 'audio_biamp_crossover_set', 'Set the crossover between tweeters and woofers of an active bi-amp '
+             'layout. Everything not given stays as it is. The result says whether the tweeter high-pass was lowered.',
+             obj(BIAMP_CROSSOVER, minProperties=1),
+             safety=f"{TWEETER_NOTE}Woofer low-pass {_span('woofer_lowpass_hz', 'Hz')}. {APPLY_NOTE}"),
         live(READ, 'audio_preset_list', 'Presets that audio_preset_apply accepts: the built-in listening presets '
              '(kind builtin, with their filters) and the saved profiles (kind saved).'),
         live(TUNE, 'audio_preset_apply', 'Apply any preset id from audio_preset_list. A built-in listening preset '
