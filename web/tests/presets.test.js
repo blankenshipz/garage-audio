@@ -150,3 +150,27 @@ test('locking forgets a read error, so it cannot show again after the next unloc
 test('the module writes text only and keeps no browser state',()=>{
   assert.doesNotMatch(readFileSync(new URL('../presets.js',import.meta.url),'utf8'),/innerHTML|insertAdjacentHTML|localStorage|sessionStorage/);
 });
+test('a failed read is repeated on the next poll, one at a time, until it succeeds',async()=>{
+  for(const failing of ['dsp_status','audio_preset_list']){
+    const {view,calls}=await panel(status({})),healthy=view.api,poll=()=>view.setState({revision:2,trial:null});
+    const reads=()=>calls.filter(([operation])=>operation==='dsp_status').length,start=reads();
+    const busy=()=>{throw new ApiError({message:'Audio worker busy.'},409);};
+    const failWith=fail=>({operation:async operation=>{const reply=await healthy.operation(operation);return operation===failing?fail():reply;}});
+    view.api=failWith(busy);await poll();assert.equal(reads(),start+1);assert.match(view.feedback.textContent,/busy/);
+    await settle();assert.equal(reads(),start+1);  // only a poll repeats it
+    let release;view.api=failWith(()=>new Promise((_,reject)=>{release=reject;}));
+    const hanging=poll();await settle();assert.equal(reads(),start+2);
+    poll();poll();await settle();assert.equal(reads(),start+2);  // no second read beside the hanging one
+    release(new ApiError({message:'Audio worker busy.'},409));await hanging;assert.equal(reads(),start+2);
+    view.api=healthy;await poll();assert.equal(reads(),start+3);
+    assert.equal(view.feedback.textContent,'');assert.equal(view.pill.textContent,'Reference / Flat');assert.ok(view.row.children.every(el=>!el.disabled));
+    await poll();await poll();assert.equal(reads(),start+3);
+    // Locking during a hanging retry forgets it: its late failure asks for nothing after the next unlock.
+    view.api=failWith(busy);await view.setState({revision:3,trial:null});
+    view.api=failWith(()=>new Promise((_,reject)=>{release=reject;}));const old=view.setState({revision:3,trial:null});await settle();
+    view.setAccess({authenticated:false,canMutate:false});assert.deepEqual([view.reading,view.retry],[false,false]);
+    view.api=healthy;view.setAccess({authenticated:true,canMutate:true});await settle();await poll();const after=reads();
+    release(new ApiError({message:'Audio worker busy.'},409));await old;await poll();
+    assert.equal(reads(),after);assert.equal(view.feedback.textContent,'');
+  }
+});

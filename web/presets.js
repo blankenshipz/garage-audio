@@ -77,7 +77,7 @@ export class TonePanel {
     this.viewer=node('div');this.viewerText=node('p');const unlock=node('p',VIEWER_NOTE);unlock.className='hint';this.viewer.append(this.viewerText,unlock);
     host.append(heading,this.controls,this.viewer);this.render();
   }
-  reset(){this.state=null;this.dsp=null;this.presets=[];this.selected=null;this.confirming=null;this.phase='idle';this.seen=null;this.message='';this.readError='';this.tableKey=null;this.generation=(this.generation||0)+1;}
+  reset(){this.state=null;this.dsp=null;this.presets=[];this.selected=null;this.confirming=null;this.phase='idle';this.seen=null;this.reading=false;this.retry=false;this.message='';this.readError='';this.tableKey=null;this.generation=(this.generation||0)+1;}
   setAccess({authenticated,canMutate}){
     const operator=authenticated&&canMutate===true;
     if(authenticated===this.authenticated&&operator===this.operator)return;
@@ -86,17 +86,19 @@ export class TonePanel {
   }
   // Every audio.config.get result the page reads. A new revision or trial, also one made by an agent
   // or another browser, means the named sounds must be read again.
+  // So does a failed read: the next poll repeats it, but never beside one that is still running.
   setState(state){
     this.state=state;
     if(!this.operator){this.render();return;}
     const seen=state?JSON.stringify([state.revision,state.trial?.proposal_id??null]):null;
-    if(seen===null||seen===this.seen||this.phase!=='idle')return;
+    if(seen===null||this.phase!=='idle'||(seen===this.seen&&(!this.retry||this.reading)))return;
     this.seen=seen;return this.refresh();
   }
   async refresh(){
-    const generation=this.generation,read=this.read=(this.read||0)+1;
+    const generation=this.generation,read=this.read=(this.read||0)+1;this.reading=true;
     const [status,list]=await Promise.allSettled([this.api.operation('dsp_status'),this.api.operation('audio_preset_list')]);
     if(generation!==this.generation||read!==this.read)return;
+    this.reading=false;this.retry=[status,list].some(result=>result.status==='rejected');
     if([status,list].some(result=>result.reason?.status===401)){await this.onUnauthorized();return;}
     this.dsp=status.status==='fulfilled'?status.value:null;
     if(list.status==='fulfilled')this.presets=Array.isArray(list.value?.presets)?list.value.presets:[];
