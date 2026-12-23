@@ -228,6 +228,25 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - The card needs an unlocked session. The Stop buttons are unchanged and do not depend on it.
 - Tested with fakes only; not run on real hardware.
 
+### Fixed: stored names and notes are marked as untrusted for the agent
+
+- Names and notes that someone saved earlier, or that Music Assistant or a device reports, could reach
+  the model of the on-platform agent without a label. A DSP snapshot named like an instruction was one
+  case. These results and refusals now lose control and invisible characters and are marked as
+  untrusted, as titles, room lists and log lines already were:
+  - snapshots and presets: `dsp_snapshot_list`, `dsp_snapshot_save`, `dsp_snapshot_restore`,
+    `dsp_snapshot_delete`, `audio_preset_list`
+  - calibration: `calibration_status`, `room_correction_propose`
+  - rooms and listening profiles: `room_update`, `room_archive`, `room_annotate`, `room_confirm`,
+    `listening_profile_update`, `listening_profile_guide`, `listening_profile_activate`
+  - Music Assistant: `playback_source_switch`, `playback_group_set`, `ma_enrollment_status`
+  - system: `alsa_status`, `hardware_inspect`, `system_status`, `setup_status`
+- `health_check` is not yet marked, although it can repeat Music Assistant player names.
+- The label only informs the model. No tool, limit or approval changed, and MCP clients that call the
+  tools directly get the same results as before.
+- A new test fails when an agent tool is added without deciding whether its results need the label.
+- Tested with fakes only; not run with a real model or real hardware.
+
 ### Added: limits on how much the on-platform agent runs
 
 - The agent accepts 30 runs per hour, 200 runs per day and 2,000,000 provider tokens per day. A
