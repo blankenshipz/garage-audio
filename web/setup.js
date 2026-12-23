@@ -7,11 +7,18 @@ export class SetupPanel {
     this.el=id=>host.querySelector('#'+id);this.el('setup-refresh').onclick=()=>this.refresh();
     const spotifyHost=document.createElement('section');spotifyHost.className='card spotify-setup';spotifyHost.id='spotify-setup';host.querySelector('.section-heading').after(spotifyHost);this.spotify=new SpotifySetupPanel(api,{host:spotifyHost,onReadback:()=>this.refreshReadiness()});
     const maHost=document.createElement('section');maHost.className='card';maHost.id='ma-enrollment';spotifyHost.before(maHost);this.enrollment=new MAEnrollmentPanel(api,{host:maHost,onReadback:()=>this.refreshReadiness()});
-    this.el('setup-name-form').onsubmit=e=>{e.preventDefault();const args={display_name:new FormData(e.target).get('display_name').trim()};this.action(async()=>{await api.operation('setup.config.set',args);await this.read();this.feedback('Display name saved. No speaker or provider action.');});};
-    this.el('agent-config-form').onsubmit=e=>{e.preventDefault();const args=agentConfigArgs(new FormData(e.target));this.action(async()=>{await api.operation('agent.config.set',args);await this.read();this.feedback('Agent configuration saved.');});};operatorOnly(this.el('setup-name-form'),this.el('agent-config-form').closest('details'));this.render();
+    this.el('setup-name-form').onsubmit=e=>{e.preventDefault();const args={display_name:new FormData(e.target).get('display_name').trim()};this.action(async current=>{await api.operation('setup.config.set',args);if(!current())return;this.edited.delete('setup-name-form');await this.read();if(current())this.feedback('Display name saved. No speaker or provider action.');});};
+    // A read must not replace what is being typed; saving that form ends the edit.
+    this.edited=new Set();for(const id of ['setup-name-form','agent-config-form'])this.el(id).oninput=()=>this.edited.add(id);
+    this.el('agent-config-form').onsubmit=e=>{e.preventDefault();const args=agentConfigArgs(new FormData(e.target));this.action(async current=>{await api.operation('agent.config.set',args);if(!current())return;this.edited.delete('agent-config-form');await this.read();if(current())this.feedback('Agent configuration saved.');});};operatorOnly(this.el('setup-name-form'),this.el('agent-config-form').closest('details'));this.render();
   }
   feedback(value){this.el('setup-feedback').textContent=value;}
-   setAuthenticated(value){if(value===this.authenticated)return;this.authenticated=value;this.spotify.setAuthenticated(value);this.enrollment.setAuthenticated(value);if(value)this.refresh();else{this.el('setup-readiness').replaceChildren();this.feedback('Unlock to read setup. No readiness is assumed.');this.onStatus(null);this.render();}}
+   setAuthenticated(value){if(value===this.authenticated)return;this.authenticated=value;this.generation=(this.generation||0)+1;this.pending=false;this.edited=new Set();this.reread=false;this.spotify.setAuthenticated(value);this.enrollment.setAuthenticated(value);if(value)this.refresh();else{this.clear();this.feedback('Unlock to read setup. No readiness is assumed.');this.onStatus(null);this.render();}}
+  // What was read belongs to the session that read it.
+  clear(){
+    this.el('setup-readiness').replaceChildren();this.el('agent-config-state').textContent='';
+    for(const id of ['setup-name-form','agent-config-form'])this.el(id).reset();
+  }
   // A role change rereads setup: an operator session may continue a Spotify flow a viewer may not read.
   setAccess({authenticated,canMutate,accessMode}){
     const changed=canMutate!==this.canMutate||accessMode!==this.accessMode;this.canMutate=canMutate;this.accessMode=accessMode;
@@ -19,12 +26,19 @@ export class SetupPanel {
     if(authenticated!==this.authenticated)this.setAuthenticated(authenticated);else if(authenticated&&changed)this.refresh();
   }
    render(){this.host.querySelectorAll('button,input,select').forEach(el=>{if(!el.closest('#spotify-setup,#ma-enrollment'))el.disabled=!this.authenticated||this.pending;});}
-  async action(fn){if(!this.authenticated||this.pending)return;this.pending=true;this.render();try{await fn();}catch(e){this.feedback([e.message,...(e.requirements||[])].join(' '));this.onStatus(null);}finally{this.pending=false;this.render();}}
+  async action(fn){if(!this.authenticated||this.pending)return;const current=this.guard();this.pending=true;this.render();
+    try{await fn(current);}catch(e){if(current())this.feedback([e.message,...(e.requirements||[])].join(' '));}
+    finally{if(current()){this.pending=false;this.render();if(this.reread){this.reread=false;await this.refresh();}}}}
+  guard(){const generation=this.generation;return ()=>this.authenticated&&generation===this.generation;}
   async read(){
-    const state=await this.api.operation('setup.status');this.onStatus(state);this.renderReadiness(state);
+    const current=this.guard();let state;
+    try{state=await this.api.operation('setup.status');}catch(e){if(current())this.onStatus(null);throw e;}
+    if(!current())return;this.onStatus(state);this.renderReadiness(state);
     await this.spotify.acceptStatus(state.spotify_setup);
-    this.el('setup-name-form').elements.display_name.value=state.config?.display_name||'';
-    const config=await this.api.operation('agent.config.get');for(const name of ['provider','model','max_turns','timeout_seconds'])this.el('agent-config-form').elements[name].value=config[name];
+    // Its own late flow or error was just stored and drawn: lock it again.
+    if(!current()){if(!this.authenticated)this.spotify.setAuthenticated(false);return;}
+    if(!this.edited?.has('setup-name-form'))this.el('setup-name-form').elements.display_name.value=state.config?.display_name||'';
+    const config=await this.api.operation('agent.config.get');if(!current())return;if(!this.edited?.has('agent-config-form'))for(const name of ['provider','model','max_turns','timeout_seconds'])this.el('agent-config-form').elements[name].value=config[name];
     this.el('agent-config-state').textContent=agentStatusText(state.agent)+(config.set_by_environment?.length?` Set on the server: ${[...new Set(config.set_by_environment)].join(', ')}.`:'');
   }
   renderReadiness(state){
@@ -35,11 +49,11 @@ export class SetupPanel {
     const readiness=document.createElement('li');readiness.append(Object.assign(document.createElement('strong'),{textContent:'Spotify readiness'}),value);list.append(readiness);
   }
   async refreshReadiness(){
-    if(!this.authenticated)return;
-    try{const state=await this.api.operation('setup.status');if(this.authenticated){this.renderReadiness(state);this.onStatus(state);}}
-    catch(e){if(this.authenticated){const value=this.el('spotify-readiness-value');if(value){value.textContent='Readback unavailable · runtime playback not qualified';value.dataset.code='status_unavailable';}this.feedback(e.message);this.onStatus(null);}}
+    if(!this.authenticated)return;const current=this.guard();
+    try{const state=await this.api.operation('setup.status');if(current()){this.renderReadiness(state);this.onStatus(state);}}
+    catch(e){if(current()){const value=this.el('spotify-readiness-value');if(value){value.textContent='Readback unavailable · runtime playback not qualified';value.dataset.code='status_unavailable';}this.feedback(e.message);this.onStatus(null);}}
   }
-  async refresh(){await this.action(async()=>{await this.read();this.feedback('Setup read from server. Missing device or credential references require operator provisioning; no readiness is inferred.');});}
+  async refresh(){if(this.pending){this.reread=true;return;}await this.action(async current=>{await this.read();if(current())this.feedback('Setup read from server. Missing device or credential references require operator provisioning; no readiness is inferred.');});}
 }
 import {SpotifySetupPanel} from './spotify-setup.js';
 import {MAEnrollmentPanel} from './ma-enrollment.js';

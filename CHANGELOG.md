@@ -175,6 +175,10 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - **A trusted-LAN session without the token is now view-only.** It can read, stop, pause and
   connect Music Assistant; any other change needs the token. See
   [view-only and operator sessions](docs/dashboard.md#view-only-and-operator-sessions).
+- The comparison panel no longer shows a comparison of the previous listening profile when the profile is changed
+  during a read, and a new comparison no longer reuses sessions made for another profile. The Setup page ignores
+  answers that arrive after locking, clears its forms, reads again after a quick unlock, and keeps what you
+  are typing when it rereads. Tested with fakes only.
 - Repeated wrong tokens are slowed down (`429 login_throttled`), and the number of sessions is
   limited.
 - `/healthz` answers without a session. Tailscale addresses, DNS names and HTTPS origins behind a
