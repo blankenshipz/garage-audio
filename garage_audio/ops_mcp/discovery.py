@@ -19,10 +19,11 @@ DOMAINS = {
         'dsp_get_config', 'dsp_get_filters', 'dsp_get_levels', 'dsp_set_main_volume', 'dsp_set_mute',
         'dsp_confirm_change', 'dsp_update_peq', 'dsp_set_channel_delay', 'dsp_set_channel_gain', 'dsp_set_crossover',
         'dsp_identify_speaker', 'tuning_status')),
-    'snapshots_presets': ('Snapshots, presets, listening scenes, A/B comparison and backups', (
+    'snapshots_presets': ('Snapshots, presets, listening scenes, profile bundles, A/B comparison and backups', (
         'dsp_snapshot_list', 'dsp_snapshot_save', 'dsp_snapshot_restore', 'dsp_snapshot_delete', 'dsp_preset_list',
         'dsp_preset_apply', 'dsp_ab_compare', 'dsp_list_backups', 'dsp_restore_backup',
-        'scene_list', 'scene_preview', 'scene_save', 'scene_delete', 'scene_apply', 'scene_revert')),
+        'scene_list', 'scene_preview', 'scene_save', 'scene_delete', 'scene_apply', 'scene_revert',
+        'bundle_export', 'bundle_validate', 'bundle_diff', 'bundle_import', 'bundle_rollback')),
     'measurement': ('Measurement and guided sessions', (
         'measure_plan', 'measure_status', 'measure_list_devices', 'measure_get', 'measure_noise_check',
         'measure_level_check', 'measure_sweep', 'measure_abort', 'measure_average', 'measure_session_start',
