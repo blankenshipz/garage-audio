@@ -19,6 +19,8 @@ arrow keys, Home and End. Navigation changes no server state.
   points per action, and a whole drag is one action; the number shown is always the readback. "Playing" needs
   `worker.state === 'playing'`. Never route Stop through this card, and never call its tools from
   a viewer session.
+- `audio-config.js` is the Tune form for all four speaker layouts, plus the Tuning panel. Never give the
+  bi-amp tweeter high-pass a default ([behaviour](../docs/dashboard.md#speaker-layout-and-crossover)).
 - `access.js` maps the session to locked, viewer or operator. Mark a control that a
   viewer cannot use with `operatorOnly(node)`; CSS hides it. The server is what
   enforces the rule.

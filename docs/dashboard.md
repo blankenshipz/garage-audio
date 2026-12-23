@@ -9,6 +9,7 @@ enter the token to do more ([view-only and operator sessions](#view-only-and-ope
 - [Tour of the pages](#page-layout): what each page is for
 - [Now playing](#now-playing): track, transport, source volume, mute and Up next
 - [Sound](#sound-listening-presets-and-ab-compare): listening presets, saved profiles and A/B compare
+- [Speaker layout and crossover](#speaker-layout-and-crossover): stereo, one or two subs, bi-amp
 - [Measurement report viewer](#measurement-report-viewer): response and target, decay, distortion
 - [Chat](agent-sdk.md): ask the on-platform agent, once a provider is configured
 
@@ -240,7 +241,7 @@ operator sessions and does not wait for any other action.
 |---|---|
 | **Listen** (default) | State, source, speaker layout and outputs, Stop, what to do next, [Now playing](#now-playing) and [Sound](#sound-listening-presets-and-ab-compare) |
 | **Setup** | Connect Music Assistant, set up Spotify Connect, room name |
-| **Tune** · Configuration | Speaker layout, crossover, proposals, trial countdown and protection. The form offers stereo and 2.1 only |
+| **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
 | **Measure** · Measurements | Measurement plans, REW imports, jobs and the [report viewer](#measurement-report-viewer) |
@@ -313,6 +314,65 @@ longer, ask an agent to save a [snapshot](agent-tools.md#speaker-alignment-and-s
 
 Presets are disabled, with the reason, while a configuration trial is pending and when the owner has
 switched direct changes off.
+
+### Speaker layout and crossover
+
+The form on **Tune** · Configuration sets which output drives which speaker, the crossover and the
+headroom. It needs an unlocked session. The audio worker checks every value again.
+
+| Layout | Outputs to enter | Crossover |
+|---|---|---|
+| **Stereo fullrange** (2.0) | Left, right | None. The form shows a value, but nothing uses it |
+| **Stereo + powered sub** (2.1) | Left, right, sub | 40–160 Hz |
+| **Stereo + two powered subs** (2.2) | Left, right, two subs | 40–160 Hz. **Sub feed**: mono (default) or stereo |
+| **Bi-amp** | Left and right tweeter, left and right woofer | **Tweeter high-pass, required.** Optional woofer low-pass (400–8000 Hz; empty means the same as the tweeter) and type (LR4 by default) |
+
+**The tweeter high-pass has no default.** Enter the corner your tweeter is rated for: at least
+800 Hz, or more if the owner's tuning policy sets a higher `protection.tweeter_highpass_hz`, and at
+most 8000 Hz. Until it is valid, the form sends nothing. **Check the wiring first: a wrong tweeter
+output can destroy a tweeter.** The form cannot detect one.
+
+**The device policy decides the layout.** When the policy on the audio host declares one, the other
+layouts are greyed out, and the worker refuses outputs that differ from the policy. To change either,
+see [changing the speaker layout](hardware-profiles.md#changing-the-speaker-layout).
+
+If you change the layout or an output in a 2.2 or bi-amp configuration, its correction and alignment
+are dropped, because they belong to one speaker on one output. The form says so before you apply, and
+the message after **Apply now** names what was removed.
+
+#### Apply a change
+
+**Apply now** creates the proposal, validates it and applies it in one step, without an approval.
+**Playback stops; press Play again.** If the configuration changed after you opened the form, nothing
+is applied: press **Read configuration** and enter your change again.
+
+**Create exact proposal** only shows the difference, so that you can check it first. Applying it with
+an approval record is the other path: a person approves that exact proposal as root on the audio host,
+and the change is a trial that reverts unless you confirm it. The **Tuning** panel shows the command
+(only when the policy allows this path) and the countdown. This page has no approve button.
+
+The owner's tuning policy decides which path works ([details](audio-configuration.md#hardware-apply)):
+
+| Tuning policy | Apply now | With an approval record |
+|---|---|---|
+| No file | Yes | No |
+| `hardware_apply: true` | Yes | Yes |
+| `hardware_apply: false`, or an unusable file | No | No |
+
+**Apply now** is also hidden while a trial is pending, and on a virtual FILE output, where
+**Accept for next Play** takes its place.
+
+#### First start with bi-amp
+
+1. A new bi-amp system starts with a stereo placeholder on the two **woofer** outputs. Tune shows
+   "Play is refused until a configuration for this layout is applied."
+2. Tune selects **Bi-amp**. When the worker reports the outputs of the device policy
+   (`policy_outputs`), all four are filled in. Otherwise only the woofers are: enter the tweeter
+   outputs yourself. Compare all four with your cables.
+3. Enter the tweeter high-pass. It is never filled in for you.
+4. Turn the amplifier down and press **Apply now**. The banner goes away, and Play is allowed.
+
+Bi-amp and 2.2 have been tested with fakes only, not on real hardware.
 
 ### Measurement report viewer
 
