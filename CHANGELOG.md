@@ -99,6 +99,16 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - The attended microphone job refuses a channel that drives two speakers, with a clear message.
 - Tested with fakes only; not run on real hardware.
 
+### Fixed: `diagnose` no longer reports faults as healthy
+
+- `diagnose` returns two new lists: `faults` (evidence of a problem) and `unverified` (what could not be
+  checked). `healthy` is true only when the owner is `ready` and both lists are empty.
+- Unit, heartbeat, container and Music Assistant problems now count as faults, each with a next step.
+- In worker mode the readiness of the device worker is judged. File mode is reported as silent, not as a fault.
+- Without a worker the CamillaDSP state is judged: `Inactive` is a fault, `Stalled` is unverified, and `Paused`
+  is normal when nothing plays.
+- One failing probe no longer stops `get_status` or `diagnose`; it is reported in its own place.
+
 ### Added: bi-amp and 2.2 bring-up tools and per-driver speaker identification
 
 - `audio_layout_apply` makes the speaker layout of the owner's device policy active. Layout and outputs

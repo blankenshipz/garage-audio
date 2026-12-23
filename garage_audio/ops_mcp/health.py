@@ -11,6 +11,18 @@ LOG = logging.getLogger('garage_audio.ops_mcp')
 SINCE_PATTERN = re.compile(r'^(?:-?[0-9]{1,6}\s?(?:s|sec|min|m|h|hour|hours|d|days)(?:\s?ago)?|today|yesterday|'
                            r'[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[ T][0-9]{2}:[0-9]{2}(?::[0-9]{2})?)?)$')
 
+# audio.status readiness values (audio_public checks the same set). A value in neither group is unverified.
+WORKER_READY = ('waiting_for_play', 'awaiting_source', 'playing', 'paused', 'measuring')
+WORKER_NOT_READY = {        # readiness -> next step
+    'standby': 'The worker keeps the audio device closed on purpose; the owner configuration decides that. Check '
+               'there whether standby is intended.',
+    'network_unavailable': 'Read get_supervisor_state: the worker has no valid network, and the owner restores the '
+                           'network by itself.',
+    'observation_unavailable': 'The worker has no fresh player observation: run diagnose again in a few seconds. If '
+                               'this stays, read the worker and owner logs.',
+    'receiver_unavailable': 'Run check_music_assistant and read the log of the receiver container.',
+}
+
 
 def _strict(fn):
     """Run one probe; return (value, None) or (None, error payload). Only an OpsError is a probe result.
@@ -274,19 +286,42 @@ def diagnose(ctx):
     if worker_mode:
         worker = status['worker']
         if worker['reachable']:
-            seen = worker['status']
+            seen = worker['status'] if isinstance(worker['status'], dict) else {}
+            readiness = seen.get('readiness')
             findings.append(f"The device worker answers through the dashboard (state {seen.get('state')}, "
                             f"readiness {seen.get('readiness')}). The CamillaDSP websocket is private by design in "
                             'worker mode and is not probed.')
+            if not isinstance(readiness, str) or readiness not in (*WORKER_READY, *WORKER_NOT_READY):
+                findings.append('The device worker reported no known readiness, so it cannot be judged.')
+                unverified.append('device worker readiness')
+            elif readiness in WORKER_NOT_READY:
+                faults.append(f'device worker readiness is {readiness}')
+                steps.append(WORKER_NOT_READY[readiness])
+            if seen.get('device_mode') == 'file':
+                findings.append('The device worker is in file mode: it makes no sound. That is a configuration choice, '
+                                'not a fault.')
+                steps.append('File mode makes no sound. If sound is expected, check the device mode in the owner '
+                             'configuration.')
         else:
             findings.append(f"The device worker did not answer through the dashboard ({_error_text(worker['error'])}).")
             faults.append('the device worker did not answer')
             steps.append('Check that the dashboard and the audio worker containers are running and that '
                          'worker.url / worker.token_file in the ops configuration are right.')
     elif dsp['reachable']:
-        findings.append(f"CamillaDSP is reachable; processing state {dsp['processing_state']}.")
-        if dsp['processing_state'] not in ('Running', 'Starting'):
+        processing = dsp['processing_state']
+        findings.append(f'CamillaDSP is reachable; processing state {processing}.')
+        if processing == 'Paused':
+            findings.append('CamillaDSP is paused because its input is silent; that is normal when nothing plays.')
+        elif processing == 'Stalled':
+            findings.append('CamillaDSP is stalled: it gets no data from its input. That is normal if no source is '
+                            'open, and a fault if music should be playing.')
+            unverified.append('CamillaDSP processing (Stalled)')
+        elif processing == 'Inactive':
+            faults.append('CamillaDSP is not processing (Inactive)')
             steps.append('CamillaDSP is not processing; check the capture/playback devices and the owner log.')
+        elif processing not in ('Running', 'Starting'):
+            findings.append('CamillaDSP reported no known processing state, so it cannot be judged.')
+            unverified.append('CamillaDSP state')
     else:
         findings.append(f"CamillaDSP websocket is not reachable ({_error_text(dsp['error'])}). In isolated deployments "
                         'the raw websocket is private by design; that alone is not a fault.')

@@ -357,6 +357,102 @@ class Evidence(unittest.TestCase):
                 self.assertIn(self.NO_FAULT, result['next_steps'][-1])
                 self.assertEqual('No stack containers were found' in result['summary'], 'containers' in kwargs)
 
+    def assert_healthy(self, result):
+        self.assertIs(result['healthy'], True, result['summary'])
+        self.assertEqual((result['faults'], result['unverified']), ([], []))
+        self.assertIn(self.NO_ACTION, result['next_steps'])
+        self.assertIn(self.NO_FAULT, result['next_steps'][-1])
+
+    def assert_unverified(self, result, item):
+        self.assert_not_called_healthy(result)
+        self.assertEqual((result['faults'], result['unverified']), ([], [item]))
+        self.assertIn(f'{self.UNCHECKED} {item}.', result['next_steps'])
+
+    def assert_fault(self, result, fault, step):
+        self.assert_not_called_healthy(result)
+        self.assertEqual((result['faults'], result['unverified']), ([fault], []))
+        self.assertTrue([s for s in result['next_steps'] if step in s], result['next_steps'])
+        for text in result['next_steps']:
+            self.assertNotRegex(text, r'(?i)\b(re)?start (the|a) \w*\s?container|docker (start|stop|restart)')
+
+    def worker(self, **status):
+        """diagnose in worker mode; each keyword replaces an audio.status field, None removes it."""
+        worker = fakes.FakeWorker()
+        reply = {**worker.call('audio.status', {}), **status}
+        worker.call = lambda *_args, **_kwargs: {k: v for k, v in reply.items() if v is not None}
+        return self.diagnose(worker=worker)
+
+    def camilla(self, state):
+        camilla = fakes.FakeCamilla()
+        camilla.get_state = lambda: state
+        return self.diagnose(camilla=camilla)
+
+    def test_worker_readiness_good(self):
+        for readiness in ('waiting_for_play', 'awaiting_source', 'playing', 'paused', 'measuring'):
+            with self.subTest(readiness):
+                result = self.worker(readiness=readiness)
+                self.assert_healthy(result)
+                self.assertNotIn('file mode', result['summary'])
+
+    def test_worker_readiness_bad(self):
+        for readiness, needles in (
+                ('network_unavailable', ('get_supervisor_state', 'owner restores the network by itself')),
+                ('receiver_unavailable', ('check_music_assistant', 'log of the receiver container')),
+                ('observation_unavailable', ('again in a few seconds', 'logs')),
+                ('standby', ('closed on purpose', 'owner configuration decides that'))):
+            for needle in needles:
+                with self.subTest(readiness, needle=needle):
+                    self.assert_fault(self.worker(readiness=readiness),
+                                      f'device worker readiness is {readiness}', needle)
+
+    def test_worker_readiness_missing_or_unknown(self):
+        for readiness in (None, '', 'example_new_value', ['playing']):
+            with self.subTest(readiness=readiness):
+                self.assert_unverified(self.worker(readiness=readiness), 'device worker readiness')
+
+    def test_worker_reply_that_is_not_an_object(self):
+        worker = fakes.FakeWorker()
+        worker.call = lambda *_args, **_kwargs: ['synthetic']
+        self.assert_unverified(self.diagnose(worker=worker), 'device worker readiness')
+
+    def test_worker_unreachable(self):
+        worker = fakes.FakeWorker()
+        worker.reachable = False
+        self.assert_fault(self.diagnose(worker=worker), 'the device worker did not answer', 'worker.url')
+
+    def test_worker_file_mode_is_not_a_fault(self):
+        result = self.worker(device_mode='file')
+        self.assert_healthy(result)
+        self.assertIn('file mode: it makes no sound', result['summary'])
+        self.assertTrue([s for s in result['next_steps'] if 'File mode makes no sound' in s], result['next_steps'])
+
+    def test_camilladsp_processing(self):
+        for state in ('Running', 'Starting', 'Paused'):
+            with self.subTest(state):
+                result = self.camilla(state)
+                self.assert_healthy(result)
+                self.assertNotIn('not processing', ' '.join(result['next_steps']))
+                self.assertEqual('input is silent; that is normal when nothing plays' in result['summary'],
+                                 state == 'Paused')
+
+    def test_camilladsp_inactive(self):
+        self.assert_fault(self.camilla('Inactive'), 'CamillaDSP is not processing (Inactive)',
+                          'CamillaDSP is not processing')
+
+    def test_camilladsp_stalled(self):
+        result = self.camilla('Stalled')
+        self.assert_unverified(result, 'CamillaDSP processing (Stalled)')
+        self.assertIn('normal if no source is open, and a fault if music should be playing', result['summary'])
+
+    def test_camilladsp_state_missing_unknown_or_unreachable(self):
+        for label, state in (('missing', None), ('empty', ''), ('unknown', 'ExampleNewState')):
+            with self.subTest(label):
+                self.assert_unverified(self.camilla(state), 'CamillaDSP state')
+        with self.subTest('unreachable'):
+            result = self.diagnose(camilla=fakes.FakeCamilla(reachable=False))
+            self.assert_unverified(result, 'CamillaDSP state')
+            self.assertIn('private by design; that alone is not a fault', result['summary'])
+
 
 class Logs(unittest.TestCase):
     def test_owner_default_and_bounds(self):
