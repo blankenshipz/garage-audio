@@ -422,6 +422,29 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - See [the on-platform agent](docs/agent-sdk.md). Tested with scripted models and fakes only, not with a
   real model or real hardware.
 
+### Changed: stricter handling of Music Assistant replies
+
+- A Music Assistant reply that contains NaN, Infinity or a number too large to be finite, or that is
+  nested too deeply, is refused as invalid JSON. A truncated or malformed HTTP response is refused
+  with `ma_error`.
+- `error_code` is passed on only if it is a small whole number or a short identifier. The version
+  fields from `/info` are left out if their type is wrong or a schema version is out of range.
+- Player, queue and search results are checked field by field. A value of the wrong type becomes
+  `null`, and so does a volume outside 0 to 100, a negative duration or a number of 2^53 or more.
+  Invalid entries in group member and artist lists are dropped.
+- Display text loses control characters, text-direction overrides and line separators, and is cut to
+  200 characters. Ids and URIs are never altered: one that contains such characters, or is too long
+  (over 1024 characters for a media URI, 200 for other ids), becomes `null`.
+- `ma_get_queue` asks for a queue's items by the id in the reply only if that id is valid, and
+  otherwise by the player id it was given. An album sent as an object is reduced to its name.
+- Results are limited to 256 players, 64 group members, 5 artists per item, and the requested number
+  of queue items and search results. Search returns only the known result lists: artists, albums,
+  tracks, playlists, radio, audiobooks and podcasts.
+- The volume that the shared bridge reads back after a volume change gets the same check. The room list
+  that the bridge builds itself (`playback_players_list`, including its volumes) and the list of
+  sources are not type-checked yet.
+- Tested with fakes only; not run with a real Music Assistant server.
+
 ### Added: a working on-platform agent
 
 - The Chat page now runs an agent that controls the system with the shared tools and applies
