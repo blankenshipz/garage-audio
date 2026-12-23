@@ -445,6 +445,70 @@ def _count(value):
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
+def _portable(value):
+    """Every provider accepts this text as the id or the name of a tool call."""
+    return isinstance(value, str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', value) is not None
+
+
+def _without_native(item):
+    return {k: v for k, v in item.items() if k != 'native'}
+
+
+def _replayable(items):
+    """The items as a provider accepts them: each call has one result right after it, each result has a call.
+
+    A valid conversation comes back unchanged. A damaged one, for example from an older version, is repaired
+    in the copy only. Equal input gives equal output, so later requests repeat the same prefix.
+    """
+    taken = {call.get('id') for item in items for call in item.get('tool_calls') or [] if _portable(call.get('id'))}
+    out, seen, pending = [], set(), []  # pending: (stored id, replayed id) of the calls still without a result
+    owner = None                        # where in out the assistant item of those calls is
+
+    def close():
+        if pending:
+            out[owner] = _without_native(out[owner])
+        for _stored, identifier in pending:
+            out.append({'role': 'tool', 'tool_call_id': identifier, 'ok': False, 'content': json.dumps(_refusal(
+                'interrupted', 'This call was interrupted and its outcome is unknown; read the current state'))})
+        pending.clear()
+
+    for position, item in enumerate(items):
+        if item.get('role') == 'tool':
+            match = next((pair for pair in pending if pair[0] == item.get('tool_call_id')), None)
+            if match:  # a result that answers no open call is dropped
+                pending.remove(match)
+                out.append(item if match[0] == match[1] else {**item, 'tool_call_id': match[1]})
+            continue
+        close()
+        if item.get('role') != 'assistant':
+            out.append(item)
+            continue
+        stored, calls = item.get('tool_calls') or [], []
+        for index, call in enumerate(stored):
+            identifier, name, arguments = call.get('id'), call.get('name'), call.get('arguments')
+            if not _portable(identifier) or identifier in seen:
+                identifier = f'repaired_{position}_{index}'
+                while identifier in taken:
+                    identifier += '_'
+                taken.add(identifier)
+            seen.add(identifier)
+            pending.append((call.get('id'), identifier))
+            calls.append({'id': identifier, 'name': name if _portable(name) else 'invalid_tool',
+                          'arguments': arguments if isinstance(arguments, dict) else {}})
+        if calls != stored:
+            item = _without_native({**item, 'tool_calls': calls})
+        elif item.get('native'):
+            # An answer that ended for another reason can hold tool_use blocks that never became calls.
+            blocks = [b for b in item['native'].get('content') or [] if b.get('type') == 'tool_use']
+            if [b.get('id') for b in blocks] != [c['id'] for c in calls] \
+                    or not all(isinstance(b.get('input'), dict) for b in blocks):
+                item = _without_native(item)
+        owner = len(out)
+        out.append(item)
+    close()
+    return out
+
+
 class Provider:
     """``provider(items, final, run)`` sends one request and returns a Reply. ``final``: no more tools."""
 
@@ -487,7 +551,7 @@ class Provider:
                 out[-1]['content'].extend(blocks)
             elif blocks:
                 out.append({'role': role, 'content': list(blocks)})
-        for item in items:
+        for item in _replayable(items):
             role, text = item.get('role'), item.get('content')
             if role == 'user':
                 add('user', [{'type': 'text', 'text': text}])
@@ -573,7 +637,7 @@ class Provider:
     # -- OpenAI Chat Completions, also spoken by local servers -------------------------------
     def _openai_body(self, items, final):
         messages = [{'role': 'system', 'content': self.system}]
-        for item in items:
+        for item in _replayable(items):
             role, text = item.get('role'), item.get('content')
             if role == 'user':
                 messages.append({'role': 'user', 'content': text})

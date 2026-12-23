@@ -3,6 +3,7 @@
 Standard library only. Provider and ToolLoop run in memory: the scripted answers come from an opener that
 is a plain function, so no socket is opened and no real model or tool runs.
 """
+import copy
 import io
 import json
 import types
@@ -354,6 +355,167 @@ class ToolResults(Case):
             run_loop(scripted(runtime.Cancelled()))
         original = runtime.AgentFailure('agent_timeout', 'Too long')
         self.assertIs(run_loop(scripted(original))[2], original)
+
+
+# ---- replay of a stored conversation -------------------------------------------------------
+def user(text='Hello'):
+    return {'role': 'user', 'content': text}
+
+
+def assistant(*calls, text='', native=None):
+    item = {'role': 'assistant', 'content': text}
+    if calls:
+        item['tool_calls'] = [{'id': i, 'name': n, 'arguments': a} for i, n, a in calls]
+    if native is not None:
+        item['native'] = {'provider': 'anthropic', 'prefix': make_provider('anthropic').prefix, 'content': native}
+    return item
+
+
+def result(identifier, content='{"ok": true}'):
+    return {'role': 'tool', 'tool_call_id': identifier, 'name': 'room_list', 'ok': True, 'content': content}
+
+
+THINKING = {'type': 'thinking', 'thinking': 'Look first.', 'signature': 'c2ln'}
+
+
+class Replay(Case):
+    def replay(self, items):
+        """The calls and results of both request bodies, after checking that each body is well formed."""
+        before = copy.deepcopy(items)
+        messages = make_provider('anthropic')._anthropic_body(items, False)['messages']
+        native = self.anthropic_pairs(messages)
+        plain = self.openai_pairs(make_provider('openai')._openai_body(items, False)['messages'])
+        self.assertEqual(items, before)
+        self.assertEqual(json.dumps(make_provider('anthropic')._anthropic_body(items, False)['messages']),
+                         json.dumps(messages))  # the same input gives the same request
+        self.assertEqual(native, plain)
+        return native, messages
+
+    def check_calls(self, calls, results, seen):
+        self.assertEqual(sorted(i for i, _name, _arguments in calls), sorted(i for i, _content in results))
+        for identifier, name, arguments in calls:
+            self.assertRegex(identifier, r'\A[a-zA-Z0-9_-]{1,64}\Z')
+            self.assertRegex(name, r'\A[a-zA-Z0-9_-]{1,64}\Z')
+            self.assertIsInstance(arguments, dict)
+            self.assertNotIn(identifier, seen)
+            seen.add(identifier)
+
+    def anthropic_pairs(self, messages):
+        pairs, seen, open_calls = [], set(), []
+        for message in messages:
+            uses = [(b['id'], b['name'], b['input']) for b in message['content'] if b['type'] == 'tool_use']
+            results = [(b['tool_use_id'], b['content']) for b in message['content'] if b['type'] == 'tool_result']
+            self.check_calls(open_calls, results, seen)
+            if open_calls:
+                pairs.append((open_calls, results))
+            open_calls = uses
+        self.assertEqual(open_calls, [])
+        return pairs
+
+    def openai_pairs(self, messages):
+        pairs, seen, position = [], set(), 0
+        while position < len(messages):
+            message = messages[position]
+            position += 1
+            self.assertNotEqual(message['role'], 'tool', 'A result without a call')
+            calls = [(c['id'], c['function']['name'], json.loads(c['function']['arguments']))
+                     for c in message.get('tool_calls', [])]
+            results = []
+            while calls and position < len(messages) and messages[position]['role'] == 'tool':
+                results.append((messages[position]['tool_call_id'], messages[position]['content']))
+                position += 1
+            self.check_calls(calls, results, seen)
+            if calls:
+                pairs.append((calls, results))
+        return pairs
+
+    def test_valid_conversation_is_not_copied(self):
+        items = valid_items()
+        for item, replayed in zip(items, runtime._replayable(items), strict=True):
+            if (item.get('native') or {}).get('prefix') != 'an-older-prompt':
+                self.assertIs(replayed, item)
+
+    def test_dangling_call_gets_a_failed_result(self):
+        items = [user(), assistant(('a', 'room_list', {}), ('b', 'room_create', {'name': 'Garage'})), result('a'), user('Go on')]
+        for damaged in (items, items[:3]):  # in the middle and at the end
+            with self.subTest(length=len(damaged)):
+                pairs, messages = self.replay(damaged)
+                (_a, first), (b, second) = pairs[0][1]
+                self.assertEqual((first, b), ('{"ok": true}', 'b'))
+                envelope = json.loads(second)
+                self.assertEqual((envelope['ok'], envelope['error']['code']), (False, 'interrupted'))
+                self.assertIn('outcome is unknown; read the current state', envelope['error']['message'])
+                self.assertEqual([b['is_error'] for b in messages[2]['content'] if b['type'] == 'tool_result'], [False, True])
+
+    def test_result_after_another_message_does_not_count(self):
+        pairs, _messages = self.replay([user(), assistant(('a', 'room_list', {})), user('Go on'), result('a', 'late')])
+        self.assertEqual(len(pairs), 1)
+        self.assertIn('interrupted', pairs[0][1][0][1])
+
+    def test_orphan_and_second_result_are_dropped(self):
+        pairs, messages = self.replay([user(), result('x', 'orphan'), assistant(('a', 'room_list', {})),
+                                       result('a'), result('a', 'again'), result('y', 'orphan'), user('Go on')])
+        self.assertEqual(pairs, [([('a', 'room_list', {})], [('a', '{"ok": true}')])])
+        self.assertNotIn('orphan', json.dumps(messages))
+
+    def test_unusable_names_are_replayed_as_invalid_tool(self):
+        for name in ('functions.room_list', '', 'x' * 65, 'room_list\n', ['room_list'], None):
+            with self.subTest(name=name):
+                pairs, _messages = self.replay([user(), assistant(('a', name, {})), result('a'), user()])
+                self.assertEqual(pairs, [([('a', 'invalid_tool', {})], [('a', '{"ok": true}')])])
+
+    def test_unusable_ids_are_replaced_in_the_call_and_its_result(self):
+        for identifier in ('a b', '', 'x' * 65, 7, None, ['a'], {'a': 1}):
+            with self.subTest(identifier=identifier):
+                pairs, _messages = self.replay([user(), assistant((identifier, 'room_list', {})), result(identifier), user()])
+                self.assertEqual(pairs, [([('repaired_1_0', 'room_list', {})], [('repaired_1_0', '{"ok": true}')])])
+
+    def test_duplicate_ids_keep_their_own_results(self):
+        # Within one reply, and again in a later one, as servers that count from zero in each reply do.
+        items = [user(), assistant(('a', 'room_list', {}), ('a', 'room_create', {})), result('a', 'one'), result('a', 'two'),
+                 assistant(('a', 'playback_status', {})), result('a', 'three'), user()]
+        pairs, _messages = self.replay(items)
+        self.assertEqual(pairs, [
+            ([('a', 'room_list', {}), ('repaired_1_1', 'room_create', {})], [('a', 'one'), ('repaired_1_1', 'two')]),
+            ([('repaired_4_0', 'playback_status', {})], [('repaired_4_0', 'three')])])
+
+    def test_replacement_id_avoids_the_stored_ones(self):
+        pairs, _messages = self.replay([user(), assistant(('', 'room_list', {}), ('repaired_1_0', 'room_list', {})),
+                                        result(''), result('repaired_1_0', 'own'), user()])
+        self.assertEqual(pairs[0][1], [('repaired_1_0_', '{"ok": true}'), ('repaired_1_0', 'own')])
+
+    def test_arguments_that_are_not_an_object_become_empty(self):
+        for arguments in (['x'], 'text', 7, None):
+            with self.subTest(arguments=arguments):
+                native = [THINKING, {**tool_use('a'), 'input': arguments}]
+                pairs, _messages = self.replay([user(), assistant(('a', 'room_list', arguments), native=native), result('a'), user()])
+                self.assertEqual(pairs[0][0], [('a', 'room_list', {})])
+
+    def test_native_content_is_used_only_when_nothing_was_repaired(self):
+        call = ('a', 'room_list', {})
+        good = [THINKING, tool_use('a')]
+        cases = {
+            'valid': ([assistant(call, native=good), result('a')], True),
+            'dangling': ([assistant(call, native=good)], False),
+            'other id': ([assistant(call, native=[THINKING, tool_use('b')]), result('a')], False),
+            'missing block': ([assistant(call, native=[THINKING]), result('a')], False),
+            'bad name': ([assistant(('a', 'functions.x', {}), native=[THINKING, tool_use('a', 'functions.x')]), result('a')], False),
+            'block without a call': ([assistant(text='Done.', native=[THINKING, {'type': 'text', 'text': 'Done.'},
+                                                                     tool_use('a')])], False),
+        }
+        for label, (items, kept) in cases.items():
+            with self.subTest(label):
+                _pairs, messages = self.replay([user(), *items, user('Go on')])
+                self.assertEqual('thinking' in [b['type'] for b in messages[1]['content']], kept)
+
+    def test_tool_use_in_a_finished_answer_is_not_replayed(self):
+        _loop, items, failure = run_provider('anthropic', anthropic_message(
+            {'type': 'text', 'text': 'Done.'}, tool_use('a'), stop='end_turn'))
+        self.assertIsNone(failure)
+        self.assertIn('native', items[-1])
+        pairs, messages = self.replay([*items, user('Go on')])
+        self.assertEqual(pairs, [])
+        self.assertEqual(messages[1]['content'], [{'type': 'text', 'text': 'Done.'}])
 
 
 if __name__ == '__main__':
