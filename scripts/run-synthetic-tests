@@ -110,6 +110,7 @@ TESTS = (
     'agent_guard.py',
     'agent_scenarios.py',
     'agent_untrusted_tools.py',
+    'crossover_advisor.py',
 )
 # Variables that switch the live checks on. Never pass them through.
 LIVE_VARIABLES = ('GARAGE_TEST_HOST', 'GARAGE_TEST_REMOTE_STATE', 'GARAGE_TEST_LAN_IP',
