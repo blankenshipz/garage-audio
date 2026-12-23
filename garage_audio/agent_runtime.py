@@ -777,6 +777,8 @@ LABELS = {
     'calibration_apply': 'Applied room correction', 'room_correction_propose': 'Computed a room correction',
     'room_correction_apply': 'Applied room correction', 'recovery_run': 'Restarted the audio stack',
     'setup_configure': 'Changed the setup names', 'diagnostics_remediate': 'Applied safe diagnostic fixes',
+    'scene_save': 'Saved a listening scene', 'scene_delete': 'Deleted a listening scene',
+    'scene_apply': 'Applied a listening scene', 'scene_revert': 'Reverted the listening scene',
 }
 MAX_TARGET_CHARS, MAX_CHANGE_ERROR_CHARS = 80, 200
 

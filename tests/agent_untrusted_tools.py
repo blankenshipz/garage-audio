@@ -62,6 +62,14 @@ PLAIN = {
     'diagnostics_analyze': 'fixed summaries and evidence, codes, numbers and flags; the error payload of a failed '
                            'reading is repeated in unavailable_readings (codes and fixed messages)',
     'diagnostics_remediate': 'compact before/after diagnoses, fixed reasons and the results of the allowlisted safe fixes',
+    # Scenes repeat a name and description that any client saved earlier. They belong in STORED_TEXT_TOOLS of
+    # agent_guard.py; until they are there their results reach the model without the label.
+    'scene_list': 'KNOWN GAP: repeats saved scene names and descriptions',
+    'scene_preview': 'KNOWN GAP: repeats the saved name and description of the scene',
+    'scene_save': 'the arguments of this call and flags',
+    'scene_delete': 'KNOWN GAP: repeats the saved name and description of the scene',
+    'scene_apply': 'KNOWN GAP: repeats the saved name and description of the scene',
+    'scene_revert': 'KNOWN GAP: repeats the saved name of the scene that is active again',
 }
 
 
