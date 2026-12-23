@@ -323,7 +323,7 @@ nowPlayingPanel=new NowPlayingPanel(api,{host:$('now-playing'),onUnauthorized:()
 // Stop does not go through the card. The card only rereads soon after a press, once the worker had time to act.
 document.addEventListener('click',event=>{if(event.target.closest?.('#speakers-stop,#listen-stop'))setTimeout(()=>{nowPlayingPanel.due();pollNowPlaying();},1000);});
 const nativeTune=make('p','card','This server runs in native mode. Its output controls are in Advanced.');nativeTune.dataset.legacy='';$('stage-tune').append(nativeTune);
-chatPanel=new ChatPanel(api,{host:chatHost,onUnauthorized:()=>renewSession()});
+chatPanel=new ChatPanel(api,{host:chatHost,onUnauthorized:()=>renewSession(),onChanged:()=>audioConfigPanel.run(()=>audioConfigPanel.refresh())});
 $('stage-advanced').append($('connect'));const reportHost=make('section');$('stage-calibration').append(reportHost,fileOnly);reportPanel=new ReportPanel({host:reportHost});
 $('journey-summary').hidden=true;
 const stopBar=document.querySelector('.speaker-stop-bar');

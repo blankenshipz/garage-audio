@@ -132,8 +132,11 @@ model answers.
 | `agent.status` | | `state` (`ready`, `agent_not_configured`, ...), provider, model, what to do, `budget` |
 | `agent.config.get` / `agent.config.set` | provider, model, credential_ref, max_turns (1-16), timeout_seconds (1-300) | saved choice, active choice, what the environment sets |
 | `agent.session.create` | optional name, room_id | new conversation |
-| `agent.session.list` | | conversations without their messages, newest first |
+| `agent.session.list` | | conversations without their messages, last active first, with [counts](#managing-conversations) |
 | `agent.session.get` | id | one conversation |
+| `agent.session.rename` | id, expected_version, title | the conversation with its new title |
+| `agent.session.clear` | id, expected_version | the same conversation without messages, tool calls and runs |
+| `agent.session.export` | id | the transcript and the tool log as one [JSON document](#export) |
 | `agent.session.delete` | id, expected_version | `{deleted: true, id}`; the conversation is gone for good |
 | `agent.run` | id, expected_version, message | the conversation after the reply; waits for the whole run |
 | `agent.cancel` | id, expected_version | stops the active run |
@@ -144,8 +147,9 @@ later keeps the message and the finished tool calls, and `last_error` says why.
 
 `POST /api/chat/stream` takes the `agent.run` arguments from an operator session and answers with
 server-sent events: `run_start`, `delta` (`text`), `tool_call` (`id`, `name`, `summary`),
-`tool_result` (`id`, `name`, `ok`, `error`), then one `done` (`session`) or `error` (`error`,
-`session`). A request refused before it starts gets the usual JSON envelope. Closing the page does
+`tool_result` (`id`, `name`, `ok`, `error`, `duration_ms`, `mutating`), then one `done` (`session`) or
+`error` (`error`, `session`). Both last events also carry [`changes_made` and
+`change_summary`](#what-a-turn-changed). A request refused before it starts gets the usual JSON envelope. Closing the page does
 not stop the run.
 
 Conversations are private files in `agent-sessions` in the dashboard state directory: 128
@@ -158,6 +162,71 @@ while a run is active in the conversation and `version_conflict` when `expected_
 `agent_budget_exhausted` before it creates one, and when the run is refused before the message is
 saved, for example with `agent_busy`, it deletes the empty conversation again. It never deletes a
 conversation whose `session_id` you gave.
+
+### Managing conversations
+
+Each `agent.session.list` entry has the fields of the conversation except `items` and `runs`, plus:
+
+| Field | Meaning |
+| --- | --- |
+| `title` | The name a person gave, otherwise the first message, shortened. `name` is kept for older clients |
+| `version` | Send it as `expected_version` with the next change |
+| `created_at`, `updated_at` | Unix seconds. A rename changes `updated_at` |
+| `last_activity` | Time of the last message or run, or of a clear. A rename does not count. The list is sorted by it |
+| `message_count` | Your messages and the agent's replies that have text |
+| `mutating_tool_call_count` | Tool calls that can change something, refused and failed ones included |
+| `item_count` | All stored items, tool results included |
+
+The counts are computed when the list is read, so conversations of older versions have them too.
+
+- **Rename** takes a title of 1 to 120 characters. Control and invisible characters are removed.
+- **Clear** removes the messages, tool calls and runs for good. The id, title, room and creation time stay.
+- **Clear and delete** answer `agent_busy` while a run is active. They do not undo what the agent changed.
+- **Rename, clear, delete and export** need an operator session; a view-only session gets HTTP 403. The
+  first three answer `version_conflict` when `expected_version` is out of date.
+
+### Export
+
+`agent.session.export` changes nothing. The document has `format` (`garage-audio-agent-session`),
+`format_version` (1), `exported_at` and:
+
+- `session`: id, title, room, version, state, times and the counts above;
+- `messages`: your messages and the replies, with `changes_made` and `change_summary`;
+- `tool_calls`: the audit log, in order. Each has `sequence`, `id`, `run_id`, `tool`, `mutating`, `status`
+  (`ok` or `error`), `error`, `duration_ms` (null when it was not recorded), `arguments` and `result`;
+- `runs`: provider, model, usage, state, times and the ids of its tool calls.
+
+Credentials that the [tool-result redaction](#tool-results) recognizes are replaced by `[redacted]`, in
+messages, arguments and results. The private reasoning data of a provider is left out. If the document cannot be
+checked, the answer is `export_unavailable` and nothing is exported. Redaction does not make the file
+public: it still holds your messages and the names of your rooms and devices.
+
+### What a turn changed
+
+When a turn called at least one tool that can change something, its last assistant message has
+`changes_made` and `change_summary`. They are saved with the conversation and never sent to the provider.
+The `done` and `error` events have the same two fields, because a failed or cancelled run may have changed
+something too. In an event the list is empty when there was no such call.
+
+One `changes_made` entry per call:
+
+| Field | Meaning |
+| --- | --- |
+| `tool` | Tool name |
+| `label` | The action in plain English, for example `Applied EQ filters` |
+| `target` | What it acted on, for example `Left and right`, or null |
+| `status`, `error` | `ok` with null, or `error` with the message |
+| `changed` | false when the call failed or the setting was already in place |
+| `duration_ms` | How long the call took |
+| `revert_available`, `revert_action` | true and `dsp_revert` when this DSP change can be undone. At most one entry per turn, because `dsp_revert` goes back one step |
+| `dsp_revision` | The DSP revision after the change, or null |
+
+`change_summary` has `mutating_calls`, `failed`, `dsp_changes`, `dsp_revert_available`, `revert_action` and
+`dsp_revision` for the whole turn.
+
+`dsp_revert` takes no arguments and undoes whatever DSP change came last, also one made by another client.
+The saved flag describes the moment of the turn. **Before you offer an undo later, compare `dsp_revision`
+with `revision` of `dsp_status`; if they differ, do not offer it.**
 
 ## Record storage
 

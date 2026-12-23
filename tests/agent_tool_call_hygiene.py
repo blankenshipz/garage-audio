@@ -417,7 +417,9 @@ class ToolResults(Case):
                 self.assert_paired(items)
                 envelope = json.loads(items[2]['content'])
                 self.assertEqual((envelope['ok'], envelope['error']), (False, error))
-                self.assertEqual(loop.trace[0], {'id': 'a', 'name': 'room_list', 'ok': False, 'error': None})
+                self.assertGreaterEqual(loop.trace[0].pop('duration_ms'), 0)
+                self.assertEqual(loop.trace[0], {'id': 'a', 'name': 'room_list', 'ok': False, 'error': None,
+                                                 'mutating': False})
                 self.assertEqual([entry['ok'] for entry in loop.trace], [False, True, True])
 
     def test_interpreter_exit_answers_every_call(self):

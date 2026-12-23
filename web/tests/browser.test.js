@@ -151,6 +151,25 @@ test('Chat explains a missing key, then streams a reply, cancels and keeps its h
   await page.click('#chat-reload');await page.until(`/Which rooms[^]*Done: room_list[^]*no rooms yet[^]*wait[^]*stopped early[^]*Waiting/.test(${log})`,'history');await page.shot('chat-history');
   await page.goto('setup');await page.click('#setup-refresh');await page.until(`/Agent ready/.test(document.querySelector('#setup-readiness').innerText)`);await page.shot('setup-agent');await page.close();rmSync(path.join(directory,'agent.json'));
 });
+test('Chat: a turn lists its changes; the conversation is renamed, exported, cleared and deleted',{skip},async()=>{
+  worker(STEREO);writeFileSync(path.join(directory,'agent.json'),JSON.stringify({ANTHROPIC_API_KEY:'synthetic-0123456789'}));
+  for(const width of [1280,390]){
+    const page=await operator({width}),feedback=pattern=>page.until(`${pattern}.test(document.querySelector('#chat-feedback').innerText)&&!document.querySelector('#chat-rename').disabled`);
+    await page.goto('connect');await page.until(`!document.querySelector('#chat-new').disabled`);await page.click('#chat-new');await feedback('/^New conversation/');
+    await page.evaluate(`(()=>{document.querySelector('#chat-message').value='change';document.querySelector('#chat-form').requestSubmit();})()`);
+    await page.until(`!!document.querySelector('.chat-changes')&&/2 messages/.test(document.querySelector('#chat-session-meta').innerText)&&/2 change calls/.test(document.querySelector('.chat-mutations')?.innerText)`);
+    assert.match(await page.text('.chat-changes'),/Changes made · 2 \(1 failed\)[^]*Created a room[^]*Synthetic room[^]*OK[^]*Set the volume[^]*Failed/);
+    assert.equal(await page.evaluate('document.documentElement.scrollWidth<=innerWidth'),true,`overflows at ${width}`);
+    await page.evaluate(`document.querySelector('.chat-changes').scrollIntoView({behavior:'instant',block:'end'})`);await page.shot(`chat-changes-${width}`);
+    await page.evaluate(`(()=>{window.prompt=()=>'Renamed here';window.confirm=()=>true;window.saved=[];const create=URL.createObjectURL;URL.createObjectURL=blob=>{window.saved.push(blob);return create.call(URL,blob);};HTMLAnchorElement.prototype.click=function(){window.savedAs=this.download;};})()`);
+    await page.click('#chat-rename');await feedback('/^Conversation renamed/');assert.match(await page.evaluate(`document.querySelector('#chat-session').selectedOptions[0].text`),/^Renamed here · 2 messages/);
+    await page.click('#chat-export');await feedback('/exported/');const file=JSON.parse(await page.evaluate('window.saved[0].text()'));
+    assert.equal(file.session.title,'Renamed here');assert.deepEqual(file.tool_calls.map(call=>call.tool),['room_create','audio_volume_set']);assert.match(await page.evaluate('window.savedAs'),/^garage-conversation-[a-f0-9]{8}-[\d-]{10}\.json$/);
+    await page.click('#chat-clear');await feedback('/^History cleared/');assert.equal(await page.evaluate(`document.querySelectorAll('.chat-changes,.chat-message').length`),0);
+    await page.click('#chat-delete');await page.until(`/^Conversation deleted/.test(document.querySelector('#chat-feedback').innerText)`);await page.close();
+  }
+  rmSync(path.join(directory,'agent.json'));
+});
 test('viewer: reads and Stop work, changes are hidden, and the token unlocks them',{skip},async()=>{
   worker(STEREO);forbidden.length=0;const page=await open('192.168.1.10');
   await page.until(`document.body.dataset.access==='viewer'&&/Output 4/.test(document.querySelector('#listen-facts').innerText)`);

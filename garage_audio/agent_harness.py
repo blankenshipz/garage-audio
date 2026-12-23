@@ -34,7 +34,10 @@ SCHEMAS = {
     'agent.config.set': (['provider', 'model', 'credential_ref', 'max_turns', 'timeout_seconds'], []),
     'agent.session.create': ([], ['name', 'room_id']),
     'agent.session.get': (['id'], []),
+    'agent.session.rename': (['id', 'expected_version', 'title'], []),
+    'agent.session.clear': (['id', 'expected_version'], []),
     'agent.session.delete': (['id', 'expected_version'], []),
+    'agent.session.export': (['id'], []),
     'agent.run': (['id', 'expected_version', 'message'], []),
     'agent.cancel': (['id', 'expected_version'], []),
 }
@@ -42,6 +45,7 @@ _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
           'expected_version': {'type': 'integer', 'minimum': 1},
           'name': {'type': 'string', 'minLength': 1, 'maxLength': 120},
+          'title': {'type': 'string', 'minLength': 1, 'maxLength': 120},
           'message': {'type': 'string', 'minLength': 1, 'maxLength': 8000},
           'provider': {'type': 'string', 'enum': list(PROVIDERS)},
           'model': {'type': 'string', 'pattern': f'^{agent_runtime.MODEL_PATTERN}$'},
@@ -53,6 +57,70 @@ OPERATION_SCHEMAS = {
          'required': required, 'additionalProperties': False}
     for op, (required, optional) in SCHEMAS.items()
 }
+
+
+# Names given by a program, not by a person. The first message makes a better title.
+DEFAULT_NAMES = frozenset({'Conversation', 'Listening room conversation', 'Agent request'})
+MAX_TITLE_CHARS, DERIVED_TITLE_CHARS = 120, 60
+EXPORT_FORMAT, EXPORT_VERSION = 'garage-audio-agent-session', 1
+
+
+def _upgrade(record):
+    """A stored record with a default for every field that an older version did not write."""
+    if not isinstance(record, dict) or not isinstance(record.get('id'), str):
+        raise AgentFailure('storage_invalid', 'Private agent storage unavailable')
+    created = record.get('created_at') or 0
+    for key, value in (('version', 1), ('name', 'Conversation'), ('room_id', None), ('created_at', created),
+                       ('updated_at', created), ('state', 'idle'), ('items', []), ('runs', []), ('last_error', None)):
+        if record.get(key) is None:
+            record[key] = value
+    if not isinstance(record['name'], str):
+        record['name'] = 'Conversation'
+    if not isinstance(record.get('title'), str) or not isinstance(record.get('title_source'), str):
+        name = agent_runtime.plain_text(record['name'], MAX_TITLE_CHARS)
+        record['title'], record['title_source'] = name or 'Conversation', 'custom'
+        if not name or name in DEFAULT_NAMES:
+            record['title_source'] = 'default'
+            first = next((_text(item) for item in record['items'] if item.get('role') == 'user' and _text(item)), '')
+            _derive_title(record, first)
+    return record
+
+
+def _derive_title(record, message):
+    """Name a conversation after its first message, unless it was named already."""
+    if record['title_source'] == 'default':
+        title = agent_runtime.plain_text(agent_guard.redact(message), DERIVED_TITLE_CHARS)
+        if title:
+            record.update(title=title, title_source='message')
+
+
+def _text(item):
+    return item['content'].strip() if isinstance(item.get('content'), str) else ''
+
+
+def _calls(record):
+    """(tool result item, arguments of its call or None), in order. Damaged older calls are tolerated."""
+    arguments = {}
+    for item in record['items']:
+        for call in item.get('tool_calls') or [] if isinstance(item.get('tool_calls'), list) else []:
+            if isinstance(call, dict) and isinstance(call.get('id'), str):
+                arguments[call['id']] = call.get('arguments')
+        if item.get('role') == 'tool':
+            yield item, arguments.get(item.get('tool_call_id'))
+
+
+def _statistics(record):
+    """Counted from the messages, so conversations saved by an older version have them too."""
+    items, runs = record['items'], [run for run in record['runs'] if isinstance(run, dict)]
+    times = [item.get('created_at') for item in items]
+    times += [run.get(key) for run in runs for key in ('created_at', 'finished_at')]
+    times += [record['created_at'], record.get('cleared_at')]
+    if items and not runs:  # nothing else says when an older conversation ended
+        times.append(record['updated_at'])
+    return {'message_count': sum(item.get('role') in ('user', 'assistant') and bool(_text(item)) for item in items),
+            'mutating_tool_call_count': sum(agent_runtime.is_mutating(item.get('name'), arguments)
+                                            for item, arguments in _calls(record)),
+            'last_activity': max(t for t in times if isinstance(t, (int, float)))}
 
 
 def _valid(operation, args):
@@ -124,7 +192,7 @@ class Store:
             data = f.read(MAX_BYTES + 1)
         if len(data) > MAX_BYTES:
             raise AgentFailure('storage_limit', 'Agent record exceeds bounded size')
-        return json.loads(data)
+        return _upgrade(json.loads(data))
 
     def save(self, record):
         if not re.fullmatch(r'[a-f0-9]{32}', record['id']):
@@ -143,9 +211,7 @@ class Store:
         """Remove one conversation that ``read`` accepted. The application lock keeps a run from
         beginning meanwhile, and ``_begin`` takes the two locks in the same order."""
         with self.runs_lock:
-            if identifier in self.runs:
-                raise AgentFailure('agent_busy', 'The agent is still working in this conversation',
-                                   ['Wait for it to finish, or cancel that run'])
+            self._refuse_active(identifier)
             try:
                 os.unlink(identifier + '.json', dir_fd=self.fd)
                 os.fsync(self.fd)
@@ -154,6 +220,64 @@ class Store:
             except OSError:
                 raise AgentFailure('storage_invalid', 'Private agent storage unavailable') from None
         return {'deleted': True, 'id': identifier}
+
+    def _refuse_active(self, identifier):
+        """The caller holds ``runs_lock``."""
+        if identifier in self.runs:
+            raise AgentFailure('agent_busy', 'The agent is still working in this conversation',
+                               ['Wait for it to finish, or cancel that run'])
+
+    def _clear(self, record):
+        """Forget the messages, tool calls and runs; id, title, room and creation time stay. A run cannot
+        begin meanwhile, for the reason given in ``_delete``."""
+        with self.runs_lock:
+            self._refuse_active(record['id'])
+        now = time.time()
+        record.update(items=[], runs=[], state='idle', last_error=None, cleared_at=now,
+                      version=record['version'] + 1, updated_at=now)
+        if record['title_source'] == 'message':
+            record['title_source'] = 'custom'  # keep it: the next message must not rename the conversation
+        return self.view(self.save(record))
+
+    def _export(self, record):
+        """The conversation and its tool calls as one JSON document without credentials."""
+        view, trace = self.view(record), {}
+        for run in record['runs']:
+            for call in run.get('tool_calls') or []:
+                trace[call.get('id')] = (run.get('id'), call)
+        calls = []
+        for item, arguments in _calls(record):
+            run_id, entry = trace.get(item.get('tool_call_id'), (None, {}))
+            try:  # structured, so that the values of credential keys are found
+                result = json.loads(item['content'])
+            except (KeyError, TypeError, ValueError, RecursionError):
+                result = item.get('content')
+            error = result.get('error') if isinstance(result, dict) else None
+            calls.append({'sequence': len(calls) + 1, 'id': item.get('tool_call_id'), 'run_id': run_id,
+                          'tool': item.get('name'), 'mutating': agent_runtime.is_mutating(item.get('name'), arguments),
+                          'status': 'ok' if item.get('ok') is True else 'error',
+                          'error': entry.get('error') or (error if isinstance(error, dict) else None),
+                          'duration_ms': entry.get('duration_ms'),  # None: made by an older version, or not run
+                          'arguments': arguments, 'result': result})
+        document = {
+            'format': EXPORT_FORMAT, 'format_version': EXPORT_VERSION, 'exported_at': time.time(),
+            'session': {**{k: view.get(k) for k in ('id', 'title', 'room_id', 'version', 'state', 'created_at',
+                                                    'updated_at', 'cleared_at', 'last_error')}, **_statistics(record)},
+            'messages': [{k: item[k] for k in ('role', 'content', 'created_at', 'partial', 'changes_made',
+                                               'change_summary') if k in item}
+                         for item in view['items'] if item.get('role') in ('user', 'assistant')
+                         and (_text(item) or item.get('changes_made'))],
+            'tool_calls': calls,
+            'runs': [{**{k: v for k, v in run.items() if k != 'tool_calls'},
+                      'tool_call_ids': [call.get('id') for call in run.get('tool_calls') or []]} for run in view['runs']]}
+        try:
+            clean = json.loads(agent_guard.redact(json.dumps(document, allow_nan=False)))
+        except (ValueError, RecursionError):
+            clean = {}
+        if clean.get('format') != EXPORT_FORMAT:  # redact() withholds what it cannot check
+            raise AgentFailure('export_unavailable', 'This conversation could not be checked for credentials, so it '
+                               'was not exported', ['Read it in the dashboard instead'])
+        return clean
 
     # ---- configuration and status ----------------------------------------------------------
     def saved_config(self):
@@ -227,26 +351,41 @@ class Store:
             if len(names) > MAX_SESSIONS:
                 raise AgentFailure('storage_limit', 'Agent session limit reached')
             records = [self.view(self.read(name[:-5])) for name in names]
-            return sorted([{**{k: v for k, v in r.items() if k not in ('items', 'runs')}, 'item_count': len(r['items'])}
-                           for r in records], key=lambda r: r['updated_at'], reverse=True)
+            return sorted([{**{k: v for k, v in r.items() if k not in ('items', 'runs')}, 'item_count': len(r['items']),
+                            **_statistics(r)} for r in records],
+                          key=lambda r: (r['last_activity'], r['updated_at']), reverse=True)
         if operation == 'agent.session.create':
             if len(os.listdir(self.fd)) >= MAX_SESSIONS:
                 raise AgentFailure('storage_limit', 'Agent session limit reached')
             if 'room_id' in args:
                 # Caller already owns process lock; do not recurse into execute/flock.
                 application.room_profiles.execute('rooms.get', {'id': args['room_id']}, application)
-            return self.save({'id': uuid.uuid4().hex, 'version': 1, 'name': args.get('name', 'Conversation'),
-                              'room_id': args.get('room_id'), 'created_at': time.time(), 'updated_at': time.time(),
-                              'state': 'idle', 'items': [], 'runs': [], 'last_error': None})
+            now = time.time()
+            return self.save(_upgrade({
+                'id': uuid.uuid4().hex, 'version': 1, 'name': args.get('name', 'Conversation'),
+                'room_id': args.get('room_id'), 'created_at': now, 'updated_at': now,
+                'state': 'idle', 'items': [], 'runs': [], 'last_error': None}))
         if operation == 'agent.run':
             raise ValueError('agent.run must not run under the application lock')
         record = self.read(args['id'])
         if operation == 'agent.session.get':
             return self.view(record)
+        if operation == 'agent.session.export':
+            return self._export(record)
         if record['version'] != args['expected_version']:
             raise AgentFailure('version_conflict', 'Agent session changed; reload before editing')
         if operation == 'agent.session.delete':
             return self._delete(args['id'])
+        if operation == 'agent.session.rename':
+            title = agent_runtime.plain_text(args['title'], MAX_TITLE_CHARS)
+            if not title:
+                raise ValueError('A title needs visible text')
+            # name is what older clients show. The state stays: a run may be active.
+            record.update(title=title, title_source='custom', name=title, version=record['version'] + 1,
+                          updated_at=time.time())
+            return self.view(self.save(record))
+        if operation == 'agent.session.clear':
+            return self._clear(record)
         record.update(state='cancelled', version=record['version'] + 1, updated_at=time.time())
         return self.view(self.save(record))
 
@@ -287,6 +426,7 @@ class Store:
             raise AgentFailure('agent_budget_exhausted', error.message, error.requirements) from None
         except (OSError, ValueError):
             raise AgentFailure('storage_invalid', 'Private agent storage unavailable') from None
+        _derive_title(record, args['message'])
         record['items'].append({'role': 'user', 'content': args['message'], 'created_at': time.time()})
         record.setdefault('runs', []).append({
             'id': run.id, 'state': 'running', 'created_at': time.time(), 'finished_at': None,
@@ -351,12 +491,13 @@ class Store:
                     self._release(run)
         finally:
             self._release(run)
-        view = self.view(saved)
+        view, changes = self.view(saved), loop.changes if loop else []
+        changed = {'changes_made': changes, 'change_summary': agent_runtime.summarize_changes(changes)}
         if failure is not None:
             run.emit('error', error={'code': failure.code, 'message': failure.message,
-                                     'requirements': failure.requirements}, session=view)
+                                     'requirements': failure.requirements}, session=view, **changed)
             raise failure
-        run.emit('done', session=view)
+        run.emit('done', session=view, **changed)
         return view
 
     def _release(self, run):
