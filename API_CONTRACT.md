@@ -71,6 +71,34 @@ their fields and gain the ones below. Without it, or with `false`, the events ar
 Recognized credentials are redacted from these fields, from `summary`, and from the tool-call arguments that
 `agent.session.get` and the other conversation results return.
 
+### Acoustic history operations
+
+Five agent harness operations store measured responses, compare two of them and report drift from a reference.
+They never play sound, read hardware or change the DSP. They need an operator session; MCP uses
+`garage_operation`. [Acoustic history](docs/acoustic-history.md) has the data model, rules and examples.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `acoustic.history` | | `limit` (1 to 64), `tag`, `include_bands` (default `false`) | `{reference_id,total,max_snapshots,snapshots}`, newest first. Each snapshot adds `band_count`; `bands` only when asked for |
+| `acoustic.record` | `label`, `bands` | `tags`, `notes`, `source`, `topology`, `active_scene`, `dsp_summary`, `metrics`, `recorded_at`, `pin_as_reference` | The stored snapshot |
+| `acoustic.compare` | `before_id`, `after_id` | | `{before_id,after_id,bands,rms_delta_db,mean_delta_db,max_shift_hz,max_shift_db,max_abs_shift_db,variance_before,variance_after,smoothness_improvement_pct,channel_imbalance_delta_db,sub_level_delta_db,headroom_delta_db,verdict,summary}` |
+| `acoustic.pin_reference` | `snapshot_id` | | `{reference_id,snapshot}` |
+| `acoustic.drift` | | `snapshot_id` (default: newest), `reference_id` (default: pinned, else earliest), `thresholds` | `{status,snapshot_id,reference_id,reference_is_pinned,comparison,thresholds,findings,recommended_actions,summary}` |
+
+- `bands` is a list of 1 to 1024 `{freq_hz,db}`. A snapshot is `{id,recorded_at,label,tags,notes,source,topology,active_scene,dsp_summary,bands,metrics,pinned_reference}`.
+- In a comparison `bands` is a list of `{freq_hz,before_db,after_db,delta_db}`, and `verdict` is `improved`,
+  `regressed` or `neutral`. A delta is after minus before, and null when a snapshot lacks the metric.
+- Drift `status` is `nominal`, `drift_detected` or `insufficient_data`. A finding is
+  `{severity,metric,delta,threshold,explanation}` with severity `warning` or `critical`.
+- `thresholds` may set `max_band_shift_db` (3.0), `channel_imbalance_db` (2.0), `sub_level_drop_db` (3.5),
+  `headroom_drop_db` (3.0) and `smoothness_regression_pct` (25.0), each above 0.
+- The history keeps 64 snapshots and never evicts the pinned one. Recognized credentials are redacted before
+  a snapshot is stored.
+
+Errors: `invalid_arguments` (schema), `invalid_request` (unusable values, no common frequency range, or a damaged
+history file, which is never overwritten), `not_found` (unknown snapshot id), `storage_invalid` (the file cannot be
+read or written).
+
 ## Executable file/null measurement jobs (next journey)
 
 Implemented additive manifest revision2: disposable pinned CamillaDSP4.1.3 FILE route,
