@@ -37,6 +37,7 @@ How to read the classes:
 | [agent-tools.md](agent-tools.md) | The shared agent tools: limits, listening presets and A/B compare, speaker alignment, snapshots, other rooms, sleep timer, activity log, speaker layouts |
 | [listening-scenes.md](listening-scenes.md) | Listening scenes: the built-in ones, your own, preview, one-call revert, and the limits |
 | [smart-diagnostics.md](smart-diagnostics.md) | Finding the cause of "no sound" in one call, and the fixes that may run by themselves |
+| [guided-room-tuning.md](guided-room-tuning.md) | Guided room tuning: a session that can be resumed, from measurement to a saved cut-only correction, for people and agents |
 | [guides/mcp.md](guides/mcp.md) | The canonical MCP server and its endpoints, client entries, tokens, every tool, and the two special-case servers |
 | [spotify-only-quickstart.md](spotify-only-quickstart.md) | Everyday Spotify listening once an installation is running |
 | [agents.md](agents.md) | Agent rules for the MCP server, then the older contract of the dashboard operations |

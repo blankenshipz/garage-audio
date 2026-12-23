@@ -54,6 +54,7 @@ TESTS = (
     'agent_tuning_tools.py',
     'smart_diagnostics.py',
     'listening_scenes.py',
+    'guided_tuning.py',
     'unified_mcp.py',
     'dsp_snapshot_names.py',
     'agent_harness.py',

@@ -2,10 +2,11 @@
 
 Every subcommand is read-only except `init`, which writes candidates into one directory,
 `backup` and `support-bundle`, which write one new file and read the rest (`backup verify`
-writes nothing), and `restore`, which writes only inside a directory it creates.
+writes nothing), `restore`, which writes only inside a directory it creates, and `tune`, which
+keeps its session and profiles in the state directory (`tune status` writes nothing).
 Exit status: 0 on success, 1 when `doctor` finds a failed check, `init` refuses to replace a
 file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds something it could
-not redact or `status-page` cannot listen on its address, 2 on a usage error or an invalid value,
+not redact, `status-page` cannot listen on its address or `tune` refuses a step, 2 on a usage error or an invalid value,
 130 when interrupted.
 """
 import argparse
@@ -145,6 +146,48 @@ def run_support_bundle(args, host):
     return 0
 
 
+def _tune_json(text, what):
+    """The JSON value of an option: the text itself if it starts like an object, otherwise a file."""
+    try:
+        if text.lstrip().startswith('{'):
+            return json.loads(text)
+        with open(text, encoding='utf-8') as stream:
+            return json.load(stream)
+    except (OSError, ValueError, RecursionError) as error:
+        reason = error.strerror if isinstance(error, OSError) else 'not valid JSON'
+        raise ValueError(f'{what}: {reason}') from None
+
+
+def run_tune(args, host):
+    from . import guided_tuning as tuning
+    state = os.path.abspath(args.state_dir or os.environ.get('GARAGE_DASHBOARD_DATA_DIR') or 'state')
+    try:
+        if args.tune_command == 'start':
+            target = None if args.target_curve is None else _tune_json(args.target_curve, '--target-curve')
+            report = tuning.start_session(state, target, args.profile_name, args.measurement_level)
+        elif args.tune_command == 'next':
+            report = tuning.advance_step(state, None if args.input is None else _tune_json(args.input, '--input'))
+        elif args.tune_command == 'ab':
+            report = tuning.set_ab_slot(state, args.slot)
+        elif args.tune_command == 'commit':
+            report = tuning.commit_session(state, args.profile_name)
+        else:
+            report = {'status': tuning.get_status, 'rollback': tuning.rollback_session,
+                      'cancel': tuning.cancel_session}[args.tune_command](state)
+    except (tuning.GuidedTuningError, ValueError) as error:
+        payload = error.payload() if isinstance(error, tuning.GuidedTuningError) else {
+            'code': 'invalid_arguments', 'message': str(error), 'requirements': []}
+        if args.json:
+            print(json.dumps({'ok': False, 'error': payload}, indent=2))
+        else:
+            print(f"garage-audio tune {args.tune_command}: {payload['message']} [{payload['code']}]", file=sys.stderr)
+            for text in payload['requirements']:
+                print(f'  {text}', file=sys.stderr)
+        return 2 if payload['code'] == 'invalid_arguments' else 1
+    print(json.dumps(report, indent=2) if args.json else tuning.format_status(report))
+    return 0
+
+
 class RefuseToken(argparse.Action):
     """Stops at once: argparse would otherwise repeat the token in its "unrecognized arguments" message."""
 
@@ -253,6 +296,40 @@ def add_support_bundle(commands):
     command.set_defaults(run=run_support_bundle)
 
 
+def add_tune(commands):
+    command = commands.add_parser(
+        'tune', help='guided room tuning: measure, propose cuts, compare, save', allow_abbrev=False,
+        description='Walk through a room-tuning session that can be interrupted at any step. Works offline on '
+                    'supplied measurements: plays nothing, contacts nothing and does not change the live sound '
+                    'configuration. Corrections are cut-only.',
+        epilog='Exit status: 0 on success, 1 if a step is refused, 2 on a usage error or an invalid value.')
+    actions = command.add_subparsers(dest='tune_command', required=True, metavar='ACTION')
+    for name, text in (('start', 'start a session and record the baseline'),
+                       ('status', 'show the session and the next step; writes nothing'),
+                       ('next', 'run the current step and move on'),
+                       ('ab', 'select the baseline or the candidate during the audition'),
+                       ('commit', 'save the candidate as a profile and end the session'),
+                       ('rollback', 'restore the baseline and end the session'),
+                       ('cancel', 'end the session, restoring the baseline if the candidate is active')):
+        action = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False)
+        action.add_argument('--state-dir', metavar='DIR', help='private directory (mode 700) with the session '
+                            '(default: GARAGE_DASHBOARD_DATA_DIR, otherwise ./state)')
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal')
+        if name == 'start':
+            action.add_argument('--target-curve', metavar='JSON', help='object with low_hz, high_hz and tilt_db, or '
+                                'a file with one (default: flat)')
+            action.add_argument('--measurement-level', metavar='DBFS', type=float,
+                                help='stimulus level, at most -12 (default: -30)')
+        if name in ('start', 'commit'):
+            action.add_argument('--profile-name', metavar='NAME', help='name of the profile to save')
+        if name == 'next':
+            action.add_argument('--input', metavar='FILE', help='JSON object with the input of this step: measurement, '
+                                'analysis or candidate')
+        if name == 'ab':
+            action.add_argument('slot', choices=('baseline', 'candidate'))
+        action.set_defaults(run=run_tune)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -307,6 +384,7 @@ def build_parser():
     add_backup(commands)
     add_restore(commands)
     add_support_bundle(commands)
+    add_tune(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')
