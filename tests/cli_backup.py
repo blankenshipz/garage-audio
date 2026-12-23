@@ -13,6 +13,8 @@ import socket
 import stat
 import tarfile
 import tempfile
+import time
+import tracemalloc
 import unittest
 from unittest.mock import patch
 
@@ -345,11 +347,28 @@ class VerifyTests(Case):
                 self.assertIn(text, self.problems(path))
 
     def test_a_small_file_cannot_unpack_without_end(self):
-        info = tarfile.TarInfo('state/x')
-        info.type, info.size = tarfile.XHDTYPE, 2 ** 40  # an extended header, which tarfile would read whole
+        # Extended and long-name headers, which tarfile reads whole. How it reads them, and so which finding
+        # comes first, depends on the Python version; that little memory is needed must not.
         path = self.root / 'bomb.tar.gz'
-        path.write_bytes(gzip.compress(info.tobuf(tarfile.GNU_FORMAT) + b'0' * 10240))
-        self.assertIn('asks for more data', self.problems(path))
+        for kind in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK):
+            for held in (10240, 48 * 1024 * 1024):  # the data is mostly absent, or really there
+                info = tarfile.TarInfo('state/x')
+                info.type, info.size = kind, 2 ** 40
+                path.write_bytes(gzip.compress(info.tobuf(tarfile.GNU_FORMAT) + b'0' * held, 1))
+                with self.subTest(kind=kind, held=held):
+                    tracemalloc.start()
+                    try:
+                        started = time.monotonic()
+                        problems = self.problems(path)
+                        elapsed, peak = time.monotonic() - started, tracemalloc.get_traced_memory()[1]
+                    finally:
+                        tracemalloc.stop()
+                    self.assertRegex(problems, 'asks for more data|damaged or not a backup archive')
+                    self.assertLess(peak, 8 * 1024 * 1024)
+                    self.assertLess(elapsed, 5)
+                    code, out, err = self.cli('verify', path)
+                    self.assertEqual((code, out), (1, ''))
+                    self.assertIn('FAILED', err)
 
     def test_an_endless_tail_of_zeros_is_refused(self):
         path = self.build()

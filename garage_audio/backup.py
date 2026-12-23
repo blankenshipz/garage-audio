@@ -43,6 +43,9 @@ MAX_FILE = 16 * 1024 * 1024
 MAX_TOTAL = 512 * 1024 * 1024
 MAX_FILES = 20_000
 MAX_NAME = 4096
+MAX_HEADER = 4 * MAX_NAME  # bytes in one extended or long-name header; `create` needs little more than the name
+HEADER_TYPES = (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE, tarfile.GNUTYPE_LONGNAME,
+                tarfile.GNUTYPE_LONGLINK)
 MAX_COMPONENT = 255  # bytes, on every Linux filesystem
 CHUNK = 1024 * 1024
 NOTE = 'Contains your host configuration (device serial, interface name). Keep it private.'
@@ -381,6 +384,17 @@ class BoundedGzip(gzip.GzipFile):
         return super().read(size)
 
 
+class BoundedTarInfo(tarfile.TarInfo):
+    """Refuses an oversized extended or long-name header before tarfile reads it into memory.
+
+    BoundedGzip alone is not enough: newer versions of tarfile collect such a header in small reads."""
+
+    def _proc_member(self, tar):  # tarfile documents this as the method to override
+        if self.type in HEADER_TYPES and not 0 <= self.size <= MAX_HEADER:
+            raise Damaged('a header asks for more data than any valid archive holds')
+        return super()._proc_member(tar)
+
+
 def name_problem(name):
     parts = name.split('/')
     if name.startswith('/'):
@@ -515,7 +529,7 @@ def scan(archive, save=None):
         try:
             # What tarfile's 'r:gz' does, with a bound on the unpacked size and access to what follows the tar.
             with BoundedGzip(fileobj=raw, mode='rb') as packed:
-                with tarfile.open(fileobj=packed, mode='r:') as tar:
+                with tarfile.open(fileobj=packed, mode='r:', tarinfo=BoundedTarInfo) as tar:
                     check_members(tar, report, find, save)
                 # Reading to the end also makes gzip check its own checksum.
                 while chunk := packed.read(CHUNK):
