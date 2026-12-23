@@ -628,6 +628,15 @@ server with direct control" above.
 - In legacy mode (no `worker.url`) every CamillaDSP configuration write, unmute and
   volume increase now needs a `dsp` approval record, and each write is a trial that is
   restored unless `dsp_confirm_change` arrives within `limits.confirm_seconds`.
+- **Fixed:** in legacy mode an unconfirmed DSP change is now always rolled back. Volume and mute
+  writes no longer prune the backup it returns to, a failed restore is retried without using up
+  the other backups, a server restart inside the window resumes the countdown, and a clock step
+  or a damaged deadline cannot extend it beyond one more window. The trial is recorded before the
+  change is sent. Tested with fakes only, not on a live CamillaDSP.
+- **Fixed:** in legacy mode a server-owned (`ops_*`) filter that sat in a bypassed pipeline step
+  or in a step for another channel was reported as applied but did nothing on the requested
+  channel. It is now moved to an active step for exactly that channel. `dsp_list_backups` shows a
+  damaged backup as one error row instead of failing. Tested with fakes only.
 - No boost on the worker path: correction gain is −12 to 0 dB, at most six filters per
   channel.
 - Every compiled graph now ends in a protection limiter (default −1 dBFS) on every routed
