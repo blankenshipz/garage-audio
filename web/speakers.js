@@ -3,6 +3,7 @@
 import {operatorOnly} from './access.js';
 import {soundHint,stateLabel,sourceLabel,topology,playbackFacts} from './listen.js';
 const STOP_NOTE='Works on every page. If Spotify still shows music playing, pause it there too.';
+const STALE_MS=10000;
 export class SpeakersPanel {
   constructor(api,{onUnauthorized=async()=>{}}={}) {
     this.api=api;this.onUnauthorized=onUnauthorized;this.csrf=null;this.authenticated=false;this.state=null;this.configuration=null;this.pending=false;this.mode=null;
@@ -11,57 +12,94 @@ export class SpeakersPanel {
     this.el('speakers-enable').onclick=()=>this.perform('enable');
     for(const id of ['speakers-stop','listen-stop'])this.el(id).onclick=()=>this.perform('stop');
     operatorOnly(this.el('speakers-setup'),this.el('speakers-enable'));
-    setInterval(()=>{if(this.authenticated&&!this.polling)this.mode?this.refresh():this.connect();},1000);
+    setInterval(()=>this.tick(),1000);
     this.render();
+  }
+  // A read that hangs keeps its one connection (browsers allow few per host, and Stop needs one),
+  // but the last answer is not shown as current for longer than STALE_MS.
+  tick(now=Date.now()) {
+    if(!this.authenticated)return;
+    if(!this.polling){this.mode?this.refresh():this.connect();return;}
+    if(now-this.pollStarted>=STALE_MS){this.state=null;this.render();}
   }
   setAuthenticated(value) {
     if(value===this.authenticated)return;
-    this.authenticated=value;
-    if(value){this.feedback(STOP_NOTE);this.connect();}
+    this.authenticated=value;this.session=(this.session||0)+1;this.reads=(this.reads||0)+1;
+    if(value){
+      const owed=this.owedStop;this.owedStop=null;this.feedback(STOP_NOTE);
+      if(owed&&Date.now()<owed.until)this.perform('stop',true,owed.mode);
+      this.connect();
+    }
     else {this.csrf=null;this.state=null;this.configuration=null;this.mode=null;this.render();this.feedback('Unlock to use Stop.');}
   }
   // The audio configuration panel shares each audio.config.get result; null means unknown.
   setConfiguration(state){this.configuration=state;if(this.mode!=='legacy-native')this.render();}
   async connect() {
     if(this.connecting)return;this.connecting=true;
-    try {const setup=await this.api.operation('setup.status');if(!this.authenticated)return;this.mode=setup.deployment_mode;if(this.mode==='legacy-native'){const result=await this.api.request('/api/speakers/session',{});this.csrf=result.csrf;}await this.refresh();}
-    catch(e){if(e.status===401)await this.onUnauthorized();else {this.render();this.el('speakers-status').textContent=e.message;}}
+    const session=this.session,current=()=>this.authenticated&&session===this.session;
+    try {
+      const setup=await this.api.operation('setup.status');if(!current())return;this.mode=setup.deployment_mode;
+      if(this.mode==='legacy-native'){const result=await this.api.request('/api/speakers/session',{});if(!current())return;this.csrf=result.csrf;}
+      await this.refresh();
+    }
+    catch(e){if(!current())return;if(e.status===401)await this.onUnauthorized();else {this.render();this.el('speakers-status').textContent=e.message;}}
     finally {this.connecting=false;}
   }
   async refresh() {
-    this.polling=true;
-    try {const state=this.mode==='legacy-native'?await this.api.request('/api/speakers/status'):await this.api.operation('audio.status');if(!this.authenticated)return;this.state=state;this.render();}
-    catch(e){this.state=null;this.render();if(e.status===401)await this.onUnauthorized();else this.el('speakers-status').textContent=e.message;}
-    finally {this.polling=false;}
+    // Only the newest read counts: a poll sent before Stop may arrive after Stop's own reply.
+    const read=this.reads=(this.reads||0)+1,current=()=>this.authenticated&&read===this.reads;
+    // One read at a time: wait for the open one, whose answer is now ignored.
+    while(this.polling){await this.polling;if(!current())return;}
+    let settled;this.polling=new Promise(resolve=>{settled=resolve;});this.pollStarted=Date.now();
+    try {
+      let state;
+      try {state=this.mode==='legacy-native'?await this.api.request('/api/speakers/status'):await this.api.operation('audio.status');}
+      finally {this.polling=null;settled();}
+      if(!current())return;this.state=state;this.render();
+    }
+    catch(e){if(!current())return;this.state=null;this.render();if(e.status===401)await this.onUnauthorized();else this.el('speakers-status').textContent=e.message;}
   }
   async perform(command,renewed=false,mode=this.mode) {
-    // Stop is never gated by setup's pending request or dashboard busy lock.
-    if(command!=='stop'&&this.pending)return;
-    this.pending=true;this.render();
+    // Stop is never gated by setup's pending request or dashboard busy lock, and never clears that request's flag.
+    const stop=command==='stop',session=this.session,current=()=>this.authenticated&&(stop||session===this.session);
+    if(!stop&&(this.pending||this.stopping))return;
+    if(stop)this.stopping=(this.stopping||0)+1;else this.pending=true;
+    this.render();
     try {
       // /api/speakers/stop works in both modes, so it also covers a Stop pressed before the mode is known.
-      if(command==='stop'&&mode==='docker'){
-        const result=await this.api.operation('audio.stop');this.state=result;this.render();this.feedback('Stop sent. '+audioSummary(result));return;
+      if(stop&&mode==='docker'){
+        const result=await this.api.operation('audio.stop');if(!current())return;
+        // Every earlier read is now old. One that still hangs stays open, so this state ages from here.
+        this.reads=(this.reads||0)+1;this.pollStarted=Date.now();
+        this.state=result;this.render();this.feedback('Stop sent. '+audioSummary(result));return;
       }
       const headers={'X-Speaker-CSRF':this.csrf};let body={};
       if(command==='enable') {
-        const action=await this.api.request('/api/speakers/action',{},headers);
+        const action=await this.api.request('/api/speakers/action',{},headers);if(!current())return;
         body={action:action.action};
       }
-      await this.api.request('/api/speakers/'+command,body,headers);await this.refresh();this.feedback(command==='stop'?'Stop request acknowledged. Check the state shown here; physical silence is not inferred.':'Request acknowledged. '+STOP_NOTE);
+      await this.api.request('/api/speakers/'+command,body,headers);if(!current())return;
+      this.feedback(stop?'Stop request acknowledged. Check the state shown here; physical silence is not inferred.':'Request acknowledged. '+STOP_NOTE);
+      await this.refresh();
     } catch(e) {
       // An expired session must not cost a second press: Stop only ever silences, so it is
       // repeated once after the home-network session renews. Nothing else is repeated.
-      if(e.status===401&&!renewed){await this.onUnauthorized();if(command==='stop'&&this.authenticated)return this.perform('stop',true,mode);}
-      this.el('speakers-status').textContent=e.message;
-      this.feedback(command==='stop'?`${e.message} Stop is not confirmed; pause Spotify and turn the amplifier down if needed.`:e.message);
+      if(!current()){
+        // A renewal started by another request locks the page for a moment. Start none here, but
+        // repeat Stop if the page unlocks again shortly.
+        if(stop&&e.status===401&&!renewed)this.owedStop={mode,until:Date.now()+STALE_MS};
+        return;
+      }
+      if(e.status===401&&!renewed){await this.onUnauthorized();if(stop&&this.authenticated)return this.perform('stop',true,mode);}
+      if(this.authenticated)this.el('speakers-status').textContent=e.message;
+      this.feedback(stop?`${e.message} Stop is not confirmed; pause Spotify and turn the amplifier down if needed.`:e.message);
     }
-    finally {this.pending=false;this.renderButtons();}
+    finally {if(stop)this.stopping--;else this.pending=false;this.renderButtons();}
   }
   feedback(message){const el=this.el('speaker-stop-feedback');if(el)el.textContent=message;}
   renderButtons() {
-    this.el('speakers-setup').disabled=!this.authenticated||!this.csrf||this.pending||!['stopped',undefined].includes(this.state?.state);
-    this.el('speakers-enable').disabled=!this.authenticated||this.pending||this.state?.state!=='prepared'||!this.state?.music?.human_bridge_available||this.state?.player_registered!==true;
+    this.el('speakers-setup').disabled=!this.authenticated||!this.csrf||this.pending||this.stopping>0||!['stopped',undefined].includes(this.state?.state);
+    this.el('speakers-enable').disabled=!this.authenticated||this.pending||this.stopping>0||this.state?.state!=='prepared'||!this.state?.music?.human_bridge_available||this.state?.player_registered!==true;
     for(const id of ['speakers-stop','listen-stop'])this.el(id).disabled=!this.authenticated;
     this.el('speakers-legacy-details').hidden=this.mode!=='legacy-native';
   }
@@ -97,7 +135,7 @@ export class SpeakersPanel {
     text['speakers-human-status']=s?.music?.spotify_connect_configured?
       (s?.spotify_connect?.armed&&s?.spotify_connect?.receiver_verified?'Use Spotify only → Garage Speakers → Play. No MA session, code or periodic approval. Your amplifier is the main volume control; turn it fully down for first playback, then raise it slowly.':`Spotify Connect automatic sound is ${s?.spotify_connect?.state||'not verified'}. Not ready for playback yet; no sound approval is restored. Manual controls are separate diagnostics/other-source fallback.`):
       'Spotify Connect is not configured/verified. Optional manual controls remain separate from the Spotify-only path.';
-    text['speakers-status']=!s?'Speaker output status unavailable.':
+    text['speakers-status']=!s?'Speaker output status unavailable · not answering.':
       s.state==='prepared'?(s.mode==='spotify_connect'?'Spotify output preparing · exact zero output, muted; waiting for current stream.':'Speaker check prepared · zero output, muted. No sound authorized.'):
       s.state==='listening'?(s.mode==='spotify_connect'?`Spotify Connect · ${s.transport==='playing'?'playing':s.transport==='paused'?'paused / native muted':'waiting for current Spotify stream'} · fixed stereo / −6 dB headroom · Spotify volume ${s.ma_volume_percent}%.`:s.mode==='normal'?`Optional manual listening session · ${s.transport==='playing'?'playing':s.transport==='paused'?'paused / native muted':'ready / waiting for your Play'} · ${s.seconds_remaining}s remaining · fixed line output / −6 dB headroom · MA volume ${s.ma_volume_percent}%.`:`Optional speaker check active · ${s.seconds_remaining}s remaining · fixed −60 dB.`):
       s.state==='setting_up'?(s.mode==='spotify_connect'?'Preparing protected Spotify output silently.':'Preparing a silent speaker check.'):s.state==='stopping'?'Closing speaker output · waiting for verified exit.':
