@@ -4,22 +4,48 @@ Never touches containers directly. Refuses while the owner is already retrying
 (``backoff``) or waiting out a DHCP outage (``waiting_for_dhcp``, where a restart would
 lose the unlimited-retry mode), mid-transition, or has stopped on purpose
 (``terminal``/``exhausted``, whose cause must be found first) unless ``force`` is set.
-The action rate limit applies even with ``force``.
+The action rate limit applies even with ``force``, and also when its record is unusable: the
+first request then replaces the record and is refused, so the wait is one interval.
 """
+import math
+
 from . import health
 from .backups import atomic_write_json, read_json, _ensure_private_dir
 from .errors import OpsError
 
 ACTIONS_FILE = 'recovery-actions.json'
 BUSY_UNIT_STATES = ('activating', 'deactivating', 'reloading')
+FUTURE_TOLERANCE = 1.0  # seconds a recorded time may be ahead of the clock (small clock corrections)
 
 
 def _last_action(ctx):
+    """Return ``(record, usable)``: ``(None, True)`` without a file, ``(None, False)`` for an unusable one."""
     try:
         value = read_json(ctx.config.state_dir / ACTIONS_FILE)
-    except (OSError, ValueError):
-        return None
-    return value if isinstance(value, dict) else None
+    except FileNotFoundError:
+        return None, True
+    except (OSError, ValueError, RecursionError, OpsError):
+        return None, False
+    seconds = value.get('time') if isinstance(value, dict) else None
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        return None, False
+    try:
+        usable = math.isfinite(seconds) and seconds <= ctx.clock() + FUTURE_TOLERANCE
+    except OverflowError:  # an integer beyond the float range
+        usable = False
+    return (value, True) if usable else (None, False)
+
+
+def _replace_unusable_record(ctx):
+    """Start one interval from now. Returns what went wrong, or None. Call it inside ``ctx.exclusive()``."""
+    try:
+        atomic_write_json(ctx.config.state_dir / ACTIONS_FILE,
+                          {'time': ctx.clock(), 'action': None,
+                           'note': 'The previous record was unusable; the rate limit counts from this time.'})
+    except OSError as error:
+        return (f'{ACTIONS_FILE} could not be replaced ({type(error).__name__}), so recovery stays refused until an '
+                "operator removes it from the ops server's state_dir.")
+    return None
 
 
 def plan(ctx, action='auto', force=False):
@@ -64,13 +90,19 @@ def plan(ctx, action='auto', force=False):
         notes.append('The stack is ready; a restart interrupts any current playback and creates a new generation.')
     if state in ('unknown', 'unavailable'):
         notes.append('The recovery record is not available; the service manager state is the only evidence.')
-    last = _last_action(ctx)
-    wait = None
-    if last and isinstance(last.get('time'), (int, float)):
-        elapsed = ctx.clock() - last['time']
-        if 0 <= elapsed < ctx.config.min_action_interval:
-            wait = round(ctx.config.min_action_interval - elapsed, 1)
-            reasons.append(f'A recovery action ran {elapsed:.0f} s ago; wait {wait} s before another '
+    interval = ctx.config.min_action_interval
+    last, usable = _last_action(ctx)
+    if not usable and interval > 0:
+        reasons.append(f'The record of the last recovery action ({ACTIONS_FILE}) is damaged, unreadable or dated in '
+                       'the future, so the time since that action is unknown. The first recovery request replaces the '
+                       f'record and is refused; another can run {interval:g} s after it (min_action_interval_seconds). '
+                       'This is not bypassed by force.')
+    if last:
+        elapsed = max(0.0, ctx.clock() - last['time'])
+        if elapsed < interval:
+            wait = round(interval - elapsed, 1)
+            what = 'A recovery action ran' if last.get('action') else f'An unusable {ACTIONS_FILE} was replaced'
+            reasons.append(f'{what} {elapsed:.0f} s ago; wait {wait} s before another '
                            '(min_action_interval_seconds). This is not bypassed by force.')
     return {'action': action, 'unit': ctx.config.unit, 'recovery_state': state, 'unit_active_state': active,
             'allowed': not reasons, 'refusal_reasons': reasons, 'notes': notes, 'force': force,
@@ -83,6 +115,10 @@ def recover(ctx, args):
     with ctx.exclusive():
         decision = plan(ctx, action, force)
         if not decision['allowed']:
+            if ctx.config.min_action_interval > 0 and not _last_action(ctx)[1]:
+                problem = _replace_unusable_record(ctx)
+                if problem:
+                    decision['refusal_reasons'].append(problem)
             raise OpsError('recovery_refused', ' '.join(decision['refusal_reasons']), plan=decision)
         _ensure_private_dir(ctx.config.state_dir)
         atomic_write_json(ctx.config.state_dir / ACTIONS_FILE,
