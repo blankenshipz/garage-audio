@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {ApiError} from '../api.js';
 
 // Minimal DOM: just what the panel uses. Installed before the module under test draws anything.
@@ -13,7 +14,7 @@ class El {
   buttons(){return this.all().filter(el=>el.tag==='button');}
 }
 globalThis.document={createElement:tag=>new El(tag)};
-const {TuningPanel,tuningView,policyLines,protectionLines,approveCommand,formatRemaining,refusalText,APPROVE_SCRIPT}=await import('../audio-config.js');
+const {TuningPanel,tuningView,policyLines,protectionLines,approveCommand,formatRemaining,refusalText,APPROVE_SCRIPT,REFUSALS}=await import('../audio-config.js');
 
 const ID='ab'.repeat(32),OTHER='cd'.repeat(32);
 const protection={limiter_db:-1,soft_clip:false,mains_highpass_hz:null,sub_highpass_hz:20};
@@ -152,6 +153,35 @@ test('worker refusal codes become plain words; unknown ones keep the service mes
   assert.equal(new ApiError({code:'x',message:'m',reason:{}}).reason,null);
   assert.equal(refusalText(new ApiError({code:'audio_operation_rejected',message:'Audio operation rejected'})),'Audio operation rejected');
   assert.equal(refusalText(new ApiError({code:'x',message:'Rejected',reason:'constructor'})),'Rejected');
+});
+test('each worker refusal says what happened and what to do next',()=>{
+  const expected={
+    tweeter_below_protection_floor:/below the protection floor[^]*set by root on the audio host[^]*cannot lower it[^]*Enter a higher/,
+    tweeter_highpass_required:/needs an explicit tweeter high-pass[^]*Enter the corner[^]*set by root on the audio host[^]*cannot lower it/,
+    playback_active:/Music is playing[^]*Press Stop/,
+    playback_paused:/Playback is paused[^]*Press Stop/,
+    playback_starting:/Playback is just starting[^]*Press Stop/,
+    measurement_running:/Another measurement is already running[^]*Wait/,
+    network_unavailable:/no valid network state[^]*try again/,
+    no_sub_routed:/no sub output[^]*Measure left or right/,
+    role_not_routed:/speaker is not part of the current configuration[^]*Choose one/,
+    measurement_interval:/ended only a moment ago[^]*Wait/,
+    level_above_cap:/above the allowed maximum: -12 dBFS for a measurement, -20 dBFS for speaker identification[^]*Choose a lower level/,
+    layout_unconfigured:/does not match the outputs in the root-owned device policy[^]*apply them/};
+  for(const [reason,pattern] of Object.entries(expected))
+    assert.match(refusalText(new ApiError({code:'audio_operation_rejected',message:'Audio operation rejected',reason},409)),pattern,reason);
+});
+test('every refusal code of the worker has a text, and no text has an unknown code',()=>{
+  const source=readFileSync(new URL('../../garage_audio/audio_public.py',import.meta.url),'utf8');
+  const reasons=source.match(/^REJECTION_REASONS = \{\n([^]*?)^\}/m)[1],patterns=source.match(/^REJECTION_PATTERNS = \(\n([^]*?)^\)/m)[1];
+  const reasonCodes=[...reasons.matchAll(/: '([a-z_]+)',?$/gm)].map(match=>match[1]),patternCodes=[...patterns.matchAll(/'([a-z_]+)'\),?$/gm)].map(match=>match[1]);
+  // An entry in a form these expressions do not read must fail here, not go unchecked.
+  assert.equal(reasonCodes.length,reasons.split('\n').filter(line=>line.trim()&&!line.trim().startsWith('#')).length);
+  assert.equal(patternCodes.length,patterns.split('re.compile(').length-1);
+  assert.ok(reasonCodes.length&&patternCodes.length);
+  const codes=[...new Set([...reasonCodes,...patternCodes])];
+  for(const code of codes)assert.ok(Object.hasOwn(REFUSALS,code)&&REFUSALS[code].trim(),`no text for ${code}`);
+  assert.deepEqual(Object.keys(REFUSALS).filter(code=>!codes.includes(code)),[]);
 });
 test('remaining time formats as minutes and seconds',()=>{
   assert.equal(formatRemaining(900),'15:00');assert.equal(formatRemaining(59.2),'1:00');assert.equal(formatRemaining(0),'0:00');

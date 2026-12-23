@@ -202,6 +202,19 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - Tested with fakes only, not on real hardware. See
   [speaker layout and crossover](docs/dashboard.md#speaker-layout-and-crossover).
 
+### Changed: dashboard wording for direct apply, refusal texts and chat upkeep
+
+- The dashboard no longer says that a hardware correction needs an approval on the audio host. It is
+  applied from Tune with **Apply now**, or by a connected agent, inside the unchanged protection limits,
+  unless the owner's tuning policy forbids it.
+- Every refusal code of the audio worker now has a plain explanation that says what to do, for example
+  for a tweeter high-pass below the protection floor or a measurement while music plays.
+- Chat shows how many agent runs and tokens are left. When a limit is used up, it says until when the
+  agent is paused. See [Chat](docs/dashboard.md#chat).
+- Chat has a **Delete conversation** button. It needs a server that offers `agent.session.delete`;
+  an older server answers with an error, and the conversation stays.
+- Tested with fakes only.
+
 ### Changed: dashboard home page, view-only sessions and login limits
 
 - **Listen** is the start page. It shows the reported outputs and explains why there is no sound.

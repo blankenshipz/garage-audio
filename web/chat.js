@@ -9,6 +9,19 @@ export function agentStatusText(status){
   if(status.inference_enabled===true)return `Agent ready (${status.provider} / ${status.model})`;
   return [status.state==='agent_not_configured'?'Configure an AI provider key to enable agent replies':status.reason||'The agent is not available',...(status.requirements||[])].join('. ')+'.';
 }
+// One sentence from the budget of agent.status, or '' when it is absent or malformed: never "0 left" by mistake.
+export function budgetText(budget){
+  const runs=[budget?.runs_per_hour,budget?.runs_per_day],tokens=budget?.tokens_per_day;
+  const all=tokens?.limit===null?runs:[...runs,tokens]; // a local model has no token limit
+  if(!all.every(entry=>Number.isFinite(entry?.limit)&&Number.isFinite(entry.remaining)))return '';
+  const spent=all.filter(entry=>entry.remaining<=0);
+  if(spent.length){
+    if(!spent.every(entry=>Number.isFinite(entry.resets_at)))return '';
+    return `The agent is paused until ${new Date(Math.max(...spent.map(entry=>entry.resets_at))*1000).toLocaleString()} because a usage limit is reached; the other controls still work.`;
+  }
+  const [hour,day]=runs.map(entry=>entry.remaining);
+  return `${hour} ${hour===1?'run':'runs'} left this hour and ${day} today${all.length>2?`, with ${tokens.remaining.toLocaleString()} tokens left today`:''}.`;
+}
 export function toolLabel(entry){
   if(entry.state==='running')return `Running ${entry.name}…`;
   return entry.state==='done'?`Done: ${entry.name}`:`Failed: ${entry.name}${entry.detail?' · '+entry.detail:''}`;
@@ -45,21 +58,25 @@ function entryNode(entry){
 }
 export class ChatPanel {
   constructor(api,{host,storage=globalThis.localStorage,onUnauthorized=()=>{}}){
-    this.api=api;this.host=host;this.storage=storage;this.onUnauthorized=onUnauthorized;this.authenticated=false;this.pending=false;this.record=null;this.status=null;this.live=null;this.timer=null;
+    this.api=api;this.host=host;this.storage=storage;this.onUnauthorized=onUnauthorized;this.authenticated=false;this.canMutate=false;this.pending=false;this.record=null;this.status=null;this.live=null;this.timer=null;
     host.innerHTML='<div class="section-heading hero-heading"><div><p class="eyebrow">YOUR LISTENING ROOM</p><h1>What would you like to work on?</h1><p class="subtitle">Ask the agent to play music, change the sound, or measure and tune the room.</p></div></div><div class="chat-policy"><span class="dot amber" id="chat-policy-dot"></span><p id="chat-policy-text"></p></div><div class="chat-shortcuts"><a href="#setup">Set up speakers →</a><a href="#check">Rooms & photos →</a><a href="#calibration">Import measurements →</a></div><div class="card chat-card"><div class="card-heading"><h2>Conversation</h2><button type="button" id="chat-new" class="text-button">New conversation</button></div><div id="chat-messages" class="chat-messages" role="log" aria-label="Saved conversation" aria-live="polite"></div><form id="chat-form"><label for="chat-message">Your message</label><textarea id="chat-message" maxlength="8000" rows="3" placeholder="For example: turn the volume down to 30" required></textarea><div class="chat-actions"><button id="chat-save" class="primary" type="submit">Send message</button><button id="chat-reload" type="button">Reload conversation</button><button id="chat-cancel" type="button" hidden>Cancel agent run</button></div><p id="chat-feedback" role="status" class="hint">Unlock to read private conversations.</p></form></div>';
     this.el=id=>host.querySelector('#'+id);
-    const state=document.createElement('p');state.id='chat-run-state';state.className='hint';this.el('chat-messages').before(state);
-    this.sessions=[];const label=document.createElement('label');label.textContent='Saved conversation';const select=document.createElement('select');select.id='chat-session';label.append(select);this.el('chat-messages').before(label);select.onchange=()=>this.load(select.value);
+    const state=document.createElement('p');state.id='chat-run-state';state.className='hint';const budget=document.createElement('p');budget.id='chat-budget';budget.className='hint';this.el('chat-messages').before(state);this.el('chat-messages').before(budget);
+    this.sessions=[];const label=document.createElement('label');label.textContent='Saved conversation';const select=document.createElement('select');select.id='chat-session';label.append(select);const remove=document.createElement('button');remove.id='chat-delete';remove.type='button';remove.className='danger-button';remove.textContent='Delete conversation';remove.onclick=()=>this.remove();const row=document.createElement('div');row.className='chat-session-row';row.append(label,remove);this.el('chat-messages').before(row);select.onchange=()=>this.load(select.value);
     this.el('chat-form').onsubmit=e=>{e.preventDefault();this.send();};
-    this.el('chat-new').onclick=()=>this.create();this.el('chat-reload').onclick=()=>this.refresh();this.el('chat-cancel').onclick=()=>this.cancel();operatorOnly(this.el('chat-form'),this.el('chat-new'));this.render();
+    this.el('chat-new').onclick=()=>this.create();this.el('chat-reload').onclick=()=>this.refresh();this.el('chat-cancel').onclick=()=>this.cancel();operatorOnly(this.el('chat-form'),this.el('chat-new'),remove);this.render();
   }
   storedID(){try{return this.storage.getItem(CONVERSATION_KEY);}catch{return null;}}
   remember(id){try{this.storage.setItem(CONVERSATION_KEY,id);}catch{this.feedback('Conversation saved on the server; this browser cannot remember its ID.');}}
+  forget(){try{this.storage.removeItem(CONVERSATION_KEY);}catch{}}
   get ai(){return this.status?.inference_enabled===true;}
   get running(){return !!this.live||ACTIVE.includes(this.record?.state);}
   feedback(value){this.el('chat-feedback').textContent=value;}
   // The dashboard rereads the server status regularly; a new key or model shows up without a reload.
   setStatus(status){if(!status||JSON.stringify(status)===JSON.stringify(this.status))return;this.status=status;if(this.authenticated)this.renderState();}
+  // The budget changes with every run, and nothing else rereads the status then.
+  async readStatus(){try{const status=await this.api.operation('agent.status');if(this.authenticated)this.setStatus(status);}catch{}}
+  setAccess({canMutate}){if(canMutate===this.canMutate)return;this.canMutate=canMutate;this.renderState();}
   setAuthenticated(value){if(value===this.authenticated)return;this.authenticated=value;if(value)this.refresh();else{this.clear();this.el('chat-message').value='';this.render();}}
   clear(){clearTimeout(this.timer);this.live=null;this.record=null;this.sessions=[];this.status=null;this.feedback('Dashboard locked. Unlock to retrieve your conversation.');}
   failure(e){this.feedback([e.message,...(e.requirements||[])].join(' '));if(e.status===401)this.onUnauthorized();}
@@ -68,6 +85,15 @@ export class ChatPanel {
   async load(id){if(!id||!this.authenticated||this.live)return;await this.action(async()=>{this.record=await this.api.operation('agent.session.get',{id});this.remember(id);this.feedback('Saved conversation retrieved.');});}
   async newRecord(){this.record=await this.api.operation('agent.session.create',{name:'Listening room conversation'});this.remember(this.record.id);}
   async create(){if(!this.authenticated||this.live)return;await this.action(async()=>{await this.newRecord();this.feedback('New conversation created. Previous conversations are retained on the server.');});}
+  async remove(){
+    const record=this.record;if(!record||!this.authenticated||!this.canMutate||this.pending||this.running)return;
+    if(!globalThis.confirm(`Delete the conversation “${record.name}”? Its messages are removed from the server and cannot be restored. Changes the agent made stay in place.`))return;
+    await this.action(async()=>{
+      await this.api.operation('agent.session.delete',{id:record.id,expected_version:record.version});
+      this.forget();this.record=null;this.sessions=this.sessions.filter(session=>session.id!==record.id);this.feedback('Conversation deleted.');
+      this.sessions=await this.api.operation('agent.session.list');
+    });
+  }
   async send(){
     const input=this.el('chat-message'),message=input.value.trim();
     if(!message||!this.authenticated||!this.ai||this.pending||this.running)return;
@@ -85,7 +111,7 @@ export class ChatPanel {
     this.live=null;if(record)this.record=record;
     if(error){if(!record||record.version===args.expected_version)input.value=message;this.failure(error);}
     else this.feedback(this.record.state==='cancelled'?'Agent run cancelled. Changes already made stay in place.':'');
-    this.render();this.watch();
+    this.render();this.watch();await this.readStatus();
   }
   async cancel(){
     if(!this.record||!this.authenticated||!this.running)return;
@@ -99,7 +125,7 @@ export class ChatPanel {
     clearTimeout(this.timer);if(!this.authenticated||this.live||!ACTIVE.includes(this.record?.state))return;
     this.timer=setTimeout(async()=>{
       const id=this.record?.id;if(!id||this.live||this.pending){this.watch();return;}
-      try{const record=await this.api.operation('agent.session.get',{id});if(this.authenticated&&!this.live&&this.record?.id===id&&record.version>=this.record.version){this.record=record;this.render();if(!this.running)this.feedback('Saved conversation retrieved.');}}
+      try{const record=await this.api.operation('agent.session.get',{id});if(this.authenticated&&!this.live&&this.record?.id===id&&record.version>=this.record.version){this.record=record;this.render();if(!this.running){this.feedback('Saved conversation retrieved.');this.readStatus();}}}
       catch(e){if(e.status===401){this.failure(e);return;}}
       this.watch();
     },2000);
@@ -109,10 +135,12 @@ export class ChatPanel {
     this.el('chat-policy-dot').className=this.authenticated&&this.ai?'dot online':'dot amber';
     const state=this.record?.state;
     this.el('chat-run-state').textContent=!this.authenticated?'Private conversation locked':this.running?state==='cancelling'?'Cancelling…':'The agent is working…':state==='cancelled'?'Last run cancelled':state==='interrupted'?'The last run was interrupted by a restart':state==='failed'?`Last run failed: ${this.record.last_error?.message||'unknown error'}`:this.ai?'No active agent run':'Agent replies are not available yet';
+    const budget=this.authenticated&&this.ai?budgetText(this.status.budget):'';this.el('chat-budget').textContent=budget;this.el('chat-budget').hidden=!budget;
     const busy=!this.authenticated||this.pending||this.running;
     this.el('chat-session').disabled=!this.authenticated||this.pending||!!this.live;
     for(const id of ['chat-new','chat-reload'])this.el(id).disabled=!this.authenticated||this.pending||!!this.live;
     for(const id of ['chat-save','chat-message'])this.el(id).disabled=busy||!this.ai;
+    this.el('chat-delete').disabled=busy||!this.record||!this.canMutate;
     const cancel=this.el('chat-cancel');cancel.hidden=!(this.live?.started||!this.live&&this.running);cancel.disabled=!this.authenticated;
     this.el('chat-save').textContent=this.running?'Agent is working…':'Send message';
   }

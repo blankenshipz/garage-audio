@@ -166,8 +166,15 @@ export function tuningView(state){
     revertible:!trial&&rootHeld&&state.previous&&typeof state.proposal_id==='string'?state.proposal_id:null,
     applyAvailable:recordUsable&&!trial};
 }
+// Texts for the codes of audio_public.py REJECTION_PATTERNS (worker texts that contain numbers).
+// web/tests/tuning.test.js checks these and REFUSALS against both Python tables.
+const PATTERN_REFUSALS={
+  measurement_interval:'The last measurement ended only a moment ago. Wait a few seconds, then try again.',
+  level_above_cap:'The requested test level is above the allowed maximum: -12 dBFS for a measurement, -20 dBFS for speaker identification, less if an approval record sets a lower one. Choose a lower level.',
+  layout_unconfigured:'The active configuration does not match the outputs in the root-owned device policy, as before the first setup, so nothing may play. Enter the layout and outputs in Tune and apply them, then try again.'};
 // Whitelisted worker refusal codes (garage_audio/audio_public.py REJECTION_REASONS) in plain words.
 export const REFUSALS={
+  ...PATTERN_REFUSALS,
   approval_required:'The worker found no valid approval record for this exact proposal. A human runs the command shown in Tuning in a host shell; nothing in this page can approve.',
   hardware_apply_disabled:'Hardware apply is disabled by the root tuning policy.',
   measurement_disabled:'Worker-run measurement is disabled by the root tuning policy.',
@@ -181,7 +188,16 @@ export const REFUSALS={
   not_validated:'Validate the exact proposal before applying it.',
   validation_failed:'CamillaDSP rejected the compiled graph.',
   outputs_differ_from_policy:'The proposed outputs differ from the root-owned device policy.',
-  layout_differs_from_policy:'The proposed speaker layout differs from the one the root-owned device policy declares for these outputs.'};
+  layout_differs_from_policy:'The proposed speaker layout differs from the one the root-owned device policy declares for these outputs.',
+  tweeter_below_protection_floor:'The tweeter high-pass is below the protection floor. The floor is set by root on the audio host and this page cannot lower it. Enter a higher tweeter high-pass, at least the corner your tweeter is rated for.',
+  tweeter_highpass_required:'Bi-amp needs an explicit tweeter high-pass and none was given. Enter the corner your tweeter is rated for. It must not be below the protection floor, which is set by root on the audio host; this page cannot lower it.',
+  playback_active:'Music is playing, so the measurement did not start. Press Stop, then measure again.',
+  playback_paused:'Playback is paused and still holds the audio output, so the measurement did not start. Press Stop, then measure again.',
+  playback_starting:'Playback is just starting, so the measurement did not start. Press Stop, or wait until it plays and then stop it, and measure again.',
+  measurement_running:'Another measurement is already running. Wait until it ends, or stop it, then try again.',
+  network_unavailable:'The audio worker has no valid network state, so it refuses to start sound. Wait a moment and try again. If it stays, check the audio service on the audio host.',
+  no_sub_routed:'The measurement asks for the sub, but the current configuration has no sub output. Measure left or right, or apply a layout with a sub in Tune first.',
+  role_not_routed:'The chosen speaker is not part of the current configuration. Choose one that the current layout has, or apply the matching layout in Tune first.'};
 export const refusalText=error=>(Object.hasOwn(REFUSALS,error?.reason??'')?REFUSALS[error.reason]:null)||error?.message||'The request failed.';
 export class TuningPanel {
   // perform(action) runs one request under the owner's busy lock and reports failures there.
