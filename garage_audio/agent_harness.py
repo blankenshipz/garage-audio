@@ -126,7 +126,7 @@ _TYPES.update({
     'bundle': {'type': 'object'},  # profile_bundles.validate_bundle reports what is wrong with it
     'bundle_digest': _DIGEST,
     'bundle_name': _string(fleet_profiles.profile_bundles.MAX_NAME),
-    'backup_id': {'type': ['string', 'null'], 'pattern': f'^{fleet_profiles.BACKUP_ID_PATTERN}$'},
+    'backup_id': {'type': ['string', 'null'], 'maxLength': 64},  # the format is checked by fleet_profiles
     'status': {'type': 'string', 'enum': list(fleet_profiles.SYNC_STATUSES)},
     'mode': {'type': 'string', 'enum': list(fleet_profiles.SYNC_MODES)},
 })
