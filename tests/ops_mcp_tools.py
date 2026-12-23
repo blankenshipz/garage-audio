@@ -3,6 +3,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -131,7 +132,7 @@ class Content(unittest.TestCase):
         with self.assertRaises(OpsError):
             content.read_resource(h.ctx, 'file:///etc/passwd')
 
-    def test_unexpected_resource_errors_are_masked(self):
+    def test_unexpected_resource_failures_are_masked(self):
         h = fakes.Harness(self)
 
         def explode(_ctx):
@@ -166,8 +167,8 @@ class Content(unittest.TestCase):
                 self.assertIn(word, known)
 
 
-class BearerLog(unittest.TestCase):
-    """The 401 warning of transport.BearerAuth, without the MCP SDK."""
+class Edge(unittest.TestCase):
+    """What leaves the transport (the 401 warning and result text), without the MCP SDK."""
 
     def request(self, method, path, presented):
         """Send one hand-made request; returns (messages sent, paths that reached the app)."""
@@ -197,6 +198,13 @@ class BearerLog(unittest.TestCase):
                 self.assertEqual(sent[0]['status'], 401)
                 self.assertEqual(reached, [])
 
+    def test_forged_path_and_method_stay_on_one_line(self):
+        with self.assertLogs('garage_audio.ops_mcp', 'WARNING') as logs:
+            sent, reached = self.request('GET\r\nX', '/a\nWARNING forged\u2028' + 'a' * 9000, 'wrong-token-value')
+        self.assertEqual([r.getMessage() for r in logs.records],
+                         ['rejected unauthenticated GET\\r\\nX request to /a\\nWARNING forged\\u2028' + 'a' * 182])
+        self.assertEqual((sent[0]['status'], reached), (401, []))
+
     def test_normal_path_is_logged_unchanged(self):
         with self.assertLogs('garage_audio.ops_mcp', 'WARNING') as logs:
             self.request('POST', '/mcp', 'wrong-token-value')
@@ -207,6 +215,82 @@ class BearerLog(unittest.TestCase):
         with self.assertNoLogs('garage_audio.ops_mcp', 'WARNING'):
             sent, reached = self.request('POST', '/mcp', fakes.TOKEN)
         self.assertEqual((sent, reached), ([], ['/mcp']))
+
+    def test_jsonable_replaces_lone_surrogates(self):
+        class Odd:
+            def __str__(self):
+                return 'odd\udcff'
+        value = {'name\udcff': 'a\ud800b', 'nested': [['\udc80'], ('x', {'k\udfff': Odd()})], 'object': Odd(),
+                 'flag': True, 'count': 3, 'level': -12.5, 'infinite': float('inf'), 'nan': float('nan'),
+                 'none': None, 'text': '\u00e9 \U0001f50a'}
+        result = transport.jsonable(value)
+        self.assertEqual(result, {
+            'name?': 'a?b', 'nested': [['?'], ['x', {'k?': 'odd?'}]], 'object': 'odd?', 'flag': True, 'count': 3,
+            'level': -12.5, 'infinite': None, 'nan': None, 'none': None, 'text': '\u00e9 \U0001f50a'})
+        self.assertIs(result['flag'], True)
+        json.dumps(result, ensure_ascii=False, allow_nan=False).encode()
+
+    def test_jsonable_fuzz_always_encodes_and_is_idempotent(self):
+        rng = random.Random(13)
+
+        def text():
+            ranges = ((0, 0x7f), (0x80, 0xffff), (0xd800, 0xdfff), (0x10000, 0x10ffff))
+            return ''.join(chr(rng.randint(*rng.choice(ranges))) for _ in range(rng.randrange(6)))
+
+        def nested(depth):
+            kind = rng.randrange(8 if depth else 5)
+            if kind < 2:
+                return text()
+            if kind < 5:
+                return rng.choice((None, True, False, rng.randint(-9, 9), rng.random(), float('nan'), float('-inf')))
+            items = [nested(depth - 1) for _ in range(rng.randrange(4))]
+            return {text(): item for item in items} if kind == 5 else items if kind == 6 else tuple(items)
+        for number in range(3000):
+            value = nested(4)
+            once = transport.jsonable(value)
+            with self.subTest(number=number):
+                json.dumps(once, ensure_ascii=False, allow_nan=False).encode()
+                self.assertEqual(transport.jsonable(once), once)
+
+
+class AgentAsk(unittest.TestCase):
+    """agent_ask passes on the dashboard's refusal, whatever the shape of the reply."""
+
+    def refusal(self, reply):
+        h = fakes.Harness(self, worker=fakes.FakeWorker())
+        h.worker.agent_reply = reply
+        with self.assertRaises(OpsError) as caught:
+            tools.call(h.ctx, 'agent_ask', {'message': 'Play some jazz.'})
+        self.assertEqual(len(h.worker.asked), 1)
+        return caught.exception
+
+    def test_malformed_errors_get_the_default_refusal(self):
+        for error in ('busy', '', None, [], ['busy'], 7, {}, {'code': '', 'message': ''},
+                      {'code': 5, 'message': ['no'], 'requirements': 'none', 'details': 'none'}):
+            with self.subTest(error=error):
+                refusal = self.refusal({'ok': False, 'error': error})
+                self.assertEqual((refusal.code, refusal.message, refusal.details),
+                                 ('agent_failed', 'the on-platform agent failed', {'requirements': []}))
+        self.assertEqual(self.refusal({'ok': False}).code, 'agent_failed')
+
+    def test_odd_details_keep_the_real_refusal(self):
+        reserved = {'code': 'other', 'message': 'other', 'requirements': ['other']}
+        for details, kept in ((['x'], {}), ('x', {}), (None, {}), (reserved, {}),
+                              ({**reserved, 'reason': 'daily_limit'}, {'reason': 'daily_limit'}),
+                              ({'self': 'x'}, {'self': 'x'})):
+            with self.subTest(details=details):
+                refusal = self.refusal({'ok': False, 'error': {
+                    'code': 'agent_disabled', 'message': 'The agent is off.', 'requirements': ['a key'],
+                    'details': details}})
+                self.assertEqual((refusal.code, refusal.message, refusal.details),
+                                 ('agent_disabled', 'The agent is off.', {'requirements': ['a key'], **kept}))
+
+    def test_ok_reply_needs_a_result(self):
+        refusal = self.refusal({'ok': True, 'error': None})
+        self.assertEqual(refusal.code, 'agent_failed')
+        self.assertIn('without a result', refusal.message)
+        h = fakes.Harness(self, worker=fakes.FakeWorker())
+        self.assertEqual(tools.call(h.ctx, 'agent_ask', {'message': 'Play some jazz.'})['reply'], 'Done.')
 
 
 def run_python(code_or_args, env_extra=None, module=False):

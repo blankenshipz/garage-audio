@@ -23,7 +23,6 @@ from .safety import MEASURE_HARD
 LOG = logging.getLogger('garage_audio.ops_mcp')
 MCP_PATH = '/mcp'
 MAX_REQUEST_BODY = 1024 * 1024
-MAX_LOG_TEXT = 200
 
 INSTRUCTIONS = (
     'Operator tools for the garage audio stack (Music Assistant -> PipeWire -> CamillaDSP -> amps -> two mains '
@@ -47,17 +46,22 @@ def _sdk():
     return types, Server, ReadResourceContents
 
 
+def _encodable(text):
+    """Text with every lone surrogate (undecodable input) replaced by ``?``, so UTF-8 can carry it."""
+    return text.encode('utf-8', 'replace').decode('utf-8')
+
+
 def jsonable(value):
-    """JSON-safe copy: non-finite floats become null, unknown objects become strings."""
+    """JSON-safe copy: non-finite floats become null, unknown objects become strings, all text encodes as UTF-8."""
     if isinstance(value, float):
         return value if math.isfinite(value) else None
-    if isinstance(value, (str, int, bool)) or value is None:
+    if isinstance(value, (int, bool)) or value is None:
         return value
     if isinstance(value, dict):
-        return {str(k): jsonable(v) for k, v in value.items()}
+        return {_encodable(str(k)): jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [jsonable(v) for v in value]
-    return str(value)
+    return _encodable(str(value))
 
 
 def _dumps(value):
@@ -136,11 +140,9 @@ def run_stdio(ctx):
     anyio.run(main)
 
 
-def _log_text(value, limit=MAX_LOG_TEXT):
-    """Client-supplied text as one printable ASCII line of at most ``limit`` characters (plus ``...``)."""
-    text = str(value)
-    line = text[:limit].encode('unicode_escape').decode('ascii')
-    return line if len(text) <= limit and len(line) <= limit else line[:limit] + '...'
+def loggable(value, limit=200):
+    """The first ``limit`` characters of client-supplied text as one printable ASCII line (others escaped)."""
+    return ascii(str(value)[:limit])[1:-1]
 
 
 class BearerAuth:
@@ -175,8 +177,8 @@ class BearerAuth:
                 await send({'type': 'websocket.close', 'code': 1008})
             return
         if not self.authorized(scope.get('headers') or []):
-            LOG.warning('rejected unauthenticated %s request to %s', _log_text(scope.get('method')),
-                        _log_text(scope.get('path')))
+            LOG.warning('rejected unauthenticated %s request to %s', loggable(scope.get('method')),
+                        loggable(scope.get('path')))
             body = b'{"error":"unauthorized","message":"missing or invalid bearer token"}'
             await send({'type': 'http.response.start', 'status': 401, 'headers': [
                 (b'content-type', b'application/json'), (b'content-length', str(len(body)).encode()),
