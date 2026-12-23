@@ -2,6 +2,7 @@
 import argparse
 import json
 import re
+import sys
 from .profile import load, validate
 
 MAX_BYTES = 262144
@@ -40,7 +41,7 @@ def _number(token, name, signed=False):
 
 
 def _peak(tokens):
-    """The filter on one 'ON PK' line, or None at exactly 0 dB. Raises ValueError with the reason."""
+    """The filter on one 'ON PK' line, or why it is skipped (text). Raises ValueError with the reason."""
     well_formed = len(tokens) == 10 and (*tokens[:3], *tokens[4:6], *tokens[7:9]) == LABELS
     commas = [i for i, token in enumerate(tokens) if ',' in token]
     if commas:
@@ -62,14 +63,16 @@ def _peak(tokens):
         raise ValueError(f'frequency is outside {FREQ_RANGE[0]}..{FREQ_RANGE[1]} Hz')
     if not Q_RANGE[0] <= q <= Q_RANGE[1]:
         raise ValueError(f'Q is outside {Q_RANGE[0]}..{Q_RANGE[1]}')
-    return {'freq': freq, 'gain': gain, 'q': q} if gain else None
+    return {'freq': freq, 'gain': gain, 'q': q} if gain else 'the gain is exactly 0 dB'
 
 
 def _slot(body):
-    """The filter in one slot, or None if the slot is to be skipped."""
+    """The filter in one slot, or why the slot is skipped (text)."""
     tokens = re.findall(r'[^ \t]+', body)
-    if tokens[:1] == ['OFF'] or tokens == ['ON', 'None']:
-        return None
+    if tokens[:1] == ['OFF']:
+        return 'the filter is switched off'
+    if tokens == ['ON', 'None']:
+        return 'the slot is empty'
     if tokens[:1] != ['ON'] or len(tokens) < 2:
         raise ValueError('unrecognised layout; expected ON or OFF and a filter type')
     if tokens[1] == 'None':
@@ -79,8 +82,8 @@ def _slot(body):
     return _peak(tokens)
 
 
-def parse(text):
-    """The enabled PK cuts in ``text`` as a list of {'freq', 'gain', 'q'}; raises RewError."""
+def _walk(text, skipped):
+    """The filters in ``text``; appends each skipped slot to ``skipped``. Raises RewError."""
     if not isinstance(text, str):
         raise RewError('REW filter text must be a string')
     if len(text) > MAX_BYTES or len(text.encode('utf-8', 'surrogatepass')) > MAX_BYTES:
@@ -97,7 +100,8 @@ def parse(text):
             found = _slot(content[header.end():])
         except ValueError as error:
             raise RewError(str(error), slot, line) from None
-        if found is None:
+        if isinstance(found, str):
+            skipped.append({'filter': slot, 'reason': found})
             continue
         if len(result) == MAX_FILTERS:
             raise RewError(f'more than {MAX_FILTERS} filters; at most {MAX_FILTERS} can be imported', slot, line)
@@ -106,8 +110,62 @@ def parse(text):
         raise RewError('no enabled filters')
     return result
 
+
+def parse(text):
+    """The enabled PK cuts in ``text`` as a list of {'freq', 'gain', 'q'}; raises RewError."""
+    return _walk(text, [])
+
+
+def describe(text):
+    """What parse(text) does, as data: {'ok', 'filters', 'skipped', 'error'}. Never raises for bad text.
+
+    A refused text imports nothing, so its ``filters`` is empty; ``skipped`` then holds the slots
+    skipped before the refusal. A slot number of more than six digits is given as None."""
+    skipped = []
+    try:
+        return {'ok': True, 'filters': _walk(text, skipped), 'skipped': skipped, 'error': None}
+    except RewError as error:
+        return {'ok': False, 'filters': [], 'skipped': skipped,
+                'error': {'filter': error.filter, 'line': error.line, 'message': str(error)}}
+
+
+def check(path):
+    """Print what importing ``path`` would do; returns the exit status. Writes no file.
+
+    Only fixed text and numbers are printed, never content of the file or its name."""
+    try:
+        with open(path, 'rb') as f:
+            data = f.read(MAX_BYTES + 1)
+    except OSError as error:
+        print(f'cannot read the file: {error.strerror}', file=sys.stderr)
+        return 2
+    if len(data) > MAX_BYTES:
+        print(f'Refused: REW filter text is larger than {MAX_BYTES} bytes')
+        return 1
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        print('Refused: the file is not UTF-8 text')
+        return 1
+    found = describe(text)
+    for eq in found['filters']:
+        print(f"Import: PK {eq['freq']} Hz, gain {eq['gain']} dB, Q {eq['q']}")
+    for slot in found['skipped']:
+        name = 'a filter' if slot['filter'] is None else f"Filter {slot['filter']}"
+        print(f"Skipped: {name}: {slot['reason']}")
+    if not found['ok']:
+        print(f"Refused: {found['error']['message']}")
+        return 1
+    print(f"OK: {len(found['filters'])} filter(s) can be imported")
+    return 0
+
+
 def main():
-    a=argparse.ArgumentParser();a.add_argument('profile');a.add_argument('channel',choices=['left','right','sub']);a.add_argument('rew');a.add_argument('output');args=a.parse_args()
+    # Exactly '--check FILE'. The import form needs four arguments, so the two cannot be confused.
+    if len(sys.argv) == 3 and sys.argv[1] == '--check':
+        sys.exit(check(sys.argv[2]))
+    a=argparse.ArgumentParser(epilog='To check a REW file without writing anything: python3 -m garage_audio.rew --check FILE')
+    a.add_argument('profile');a.add_argument('channel',choices=['left','right','sub']);a.add_argument('rew');a.add_argument('output');args=a.parse_args()
     p=load(args.profile)
     with open(args.rew) as f:p['channels'][args.channel]['peq']=parse(f.read())
     p=validate(p)

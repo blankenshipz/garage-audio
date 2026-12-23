@@ -1,4 +1,4 @@
-"""Synthetic: garage_audio.rew.parse and its command line. Every fixture here is hand-written, not a REW export."""
+"""Synthetic: garage_audio.rew (parse, describe and the command line). Every fixture here is hand-written, not a REW export."""
 import copy
 import json
 import math
@@ -176,6 +176,81 @@ class RewFilterImport(unittest.TestCase):
             self.assertEqual(json.loads((temp / 'out.json').read_text()), expected)
             self.assertNotEqual(run(pk(gain='2'), 'boost.json').returncode, 0)
             self.assertFalse((temp / 'boost.json').exists())
+
+    def test_command_line_with_paths_named_like_options(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as temp:
+            (Path(temp) / '--check').write_text(json.dumps(profile.DEFAULT))
+            (Path(temp) / '-rew').write_text(GOOD)
+            done = self.command(temp, '--', '--check', 'sub', '-rew', '-out')
+            self.assertEqual(done.returncode, 0, done.stderr)
+            saved = json.loads((Path(temp) / '-out').read_text())
+            self.assertEqual(saved['channels']['sub']['peq'], rew.parse(GOOD))
+            self.assertEqual(self.command(temp, '--check', '-rew').returncode, 0)
+
+    def command(self, cwd, *args):
+        return subprocess.run([sys.executable, '-B', '-m', 'garage_audio.rew', *args], cwd=cwd,
+                              env={**os.environ, 'PYTHONPATH': str(ROOT)}, capture_output=True, text=True)
+
+    def test_describe_good_text(self):
+        found = rew.describe(EXPORT)
+        self.assertEqual(found, {
+            'ok': True, 'filters': rew.parse(EXPORT), 'error': None,
+            'skipped': [{'filter': 2, 'reason': 'the filter is switched off'},
+                        {'filter': 5, 'reason': 'the filter is switched off'},
+                        *({'filter': n, 'reason': 'the slot is empty'} for n in range(6, 21))]})
+        found = rew.describe('\n'.join([GOOD, pk(gain='0', slot=2), 'Filter 1234567: OFF']))
+        self.assertEqual(found['skipped'], [{'filter': 2, 'reason': 'the gain is exactly 0 dB'},
+                                            {'filter': None, 'reason': 'the filter is switched off'}])
+
+    def test_describe_bad_text(self):
+        boost = f'Filter 1: ON None\n{GOOD}\n{pk(gain="2", slot=7)}'
+        self.assertEqual(rew.describe(boost), {
+            'ok': False, 'filters': [], 'skipped': [{'filter': 1, 'reason': 'the slot is empty'}],
+            'error': {'filter': 7, 'line': 3,
+                      'message': 'Filter 7 (line 3): is a boost; the import is cut-only'}})
+        for text in (None, 1, [GOOD], GOOD.encode(), b'\xff\xfe', '', '\ud800', 'x' * 300000,
+                     'Filter 7: OFF', pk(freq='1' * 400), '\n'.join([GOOD] * 11)):
+            with self.subTest(text=repr(text)[:20]):
+                found = rew.describe(text)
+                with self.assertRaises(rew.RewError) as caught:
+                    rew.parse(text)
+                error = caught.exception
+                self.assertEqual((found['ok'], found['filters']), (False, []))
+                self.assertEqual(found['error'], {'filter': error.filter, 'line': error.line, 'message': str(error)})
+
+    def test_check(self):
+        cases = (
+            (EXPORT.encode(), 0, ['Import: PK 1250.0 Hz, gain -2.5 dB, Q 1.41',
+                                  'Skipped: Filter 2: the filter is switched off',
+                                  'OK: 3 filter(s) can be imported']),
+            (GOOD.encode().ljust(262144), 0, ['OK: 1 filter(s) can be imported']),
+            (GOOD.encode().ljust(262145), 1, ['Refused: REW filter text is larger than 262144 bytes']),
+            (f'{GOOD}\n{pk(gain="2", slot=2)}'.encode(), 1,
+             ['Refused: Filter 2 (line 2): is a boost; the import is cut-only']),
+            (b'Filter 7: ON \x1b[31mLS\x07 Fc', 1,
+             ['Refused: Filter 7 (line 1): only peaking (PK) cuts can be imported']),
+            (GOOD.encode() + b'\n\xff', 1, ['Refused: the file is not UTF-8 text']),
+            (b'', 1, ['Refused: no enabled filters']))
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as temp:
+            path = Path(temp) / 'rew.txt'
+            for data, status, lines in cases:
+                with self.subTest(data=data[:30], size=len(data)):
+                    path.write_bytes(data)
+                    done = self.command(temp, '--check', 'rew.txt')
+                    self.assertEqual((done.returncode, done.stderr), (status, ''))
+                    for line in lines:
+                        self.assertIn(line, done.stdout.splitlines())
+                    self.assertTrue(done.stdout.replace('\n', '').isprintable())
+                    self.assertEqual('Import:' in done.stdout, status == 0)
+                    self.assertEqual(path.read_bytes(), data)
+                    self.assertEqual(os.listdir(temp), ['rew.txt'])
+            for args in (('--check', 'missing.txt'), ('--check', '.'), ('--check',), (),
+                         ('--check', 'rew.txt', 'extra'), ('--check', 'sub', 'rew.txt', 'out.json')):
+                with self.subTest(args=args):
+                    done = self.command(temp, *args)
+                    self.assertEqual((done.returncode, done.stdout), (2, ''))
+                    self.assertNotIn('Traceback', done.stderr)
+                    self.assertEqual(os.listdir(temp), ['rew.txt'])
 
 
 if __name__ == '__main__':

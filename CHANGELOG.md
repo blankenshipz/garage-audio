@@ -151,6 +151,23 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - `room_compare_to_target` returns the target and measured curves with their smoothing and grid.
   See [measurement](docs/ops-mcp-measurement.md#decay-times-decay).
 
+### Changed: REW filter import accepts real export files
+
+- The import of REW filter text (a text file of `Filter N: ...` lines) now accepts a full export with
+  unused slots. It skips filters that are switched off, empty slots (`ON None`) and filters with a gain
+  of exactly 0 dB. Lines that do not start with `Filter N:` are ignored. A frequency such as `1,250` is
+  read as 1250 Hz when the same line shows a decimal point in the gain or Q.
+- The whole file is refused if an enabled filter is a boost, is not a peaking (PK) filter, cuts by more
+  than 20 dB, or has a frequency outside 20 to 20000 Hz or a Q outside 0.1 to 20. It is also refused for
+  an unclear comma, an unknown layout, more than ten filters to import, no filters to import, or a size
+  above 262144 bytes. If one line is the cause, the reason names the filter and the line.
+- Shelves are not imported on this path: an enabled shelf refuses the file.
+- `python3 -m garage_audio.rew --check FILE` shows what would be imported, what is skipped and why a file
+  is refused. It writes nothing. The exit status is 0 if the file can be imported, 1 if not, and 2 if
+  the command is wrong or the file cannot be read.
+- The dashboard still shows only a general message when it refuses a file; use `--check` for the reason.
+- Tested with synthetic text only, not with a file exported by REW.
+
 ### Added: 2.2 and bi-amp in the dashboard's Tune form
 
 - The form on the Tune page now covers all four speaker layouts: stereo, 2.1, 2.2 and bi-amp. A layout
