@@ -1,4 +1,5 @@
-"""Which snapshot names and notes the store accepts, and which names count as the same.
+"""Which snapshot names and notes the store accepts, which names count as the same, and what a refused
+or concurrent save leaves in the file.
 
 Standard library only; every file is in a private temporary directory.
 Odd characters are written as escapes so that this file stays readable.
@@ -6,11 +7,12 @@ Odd characters are written as escapes so that this file stays readable.
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
 from garage_audio.capability_registry import CapabilityError
-from garage_audio.dsp_snapshots import SnapshotStore
+from garage_audio.dsp_snapshots import MAX_SNAPSHOTS, SnapshotStore
 
 CONFIGURATION = {'any': 'record'}
 # Never allowed, in a name or a note.
@@ -25,7 +27,7 @@ INVISIBLE = [0x200C, 0x200D, 0x034F, 0x115F, 0x1160, 0x17B4, 0x180B, 0x2065, 0x2
              0xFE00, 0xFE0F, 0xFFA0, 0xFFF0, 0xE0100, 0xE01EF]
 
 
-class Names(unittest.TestCase):
+class StoreCase(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -42,6 +44,8 @@ class Names(unittest.TestCase):
         self.assertEqual(caught.exception.code, code)
         return str(caught.exception)
 
+
+class Names(StoreCase):
     def test_refused_characters_in_a_name(self):
         for point in [*REFUSED, 0x0A]:
             for name in (f'a{chr(point)}b', f'{chr(point)}ab', f'ab{chr(point)}', chr(point)):
@@ -101,6 +105,86 @@ class Names(unittest.TestCase):
             self.assertEqual(self.store.get(f'{i:032x}')['name'], name)
             self.assertEqual(self.store.delete(f'{i:032x}')['name'], name)
         self.assertEqual([r['name'] for r in self.store.list()], ['good', 'another'])
+
+
+class Robustness(StoreCase):
+    def files(self):
+        return sorted(p.name for p in self.path.parent.iterdir())
+
+    def unreadable(self):
+        """Every operation reports the file as unreadable."""
+        for operation in (self.store.list, lambda: self.store.get('0' * 32), lambda: self.save('new'),
+                          lambda: self.store.delete('0' * 32)):
+            with self.assertRaises(CapabilityError) as caught:
+                operation()
+            self.assertEqual(caught.exception.code, 'snapshots_unreadable')
+
+    def test_a_refused_save_writes_nothing(self):
+        invalid = [('a\u200bb', ''), ('a\n', ''), ('\u2800', ''), ('', ''), ('x' * 61, ''),
+                   ('name', '\x1b'), ('name', 'n' * 201)]
+        for name, note in invalid:
+            self.refused('invalid_arguments', name, note)
+        self.assertEqual(self.files(), [])  # no file is created, not even a temporary one
+        self.save('Movie night')
+        before, info = self.path.read_bytes(), self.path.stat()
+        for name, note in invalid:
+            self.refused('invalid_arguments', name, note)
+        self.refused('snapshot_name_taken', 'movie  NIGHT')
+        self.assertEqual(self.path.read_bytes(), before)
+        after = self.path.stat()  # a rewrite with the same bytes would replace the file
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (info.st_ino, info.st_mtime_ns))
+        self.assertEqual(self.files(), [self.path.name])
+
+    def test_one_of_eight_simultaneous_saves_of_a_name_succeeds(self):
+        barrier, results = threading.Barrier(8), []
+
+        def work():
+            barrier.wait(10)
+            try:
+                results.append(self.save('same')['id'])
+            except Exception as error:
+                results.append(getattr(error, 'code', repr(error)))
+
+        threads = [threading.Thread(target=work, daemon=True) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        self.assertEqual(len(results), 8)
+        self.assertEqual(results.count('snapshot_name_taken'), 7, results)
+        saved = [r['id'] for r in self.store.list()]
+        self.assertEqual(saved, [r for r in results if r != 'snapshot_name_taken'])
+        self.assertEqual(self.files(), [self.path.name])
+
+    def test_a_full_store_refuses_and_deletes_nothing(self):
+        names = [f'snapshot {i}' for i in range(MAX_SNAPSHOTS)]
+        for name in names:
+            self.save(name)
+        before = self.path.read_bytes()
+        self.refused('snapshot_limit', 'one more')
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual([r['name'] for r in self.store.list()], names)
+
+    def test_a_symlink_is_not_followed(self):
+        self.save('good')  # the target is a valid store file, so only the link can be the reason
+        target = self.path.with_name('target.json')
+        self.path.rename(target)
+        self.path.symlink_to(target)
+        before = target.read_bytes()
+        self.unreadable()
+        self.assertEqual(target.read_bytes(), before)
+        self.assertTrue(self.path.is_symlink())
+        self.assertEqual(self.files(), [self.path.name, target.name])
+
+    def test_a_file_with_duplicate_ids_is_left_as_it_is(self):
+        self.save('one')
+        data = json.loads(self.path.read_text())
+        data['snapshots'].append({**data['snapshots'][0], 'name': 'two'})
+        self.path.write_text(json.dumps(data))
+        before = self.path.read_bytes()
+        self.unreadable()
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.files(), [self.path.name])
 
 
 if __name__ == '__main__':
