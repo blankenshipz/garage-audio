@@ -9,6 +9,7 @@ recursive-include web *.html *.js *.py *.css *.svg *.json *.md
 recursive-include docs *.md
 recursive-include config *.json *.yaml *.yml *.conf *.lua *.service *.socket *.tmpfiles *.example
 recursive-include scripts *
+recursive-include skills *
 recursive-include vendor *
 recursive-include tests *.py *.sh *.yaml *.cjs
 recursive-include research *.py *.md *.txt *.json

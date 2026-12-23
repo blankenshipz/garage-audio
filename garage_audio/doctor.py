@@ -41,7 +41,7 @@ GIB = 1024 ** 3
 # The packaging gate keeps 2 GiB in reserve and CI wants 4 GiB more for one image build.
 WANTED_FREE = 6 * GIB
 # requirements.txt distribution -> import name.
-RUNTIME_MODULES = {'PyYAML': 'yaml', 'openai-agents': 'agents', 'Pillow': 'PIL', 'mcp': 'mcp', 'PyJWT': 'jwt',
+RUNTIME_MODULES = {'PyYAML': 'yaml', 'Pillow': 'PIL', 'mcp': 'mcp', 'PyJWT': 'jwt',
                    'jsonschema': 'jsonschema', 'cryptography': 'cryptography', 'websocket-client': 'websocket',
                    'music-assistant-client': 'music_assistant_client', 'camilladsp': 'camilladsp'}
 

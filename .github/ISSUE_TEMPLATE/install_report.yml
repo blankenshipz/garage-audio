@@ -1,0 +1,107 @@
+name: Install or hardware report
+description: How far the install or porting procedure got on your hardware, whether or not it worked
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting. Please read this first.
+
+        * Garage Audio has been run on one installation. A report that it stopped at a certain step is as useful as a report that it worked.
+        * **Security problems do not go here.** Use the repository's Security tab ("Report a vulnerability"). See SECURITY.md.
+        * **Redact before you paste:** LAN and public IP addresses, MAC addresses, host names, user names and home paths, USB serial numbers, account names, and anything that looks like a token. Never attach token files, `.env` files, `lease.json`, `generation.env` or Music Assistant settings.
+        * The procedure: docs/operations/install.md and docs/operations/porting.md. Common causes: docs/guides/troubleshooting.md
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: Outcome
+      options:
+        - Worked fully
+        - Worked with changes
+        - Stopped at a step
+    validations:
+      required: true
+  - type: input
+    id: step
+    attributes:
+      label: Which step?
+      description: The document and the last step you reached. If it worked fully, the last step you did.
+      placeholder: "docs/operations/install.md, step 5 (device bootstrap)"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `git rev-parse --short HEAD`, or the release tag.
+      placeholder: "v0.1.0 or a commit id"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Where it stopped and the exact message, or what you had to change to get past it.
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware
+      description: Models only. Leave out serial numbers.
+      value: |
+        - Audio interface model:
+        - DAC type (for example USB, or built into the interface) and number of outputs:
+        - Speaker layout (for example stereo two-way active, with or without a sub):
+        - Amplifiers:
+        - Measurement microphone, if any:
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Leave out what does not apply.
+      value: |
+        - Distribution and kernel (`uname -sr`):
+        - Python (`python3 --version`):
+        - Docker Engine (`docker version --format '{{.Server.Version}}'`):
+        - Docker Compose (`docker compose version`):
+        - Compiled-in values I changed (see docs/operations/porting.md), without the values themselves:
+    validations:
+      required: false
+  - type: textarea
+    id: output
+    attributes:
+      label: Command output
+      description: The command you ran and its output, after redacting it. `garage-audio doctor` is a good start.
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: support-bundle
+    attributes:
+      label: Support bundle
+      description: |
+        Optional. On the audio host, run `garage-audio support-bundle` (add `--logs` for the audio service's journal) and attach the file it writes. It masks network and e-mail addresses, serial numbers, tokens, and this machine's host and user names. Review the file before attaching it.
+    validations:
+      required: false
+  - type: dropdown
+    id: sound
+    attributes:
+      label: Was unexpected sound involved?
+      description: Sound that started by itself, or was louder than expected, is treated as a safety problem.
+      options:
+        - "No"
+        - "Yes"
+        - "Not applicable"
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I removed addresses, host names, user names, serial numbers and tokens from everything I pasted.
+          required: true
+        - label: This is not a security vulnerability (those go through the Security tab).
+          required: true
