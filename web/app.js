@@ -13,6 +13,7 @@ import {ChatPanel} from './chat.js';
 import {SetupPanel} from './setup.js';
 import {AudioConfigPanel} from './audio-config.js';
 import {TonePanel} from './presets.js';
+import {NowPlayingPanel} from './now-playing.js';
 import {CalibrationRunPanel} from './calibration-run.js';
 import {ReportPanel} from './measure-report.js';
 import {sessionAccess,operatorOnly,chatAvailable,deploymentMode,loginErrorText,VIEWER_NOTE} from './access.js';
@@ -24,6 +25,7 @@ let chatPanel=null;
 let setupPanel=null;
 let audioConfigPanel=null;
 let tonePanel=null;
+let nowPlayingPanel=null;
 let calibrationRunPanel=null;
 let reportPanel=null;
 let proofPanel=null,roomContext={room:null,profile:null};
@@ -38,7 +40,7 @@ const finite=value=>typeof value==='number'&&Number.isFinite(value);
 const make=(tag,className,value)=>{const el=document.createElement(tag);if(className)el.className=className;if(value!==undefined)el.textContent=value;return el;};
 function toast(message,error=false){const box=$('action-status');box.textContent=message;box.classList.toggle('error',error);box.hidden=false;}
 function errorText(e){return [e.message,...(e.requirements||[])].join('\n');}
-function lock(){authenticated=false;access=sessionAccess(null);status=null;profiles=[];sessions=[];session=null;sessionSelection.clear();players=[];maAuthenticated=false;selectedProfile=null;playbackError=null;actionError=null;document.querySelectorAll('form').forEach(form=>form.reset());$('login-panel').hidden=trustedLAN;renderAccess();$('token').value='';$('sub-trim').value='';$('connection-dot').classList.remove('online');text('connection-label',trustedLAN?'LAN session unavailable':'Locked');text('status-json','No status available.');text('last-read','No readback yet');renderStatus();renderProfiles();renderSessions();renderSession();renderPlayers();renderPlot($('electrical-plot'),[],'No profile loaded');}
+function lock(){nowPlayingPanel?.lock();authenticated=false;access=sessionAccess(null);status=null;profiles=[];sessions=[];session=null;sessionSelection.clear();players=[];maAuthenticated=false;selectedProfile=null;playbackError=null;actionError=null;document.querySelectorAll('form').forEach(form=>form.reset());$('login-panel').hidden=trustedLAN;renderAccess();$('token').value='';$('sub-trim').value='';$('connection-dot').classList.remove('online');text('connection-label',trustedLAN?'LAN session unavailable':'Locked');text('status-json','No status available.');text('last-read','No readback yet');renderStatus();renderProfiles();renderSessions();renderSession();renderPlayers();renderPlot($('electrical-plot'),[],'No profile loaded');}
 // Hiding is a convenience; the server refuses every operator action from a view-only session.
 function renderAccess(){
   document.body.dataset.access=access.level;
@@ -50,6 +52,8 @@ function renderAccess(){
   $('login-cancel').hidden=!viewer;text('login-title',viewer?'Unlock for changes':'Unlock the dashboard');
 }
 function showUnlock(){$('login-panel').hidden=false;text('login-error','');renderAccess();$('login-panel').scrollIntoView({block:'center'});$('token').focus({preventScroll:true});}
+// The panel limits itself to one read per 5 s; hidden pages and other stages read nothing.
+function pollNowPlaying(){nowPlayingPanel?.poll(journey?.current==='listen'&&document.visibilityState==='visible');}
 function setControls(){
   renderAccess();
   // One failed status read must not close a conversation in the middle of a reply.
@@ -58,6 +62,7 @@ function setControls(){
   if(chat)chatPanel?.setStatus(status?.agent);chatPanel?.setAuthenticated(chat);
   setupPanel?.setAccess({authenticated,canMutate:access.canMutate,accessMode:access.accessMode});
   tonePanel?.setAccess({authenticated,canMutate:access.canMutate});
+  nowPlayingPanel?.setAccess({authenticated,canMutate:access.canMutate});pollNowPlaying();
   audioConfigPanel?.setAuthenticated(authenticated);
   reportPanel?.setAuthenticated(authenticated);
   calibrationRunPanel?.setContext({authenticated,capabilities,bindingKind:audioBinding});
@@ -314,6 +319,9 @@ const toneHost=make('section');toneHost.dataset.docker='';$('listen-facts').afte
 // After a change the configuration form rereads too, so it never proposes from the replaced configuration.
 tonePanel=new TonePanel(api,{host:toneHost,onUnauthorized:()=>renewSession(),onChanged:()=>audioConfigPanel.run(()=>audioConfigPanel.refresh())});
 audioConfigPanel=new AudioConfigPanel(api,{host:configHost,onState:state=>{speakersPanel.setConfiguration(state);tonePanel.setState(state);const kind=state?.binding?.kind||null;if(kind!==audioBinding){audioBinding=kind;setControls();}}});
+nowPlayingPanel=new NowPlayingPanel(api,{host:$('now-playing'),onUnauthorized:()=>renewSession()});setInterval(pollNowPlaying,1000);
+// Stop does not go through the card. The card only rereads soon after a press, once the worker had time to act.
+document.addEventListener('click',event=>{if(event.target.closest?.('#speakers-stop,#listen-stop'))setTimeout(()=>{nowPlayingPanel.due();pollNowPlaying();},1000);});
 const nativeTune=make('p','card','This server runs in native mode. Its output controls are in Advanced.');nativeTune.dataset.legacy='';$('stage-tune').append(nativeTune);
 chatPanel=new ChatPanel(api,{host:chatHost,onUnauthorized:()=>renewSession()});
 $('stage-advanced').append($('connect'));const reportHost=make('section');$('stage-calibration').append(reportHost,fileOnly);reportPanel=new ReportPanel({host:reportHost});
@@ -324,10 +332,10 @@ const setupHost=make('section');setupHost.id='app-setup';$('stage-setup').prepen
 const homeReadiness=make('p','hint','Setup status not yet read. Open Setup to inspect device and credential prerequisites.');homeReadiness.id='chat-setup-status';chatHost.querySelector('.chat-shortcuts').after(homeReadiness);
 setupPanel=new SetupPanel(api,{host:setupHost,onStatus:state=>{homeReadiness.textContent=!state?'Setup status unavailable. Direct setup controls remain in Setup.':state.prerequisites?.length?'Setup needs attention: '+state.prerequisites.map(p=>`${p.component} · ${p.code.replaceAll('_',' ')}`).join('; ')+'. Open Setup for details.':'Setup references ready. Physical sound and phone playback are not inferred.';}});
 renderCandidateForm();
-for(const stage of ['setup','tune','improve','check','calibration','verify','advanced','connect']){
-  const note=make('div','viewer-note'),unlock=make('button','','Unlock for changes');unlock.type='button';unlock.onclick=showUnlock;
-  note.append(make('p','',stage==='setup'?VIEWER_NOTE+' Connecting Music Assistant works without unlocking.':VIEWER_NOTE),unlock);$('stage-'+stage).prepend(note);
-}
+function viewerNote(message){const note=make('div','viewer-note'),unlock=make('button','','Unlock for changes');unlock.type='button';unlock.onclick=showUnlock;note.append(make('p','',message),unlock);return note;}
+for(const stage of ['setup','tune','improve','check','calibration','verify','advanced','connect'])
+  $('stage-'+stage).prepend(viewerNote(stage==='setup'?VIEWER_NOTE+' Connecting Music Assistant works without unlocking.':VIEWER_NOTE));
+$('now-playing').after(viewerNote('The current track and its controls are shown after unlocking. '+VIEWER_NOTE));
 operatorOnly($('session-form').closest('details'),$('measurement-import'),$('plan-preparation'),importCTA,$('profile-edit'),$('peq-form'),profileImport,candidateHost,$('job-request-details'),$('journey-cancel-job'));
 function adopt(opened){access=sessionAccess(opened);authenticated=true;$('login-panel').hidden=true;setControls();}
 // One renewal at a time. On the home network this opens a view-only session; elsewhere it locks.

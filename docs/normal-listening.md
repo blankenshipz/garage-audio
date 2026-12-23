@@ -46,6 +46,21 @@ Login expiry/logout/revocation, service failure, native deadline and restart may
 end a session sooner than the selected maximum. No sound, gain or consent is restored
 after restart. Start failures/cancellation never preserve a hidden grant for retry.
 
+## Now playing on the dashboard
+
+This is part of the current dashboard, not of the intent 18 design above. The **Now playing** card
+on the Listen page shows the track and has Previous, Play, Pause, Next, source volume, Mute and Up
+next for the configured Music Assistant player. It needs an unlocked session.
+
+- Before the first Play, turn the amplifier all the way down, then raise it slowly.
+- The volume is the Music Assistant source volume, and the number shown is read back from the
+  server. One action raises it by at most 5 points. The amplifier gain is separate.
+- A sent Play is not proof of sound. The card says "Playing" only when the audio worker reports it.
+- Use the Stop buttons to stop the speakers. They work without this card and without Music
+  Assistant.
+
+See [Page layout](dashboard.md#page-layout) for the details.
+
 ## Enforcement
 
 The MA provider revalidates canonical current-user/token/session metadata and

@@ -94,6 +94,16 @@ and has not been run on real hardware.
   only.
 - Tested with fakes and synthetic services only; not run on real hardware.
 
+### Added: now playing, transport and source volume on the Listen page
+
+- The Listen page has a **Now playing** card with the Music Assistant track and state, Previous,
+  Play, Pause, Next, source volume, Mute and Up next. It says that the speakers play only when the
+  audio worker reports it.
+- One action raises the source volume by at most 5 points; lowering is not limited. The number
+  shown is the value read back from the server.
+- The card needs an unlocked session. The Stop buttons are unchanged and do not depend on it.
+- Tested with fakes only; not run on real hardware.
+
 ### Added: a working on-platform agent
 
 - The Chat page now runs an agent that controls the system with the shared tools and applies

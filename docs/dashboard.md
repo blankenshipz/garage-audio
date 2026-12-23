@@ -231,7 +231,25 @@ the Spotify volume and, while playing or paused, the time left before output sto
 itself. If there is no sound, follow **What to do**: it turns the worker's readiness
 and reason codes into one instruction.
 
-On Docker, volume, mute, subwoofer trim and profile apply are not shown because the
+The **Now playing** card on Listen shows the Music Assistant track, artist and state. It says
+that the speakers play only when the audio worker reports it. In an unlocked session it also has:
+
+- **Previous, Play, Pause and Next.** They act on the configured Music Assistant player. After a
+  press the card shows the play time left, when the server reports it. If Music Assistant does not
+  take Pause, the server pauses the speaker output directly and the card says so.
+- **Source volume (Music Assistant)** and **Mute.** The number is always the value read back from
+  the server. You can lower the volume in one move, but one action raises it by at most 5 points;
+  press again to go higher. A whole drag is one action. Before a raise, a reading older than 5 s is
+  read again. The amplifier gain is separate.
+- **Source**, the input that Music Assistant reports. It does not mean that the speakers play.
+- **Up next**, up to five items. The list is hidden when the queue is empty or cannot be read.
+
+The buttons are disabled while a command runs and while Music Assistant or the audio worker reports
+a problem. A view-only session has no controls and does not see the track. **Stop does not depend
+on this card**, on Music Assistant or on the agent. The card changes no DSP setting, limit or
+play time.
+
+On Docker, master level, subwoofer trim and profile apply are not shown because the
 server cannot offer them there. They appear only when the server reports
 `legacy-native`. In a view-only session, controls that need the token are hidden and
 each page offers **Unlock for changes**. Chat says what to configure
