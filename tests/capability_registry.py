@@ -65,7 +65,10 @@ class Registry(unittest.TestCase):
         self.assertEqual({s.category for s in REGISTRY}, set(CATEGORIES))
 
     def check_schema(self, schema, where):
-        if schema['type'] == 'object':
+        if 'anyOf' in schema:
+            for index, branch in enumerate(schema['anyOf']):
+                self.check_schema(branch, f'{where}|{index}')
+        elif schema['type'] == 'object':
             self.assertIs(schema['additionalProperties'], False, where)
             self.assertLessEqual(set(schema['required']), set(schema['properties']), where)
             for key, child in schema['properties'].items():

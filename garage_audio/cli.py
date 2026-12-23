@@ -5,12 +5,14 @@ Every subcommand is read-only except `init`, which writes candidates into one di
 writes nothing), `restore`, which writes only inside a directory it creates, `tune`, which
 keeps its session and profiles in the state directory (`tune status` writes nothing),
 `bundle`: `bundle export` writes one new file, `bundle import` and `bundle rollback` change stored
-records in the state directory after a backup (`bundle validate` and `bundle diff` write nothing), and
-`routing`, whose `add`, `remove`, `enable` and `disable` change the rule file in the state directory.
+records in the state directory after a backup (`bundle validate` and `bundle diff` write nothing),
+`routing`, whose `add`, `remove`, `enable` and `disable` change the rule file in the state directory, and
+`target`, whose `save` and `delete` change the file with custom target curves in the state directory.
 Exit status: 0 on success, 1 when `doctor` finds a failed check, `init` refuses to replace a
 file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds something it could
 not redact, `status-page` cannot listen on its address, `tune` refuses a step, `bundle` refuses
-a bundle, a file or a state directory or `routing` refuses a rule, a value or a file, 2 on a usage error or an invalid value, 130 when interrupted.
+a bundle, a file or a state directory, `routing` refuses a rule, a value or a file or `target`
+cannot use a file or the state directory, 2 on a usage error or an invalid value, 130 when interrupted.
 """
 import argparse
 import importlib.metadata  # noqa: F401 - callers patch it through this module
@@ -254,6 +256,23 @@ def run_routing(args, host):
     return 0
 
 
+def run_target(args, host):
+    from . import target_curves as targets
+    action = args.target_command
+    state = os.path.abspath(args.state_dir or os.environ.get('GARAGE_DASHBOARD_DATA_DIR') or 'state')
+    try:
+        report = targets.run_action(action, state, args)
+    except (targets.TargetCurveError, OSError) as error:
+        payload = targets.error_payload(error)
+        if args.json:
+            print(json.dumps({'ok': False, 'error': payload}, indent=2))
+        else:
+            print(f"garage-audio target {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
+        return 1 if payload['code'] in targets.RUNTIME_CODES else 2
+    print(json.dumps(report, indent=2) if args.json else targets.format_report(action, report))
+    return 0
+
+
 class RefuseToken(argparse.Action):
     """Stops at once: argparse would otherwise repeat the token in its "unrecognized arguments" message."""
 
@@ -493,6 +512,50 @@ def add_routing(commands):
         action.set_defaults(run=run_routing, routing_action=name, usage_error=action.error)
 
 
+def add_target(commands):
+    command = commands.add_parser(
+        'target', help='target curves, and a cut-only EQ plan from a measurement', allow_abbrev=False,
+        description='Show the built-in target curves, keep your own, and work out peaking cuts that bring the peaks '
+                    'of a measurement down to a curve. Changes the stored curves only: plays nothing and does not '
+                    'change the sound configuration in use.',
+        epilog='Exit status: 0 on success, 1 if a file or the state directory cannot be used, 2 on a usage error or a '
+               'refused value, including an unknown curve.')
+    actions = command.add_subparsers(dest='target_command', required=True, metavar='ACTION')
+    for name, text in (('list', 'show the built-in and custom curves; writes nothing'),
+                       ('show', 'show one curve with its points; writes nothing'),
+                       ('save', 'save a custom curve, replacing one with the same id'),
+                       ('delete', 'delete a custom curve'),
+                       ('synthesize', 'work out a cut-only EQ plan; writes and applies nothing')):
+        action = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False)
+        action.add_argument('--state-dir', metavar='DIR', help='directory with the custom curves '
+                            '(default: GARAGE_DASHBOARD_DATA_DIR, otherwise ./state)')
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal')
+        if name in ('show', 'delete'):
+            action.add_argument('curve_id', metavar='ID', help='id of the curve')
+        elif name == 'save':
+            action.add_argument('--file', metavar='PATH', required=True,
+                                help='JSON file with id, name, description and points')
+        elif name == 'synthesize':
+            action.add_argument('--measurement', metavar='PATH', required=True,
+                                help='JSON file with freqs_hz and db, or with bands; at most 4 MiB')
+            action.add_argument('--target', metavar='ID', required=True, help='id of the curve to aim for')
+            for option, kind, metavar, default, text in (
+                    ('--max-bands', int, 'N', 8, '0 to 16'),
+                    ('--max-cut-db', float, 'DB', -12.0, 'deepest cut of a band, from -12 to below 0'),
+                    ('--min-freq', float, 'HZ', 30.0, 'lowest frequency to correct'),
+                    ('--max-freq', float, 'HZ', 16000.0, 'highest frequency to correct'),
+                    ('--min-peak', float, 'DB', 1.5, 'leave peaks below this height alone'),
+                    ('--sample-rate', int, 'HZ', 48000, 'rate at which the filters will run')):
+                action.add_argument(option, type=kind, metavar=metavar, default=default,
+                                    help=text + ' (default: %(default)s)')
+            action.add_argument('--tweeter-floor', metavar='HZ', type=float,
+                                help='for a tweeter: no band below this frequency, at least 800')
+            action.add_argument('--reference-level', metavar='DB', type=float,
+                                help='measured level that counts as 0 dB of the curve (default: found from 200 Hz to '
+                                     '2 kHz)')
+        action.set_defaults(run=run_target)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -550,6 +613,7 @@ def build_parser():
     add_tune(commands)
     add_bundle(commands)
     add_routing(commands)
+    add_target(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')

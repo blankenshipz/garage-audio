@@ -779,6 +779,9 @@ LABELS = {
     'setup_configure': 'Changed the setup names', 'diagnostics_remediate': 'Applied safe diagnostic fixes',
     'scene_save': 'Saved a listening scene', 'scene_delete': 'Deleted a listening scene',
     'scene_apply': 'Applied a listening scene', 'scene_revert': 'Reverted the listening scene',
+    'schedule_save': 'Saved a quiet-hours rule', 'schedule_delete': 'Deleted a quiet-hours rule',
+    'schedule_evaluate': 'Evaluated the quiet hours', 'sleep_timer_set': 'Stored a sleep timer',
+    'sleep_timer_cancel': 'Removed the stored sleep timer',
 }
 MAX_TARGET_CHARS, MAX_CHANGE_ERROR_CHARS = 80, 200
 

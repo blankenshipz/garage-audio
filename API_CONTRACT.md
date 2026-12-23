@@ -99,6 +99,44 @@ Errors: `invalid_arguments` (schema), `invalid_request` (unusable values, no com
 history file, which is never overwritten), `not_found` (unknown snapshot id), `storage_invalid` (the file cannot be
 read or written).
 
+### Fleet operations
+
+Six agent harness operations keep a list of audio systems, check a profile bundle against them and log
+rollouts. `fleet.plan_sync` is a dry run. None of them contacts a target, imports a bundle, plays sound or
+changes the DSP. They need an operator session; MCP uses `garage_operation`.
+[Fleet profiles](docs/fleet-profiles.md) has the rules and examples.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `fleet.targets` | | `tag` | `{total,max_targets,targets}` |
+| `fleet.upsert_target` | `target` | | The stored target |
+| `fleet.delete_target` | `target_id` | | `{deleted,target_id}`; the log keeps its entries |
+| `fleet.plan_sync` | `bundle` (the document) | `target_ids` (1 to 32; default: all) | `{ok,bundle_name,digest,bundle_validation,targets,summary}`; for a refused bundle `{ok:false,bundle_validation,targets:[],summary}` |
+| `fleet.history` | | `target_id`, `limit` (1 to 128, default 50) | `{total,max_events,events}`, newest first |
+| `fleet.record_sync` | `target_id`, `bundle_digest`, `backup_id` (or null), `status` | `mode` (default `merge`), `bundle_name`, `notes` | `{event,target}` |
+
+- A target is `{target_id,name,topology,has_subwoofer,tweeter_hpf_floor_hz,tags,notes,current_bundle_digest,last_drift_status,updated_at}`.
+  The argument `target` takes the same fields without `updated_at`. `target_id` is always required, `name` and
+  `topology` for a new target. An update keeps every field it does not name.
+- `topology` is `2.0`, `2.1`, `biamp`, `sub_only` or `custom`. `tweeter_hpf_floor_hz` is 800 to 20000 or null.
+  `last_drift_status` is `nominal`, `drift_detected`, `unknown` or null.
+- A planned target is `{target_id,name,topology,status,reasons,sections,risk_notes,backup_recommended}`. `status`
+  is `compatible`, `needs_review` or `incompatible`; a reason is `{code,message}`; `sections` has the number of
+  records per bundle section. `summary` is `{compatible,needs_review,incompatible,total}`.
+- Reason codes: `biamp_topology_mismatch` and `tweeter_highpass_below_floor` (incompatible),
+  `non_biamp_layout_for_biamp_target`, `sub_content_without_subwoofer`, `target_drift_detected` and
+  `already_synced` (needs review). `non_biamp_layout_for_biamp_target` means that the bundle has a 2.0, 2.1 or
+  2.2 configuration (or an alias) and the target is `biamp`: it can feed tweeters without a high-pass. An
+  incompatible reason always decides the status.
+- A log entry is `{event_id,recorded_at,target_id,bundle_digest,bundle_name,backup_id,mode,status,notes}`. `mode`
+  is `merge` or `replace`; `status` is `applied`, `failed`, `skipped` or `rolled_back`. `applied` sets the
+  target's `current_bundle_digest`; `rolled_back` clears it if it is that digest. The log keeps 128 entries.
+- Text with an address, a local or tailnet host name, a device path or a recognized credential is refused.
+
+Errors: `invalid_arguments` (schema), `invalid_request` (refused values, a full registry, or a damaged file, which
+is never overwritten), `not_found` (unknown target), `storage_invalid` (the file cannot be read or written, is a
+link or is not private).
+
 ## Executable file/null measurement jobs (next journey)
 
 Implemented additive manifest revision2: disposable pinned CamillaDSP4.1.3 FILE route,

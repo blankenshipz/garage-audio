@@ -36,10 +36,12 @@ How to read the classes:
 | [guides/measure-improve-verify.md](guides/measure-improve-verify.md) | The intended measurement and correction workflow, with its limits |
 | [agent-tools.md](agent-tools.md) | The shared agent tools: limits, listening presets and A/B compare, speaker alignment, snapshots, other rooms, sleep timer, activity log, speaker layouts |
 | [listening-scenes.md](listening-scenes.md) | Listening scenes: the built-in ones, your own, preview, one-call revert, and the limits |
+| [playback-schedules.md](playback-schedules.md) | Quiet hours and the stored sleep timer: rules, the six tools, what applies when, and the limits |
 | [smart-diagnostics.md](smart-diagnostics.md) | Finding the cause of "no sound" in one call, and the fixes that may run by themselves |
 | [guided-room-tuning.md](guided-room-tuning.md) | Guided room tuning: a session that can be resumed, from measurement to a saved cut-only correction, for people and agents |
 | [profile-bundles.md](profile-bundles.md) | Profile bundles: moving scenes, DSP snapshots, room profiles and guided-tuning profiles between systems, with validation, dry run, backup and rollback |
 | [source-routing.md](source-routing.md) | Source-aware routing rules: which scene, volume limits, play time and cut suit a source at a time of the week, with templates, conflict checks and a dry run |
+| [target-curves.md](target-curves.md) | Target curves: the built-in ones, your own, and a cut-only EQ plan worked out from a measurement |
 | [guides/mcp.md](guides/mcp.md) | The canonical MCP server and its endpoints, client entries, tokens, every tool, and the two special-case servers |
 | [spotify-only-quickstart.md](spotify-only-quickstart.md) | Everyday Spotify listening once an installation is running |
 | [agents.md](agents.md) | Agent rules for the MCP server, then the older contract of the dashboard operations |
