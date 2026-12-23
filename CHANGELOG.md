@@ -53,6 +53,24 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - Tested with fakes, and the level reading also with CamillaDSP writing to a file; not run on real
   hardware.
 
+### Changed: snapshot names without invisible or control characters
+
+- Saving a DSP snapshot now refuses a name or note that contains a control character (such as a tab
+  or an escape code), an invisible format character (such as a zero-width space, a soft hyphen or
+  a text-direction override) or a Unicode line or paragraph separator. The error gives the code
+  point. The two joiners that emoji and some scripts need are allowed, but flag emoji built from tag
+  characters (such as the flags of England, Scotland and Wales) are refused.
+- Notes may still contain newlines (LF). A note with Windows line endings (CR LF) is refused; use LF.
+- A name must have at least one visible character.
+- A name counts as taken if it matches an existing one after Unicode compatibility normalisation
+  (NFKC), without regard to case, and with each run of spaces treated as one. "Movie night" and
+  "movie  NIGHT" are the same name. Joiners and invisible fillers are ignored in this comparison,
+  but the saved name keeps them.
+- A newline or tab at the start or end of a name is now refused; before, it was stripped. Ordinary
+  spaces there are still stripped.
+- Existing snapshots are unaffected, whatever their names: they are still listed, restored and
+  deleted as before.
+
 ### Added: cut-only shelves and joint PEQ refinement
 
 - A correction filter may have a `type`: `Peaking` (the default), `Lowshelf` or `Highshelf`. Each speaker
