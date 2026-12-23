@@ -37,6 +37,9 @@ PROFILE = {'dimensions_m': {'length': 5.0, 'width': 3.7, 'height': 2.6},
            'seating': {'width': 1.8, 'depth': 0.9}}
 
 
+NAN, INF = float('nan'), float('inf')
+
+
 def call(h, tool, **args):
     return tools.call(h.ctx, tool, args)
 
@@ -68,6 +71,144 @@ class RoomProfile(unittest.TestCase):
         with self.assertRaises(OpsError):  # schema: unknown fields are rejected
             call(h, 'room_profile_update', set={'windows': 3})
         self.assertNotIn('speakers', call(h, 'room_profile_get')['profile'])
+
+    def test_remove_reports_paths_that_do_not_exist(self):
+        h = fakes.Harness(self)
+        call(h, 'room_profile_update', set={**PROFILE, 'notes': 'brick walls', 'obstacles': ['workbench']})
+        before = call(h, 'room_profile_get')['profile']
+        for path in ('notes.x', 'obstacles.0', 'speakers.lefft', 'speakers.sub2', 'shape', 'shape.x', 'windows'):
+            with self.subTest(path=path):
+                out = call(h, 'room_profile_update', remove=[path])
+                self.assertEqual(out['not_removed'], [path])
+                after = call(h, 'room_profile_get')['profile']
+                self.assertEqual({**after, 'updated_at': 0}, {**before, 'updated_at': 0})
+        out = call(h, 'room_profile_update', remove=['speakers.lefft', 'speakers.sub', 'notes'])
+        self.assertEqual(out['not_removed'], ['speakers.lefft'])
+        self.assertEqual(set(out['profile']['speakers']), {'left', 'right'})
+        self.assertNotIn('notes', out['profile'])
+        self.assertNotIn('not_removed', call(h, 'room_profile_update', remove=['obstacles']))
+
+    def test_seating_is_bounded(self):
+        h = fakes.Harness(self)
+        for key in ('width', 'depth'):
+            for bad in (0, 0.29, 10.1):
+                with self.subTest(key=key, value=bad):
+                    with self.assertRaises(OpsError) as caught:
+                        room_model.validate_profile({'seating': {key: bad}})
+                    self.assertEqual(caught.exception.code, 'invalid_argument')
+                    with self.assertRaises(OpsError) as caught:
+                        call(h, 'room_profile_update', set={'seating': {key: bad}})
+                    self.assertEqual(caught.exception.code, 'invalid_argument')
+            for good in (0.3, 0.9, 10):
+                with self.subTest(key=key, value=good):
+                    out = call(h, 'room_profile_update', set={'seating': {key: good}})
+                    self.assertEqual(out['profile']['seating'][key], good)
+
+
+class DamagedProfile(unittest.TestCase):
+    # (path of the damaged value, the value, the paths reported)
+    CASES = [((section,), bad, [section])
+             for section in ('dimensions_m', 'speakers', 'listening_positions', 'seating')
+             for bad in ([], [1, 2], 'text', 3, None, True)]
+    CASES += [(path, bad, ['.'.join(path)])
+              for path in (('dimensions_m', 'length'), ('dimensions_m', 'width'), ('dimensions_m', 'height'),
+                           ('speakers', 'sub', 'x'), ('speakers', 'left', 'z'),
+                           ('listening_positions', 'main', 'x'), ('listening_positions', 'main', 'ear_height'),
+                           ('seating', 'width'), ('seating', 'depth'))
+              for bad in ('3.1', NAN, INF, True, None, [], {}, -1, 10 ** 400, 1e308)]
+    CASES += [(path, bad, ['.'.join(path)])
+              for path in (('speakers', 'sub'), ('listening_positions', 'main'))
+              for bad in ([], 'text', 3, None, True)]
+    CASES += [(('dimensions_m', 'length'), 0, ['dimensions_m.length']),
+              (('dimensions_m', 'depth'), 3, ['dimensions_m.depth']),
+              (('speakers', 'lefft'), {'x': 1}, ['speakers.lefft']),
+              (('listening_positions', 'main', 'label'), 4, ['listening_positions.main.label']),
+              (('notes',), ['a'], ['notes']), (('shape',), {}, ['shape']), (('windows',), 3, ['windows']),
+              (('updated_at',), True, ['updated_at']), (('updated_at',), NAN, ['updated_at']),
+              (('obstacles',), 'workbench', ['obstacles']), (('obstacles',), {'0': 'a'}, ['obstacles']),
+              (('obstacles',), ['workbench', 3, None, 'car'], ['obstacles.1', 'obstacles.2'])]
+
+    def store(self, h, text):
+        directory = Path(h.config.state_dir)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = directory / room_model.PROFILE_FILE
+        path.write_text(text if isinstance(text, str) else json.dumps(text))
+        return path
+
+    @staticmethod
+    def damaged(path, bad):
+        profile = json.loads(json.dumps({**PROFILE, 'notes': 'brick', 'obstacles': ['workbench'], 'updated_at': 5.5}))
+        parent = profile
+        for key in path[:-1]:
+            parent = parent[key]
+        parent[path[-1]] = bad
+        return profile
+
+    def test_every_tool_survives_and_update_repairs(self):
+        h = fakes.Harness(self)
+        for path, bad, ignored in self.CASES:
+            with self.subTest(path=path, bad=str(bad)[:20]):
+                self.store(h, self.damaged(path, bad))
+                got = call(h, 'room_profile_get')
+                self.assertEqual(got['ignored'], ignored)
+                json.dumps(got, allow_nan=False)
+                try:
+                    json.dumps(call(h, 'room_modes'), allow_nan=False)
+                    self.assertTrue({'length', 'width', 'height'} <= set(got['profile']['dimensions_m']))
+                except OpsError as error:
+                    self.assertEqual(error.code, 'room_incomplete')
+                call(h, 'room_modes', dimensions_m=PROFILE['dimensions_m'])
+                call(h, 'measure_plan')
+                call(h, 'measure_session_start', positions=4, replace=True)
+                out = call(h, 'room_profile_update', set=PROFILE)
+                self.assertEqual(out['ignored'], ignored)
+                for section, value in PROFILE.items():
+                    self.assertEqual(out['profile'][section], value)
+                after = call(h, 'room_profile_get')
+                self.assertNotIn('ignored', after)
+                self.assertEqual(after['profile'], out['profile'])
+                self.assertNotIn('ignored', call(h, 'room_profile_update', set={'notes': 'ok'}))
+
+    def test_undamaged_fields_are_kept(self):
+        clean, dropped = room_model.sanitize(self.damaged(('speakers', 'sub', 'x'), 'left'))
+        expected = self.damaged(('speakers', 'sub'), {'y': 0.4, 'z': 0.2})
+        self.assertEqual((clean, dropped), (expected, ['speakers.sub.x']))
+
+    def test_an_object_with_nothing_usable_is_missing(self):
+        h = fakes.Harness(self)
+        self.store(h, {'speakers': {'sub': {'x': 'left'}}})
+        got = call(h, 'room_profile_get')
+        self.assertEqual(got['profile'], {})
+        self.assertEqual(got['ignored'], ['speakers.sub.x'])
+        self.assertIn('speakers.sub', got['missing'])
+
+    def test_removing_a_malformed_field_succeeds(self):
+        h = fakes.Harness(self)
+        self.store(h, {'speakers': [1], 'notes': 'brick'})
+        out = call(h, 'room_profile_update', remove=['speakers'])
+        self.assertEqual(out['ignored'], ['speakers'])
+        self.assertNotIn('not_removed', out)
+        self.assertNotIn('ignored', call(h, 'room_profile_get'))
+
+    def test_unreadable_file_still_fails(self):
+        h = fakes.Harness(self)
+        for text in ('{"notes": ', '', '[]', '"text"', '3', 'null'):
+            path = self.store(h, text)
+            for tool, args in (('room_profile_get', {}), ('room_modes', {}), ('measure_plan', {}),
+                               ('measure_session_start', {}), ('room_profile_update', {'set': PROFILE})):
+                with self.subTest(text=text, tool=tool):
+                    with self.assertRaises(OpsError) as caught:
+                        call(h, tool, **args)
+                    self.assertEqual(caught.exception.code, 'unreadable')
+            self.assertEqual(path.read_text(), text)
+
+    def test_every_field_of_the_tool_schema_is_kept(self):
+        def example(schema):
+            if schema['type'] == 'object':
+                return {key: example(item) for key, item in schema['properties'].items()}
+            return {'array': ['a'], 'string': 'a', 'number': 2.0}[schema['type']]
+        profile = example(tools.PROFILE)
+        self.assertEqual(room_model.sanitize(profile), (profile, []))
 
 
 class RoomModes(unittest.TestCase):

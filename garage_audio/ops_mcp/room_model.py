@@ -18,6 +18,9 @@ PROFILE_FILE = 'room-profile.json'
 UNITS = {'m': 1.0, 'cm': 0.01, 'ft': 0.3048, 'in': 0.0254}
 SPEAKERS = ('left', 'right', 'sub', 'sub2', 'center')
 DIM_LIMITS = {'length': (1.5, 50.0), 'width': (1.5, 50.0), 'height': (1.8, 15.0)}
+SEATING_LIMITS = (0.3, 10.0)
+MAX_LENGTH_M = 5000.0  # largest length the tool schema accepts
+LISTENING_POSITIONS = ('main',) + tuple(f'seat{i}' for i in range(2, 9))
 WALL_CLEARANCE_M = 0.2
 _LOCK = threading.Lock()
 
@@ -44,16 +47,73 @@ def _path(ctx):
     return Path(ctx.config.state_dir) / PROFILE_FILE
 
 
+def _number(value, low=-math.inf, high=math.inf):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and low <= value <= high
+    except OverflowError:  # an integer too large for a float
+        return False
+
+
+def _length(value):
+    return _number(value, 0.0, MAX_LENGTH_M)
+
+
+def _text(value):
+    return isinstance(value, str)
+
+
+# The stored profile: a dict is an object with these fields, a function accepts or refuses one value.
+# Room dimensions must be within DIM_LIMITS: zero, negative or huge ones break the mode calculation.
+_FIELDS = {
+    'dimensions_m': {k: (lambda v, limits=limits: _number(v, *limits)) for k, limits in DIM_LIMITS.items()},
+    'shape': _text, 'notes': _text,
+    'speakers': {name: {'x': _length, 'y': _length, 'z': _length} for name in SPEAKERS},
+    'listening_positions': {name: {'x': _length, 'y': _length, 'ear_height': _length, 'label': _text}
+                            for name in LISTENING_POSITIONS},
+    'seating': {'width': _length, 'depth': _length},
+    'obstacles': [_text],
+    'updated_at': _number}
+
+
+def sanitize(value, fields=None, prefix=''):
+    """``(clean, dropped)``: the well-formed part of a parsed profile object and the dotted paths left out."""
+    fields = _FIELDS if fields is None else fields
+    clean, dropped = {}, []
+    for key, item in value.items():
+        path, rule = f'{prefix}{key}', fields.get(key)
+        if isinstance(rule, dict) and isinstance(item, dict):
+            section, lost = sanitize(item, rule, f'{path}.')
+            dropped += lost
+            if section or not lost:  # an object with nothing usable left counts as missing
+                clean[key] = section
+        elif isinstance(rule, list) and isinstance(item, list):
+            dropped += [f'{path}.{i}' for i, entry in enumerate(item) if not rule[0](entry)]
+            clean[key] = [entry for entry in item if rule[0](entry)]
+        elif callable(rule) and rule(item):
+            clean[key] = item
+        else:
+            dropped.append(path)
+    return clean, dropped
+
+
 def load(ctx):
+    """The well-formed part of the stored profile; a damaged section is left out, not an error."""
+    return load_checked(ctx)[0]
+
+
+def load_checked(ctx):
+    """``(profile, dropped)``: like ``load``, plus the paths left out because they are malformed."""
     try:
         value = read_json(_path(ctx))
     except FileNotFoundError:
-        return {}
+        return {}, []
     except (OSError, ValueError):
         raise OpsError('unreadable', 'room profile cannot be read') from None
     if not isinstance(value, dict):
         raise OpsError('unreadable', 'room profile is malformed')
-    return value
+    return sanitize(value)
 
 
 def _convert(value, factor, key=None):
@@ -102,16 +162,21 @@ def validate_profile(profile):
         if ear is not None and not 0.3 <= ear <= 2.5:
             raise OpsError('invalid_argument', f'ear height {ear:.2f} m is outside 0.3-2.5 m')
     seating = profile.get('seating') or {}
-    if 'width' in seating and not 0.3 <= seating['width'] <= 10:
-        raise OpsError('invalid_argument', 'seating width must be 0.3-10 m')
+    low, high = SEATING_LIMITS
+    for key in ('width', 'depth'):
+        if key in seating and not low <= seating[key] <= high:
+            raise OpsError('invalid_argument', f'seating {key} must be {low:g}-{high:g} m')
     if len(profile.get('listening_positions') or {}) > 8:
         raise OpsError('invalid_argument', 'at most 8 listening positions')
     return profile
 
 
 def get_profile(ctx, _args):
-    profile = load(ctx)
-    return {'profile': profile, 'missing': missing_fields(profile), 'coordinates': __doc__.split('\n\n')[1]}
+    profile, dropped = load_checked(ctx)
+    out = {'profile': profile, 'missing': missing_fields(profile), 'coordinates': __doc__.split('\n\n')[1]}
+    if dropped:
+        out['ignored'] = dropped
+    return out
 
 
 def missing_fields(profile):
@@ -125,22 +190,34 @@ def missing_fields(profile):
     return out
 
 
+def _remove(profile, path):
+    """Delete a ``field`` or ``section.field`` path; False (and no change) when there is no such field."""
+    head, _, tail = path.partition('.')
+    parent, key = (profile.get(head), tail) if tail else (profile, head)
+    if not isinstance(parent, dict) or key not in parent:
+        return False
+    del parent[key]
+    return True
+
+
 def update_profile(ctx, args):
     patch = _convert(args.get('set') or {}, UNITS[args.get('units', 'm')])
     with _LOCK:
-        profile = load(ctx)
-        for path in args.get('remove') or []:
-            head, _, tail = path.partition('.')
-            if tail:
-                (profile.get(head) or {}).pop(tail, None)
-            else:
-                profile.pop(head, None)
+        profile, dropped = load_checked(ctx)
+        # A malformed field is already left out, so asking to remove it succeeds.
+        not_removed = [path for path in dict.fromkeys(args.get('remove') or [])
+                       if not _remove(profile, path) and path not in dropped]
         profile = validate_profile(_merge(profile, patch))
         _ensure_private_dir(Path(ctx.config.state_dir))
         profile['updated_at'] = round(ctx.clock(), 3)
         atomic_write_json(_path(ctx), profile)
-    return {'profile': profile, 'missing': missing_fields(profile),
-            'note': 'Stored in metres. Next: room_modes for modes and placement advice; then measure_session_start.'}
+    out = {'profile': profile, 'missing': missing_fields(profile),
+           'note': 'Stored in metres. Next: room_modes for modes and placement advice; then measure_session_start.'}
+    if dropped:
+        out['ignored'] = dropped
+    if not_removed:
+        out['not_removed'] = not_removed
+    return out
 
 
 # ---- modes and advice ------------------------------------------------------------------
