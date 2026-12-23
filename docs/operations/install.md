@@ -784,7 +784,7 @@ applies above; this is the list in one place.
 | 11 | **Resolved.** Setting the carrier image no longer edits `audio_network.py` after the audio image is built | None | `carrier_image`, step 7 |
 | 12 | No images are published | Everything is a local build | Compose files |
 | 13 | Minimum Docker, Compose, distribution and kernel versions | Unknown | Not stated in the repository |
-| 14 | No uninstall procedure | Manual cleanup | Not in the repository |
+| 14 | No uninstall script. A manual [uninstall procedure](uninstall.md) exists | Manual cleanup, with steps that have not been run on a real host | [uninstall](uninstall.md) |
 | 15 | Agent tuning (step 10) has only been exercised with fakes | The worker-run measurement signal, the approval records across the two mounts, the dead-man and the protection limiter are unproven on hardware | [ops-mcp.md](../ops-mcp.md#known-limits-and-open-risks) |
 | 16 | The release layout in step 8 does not include `scripts/approve-audio-change` and its library | The approval command must be copied into a root-owned tree by hand (step 10c) | `scripts/approve-audio-change` |
 

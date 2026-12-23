@@ -1,0 +1,69 @@
+# EXAMPLE ONLY - never installed automatically; no install script reads this file.
+# Read-only status page of the audio host (docs/guides/cli.md, `status-page`).
+#
+# Optional. Nothing installs or enables this unit, and the audio stack does not
+# need it. It keeps a page available that says what state the audio service last
+# recorded and what to do, also while the dashboard is down.
+#
+# Copy by hand to /etc/systemd/system/garage-audio-status.service (root 0644),
+# replace every <placeholder>, then `systemctl daemon-reload` and
+# `systemctl enable --now garage-audio-status.service`. Nothing here is a
+# recommendation for a particular host.
+#
+# Before enabling:
+#   * This unit runs as root, because only root can read the state directory
+#     /var/lib/garage-audio-network. Use a checkout and a virtual environment that
+#     are owned by root and that nobody else can write to: whoever can change
+#     them can run code as root.
+#   * Keep both outside /home and /root; ProtectHome=yes below hides those.
+#   * Try it: sudo <venv>/bin/python -m garage_audio.cli status-page --once
+#     from WorkingDirectory prints the page and exits.
+#
+# Listening on the LAN, only if you want the page on other devices:
+#   * The page listens on loopback until you change --bind in ExecStart to the
+#     LAN address of this host, for example --bind 192.0.2.10. It must be a
+#     literal private (RFC 1918) address; 0.0.0.0 and public addresses are refused.
+#   * There is no login and no encryption: anyone who can reach the address can
+#     read the page. No request can change anything. Never forward the port to
+#     the internet.
+#   * To link the dashboard while the recorded state is ready, append
+#     --dashboard-url http://<LAN address>:<dashboard port>/
+#
+# Independent of garage-audio-network.service on purpose: do not add Requires=,
+# PartOf= or BindsTo= in either direction. The page must stay up when the audio
+# service stops, and must never start, stop or restart it. An active status page
+# therefore says nothing about whether the audio service is running.
+
+[Unit]
+Description=Garage audio read-only status page (EXAMPLE)
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+# A checkout or installed copy of this repository; `-m` imports from here.
+WorkingDirectory=<path to garage-audio checkout>
+ExecStart=<venv>/bin/python -m garage_audio.cli status-page --bind 127.0.0.1 --port 8099
+# Exit status 1 means that it cannot listen yet, for example because the LAN
+# address is not there: try again. Exit status 2 is an invalid option: stay stopped.
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=2
+UMask=0077
+MemoryMax=64M
+# Root without any capability: it reads what root owns and can do little else.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET
+
+[Install]
+WantedBy=multi-user.target
