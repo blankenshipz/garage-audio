@@ -41,6 +41,7 @@ TESTS = (
     'dsp_shelves.py',
     'measurement_fit_refine.py',
     'fit_target_curve.py',
+    'target_curves.py',
     'room_diagnostics.py',
     'audio_device_identity.py',
     'audio_device_policy.py',
