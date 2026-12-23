@@ -222,6 +222,25 @@ class StorageTests(FleetCase):
             self.add(name='New')
         self.assertEqual(self.tree(), before)
 
+    def test_a_file_replaced_while_it_is_read(self):
+        """The opened file then has no name left, which must not look like unsafe storage."""
+        self.add()
+        check, replaced = private_records.check, []
+
+        def replace_first(info, directory=False):
+            if not directory and not replaced:
+                replaced.append(True)
+                copy_of_it = self.root / 'copy'
+                copy_of_it.write_bytes(self.path.read_bytes())
+                copy_of_it.chmod(0o600)
+                os.replace(copy_of_it, self.path)
+                info = os.stat_result((*info[:3], 0, *info[4:]))  # as fstat reports it now
+            return check(info, directory)
+
+        with patch.object(private_records, 'check', replace_first):
+            self.assertEqual(fp.list_targets(self.root)['total'], 1)
+        self.assertEqual(replaced, [True])
+
     def test_concurrent_writes_lose_nothing(self):
         errors = []
 

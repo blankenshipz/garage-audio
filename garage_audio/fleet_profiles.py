@@ -30,6 +30,7 @@ FILENAME, LOCK_FILENAME = 'fleet-profiles.json', 'fleet-profiles.lock'
 MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_TARGETS, DEFAULT_MAX_EVENTS, MAX_EVENTS_LIMIT = 32, 128, 1024
 DEFAULT_HISTORY_LIMIT = 50
+READ_ATTEMPTS = 20
 MAX_NAME_CHARS, MAX_NOTES_CHARS, MAX_TAGS, MAX_TAG_CHARS = 120, 2000, 16, 40
 
 TOPOLOGIES = ('2.0', '2.1', 'biamp', 'sub_only', 'custom')
@@ -237,13 +238,22 @@ class FleetStore:
         return _check_document(document)
 
     def load(self) -> dict[str, Any]:
-        """The whole document. It needs no lock, because a change replaces the file in one step."""
+        """The whole document. It takes no lock, because a change replaces the file in one step.
+
+        A file that is replaced just after it was opened has no name left, and private_records refuses
+        it like one with several links. So a refusal counts only if it stays.
+        """
         try:
             with _private_storage():
                 fd = private_records.open_root(self.state_dir)
         except FileNotFoundError:
             return {'version': VERSION, 'targets': [], 'events': []}
         try:
+            for _ in range(READ_ATTEMPTS - 1):
+                try:
+                    return self._read(fd)
+                except PermissionError:
+                    time.sleep(.001)
             return self._read(fd)
         finally:
             os.close(fd)
