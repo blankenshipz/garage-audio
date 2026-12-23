@@ -33,6 +33,7 @@ TESTS = (
     'audio_config_protection.py',
     'audio_config_hardware_apply.py',
     'dsp_model.py',
+    'measurement_job_admission.py',
     'dsp_topologies.py',
     'listening_presets.py',
     'dsp_shelves.py',
