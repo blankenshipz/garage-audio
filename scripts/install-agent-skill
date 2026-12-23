@@ -1,18 +1,84 @@
 #!/bin/sh
 # Symlink the repository's agent skills into local Claude Code and opencode skill
 # directories so they track this checkout. Never touches the audio host.
+# Safe to run again. Never replaces a file, a directory or a link to something else.
+# Exit status: 0 if skills were linked, 1 if nothing was linked or something could not be.
 set -eu
-repo=$(cd "$(dirname "$0")/.." && pwd)
+
+fail() {
+  echo "error: $1" >&2
+  exit 1
+}
+
+case "${HOME:-}" in
+  /*) ;;
+  '') fail 'HOME is not set; nothing was installed' ;;
+  *) fail 'HOME is not an absolute path; nothing was installed' ;;
+esac
+[ -d "$HOME" ] || fail 'HOME is not an existing directory; nothing was installed'
+
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+found=0
+for skill in "$repo"/skills/*/; do
+  [ -d "$skill" ] || continue
+  if [ -f "${skill}SKILL.md" ]; then
+    found=1
+  else
+    echo "skip ${skill%/}: no SKILL.md" >&2
+  fi
+done
+[ "$found" -eq 1 ] || fail "no agent skill found: expected $repo/skills/garage-audio/SKILL.md.
+Run this script from a full checkout or the unpacked source distribution."
+
+linked=0
+errors=0
 for dir in "$HOME/.claude/skills" "$HOME/.config/opencode/skills"; do
-  mkdir -p "$dir"
+  if [ -e "$dir" ] && [ ! -d "$dir" ]; then
+    echo "skip $dir: exists and is not a directory" >&2
+    errors=1
+    continue
+  fi
+  if ! mkdir -p "$dir"; then
+    echo "skip $dir: cannot create the directory" >&2
+    errors=1
+    continue
+  fi
   for skill in "$repo"/skills/*/; do
+    [ -f "${skill}SKILL.md" ] || continue
+    skill=${skill%/}
     name=$(basename "$skill")
     target="$dir/$name"
-    if [ -e "$target" ] && [ ! -L "$target" ]; then
+    if [ -L "$target" ]; then
+      # Ours: a link to this checkout's skill, or a broken link to a skill of the same name
+      # (the checkout moved). Leave any other link alone.
+      current=$(readlink "$target") || current=
+      ours=0
+      if [ "$current" = "$skill" ]; then
+        ours=1
+      elif [ ! -e "$target" ]; then
+        case "$current" in
+          */skills/"$name") ours=1 ;;
+        esac
+      fi
+      if [ "$ours" -eq 0 ]; then
+        echo "skip $target: is a symlink to something else (${current:-unreadable})" >&2
+        errors=1
+        continue
+      fi
+    elif [ -e "$target" ]; then
       echo "skip $target: exists and is not a symlink" >&2
+      errors=1
       continue
     fi
-    ln -sfn "${skill%/}" "$target"
-    echo "linked $target -> ${skill%/}"
+    if ln -sfn "$skill" "$target"; then
+      echo "linked $target -> $skill"
+      linked=1
+    else
+      echo "skip $target: cannot create the link" >&2
+      errors=1
+    fi
   done
 done
+
+[ "$linked" -eq 1 ] || fail 'nothing was linked'
+exit "$errors"
