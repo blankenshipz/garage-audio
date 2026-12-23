@@ -141,20 +141,37 @@ def _write_correction(spec, role, filters):
 
 # ---- shared steps ----------------------------------------------------------------------------
 def check_filters(channel, filters):
-    """(filters as the worker takes them, incompatibilities) for a role, alias or channel name."""
-    limits, problems, out = audio_config.EQ_LIMITS, [], []
-    freq = (limits['freq'][0], limits['sub_freq_max'] if str(channel).startswith('sub') else limits['freq'][1])
+    """(filters as the worker takes them, incompatibilities) for a role, alias or channel name.
+
+    A filter without ``type`` is a Peaking filter; ``type`` is in the result only if it was given.
+    """
+    problems, out, shelves = [], [], set()
+    max_filters, sub = audio_config.EQ_LIMITS['max_filters'], str(channel).startswith('sub')
+    kinds = [kind for kind in audio_config.FILTER_TYPES if not (sub and kind == 'Highshelf')]
     if not isinstance(filters, list):
         return [], [incompatibility(MALFORMED, channel, 'filters', filters, None, f'{channel}: filters must be a list')]
-    if len(filters) > limits['max_filters']:
-        problems.append(incompatibility(LIMIT, channel, 'filters', len(filters), limits['max_filters'],
-            f"{channel}: {len(filters)} filters; the worker accepts at most {limits['max_filters']} per speaker"))
+    if len(filters) > max_filters:
+        problems.append(incompatibility(LIMIT, channel, 'filters', len(filters), max_filters,
+            f'{channel}: {len(filters)} filters; the worker accepts at most {max_filters} per speaker'))
     for index, item in enumerate(filters):
-        if not isinstance(item, dict) or set(item) != {'freq', 'q', 'gain'}:
+        if not isinstance(item, dict) or set(item) - {'type'} != {'freq', 'q', 'gain'}:
             problems.append(incompatibility(MALFORMED, channel, 'filter', item, ['freq', 'q', 'gain'],
-                                            f'{channel} filter {index}: exactly freq, q and gain are required', index))
+                                            f'{channel} filter {index}: exactly freq, q and gain are required '
+                                            '(type is optional)', index))
             continue
-        _check_range(problems, channel, 'freq', item['freq'], freq, 'Hz', index)
+        kind = item.get('type', 'Peaking')
+        if kind not in kinds:
+            known = kind in audio_config.FILTER_TYPES
+            problems.append(incompatibility(UNSUPPORTED if known else MALFORMED, channel, 'type', kind, kinds,
+                f'{channel} filter {index}: ' + (f'a sub does not take a {kind}' if known else
+                                                 f'unknown filter type; use {", ".join(kinds)}'), index))
+            continue
+        if kind in shelves:
+            problems.append(incompatibility(LIMIT, channel, 'type', kind, 1,
+                f'{channel} filter {index}: a second {kind}; the worker accepts at most one per speaker', index))
+        if kind != 'Peaking': shelves.add(kind)
+        limits = audio_config._filter_limits(kind, sub)
+        _check_range(problems, channel, 'freq', item['freq'], limits['freq'], 'Hz', index)
         _check_range(problems, channel, 'q', item['q'], limits['q'], '', index)
         if _number(item['gain']) and item['gain'] > limits['gain'][1]:
             problems.append(incompatibility(LIMIT, channel, 'gain', item['gain'], list(limits['gain']),
@@ -162,7 +179,7 @@ def check_filters(channel, filters):
                 f"({limits['gain'][0]}..0 dB)", index))
         else:
             _check_range(problems, channel, 'gain', item['gain'], limits['gain'], 'dB', index)
-        out.append({key: item[key] for key in ('freq', 'q', 'gain')})
+        out.append({key: item[key] for key in ('type', 'freq', 'q', 'gain') if key in item})
     return out, problems
 
 

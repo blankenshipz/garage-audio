@@ -84,6 +84,30 @@ Rather than asking an agent to "fix the bass" from that description alone:
 Subwoofer routing follows the same principle: a saved crossover or trim does not
 verify a cable, commission a jack or prove better bass.
 
+### How the dashboard fits the cuts
+
+`calibration.propose` works in two steps, for each channel:
+
+1. **Greedy pass.** It places at most four cuts, one at a time, on peaks that all positions share.
+2. **Joint refinement.** It then tunes those cuts together. Each pass tries a small step up and down
+   for every filter: frequency by 1/24 octave, Q by a factor of 1.12, gain by 0.25 dB. It stops after
+   a pass without an improvement, or after 8 passes.
+
+A step is kept only if the overall RMS deviation falls **and no measured position gets worse**.
+The refinement never adds or removes a filter and stays inside these limits:
+
+| Value | Limit |
+|---|---|
+| Gain | −6 to 0 dB, so never a boost |
+| Q | 0.5 to 10 |
+| Frequency | 20 to 1000 Hz (sub: 20 to 300 Hz) |
+| Distance between two filters | at least half an octave |
+
+The electrical headroom check then runs on the refined filters, as before. The same measurements
+always give the same proposal. The improvement is a prediction from the imported curves; only a new
+measurement shows what changed in the room. The ops MCP tool `room_propose_peq` has its own fit
+and does not use this refinement.
+
 ## Commissioning order (L1 to L7)
 
 Do these in order on a new installation. Each level has a pass criterion; do not go on

@@ -96,14 +96,48 @@ end line to `tuning-audit.jsonl` in the worker's evidence volume.
 
 ## Runtime correction contract
 
-Compiler `layout-cut-peq-v3` retains the existing configuration fields and adds an
+Compiler `layout-cut-peq-v4` retains the existing configuration fields and adds an
 optional `correction` object with exactly `left`, `right`, `sub` arrays. Each has
-at most six `{freq,q,gain}` filters: 20–1000 Hz (sub: 20–300), Q 0.5–10,
-gain −12–0 dB. These limits come from one table, `audio_config.EQ_LIMITS`; the
-gain maximum is exactly 0, so no boost can be expressed. Extra fields, nonfinite
-numbers and sub filters without a routed sub are rejected. Omission means no
-correction, preserving old clients and state. These are electrical declarations,
-not measurement provenance.
+at most six `{freq,q,gain}` filters, each with an optional `type`:
+
+| `type` | `freq` | `q` | `gain` | Per speaker |
+|---|---|---|---|---|
+| absent or `Peaking` | 20–1000 Hz (sub: 20–300) | 0.5–10 | −12–0 dB | up to six |
+| `Lowshelf` | 20–500 Hz (sub: 20–300) | 0.4–0.7071 | −12–0 dB | at most one |
+| `Highshelf` | 1000–16000 Hz (not on a sub) | 0.4–0.7071 | −12–0 dB | at most one |
+
+```json
+{"type": "Highshelf", "freq": 4000, "q": 0.7, "gain": -3}
+```
+
+Shelves count towards the six filters. The peaking limits come from
+`audio_config.EQ_LIMITS` and the shelf limits from `audio_config.SHELF_LIMITS`. The gain
+maximum is exactly 0 in both, so no boost can be expressed. A second-order shelf with a
+higher Q overshoots: a cut would rise above 0 dB next to its corner. At Q 0.7071 or below
+it is monotonic, so a shelf never raises the level at any frequency.
+
+An absent `type` means `Peaking` and is not added to the configuration. Configurations
+without `type` compile to the same graph as under `layout-cut-peq-v3`. Extra fields, other
+types, nonfinite numbers and sub filters without a routed sub are rejected. Omission of
+`correction` means no correction, preserving old clients and state. These are electrical
+declarations, not measurement provenance.
+
+The agent tools `dsp_eq_set` and `dsp_filters_apply` still accept peaking filters only.
+Shelves can be set only through `audio.config.propose` for now.
+
+**Rebuild the dashboard and worker images together** when the compiler revision changes.
+With a v4 dashboard and a v3 worker (or the reverse):
+
+- The attended microphone job refuses to start, before it opens a device. Its internal reason is
+  `correction compiler superseded`; the job reports only `hardware_prerequisites_required`.
+- The v3 side refuses any configuration that has a `type` field.
+
+Correction bindings stored under v3, and before/after verification pairs that span the upgrade,
+are refused safely: run a fresh measurement and verification after upgrading.
+
+A v3 worker also sets aside a saved state that has a `type` field, in the accepted **or the
+previous** configuration, as invalid, and starts from the policy default. Check the amplifier
+level before the next Play after such a downgrade.
 
 More optional keys; saved state without them still loads. All but `mains_alignment` are
 valid only when a sub is routed:
@@ -146,7 +180,7 @@ Required keys: `layout`, `outputs`, `headroom_db`. `schema` is optional and must
 ```
 
 - `alignment` and `correction` are objects keyed by role; roles may be left out. Limits are the
-  ones above. Only subs may set `invert`.
+  ones above, shelves included. Only subs may set `invert`.
 - With a sub, `crossover_hz` (default 80) and `crossover` work as in the older form.
 - `bi-amp` requires `crossover.tweeter_highpass_hz`, 800–8000 Hz. `woofer_lowpass_hz`
   (400–8000 Hz) defaults to it. `type` is `LR4` (default), `BW2` or `BW4`. A `BW2` pair wired

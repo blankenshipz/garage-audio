@@ -53,6 +53,22 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - Tested with fakes, and the level reading also with CamillaDSP writing to a file; not run on real
   hardware.
 
+### Added: cut-only shelves and joint PEQ refinement
+
+- A correction filter may have a `type`: `Peaking` (the default), `Lowshelf` or `Highshelf`. Each speaker
+  takes at most one of each shelf, inside the six-filter limit; a sub takes only a low shelf. Shelf
+  gain is -12 to 0 dB and Q at most 0.7071, so a shelf never raises the level. See
+  [audio configuration](docs/audio-configuration.md#runtime-correction-contract).
+- **The compiler is now `layout-cut-peq-v4`. Rebuild the dashboard and worker images together.**
+  Configurations without `type` compile to the same graph as before.
+- New listening preset **Soft Treble** (`builtin:soft-treble`): a -3 dB high shelf at 4 kHz. The preset
+  list names shelf filters. `dsp_eq_set` and `dsp_filters_apply` still take peaking filters only.
+- `calibration.propose` now tunes the frequency, Q and gain of its cuts together after the first fit.
+  A step is kept only if the overall fit improves and no measured position gets worse. The number of
+  filters and the cut-only limits are unchanged. See
+  [how the dashboard fits the cuts](docs/guides/measure-improve-verify.md#how-the-dashboard-fits-the-cuts).
+- Tested with synthetic data only; not run on real hardware.
+
 ### Added: four-output device policies (2.2 and bi-amp)
 
 - A version 2 device policy may list four outputs. It must then declare
