@@ -26,6 +26,9 @@ MAX_JOBS = 24
 MAX_JOB_BYTES = 262144
 MAX_FILES_BYTES = 32*1024*1024
 TERMINAL = {'completed','failed','cancelled','revoked','expired','invalidated'}
+# Expected ways hardware admission/preparation can fail: always a refusal, never a crash.
+ADMISSION_FAILURES = (OSError,ValueError,KeyError,TypeError,LookupError,RecursionError,subprocess.SubprocessError,
+    measurement_hardware.audio_device.DeviceUnavailable,measurement_correction.audio_public.AudioFailure)
 
 def canonical(value): return json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
 def digest(value): return hashlib.sha256(canonical(value)).hexdigest()
@@ -107,7 +110,7 @@ class Jobs:
             return (hashlib.sha256(artifacts.read(directory,'excitation.wav',400000)).hexdigest() == job['manifest']['signal']['excitation_sha256'] and
                     hashlib.sha256(artifacts.read(directory,'manifest.json',MAX_JOB_BYTES)).hexdigest() == job['manifest_file_sha256'] and
                     hashlib.sha256(artifacts.read(directory,'native-config.json',65536)).hexdigest() == job['manifest']['native_file_route']['config_sha256'])
-        except (OSError,ValueError,KeyError,TypeError,measurement_correction.audio_public.AudioFailure): return False
+        except ADMISSION_FAILURES: return False
 
     def _grant_current(self, job):
         if not self.app.human_approval_available: return False
@@ -194,7 +197,7 @@ class Jobs:
                     bound = measurement_hardware.prepare(directory,channel,spec,plan['orientation'])
                     correction = measurement_correction.prepare(directory,measurement_correction.snapshot(),channel,bound['policy']['outputs'][channel],
                                                                 measurement_correction.playback(bound)['channels'])
-                except (OSError,ValueError,KeyError,TypeError,measurement_correction.audio_public.AudioFailure):
+                except ADMISSION_FAILURES:
                     raise JobFailure('hardware_prerequisites_required','Calibrated microphone/commissioned route admission failed',measurement_hardware.readiness().get('requirements',[])) from None
                 try: realm = self.verifier.load()[0]['realm']
                 except (OSError,ValueError,TypeError): realm = 'unprovisioned-human-realm'
