@@ -173,6 +173,14 @@ class BudgetTests(unittest.TestCase):
         self.now = START + 3600
         self.run_once()
 
+    def test_empty_budget_variable_gives_the_default(self):
+        # compose.dashboard.yaml passes "" for a variable that .env does not set
+        for name, (variable, default, *_rest) in agent_guard.LIMITS.items():
+            with self.subTest(variable=variable):
+                self.assertEqual(agent_guard.limits({variable: ''})[name], default)
+                self.store.environ = {**HOSTED, variable: ''}
+                self.assertEqual(self.store.status()['budget'][name]['limit'], default)
+
     def test_bad_environment_values_give_the_defaults(self):
         defaults = {'runs_per_hour': 30, 'runs_per_day': 200, 'tokens_per_day': 2_000_000}
         self.assertEqual(agent_guard.limits({}), defaults)

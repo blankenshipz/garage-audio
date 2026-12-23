@@ -73,8 +73,7 @@ that has started finishes first, and changes already made stay.
 
 - The windows roll: a run stops counting 60 minutes or 24 hours after it began. An invalid value
   gives the default; there is no "unlimited".
-- `compose.dashboard.yaml` does not pass these variables to the container. To change a limit there,
-  add the variable to the service's `environment` in a Compose override file.
+- With Docker, set the limits in `.env` and recreate the container; `compose.dashboard.yaml` passes them on.
 - One user message is one run, from Chat or from `agent_ask`. It counts when it begins, so a run
   that fails before the provider answers counts too.
 - Over a limit, `agent.run` answers `agent_budget_exhausted` with the limit and the time it resets,

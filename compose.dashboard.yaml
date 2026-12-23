@@ -29,12 +29,16 @@ services:
       GARAGE_MA_TOKEN_FILE: /auth/ma-token
       GARAGE_MA_PLAYER_ID: ${GARAGE_MA_PLAYER_ID:-}
       # On-platform agent. All optional: with no key and no base URL the agent is off. A key
-      # file that does not exist counts as unset. See docs/agent-sdk.md.
+      # file that does not exist counts as unset, and an empty budget limit gives its default.
+      # See docs/agent-sdk.md.
       GARAGE_AGENT_PROVIDER: ${GARAGE_AGENT_PROVIDER:-}
       GARAGE_AGENT_MODEL: ${GARAGE_AGENT_MODEL:-}
       GARAGE_AGENT_BASE_URL: ${GARAGE_AGENT_BASE_URL:-}
       GARAGE_AGENT_API_KEY: ${GARAGE_AGENT_API_KEY:-}
       GARAGE_AGENT_TOKEN_FILE: ${GARAGE_AGENT_TOKEN_FILE:-/auth/agent-token}
+      GARAGE_AGENT_RUNS_PER_HOUR: ${GARAGE_AGENT_RUNS_PER_HOUR:-}
+      GARAGE_AGENT_RUNS_PER_DAY: ${GARAGE_AGENT_RUNS_PER_DAY:-}
+      GARAGE_AGENT_TOKENS_PER_DAY: ${GARAGE_AGENT_TOKENS_PER_DAY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     volumes:
