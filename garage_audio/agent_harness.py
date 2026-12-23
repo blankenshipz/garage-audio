@@ -15,7 +15,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import agent_guard, agent_runtime, private_records
+from . import acoustic_history, agent_guard, agent_runtime, private_records
 from .agent_runtime import MAX_TIMEOUT, MAX_TURNS, PROVIDERS, AgentFailure, Cancelled
 from .ops_mcp.errors import OpsError
 from .ops_mcp.schema import validate
@@ -41,6 +41,12 @@ SCHEMAS = {
     'agent.session.export': (['id'], []),
     'agent.run': (['id', 'expected_version', 'message'], ['timeline']),
     'agent.cancel': (['id', 'expected_version'], []),
+    'acoustic.history': ([], ['limit', 'tag', 'include_bands']),
+    'acoustic.record': (['label', 'bands'], ['tags', 'notes', 'source', 'topology', 'active_scene', 'dsp_summary',
+                                             'metrics', 'recorded_at', 'pin_as_reference']),
+    'acoustic.compare': (['before_id', 'after_id'], []),
+    'acoustic.pin_reference': (['snapshot_id'], []),
+    'acoustic.drift': ([], ['snapshot_id', 'reference_id', 'thresholds']),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
@@ -54,6 +60,44 @@ _TYPES = {'id': _ID, 'room_id': _ID,
           'credential_ref': {'type': 'string', 'enum': ['application-agent']},
           'max_turns': {'type': 'integer', 'minimum': 1, 'maximum': MAX_TURNS},
           'timeout_seconds': {'type': 'integer', 'minimum': 1, 'maximum': MAX_TIMEOUT}}
+
+
+def _object(properties, required=()):
+    return {'type': 'object', 'properties': properties, 'required': list(required), 'additionalProperties': False}
+
+
+def _string(high, low=1):
+    return {'type': 'string', 'minLength': low, 'maxLength': high}
+
+
+_DB = {'minimum': -acoustic_history.MAX_ABS_DB, 'maximum': acoustic_history.MAX_ABS_DB}
+_HZ = {'exclusiveMinimum': 0, 'maximum': acoustic_history.MAX_FREQ_HZ}
+_METRIC_BOUNDS = {'spread_db': {'minimum': 0, 'maximum': 2 * acoustic_history.MAX_ABS_DB},
+                  'variance_db2': {'minimum': 0, 'maximum': acoustic_history.MAX_ABS_DB ** 2},
+                  'worst_peak_hz': _HZ, 'worst_dip_hz': _HZ}
+_TYPES.update({
+    **dict.fromkeys(('before_id', 'after_id', 'snapshot_id', 'reference_id'), _ID),
+    'limit': {'type': 'integer', 'minimum': 1, 'maximum': acoustic_history.DEFAULT_MAX_SNAPSHOTS},
+    'tag': _string(acoustic_history.MAX_TAG_CHARS),
+    'include_bands': {'type': 'boolean'},
+    'label': _string(acoustic_history.MAX_LABEL_CHARS),
+    'bands': {'type': 'array', 'minItems': 1, 'maxItems': acoustic_history.MAX_BANDS,
+              'items': _object({'freq_hz': {'type': 'number', **_HZ}, 'db': {'type': 'number', **_DB}},
+                               ['freq_hz', 'db'])},
+    'tags': {'type': 'array', 'maxItems': acoustic_history.MAX_TAGS,
+             'items': _string(acoustic_history.MAX_TAG_CHARS)},
+    'notes': _string(acoustic_history.MAX_NOTES_CHARS, 0),
+    'source': _string(acoustic_history.MAX_FIELD_CHARS),
+    'topology': _string(acoustic_history.MAX_FIELD_CHARS),
+    'active_scene': {**_string(acoustic_history.MAX_SCENE_CHARS), 'type': ['string', 'null']},
+    'dsp_summary': {'type': ['object', 'null'], 'maxProperties': 64},
+    'metrics': _object({name: {'type': ['number', 'null'], **_METRIC_BOUNDS.get(name, _DB)}
+                        for name in acoustic_history.METRICS}),
+    'recorded_at': _string(40),
+    'pin_as_reference': {'type': 'boolean'},
+    'thresholds': _object({name: {'type': 'number', 'exclusiveMinimum': 0, 'maximum': acoustic_history.MAX_ABS_DB}
+                           for name in acoustic_history.DEFAULT_THRESHOLDS}),
+})
 OPERATION_SCHEMAS = {
     op: {'type': 'object', 'properties': {k: _TYPES[k] for k in required + optional},
          'required': required, 'additionalProperties': False}
@@ -142,6 +186,7 @@ class Store:
         self.clock = time.time  # of the budget; tests replace it
         self.provider_factory = agent_runtime.Provider  # tests replace it with a scripted provider
         self.runs, self.runs_lock, self.stopping = {}, threading.Lock(), False
+        self.acoustic = acoustic_history.AcousticHistoryStore(self.root / acoustic_history.DEFAULT_FILENAME)
         try:
             root_fd = private_records.open_root(root)
         except (OSError, ValueError):
@@ -367,10 +412,26 @@ class Store:
                                  for call in out['tool_calls']]
         return out
 
+    def _acoustic(self, operation, args):
+        """Measurement history. It stores and compares numbers; no sound, no hardware and no DSP change."""
+        call = {'acoustic.history': self.acoustic.list_snapshots, 'acoustic.record': self.acoustic.record_snapshot,
+                'acoustic.compare': self.acoustic.compare_snapshots, 'acoustic.drift': self.acoustic.detect_drift,
+                'acoustic.pin_reference': self.acoustic.pin_reference}[operation]
+        try:
+            return call(**args)
+        except acoustic_history.SnapshotNotFound as error:
+            raise AgentFailure('not_found', str(error)) from None
+        except acoustic_history.AcousticHistoryError as error:
+            raise AgentFailure('invalid_request', str(error)) from None
+        except OSError:
+            raise AgentFailure('storage_invalid', 'Private acoustic history unavailable') from None
+
     def execute(self, operation, args, application):
         """Every operation except ``agent.run``. The caller holds the application lock."""
         if operation not in SCHEMAS or not _valid(operation, args):
             raise ValueError('Invalid agent operation arguments')
+        if operation.startswith('acoustic.'):
+            return self._acoustic(operation, args)
         if operation == 'agent.status':
             return self.status()
         if operation == 'agent.context':
