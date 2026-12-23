@@ -153,19 +153,31 @@ def recent_logs(ctx, args):
 
 
 def diagnose(ctx):
-    """Plain-words explanation and suggested next steps built from the read-only probes."""
+    """Plain-words explanation and suggested next steps built from the read-only probes.
+
+    ``faults`` lists evidence of a problem and ``unverified`` what could not be checked. ``healthy`` needs
+    a 'ready' owner and both lists empty. Every fault adds at least one next step.
+    """
     status = overall_status(ctx)
-    findings, steps = [], []
+    findings, steps, faults, unverified = [], [], [], []
     rec = status['recovery']
     state = rec.get('state')
     findings.append(f"Owner recovery state is '{state}': {rec.get('explanation', '')}")
-    if rec.get('restart_guidance'):
-        steps.append(rec['restart_guidance'])
+    if state != 'ready':        # the 'ready' guidance ("No action needed.") is added only to a healthy result
+        steps.append(rec.get('restart_guidance') or 'Inspect the owner log.')
+        if state in ('unknown', 'unavailable'):
+            unverified.append('owner recovery state')
+        else:
+            faults.append(f"owner recovery state is '{state}'")
     unit = status['owner_unit']
     if 'error' in unit:
         findings.append(f"The service manager state for {ctx.config.unit} could not be read ({_error_text(unit['error'])}).")
+        unverified.append(f'service manager state of {ctx.config.unit}')
+    elif not unit.get('ActiveState'):
+        findings.append(f'The service manager did not report an ActiveState for {ctx.config.unit}.')
+        unverified.append(f'service manager state of {ctx.config.unit}')
     else:
-        active = unit.get('ActiveState')
+        active = unit['ActiveState']
         findings.append(f"Service manager reports {ctx.config.unit} as {active}/{unit.get('SubState')}"
                         f" (restarts: {unit.get('NRestarts', '?')}).")
         if active == 'active' and state in ('terminal', 'exhausted', 'stopped'):
@@ -181,13 +193,28 @@ def diagnose(ctx):
             findings.append('The recovery record says waiting_for_dhcp but the unit is not running; the owner exited '
                             'while waiting for DHCP. Treat as stopped and use the sanctioned start once the '
                             'router/DHCP server is back.')
+        if active not in ('active', 'reloading'):
+            faults.append(f'{ctx.config.unit} is {active}')
+            if active in ('activating', 'deactivating'):
+                steps.append(f'{ctx.config.unit} is changing state: wait, then run diagnose again. If it stays '
+                             f'{active}, read the owner log.')
+            else:
+                steps.append(f'Read the owner log to see why {ctx.config.unit} is {active}; use the sanctioned start '
+                             'only once the cause is understood.')
     age = rec.get('heartbeat_age_seconds')
     tolerance = (rec.get('tolerance') or {}).get('effective_seconds')
     if state in ('starting', 'ready') and isinstance(age, (int, float)):
-        if isinstance(tolerance, (int, float)) and age > tolerance:
+        if not isinstance(tolerance, (int, float)):
+            findings.append(f'Guard heartbeat is {age:.1f} s old, but the tolerance setting of this process is invalid, '
+                            'so its freshness cannot be judged.')
+            unverified.append('guard heartbeat freshness')
+        elif age > tolerance:
             findings.append(f'Guard heartbeat is {age:.1f} s old, beyond the {tolerance:g} s tolerance: the guard may be '
-                            'stalled (host memory/CPU/IO pressure).')
-            steps.append('Check host pressure (memory, CPU, IO) and the owner log; the owner handles stalls itself.')
+                            'stalled (host memory/CPU/IO pressure). The owner unit may use a larger tolerance than '
+                            'this process sees.')
+            steps.append('Check host pressure (memory, CPU, IO) and the owner log; the owner handles stalls itself. '
+                         'The owner unit may use a larger tolerance than this process sees: compare its Environment=.')
+            faults.append(f'guard heartbeat is stale ({age:.1f} s old)')
         else:
             findings.append(f'Guard heartbeat is fresh ({age:.1f} s old).')
     if rec.get('guard_failure'):
@@ -196,41 +223,64 @@ def diagnose(ctx):
     cont = status['containers']
     if cont.get('containers') is None:
         findings.append(f"Container states could not be read ({_error_text(cont['error'])}).")
+        unverified.append('container states')
     else:
         found = [c for c in cont['containers'] if isinstance(c, dict)]
-        down = [_container_name(c) for c in found if not c.get('running')]
+        # Docker also reports paused and restarting containers as running; the status tells them apart.
+        restarting = [_container_name(c) for c in found if c.get('restarting') or c.get('status') == 'restarting']
+        down = [_container_name(c) for c in found
+                if not c.get('running') or c.get('status') not in (None, 'running', 'restarting')]
         unhealthy = [_container_name(c) for c in found if c.get('health') == 'unhealthy']
         oom = [_container_name(c) for c in found if c.get('oom_killed')]
         if not found:
             findings.append('No stack containers were found (none labelled or configured).')
+            if ctx.config.container_label or ctx.config.container_names:
+                faults.append('no stack containers were found')
+                steps.append('Read the owner log to see why there are no stack containers, and check containers.label / '
+                             'containers.names in the ops configuration.')
         elif down:
             findings.append('Containers not running: ' + ', '.join(down) + '.')
-        else:
+            faults.append('containers not running: ' + ', '.join(down))
+        elif not restarting:
             findings.append(f"All {len(found)} stack containers are running.")
+        if restarting:
+            findings.append('Containers restarting: ' + ', '.join(restarting) + '.')
+            faults.append('containers restarting: ' + ', '.join(restarting))
         if unhealthy:
             findings.append('Unhealthy containers: ' + ', '.join(unhealthy) + '.')
+            faults.append('unhealthy containers: ' + ', '.join(unhealthy))
         if oom:
             findings.append('Containers killed for memory: ' + ', '.join(oom) + '.')
+            faults.append('containers killed for memory: ' + ', '.join(oom))
             steps.append('Investigate host memory pressure before restarting anything.')
         if down and state in ('ready', 'starting'):
             steps.append('Containers are owned by the supervisor: do not start/stop them directly; '
                          'let the owner recover or use the sanctioned restart once.')
+        elif down:
+            steps.append('Containers are owned by the supervisor: leave them to it and follow the owner recovery guidance.')
+        if restarting or unhealthy:
+            steps.append('Read the container logs and the owner log to see why these containers are restarting or '
+                         'unhealthy: ' + ', '.join(dict.fromkeys(restarting + unhealthy)) + '. Leave the containers to '
+                         'the supervisor.')
     ma = status['music_assistant']
     findings.append('Music Assistant is reachable.' if ma['reachable'] else
                     f"Music Assistant is not reachable ({_error_text(ma['error'])}).")
+    if not ma['reachable']:
+        faults.append('Music Assistant is not reachable')
+        steps.append('Check that the Music Assistant server is up and that music_assistant.url / '
+                     'music_assistant.token_file in the ops configuration are right.')
     dsp = status['camilladsp']
     worker_mode = ctx.config.worker_mode
-    worker_ok = True
     if worker_mode:
         worker = status['worker']
-        worker_ok = worker['reachable']
-        if worker_ok:
+        if worker['reachable']:
             seen = worker['status']
             findings.append(f"The device worker answers through the dashboard (state {seen.get('state')}, "
                             f"readiness {seen.get('readiness')}). The CamillaDSP websocket is private by design in "
                             'worker mode and is not probed.')
         else:
             findings.append(f"The device worker did not answer through the dashboard ({_error_text(worker['error'])}).")
+            faults.append('the device worker did not answer')
             steps.append('Check that the dashboard and the audio worker containers are running and that '
                          'worker.url / worker.token_file in the ops configuration are right.')
     elif dsp['reachable']:
@@ -240,17 +290,16 @@ def diagnose(ctx):
     else:
         findings.append(f"CamillaDSP websocket is not reachable ({_error_text(dsp['error'])}). In isolated deployments "
                         'the raw websocket is private by design; that alone is not a fault.')
-    # Worker mode: DSP reachability is not evidence either way (private by design); the worker's answer is.
-    dsp_ok = worker_ok if worker_mode else dsp['reachable']
-    # A crashed unit probe is a fault of its own; an expected refusal (OpsError) stays only a finding.
-    unit_ok = (unit.get('error') or {}).get('code') != 'probe_failed'
-    healthy = bool(state == 'ready' and unit_ok and ma['reachable'] and dsp_ok and
-                   (cont.get('containers') is not None and
-                    all(c.get('running') for c in cont['containers'] if isinstance(c, dict))))
+        unverified.append('CamillaDSP state')
+    healthy = state == 'ready' and not faults and not unverified
     if healthy:
+        if rec.get('restart_guidance'):
+            steps.insert(0, rec['restart_guidance'])
         steps.append('No fault detected. If there is still no sound, check the player volume, mute and the source.')
-    out = {'healthy': healthy, 'summary': ' '.join(findings), 'findings': findings, 'next_steps': steps,
-           'evidence': status}
+    elif not faults:
+        steps.append('No fault was found, but these could not be checked: ' + '; '.join(unverified) + '.')
+    out = {'healthy': healthy, 'faults': faults, 'unverified': unverified, 'summary': ' '.join(findings),
+           'findings': findings, 'next_steps': steps, 'evidence': status}
     if worker_mode:
         out['dsp_evidence'] = 'private_by_design'
     return out

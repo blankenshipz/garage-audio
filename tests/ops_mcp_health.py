@@ -1,6 +1,7 @@
 """Ops MCP health tools over synthetic owner receipts and fake clients (no systemd/Docker/network)."""
 import importlib.util
 import json
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -228,6 +229,133 @@ class ProbeFailures(unittest.TestCase):
             self.assertIn('(ValueError)', report['explanation'])
             self.assertIn(report['restart_guidance'], diagnosis['next_steps'])
         self.assertIn("Owner recovery state is 'unavailable'", diagnosis['summary'])
+
+
+class Evidence(unittest.TestCase):
+    """The evidence table of diagnose: healthy only when nothing is a fault and nothing is unverified."""
+    NO_FAULT, NO_ACTION = 'No fault detected', 'No action needed.'
+    UNCHECKED = 'No fault was found, but these could not be checked:'
+    NO_CONTAINER_SOURCE = {'containers': {'label': None, 'names': []}}
+    GUARD_TOLERANCE = 'owner unit may use a larger tolerance'
+
+    def diagnose(self, state='ready', overrides=None, unit=None, containers=None, heartbeat_age=None, **kwargs):
+        """diagnose over a healthy harness with one piece of evidence replaced; an OpsError is raised by its probe."""
+        h = fakes.Harness(self, overrides, **kwargs)
+        if state is not None:
+            h.recovery_state(state, generation='g1', retries=0)
+        for method, value in (('unit_state', unit), ('containers', containers)):
+            if value is not None:
+                setattr(h.system, method, mock.Mock(**{'side_effect' if isinstance(value, OpsError)
+                                                       else 'return_value': value}))
+        if heartbeat_age is not None:
+            receipt = h.status_root / 'generation-123'
+            receipt.mkdir()
+            (receipt / 'guard-heartbeat.json').write_text(json.dumps({'time': time.monotonic() - heartbeat_age}))
+        return tools.call(h.ctx, 'diagnose', {})
+
+    def assert_not_called_healthy(self, result):
+        self.assertIs(result['healthy'], False)
+        for text in result['next_steps'] + result['findings']:
+            self.assertNotIn(self.NO_FAULT, text)
+            self.assertNotIn(self.NO_ACTION, text)
+
+    def test_faults(self):
+        def one(**fields):
+            return {'containers': [{'name': 'ma', 'status': 'running', 'running': True, 'health': 'healthy'},
+                                   {'name': 'connect', 'status': 'running', 'running': True, **fields}]}
+        supervisor, logs = 'owned by the supervisor', 'Read the container logs'
+        rows = [(f'recovery {state}', {'state': state}, f"owner recovery state is '{state}'", step) for state, step in (
+            ('starting', 'Wait.'), ('backoff', 'retries by itself'), ('waiting_for_dhcp', 'DHCP'),
+            ('waiting_for_device', 'USB cable'), ('stopped', 'service manager'), ('terminal', 'Do not loop restarts'),
+            ('exhausted', 'underlying cause'), ('degraded', 'Inspect the owner log.'),
+            ('failed', 'Inspect the owner log.'))]
+        rows += [(f'unit {active}', {'system': fakes.FakeSystem(active=active)},
+                  f'garage-audio-network.service is {active}', step) for active, step in (
+            ('failed', 'why garage-audio-network.service is failed'),
+            ('inactive', 'why garage-audio-network.service is inactive'),
+            ('activating', 'is changing state'), ('deactivating', 'is changing state'))]
+        rows += [
+            ('heartbeat, ready', {'heartbeat_age': 500}, 'guard heartbeat is stale', self.GUARD_TOLERANCE),
+            ('heartbeat, starting', {'state': 'starting', 'heartbeat_age': 500}, 'guard heartbeat is stale',
+             self.GUARD_TOLERANCE),
+            ('container exited', one(status='exited', running=False), 'containers not running: connect', supervisor),
+            ('container dead', one(status='dead', running=False), 'containers not running: connect', supervisor),
+            ('container created', one(status='created', running=False), 'containers not running: connect', supervisor),
+            ('container paused', one(status='paused'), 'containers not running: connect', supervisor),
+            ('container down, backoff', {'state': 'backoff', **one(running=False)}, 'containers not running: connect',
+             supervisor),
+            ('container restarting flag', one(restarting=True), 'containers restarting: connect', logs),
+            ('container restarting status', one(status='restarting'), 'containers restarting: connect', logs),
+            ('container unhealthy', one(health='unhealthy'), 'unhealthy containers: connect', logs),
+            ('container out of memory', one(oom_killed=True), 'containers killed for memory: connect',
+             'host memory pressure'),
+            ('no containers, label', {'containers': [], 'overrides': {'containers': {'label': 'example', 'names': []}}},
+             'no stack containers were found', 'containers.label'),
+            ('no containers, names', {'containers': [], 'overrides': {'containers': {'label': None, 'names': ['ma']}}},
+             'no stack containers were found', 'containers.names'),
+            ('music assistant', {'ma': fakes.FakeMA(reachable=False)}, 'Music Assistant is not reachable',
+             'music_assistant.url'),
+        ]
+        for label, kwargs, fault, step in rows:
+            with self.subTest(label):
+                result = self.diagnose(**kwargs)
+                self.assert_not_called_healthy(result)
+                self.assertTrue([f for f in result['faults'] if fault in f], result['faults'])
+                self.assertTrue([s for s in result['next_steps'] if step in s], result['next_steps'])
+                self.assertEqual(result['unverified'], [])
+                self.assertNotIn(self.UNCHECKED, ' '.join(result['next_steps']))
+                if 'heartbeat_age' in kwargs:
+                    self.assertIn(self.GUARD_TOLERANCE, result['summary'])
+                if 'containers restarting' in fault:
+                    self.assertIn('Containers restarting: connect.', result['findings'])
+                    self.assertNotIn('stack containers are running', result['summary'])
+
+    def test_unverified_only(self):
+        unit = 'service manager state of garage-audio-network.service'
+        refused = OpsError('unavailable', 'synthetic refusal')
+        for label, kwargs, item in (
+                ('recovery unknown', {'state': None}, 'owner recovery state'),
+                ('recovery unavailable', {'overrides': {'supervisor': {'status_root': '/nonexistent/ops-mcp-test'}}},
+                 'owner recovery state'),
+                ('unit refused', {'unit': refused}, unit),
+                ('unit without ActiveState', {'unit': {'unit': 'garage-audio-network.service'}}, unit),
+                ('unit with empty ActiveState', {'unit': {'ActiveState': ''}}, unit),
+                ('containers refused', {'containers': refused}, 'container states'),
+                ('camilladsp', {'camilla': fakes.FakeCamilla(reachable=False)}, 'CamillaDSP state')):
+            with self.subTest(label):
+                result = self.diagnose(**kwargs)
+                self.assert_not_called_healthy(result)
+                self.assertEqual((result['faults'], result['unverified']), ([], [item]))
+                self.assertIn(f'{self.UNCHECKED} {item}.', result['next_steps'])
+
+    def test_heartbeat_with_an_invalid_tolerance_is_unverified(self):
+        tolerance = {**health.audio_recovery.tolerance_report({}), 'effective_seconds': None,
+                     'effective_source': 'invalid'}
+        with mock.patch.object(health.audio_recovery, 'tolerance_report', return_value=tolerance):
+            result = self.diagnose(heartbeat_age=1)
+        self.assert_not_called_healthy(result)
+        self.assertEqual((result['faults'], result['unverified']), ([], ['guard heartbeat freshness']))
+        self.assertNotIn('heartbeat is fresh', result['summary'])
+
+    def test_fault_and_unverified_together(self):
+        result = self.diagnose(ma=fakes.FakeMA(reachable=False), containers=OpsError('unavailable', 'synthetic refusal'))
+        self.assert_not_called_healthy(result)
+        self.assertEqual((result['faults'], result['unverified']),
+                         (['Music Assistant is not reachable'], ['container states']))
+        self.assertNotIn(self.UNCHECKED, ' '.join(result['next_steps']))
+
+    def test_healthy(self):
+        for label, kwargs in (('active', {}), ('reloading', {'system': fakes.FakeSystem(active='reloading')}),
+                              ('fresh heartbeat', {'heartbeat_age': 0}),
+                              ('no containers and none configured',
+                               {'containers': [], 'overrides': self.NO_CONTAINER_SOURCE})):
+            with self.subTest(label):
+                result = self.diagnose(**kwargs)
+                self.assertIs(result['healthy'], True, result['summary'])
+                self.assertEqual((result['faults'], result['unverified']), ([], []))
+                self.assertEqual(result['next_steps'][0], self.NO_ACTION)
+                self.assertIn(self.NO_FAULT, result['next_steps'][-1])
+                self.assertEqual('No stack containers were found' in result['summary'], 'containers' in kwargs)
 
 
 class Logs(unittest.TestCase):
