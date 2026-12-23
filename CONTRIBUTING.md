@@ -108,6 +108,52 @@ unset** unless you have your own installation and have read the test.
 
 The classification of the last three rows comes from reading, not from running them.
 
+### Where a new test file goes
+
+Every `tests/*.py` file belongs to a group. `tests/test_inventory.py` is part of the safe set and
+fails if a file is in none.
+
+| Group | Where it is listed | For |
+|---|---|---|
+| Synthetic runner | `TESTS` in `scripts/run-synthetic-tests` | tests that need only the standard library and this repository |
+| CI dependency job | the `python-dependency-tests` job in `.github/workflows/ci.yml` | synthetic tests that need `jsonschema`, `numpy`, `PIL` or another pinned package |
+| `LIVE` | `tests/test_inventory.py` | anything that contacts a host, Docker or a browser |
+| `HELPERS` | `tests/test_inventory.py` | files that other tests import or start. A name ending in `_fixture.py` or `_fixtures.py` counts as a helper without being listed |
+| `UNREVIEWED` | `tests/test_inventory.py` | older files that nobody has promoted yet. Do not add new files |
+
+A new test normally goes into the runner or the CI job, and then `tests/test_inventory.py` needs
+no edit. A test that cannot run without `jsonschema`, `numpy` or `PIL` belongs in the CI
+dependency job, **not** in the runner: CI runs the runner with nothing installed. This includes
+any test that imports `garage_audio/application.py` or `garage_audio/webserver.py`, because they
+import `jsonschema`. A file may be in both lists if it skips the parts it cannot run.
+
+The inventory test reads the two lists and the source text of the tests. It never imports or runs
+them. It also fails if:
+
+* a listed file does not exist, or a name is repeated in or across the lists in
+  `tests/test_inventory.py`;
+* a `LIVE` or `UNREVIEWED` file is also in the runner or the CI job;
+* a file outside `LIVE` names a variable that switches live checks on. A file in the runner or the
+  CI job may use such a name as test data, but may not read the variable;
+* `UNREVIEWED` has more than `UNREVIEWED_MAX` entries.
+
+It cannot tell whether a test is safe. That still takes a person who reads it.
+
+To promote a file out of `UNREVIEWED`:
+
+1. Read all of it. It must not contact a host, Docker or a browser, or read a live variable.
+2. Run it twice, isolated, with the command under [One file by hand](#one-file-by-hand). Use a
+   Python with nothing installed for the runner, or the virtual environment for the CI job. Both
+   runs must pass and leave `git status` clean.
+3. Add it to the runner or the CI job, remove it from `UNREVIEWED`, and lower `UNREVIEWED_MAX` to
+   the new length.
+
+The trusted-LAN and dashboard session tests (`trusted_lan.py`, `dashboard_sessions.py`) currently
+need `jsonschema`. They are synthetic, but they are not in the CI job yet, so they are still in
+`UNREVIEWED` and **CI does not run them**. If you change `garage_audio/webserver.py` or the
+operations in `garage_audio/application.py`, run both by hand
+([command](SECURITY.md#the-dashboard-on-your-lan-is-plain-http)).
+
 ### What needs hardware
 
 No test in CI and no test in the safe set opens an audio device. The following cannot be

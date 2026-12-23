@@ -218,6 +218,23 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   only.
 - Tested with fakes and synthetic services only; not run on real hardware.
 
+### Added: a test inventory, and a repaired trusted-LAN test
+
+- `tests/trusted_lan.py` passes again. Its hand-kept list of operator operations had gone stale. It
+  now pins the operations that a view-only LAN session may call, and treats every other operation as
+  operator-only. Giving that session more access therefore needs a deliberate edit of the test. What
+  a session may do has not changed.
+- New `tests/test_inventory.py`, in the standard-library runner: every `tests/*.py` file must be in a
+  known group, so a new test cannot be forgotten. Files that nobody has promoted yet are listed as
+  `UNREVIEWED`, and that list may only shrink.
+- `tests/measurement_signal.py` now runs in the standard-library runner, and so in CI.
+- `tests/private_records.py` no longer needs a hard-coded macOS temporary directory. It still needs
+  `jsonschema`, so it is not in the runner.
+- [CONTRIBUTING](CONTRIBUTING.md#where-a-new-test-file-goes) explains where a new test file goes.
+  [SECURITY](SECURITY.md#the-dashboard-on-your-lan-is-plain-http) names the tests that guard view-only
+  access, login throttling and DNS rebinding. CI does not run those tests yet, because they need
+  `jsonschema`; run them by hand.
+
 ### Added: now playing, transport and source volume on the Listen page
 
 - The Listen page has a **Now playing** card with the Music Assistant track and state, Previous,

@@ -13,7 +13,8 @@ from garage_audio import private_records
 
 class Durability(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir='/private/tmp/opencode')
+        # Resolved, because the application refuses a symlinked ancestor (macOS: /var).
+        self.temp = tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir()))
         self.root = Path(self.temp.name)
         self.app = Application(self.root, broker=lambda _: {'mute': True})
         self.record = self.app.execute('sessions.create', {'name': 'retained'})['result']

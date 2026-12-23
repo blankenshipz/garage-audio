@@ -5,7 +5,8 @@ Groups:
   dependency  the python-dependency-tests job in .github/workflows/ci.yml (parsed too)
   LIVE        contacts a host, Docker or a browser; never run it without reading it
   HELPERS     used by other tests, not run alone; *_fixture.py and *_fixtures.py match by name
-  UNREVIEWED  not read closely enough to promote; this list may only shrink
+  UNREVIEWED  not promoted yet: not read closely, or blocked by the reason next to the name;
+              this list may only shrink
 
 A new test normally goes into the runner or the CI job and needs no edit here.
 This file only reads the others. It never imports or runs them.
@@ -70,7 +71,7 @@ UNREVIEWED = (
     'connect_clock_ownership.py',
     'connect_native_file.py',
     'connect_private_volume.py',
-    'dashboard_sessions.py',
+    'dashboard_sessions.py',  # synthetic; needs jsonschema, so it belongs in the CI job
     'dashboard_status_latency.py',
     'hardware_capabilities.py',
     'helper_muted_review.py',
@@ -86,7 +87,6 @@ UNREVIEWED = (
     'measurement_jobs.py',
     'measurement_jobs_http_mcp.py',
     'measurement_mcp.py',
-    'measurement_signal.py',
     'measurement_workflow.py',
     'music_transport.py',
     'music_transport_file.py',
@@ -98,11 +98,11 @@ UNREVIEWED = (
     'oauth_flow.py',
     'offline.py',
     'policy_namespace.py',
-    'private_records.py',
+    'private_records.py',  # synthetic; needs jsonschema, so it belongs in the CI job
     'producer.py',
     'remote_mcp.py',
     'remote_oauth.py',
-    'room_profiles_domain.py',
+    'room_profiles_domain.py',  # needs jsonschema and PIL, and a macOS-only temporary directory
     'run_audio_next.py',
     'runtime_readback.py',
     'safety.py',
@@ -121,11 +121,11 @@ UNREVIEWED = (
     'test_connect_authority.py',
     'test_connect_lease.py',
     'test_connect_runtime.py',
-    'trusted_lan.py',
-    'webserver_lifecycle.py',
+    'trusted_lan.py',  # synthetic; needs jsonschema, so it belongs in the CI job
+    'webserver_lifecycle.py',  # synthetic; needs jsonschema, so it belongs in the CI job
 )
 # Lower this whenever a file leaves UNREVIEWED. Never raise it: classify the new file instead.
-UNREVIEWED_MAX = 78
+UNREVIEWED_MAX = 77
 
 
 def runner_tuple(name):

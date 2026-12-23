@@ -145,6 +145,23 @@ filesystem (the Compose files).
 * Treat a guest network or any network with untrusted devices as untrusted: do not enable
   trusted-LAN mode there.
 
+Two test files guard these rules over real HTTP on loopback. `tests/trusted_lan.py` pins the exact
+list of operations that a view-only session may call, and checks that every other operation is
+refused with `operator_session_required` before it reaches the application.
+`tests/dashboard_sessions.py` covers login throttling, and DNS rebinding: a request whose `Host` is
+not exactly a configured one is refused. It also covers session capacity, HTTPS origins and which
+addresses may be configured. **CI does not run either file today.** They need `jsonschema`, so they
+cannot join the standard-library runner, and adding them to the `python-dependency-tests` job in
+`.github/workflows/ci.yml` is pending. Until then, run them by hand, isolated, in an environment
+with `requirements.lock` installed. In this isolated setup, two listener tests in `trusted_lan.py`
+are skipped because they need a non-loopback address:
+
+```sh
+for t in trusted_lan dashboard_sessions; do
+  unshare -rn sh -c 'ip link set lo up; PYTHONPATH=. exec .venv/bin/python -B "tests/$1.py"' sh "$t"
+done
+```
+
 ### What an agent can do
 
 This applies to every MCP client and to the on-platform agent.
