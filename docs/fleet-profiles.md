@@ -107,7 +107,7 @@ Deleting a target keeps its log entries.
 
 ## Examples
 
-Send these to `POST /api/operation` with an operator session, or use `garage_operation` over MCP. A request
+Send these to `POST /api/operations` with an operator session, or use `garage_operation` over MCP. A request
 has at most 1 MiB, so a larger bundle needs the Python function.
 
 ```json
