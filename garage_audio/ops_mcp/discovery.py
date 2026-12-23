@@ -24,6 +24,9 @@ DOMAINS = {
         'dsp_preset_apply', 'dsp_ab_compare', 'dsp_list_backups', 'dsp_restore_backup',
         'scene_list', 'scene_preview', 'scene_save', 'scene_delete', 'scene_apply', 'scene_revert',
         'bundle_export', 'bundle_validate', 'bundle_diff', 'bundle_import', 'bundle_rollback')),
+    'automation': ('Source routing rules, fleet sync planning and audit reports', (
+        'routing_rules_list', 'routing_rule_save', 'routing_rule_delete', 'routing_simulate', 'fleet_targets_list',
+        'fleet_target_upsert', 'fleet_sync_plan', 'audit_report_generate')),
     'measurement': ('Measurement and guided sessions', (
         'measure_plan', 'measure_status', 'measure_list_devices', 'measure_get', 'measure_noise_check',
         'measure_level_check', 'measure_sweep', 'measure_abort', 'measure_average', 'measure_session_start',

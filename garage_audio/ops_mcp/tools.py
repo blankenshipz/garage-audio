@@ -28,11 +28,12 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
+from .. import audit_report, fleet_profiles, source_routing
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
-from . import (approval, bundles, diagnostics, discovery, dsp, guided_tuning, health, measure, measure_cal,
-               measure_session, music, recovery, room, room_model, scenes, worker_dsp)
+from . import (approval, automation_ops, bundles, diagnostics, discovery, dsp, guided_tuning, health, measure,
+               measure_cal, measure_session, music, recovery, room, room_model, scenes, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -161,6 +162,55 @@ BUNDLE_MODE = {'type': 'string', 'enum': list(bundles.MODES), 'description': 'me
                'also deletes the stored records that the bundle does not have.'}
 BUNDLE_NOTE = (' Only records in the state directory of this server: plays nothing, contacts nothing and does not '
                'change the live sound. In worker mode the scenes and snapshots of the dashboard are not among them.')
+
+
+def _range(limits, unit):
+    """Like ``_bound``: the range is only text, so that the engine refuses the value as a safety limit."""
+    return f'{limits[0]:g} to {limits[1]:g} {unit}.'
+
+
+HHMM = {'type': 'string', 'pattern': f'^{source_routing.HHMM.pattern}$', 'description': 'HH:MM, 00:00 to 23:59.'}
+DAY = {'type': 'string', 'enum': list(source_routing.DAYS)}
+SOURCE = {'type': 'string', 'enum': list(source_routing.CANONICAL_SOURCES)}
+RULE_ID = {'type': 'string', 'pattern': f'^{source_routing.RULE_ID.pattern}$'}
+RULE = {
+    'id': RULE_ID,
+    'name': {'type': 'string', 'minLength': 1, 'maxLength': source_routing.MAX_NAME},
+    'enabled': {'type': 'boolean', 'description': 'Default true.'},
+    'priority': {'type': 'integer', 'minimum': source_routing.PRIORITY[0], 'maximum': source_routing.PRIORITY[1],
+                 'description': f'The lowest number wins (default {source_routing.DEFAULT_PRIORITY}).'},
+    'source': SOURCE,
+    'window': {**obj({'start_hhmm': HHMM, 'end_hhmm': HHMM,
+                      'days': {'type': ['array', 'null'], 'items': DAY, 'minItems': 1, 'uniqueItems': True,
+                               'description': 'Days on which the window starts; null for every day.'}}),
+               'type': ['object', 'null'],
+               'description': 'Local wall-clock time; may run past midnight. null: the rule always applies.'},
+    'actions': obj({
+        'scene_id': {'type': ['string', 'null'], 'pattern': f'^{source_routing.SCENE_ID.pattern}$'},
+        **{name: {'type': [kind, 'null'], 'description': _range(automation_ops.RULE_LIMITS[name], unit)}
+           for name, kind, unit in (('max_volume_pct', 'integer', '%'),
+                                    ('default_volume_pct', 'integer', '%, not above max_volume_pct'),
+                                    ('max_play_minutes', 'integer', 'minutes'),
+                                    ('cut_only_trim_db', 'number', 'dB; it can only cut'))},
+        'notes': {'type': ['string', 'null'], 'minLength': 1, 'maxLength': source_routing.MAX_NOTES}},
+        minProperties=1)}
+TARGET_ID = {'type': 'string', 'pattern': f'^{fleet_profiles.TARGET_ID_PATTERN}$'}
+FLEET_TAG = {'type': 'string', 'minLength': 1, 'maxLength': fleet_profiles.MAX_TAG_CHARS}
+FLEET_TARGET = obj({
+    'target_id': TARGET_ID,
+    'name': {'type': 'string', 'minLength': 1, 'maxLength': fleet_profiles.MAX_NAME_CHARS},
+    'topology': {'type': 'string', 'enum': list(fleet_profiles.TOPOLOGIES)},
+    'has_subwoofer': {'type': 'boolean', 'description': 'Default: follows the topology.'},
+    'tweeter_hpf_floor_hz': {'type': ['number', 'null'],
+                             'description': 'Lowest tweeter high-pass a bundle may have for this target: '
+                                            + _range(fleet_profiles.TWEETER_FLOOR_HZ, 'Hz')},
+    'tags': {'type': 'array', 'maxItems': fleet_profiles.MAX_TAGS, 'items': FLEET_TAG},
+    'notes': {'type': 'string', 'maxLength': fleet_profiles.MAX_NOTES_CHARS},
+    'current_bundle_digest': {'type': ['string', 'null'], 'pattern': f'^{fleet_profiles.DIGEST_PATTERN}$'},
+    'last_drift_status': {'type': ['string', 'null'], 'enum': [*fleet_profiles.DRIFT_STATUSES, None]}}, ['target_id'])
+ROUTING_NOTE = (' Rules are stored data in the state directory of this server: nothing plays, no volume is set and no '
+                'scene is applied.')
+FLEET_NOTE = ' Contacts no target and imports no bundle.'
 ASK, ANALYZE, REMEDIATE = (REGISTRY.get(name) for name in ('agent_ask', 'diagnostics_analyze', 'diagnostics_remediate'))
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
@@ -581,7 +631,59 @@ TOOLS = [
          obj({'backup_id': {'type': 'string', 'minLength': 1, 'maxLength': 64,
                             'description': 'backup_id from bundle_import, or undo_backup_id from bundle_rollback.'}},
              ['backup_id']), bundles.rollback_bundle),
-    # 12 Delegation -------------------------------------------------------------------
+    # 12 Source routing, fleet and audit ----------------------------------------------
+    Tool('routing_rules_list', READ, 'The stored source routing rules in order of priority, the built-in templates, '
+         'conflicts between rules, and rules that name an unknown scene (scene_warnings; null in worker mode, where the '
+         'dashboard keeps the scenes).' + ROUTING_NOTE, obj(), automation_ops.rules_list),
+    Tool('routing_rule_save', WRITE, 'Create a source routing rule, or replace the one with the same id as a whole. Give '
+         'either rule, or template (an id from routing_rules_list) with optional overrides, whose window and actions are '
+         'merged by field. previous in the result is the replaced rule. Volume, play time and level can only be '
+         'limited.' + ROUTING_NOTE,
+         obj({'rule': obj(RULE, ['id', 'name', 'source', 'actions']), 'template': RULE_ID,
+              'overrides': obj(RULE)}), automation_ops.rule_save),
+    Tool('routing_rule_delete', WRITE, 'Delete one source routing rule. The result has the deleted rule, which '
+         'routing_rule_save can store again.' + ROUTING_NOTE, obj({'rule_id': RULE_ID}, ['rule_id']),
+         automation_ops.rule_delete),
+    Tool('routing_simulate', READ, 'Dry run of the source routing rules: which rule wins for a source at a time, and '
+         'with what limits. Without now, time and day it uses the present. matrix evaluates several sources and times of '
+         'one day. Never starts playback and changes nothing.',
+         obj({'source': {**SOURCE, 'description': 'Required without matrix.'},
+              'now': {'type': 'string', 'maxLength': 40,
+                      'description': 'ISO 8601 date and time instead of time and day. With a UTC offset it is converted '
+                                     'to timezone; without one it is wall-clock time there.'},
+              'timezone': {'type': 'string', 'minLength': 1, 'maxLength': 64,
+                           'description': 'IANA name, e.g. Europe/Berlin (default: the time zone of this server).'},
+              'time': HHMM, 'day': DAY,
+              'matrix': {'type': 'boolean'},
+              'sources': {'type': 'array', 'items': SOURCE, 'minItems': 1, 'uniqueItems': True,
+                          'description': 'With matrix; default: every source.'},
+              'times': {'type': 'array', 'items': HHMM, 'minItems': 1, 'maxItems': 48, 'uniqueItems': True,
+                        'description': f'With matrix; default: {", ".join(source_routing.DEFAULT_TIMES)}, or the '
+                                       'time of now.'}}), automation_ops.simulate),
+    Tool('fleet_targets_list', READ, 'The registered audio systems with topology, current bundle, drift status and the '
+         'outcome of the last recorded sync. include_history adds the sync log, newest first.' + FLEET_NOTE,
+         obj({'tag': FLEET_TAG, 'include_history': {'type': 'boolean'},
+              'history_limit': {'type': 'integer', 'minimum': 1, 'maximum': automation_ops.MAX_HISTORY,
+                                'description': f'Default {fleet_profiles.DEFAULT_HISTORY_LIMIT}.'}}),
+         automation_ops.targets_list),
+    Tool('fleet_target_upsert', WRITE, 'Register an audio system, or change the given fields of the one with this id; '
+         'the other fields stay. A new one needs name and topology. Addresses, host names, paths and secrets are '
+         'refused.' + FLEET_NOTE, obj({'target': FLEET_TARGET}, ['target']), automation_ops.target_upsert),
+    Tool('fleet_sync_plan', READ, 'Dry run: for each registered system, whether a profile bundle is compatible, '
+         'needs_review or incompatible, with the reasons. Do not import a bundle into a needs_review system before a '
+         'person has settled the reasons.' + FLEET_NOTE,
+         obj({'bundle': BUNDLE, 'target_ids': {'type': 'array', 'items': TARGET_ID, 'minItems': 1,
+                                               'maxItems': fleet_profiles.MAX_TARGETS, 'uniqueItems': True,
+                                               'description': 'Default: every target.'}}, ['bundle']),
+         automation_ops.sync_plan),
+    Tool('audit_report_generate', READ, 'Audit the records in the state directory of this server against the '
+         'speaker-safety limits, with acoustic drift and routing conflicts. Private values are masked; share_safe says '
+         'whether the report may be shared. Writes no file. Status, score and counts always cover every domain.',
+         obj({'domains': {'type': 'array', 'items': {'type': 'string', 'enum': list(audit_report.DOMAINS)}, 'minItems': 1,
+                          'uniqueItems': True, 'description': 'Return only these domains and their findings.'},
+              'include_markdown': {'type': 'boolean', 'description': 'Add the report as Markdown (default false). Not '
+                                                                     'with domains.'}}), automation_ops.audit_generate),
+    # 13 Delegation -------------------------------------------------------------------
     Tool(ASK.name, DELEGATE, ASK.full_description, ASK.input_schema, agent_ask),
 ]
 BY_NAME = {tool.name: tool for tool in TOOLS}

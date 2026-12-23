@@ -453,7 +453,7 @@ server-side with `write_disabled` before its arguments are parsed.
 |---|---|---|
 | `[read-only]` | Always | Reads state. No changes |
 | `[local state only]` | Always | Writes only under `state_dir` |
-| `[WRITE]` | `allow_write` | Restart the owner unit, pause or stop players, apply or revert a correction, DSP changes within limits, save or delete DSP snapshots, save, delete, apply or revert listening scenes, guided room tuning, import or roll back a profile bundle, download a calibration file |
+| `[WRITE]` | `allow_write` | Restart the owner unit, pause or stop players, apply or revert a correction, DSP changes within limits, save or delete DSP snapshots, save, delete, apply or revert listening scenes, guided room tuning, import or roll back a profile bundle, save or delete routing rules, register fleet targets, download a calibration file |
 | `[PLAYBACK]` | `allow_write` **and** `allow_playback` | Start or resume playback, player volume, mute and grouping |
 | `[MEASURE]` | `allow_write` **and** `allow_measure` | Play measurement signals and speaker-identify tones |
 | `[DELEGATE]` | All three, and not `require_approval`; needs `worker.url` | Hand a request to the on-platform agent, which can do all of the above |
@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (40)**
+**Read-only (45)**
 
 | Area | Tools |
 |---|---|
@@ -494,15 +494,16 @@ Do not run it as root.
 | Snapshots, presets and scenes | `dsp_snapshot_list`, `dsp_preset_list`, `scene_list`, `scene_preview` |
 | Guided room tuning | `guided_tuning_status` |
 | Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
+| Routing, fleet and audit | `routing_rules_list`, `routing_simulate`, `fleet_targets_list`, `fleet_sync_plan`, `audit_report_generate` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
 
-**All other tiers (55)**
+**All other tiers (58)**
 
 | Tier | Needs | Tools |
 |---|---|---|
 | Local state only (11) | Nothing | `room_import_measurement`, `room_propose_peq`, `room_propose_alignment`, `room_profile_update`, `measure_import_calibration`, `measure_average`, `measure_session_start`, `measure_session_confirm_placement`, `measure_session_advance`, `measure_session_finish`, `measure_session_cancel` |
-| Write (32) | `allow_write` | `recover_audio_stack`, `diagnostics_remediate`, `ma_stop_playback`, `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_set_crossover`, `dsp_snapshot_save`, `dsp_snapshot_restore`, `dsp_snapshot_delete`, `dsp_preset_apply`, `dsp_ab_compare`, `dsp_restore_backup`, `room_apply_correction`, `room_confirm_correction`, `room_revert_correction`, `measure_calibration_fetch`, `scene_save`, `scene_delete`, `scene_apply`, `scene_revert`, `guided_tuning_start`, `guided_tuning_next`, `guided_tuning_ab`, `guided_tuning_commit`, `guided_tuning_rollback`, `guided_tuning_cancel`, `bundle_import`, `bundle_rollback` |
+| Write (35) | `allow_write` | `recover_audio_stack`, `diagnostics_remediate`, `ma_stop_playback`, `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_set_crossover`, `dsp_snapshot_save`, `dsp_snapshot_restore`, `dsp_snapshot_delete`, `dsp_preset_apply`, `dsp_ab_compare`, `dsp_restore_backup`, `room_apply_correction`, `room_confirm_correction`, `room_revert_correction`, `measure_calibration_fetch`, `scene_save`, `scene_delete`, `scene_apply`, `scene_revert`, `guided_tuning_start`, `guided_tuning_next`, `guided_tuning_ab`, `guided_tuning_commit`, `guided_tuning_rollback`, `guided_tuning_cancel`, `bundle_import`, `bundle_rollback`, `routing_rule_save`, `routing_rule_delete`, `fleet_target_upsert` |
 | Playback (6) | `allow_write` and `allow_playback` | `ma_play_media`, `ma_player_command`, `ma_set_volume`, `ma_set_mute`, `ma_group_players`, `ma_ungroup_player` |
 | Measure (4) | `allow_write` and `allow_measure` | `measure_noise_check`, `measure_level_check`, `measure_sweep`, `dsp_identify_speaker` |
 | Agent (1) | All three switches, not `require_approval`, and `worker.url` | `agent_ask` |
@@ -516,7 +517,7 @@ Do not run it as root.
 |---|---|---|---|
 | `diagnostics_analyze` | optional `include_logs` (default true) | The dashboard makes the diagnosis. If it does not answer, the report has only this server's own readings: `source` is `ops_server` and `dashboard_error` says why | Uses this server's readings: CamillaDSP, Music Assistant, recovery, its own measurement and the owner log |
 | `diagnostics_remediate` | optional `dry_run` (default false) | The dashboard applies the safe fixes. If it does not answer, the call fails with `worker_unavailable` and nothing is tried here | Can unmute the player, abort a measurement and request one recovery. Other fixes are listed in `actions_skipped` with the reason |
-| `system_capabilities` | optional `domain`: `playback`, `dsp`, `snapshots_presets`, `measurement`, `calibration`, `rooms`, `diagnostics`, `system` or `agent` | Lists every tool by domain with access, parameters, `enabled` and `available_in_current_mode`, plus the safety limits in force. Contacts nothing | The same |
+| `system_capabilities` | optional `domain`: `playback`, `dsp`, `snapshots_presets`, `automation`, `measurement`, `calibration`, `rooms`, `diagnostics`, `system` or `agent` | Lists every tool by domain with access, parameters, `enabled` and `available_in_current_mode`, plus the safety limits in force. Contacts nothing | The same |
 
 `diagnostics_remediate` never sets a volume, starts playback, edits EQ, or changes a limit, the
 protection or the play cap. It needs `allow_write`. Unmuting also needs `allow_playback`: without it,
@@ -537,6 +538,7 @@ Which DSP tools apply depends on the mode:
 | Listening scenes | All six [scene tools](#listening-scenes) | `scene_list`, `scene_save` and `scene_delete`; the other three are refused (`worker_not_configured`) |
 | Guided room tuning | The seven [guided tools](#guided-room-tuning), offline | The same |
 | Profile bundles | The five [bundle tools](#profile-bundles), on this server's own records | The same |
+| Routing, fleet and audit | The eight [automation tools](#source-routing-fleet-sync-and-audit-reports), on this server's own records | The same, and routing rules are also checked for unknown scenes |
 | Keep (only with `require_approval`; otherwise a change just stays) | `room_confirm_correction` | `dsp_confirm_change` |
 | Undo | `room_revert_correction` | `dsp_restore_backup` |
 | Refused in this mode | `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_restore_backup` (`not_available_worker_mode`) | `room_confirm_correction`, `room_revert_correction` |
@@ -648,6 +650,34 @@ The records are those in this server's `state_dir`, in both modes. That has limi
 
 A bundle with a boost, a weakened limiter or protection, a value outside a limit, or a host-specific value is
 refused as a whole. Over HTTP a request has at most 1 MiB, so import a larger bundle with the command line.
+The Garage Audio MCP server and the on-platform agent do not have these tools.
+
+#### Source routing, fleet sync and audit reports
+
+These tools use [source routing rules](../source-routing.md), the [fleet registry](../fleet-profiles.md) and the
+[audit report](../audit-report.md). Like the bundle tools they work on **stored records only**, in this server's
+`state_dir` in both modes. They play nothing, set no volume, apply no scene and contact no other system.
+
+| Tools | Needs | Key arguments | Effect |
+|---|---|---|---|
+| `routing_rules_list` | Nothing | none | Stored rules in order of priority, built-in templates, conflicts, and rules that name an unknown scene |
+| `routing_rule_save` | `allow_write` | `rule`, or `template` with optional `overrides` | Creates a rule, or replaces the one with the same id as a whole. Returns the replaced rule as `previous` |
+| `routing_rule_delete` | `allow_write` | `rule_id` | Deletes one rule and returns it |
+| `routing_simulate` | Nothing | `source`; optional `now` with `timezone`, or `time` and `day`. With `matrix`: optional `sources`, `times` and `day` | Dry run: which rule wins, with what limits. Never starts playback |
+| `fleet_targets_list` | Nothing | optional `tag`, `include_history`, `history_limit` | Registered systems with topology, current bundle, drift status and last recorded sync |
+| `fleet_target_upsert` | `allow_write` | `target` with `target_id`; a new one also needs `name` and `topology` | Adds a system, or changes only the given fields |
+| `fleet_sync_plan` | Nothing | `bundle`, optional `target_ids` | Dry run: `compatible`, `needs_review` or `incompatible` for each system, with reasons. Imports nothing |
+| `audit_report_generate` | Nothing | optional `domains`, or `include_markdown` | Returns the report with private values masked, and `share_safe`. Writes no file |
+
+* **Time.** `now` is an ISO 8601 date and time. With a UTC offset it is converted to `timezone`, an IANA name, or
+  to the time zone of this server. Without an offset it is wall-clock time there. Rules use wall-clock time.
+* **Limits.** A rule can only limit: trim 0 dB or less, volume 1 to 100%, play time 1 to 240 minutes. A target's tweeter
+  floor is 800 Hz or more. A value outside is refused with `safety_limit: true` in the details, and nothing is stored.
+* **Worker mode.** The dashboard keeps its own scenes, snapshots and state, which the audit does not cover. Whether a
+  rule's scene exists is not known there, so the scene warnings are null.
+* **Not audited.** The sessions and profiles of the guided tuning tools of this server are in another directory.
+* **After a sync.** No ops tool records the outcome or deletes a target; the agent harness has operations for both.
+
 The Garage Audio MCP server and the on-platform agent do not have these tools.
 
 Things worth knowing before you rely on a tool:
