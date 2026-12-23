@@ -31,7 +31,8 @@ PUBLIC_SOCKET = '/run/garage-audio/public/control.sock'
 STATUS_FIELDS = frozenset(('state','reason','generation','device_mode','device_open',
     'owned_children','segment','receiver_volume','headroom_db','outputs','unused_outputs_zero',
     'watchdog_seconds','deadline_remaining','authority_persisted','physical_verified',
-    'device_verified','observer_available','receiver_available','standby','qualification_terminal','readiness'))
+    'device_verified','observer_available','receiver_available','standby','qualification_terminal','readiness',
+    'guardian_alive'))
 
 
 # Worker refusals a caller can act on, as stable codes. The worker's own text never leaves
@@ -99,7 +100,7 @@ def _status(result):
             or type(result.get('device_open')) is not bool
             or type(result.get('physical_verified')) is not bool):
         raise ValueError('Invalid worker status')
-    for field in ('device_verified','observer_available','receiver_available','unused_outputs_zero','authority_persisted','standby','qualification_terminal'):
+    for field in ('device_verified','observer_available','receiver_available','unused_outputs_zero','authority_persisted','standby','qualification_terminal','guardian_alive'):
         if field in result and type(result[field]) is not bool: raise ValueError('Invalid status flag')
     if result['device_mode'] == 'standby' and (
             result['state'] != 'off' or result['device_open'] or result['physical_verified']

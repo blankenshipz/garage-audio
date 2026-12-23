@@ -69,6 +69,10 @@ test('waiting_for_play explains why the last output ended',()=>{
   assert.match(hint('capture_connect_failed').text,/music stream could not be reached. Press Play/);assert.equal(hint('capture_connect_failed').link.href,'#diagnostics');
   assert.match(hint('public_silence_only').text,/Output was stopped/);
   assert.equal(hint('tuning_policy_invalid').sound,false);assert.match(hint('tuning_policy_invalid').text,/refused/);
+  const changed=hint('device_policy_changed');
+  assert.equal(changed.text,'The speaker wiring policy changed on the audio host. Restart the audio service before playing.');
+  assert.equal(changed.sound,false);assert.equal(changed.link.href,'#diagnostics');
+  for(const reason of ['guardian_fault','child_unreaped']){assert.equal(hint(reason).sound,false);assert.match(hint(reason).text,/[Rr]estart the audio service/);}
   for(const reason of ['brand_new_reason','constructor'])assert.match(hint(reason).text,/^Paused\? Press Play/);
 });
 test('every reason the worker can report has a hint',()=>{

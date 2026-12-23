@@ -22,6 +22,9 @@ export const REASON_HINTS={
   owned_child_exited:'Audio processing stopped unexpectedly. Press Play in Spotify again. '+RESTART,
   speaker_layout_unconfigured:'Play is refused because the speaker layout is not set up yet. Apply a configuration for the layout in the device policy first.',
   tuning_policy_invalid:'Play is refused because the tuning policy file on the audio host is unusable. Ask the host administrator to fix it.',
+  device_policy_changed:'The speaker wiring policy changed on the audio host. Restart the audio service before playing.',
+  guardian_fault:'The safety monitor of the audio service failed, so output was stopped. Restart the audio service before playing.',
+  child_unreaped:'Audio processing was told to stop but has not exited yet. Turn the amplifier down, then restart the audio service before playing.',
   device_identity_or_dsp_guard_lost:'The audio interface check failed. Make sure the interface is connected and powered, then press Play in Spotify.',
   device_monitor_lost:'The audio interface stopped being monitored. Make sure it is connected and powered, then press Play in Spotify.',
   network_authority_lost:'The audio network was interrupted. Wait a few seconds, then press Play in Spotify.',
@@ -40,7 +43,7 @@ export const REASON_HINTS={
   scalar_launch_revoked:'The qualification run was cancelled. Restart the audio service to listen again.',
   worker_exit:'The audio service is shutting down. Wait for it to restart, then press Play in Spotify.',
   worker_closed:'The audio service is shutting down. Wait for it to restart, then press Play in Spotify.'};
-const REASON_LINKS={tuning_policy_invalid:TUNING,speaker_layout_unconfigured:TUNING,capture_connect_failed:DIAGNOSTICS,output_start_failed:DIAGNOSTICS,child_start_failed:DIAGNOSTICS,owned_child_exited:DIAGNOSTICS};
+const REASON_LINKS={device_policy_changed:DIAGNOSTICS,tuning_policy_invalid:TUNING,speaker_layout_unconfigured:TUNING,capture_connect_failed:DIAGNOSTICS,output_start_failed:DIAGNOSTICS,child_start_failed:DIAGNOSTICS,owned_child_exited:DIAGNOSTICS};
 const reasonHint=reason=>Object.hasOwn(REASON_HINTS,reason??'')?REASON_HINTS[reason]:null;
 export function isStandby(status){return status?.device_mode==='standby';}
 // One sentence or two with an action. `sound` marks hints that ask for a Play, where the loudness note belongs.
@@ -57,7 +60,7 @@ export function soundHint(status){
     case 'playing':return status.receiver_volume===0?hint('Playing, but the Spotify volume is 0%. Raise it slowly in Spotify.'):hint('Playing. No sound? Check that your amplifier is on, then raise its volume slowly.');
     case 'paused':return hint('Paused? '+PLAY,true);
     case 'measuring':return hint('A measurement signal is playing, so keep the amplifier low. Press Stop to end it, or Play in Spotify to take over.');
-    case 'waiting_for_play':{const blocked=['tuning_policy_invalid','speaker_layout_unconfigured'].includes(status.reason);return hint(reasonHint(status.reason)||'Paused? '+PLAY,!blocked,REASON_LINKS[status.reason]||null);}
+    case 'waiting_for_play':{const blocked=['tuning_policy_invalid','speaker_layout_unconfigured','device_policy_changed','guardian_fault','child_unreaped'].includes(status.reason);return hint(reasonHint(status.reason)||'Paused? '+PLAY,!blocked,REASON_LINKS[status.reason]||null);}
     default:return hint('Playback readiness is not reported. '+PLAY,true,DIAGNOSTICS);
   }
 }
