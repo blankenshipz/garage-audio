@@ -26,6 +26,31 @@ speaker-safety limits. It applies changes directly; the owner can switch that of
 root-owned policy or require a human approval record. All of it is tested with fakes only
 and has not been run on real hardware.
 
+### Added: specific stop reasons and a stricter worker guard
+
+- `reason` in `audio.status` now says why playback stopped. `playback_cap_reached`,
+  `pause_expired` and `observation_watchdog` replace `watchdog_or_deadline`. `device_missing`,
+  `device_changed`, `device_permission`, `dsp_unreachable`, `output_clipped` and
+  `dsp_volume_violation` replace most uses of `device_identity_or_dsp_guard_lost`, which stays as
+  the fallback. **If you match on the old codes, update your scripts.** The dashboard explains each
+  one, and [troubleshooting](docs/guides/troubleshooting.md#playback-fault-codes) lists them. The
+  limits themselves are unchanged.
+- `audio.status` has a new `signal` field while playing or measuring: peak and RMS in dBFS for each
+  routed output, and samples clipped since Play. It is `null` without a reading from the last
+  2 seconds. The dashboard shows the peak level. A failed level reading never affects playback.
+- An unexpected error in the thread that enforces the play cap and the watchdog now stops the audio
+  and ends the worker (`guardian_fault`). `audio.status` reports `guardian_alive`.
+- An audio process that does not exit when killed is reported as `child_unreaped` and stays in
+  `owned_children`. The device lock it holds keeps new playback from starting.
+- Changing the device policy under a running worker stops playback and refuses Play and
+  measurements (`device_policy_changed`) until the service restarts. The device bootstrap refuses to
+  change the outputs, layout, format or device while the service is, or may be, active. See
+  [changing the speaker layout](docs/hardware-profiles.md#changing-the-speaker-layout).
+- **The boot input manifest changed** (`config/audio-boot-inputs.json`). If you pin its digest,
+  update the pin when you deploy this release.
+- Tested with fakes, and the level reading also with CamillaDSP writing to a file; not run on real
+  hardware.
+
 ### Added: four-output device policies (2.2 and bi-amp)
 
 - A version 2 device policy may list four outputs. It must then declare

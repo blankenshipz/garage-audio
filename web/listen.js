@@ -14,6 +14,10 @@ export const REASON_HINTS={
   receiver_or_auth_lost:'The Spotify connection dropped. Choose Garage Speakers in Spotify again, then press Play.',
   stale_event:'The receiver reconnected and its last update was too old to use. Press Pause and then Play in Spotify.',
   invalid_observer_message:'The receiver sent an update that was refused. Press Pause and then Play in Spotify.',
+  playback_cap_reached:'Playback reached the 4-hour limit. Press Play in Spotify to start again.',
+  pause_expired:'Playback stayed paused too long, so output was closed. Press Play in Spotify to start again.',
+  observation_watchdog:'The Spotify receiver stopped reporting, so output was stopped. Press Play in Spotify to start again. '+RESTART,
+  // Older workers report one reason for the three above.
   watchdog_or_deadline:'Playback reached its time limit, stayed paused too long or lost the receiver. Press Play in Spotify to start again.',
   capture_connect_failed:'The music stream could not be reached. Press Play in Spotify again. '+RESTART,
   output_start_failed:'Audio output could not start. Press Play in Spotify again. '+RESTART,
@@ -25,6 +29,12 @@ export const REASON_HINTS={
   device_policy_changed:'The speaker wiring policy changed on the audio host. Restart the audio service before playing.',
   guardian_fault:'The safety monitor of the audio service failed, so output was stopped. Restart the audio service before playing.',
   child_unreaped:'Audio processing was told to stop but has not exited yet. Turn the amplifier down, then restart the audio service before playing.',
+  device_missing:'The audio interface is disconnected or switched off. Connect it and switch it on, restart the audio service, then press Play in Spotify.',
+  device_changed:'The audio interface or its device policy changed. Check that the right interface is connected, restart the audio service, then press Play in Spotify.',
+  device_permission:'The audio service may not use the audio interface. Ask the host administrator to check the device permissions, then restart the audio service.',
+  dsp_unreachable:'The audio processor stopped answering, so output was stopped. Press Play in Spotify again. '+RESTART,
+  output_clipped:'The output signal clipped, so it was stopped to protect the speakers. Lower the Spotify volume, or the measurement level, then press Play in Spotify.',
+  dsp_volume_violation:'The output volume went above its fixed limit, so output was stopped. Turn the amplifier down and restart the audio service before playing.',
   device_identity_or_dsp_guard_lost:'The audio interface check failed. Make sure the interface is connected and powered, then press Play in Spotify.',
   device_monitor_lost:'The audio interface stopped being monitored. Make sure it is connected and powered, then press Play in Spotify.',
   network_authority_lost:'The audio network was interrupted. Wait a few seconds, then press Play in Spotify.',
@@ -43,7 +53,7 @@ export const REASON_HINTS={
   scalar_launch_revoked:'The qualification run was cancelled. Restart the audio service to listen again.',
   worker_exit:'The audio service is shutting down. Wait for it to restart, then press Play in Spotify.',
   worker_closed:'The audio service is shutting down. Wait for it to restart, then press Play in Spotify.'};
-const REASON_LINKS={device_policy_changed:DIAGNOSTICS,tuning_policy_invalid:TUNING,speaker_layout_unconfigured:TUNING,capture_connect_failed:DIAGNOSTICS,output_start_failed:DIAGNOSTICS,child_start_failed:DIAGNOSTICS,owned_child_exited:DIAGNOSTICS};
+const REASON_LINKS={device_missing:DIAGNOSTICS,device_changed:DIAGNOSTICS,device_permission:DIAGNOSTICS,dsp_unreachable:DIAGNOSTICS,dsp_volume_violation:DIAGNOSTICS,device_policy_changed:DIAGNOSTICS,tuning_policy_invalid:TUNING,speaker_layout_unconfigured:TUNING,capture_connect_failed:DIAGNOSTICS,output_start_failed:DIAGNOSTICS,child_start_failed:DIAGNOSTICS,owned_child_exited:DIAGNOSTICS};
 const reasonHint=reason=>Object.hasOwn(REASON_HINTS,reason??'')?REASON_HINTS[reason]:null;
 export function isStandby(status){return status?.device_mode==='standby';}
 // One sentence or two with an action. `sound` marks hints that ask for a Play, where the loudness note belongs.
@@ -60,7 +70,7 @@ export function soundHint(status){
     case 'playing':return status.receiver_volume===0?hint('Playing, but the Spotify volume is 0%. Raise it slowly in Spotify.'):hint('Playing. No sound? Check that your amplifier is on, then raise its volume slowly.');
     case 'paused':return hint('Paused? '+PLAY,true);
     case 'measuring':return hint('A measurement signal is playing, so keep the amplifier low. Press Stop to end it, or Play in Spotify to take over.');
-    case 'waiting_for_play':{const blocked=['tuning_policy_invalid','speaker_layout_unconfigured','device_policy_changed','guardian_fault','child_unreaped'].includes(status.reason);return hint(reasonHint(status.reason)||'Paused? '+PLAY,!blocked,REASON_LINKS[status.reason]||null);}
+    case 'waiting_for_play':{const blocked=['tuning_policy_invalid','speaker_layout_unconfigured','device_policy_changed','guardian_fault','child_unreaped','device_permission','dsp_volume_violation'].includes(status.reason);return hint(reasonHint(status.reason)||'Paused? '+PLAY,!blocked,REASON_LINKS[status.reason]||null);}
     default:return hint('Playback readiness is not reported. '+PLAY,true,DIAGNOSTICS);
   }
 }
@@ -131,5 +141,12 @@ export function playbackFacts(status){
   // The worker reports 0 when no cap is running, so 0 is not a countdown.
   if(['playing','paused'].includes(status.state)&&finite(status.deadline_remaining)&&status.deadline_remaining>0)
     rows.push(['Stops automatically in',`${formatDuration(status.deadline_remaining)} · press Play again to continue after that`]);
+  // Digital levels at the interface (dBFS), not loudness in the room.
+  const signal=status.signal;
+  if(signal){
+    const peaks=Array.isArray(signal.peak_dbfs)?signal.peak_dbfs.filter(finite):[];
+    if(peaks.length)rows.push(['Output level',`peak ${db(Math.round(Math.max(...peaks)*10)/10)}FS`]);
+    if(Number.isInteger(signal.clipped_samples)&&signal.clipped_samples>0)rows.push(['Clipped samples',String(signal.clipped_samples)]);
+  }
   return rows;
 }

@@ -1,4 +1,5 @@
-"""Synthetic: guardian containment and the stale device policy guard. No device, no sound."""
+"""Synthetic: guardian containment, the stale device policy guard, specific halt reasons and the
+level snapshot. No device, no sound."""
 import contextlib
 import io
 import json
@@ -9,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -132,6 +134,12 @@ class HaltTests(Base):
         child.exited = True
         self.assertEqual(worker.status()['owned_children'], [])
 
+    def test_truncated_child_list_is_never_empty(self):
+        worker = self.worker()
+        worker.unreaped = [StuckChild() for _ in range(6)]
+        self.assertEqual(len(worker.owned_pids()), 6)
+        self.assertEqual(audio_public._status(worker.status())['owned_children'], [4242] * 4)
+
     def test_closure_evidence_names_an_unreaped_child(self):
         worker = self.worker()
         worker.closed.set()
@@ -202,6 +210,260 @@ class GuardianTests(Base):
         for bad in (1, 'true', None):
             with self.subTest(bad), self.assertRaises(ValueError):
                 audio_public._status(dict(status, guardian_alive=bad))
+
+
+class Clock:
+    """Fake monotonic clock for audio_container only; sleeping advances it."""
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class HaltReasonTests(Base):
+    """The three time limits. The guardian thread is stopped; each pass is made by hand."""
+    def playing(self):
+        """A worker that really started (idle children), with its deadline armed by the real code."""
+        worker, clock = self.worker(), Clock()
+        worker.closed.set()
+        worker.guardian.join(5)
+        real = subprocess.Popen
+
+        def popen(argv, **options):
+            return real([sys.executable, '-c', 'import time;time.sleep(60)'], stdin=options.get('stdin'),
+                        stdout=options.get('stdout'), stderr=options.get('stderr'))
+        patcher = patch.object(audio_container, 'time', clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        worker.last_observation = clock.now
+        with patch.object(audio_container.subprocess, 'Popen', popen):
+            worker.start_owned(None)
+        self.assertEqual((worker.state, worker.deadline), ('playing', clock.now + 4 * 3600))
+        return worker, clock
+
+    def halted(self, worker, reason):
+        self.assertEqual((worker.state, worker.reason, worker.deadline, worker.owned_pids()), ('off', reason, 0, []))
+
+    def test_playback_cap(self):
+        self.assertEqual((audio_container.MAX_PLAY, audio_container.MAX_PAUSE, audio_container.WATCHDOG),
+                         (4 * 3600, 600, 3.0))
+        worker, clock = self.playing()
+        clock.now = worker.deadline - .01
+        worker.last_observation = clock.now
+        worker._guard_once(clock.now)
+        self.assertEqual(worker.state, 'playing')
+        clock.now = worker.deadline
+        worker._guard_once(clock.now)
+        self.halted(worker, 'playback_cap_reached')
+
+    def test_pause_expiry(self):
+        worker, clock = self.playing()
+        worker.halt('receiver_paused', paused=True)
+        clock.now = worker.last_observation = worker.pause_deadline - .01
+        worker._guard_once(clock.now)
+        self.assertEqual((worker.state, worker.reason), ('paused', 'receiver_paused'))
+        clock.now += .01
+        worker._guard_once(clock.now)
+        self.halted(worker, 'pause_expired')
+
+    def test_observation_watchdog(self):
+        for paused in (False, True):
+            worker, clock = self.playing()
+            if paused:
+                worker.halt('receiver_paused', paused=True)
+            clock.now = worker.last_observation + audio_container.WATCHDOG
+            worker._guard_once(clock.now)
+            self.assertNotEqual(worker.state, 'off')
+            clock.now += .01
+            worker._guard_once(clock.now)
+            self.halted(worker, 'observation_watchdog')
+
+    def test_the_cap_is_named_first_and_covers_a_pause(self):
+        worker, clock = self.playing()
+        worker.halt('receiver_paused', paused=True)
+        clock.now = worker.deadline + 1  # all three limits have passed
+        worker._guard_once(clock.now)
+        self.halted(worker, 'playback_cap_reached')
+
+    def test_fault_reason(self):
+        violation, fallback = audio_container.GuardViolation, 'device_identity_or_dsp_guard_lost'
+        for error, source, reason in (
+                (audio_device.DeviceUnavailable('private'), None, 'device_missing'),
+                (PermissionError('private'), None, 'device_permission'),
+                (ValueError('private'), None, 'device_changed'),
+                (OSError('private'), None, 'dsp_unreachable'),
+                (ConnectionRefusedError('private'), None, 'dsp_unreachable'),
+                (violation('output_clipped'), None, 'output_clipped'),
+                (violation('dsp_volume_violation'), None, 'dsp_volume_violation'),
+                (RuntimeError('private'), None, fallback),
+                (KeyError('private'), None, fallback),
+                # The monitor also says what it was checking, so one side is not blamed for the other.
+                (ValueError('private'), 'device', 'device_changed'),
+                (PermissionError('private'), 'device', 'device_permission'),
+                (OSError('private'), 'device', fallback),
+                (ValueError('private'), 'dsp', fallback),
+                (PermissionError('private'), 'dsp', 'dsp_unreachable'),
+                (OSError('private'), 'dsp', 'dsp_unreachable')):
+            with self.subTest(error=error, source=source):
+                self.assertEqual(audio_container.fault_reason(error, source), reason)
+
+
+class FakeDsp:
+    """The parts of pycamilladsp's CamillaClient that the device monitor uses."""
+    def __init__(self, clipped=0, volume=0, connect=None, levels=None):
+        self.clipped, self.volume_db, self.fault, self.reads, self.timeouts = clipped, volume, connect, 0, []
+        self.values = levels or {'playback_peak': [-50, -50, -12.34, -14, 3, -50, -50, -50],
+                                 'playback_rms': [-60, -60, -20, -1000, -30, -60, -60, -60]}
+        self.status = types.SimpleNamespace(clipped_samples=lambda: self.clipped)
+        self.volume = types.SimpleNamespace(main_volume=lambda: self.volume_db)
+        self.levels = types.SimpleNamespace(levels=self.read)
+        self._ws = types.SimpleNamespace(settimeout=self.timeouts.append)
+
+    def __call__(self, host, port):
+        return self
+
+    def connect(self):
+        if self.fault:
+            raise self.fault
+
+    def disconnect(self):
+        pass
+
+    def read(self):
+        self.reads += 1
+        if isinstance(self.values, Exception):
+            raise self.values
+        return self.values
+
+
+class MonitoredLease(Lease):
+    error, checks = None, 0
+
+    def verify(self):
+        self.checks += 1
+        if self.error:
+            raise self.error
+
+
+class MonitorTests(Base):
+    def monitored(self, dsp, state='playing', clipped_start=0):
+        """The real monitor thread and the real guardian over a fake lease and DSP client."""
+        worker, lease = self.worker(), MonitoredLease()
+        worker.outputs, worker.clipped_start = [3, 4, 5], clipped_start
+        now = time.monotonic()
+        worker.last_observation = worker.last_device_check = now + 60
+        worker.deadline = now + 60
+        module = types.ModuleType('camilladsp')
+        module.CamillaClient = dsp
+        patcher = patch.dict(sys.modules, camilladsp=module)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        worker.device_lease, worker.state = lease, state
+        thread = threading.Thread(target=worker.monitor_device, daemon=True)
+        self.addCleanup(lambda: (worker.closed.set(), thread.join(5)))
+        self.monitor = thread.start
+        return worker, lease
+
+    def halted(self, worker, lease, reason):
+        self.assertTrue(until(lambda: lease.closed))
+        self.assertEqual((worker.state, worker.reason, worker.device_lease), ('off', reason, None))
+        self.assertNotIn('private', json.dumps(worker.status()))
+
+    def test_each_fault_halts_with_its_own_reason(self):
+        for verify, dsp, reason in (
+                (audio_device.DeviceUnavailable('private'), FakeDsp(), 'device_missing'),
+                (PermissionError('private'), FakeDsp(), 'device_permission'),
+                (ValueError('private'), FakeDsp(), 'device_changed'),
+                (RuntimeError('private'), FakeDsp(), 'device_identity_or_dsp_guard_lost'),
+                (None, FakeDsp(connect=ConnectionRefusedError('private')), 'dsp_unreachable'),
+                (None, FakeDsp(volume=.5), 'dsp_volume_violation'),
+                (None, FakeDsp(clipped=5), 'output_clipped')):
+            with self.subTest(reason):
+                worker, lease = self.monitored(dsp)
+                lease.error = verify
+                self.monitor()
+                self.halted(worker, lease, reason)
+
+    def test_clipping_ends_a_measurement_as_failed(self):
+        from garage_audio.audio_measure import Run
+        dsp = FakeDsp(clipped=2)
+        worker, lease = self.monitored(dsp, state='off', clipped_start=2)
+        run = Run(worker.stop_generation, [], 60, 0, 'none', None, -12.0)
+        run.deadline, run.running = time.monotonic() + 60, True
+        worker.measurements.active, worker.state = run, 'measuring'
+        self.monitor()
+        self.assertTrue(until(lambda: worker.signal))
+        self.assertEqual(worker.measurements.status()['state'], 'running')
+        dsp.clipped = 9
+        self.halted(worker, lease, 'output_clipped')
+        self.assertTrue(until(lambda: worker.measurements.active is None))
+        self.assertEqual(worker.measurements.status(), {'state': 'failed', 'run_id': run.id,
+                                                        'reason': 'output_clipped', 'clipped': True})
+        signal = audio_public._status(worker.status())['signal']
+        self.assertEqual((signal['clipped_samples'], signal['peak_dbfs'], signal['rms_dbfs']), (7, [], []))
+
+    def test_snapshot_covers_the_routed_outputs_and_goes_stale(self):
+        dsp = FakeDsp(clipped=4)
+        worker, lease = self.monitored(dsp, clipped_start=4)
+        self.assertIsNone(worker.status()['signal'])
+        self.monitor()
+        self.assertTrue(until(lambda: worker.signal))
+        signal = audio_public._status(worker.status())['signal']
+        self.assertLess(signal.pop('age_seconds'), 2)
+        # Out of range is clamped: digital silence reads as -1000, a peak may be above full scale.
+        self.assertEqual(signal, {'clipped_samples': 0, 'peak_dbfs': [-12.3, -14.0, 0.0],
+                                  'rms_dbfs': [-20.0, -200.0, -30.0]})
+        self.assertEqual(set(dsp.timeouts), {audio_container.SIGNAL_INTERVAL})
+        worker.closed.set()
+        time.sleep(.15)  # let a last iteration finish
+        worker.signal = dict(worker.signal, observed=time.monotonic() - audio_container.SIGNAL_FRESH)
+        self.assertIsNone(worker.status()['signal'])
+        self.assertFalse(lease.closed)
+
+    def test_reads_are_rate_limited(self):
+        dsp = FakeDsp()
+        worker, lease = self.monitored(dsp)
+        with patch.object(audio_container, 'SIGNAL_INTERVAL', 60):
+            self.monitor()
+            self.assertTrue(until(lambda: lease.checks > 4))
+        self.assertEqual(dsp.reads, 1)
+
+    def test_a_failed_meter_never_halts(self):
+        nan = {'playback_peak': [float('nan')] * 8, 'playback_rms': [-10] * 8}
+        for levels in (OSError('private'), RuntimeError('private'), {'playback_peak': [], 'playback_rms': []},
+                       {'other': 1}, nan):
+            with self.subTest(levels=levels):
+                dsp = FakeDsp(levels=levels)
+                worker, lease = self.monitored(dsp)
+                self.monitor()
+                self.assertTrue(until(lambda: dsp.reads >= 2 and lease.checks > dsp.reads))
+                self.assertEqual((worker.state, lease.closed, worker.status()['signal']), ('playing', False, None))
+                self.assertLessEqual(worker.last_device_check, time.monotonic())  # the guard kept checking
+
+    def test_a_client_without_a_timeout_is_not_metered(self):
+        dsp = FakeDsp()
+        dsp._ws = None
+        worker, lease = self.monitored(dsp)
+        self.monitor()
+        self.assertTrue(until(lambda: lease.checks > 4))
+        self.assertEqual((dsp.reads, worker.state, worker.signal), (0, 'playing', None))
+
+    def test_public_status_validates_the_signal(self):
+        status = self.worker().status()
+        good = {'age_seconds': .1, 'clipped_samples': 0, 'peak_dbfs': [-3.5, 0], 'rms_dbfs': [-200, -20]}
+        for value in (None, good, dict(good, peak_dbfs=[], rms_dbfs=[])):
+            self.assertEqual(audio_public._status(dict(status, signal=value))['signal'], value)
+        for bad in (0, [], {}, 'x', dict(good, extra=1), {k: v for k, v in good.items() if k != 'rms_dbfs'},
+                    dict(good, age_seconds=float('inf')), dict(good, age_seconds=-1), dict(good, age_seconds=None),
+                    dict(good, clipped_samples=-1), dict(good, clipped_samples=1.0), dict(good, clipped_samples=True),
+                    dict(good, peak_dbfs=[-1] * 5), dict(good, peak_dbfs=[.1]), dict(good, rms_dbfs=[-201]),
+                    dict(good, rms_dbfs=[float('nan')]), dict(good, rms_dbfs=['-3']), dict(good, peak_dbfs=(-3,))):
+            with self.subTest(bad), self.assertRaisesRegex(ValueError, '^Invalid worker status$'):
+                audio_public._status(dict(status, signal=bad))
 
 
 class PolicyTests(Base):

@@ -7,6 +7,7 @@ Play. Neither socket accepts paths, commands, samples or gain policy.
 """
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -26,7 +27,46 @@ MAX_PLAY = 4 * 3600
 CAPTURE_STARTUP_WINDOW = .5  # a capture child that exits within this window failed to connect
 MAX_PAUSE = 600
 TICKET_SECONDS = 1.5
+SIGNAL_INTERVAL = .2  # at most one level read per interval, and the longest wait for its reply
+SIGNAL_FRESH = 2.0  # an older level snapshot is reported as none
+DBFS_FLOOR = -200.0  # CamillaDSP reports digital silence as -1000
 MEASURE_STARTS = ('audio.measure.start', 'audio.measure.start_direct')
+
+
+class GuardViolation(Exception):
+    """The running DSP broke a fixed limit. ``code`` is the halt reason."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def fault_reason(error, source=None):
+    """Halt reason for an exception in the device monitor; the exception text is never reported.
+
+    ``source`` says what was being checked, 'device' (the lease) or 'dsp' (the CamillaDSP client),
+    so that an I/O error of one is not blamed on the other."""
+    from .audio_device import DeviceUnavailable
+    if isinstance(error, GuardViolation):
+        return error.code
+    if isinstance(error, DeviceUnavailable):
+        return 'device_missing'
+    if source != 'dsp':
+        if isinstance(error, PermissionError):
+            return 'device_permission'
+        if isinstance(error, ValueError):
+            return 'device_changed'
+    if source != 'device' and isinstance(error, OSError):
+        return 'dsp_unreachable'
+    return 'device_identity_or_dsp_guard_lost'
+
+
+def routed_levels(values, outputs):
+    """dBFS of the routed outputs (1-based) out of one value per device channel, within [-200, 0]."""
+    levels = [float(values[output - 1]) for output in outputs[:4]]
+    if not all(map(math.isfinite, levels)):
+        raise ValueError('finite levels required')
+    return [round(min(0.0, max(DBFS_FLOOR, level)), 1) for level in levels]
 
 
 def line_graph(output, channels=FILE_CHANNELS, outputs=(3, 4)):
@@ -74,6 +114,8 @@ class Worker:
         self.device_lease = None
         self.last_device_check = 0
         self.clipped_start = None
+        self.signal = None  # last level snapshot, see read_signal; readback only
+        self.last_signal_read = 0
         if (qualification_policy or qualification_store) and mode not in ('scalar', 'standby'):
             raise PermissionError('qualification cannot be bypassed by changing audio mode')
         self.device_policy = None  # root-owned; hardware mode only
@@ -273,11 +315,15 @@ class Worker:
                 os.replace(temporary, self.evidence/'network-closed.json')
         if self.device_lease is not None and now-self.last_device_check > 1:
             self.halt('device_monitor_lost')
-        if self.state in ('playing', 'paused') and (
-                now - self.last_observation > WATCHDOG or
-                now >= self.deadline or
-                (self.state == 'paused' and now >= self.pause_deadline)):
-            self.halt('watchdog_or_deadline')
+        with self.children_lock:  # a state is never seen without the deadline armed with it
+            state, deadline, pause_deadline = self.state, self.deadline, self.pause_deadline
+        if state in ('playing', 'paused'):
+            if now >= deadline:
+                self.halt('playback_cap_reached')
+            elif state == 'paused' and now >= pause_deadline:
+                self.halt('pause_expired')
+            elif now - self.last_observation > WATCHDOG:
+                self.halt('observation_watchdog')
         if self.state == 'playing' and any(c.poll() is not None for c in self.children):
             self.halt('owned_child_exited')
         if self.state == 'measuring':
@@ -505,11 +551,12 @@ class Worker:
         # What the public client checks the reported outputs against (audio_public._status).
         device = {} if self.device_policy is None else {
             'policy_outputs': list(self.outputs), 'policy_channels': self.channels}
-        return {**device, 'state': self.state, 'reason': self.reason, 'generation': self.generation,
+        return {**device, 'signal': self.signal_status(), 'state': self.state, 'reason': self.reason, 'generation': self.generation,
                 'observer_available': bool(observed), 'receiver_available': bool(receiver),
                 'readiness': readiness,
                 'device_mode': self.mode, 'device_open': self.device_lease is not None,
-                'owned_children': self.owned_pids()[:4],  # audio_public accepts at most 4
+                # audio_public accepts at most 4. Cutting a longer list never makes it empty.
+                'owned_children': self.owned_pids()[:4],
                 'guardian_alive': self.guardian.is_alive(),
                 'segment': self.segment, 'receiver_volume': self.volume,
                 'headroom_db': configuration['headroom_db'], 'outputs': outputs, 'unused_outputs_zero': True,
@@ -523,6 +570,17 @@ class Worker:
                 'qualification_terminal': self.scalar_terminal,
                 'qualification_seconds_remaining': max(0, 300-(time.monotonic()-self.scalar_started))
                     if self.scalar_started is not None else None}
+
+    def signal_status(self):
+        """The last level snapshot, or None once it is stale: never old values or zeros."""
+        snapshot = self.signal
+        if snapshot is None:
+            return None
+        age = max(0.0, time.monotonic() - snapshot['observed'])
+        if age >= SIGNAL_FRESH:
+            return None
+        return {'age_seconds': round(age, 3), 'clipped_samples': snapshot['clipped_samples'],
+                'peak_dbfs': list(snapshot['peak_dbfs']), 'rms_dbfs': list(snapshot['rms_dbfs'])}
 
     def scalar_valid_locked(self):
         """Latch before halt; every in-flight launch/adoption observes the SAME state lock."""
@@ -580,6 +638,7 @@ class Worker:
                 if not client.volume.main_mute() or client.volume.main_volume() != -90:
                     raise RuntimeError('hardware startup mute/-90 not verified')
                 self.clipped_start = client.status.clipped_samples()
+                self.signal = None  # an earlier Play's levels and clip count are not this one's
                 # Fixed unity master,400ms ramp; no source percent mapping or volume restoration.
                 client.volume.set_main_mute(False)
                 client.volume.set_main_volume(0)
@@ -600,8 +659,10 @@ class Worker:
             if lease is None:
                 continue
             client = CamillaClient('127.0.0.1', 1234)
+            source = 'device'
             try:
                 lease.verify()
+                source = 'dsp'
                 if self.state not in ('playing', 'measuring'):
                     if self.device_lease is lease:
                         self.last_device_check = time.monotonic()
@@ -611,16 +672,39 @@ class Worker:
                 if self.clipped_start is not None and clipped > self.clipped_start:
                     if self.device_lease is lease:
                         self.measurements.mark_clipped()  # reported by audio.measure.status
-                    raise RuntimeError('clipped sample guard violated')
+                        self.signal = {'observed': time.monotonic(), 'peak_dbfs': [], 'rms_dbfs': [],
+                                       'clipped_samples': clipped - self.clipped_start}
+                    raise GuardViolation('output_clipped')
                 if client.volume.main_volume() > 0:
-                    raise RuntimeError('fixed ceiling guard violated')
+                    raise GuardViolation('dsp_volume_violation')
                 if self.device_lease is lease:
                     self.last_device_check = time.monotonic()
-            except Exception:
+                    self.read_signal(client, lease, clipped)  # last: every guard check is done
+            except Exception as error:
                 if self.device_lease is lease:
-                    self.halt('device_identity_or_dsp_guard_lost')
+                    self.halt(fault_reason(error, source))
             finally:
                 client.disconnect()
+
+    def read_signal(self, client, lease, clipped):
+        """Best-effort level snapshot for status(). It never raises, and no socket wait
+        in it exceeds SIGNAL_INTERVAL, well inside the guardian's 1 s device-check window."""
+        now = time.monotonic()
+        if now - self.last_signal_read < SIGNAL_INTERVAL:
+            return
+        self.last_signal_read = now
+        try:
+            # The pinned client has no timeout of its own: without this one a silent DSP would
+            # hold up the monitor. A timed-out query drops the connection, so disconnect() is quick.
+            client._ws.settimeout(SIGNAL_INTERVAL)
+            levels = client.levels.levels()  # one round trip for peak and RMS
+            snapshot = {'observed': now, 'clipped_samples': max(0, clipped - (self.clipped_start or 0)),
+                        'peak_dbfs': routed_levels(levels['playback_peak'], self.outputs),
+                        'rms_dbfs': routed_levels(levels['playback_rms'], self.outputs)}
+            if self.device_lease is lease:
+                self.signal = snapshot
+        except Exception:
+            pass  # the last snapshot goes stale by itself
 
     def event(self, value):
         received = time.monotonic()  # receipt time, not completion of a slow launch

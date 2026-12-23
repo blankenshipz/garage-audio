@@ -32,7 +32,8 @@ STATUS_FIELDS = frozenset(('state','reason','generation','device_mode','device_o
     'owned_children','segment','receiver_volume','headroom_db','outputs','unused_outputs_zero',
     'watchdog_seconds','deadline_remaining','authority_persisted','physical_verified',
     'device_verified','observer_available','receiver_available','standby','qualification_terminal','readiness',
-    'guardian_alive'))
+    'guardian_alive','signal'))
+SIGNAL_FIELDS = {'age_seconds','clipped_samples','peak_dbfs','rms_dbfs'}
 
 
 # Worker refusals a caller can act on, as stable codes. The worker's own text never leaves
@@ -94,6 +95,16 @@ def _object(pairs):
     return result
 
 
+def _signal(value):
+    """Whether this is an exact level snapshot of the worker (None: no fresh one)."""
+    if value is None: return True
+    def number(item,low,high): return type(item) in (int,float) and math.isfinite(item) and low <= item <= high
+    return (isinstance(value,dict) and set(value) == SIGNAL_FIELDS and number(value['age_seconds'],0,86400)
+            and type(value['clipped_samples']) is int and value['clipped_samples'] >= 0
+            and all(isinstance(value[field],list) and len(value[field]) <= 4
+                    and all(number(level,-200,0) for level in value[field]) for field in ('peak_dbfs','rms_dbfs')))
+
+
 def _status(result):
     if (result.get('state') not in ('off','paused','playing','measuring')
             or result.get('device_mode') not in ('file','hardware','standby')
@@ -102,6 +113,7 @@ def _status(result):
         raise ValueError('Invalid worker status')
     for field in ('device_verified','observer_available','receiver_available','unused_outputs_zero','authority_persisted','standby','qualification_terminal','guardian_alive'):
         if field in result and type(result[field]) is not bool: raise ValueError('Invalid status flag')
+    if not _signal(result.get('signal')): raise ValueError('Invalid worker status')
     if result['device_mode'] == 'standby' and (
             result['state'] != 'off' or result['device_open'] or result['physical_verified']
             or result.get('owned_children') != [] or result.get('standby') is not True
