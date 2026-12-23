@@ -1,20 +1,28 @@
 """The JSON Schema subset validator behind every tool call (stdlib only, nothing is contacted)."""
+import sys
 import unittest
 
 from garage_audio import agent_harness
 from garage_audio.capability_registry import REGISTRY, CapabilityError
 from garage_audio.ops_mcp import tools
 from garage_audio.ops_mcp.errors import OpsError
-from garage_audio.ops_mcp.schema import check_schema, validate
+from garage_audio.ops_mcp.schema import MAX_DEPTH, StricterThanSchema, UnsupportedSchema, check_schema, validate
 
 HUGE = 10 ** 400
 SAFE = 2 ** 53
 
 
-def nested(depth):
-    value = []
+def nested(depth, inner=None):
+    value = [] if inner is None else inner
     for _ in range(depth):
         value = [value]
+    return value
+
+
+def nested_objects(depth):
+    value = {}
+    for _ in range(depth):
+        value = {'a': value}
     return value
 
 
@@ -306,6 +314,155 @@ class NewKeywords(Case):
         for schema in ({'anyOf': [broken, fine]}, {'oneOf': [broken, fine]}, {'oneOf': [fine, broken]},
                        {'allOf': [fine, broken]}, {'anyOf': [{'oneOf': [broken]}, fine]}):
             self.refuse(schema, 'a', "the schema has unsupported keyword(s) ['format']")
+
+
+class Depth(Case):
+    DEEP = (MAX_DEPTH + 1, 2_000, 100_000)
+
+    def refuse_as(self, refusal, schema, value, message, path='arguments'):
+        with self.subTest(schema=short(schema), value=short(value)):
+            with self.assertRaises(refusal) as caught:
+                validate(schema, value)
+            self.assertEqual(caught.exception.code, 'invalid_argument')
+            self.assertEqual(caught.exception.message, f'{path}: {message}')
+
+    def test_deep_value(self):
+        for depth in self.DEEP:
+            for value in (nested(depth), nested(depth, {'a': 1})):
+                for schema in ({}, {'type': 'array'}, {'type': ['array', 'null']}, {'type': 'array', 'items': {}}):
+                    self.refuse_as(StricterThanSchema, schema, value, 'is nested too deeply', '[0]' * (MAX_DEPTH + 1))
+                self.refuse_as(StricterThanSchema, {'type': 'object', 'properties': {'a': {}}}, {'a': value},
+                               'is nested too deeply', 'a' + '[0]' * MAX_DEPTH)
+
+    def test_deep_objects(self):
+        schema = {}
+        for _ in range(MAX_DEPTH + 1):
+            schema = {'type': 'object', 'properties': {'a': schema}}
+        for depth in self.DEEP:
+            self.refuse_as(StricterThanSchema, schema, nested_objects(depth), 'is nested too deeply',
+                           '.'.join('a' * (MAX_DEPTH + 1)))
+            # No rule applies below "a", so nothing there is looked at.
+            self.accept({'type': 'object', 'properties': {'a': {}}}, nested_objects(depth))
+            self.accept({'type': 'object'}, nested_objects(depth), {'b': nested(depth)})
+
+    def test_limit(self):
+        for schema in ({}, {'type': 'array'}, {'const': nested(MAX_DEPTH)}, {'enum': [1, nested(MAX_DEPTH)]}):
+            self.accept(schema, nested(MAX_DEPTH))
+
+    def test_deep_value_in_branches(self):
+        for depth in self.DEEP:
+            value = {'a': nested(depth)}
+            strict, loose = {'type': 'object', 'properties': {'a': {}}}, {'type': 'object'}
+            self.accept({'anyOf': [strict, loose]}, value)
+            self.refuse_as(StricterThanSchema, {'anyOf': [strict, {'type': 'null'}]}, value,
+                           'must match at least one of the allowed forms')
+            for branches in ([strict, loose], [loose, strict]):  # JSON Schema matches both
+                self.refuse_as(StricterThanSchema, {'oneOf': branches}, value,
+                               'must match exactly one of the allowed forms')
+
+    def test_deep_schema(self):
+        for depth in self.DEEP:
+            schemas = {}
+            for keyword in ('anyOf', 'oneOf', 'allOf'):
+                schema = {'type': 'integer'}
+                for _ in range(depth):
+                    schema = {keyword: [schema]}
+                schemas[keyword] = schema
+                with self.assertRaisesRegex(ValueError, 'is nested too deeply$'):
+                    check_schema(schema)
+            self.refuse_as(StricterThanSchema, schemas['allOf'], 1, 'is nested too deeply')
+            self.refuse_as(StricterThanSchema, schemas['anyOf'], 1, 'must match at least one of the allowed forms')
+            self.refuse_as(StricterThanSchema, schemas['oneOf'], 1, 'must match exactly one of the allowed forms')
+
+    def test_equality_with_a_deep_value_or_a_deep_schema(self):
+        for depth in self.DEEP:
+            for make in (nested, nested_objects):
+                self.refuse({'const': 1}, make(depth), 'must be 1')
+                self.refuse({'enum': [[], {}]}, make(depth), 'must be one of [[], {}]')
+                self.refuse_as(StricterThanSchema, {'type': 'array', 'uniqueItems': True}, [make(depth)],
+                               'is nested too deeply')
+                for value in (1, [], make(depth)):
+                    for keyword, schema in (('const', {'const': make(depth)}), ('enum', {'enum': ['a', make(depth)]})):
+                        message = f'the schema has an unsupported {keyword}: it is nested too deeply'
+                        self.refuse_as(UnsupportedSchema, schema, value, message)
+                        if value in (1, []):  # a deep array is refused before the branches are tried
+                            self.refuse_as(UnsupportedSchema, {'anyOf': [schema, {}]}, value, message)
+                        with self.assertRaisesRegex(ValueError, f'^schema: {keyword} is nested too deeply$'):
+                            check_schema(schema)
+
+    def test_caller_that_already_used_the_stack(self):
+        frame, used = sys._getframe(), 0
+        while frame:
+            frame, used = frame.f_back, used + 1
+        value, limit, caught = nested(MAX_DEPTH), sys.getrecursionlimit(), []
+        schemas = ({}, {'const': nested(MAX_DEPTH)}, {'oneOf': [{'const': nested(MAX_DEPTH)}, {'type': 'array'}]},
+                   {'anyOf': [{'type': 'array'}]})
+        sys.setrecursionlimit(used + 50)
+        try:
+            for schema in schemas:
+                try:
+                    validate(schema, value)
+                except Exception as error:
+                    caught.append(error)
+        finally:
+            sys.setrecursionlimit(limit)
+        self.assertEqual([type(error) for error in caught], [StricterThanSchema] * len(schemas))
+        self.assertEqual({error.message for error in caught}, {'arguments: is nested too deeply'})
+
+
+class MalformedSchema(Case):
+    """``validate`` refuses a schema it cannot enforce, whatever the value is, and no branch hides that."""
+    NAN, INF = float('nan'), float('inf')
+    MALFORMED = {
+        **dict.fromkeys(('minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum'),
+                        ('0', None, True, [1], {}, NAN, INF, -INF)),
+        **dict.fromkeys(('minLength', 'maxLength', 'minItems', 'maxItems', 'minProperties', 'maxProperties'),
+                        ('1', None, True, -1, 1.5, NAN, [1], {})),
+        **dict.fromkeys(('anyOf', 'oneOf', 'allOf'), (5, None, True, 'ab', {}, {'type': 'null'}, [])),
+        'enum': (5, None, True, 'ab', {'a': 1}),
+        'required': (5, None, True, 'ab', {'a': 1}, [[1]], [1], ['a', None]),
+        'properties': (5, None, True, 'ab', ['a']),
+        'additionalProperties': (5, None, 'no', {}, {'type': 'string'}),
+        'uniqueItems': (1, None, 'no', {}),
+        'pattern': (5, None, True, ['a'], '(', '[', '*', 'a{' + '9' * 5000 + '}'),
+    }
+    VALUES = (None, True, 1, 1.5, 'a', '', [], [1, 1], {}, {'a': 1})
+
+    def refuse_schema(self, schema, message, values=VALUES):
+        wrapped = (schema, {'anyOf': [schema, {}]}, {'anyOf': [{'oneOf': [schema]}, {}]}, {'oneOf': [schema, {}]},
+                   {'oneOf': [{}, schema]}, {'allOf': [{}, schema]})
+        for candidate in wrapped:
+            for value in values:
+                with self.subTest(schema=candidate, value=value):
+                    with self.assertRaises(UnsupportedSchema) as caught:
+                        validate(candidate, value)
+                    self.assertEqual(caught.exception.code, 'invalid_argument')
+                    self.assertEqual(caught.exception.message, message)
+
+    def test_keyword_values(self):
+        for keyword, settings in self.MALFORMED.items():
+            for setting in settings:
+                self.refuse_schema({keyword: setting}, f'arguments: the schema has an unsupported {keyword}')
+
+    def test_type(self):
+        for kind in (5, None, 'text', [], ['string', 5], [['string']], {}):
+            for schema in ({'type': kind}, {'type': kind, 'enum': ['z']}):
+                self.refuse_schema(schema, f'arguments: the schema has an unsupported type {kind!r}')
+
+    def test_schema_that_is_not_an_object(self):
+        for broken in (5, None, True, 'ab', []):
+            for value in self.VALUES:
+                self.refuse(broken, value, 'the schema is not an object')
+            self.refuse_schema({'items': broken}, '[0]: the schema is not an object')
+            self.refuse_schema({'properties': {'a': broken}}, 'a: the schema is not an object')
+            for keyword in ('anyOf', 'oneOf', 'allOf'):
+                self.refuse_schema({keyword: [{}, broken]}, 'arguments: the schema is not an object')
+
+    def test_malformed_below_the_top(self):
+        self.refuse_schema({'type': 'object', 'properties': {'a': {'minimum': self.NAN}}},
+                           'a: the schema has an unsupported minimum', [{'a': 1}, {'a': 'x'}])
+        self.refuse_schema({'type': 'array', 'items': {'pattern': '('}},
+                           '[0]: the schema has an unsupported pattern', [[1], ['x']])
 
 
 class CheckSchema(unittest.TestCase):

@@ -18,11 +18,15 @@ from garage_audio import agent_harness
 from garage_audio.capability_registry import REGISTRY
 from garage_audio.ops_mcp import tools
 from garage_audio.ops_mcp.errors import OpsError
-from garage_audio.ops_mcp.schema import StricterThanSchema, check_schema, validate
+from garage_audio.ops_mcp.schema import MAX_DEPTH, StricterThanSchema, check_schema, validate
 
 SAFE = 2 ** 53
 HUGE = 10 ** 400
 RANDOM_VALUES = 150  # for each schema
+
+DEEP = []
+for _ in range(MAX_DEPTH + 1):
+    DEEP = [DEEP]
 
 TEXT, INTEGER, NUMBER, NULL = ({'type': kind} for kind in ('string', 'integer', 'number', 'null'))
 SYNTHETIC = {
@@ -72,6 +76,9 @@ DELIBERATELY_STRICTER_CASES = (
     ('a pattern matches the whole string', {'type': 'string', 'pattern': 'a'}, 'xa'),
     ('a pattern matches the whole string', {'type': 'string', 'pattern': '^a$'}, 'a\n'),
     ('1.0 is not an integer', INTEGER, 1.0),
+    ('nested too deeply', {}, DEEP),
+    ('nested too deeply', {'type': 'array'}, DEEP),
+    ('nested too deeply', {'type': 'object', 'properties': {'a': {}}}, {'a': DEEP}),
     # Without knowing which branches JSON Schema matches, oneOf refuses when a stricter rule decided one.
     ('oneOf with a stricter refusal', {'oneOf': [{'type': 'integer', 'minimum': 5}, NUMBER]}, 1.0),
 )
