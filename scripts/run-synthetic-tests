@@ -79,6 +79,7 @@ TESTS = (
     'cli_doctor.py',
     'cli_init.py',
     'version_consistency.py',
+    'docs_links.py',
     'cli_mcp_config.py',
     'cli_backup.py',
     'cli_support_bundle.py',

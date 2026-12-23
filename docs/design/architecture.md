@@ -137,8 +137,9 @@ Shared named volumes (`compose.audio.yaml`): `audio-public` (the public control 
 5. **DSP graph.** The CamillaDSP graph is compiled from a small declarative specification
    (`garage_audio/audio_config.py`): layout 2.0, 2.1, 2.2 or bi-amp on the outputs of the device
    policy, headroom between -60 and -6 dB (default -6), subwoofer crossover between
-   40 and 160 Hz (default 80), and at most six cut-only peaking filters per channel (gain
-   -12 to 0 dB, `EQ_LIMITS`). Every graph ends in a protection limiter. With a sub,
+   40 and 160 Hz (default 80; a split crossover may put the sub's low-pass at up to 200 Hz), and
+   at most six cut-only filters per channel: peaking, plus at most one low and one high shelf (a
+   sub takes no high shelf), all with a gain of -12 to 0 dB (`EQ_LIMITS`, `SHELF_LIMITS`). Every graph ends in a protection limiter. With a sub,
    the mains get two cascaded high-pass biquads and the sub two
    cascaded low-pass biquads at Q = 0.707, which is a fourth-order Linkwitz-Riley crossover.
    In hardware mode the output device, channel count, format and rate are forced to those of the
@@ -175,10 +176,15 @@ play time and a 10 min maximum pause (`audio_container.py`: `WATCHDOG`, `MAX_PLA
     vendor `1397`, product `0514`, ALSA card id `UMC1820`) plus your unit's serial, and
     `CAPABILITIES` (12 channels, `S24_3LE`, 48000 Hz) with `outputs` `[3, 4]` or `[3, 4, 5]`.
 
-  In both, `identity.serial` is operator configuration, checked by `host_config.validate_serial`:
-  1 to 64 ASCII letters, digits or `-` `_` `.` `:`, placeholders refused.
-* The PCM and control device nodes must be owned by uid 1002, gid 1003, mode 0600.
-* An exclusive `flock` is held on a lock file owned by uid 1002.
+  The serial is operator configuration, checked by `host_config.validate_serial`: 1 to 64 ASCII
+  letters, digits or `-` `_` `.` `:`, placeholders refused. Version 1 requires it as
+  `identity.serial`. Version 2 takes exactly one of `identity.serial` or `identity.binding`; a
+  binding names a serial or, for a device without a usable one, a USB port
+  (`host_config.validate_device_identity`).
+* The PCM and control device nodes must have mode 0600 and the owner the policy names in
+  `device_uid` and `device_gid`: always 1002 and 1003 in version 1, and what the device bootstrap
+  writes in version 2.
+* An exclusive `flock` is held on a lock file owned by the same uid.
 
 There is no device autodetection and no fallback: the device must match the policy exactly.
 Another UMC1820 needs only its serial in the policy; a different interface model needs a version 2
@@ -189,8 +195,8 @@ has been used on real hardware ([hardware profiles](../hardware-profiles.md)).
 `/run/garage-audio/public/control.sock`, mounted read-only. `garage_audio/audio_public.py`
 accepts `audio.status`, `audio.stop` and `audio.pause`, plus the `audio.config.*`
 operations defined in `audio_config.py` and the `audio.measure.*` operations in
-`audio_measure.py`. It carries no path, command or gain argument
-(`audio_container.py` docstring).
+`audio_measure.py`. It accepts no paths, commands or samples (`audio_container.py` docstring).
+Levels and filter gains are plain numbers, checked by the worker against its fixed limits.
 
 **Firewall inside the carrier namespace.** `Carrier.start` installs an nftables ruleset
 with `policy drop` on input and forward. From the LAN interface it drops TCP 8095, 1234
@@ -246,14 +252,14 @@ one of four classes (`classify_failure`):
 | Class | What qualifies | What happens |
 |---|---|---|
 | `recoverable` | A crash with exit code 1 to 125 of `dashboard`, `audio-observer` or `audio-transport` (`check_dependent`), a guard heartbeat stall (`guard_heartbeat_stall`), a driver timeout under strict conditions (`driver_timeout`), or a changed DHCP address (`dhcp_address_changed`) | Bounded retry |
-| `preadmission` | An infrastructure failure before any dependent container was registered, or a positively identified transient resolver/connection error at any point | Bounded retry; if retries run out the owner exits with status 75 |
+| `preadmission` | An infrastructure failure before any dependent container was registered, or a positively identified transient resolver/connection error at any point | Bounded retry; if retries run out the owner exits with status 75. Two causes wait without a count limit instead: no DHCP lease could be obtained (`waiting_for_dhcp`), or the configured audio device is absent or powered off (`waiting_for_device`) (`outage_kind`) |
 | `lease_outage` | A lost DHCP lease (guard kind `dhcp_lease_lost`: `deconfig`, `leasefail`, `nak` or `lease_expired`) | `waiting_for_dhcp`: retry after 5, 30, 60, 120, then every 300 s, no count limit, until `ready`, operator stop or another result |
 | `terminal` | Everything else, including `address_lost`, including any `PermissionError` in the exception chain, identity or ownership failures, and a guard failure of a non-recoverable kind | No retry by the owner. A person must fix the cause and start the owner |
 
 **Bounded retry.** `Supervisor` retries with delays of 5, 30 and 120 seconds. There are at
-most three retries per owner invocation; the count resets only after a generation stayed
+most three such retries per owner invocation (the two `waiting_for_*` states do not use them); the count resets only after a generation stayed
 ready for 6 hours (`HEALTHY_RESET_SECONDS`, `Supervisor.delays`, `Supervisor.run`). The published states are `starting`, `ready`,
-`backoff`, `waiting_for_dhcp`, `stopped`, `terminal` and `exhausted`
+`backoff`, `waiting_for_dhcp`, `waiting_for_device`, `stopped`, `terminal` and `exhausted`
 (`STATE_HELP`). The recovery drop-in makes systemd retry exit status 75 only: it
 sets `RestartForceExitStatus=75`, `RestartSec=60`, `StartLimitBurst=4` and `StartLimitIntervalSec=1800`
 (`config/system/garage-audio-network.service.d-recovery.conf`). The shipped base unit has
@@ -279,7 +285,8 @@ under strict conditions, or a changed DHCP address), `preadmission` (infrastruct
 ready, or a transient network error), `lease_outage` (a lost DHCP lease) or `terminal`
 (everything else: security, ownership, identity, `address_lost`, a lease failure without the
 required guard record or stop proof, permission, device, policy, OOM kills, every other
-timeout). The first two use the same bounded retries (5, 30, 120 s); `lease_outage` is
+timeout). The first two use the same bounded retries (5, 30, 120 s). `lease_outage`, and a
+`preadmission` failure caused by a missing DHCP lease or an absent audio device, are
 retried after 5, 30, 60, 120, then every 300 s without a count limit. Only exhausted
 `preadmission` exits 75, the one status systemd is meant to restart.
 Containers are created with `oom_score_adj` -800 so that host memory pressure reaches them
@@ -414,7 +421,7 @@ There are two independent implementations. Neither has been verified acousticall
 | Room and listening-profile records | `garage_audio/room_profiles.py` | "No capture, policy mutation, inference, URL fetching, or correction generation" |
 | Offline magnitude workflow | `garage_audio/measurement.py` | "There is deliberately no audio executor" |
 | REW text import | `garage_audio/rew.py`, `garage_audio/calibration.py` | Cut-only peaking filters; "No acoustic claims" |
-| Measurement jobs | `garage_audio/measurement_jobs.py`, `measurement_runner.py` | [measurement-jobs.md](../measurement-jobs.md) is titled "file/null only" |
+| Measurement jobs | `garage_audio/measurement_jobs.py`, `measurement_runner.py`, `measurement_hardware.py` | File/null jobs and an attended hardware adapter, untested on real hardware: [measurement-jobs.md](../measurement-jobs.md) |
 | Correction rendering and verification | `garage_audio/measurement_correction.py`, `measurement_verification.py` | "fixtures never acoustic proof" |
 | Profile and proposal conversion | `garage_audio/dsp_model.py` | Saved profiles and room proposals to worker configurations; pure, refuses instead of clamping |
 | Declarative DSP configuration | `garage_audio/audio_config.py` | The agent tools use `audio.config.apply_direct`: no approval record and no confirmation. It checks everything else, and is also refused if the root-owned tuning policy says `hardware_apply: false` or is unusable. The older `audio.config.apply` needs that switch on, a root-written approval record for the exact proposal, and a confirmation inside the dead-man window |
@@ -437,8 +444,9 @@ Properties checked in the code:
 
 * Proposals are cut-biased. The example configuration sets `room_correction.max_boost_db`
   to `0.0` (`config/ops-mcp.example.json`; `room.py` docstring).
-* The sweep engine plays through the stack's own sink, the one that feeds CamillaDSP, using
-  an operator-configured command (`measure.py` docstring). It needs the optional `numpy`
+* In worker mode the device worker renders and plays the sweep, and the ops server only records
+  the microphone. Without `worker.url` the sweep engine plays through the stack's own sink, the
+  one that feeds CamillaDSP, using an operator-configured command (`measure.py` docstring). It needs the optional `numpy`
   dependency (`pyproject.toml`, extra `measurement`).
 * `measure_calibration_fetch` is the only tool that contacts the internet
   (`OPEN_WORLD` in `ops_mcp/tools.py`). It is gated by `allow_write`. The example
@@ -459,7 +467,7 @@ purpose; search for the named symbol.
 | What | Where |
 |---|---|
 | The hardware model of a **version 1** device policy (UMC1820): USB vendor, product, ALSA card id, channel count, sample format. In a version 2 policy these are configuration | `garage_audio/audio_device.py`: `MODEL`, `CAPABILITIES` |
-| Device node owner uid 1002, gid 1003 | `garage_audio/audio_device.py`; users created in `Dockerfile.audio` |
+| Device worker account uid 1002, gid 1003. Also the required device node owner in a version 1 policy; a version 2 policy names the owner itself | `compose.audio.yaml`; users created in `Dockerfile.audio`; `garage_audio/audio_device.py`: `DEVICE_UID`, `DEVICE_GID` |
 | Compose project name `garage-audio-next` | `garage_audio/host_config.py`: `PROJECT` |
 | Player id `02:00:00:00:21:01` (overridable only for the observer, via `GARAGE_AUDIO_PLAYER`) | `scripts/container-transport`, `scripts/audio-lifecycle-policy.py`, `garage_audio/audio_observer.py` |
 | Management address pool `10.203.0.0/16`, split into /29 networks | `garage_audio/audio_network.py`: `management_network` |
@@ -473,7 +481,7 @@ the key and never echo the value.
 
 | Value | Where it is configured | Validator |
 |---|---|---|
-| USB serial of the interface | `identity.serial` in `/etc/garage-audio/docker-device.json` | `validate_serial` |
+| USB serial of the interface, or in a version 2 policy a USB port instead | `identity.serial` or (version 2) `identity.binding` in `/etc/garage-audio/docker-device.json` | `validate_serial`, `validate_device_identity` |
 | Any other USB DAC: model, format, outputs, layout | A version 2 `/etc/garage-audio/docker-device.json` ([hardware profiles](../hardware-profiles.md)) | `hardware_profile.validate_policy_v2` |
 | Macvlan parent interface | `parent_interface` in `/etc/garage-audio/audio-boot.json` | `validate_interface` |
 | Carrier MAC address | `carrier_mac` in `/etc/garage-audio/audio-boot.json` | `validate_mac` |
