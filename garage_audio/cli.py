@@ -11,8 +11,9 @@ records in the state directory after a backup (`bundle validate` and `bundle dif
 Exit status: 0 on success, 1 when `doctor` finds a failed check, `init` refuses to replace a
 file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds something it could
 not redact, `status-page` cannot listen on its address, `tune` refuses a step, `bundle` refuses
-a bundle, a file or a state directory, `routing` refuses a rule, a value or a file or `target`
-cannot use a file or the state directory, 2 on a usage error or an invalid value, 130 when interrupted.
+a bundle, a file or a state directory, `routing` refuses a rule, a value or a file, `target`
+cannot use a file or the state directory or `room-modes` cannot read a measurement
+file, 2 on a usage error or an invalid value, 130 when interrupted.
 """
 import argparse
 import importlib.metadata  # noqa: F401 - callers patch it through this module
@@ -270,6 +271,22 @@ def run_target(args, host):
             print(f"garage-audio target {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
         return 1 if payload['code'] in targets.RUNTIME_CODES else 2
     print(json.dumps(report, indent=2) if args.json else targets.format_report(action, report))
+    return 0
+
+
+def run_room_modes(args, host):
+    from . import room_acoustics as acoustics
+    action = args.room_modes_command
+    try:
+        report = acoustics.run_action(action, args)
+    except acoustics.RoomAcousticsError as error:
+        payload = acoustics.error_payload(error)
+        if args.json:
+            print(json.dumps({'ok': False, 'error': payload}, indent=2))
+        else:
+            print(f"garage-audio room-modes {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
+        return 1 if payload['code'] in acoustics.RUNTIME_CODES else 2
+    print(json.dumps(report, indent=2) if args.json else acoustics.format_report(action, report))
     return 0
 
 
@@ -556,6 +573,51 @@ def add_target(commands):
         action.set_defaults(run=run_target)
 
 
+def add_room_modes(commands):
+    command = commands.add_parser(
+        'room-modes', help='room modes, boundary nulls and placement', allow_abbrev=False,
+        description='Predict room modes and speaker-boundary nulls (SBIR), suggest placement, and say what the peaks '
+                    'and dips of a measurement probably are. Read-only: writes nothing, plays nothing, applies '
+                    'nothing. Nulls are never boosted; peaks are corrected with cuts only.',
+        epilog='Exit status: 0 on success, 1 if the measurement file cannot be read or is not JSON, 2 on a usage error '
+               'or a refused value.')
+    actions = command.add_subparsers(dest='room_modes_command', required=True, metavar='ACTION')
+    for name, text in (('analyze', 'modes, proportions and placement suggestions for a room'),
+                       ('sbir', 'the first null and reinforcement of each boundary'),
+                       ('classify', 'say what the peaks and dips of a measurement probably are')):
+        action = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False)
+        action.add_argument('--units', choices=('m', 'ft'), default='m',
+                            help='unit of every length and distance given (default: %(default)s)')
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal; always in metres')
+        lengths = [('--front-wall', name == 'sbir', 'driver to the wall behind the speakers'),
+                   ('--side-wall', False, 'driver to the nearest side wall')]
+        if name != 'analyze':
+            lengths += [('--floor', False, 'driver to the floor'), ('--ceiling', False, 'driver to the ceiling')]
+        if name != 'sbir':
+            lengths = [('--length', name == 'analyze', 'room length, from the wall behind the speakers'),
+                       ('--width', name == 'analyze', 'room width'),
+                       ('--height', name == 'analyze', 'room height'), *lengths]
+            action.add_argument('--max-freq', metavar='HZ', type=float, help='highest mode, 20 to 1000 (default: 300)')
+            action.add_argument('--rt60', metavar='SECONDS', type=float,
+                                help='reverberation time, 0.05 to 10 (default: 0.5 is assumed)')
+        if name == 'analyze':
+            lengths.append(('--listener', False, 'listener to the wall behind the speakers'))
+            action.add_argument('--subs', metavar='N', type=int, default=1,
+                                help='number of subwoofers, 1 to 4 (default: %(default)s)')
+        for option, required, text in lengths:
+            action.add_argument(option, metavar='LENGTH', type=float, required=required, help=text)
+        action.add_argument('--speed-of-sound', metavar='MPS', type=float,
+                            help='always in metres per second, 300 to 400 (default: 343)')
+        if name == 'classify':
+            action.add_argument('--measurement', metavar='PATH', required=True,
+                                help='JSON file with freqs_hz and db, or with bands; at most 4 MiB')
+            action.add_argument('--peak-threshold', metavar='DB', type=float, default=3.0,
+                                help='smallest peak above the local average (default: %(default)s)')
+            action.add_argument('--dip-threshold', metavar='DB', type=float, default=-4.0,
+                                help='smallest dip, a negative number (default: %(default)s)')
+        action.set_defaults(run=run_room_modes)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -614,6 +676,7 @@ def build_parser():
     add_bundle(commands)
     add_routing(commands)
     add_target(commands)
+    add_room_modes(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')
