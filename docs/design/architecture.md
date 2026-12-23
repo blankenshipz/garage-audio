@@ -414,7 +414,7 @@ There are two independent implementations. Neither has been verified acousticall
 | Room and listening-profile records | `garage_audio/room_profiles.py` | "No capture, policy mutation, inference, URL fetching, or correction generation" |
 | Offline magnitude workflow | `garage_audio/measurement.py` | "There is deliberately no audio executor" |
 | REW text import | `garage_audio/rew.py`, `garage_audio/calibration.py` | Cut-only peaking filters; "No acoustic claims" |
-| Measurement jobs | `garage_audio/measurement_jobs.py`, `measurement_runner.py` | [measurement-jobs.md](../measurement-jobs.md) is titled "file/null only" |
+| Measurement jobs | `garage_audio/measurement_jobs.py`, `measurement_runner.py`, `measurement_hardware.py` | File/null jobs and an attended hardware adapter, untested on real hardware: [measurement-jobs.md](../measurement-jobs.md) |
 | Correction rendering and verification | `garage_audio/measurement_correction.py`, `measurement_verification.py` | "fixtures never acoustic proof" |
 | Profile and proposal conversion | `garage_audio/dsp_model.py` | Saved profiles and room proposals to worker configurations; pure, refuses instead of clamping |
 | Declarative DSP configuration | `garage_audio/audio_config.py` | The agent tools use `audio.config.apply_direct`: no approval record and no confirmation. It checks everything else, and is also refused if the root-owned tuning policy says `hardware_apply: false` or is unusable. The older `audio.config.apply` needs that switch on, a root-written approval record for the exact proposal, and a confirmation inside the dead-man window |

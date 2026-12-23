@@ -1,17 +1,38 @@
-# Executable measurement jobs: file/null only
+# Executable measurement jobs: file/null and attended hardware
 
-An arbitrary external agent can use MCP to request one position/channel job,
+> **Status**
+>
+> * This page describes the **attended job path**: a person approves the exact manifest of
+>   every job before it runs.
+> * It is not the path for agents. The supported agent path is the direct tools:
+>   `measurement_start` plays a sweep or tone at no more than -12 dBFS, with no approval step
+>   by default. See [Measure, improve, verify](guides/measure-improve-verify.md).
+> * Neither path has been verified acoustically. The `hardware` adapter is tested only with
+>   synthetic fixtures: no real microphone, interface or speaker.
+
+An external agent can use the legacy MCP tools to request one position/channel job,
 read the exact server-generated manifest, ask the separately authenticated human
 to review it, start the approved job, cancel it, and read durable evidence/history.
-There is no embedded LLM, paid inference, fake chat or agent-authorized sound.
-The dashboard uses the same HTTP state. See [API contract](../API_CONTRACT.md).
+The job path calls no language model, and an agent cannot approve a job. The dashboard's
+optional [on-platform agent](agent-sdk.md) is separate and has no job tools.
+The dashboard uses the same HTTP state. See [API contract](../API_CONTRACT.md); where it
+says that `hardware` is always denied, this page is the current one.
 
-## What actually executes
+`jobs.request` takes an `adapter`:
+
+| Adapter | What it does | Opens audio devices |
+|---|---|---|
+| `file-null` (default) | Renders generated files through a disposable CamillaDSP process | Never |
+| `hardware` | Plays one quiet sweep on one commissioned output and records the calibrated microphone | Only after admission, human approval and execute |
+
+Any other value is refused with `adapter_invalid`.
+
+## What the file/null adapter executes
 
 The server generates bounded mono PCM16 excitation into a generated-ID private
 job directory: one-second log sweep, peak at most -40 dBFS, .05-second fades,
 .25-second pre-silence and .5-second tail. Sub uses 20–200 Hz; mains 20–1000 Hz.
-The exact rate, frames, quantized peak and file hash are approved, with a hard
+The exact rate, frames, quantized peak and file hash are approved. A file/null job has a hard
 20-second inclusive setup/analysis/shutdown budget. The file/null child reads
 this WAV, executes the pinned disposable CamillaDSP FILE route, then applies an
 explicitly synthetic LTI fixture (0.8 direct plus 0.1
@@ -36,9 +57,9 @@ Failed quality checks do not generate a supported IR; evidence/history retain
 the observed failure instead of claiming success.
 
 The dedicated compiler uses mono capture, -6 dB headroom and exactly one isolated
-software branch, followed by physical-test mapping2/3/4. Twenty physical FILE
-channels plus three software probes expose unrequested branches: every other
-branch must be exactly zero. Master -60 and ceiling -20 are fixed. No LR4 stereo/
+software branch, followed by physical-test mapping to channel index 2/3/4
+(counted from 0). Twenty physical FILE channels plus three software probes expose unrequested branches: every other
+branch must be exactly zero. Master -60 dB and ceiling -20 dB are fixed. No LR4 stereo/
 sub summing, production profile or network control is used. The approved manifest
 binds exact config/route/binary/library/version/output bounds. Actual counts,
 finite values, silent padding, peaks/RMS/isolation and hashes are verified before
@@ -52,9 +73,9 @@ The fixed root-owned executable is `/opt/garage-audio/dsp/camilladsp`, version
 Fixed root-owned Bookworm library `/opt/garage-audio/dsp/lib/libasound.so.2` has
 SHA256 `9dabddc79cc29b4f69058ac7d94ac11e82a4d6d8cc8c9148cb8377705790c7ea`.
 Only Camilla/version children receive fixed LD_LIBRARY_PATH, never globally.
-Missing/version/hash pin or incompatible rate fails closed, without legacy fake
-fallback. Readiness fields `camilla_file_available`/unavailable reason are additive
-on capabilities/status/jobs. Native render evidence binds config/input/output
+A missing or mismatched pin, or a plan rate other than 48000 Hz, is refused with
+`camilla_file_unavailable`; there is no fallback renderer. Readiness
+fields `camilla_file_available`/unavailable reason are additive on capabilities/status/jobs. Native render evidence binds config/input/output
 hashes and approved manifest; the API contract lists exact public fields.
 
 Private generated job paths are opened through anchored non-symlink parent
@@ -70,19 +91,81 @@ lease before owned-group descendants are reaped. It never waits for unrelated
 children. `parent-reap.json` retains independent proof even if journal writes fail;
 normal public jobs include additive `descendant_reaping`.
 
-The adapter **does not exercise the production native DSP/FIFO graph**. It opens only
-generated file artifacts, never ALSA, a default output, PipeWire transport, a
-speaker or microphone. Native startup mute/-60 master and immutable -20 ceiling
-are untouched. There is no production hardware adapter: `hardware` is always
-rejected, even after a human fixture approval. A future hardware implementation
-requires separately verified isolated FIFO/private DSP graph/channel isolation,
-calibrated devices and real attended approval; direct ALSA/competing producers
-or fallback devices are not acceptable substitutes.
+The file/null adapter **does not exercise the production native DSP/FIFO graph**. It opens
+only generated file artifacts, never ALSA, a default output, PipeWire transport, a
+speaker or microphone. The production DSP's mute, volume and ceiling are untouched.
+
+## The hardware adapter
+
+Code: `garage_audio/measurement_hardware.py` and `garage_audio/measurement_correction.py`.
+Everything in this section is **untested on real hardware**.
+
+### What it requires
+
+Requesting a job reads files and device metadata; it opens no audio device. All of these
+must hold:
+
+* An active plan with target `server-umik-umc` that contains the position and channel.
+  Otherwise the code is `plan_required`.
+* The server process runs as the device-owner account, UID 1002. The dashboard container in
+  `compose.dashboard.yaml` runs as UID 1000, so that deployment refuses hardware jobs.
+* `/etc/garage-audio/measurement.json`, root-owned and not writable by others. It names the
+  microphone (USB vendor, product, serial, ALSA card, channel, orientation), the SHA256 of its
+  calibration, the commissioned outputs and a digital peak from -90 to -60 dBFS.
+* `/etc/garage-audio/microphone-calibration.txt`, root-owned, matching that hash and covering
+  20-1000 Hz.
+* Exactly one connected microphone with that identity. It offers S32_LE capture at 48000 Hz,
+  and its capture node belongs to the server's account with mode 0600.
+* The root-owned device policy, a matching output device at 48000 Hz, and root-owned
+  `/usr/bin/arecord` and `/usr/bin/aplay`.
+* A plan at 48000 Hz with the microphone's orientation, and a channel that is one of the
+  commissioned outputs.
+* A device worker in hardware mode whose active configuration sends that channel to the same
+  single output. A channel that drives several speakers (bi-amp, two subs) is refused; use
+  `measurement_start` for it.
+* The pinned CamillaDSP binary and library described above.
+
+### What it refuses
+
+When a requirement after the plan check is not met, `jobs.request` answers
+`hardware_prerequisites_required` and keeps no job. The answer lists general requirements (or
+none), not the one that failed. One exception: an output device that is not attached gives the
+general `service_unavailable`. `measurement.hardware.status` reports `hardware_capture_available`
+without creating a job; it does not check a particular plan or channel.
+
+An admitted job waits in `awaiting_human` like any other. It cannot run without the
+[human approval](#independent-human-realm) below, and `jobs.execute` answers
+`human_approval_required` until then. Admission grants no permission to play.
+If the microphone, policy, correction configuration or job files change later, the approval
+is no longer valid.
+
+### What an approved job does
+
+1. Checks admission again and renders the sweep through the graph of the active configuration.
+   The limiter is the last processing step; a mixer after it only silences the other outputs.
+   This render uses the default protection settings, not the ones in the owner's tuning policy.
+   The input is set 12 dB below the commissioned peak. A render that exceeds that peak, or any
+   signal on another output, fails.
+2. Takes the exclusive device lease, so it fails while another process holds the device.
+3. Starts recording and waits up to 2 seconds for real microphone data. Without it, nothing
+   is played.
+4. Plays the rendered sweep and keeps checking the device identity, the lease and the
+   approval. Any change, or 4 seconds from the start of playback, stops both processes.
+5. Keeps the raw recording and computes a magnitude response with the microphone calibration
+   applied. It needs a peak below .98 full scale, a response RMS of at least 1e-7, at least
+   20 dB SNR, a reference correlation of at least 0.1, and a latency below the 0.5-second
+   search limit.
+
+The whole job has a hard 30-second budget. The result is a relative magnitude only: not
+absolute SPL, and no phase, delay, crossover or improvement claim. The two USB clocks are not
+compared (`clock_drift_ppm` is null, `timing_verified` is false). A completed job with passing
+checks can be imported into its session with `calibration.capture.import`; file/null jobs are
+refused there.
 
 ## Independent human realm
 
 Existing bootstrap authentication is explicitly **automation**, including UI
-logins; it cannot enroll, approve or elevate. Human endpoints are absent from
+logins with the token; it cannot enroll, approve or elevate. Human endpoints are absent from
 MCP and generic operations. Human identity is passed internally from the trusted
 HTTP session, never operation arguments or imported text. Registered identity
 contexts must match a current verifier, realm, credential version and server epoch.
@@ -94,8 +177,8 @@ outside application state and the automation-token directory. The JSON verifier
 has exactly `user`, `realm`, `version` (positive integer), `salt` (32–64 lowercase
 hex characters), `password_hash` (64 lowercase hex), `iterations` (200000–1000000).
 Hash algorithm: PBKDF2-HMAC-SHA256 over the independent human password and decoded
-salt. Passwords are never stored or logged by the application; do not reuse the
-bootstrap credential. Production credentials were **not** provisioned in this task.
+salt. The password must have 16–1024 characters. Passwords are never stored or
+logged by the application; do not reuse the bootstrap credential. The repository ships no human credentials.
 
 Human login issues a separate HttpOnly SameSite cookie/CSRF, 300-second session
 and 60-second fresh-auth interval. Reauthentication revokes the previous session's
@@ -104,17 +187,20 @@ the listening socket must be bound exactly 127.0.0.1. Wildcard/shared/container
 listeners always deny, even when accessed via localhost or a collapsed loopback
 proxy peer. Channel checks precede human body parsing. `human_approval_available`
 and its explicit unavailable reason are returned by capabilities/status/jobs;
-UI must not transmit credentials on the shared production container. No 8099/new
-listener is introduced. Forwarded headers are ignored. LAN plaintext and ordinary Docker NAT are not proof
+UI must not transmit credentials on the shared production container.
+Forwarded headers are ignored. LAN plaintext and ordinary Docker NAT are not proof
 of confidentiality/loopback. For future approvals an operator must arrange a
 vetted confidential path terminating at the application's real loopback boundary;
 publishing a host loopback port or simply asserting an SSH tunnel is insufficient
 if the app sees a non-loopback peer. No SSH/router/firewall changes are made here.
 
 Approve binds the exact canonical SHA256 manifest to user/session/version/realm,
-server epoch and expiry. Manifest includes original session revision, synthetic
-device/calibration/map/timing fields, excitation provenance, all time budgets,
+server epoch and expiry. An approval lasts at most 60 seconds, and a job still running
+when it expires is stopped. A file/null manifest (version 2) includes original
+session revision, synthetic device/calibration/map/timing fields, excitation provenance, all time budgets,
 ceiling/startup policy/profile and explicit unverified native-DSP/receipt hashes.
+A hardware manifest (version 4) includes the session revision, the full admission record, the
+bound correction graph, excitation provenance, time budgets and the commissioned peak.
 The internal one-use grant is private, never returned to MCP, and durably consumed
 before spawn. No bearer grant or presence string is accepted. Input mutation,
 cancel, logout, credential/version changes, policy mutation, revocation or restart
@@ -142,13 +228,15 @@ records actual exit status. It signals only its own still-live subprocess/group,
 never a persisted PID, process name or unrelated service. Child environment is
 allowlisted and excludes authentication/secret references.
 
-At most 24 jobs, 256 KiB per record, 400000-byte bounded WAV retrieval and 32 MiB
-total job artifacts; the job count reserves room for both excitation and capture.
+At most 24 jobs, 256 KiB per job record, 400000 bytes per WAV read and 32 MiB total job
+artifacts. Execute needs 9 MiB of that free. One file/null render at 48000 Hz keeps about
+7.8 MB of native output, so the artifact limit is normally reached after about three completed
+jobs, well before 24. Nothing is evicted; an operator must archive old jobs.
 Existing import/proposal storage limits are unchanged. Original imported responses
 and conservative proposals are retained separately; synthetic captures never
 silently become measured garage responses. History/progress/next actions come
 from actual persisted deterministic state. Errors and failed-run evidence remain
-available; no successful physical state is simulated.
+available. A synthetic job is always labelled `source: "synthetic"`.
 
 ## Executable proof
 
@@ -158,11 +246,19 @@ global serialization, concurrent approve/cancel, clipping and forged identity.
 `tests/measurement_job_lifecycle.py` kills an actual supervisor and verifies the
 guardian reaps its worker and restart cannot resume. `tests/measurement_signal.py`
 checks FFT roundtrip, known synthetic transfer, bounds and quality failures.
-`tests/measurement_jobs_http_mcp.py` uses the actual official SDK, authenticated
-HTTP, separate isolated verifier/login/CSRF, exact manifest approval, child
+`tests/measurement_camilla.py` covers unsafe artifacts, the pinned binary and process reaping.
+`tests/measurement_human_channel.py` checks that a wildcard listener denies human login.
+`tests/measurement_hardware.py` runs the hardware adapter with a synthetic microphone, recorder
+and player: approval, completion, cancel and deadline. It opens no device.
+`tests/measurement_correction.py` checks the correction render, output isolation and revocation
+when the configuration changes.
+`tests/measurement_jobs_http_mcp.py` uses the actual official SDK, authenticated HTTP, separate isolated verifier/login/CSRF, exact manifest approval, child
 execution, shared evidence, resource/prompt, reauth/logout and denials. Test
 credentials are isolated fixtures only. These are local executable checks, not
 deployed human authority, hardware capture, native DSP or acoustic acceptance.
+Most of them need the pinned CamillaDSP files under `/opt/garage-audio/dsp` and the Python
+dependencies, so `scripts/run-synthetic-tests` does not run them. Of the files above, the CI
+workflow runs only `tests/measurement_hardware.py`.
 Set `GARAGE_TEST_RECEIPT_DIR` to a private external test receipt directory to retain
 sanitized public job state, manifests, generated WAVs, evidence, guardian exits
 and complete child stdout/stderr before fixture cleanup. Internal grants,

@@ -221,5 +221,30 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(set(KNOWN) - known, set(), 'fixed: remove from KNOWN')
 
 
+class MeasurementJobsTests(unittest.TestCase):
+    """docs/measurement-jobs.md describes the hardware adapter that measurement_jobs.py dispatches to."""
+    STALE = ('file/null only', 'no embedded llm', 'no production hardware adapter', 'hardware is always rejected')
+
+    @staticmethod
+    def plain(text):
+        return ' '.join(re.sub(r'[`*_>]', ' ', text).split()).casefold()
+
+    def test_stale_statements_are_caught(self):
+        original = self.plain('# Executable measurement jobs: file/null only\nThere is no  embedded\nLLM, paid\n'
+                              'There is no production\nhardware adapter: `hardware` is always\nrejected, even')
+        for stale in self.STALE:
+            with self.subTest(stale):
+                self.assertIn(stale, original)
+
+    def test_page_matches_the_code(self):
+        text = (ROOT / 'docs/measurement-jobs.md').read_text(encoding='utf-8')
+        for stale in self.STALE:
+            with self.subTest(stale):
+                self.assertNotIn(stale, self.plain(text))
+        code = 'hardware_prerequisites_required'
+        self.assertIn(f'`{code}`', text)
+        self.assertIn(f"'{code}'", (ROOT / 'garage_audio/measurement_jobs.py').read_text(encoding='utf-8'))
+
+
 if __name__ == '__main__':
     unittest.main()
