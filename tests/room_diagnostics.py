@@ -206,15 +206,35 @@ class Export(unittest.TestCase):
     def test_rew_round_trip(self):
         proposed = measurement.propose(room([MODE, (150, 6, .2)]), RATE)['channels']['left']['peq']
         self.assertTrue(proposed)
-        awkward = [{'freq': 20, 'gain': 0, 'q': 10}, {'freq': 123.4567891234, 'gain': -.00001, 'q': 1/3},
-                   {'freq': 20000.0, 'gain': -6.0, 'q': .5}]
-        for peq in (proposed, awkward, awkward*4):
+        exact = [{'freq': 20, 'gain': -20, 'q': .1}, {'freq': 20000.0, 'gain': -6.0, 'q': 20},
+                 {'freq': 123.456789, 'gain': -.000001, 'q': .333333}]
+        for peq in (proposed, exact, (exact*4)[:rew.MAX_FILTERS]):
             text = diagnostics.filters_to_rew(peq)
             self.assertEqual(len(text.splitlines()), len(peq))
             self.assertEqual(rew.parse(text), peq)
         self.assertEqual(diagnostics.filters_to_rew([{'freq': 63.5, 'gain': -4.25, 'q': 2.0}]),
                          'Filter  1: ON  PK  Fc 63.5 Hz  Gain -4.25 dB  Q 2.0\n')
         self.assertEqual(diagnostics.filters_to_rew([]), '')
+
+    def test_rew_rounds_to_six_decimals(self):
+        awkward = [{'freq': 123.4567891234, 'gain': -.00001, 'q': 1/3},
+                   {'freq': 20.0000000001, 'gain': -19.9999999999, 'q': .1000000001},
+                   {'freq': 19999.9999999999, 'gain': -.0000006, 'q': 19.9999999999}]
+        before = copy.deepcopy(awkward)
+        read = rew.parse(diagnostics.filters_to_rew(awkward))
+        self.assertEqual(read, [{'freq': 123.456789, 'gain': -.00001, 'q': .333333},
+                                {'freq': 20, 'gain': -20, 'q': .1},
+                                {'freq': 20000, 'gain': -.000001, 'q': 20}])
+        self.assertEqual(diagnostics.filters_to_rew(read), diagnostics.filters_to_rew(awkward))
+        self.assertEqual(awkward, before)
+
+    def test_rew_refuses_what_the_import_would_refuse_or_skip(self):
+        good = {'freq': 60, 'gain': -3, 'q': 2}
+        with self.assertRaisesRegex(ValueError, f'at most {rew.MAX_FILTERS}'):
+            diagnostics.filters_to_rew([good]*(rew.MAX_FILTERS+1))
+        for gain in (0, 0.0, -0.0, -.0000004, -1e-320):
+            with self.subTest(gain=gain), self.assertRaisesRegex(ValueError, 'filter 2: the gain is 0 dB'):
+                diagnostics.filters_to_rew([good, {'freq': 20, 'gain': gain, 'q': 10}])
 
     def test_rew_refuses_boosts_and_other_filters(self):
         good = {'freq': 60, 'gain': -3, 'q': 2}

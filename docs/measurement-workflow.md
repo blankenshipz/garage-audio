@@ -257,6 +257,11 @@ The REW text holds the proposed filters of one channel, so `--channel` is requir
 the proposal has several. A channel without filters is an error, because REW text
 without filters cannot be imported here.
 
+Numbers are rounded to at most six decimals, the most that the REW import accepts.
+Proposals have three, so importing the text gives exactly the proposed filters. More
+than 10 filters, or a cut that is 0 dB after rounding, is an error: the import would
+refuse the text or leave that filter out.
+
 ## Executable checks
 
 `PYTHONPATH=. python tests/measurement_workflow.py` covers strict schema/authority,

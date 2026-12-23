@@ -28,6 +28,16 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Fixed: exported room-correction filters can be imported again
+
+- `python3 -m garage_audio.measurement_diagnostics --format rew` could write numbers with more digits
+  than the stricter REW filter import accepts. It now rounds to six decimals. Proposed filters have
+  three, so they still come back exactly.
+- The export stops with an error if the import could not read every filter back: more than 10
+  filters, or a gain that is 0 dB after rounding. A 0 dB filter does nothing and the import skips it,
+  so the export refuses it, even if it was exactly 0, instead of letting the filter count change unnoticed.
+- The rules of the REW import are unchanged.
+
 ### Changed: measurement-job and architecture docs match the code; links are tested
 
 - [Measurement jobs](docs/measurement-jobs.md) no longer says that hardware jobs are always

@@ -16,7 +16,7 @@ import math
 import statistics
 import sys
 
-from . import measurement, target_curve
+from . import measurement, rew, target_curve
 
 MINIMUM_PEAK_DB = 2  # This and MAXIMUM_SPREAD_DB are the candidate rules of measurement.propose().
 MAXIMUM_SPREAD_DB = 6
@@ -293,15 +293,25 @@ def to_csv(analysis, proposal=None):
 
 
 def filters_to_rew(peq):
-    """The filters of one channel as REW text, which garage_audio.rew.parse reads back exactly.
+    """The filters of one channel as REW text that garage_audio.rew.parse can read.
 
+    Numbers are rounded to six decimals, the most that rew.parse accepts, so it reads back exactly
+    those rounded values. The filters of measurement.propose() have three decimals and are unchanged.
+    ValueError for a gain above 0, for anything but peaking filters, and for what rew.parse would
+    refuse or skip: more than rew.MAX_FILTERS filters, or a gain that is 0 dB after rounding.
     An empty list gives an empty string; rew.parse refuses that, as it does any text without filters.
-    ValueError for a gain above 0 and for anything but peaking filters.
     """
     check_peq(peq)
+    if len(peq) > rew.MAX_FILTERS:
+        raise ValueError(f'{len(peq)} filters; REW text for import can hold at most {rew.MAX_FILTERS}')
+    # Rounding cannot leave FILTER_LIMITS, because the limits themselves have fewer than six decimals.
+    peq = [{key: round(float(value), 6) for key, value in eq.items()} for eq in peq]
+    for index, eq in enumerate(peq, 1):
+        if eq['gain'] == 0:
+            raise ValueError(f'filter {index}: the gain is 0 dB to six decimals; the REW import would skip it')
 
-    def text(value):  # Every digit and never an exponent, which the REW format does not have.
-        return format(Decimal(repr(float(value))), 'f')
+    def text(value):  # Never an exponent, which the REW format does not have.
+        return format(Decimal(repr(value)), 'f')
 
     return ''.join(f"Filter {index:2d}: ON  PK  Fc {text(eq['freq'])} Hz  Gain {text(eq['gain'])} dB  Q {text(eq['q'])}\n"
                    for index, eq in enumerate(peq, 1))
