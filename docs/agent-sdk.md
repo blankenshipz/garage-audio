@@ -4,9 +4,11 @@ The dashboard has its own agent. It answers in the Chat page, runs every tool in
 [agent tools](agent-tools.md) except `agent_ask`, and applies changes directly: no host
 approval and no confirmation step. The speaker-safety limits stay (limiter, cut-only EQ,
 -12 dBFS measurement ceiling, 4-hour play cap). The code uses only the Python standard
-library (`garage_audio/agent_runtime.py`, `garage_audio/agent_harness.py`).
+library (`garage_audio/agent_runtime.py`, `garage_audio/agent_harness.py`,
+`garage_audio/agent_guard.py`).
 
-Tested with scripted loopback servers only, not with a real model or real speakers.
+Tested with scripted models and loopback servers only, not with a real model or real speakers
+([tests](#tests)).
 
 ## Choose a provider
 
@@ -33,20 +35,33 @@ environment file that `audio-boot.json` names; a new hash there needs an owner r
 - The model must support tool calls. The prompt and tool list are long, so give a local model
   a context window of 32K tokens or more.
 
-Messages, tool results and room data go to the provider you choose, and it may bill you.
-Credentials are [removed from tool results](#tool-results) first.
-Room photos are never sent.
+## What leaves the host
+
+Without a provider, nothing. With one, every model request of a run goes to that provider only
+(redirects are not followed), and it may bill you. A request holds:
+
+- the system prompt, and the names, descriptions and argument schemas of the tools;
+- the whole conversation so far: your messages, the replies, the tool calls with their arguments, and
+  the reasoning blocks that an Anthropic model returned earlier;
+- the tool results: system state, room names and notes, measurement data, track and player names, host
+  log lines, ids and IP addresses. Known credential shapes are [removed first](#tool-results).
+
+Room photos are never sent. To keep everything on your network, use a model server of your own.
 
 ## Limits of one run
 
-16 model requests, 16 tool calls, 10 minutes, 16,000 output tokens per reply (Anthropic and
-OpenAI), 24,000 characters per tool result. Four runs at a time, one per conversation. No lock
-is held while the provider or a tool works. Cancel stops a silent provider at once; a tool that
-has started finishes first, and changes already made stay.
+| Limit | Value | Past it |
+| --- | --- | --- |
+| Model requests | 16; Setup can lower it | The last request allows no more tools, so the model must answer |
+| Tool calls | 16 | The tool does not run (`tool_limit`), and the model must answer |
+| Calls of one tool: `audio_volume_set`, `audio_mute_set`, `playback_next`, `playback_previous`, `playback_play`, `measurement_start` | 6 each, failed attempts included | The tool does not run (`tool_repeat_limit`); others still do |
+| Duration | 10 minutes | The run fails with `agent_timeout` |
+| Output of one reply (Anthropic and OpenAI) | 16,000 tokens | The reply is cut |
+| One tool result | 24,000 characters | The result is cut, and the model is told |
+| Runs at the same time | 4, one per conversation | The message is refused with `agent_busy` |
 
-`audio_volume_set`, `audio_mute_set`, `playback_next`, `playback_previous`, `playback_play` and
-`measurement_start` run at most 6 times each in one run, failed attempts included. A further call
-does not run, and the model receives `tool_repeat_limit`.
+No lock is held while the provider or a tool works. Cancel stops a silent provider at once; a tool
+that has started finishes first, and changes already made stay.
 
 ## Budget
 
@@ -92,11 +107,29 @@ Every tool result passes two steps before it is saved in the conversation or sen
 The note and the prompt only inform the model. Text in a result cannot add a tool, change a bound or
 raise a limit, because the code that decides those never reads results.
 
+## Tests
+
+| File in `tests/` | What it covers |
+| --- | --- |
+| `agent_guard.py` | Budgets, repeat limits, redaction and marking |
+| `agent_scenarios.py` | Whole runs: play and skip, volume, no sound, EQ and revert, requests past a limit, cancel, a hostile track title, a used-up budget |
+| `agent_runtime.py` | Provider selection, streaming and the tool loop |
+| `agent_harness.py` | Private conversation storage |
+
+```sh
+python3 scripts/run-synthetic-tests agent_guard.py agent_scenarios.py agent_runtime.py agent_harness.py
+```
+
+In the scenarios a fixed list of replies stands in for the model. The tool loop, the conversations, the
+control bridge and the worker's configuration store are the real code; the worker status and Music
+Assistant are fakes. They show what the code allows whatever a model asks for, not how well a real
+model answers.
+
 ## Operations
 
 | Operation | Arguments | Result |
 | --- | --- | --- |
-| `agent.status` | | `state` (`ready`, `agent_not_configured`, ...), provider, model, what to do |
+| `agent.status` | | `state` (`ready`, `agent_not_configured`, ...), provider, model, what to do, `budget` |
 | `agent.config.get` / `agent.config.set` | provider, model, credential_ref, max_turns (1-16), timeout_seconds (1-300) | saved choice, active choice, what the environment sets |
 | `agent.session.create` | optional name, room_id | new conversation |
 | `agent.session.list` | | conversations without their messages, newest first |

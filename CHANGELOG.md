@@ -200,6 +200,10 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   player ids and IP addresses stay. Conversations saved earlier are not changed.
 - Results with outside text, such as titles, room names and log lines, lose control and invisible
   characters and are marked as untrusted for the model.
+- New end-to-end tests (`tests/agent_scenarios.py`) run whole conversations with a scripted model,
+  including refusals, cancel, a hostile track title and a used-up budget.
+- See [the on-platform agent](docs/agent-sdk.md). Tested with scripted models and fakes only, not with a
+  real model or real hardware.
 
 ### Added: a working on-platform agent
 

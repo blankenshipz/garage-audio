@@ -208,20 +208,21 @@ Once it is on, each request sends the following to that provider, which may be a
 company:
 
 * the system prompt and the tool descriptions;
-* your messages and the earlier messages of the conversation;
-* tool results: system state, room names and notes, measurement data, track and player names, and
-  host log lines.
+* your messages and the rest of the conversation, tool calls included;
+* tool results: system state, room names and notes, measurement data, track and player names, host
+  log lines, ids and IP addresses.
 
 Known credential shapes in tool results are replaced with `[redacted]` before the result is stored or
-sent ([details](docs/agent-sdk.md#tool-results)). Ids and IP addresses are not, and neither is anything
-you type into a message.
+sent ([details](docs/agent-sdk.md#tool-results)). Other kinds of secret are not found, and nothing
+you type into a message is changed.
 
 Room photos are not sent. The provider's own terms decide what it keeps, and it may bill you. To
 keep the data on your network, point `GARAGE_AGENT_BASE_URL` at a model server of your own.
 
 The agent refuses new messages above an hourly and a daily [budget](docs/agent-sdk.md#budget) of
-runs and tokens, so a loop or a client that keeps calling `agent_ask` cannot run up an unbounded
-bill. The token count is what the provider reports; also set a spending limit at the provider.
+runs and tokens, and one run can repeat volume, transport, play and measurement tools only a few
+times. So a loop or a client that keeps calling `agent_ask` cannot run up an unbounded bill.
+The token count is what the provider reports; also set a spending limit at the provider.
 
 Text from outside, such as track titles and imported files, reaches the model. It is stripped of
 control and invisible characters and marked as untrusted, and the agent is told to treat it as data.
