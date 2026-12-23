@@ -7,6 +7,7 @@ Play. Neither socket accepts paths, commands, samples or gain policy.
 """
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -26,6 +27,48 @@ MAX_PLAY = 4 * 3600
 CAPTURE_STARTUP_WINDOW = .5  # a capture child that exits within this window failed to connect
 MAX_PAUSE = 600
 TICKET_SECONDS = 1.5
+SIGNAL_INTERVAL = .2  # at most one level read per interval
+SIGNAL_TIMEOUT = .2  # longest socket wait of a level read; well inside the 1 s device-check window
+SIGNAL_FRESH = 2.0  # an older level snapshot is reported as none
+DBFS_FLOOR = -200.0  # CamillaDSP reports digital silence as -1000
+GUARDIAN_EXIT_SECONDS = 5  # a faulted guardian ends the process by then, even if its halt hangs
+MEASURE_STARTS = ('audio.measure.start', 'audio.measure.start_direct')
+
+
+class GuardViolation(Exception):
+    """The running DSP broke a fixed limit. ``code`` is the halt reason."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def fault_reason(error, source=None):
+    """Halt reason for an exception in the device monitor; the exception text is never reported.
+
+    ``source`` says what was being checked, 'device' (the lease) or 'dsp' (the CamillaDSP client),
+    so that an I/O error of one is not blamed on the other."""
+    from .audio_device import DeviceUnavailable
+    if isinstance(error, GuardViolation):
+        return error.code
+    if isinstance(error, DeviceUnavailable):
+        return 'device_missing'
+    if source != 'dsp':
+        if isinstance(error, PermissionError):
+            return 'device_permission'
+        if isinstance(error, ValueError):
+            return 'device_changed'
+    if source != 'device' and isinstance(error, OSError):
+        return 'dsp_unreachable'
+    return 'device_identity_or_dsp_guard_lost'
+
+
+def routed_levels(values, outputs):
+    """dBFS of the routed outputs (1-based) out of one value per device channel, within [-200, 0]."""
+    levels = [float(values[output - 1]) for output in outputs[:4]]
+    if not all(map(math.isfinite, levels)):
+        raise ValueError('finite levels required')
+    return [round(min(0.0, max(DBFS_FLOOR, level)), 1) for level in levels]
 
 
 def line_graph(output, channels=FILE_CHANNELS, outputs=(3, 4)):
@@ -73,9 +116,13 @@ class Worker:
         self.device_lease = None
         self.last_device_check = 0
         self.clipped_start = None
+        self.signal = None  # last level snapshot, see read_signal; readback only
+        self.last_signal_read = float('-inf')  # not 0: monotonic time starts near 0 at boot
         if (qualification_policy or qualification_store) and mode not in ('scalar', 'standby'):
             raise PermissionError('qualification cannot be bypassed by changing audio mode')
         self.device_policy = None  # root-owned; hardware mode only
+        self.device_policy_path = None  # the file device_policy came from; re-checked before every start
+        self.load_policy = None  # how it was read; the re-check reads it the same way
         self.outputs = [3, 4]
         from .audio_tuning import TUNING_POLICY
         from .audio_tuning import APPROVALS
@@ -84,7 +131,8 @@ class Worker:
         self.tuning_owner_uid = 0  # required owner of both; another value is for tests only
         if mode == 'hardware':
             from .audio_device import load_policy
-            self.device_policy = load_policy('/device-policy.json')
+            self.device_policy_path, self.load_policy = Path('/device-policy.json'), load_policy
+            self.device_policy = load_policy(self.device_policy_path)
             self.outputs = list(self.device_policy['outputs'])
         if mode in ('scalar', 'standby') and any(Path(p).exists() for p in ('/dev/snd', '/host-snd', '/host-asound', '/device-policy.json', '/device-lock')):
             raise PermissionError('scalar mode forbids sound device/policy mounts')
@@ -105,6 +153,9 @@ class Worker:
         self.deadline = 0
         self.pause_deadline = 0
         self.children = []
+        self.unreaped = []  # killed but not seen to exit; still reported as owned until they do
+        self.stuck = []  # those of them that outlived the wait after the kill; no start while one lives
+        self._exit = os._exit  # replaced by tests only; see _guardian_fault
         self.loaded_configuration = None
         self.children_lock = threading.Lock()
         self.stop_generation = 0
@@ -156,18 +207,34 @@ class Worker:
             halted_generation = self.stop_generation
             self.pending_ticket = None
             self.loaded_configuration = None
+            self.signal = None  # no levels are reported for stopped audio
             self.state = 'paused' if paused else 'off'
-            # A specific startup failure must survive the caller's generic start-failure halt.
-            if reason in ('output_start_failed', 'scalar_start_failed_or_terminal') and self.startup_failed:
-                reason = self.startup_failed
-            self.startup_failed = None
-            self.reason = reason
+            # A specific startup failure must survive the caller's generic start-failure halts.
+            if reason in ('child_start_failed', 'output_start_failed', 'measurement_start_failed',
+                          'scalar_start_failed_or_terminal') and self.startup_failed:
+                keep = reason == 'child_start_failed'  # start_owned's own halt; its caller's follows
+                reason, self.startup_failed = self.startup_failed, self.startup_failed if keep else None
+            else:
+                self.startup_failed = None
+            self.stuck = [child for child in self.stuck if child.poll() is None]
+            self.reason = 'child_unreaped' if self.stuck else reason
             children, self.children = self.children, []
+            self.unreaped = [child for child in self.unreaped if child.poll() is None] + children
             lease, self.device_lease = self.device_lease, None
             if not paused:
                 self.deadline = 0
             else:
                 self.pause_deadline = time.monotonic() + MAX_PAUSE
+        self.reap(children)
+        if lease:
+            lease.close()  # after owned DSP exit; child also inherits the exclusive lock
+        measurements = getattr(self, 'measurements', None)
+        if measurements is not None:
+            measurements.finished(reason, halted_generation)  # ends a measurement run, if this halt stopped one
+
+    def reap(self, children):
+        """Kill and wait for children already listed in ``unreaped``. One that does not exit stays
+        listed, names the halt reason and refuses every start until it is gone."""
         for child in children:
             if child.poll() is None:
                 try:
@@ -175,12 +242,21 @@ class Worker:
                 except ProcessLookupError:
                     pass
         for child in children:
-            child.wait(timeout=2)
-        if lease:
-            lease.close()  # after owned DSP exit; child also inherits the exclusive lock
-        measurements = getattr(self, 'measurements', None)
-        if measurements is not None:
-            measurements.finished(reason, halted_generation)  # ends a measurement run, if this halt stopped one
+            try:
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:  # e.g. uninterruptible sleep in a USB driver; SIGKILL is pending
+                with self.children_lock:
+                    self.stuck.append(child)
+                    if self.state not in ('playing', 'measuring'):
+                        self.reason = 'child_unreaped'
+
+    def owned_pids(self):
+        """Children that may still run, including any that did not exit when killed. The network
+        owner reads an empty list as proof of closure, so an unreaped child must stay in it."""
+        with self.children_lock:
+            self.unreaped = [child for child in self.unreaped if child.poll() is None]
+            children = [*self.children, *self.unreaped]
+        return [child.pid for child in children if child.poll() is None]
 
     def release(self, reason):
         """Halt for a receiver-side reason (no Play, lost, stale, invalid message).
@@ -193,48 +269,120 @@ class Worker:
         self.halt(reason)
 
     def guard(self):
+        """Guardian thread. It holds the play cap, the watchdog and network revocation, so an
+        unexpected error in it ends the process instead of leaving a worker without a guardian."""
         while not self.closed.wait(.05):
-            now = time.monotonic()
-            with self.children_lock:
-                terminal = self.scalar and not self.scalar_valid_locked()
-            if terminal:
-                self.halt('scalar_reader_loss_or_qualification_expired')
-                try:self.qualification.consume()
-                except Exception:pass  # record failure cannot reopen the terminal gate
-                self.scalar.closed.set()  # final descriptor cleanup has ONE owner: run()
-                # Close AUDIO, not the receiver/namespace or public/event server.
-                # Stay alive as silent terminal standby until explicit operator stop.
-                while not self.closed.wait(.05):
-                    if not self.network_valid():
-                        self.baseline = False
-                break
-            if not self.network_valid():
-                if self.state != 'off' or self.baseline or self.children:
-                    self.halt('network_authority_lost')
-                self.baseline = False
-                if self.network_lease:
-                    ack = {'generation': self.network_generation, 'state': self.state,
-                           'owned_children': [c.pid for c in self.children if c.poll() is None],
-                           'observed': time.monotonic(), 'physical_verified': False}
-                    temporary = self.evidence/'network-closed.next'
-                    temporary.write_text(json.dumps(ack))
-                    os.replace(temporary, self.evidence/'network-closed.json')
-            if self.device_lease is not None and now-self.last_device_check > 1:
-                self.halt('device_monitor_lost')
-            if self.state in ('playing', 'paused') and (
-                    now - self.last_observation > WATCHDOG or
-                    now >= self.deadline or
-                    (self.state == 'paused' and now >= self.pause_deadline)):
-                self.halt('watchdog_or_deadline')
-            if self.state == 'playing' and any(c.poll() is not None for c in self.children):
-                self.halt('owned_child_exited')
-            if self.state == 'measuring':
-                self.measurements.guard(now)  # its own deadline; MAX_PLAY is for music only
             try:
-                # Dead-man for an unconfirmed hardware configuration trial (audio_config).
-                self.configurations.expire_trial()
-            except Exception:
-                pass  # already reverted in memory; a storage fault must not stop the guardian
+                if self._guard_once(time.monotonic()):
+                    break
+            except BaseException:  # a stray SystemExit would end only this thread, silently
+                self._guardian_fault()
+                return
+        # Close AUDIO, not the receiver/namespace or public/event server.
+        # Stay alive as silent terminal standby until explicit operator stop.
+        while not self.closed.wait(.05):
+            try:
+                if not self.network_valid():
+                    self.baseline = False
+            except BaseException:
+                self._guardian_fault()
+                return
+
+    def _guardian_fault(self):
+        """Silence what can be silenced, then exit: the network owner closes the generation of a
+        dead worker, and the owned children die with their parent (audio_child). The timer ends
+        the process if the halt hangs."""
+        try:
+            timer = threading.Timer(GUARDIAN_EXIT_SECONDS, self._exit, (70,))
+            timer.daemon = True
+            timer.start()
+        except BaseException:
+            pass  # e.g. no thread left; the halt below is still tried
+        try:
+            self.halt('guardian_fault')
+        except BaseException:
+            pass
+        self._exit(70)
+
+    def _guard_once(self, now):
+        """One guardian pass. True once a scalar qualification is terminal (silent standby)."""
+        with self.children_lock:
+            terminal = self.scalar and not self.scalar_valid_locked()
+        if terminal:
+            self.halt('scalar_reader_loss_or_qualification_expired')
+            try:self.qualification.consume()
+            except Exception:pass  # record failure cannot reopen the terminal gate
+            self.scalar.closed.set()  # final descriptor cleanup has ONE owner: run()
+            return True
+        if not self.network_valid():
+            if self.state != 'off' or self.baseline or self.children:
+                self.halt('network_authority_lost')
+            self.baseline = False
+            if self.network_lease:
+                ack = {'generation': self.network_generation, 'state': self.state,
+                       'owned_children': self.owned_pids(),
+                       'observed': time.monotonic(), 'physical_verified': False}
+                temporary = self.evidence/'network-closed.next'
+                temporary.write_text(json.dumps(ack))
+                os.replace(temporary, self.evidence/'network-closed.json')
+        if self.device_lease is not None and now-self.last_device_check > 1:
+            self.halt('device_monitor_lost')
+        with self.children_lock:  # a state is never seen without the deadline armed with it
+            state, deadline, pause_deadline = self.state, self.deadline, self.pause_deadline
+        if state in ('playing', 'paused'):
+            if now >= deadline:
+                self.halt('playback_cap_reached')
+            elif state == 'paused' and now >= pause_deadline:
+                self.halt('pause_expired')
+            elif now - self.last_observation > WATCHDOG:
+                self.halt('observation_watchdog')
+        if self.state == 'playing' and any(c.poll() is not None for c in self.children):
+            self.halt('owned_child_exited')
+        if self.state == 'measuring':
+            self.measurements.guard(now)  # its own deadline; MAX_PLAY is for music only
+        try:
+            # Dead-man for an unconfirmed hardware configuration trial (audio_config).
+            self.configurations.expire_trial()
+        except Exception:
+            pass  # already reverted in memory; a storage fault must not stop the guardian
+        return False
+
+    def policy_changed(self):
+        """Whether the device policy file no longer describes the wiring this worker loaded."""
+        if self.device_policy_path is None:
+            return False  # no device policy: FILE, scalar and standby modes
+        from .audio_device import policy_stale
+        return policy_stale(self.device_policy_path, self.device_policy, self.load_policy)
+
+    def refuse(self, code):
+        """Refuse a start with a specific reason that survives the caller's generic halt."""
+        self.halt(code)
+        self.startup_failed = code
+        raise PermissionError(code)
+
+    def refuse_without_guardian(self):
+        """Before a device is opened or a child started: nothing else enforces the deadlines and
+        the watchdog."""
+        if not self.guardian.is_alive():
+            self.refuse('guardian_fault')
+
+    def refuse_unreaped(self):
+        """No start beside a killed child that has not exited. The device lock alone does not
+        prevent it: a stuck capture child does not hold it."""
+        with self.children_lock:
+            stuck = any(child.poll() is None for child in self.stuck)
+            exiting = any(child.poll() is None for child in self.unreaped)
+        if stuck:
+            self.refuse('child_unreaped')
+        if exiting:  # another thread's halt is still waiting for it, normally for milliseconds
+            raise RuntimeError('previous audio children are still exiting')
+
+    def refuse_changed_policy(self):
+        """Before anything is compiled, opened or started: the saved configuration was accepted for
+        the loaded policy, and on another layout it could send bass to tweeters. Only a worker
+        restart, which resets that configuration, clears this."""
+        if self.policy_changed():
+            self.refuse('device_policy_changed')
 
     def start(self):
         self.startup_failed = None
@@ -258,6 +406,7 @@ class Worker:
         self.startup_failed = None
         if self.mode == 'standby':
             raise PermissionError('standby has no audio authority')
+        self.refuse_unreaped()
         if not self.network_valid():
             raise RuntimeError('network generation unavailable')
         with self.children_lock:
@@ -287,6 +436,7 @@ class Worker:
             from .audio_config import DEFAULT_PROTECTION, compile_graph
             protection = DEFAULT_PROTECTION  # FILE mode: no root policy, default protection
             if self.mode == 'hardware':
+                self.refuse_changed_policy()
                 # Re-read on every start. A present but unusable policy refuses playback:
                 # it must never silently drop an owner-set protective high-pass.
                 from .audio_tuning import load_tuning
@@ -311,6 +461,7 @@ class Worker:
             from .audio_device import DeviceLease, alsa_device, hardware_graph
             # Reject uncommissioned routes before acquiring or opening a device.
             graph = hardware_graph(graph, alsa_device(self.device_policy), self.outputs, policy=self.device_policy)
+            self.refuse_without_guardian()
             lease = DeviceLease()
             with self.children_lock:
                 if self.stop_generation != started_generation:
@@ -325,6 +476,7 @@ class Worker:
         capture_log = open(self.evidence / f'{self.generation}-{self.segment}.capture.stderr', 'ab', buffering=0)
         try:
             self.check_scalar(started_generation)
+            self.refuse_without_guardian()
             capture = subprocess.Popen([sys.executable, '-m', 'garage_audio.audio_child', 'capture'],
                 stdout=subprocess.PIPE, stderr=capture_log, env=child_env)
         finally:
@@ -334,8 +486,8 @@ class Worker:
                 if self.stop_generation == started_generation and self.scalar_valid_locked():
                     self.children.append(child)
                     return
-            child.kill()
-            child.wait(timeout=2)
+                self.unreaped.append(child)  # reported as owned until it has exited
+            self.reap([child])
             if child.stdout:
                 child.stdout.close()
             raise RuntimeError('child launch revoked')
@@ -434,11 +586,13 @@ class Worker:
         # What the public client checks the reported outputs against (audio_public._status).
         device = {} if self.device_policy is None else {
             'policy_outputs': list(self.outputs), 'policy_channels': self.channels}
-        return {**device, 'state': self.state, 'reason': self.reason, 'generation': self.generation,
+        return {**device, 'signal': self.signal_status(), 'state': self.state, 'reason': self.reason, 'generation': self.generation,
                 'observer_available': bool(observed), 'receiver_available': bool(receiver),
                 'readiness': readiness,
                 'device_mode': self.mode, 'device_open': self.device_lease is not None,
-                'owned_children': [c.pid for c in self.children if c.poll() is None],
+                # audio_public accepts at most 4. Cutting a longer list never makes it empty.
+                'owned_children': self.owned_pids()[:4],
+                'guardian_alive': self.guardian.is_alive(),
                 'segment': self.segment, 'receiver_volume': self.volume,
                 'headroom_db': configuration['headroom_db'], 'outputs': outputs, 'unused_outputs_zero': True,
                 'watchdog_seconds': WATCHDOG, 'deadline_remaining': max(0, self.deadline-time.monotonic()),
@@ -451,6 +605,17 @@ class Worker:
                 'qualification_terminal': self.scalar_terminal,
                 'qualification_seconds_remaining': max(0, 300-(time.monotonic()-self.scalar_started))
                     if self.scalar_started is not None else None}
+
+    def signal_status(self):
+        """The last level snapshot, or None once it is stale: never old values or zeros."""
+        snapshot = self.signal
+        if snapshot is None:
+            return None
+        age = max(0.0, time.monotonic() - snapshot['observed'])
+        if age >= SIGNAL_FRESH:
+            return None
+        return {'age_seconds': round(age, 3), 'clipped_samples': snapshot['clipped_samples'],
+                'peak_dbfs': list(snapshot['peak_dbfs']), 'rms_dbfs': list(snapshot['rms_dbfs'])}
 
     def scalar_valid_locked(self):
         """Latch before halt; every in-flight launch/adoption observes the SAME state lock."""
@@ -490,6 +655,7 @@ class Worker:
     def open_muted_device(self, lease, started_generation, observed=True):
         """``observed=False`` is the measurement launch: its authority is the root approval,
         not a receiver observation."""
+        self.refuse_changed_policy()  # rewritten after the start check? The DSP is still muted at -90
         from camilladsp import CamillaClient
         for _ in range(10):
             client = CamillaClient('127.0.0.1', 1234)
@@ -505,6 +671,7 @@ class Worker:
                 if not client.volume.main_mute() or client.volume.main_volume() != -90:
                     raise RuntimeError('hardware startup mute/-90 not verified')
                 self.clipped_start = client.status.clipped_samples()
+                self.signal = None  # an earlier Play's levels and clip count are not this one's
                 # Fixed unity master,400ms ramp; no source percent mapping or volume restoration.
                 client.volume.set_main_mute(False)
                 client.volume.set_main_volume(0)
@@ -525,8 +692,10 @@ class Worker:
             if lease is None:
                 continue
             client = CamillaClient('127.0.0.1', 1234)
+            source, clip = 'device', None
             try:
                 lease.verify()
+                source = 'dsp'
                 if self.state not in ('playing', 'measuring'):
                     if self.device_lease is lease:
                         self.last_device_check = time.monotonic()
@@ -536,16 +705,41 @@ class Worker:
                 if self.clipped_start is not None and clipped > self.clipped_start:
                     if self.device_lease is lease:
                         self.measurements.mark_clipped()  # reported by audio.measure.status
-                    raise RuntimeError('clipped sample guard violated')
+                        clip = {'observed': time.monotonic(), 'peak_dbfs': [], 'rms_dbfs': [],
+                                'clipped_samples': clipped - self.clipped_start}
+                    raise GuardViolation('output_clipped')
                 if client.volume.main_volume() > 0:
-                    raise RuntimeError('fixed ceiling guard violated')
+                    raise GuardViolation('dsp_volume_violation')
                 if self.device_lease is lease:
                     self.last_device_check = time.monotonic()
-            except Exception:
+                    self.read_signal(client, lease, clipped)  # last: every guard check is done
+            except Exception as error:
                 if self.device_lease is lease:
-                    self.halt('device_identity_or_dsp_guard_lost')
+                    self.halt(fault_reason(error, source))
+                    if clip and self.device_lease is None:
+                        self.signal = clip  # after the halt, which clears it: how much was clipped
             finally:
                 client.disconnect()
+
+    def read_signal(self, client, lease, clipped):
+        """Best-effort level snapshot for status(). It never raises, and no socket wait
+        in it exceeds SIGNAL_TIMEOUT, well inside the guardian's 1 s device-check window."""
+        now = time.monotonic()
+        if now - self.last_signal_read < SIGNAL_INTERVAL:
+            return
+        self.last_signal_read = now
+        try:
+            # The pinned client has no timeout of its own: without this one a silent DSP would
+            # hold up the monitor. A timed-out query drops the connection, so disconnect() is quick.
+            client._ws.settimeout(SIGNAL_TIMEOUT)
+            levels = client.levels.levels()  # one round trip for peak and RMS
+            snapshot = {'observed': now, 'clipped_samples': max(0, clipped - (self.clipped_start or 0)),
+                        'peak_dbfs': routed_levels(levels['playback_peak'], self.outputs),
+                        'rms_dbfs': routed_levels(levels['playback_rms'], self.outputs)}
+            if self.device_lease is lease:
+                self.signal = snapshot
+        except Exception:
+            pass  # the last snapshot goes stale by itself
 
     def event(self, value):
         received = time.monotonic()  # receipt time, not completion of a slow launch
@@ -671,6 +865,10 @@ class Worker:
                         result = self.configurations.execute(operation, value['arguments'])
                     elif role == 'public' and value.get('operation', '').startswith('audio.measure.'):
                         if set(value) != {'operation', 'arguments'}: raise ValueError('exact measurement frame required')
+                        if value['operation'] in MEASURE_STARTS:
+                            self.refuse_without_guardian()  # all before an approval is spent
+                            self.refuse_unreaped()
+                            self.refuse_changed_policy()
                         result = self.measurements.execute(value['operation'], value['arguments'])
                     elif role == 'public' and value in ({'operation': 'audio.stop'}, {'operation': 'audio.pause'}):
                         self.halt('public_silence_only')

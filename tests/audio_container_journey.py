@@ -141,7 +141,7 @@ def main():
         time.sleep(3.5)
         expired = event('heartbeat')  # readback without Stop/baseline masking the watchdog
         assert expired['state'] == 'off' and not expired['owned_children'], expired
-        assert expired['reason'] == 'watchdog_or_deadline', expired
+        assert expired['reason'] == 'observation_watchdog', expired
         event('baseline')
         assert len(list(EVIDENCE.glob('*.f32'))) == 3
         print('PASS reconnect_snapshotdeny_oldepochdeny_watchdog', flush=True)

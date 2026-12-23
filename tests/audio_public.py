@@ -79,6 +79,15 @@ class AdapterUnits(unittest.TestCase):
         result,_=self.invoke([json.dumps({'ok':True,'result':{**STATUS,'outputs':[1,2]}}).encode()+b'\n'])
         self.assertEqual(result['outputs'],[1,2])
 
+    def test_signal_snapshot_is_exact_or_absent(self):
+        good={'age_seconds':.1,'clipped_samples':0,'peak_dbfs':[-12.5,0],'rms_dbfs':[-200,-20]}
+        for signal in (None,good):
+            frame=json.dumps({'ok':True,'result':{**STATUS,'signal':signal}}).encode()+b'\n'
+            self.assertEqual(self.invoke([frame])[0]['signal'],signal)
+        for signal in ({**good,'private':1},{**good,'peak_dbfs':[1]},{**good,'rms_dbfs':[-1]*5},{**good,'clipped_samples':-1},'x'):
+            frame=json.dumps({'ok':True,'result':{**STATUS,'signal':signal}}).encode()+b'\n'
+            with self.subTest(signal=signal), self.assertRaises(audio_public.AudioFailure): self.invoke([frame])
+
     def test_hardware_output_maps_are_reviewed_layouts_only(self):
         policy={'device_mode':'hardware','policy_channels':12,'policy_outputs':[3,4,5]}
         for outputs in ([3,4],[3,4,5]):
