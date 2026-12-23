@@ -554,6 +554,15 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   saved trial with no previous configuration, which used to stop the worker at every start.
 - Integers beyond the floating-point range are refused like any other out-of-range value.
 
+### Fixed: ops MCP audit bounds resonant pass filters
+
+- The configuration audit now reports a second-order `Highpass` or `Lowpass` whose `q` is missing,
+  not a positive finite number, or gives a resonance above 6 dB (`q` above about 1.9). Before, any
+  `q` passed. `dsp_get_config` lists such a filter when it is already live.
+- `dsp_restore_backup` can no longer restore a backup with such a filter, even when the same filter
+  is already live. Build steeper crossovers as a `BiquadCombo`.
+- Changes to other filters still work beside one that is already live. Tested with fakes only.
+
 ### Breaking: ops MCP consent and the websocket path
 
 The approval records and trials below now apply only with `require_approval: true`; see "one MCP

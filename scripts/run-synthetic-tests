@@ -62,6 +62,7 @@ TESTS = (
     'speaker_identify.py',
     'dashboard_packaging.py',
     'ops_mcp_tools.py',
+    'ops_mcp_resonance_audit.py',
     'ops_mcp_config.py',
     'ops_mcp_safety.py',
     'schema_validator.py',

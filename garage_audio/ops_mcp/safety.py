@@ -43,6 +43,11 @@ DEFAULTS = {
 }
 VOLUME_MIN_DB = -100.0
 SHELF_SLOPE = (1.0, 12.0)
+# Highest corner resonance of a second-order pass filter, equal to HARD['max_boost_db']. Reached at
+# q of about 1.9. Fixed, not per policy: an ordinary fourth-order Butterworth section (q=1.31)
+# peaks at +3 dB and must stay valid under a tighter boost limit.
+RESONANCE_MAX_DB = 6.0
+RESONANCE_TOLERANCE_DB = 0.05
 SPEED_OF_SOUND_M_S = 343.0
 INTEGER_KEYS = {'max_filters_per_channel', 'ma_volume_max'}
 
@@ -180,6 +185,7 @@ def delay_ms(parameters, samplerate):
 GAIN_BIQUADS = ('Peaking', 'Highshelf', 'Lowshelf', 'HighshelfFO', 'LowshelfFO')
 GAINLESS_BIQUADS = ('Highpass', 'Lowpass', 'HighpassFO', 'LowpassFO', 'Notch', 'Bandpass', 'Allpass', 'AllpassFO')
 Q_BIQUADS = ('Peaking', 'Notch', 'Bandpass', 'Allpass')
+RESONANT_BIQUADS = ('Highpass', 'Lowpass')  # second-order pass filters: a high q peaks at the corner
 SHELVES = ('Highshelf', 'Lowshelf')  # second-order shelves: q or slope (SHELF_SLOPE, dB/octave)
 CROSSOVER_COMBOS = ('ButterworthHighpass', 'ButterworthLowpass', 'LinkwitzRileyHighpass', 'LinkwitzRileyLowpass')
 LEVEL_NEUTRAL_TYPES = ('Dither', 'Limiter')  # never raise level
@@ -200,6 +206,14 @@ def gain_db(value, scale='dB'):
     if scale == 'linear':
         return 20.0 * math.log10(abs(value)) if value else -math.inf
     return None
+
+
+def resonance_db(q):
+    """Peak level in dB of a second-order high-pass or low-pass with a positive finite ``q``."""
+    if q <= math.sqrt(0.5):
+        return 0.0
+    ratio = 0.5 / q  # squaring this instead of q cannot overflow
+    return 20.0 * (math.log10(q) - 0.5 * math.log10(1.0 - ratio * ratio))
 
 
 def audit_filter(policy, name, definition, samplerate):
@@ -228,6 +242,19 @@ def audit_filter(policy, name, definition, samplerate):
             outside('gain', params.get('gain'), policy.min_gain_db, policy.max_boost_db)
         if subtype in Q_BIQUADS and 'q' in params:
             outside('q', params['q'], policy.q_min, policy.q_max)
+        if subtype in RESONANT_BIQUADS:
+            q = params.get('q')
+            if type(q) is int:
+                try:
+                    float(q)
+                except OverflowError:  # an integer beyond the float range
+                    q = math.inf
+            if not _finite(q) or q <= 0:
+                problems.append(f'{name}: q={q!r} is not a positive finite number')
+            else:
+                peak = resonance_db(q)
+                if peak > RESONANCE_MAX_DB + RESONANCE_TOLERANCE_DB:
+                    problems.append(f'{name}: q={q} gives a +{peak:.1f} dB resonance, above {RESONANCE_MAX_DB} dB')
         if subtype in SHELVES:
             # A second-order shelf takes either q or slope (dB/octave); a high q overshoots
             # beyond the stated gain, so both are range-checked and one must be present.
