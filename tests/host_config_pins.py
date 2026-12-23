@@ -163,6 +163,136 @@ class MaEnrollmentModeTests(unittest.TestCase):
                     check(config)
 
 
+class CarrierNetworkTests(unittest.TestCase):
+    def test_optional_and_dhcp_by_default(self):
+        config = boot_config()
+        self.assertIn('carrier_network', hc.OPTIONAL_BOOT_KEYS)
+        self.assertNotIn('carrier_network', config)
+        self.assertIs(audio_boot.validate_config(config), config)
+        self.assertEqual(hc.carrier_network(config), {'mode': 'dhcp', 'hostname': 'garage-audio'})
+
+    def test_valid(self):
+        for value, hostname in (({'mode': 'dhcp'}, 'garage-audio'),
+                                *(({'mode': 'dhcp', 'hostname': h}, h)
+                                  for h in ('garage-audio', 'a', '7', 'a--b', 'x' * 63))):
+            config = boot_config(carrier_network=value)
+            with self.subTest(value=value):
+                self.assertIs(audio_boot.validate_config(config), config)
+                self.assertEqual(hc.carrier_network(config), {'mode': 'dhcp', 'hostname': hostname})
+        self.assertNotIn('hostname', hc.validate_carrier_network({'mode': 'dhcp'}))
+
+    def test_invalid_without_echo(self):
+        hostnames = NOT_STRINGS + ['', '-lead', 'trail-', 'x' * 64, 'Upper', 'two.labels', 'under_score',
+                                                'sp ace', 'newline\n', '<HOSTNAME>', 'caf\u00e9']
+        bad = [v for v in NOT_STRINGS if v != {}] + [
+            {}, 'dhcp', 'disabled', {'hostname': 'garage-audio'}, {'mode': 'DHCP'}, {'mode': 'bridge'},
+            {'mode': None}, {'mode': ['dhcp']}, {'mode': 'dhcp', 'address': '192.168.1.10/24'},
+            *({'mode': 'dhcp', 'hostname': h} for h in hostnames)]
+        for value in bad:
+            config = boot_config(carrier_network=value)
+            for check in (audio_boot.validate_config, hc.boot_pins, hc.carrier_network):
+                with self.subTest(value=value, check=check.__name__), \
+                        self.assertRaisesRegex(ValueError, '^carrier_network: ') as caught:
+                    check(config)
+            for item in value.values() if isinstance(value, dict) else ():
+                if isinstance(item, str) and len(item) > 3 and item not in ('dhcp', 'DHCP', 'garage-audio'):
+                    self.assertNotIn(item, str(caught.exception))
+
+    CHECKS = (audio_boot.validate_config, hc.boot_pins, hc.carrier_network)
+
+    def test_static_valid(self):
+        for address, gateway in (('10.0.0.10/24', '10.0.0.1'), ('172.16.0.10/24', '172.16.0.1'),
+                                 ('172.31.255.10/24', '172.31.255.1'), ('192.168.1.10/24', '192.168.1.1'),
+                                 # /16 and /30 are the limits; both host addresses of a /30 are usable.
+                                 ('10.0.0.10/16', '10.0.255.254'), ('192.168.1.10/16', '192.168.200.1'),
+                                 ('192.168.1.9/30', '192.168.1.10'), ('192.168.1.10/30', '192.168.1.9'),
+                                 # .0 and .255 are ordinary hosts inside a wider subnet
+                                 ('10.0.1.0/16', '10.0.0.255')):
+            for value in ({'mode': 'static', 'address': address},
+                          {'mode': 'static', 'address': address, 'gateway': gateway}):
+                config = boot_config(carrier_network=value)
+                with self.subTest(value=value):
+                    self.assertIs(audio_boot.validate_config(config), config)
+                    self.assertEqual(hc.carrier_network(config), value)  # no DHCP hostname added
+                    # Carrier.start validates what the boot owner already validated.
+                    self.assertEqual(hc.carrier_network({'carrier_network': hc.carrier_network(config)}), value)
+
+    def refused(self, value):
+        config = boot_config(carrier_network=value)
+        for check in self.CHECKS:
+            with self.subTest(value=value, check=check.__name__), \
+                    self.assertRaisesRegex(ValueError, '^carrier_network: ') as caught:
+                check(config)
+            for key, item in value.items():
+                for text in (item.strip(), item.strip().split('/')[0]) if isinstance(item, str) else ():
+                    if key != 'mode' and len(text) > 3:
+                        self.assertNotIn(text, str(caught.exception))
+
+    def test_static_address_invalid_without_echo(self):
+        self.refused({'mode': 'static'})
+        self.refused({'mode': 'static', 'gateway': '192.168.1.1'})
+        for address in NOT_STRINGS + [
+                '', '/', '/24', '192.168.1.10', '192.168.1.10/', '192.168.1.10/24/24', '192.168.1.10/255.255.255.0',
+                # not RFC 1918: just outside each range, loopback, link-local, CGNAT, multicast, documentation
+                '9.255.255.10/24', '11.0.0.10/24', '172.15.0.10/24', '172.32.0.10/24', '192.167.1.10/24',
+                '192.169.1.10/24', '127.0.0.10/24', '169.254.1.10/24', '100.64.0.10/24', '224.0.0.10/24',
+                '192.0.2.10/24', '0.0.0.0/24',
+                # prefix length
+                '10.0.0.10/0', '10.0.0.10/8', '10.0.0.10/15', '192.168.1.10/31', '192.168.1.10/32',
+                '192.168.1.10/33', '192.168.1.10/024', '192.168.1.10/+24', '192.168.1.10/-24',
+                # network and broadcast addresses
+                '192.168.1.0/24', '192.168.1.255/24', '10.0.0.0/16', '10.0.255.255/16', '192.168.1.8/30',
+                '192.168.1.11/30',
+                # not canonical
+                ' 192.168.1.10/24', '192.168.1.10/24 ', '192.168.1.10/24\n', '192.168.1.10 /24', '192.168.1.10/ 24',
+                '192.168.001.10/24', '192.168.1.010/24', '192.168.1/24', '192.168.1.10.1/24', '192.168.1.256/24',
+                '192.168.1.\u0661/24', '3232235786/24', '0xc0.168.1.10/24', 'fd00::10/24', 'host.lan/24']:
+            self.refused({'mode': 'static', 'address': address})
+
+    def test_static_gateway_invalid_without_echo(self):
+        for gateway in NOT_STRINGS + ['', ' ', '192.168.2.1', '10.0.0.1',  # outside the subnet
+                                      '192.168.1.10', '192.168.1.0', '192.168.1.255',  # itself, network, broadcast
+                                      '192.168.1.1/24', '192.168.1.01', ' 192.168.1.1', '192.168.1.1\n',
+                                      '192.168.1', '192.168.1.256', 'fe80::1', 'router.lan']:
+            self.refused({'mode': 'static', 'address': '192.168.1.10/24', 'gateway': gateway})
+
+    def test_static_unknown_keys(self):
+        for extra in ({'hostname': 'garage-audio'}, {'dns': '192.168.1.1'}, {'netmask': '255.255.255.0'}):
+            self.refused({'mode': 'static', 'address': '192.168.1.10/24', **extra})
+
+
+class NotifyHookTests(unittest.TestCase):
+    VALID = {'path': '/usr/local/libexec/garage-audio-notify', 'sha256': 'a' * 64}
+
+    def test_optional_and_disabled_by_default(self):
+        self.assertIn('notify_hook', hc.OPTIONAL_BOOT_KEYS)
+        for config in (boot_config(), boot_config(notify_hook='disabled')):
+            self.assertIs(audio_boot.validate_config(config), config)
+            self.assertIsNone(hc.notify_hook(config))
+
+    def test_valid(self):
+        config = boot_config(notify_hook=dict(self.VALID))
+        self.assertIs(audio_boot.validate_config(config), config)
+        self.assertEqual(hc.notify_hook(config), self.VALID)
+
+    def test_invalid_without_echo(self):
+        bad = NOT_STRINGS + ['', 'enabled', 'Disabled', 'disabled\n', self.VALID['path'],
+                             {'path': self.VALID['path']}, {'sha256': 'a' * 64}, dict(self.VALID, extra=1)]
+        bad += [dict(self.VALID, path=v) for v in NOT_STRINGS + ['', '/', 'relative/hook', '/srv/../hook',
+                                                                 '/srv/hook/', '/srv/ho ok', '/srv/<hook>']]
+        bad += [dict(self.VALID, sha256=v) for v in NOT_STRINGS + ['', 'a' * 63, 'a' * 65, 'A' * 64, 'g' * 64,
+                                                                   'a' * 64 + '\n', 'sha256:' + 'a' * 64]]
+        for value in bad:
+            config = boot_config(notify_hook=value)
+            for check in (audio_boot.validate_config, hc.boot_pins, hc.notify_hook):
+                with self.subTest(value=value, check=check.__name__), \
+                        self.assertRaisesRegex(ValueError, r'^notify_hook(\.path|\.sha256)?: ') as caught:
+                    check(config)
+            for item in value.values() if isinstance(value, dict) else (value,):
+                if isinstance(item, str) and len(item) > 3 and item != 'Disabled':
+                    self.assertNotIn(item, str(caught.exception))
+
+
 class PathTests(unittest.TestCase):
     def test_valid_and_derived(self):
         self.assertEqual(hc.derived_paths(INSTALL), {
@@ -332,6 +462,11 @@ class BootConfigTests(unittest.TestCase):
         example = json.loads((ROOT / 'config/audio-boot.example.json').read_text())
         self.assertEqual(set(example), hc.BOOT_KEYS | hc.OPTIONAL_BOOT_KEYS)
         self.assertEqual(example['ma_enrollment'], 'disabled')
+        self.assertEqual(hc.carrier_network(example), {'mode': 'dhcp', 'hostname': 'garage-audio'})
+        self.assertIsNone(hc.notify_hook(example))
+        # Only the placeholders are rejected: with real pins the example's own optional keys pass.
+        config = boot_config(**{key: example[key] for key in hc.OPTIONAL_BOOT_KEYS})
+        self.assertIs(audio_boot.validate_config(config), config)
         with self.assertRaises(ValueError):
             audio_boot.validate_config(example)
 

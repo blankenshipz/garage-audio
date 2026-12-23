@@ -16,6 +16,8 @@
   "carrier_mac": "<CARRIER_MAC>",
   "carrier_image": "sha256:<carrier-image-id>",
   "ma_enrollment": "disabled",
+  "carrier_network": {"mode": "dhcp", "hostname": "garage-audio"},
+  "notify_hook": "disabled",
   "receiver_binary_sha256": "<sha256-of-the-soloist-receiver-binary>",
   "images": {
     "audio-device": "sha256:<audio-image-id>",

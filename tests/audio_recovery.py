@@ -105,9 +105,10 @@ class Lifecycle(unittest.TestCase):
    def __init__(self,receipt):
     receipt.mkdir();(receipt/'authority').mkdir();self.receipt=receipt;self.registry=receipt/'registry.json';self.generation='g';self.inode=1;self.address='192.0.2.1';self.dependents=[];self.id='carrier';self.worker_ack=None;self.guard=SimpleNamespace(poll=lambda:None);self.health=0
    def await_guard_verdict(self,*_):return True
-   def start(self,hook,link,image=None):
+   def start(self,hook,link,image=None,network=None):
     events.append('carrier-start')
     if (link,image)!=(LINK,IMAGE):raise AssertionError('configured link and image required')
+    if network!={'mode':'dhcp','hostname':'garage-audio'}:raise AssertionError('configured carrier network required')
     if start_error:raise start_error
    def healthy(self):
     self.health+=1
@@ -260,7 +261,7 @@ class DriverTimeoutLifecycle(unittest.TestCase):
     receipt.mkdir();(receipt/'authority').mkdir();self.receipt=receipt;self.registry=receipt/'registry.json';self.generation='g';self.inode=1;self.address='192.0.2.1';self.dependents=[];self.id='carrier';self.worker_ack=None
     self.guard=Guard();self.closed=False;self.stall_pending=threading.Event();self.watcher_failed=threading.Event();seen['carrier']=self
    def await_guard_verdict(self,*_):return True
-   def start(self,hook,link,image=None):events.append('carrier-start')
+   def start(self,hook,link,image=None,network=None):events.append('carrier-start')
    def healthy(self):pass
    def start_registered(self,role,**_):events.append('start:'+role);self.dependents.append(role)
    def management(self,*_):pass
@@ -574,7 +575,7 @@ class DhcpCarrierDiscard(unittest.TestCase):
     if isinstance(listed,Exception):raise listed
     return listed
    return ''
-  def revoke(record,reason):
+  def revoke(record,reason,**_):
    events.append('revoked:'+reason)
    return {'containers_stopped':{x:stopped for x in [*record['dependents'],record['carrier']]}}
   with patch.object(network,'docker',side_effect=docker),patch.object(network,'revoke',side_effect=revoke):
@@ -592,7 +593,7 @@ class DhcpCarrierDiscard(unittest.TestCase):
     self.assertEqual((events,error,c.id),(['revoked:operator_stop'],None,'carrier-id'))
  def test_kept_and_cleanup_fails_when_the_stop_is_unproved(self):
   c,events,error=self.close(stopped=False)
-  self.assertIn('cleanup incomplete',str(error));self.assertEqual((events,c.id),(['revoked:operator_stop'],'carrier-id'))
+  self.assertIn('cleanup incomplete',str(error));self.assertEqual((events,c.id),(['revoked:operator_stop']*len(network.CLOSE_TIMEOUTS),'carrier-id'))
  def test_failed_removal_keeps_the_id_unless_the_container_is_gone(self):
   timeout=subprocess.TimeoutExpired('docker',15)
   for listed,expected in (('carrier-id\n','carrier-id'),('',None),(timeout,'carrier-id')):
@@ -696,7 +697,7 @@ class DhcpLeaseLifecycle(unittest.TestCase):
     receipt.mkdir();(receipt/'authority').mkdir();self.receipt=receipt;self.registry=receipt/'registry.json';self.generation='g';self.inode=1;self.address='192.0.2.1';self.dependents=[];self.id='carrier';self.worker_ack=None
     self.guard=None;self.closed=False;self.watcher_failed=threading.Event();self.step=plan.pop(0);seen['carriers'].append(self)
    def await_guard_verdict(self,*_):return True
-   def start(self,hook,link,image=None):
+   def start(self,hook,link,image=None,**_):
     events.append('carrier-start')
     if isinstance(self.step,Exception):raise self.step
     if self.step=='dhcp':raise network.DhcpUnavailable('DHCP helper exited')
@@ -821,12 +822,13 @@ class DhcpLeaseLifecycle(unittest.TestCase):
   events,seen=self.wired(plan,operator_stop=lambda:handlers[signal.SIGTERM](signal.SIGTERM,None))
   state=self.root/'state'
   class Clocked(recovery.Supervisor):
-   def __init__(self,root,stop):
-    super().__init__(root,SimpleNamespace(is_set=stop.is_set,wait=lambda delay:delays.append(delay) or stop.is_set()),lambda:0)
+   def __init__(self,root,stop,notify=None):
+    super().__init__(root,SimpleNamespace(is_set=stop.is_set,wait=lambda delay:delays.append(delay) or stop.is_set()),lambda:0,notify=notify)
   real=lifecycle.pathlib.Path
   patch.object(lifecycle,'pathlib',SimpleNamespace(Path=lambda value:state if value=='/var/lib/garage-audio-network' else real(value))).start()
   for name,value in [('Supervisor',Clocked),('load_config',lambda:self.config),('owner_lock',lambda:os.open(os.devnull,os.O_RDONLY))]:
    patch.object(lifecycle,name,value).start()
+  patch.object(lifecycle.host_config,'read_boot_config',return_value={}).start()
   patch.object(lifecycle.os,'geteuid',return_value=0).start()
   patch.object(lifecycle.signal,'signal',side_effect=lambda sig,handler:handlers.__setitem__(sig,handler)).start()
   try:lifecycle.main();code=None

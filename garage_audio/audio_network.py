@@ -16,7 +16,7 @@ import uuid
 import threading
 import fcntl
 import stat
-from .host_config import validate_carrier_image, validate_interface, validate_mac
+from .host_config import carrier_network, validate_carrier_image, validate_interface, validate_mac
 
 
 def docker(*args, timeout=4):
@@ -64,6 +64,16 @@ GUARD_VERDICT_WAIT = GUARD_TERMINATE_WAIT + GUARD_KILL_WAIT + GUARD_VERDICT_MARG
 # How long the driver waits for a guard that classified a lease failure to finish its own
 # revocation and exit, before teardown (which would otherwise signal it mid-revoke).
 LEASE_GUARD_EXIT_WAIT = 30
+# Carrier.close(): (docker stop, docker inspect) timeouts of each try to stop the generation. A
+# retry starts, and its Docker calls run, only within the total budget, counted from the start of
+# close(); that keeps the retries inside the unit's TimeoutStopSec. The first try is not cut
+# short: every owned container always gets one bounded stop.
+CLOSE_TIMEOUTS = ((5, 4), (10, 8), (15, 12))
+CLOSE_BUDGET = 25
+# Tries of the deliberate stop that left a container unproved (see revoke).
+STOP_FAILURES_LOG = 'operator-stop-failures.jsonl'
+# "Lease" of a static address: ten years, so that expiry never applies to it.
+STATIC_LEASE_SECONDS = 315360000
 
 
 class LeaseFailure(RuntimeError):
@@ -152,8 +162,27 @@ def birth(pid):
     return fields[19]
 
 
-def revoke(record, reason):
-    revoked_at = time.monotonic()
+def append_line(path, line):
+    with path.open('a') as out:
+        out.write(line+'\n')
+
+
+def revoke(record, reason, stop_timeout=5, inspect_timeout=4, *, revoked_at=None, deadline=None):
+    """Withdraw authority and stop every owned container, worker first; returns the receipt.
+
+    A retry passes revoked_at, the time of the first try: a worker stopped by that try cannot
+    acknowledge again, and its acknowledgement since then is still valid. It also passes the
+    monotonic deadline that bounds this try as a whole."""
+    revoked_at = time.monotonic() if revoked_at is None else revoked_at
+    operator_stop = reason == 'operator_stop'
+
+    def within(limit):
+        if deadline is None:
+            return limit
+        remaining = deadline-time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired('docker', limit)
+        return min(limit, remaining)
     root = Path(record['receipt'])
     atomic(root/'authority/revoked.json', {'generation': record['generation'], 'reason': reason}, mode=0o444)
     software_closed = None
@@ -168,6 +197,8 @@ def revoke(record, reason):
                     break
             except (OSError, ValueError, KeyError):
                 pass
+            if deadline is not None and time.monotonic()+.05 > deadline:
+                break
             time.sleep(.05)
     stopped = {}
     for identity in record['dependents'] + [record['carrier']]:
@@ -181,20 +212,25 @@ def revoke(record, reason):
                 except (ProcessLookupError, FileNotFoundError):
                     pass
         try:
-            value = json.loads(docker('inspect', identity))[0]
+            value = json.loads(docker('inspect', identity, timeout=within(inspect_timeout)))[0]
             if value['Id'] != identity or value['Config']['Labels'].get('garage.audio.generation') != record['generation']:
                 raise RuntimeError('owned container identity mismatch')
-            subprocess.run(['docker', 'stop', '-t', '0', identity], check=True, timeout=5,
+            subprocess.run(['docker', 'stop', '-t', '0', identity], check=True, timeout=within(stop_timeout),
                            stdout=subprocess.DEVNULL)
-            stopped[identity] = not json.loads(docker('inspect', identity))[0]['State']['Running']
+            stopped[identity] = not json.loads(
+                docker('inspect', identity, timeout=within(inspect_timeout)))[0]['State']['Running']
         except Exception as error:
             reason += '; stop-error:'+type(error).__name__
             stopped[identity] = False
     value = json.dumps({'reason': reason, 'time': time.monotonic(), 'generation': record['generation'],
                         'software_children_closed': software_closed, 'containers_stopped': stopped,
                         'physical_silence_verified': False})
-    with (root/'revocations.jsonl').open('a') as out:
-        out.write(value+'\n')
+    # Carrier.close() retries a deliberate stop that left a container unproved. Such a try is kept
+    # in its own log: audio_recovery.verify_closed refuses any stop error in revocations.jsonl,
+    # which would void the proof of the try that then succeeds. If none does, close() adds the
+    # failure to revocations.jsonl. Every other caller's stop errors go there directly.
+    unproved = operator_stop and not all(stopped.values())
+    append_line(root/(STOP_FAILURES_LOG if unproved else 'revocations.jsonl'), value)
     (root/'guard-revoked.json').write_text(value)
     return json.loads(value)
 
@@ -207,7 +243,9 @@ def guard_main(registry):
     while True:
         try:
             record = json.loads(registry.read_text())
-            for item in ('owner', 'dhcp'):
+            # Only an explicitly static record has no DHCP client. Any other record without one
+            # fails here (KeyError) and is revoked as terminal.
+            for item in ('owner',) if record.get('mode') == 'static' else ('owner', 'dhcp'):
                 if birth(record[item]['pid']) != record[item]['birth']:
                     raise RuntimeError(item+'_lost')
             if record.get('receiver') and birth(record['receiver']['pid'])!=record['receiver']['birth']:
@@ -293,6 +331,7 @@ def atomic(path, value, mode=0o600):
 
 class Carrier:
     image = None  # set by __init__/start(); there is no built-in image
+    mode = 'dhcp'  # carrier_network mode, set by start()
     dhcp_unavailable = False  # set when start() found no lease; close() then removes the carrier
 
     def __init__(self, receipt, image=None):
@@ -380,13 +419,16 @@ class Carrier:
             '--entrypoint', entry[0], *volumes, *extra, image, *entry[1:]).strip()
         return identity
 
-    def start(self, hook, link, image=None):
-        """link: (parent_interface, carrier_mac), image: carrier_image; both from the root boot
-        configuration."""
-        # Validated before any container, namespace or link exists; no default, no discovery.
+    def start(self, hook, link, image=None, network=None):
+        """link: (parent_interface, carrier_mac), image: carrier_image, network: carrier_network
+        (None: DHCP with the default hostname); all from the root boot configuration."""
+        # Validated before any container, namespace or link exists; no discovery, and no default
+        # except for network.
         parent, mac = link
         self.parent, self.mac = validate_interface(parent), validate_mac(mac)
         self.image = validate_carrier_image(self.resolve_image(image))
+        network = carrier_network({} if network is None else {'carrier_network': network})
+        self.mode = network['mode']
         hook=Path(hook).resolve()
         if not hook.is_file() or not os.access(hook,os.X_OK):
             raise PermissionError('executable immutable DHCP hook required before namespace creation')
@@ -454,10 +496,45 @@ class Carrier:
             stdout=(self.receipt/'dhcp-packets.txt').open('w'),
             stderr=(self.receipt/'capture.stderr').open('w'))
         time.sleep(.2)
+        lease = self.static_lease(network) if self.mode == 'static' else self.dhcp_lease(hook, network)
+        self.address = str(ipaddress.IPv4Address(lease['ip']))
+        subnet = ipaddress.IPv4Network('0.0.0.0/'+lease['mask']).prefixlen
+        self.ns('ip', 'addr', 'add', self.address+'/'+str(subnet), 'dev', 'ga-lan')
+        if lease['gateway'] is not None:  # a LAN without a router is served on its own subnet only
+            self.ns('ip', 'route', 'add', 'default', 'via', str(ipaddress.IPv4Address(lease['gateway'])), 'dev', 'ga-lan')
+        # MA's supported stream URL uses the sole LAN address even for its own transport.
+        # Admit ONLY that fixed MA stream service on local input, not receiver WS aliases.
+        self.ns('nft', 'add', 'element', 'inet', 'garage_audio', 'local_address', '{', self.address, '}')
+        self.write_registry()
+        self.guard = subprocess.Popen([sys.executable, '-m', 'garage_audio.audio_network', '--guard', str(self.registry)],
+            stderr=(self.receipt/'guard.stderr').open('w'), pass_fds=(self.lock,))
+        threading.Thread(target=self.watch_guard, daemon=True).start()
+        return self
+
+    def static_lease(self, network):
+        """Probe the configured address for another owner, then record it as a lease that lasts."""
+        self.client = None
+        interface = ipaddress.IPv4Interface(network['address'])
+        if 'arping' in run('busybox', '--list').split():
+            try:
+                self.ns('busybox', 'arping', '-D', '-q', '-c', '2', '-w', '3', '-I', 'ga-lan', str(interface.ip))
+            except subprocess.CalledProcessError:
+                raise RuntimeError('static carrier address already in use on the LAN') from None
+        else:
+            atomic(self.receipt/'arping-skipped.json',
+                   {'reason': 'busybox has no arping applet', 'duplicate_address_checked': False})
+        lease = {'event': 'bound', 'ip': str(interface.ip), 'mask': str(interface.netmask),
+                 'gateway': network.get('gateway'), 'seconds': STATIC_LEASE_SECONDS,
+                 'received': time.monotonic(), 'static': True}
+        atomic(self.receipt/'lease.json', lease)
+        return lease
+
+    def dhcp_lease(self, hook, network):
+        """Start the DHCP client and wait, bounded, for its first lease."""
         env = dict(os.environ, GARAGE_LEASE_RECEIPT=str(self.receipt))
         self.client = subprocess.Popen(['nsenter', '-t', str(self.pid), '-n', 'busybox',
             'udhcpc', '-f', '-n', '-R', '-a', '-i', 'ga-lan', '-t', '3', '-T', '4',
-            '-s', str(Path(hook).resolve()), '-x', 'hostname:'+self.name], env=env,
+            '-s', str(Path(hook).resolve()), '-x', 'hostname:'+network['hostname']], env=env,
             stdout=(self.receipt/'dhcp.stdout').open('w'), stderr=(self.receipt/'dhcp.stderr').open('w'))
         for _ in range(80):
             if self.client.poll() is not None:
@@ -467,23 +544,10 @@ class Carrier:
             if path.exists():
                 lease = json.loads(path.read_text())
                 if lease['event'] == 'bound':
-                    break
+                    return lease
             time.sleep(.2)
-        else:
-            self.dhcp_unavailable = True
-            raise DhcpUnavailable('bounded DHCP admission timed out')
-        self.address = str(ipaddress.IPv4Address(lease['ip']))
-        subnet = ipaddress.IPv4Network('0.0.0.0/'+lease['mask']).prefixlen
-        self.ns('ip', 'addr', 'add', self.address+'/'+str(subnet), 'dev', 'ga-lan')
-        self.ns('ip', 'route', 'add', 'default', 'via', str(ipaddress.IPv4Address(lease['gateway'])), 'dev', 'ga-lan')
-        # MA's supported stream URL uses the sole LAN address even for its own transport.
-        # Admit ONLY that fixed MA stream service on local input, not receiver WS aliases.
-        self.ns('nft', 'add', 'element', 'inet', 'garage_audio', 'local_address', '{', self.address, '}')
-        self.write_registry()
-        self.guard = subprocess.Popen([sys.executable, '-m', 'garage_audio.audio_network', '--guard', str(self.registry)],
-            stderr=(self.receipt/'guard.stderr').open('w'), pass_fds=(self.lock,))
-        threading.Thread(target=self.watch_guard, daemon=True).start()
-        return self
+        self.dhcp_unavailable = True
+        raise DhcpUnavailable('bounded DHCP admission timed out')
 
     def watch_guard(self):
         """Owner-side watcher: cheap poll of the guard process and its heartbeat.
@@ -632,7 +696,9 @@ class Carrier:
             'inode': self.inode, 'address': self.address, 'receipt': str(self.receipt),
             'owner': {'pid': os.getpid(), 'birth': birth(os.getpid())},
             'capture': {'pid': self.capture.pid, 'birth': birth(self.capture.pid)},
-            'dhcp': {'pid': self.client.pid, 'birth': birth(self.client.pid)}}
+            'mode': self.mode}
+        if self.client is not None:
+            self.record['dhcp'] = {'pid': self.client.pid, 'birth': birth(self.client.pid)}
         self.record['worker_ack'] = self.worker_ack
         self.record['dependent_processes'] = self.dependent_processes
         self.record['receiver'] = getattr(self,'receiver_process',None)
@@ -789,6 +855,7 @@ class Carrier:
     def close(self):
         if getattr(self, '_cleanup_complete', False):
             return
+        deadline = time.monotonic()+CLOSE_BUDGET
         # Stop the independent watchdog, but allow another close to retry failed
         # cleanup. No helper failure may skip revocation of the owned generation.
         self.closed = True
@@ -817,14 +884,35 @@ class Carrier:
         if self.id:
             record = getattr(self, 'record', {'generation': self.generation, 'carrier': self.id,
                 'dependents': self.dependents, 'receipt': str(self.receipt)})
-            def close_generation():
-                result = revoke(record, 'operator_stop')
+            def prove_stopped(result):
                 stopped = result['containers_stopped']
                 if (set(stopped) != set(record['dependents']+[record['carrier']])
                         or any(value is not True for value in stopped.values())
                         or (record.get('worker_ack') and result['software_children_closed'] is not True)):
                     raise RuntimeError('owned generation cleanup incomplete')
-            attempt(close_generation)
+            def close_with_retries():
+                begun = time.monotonic()
+                result = failure = None
+                # The first try uses the defaults of revoke(), which are CLOSE_TIMEOUTS[0].
+                for options in ({}, *({'stop_timeout': stop, 'inspect_timeout': inspect, 'revoked_at': begun,
+                                       'deadline': deadline} for stop, inspect in CLOSE_TIMEOUTS[1:])):
+                    if options and time.monotonic() >= deadline:
+                        break
+                    retry = True
+                    try:
+                        result = revoke(record, 'operator_stop', **options)
+                        # Longer Docker timeouts help only a container that is not proved stopped, not
+                        # e.g. a stopped worker that never acknowledged.
+                        retry = any(value is not True for value in result['containers_stopped'].values())
+                        return prove_stopped(result)
+                    except Exception as error:
+                        failure = error
+                    if not retry:
+                        break
+                errors.append(failure)
+                if retry and result:  # see revoke(): the failure belongs in the main log after all
+                    append_line(Path(record['receipt'])/'revocations.jsonl', json.dumps(result))
+            attempt(close_with_retries)
         def close_peer():
             if self.peer:
                 links = json.loads(run('ip', '-j', 'link'))
