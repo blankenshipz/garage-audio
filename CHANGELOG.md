@@ -191,8 +191,8 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   is off until one is configured. See [the on-platform agent](docs/agent-sdk.md).
 - Replies stream with live tool activity (`POST /api/chat/stream`), conversations keep their
   history across turns and restarts, and a run can be cancelled. `agent_ask` runs the same agent.
-- The disabled OpenAI Agents SDK scaffold is gone. `openai-agents` is still in the requirements
-  but nothing imports it.
+- The disabled OpenAI Agents SDK scaffold is gone, and the unused `openai-agents` dependency was
+  removed from the requirements (PR #24).
 - `agent.session.list` no longer includes the messages; read one with `agent.session.get`.
 - Tested with scripted loopback providers only, not with a real model.
 - `garage-audio doctor` checks the agent provider configuration. It never reads a key file and
@@ -520,6 +520,8 @@ server with direct control" above.
 - The owner's count of three retries resets after a generation has stayed ready for 6 hours.
   It used to last for the whole owner invocation.
 - The version is defined once, in `garage_audio/_version.py`; `pyproject.toml` reads it.
+- The sdist now includes `skills/`, and there are issue forms for feature requests and for
+  install or hardware reports (PR #24).
 
 ### Known issues
 

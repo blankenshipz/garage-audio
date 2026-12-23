@@ -291,7 +291,8 @@ Copy this into the description, or use the template that GitHub fills in.
 
 ## Reporting bugs and asking questions
 
-Use an issue template. For anything involving the running stack, the
+Use an issue template: bug report, feature request, or install or hardware report. For
+anything involving the running stack, the
 [troubleshooting guide](docs/guides/troubleshooting.md#what-to-put-in-a-bug-report) lists
 what to collect and what to redact. Unanswered design questions that block larger changes
 are listed in the [documentation index](docs/README.md#open-questions).

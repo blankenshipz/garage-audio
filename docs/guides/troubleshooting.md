@@ -866,7 +866,7 @@ Music Assistant enrollment flow is described in [ma-enrollment.md](../ma-enrollm
 
 ## What to put in a bug report
 
-Use the issue template. Start with a support bundle, on the audio host:
+Use the bug report template. Start with a support bundle, on the audio host:
 
 ```sh
 garage-audio support-bundle          # setup checks, status and the last recorded state

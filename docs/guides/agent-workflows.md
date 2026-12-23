@@ -106,7 +106,7 @@ server; see [the on-platform agent](../agent-sdk.md). An external MCP client wor
 
 Agent instructions for the MCP server live in
 [`skills/garage-audio/SKILL.md`](../../skills/garage-audio/SKILL.md). Running
-`sh scripts/install-agent-skill` symlinks every directory under `skills/` into
+`sh scripts/install-agent-skill` symlinks every directory under `skills/` that has a `SKILL.md` into
 `~/.claude/skills` and `~/.config/opencode/skills` on the machine you run it on. It does
 not touch the audio host.
 
