@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {lifecyclePermissions,sourceLabel} from '../calibration-run.js';
 import {jobPermissions,jobSummary} from '../jobs.js';
 test('lifecycle accepts only current prepared FILE revision, owned rollback survives changed inputs',()=>{
@@ -17,4 +18,9 @@ test('hardware execution needs server exact approval, v4 binding and explicit av
  assert.equal(jobPermissions(job,null,100).execute,true);
  for(const changed of [{human_approval_available:false},{sound_disabled:true},{manifest:{version:3}},{hardware_enabled:false}])assert.equal(jobPermissions({...job,...changed},null,100).execute,false);
  assert.match(jobSummary(job).flat().join(' '),/microphone acquisition/);assert.doesNotMatch(jobSummary(job).flat().join(' '),/Synthetic file/);
+});
+test('calibration-run.js describes direct apply, not an approval on the host',()=>{
+  const source=readFileSync(new URL('../calibration-run.js',import.meta.url),'utf8');
+  assert.doesNotMatch(source,/host-side approval|approval on the audio host/);
+  assert.match(source,/from Tune with Apply now, or by a connected agent, and always stays? cut-only inside the protection limits/);
 });

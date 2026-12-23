@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {GarageAPI,ApiError,validateFile,readTextFile,MAX_TEXT} from '../api.js';
 import {plotGeometry} from '../plot.js';
 test('cookie login binds CSRF without storage or credential URL',async()=>{
@@ -43,4 +44,9 @@ test('UTF-8 BOM is retained exactly for original-byte provenance',async()=>{
   const text=await readTextFile(file);
   assert.equal(text,'\ufeff20 70\n100 75\n');
   assert.deepEqual(new TextEncoder().encode(text),original);
+});
+test('app.js describes direct apply, not an approval on the host',()=>{
+  const source=readFileSync(new URL('../app.js',import.meta.url),'utf8');
+  assert.doesNotMatch(source,/host-side approval|approval on the audio host/);
+  assert.match(source,/from Tune with Apply now, or by a connected agent, and always stays? cut-only inside the protection limits/);
 });

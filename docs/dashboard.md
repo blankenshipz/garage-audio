@@ -83,7 +83,7 @@ Do not forward this port publicly or use untrusted/guest Wi-Fi.
 | How it starts | Opening the trusted-LAN address | Entering the access token |
 | `can_mutate` | `false` | `true` |
 | Can do | Read every page, Stop, Pause, log out, connect Music Assistant | Everything except connecting Music Assistant |
-| Cannot do | Change configuration, run measurements, save profiles or rooms (`403 operator_session_required`) | Approve sound or a hardware change |
+| Cannot do | Change configuration, run measurements, save profiles or rooms (`403 operator_session_required`) | Approve sound, or write an approval record for a hardware change |
 
 `GARAGE_TRUSTED_LAN_AUTHORITY=192.0.2.10:8098` selects trusted-LAN mode. Only that
 one literal RFC1918 `host:port` opens a view-only session without a token, on GET
@@ -97,7 +97,8 @@ player names and availability), `playback.queue` (item names in the garage playe
 To change something from the LAN page, press **Unlock for changes** and enter the
 token. **Lock changes** returns to view only. Connecting Music Assistant is accepted
 only from the view-only LAN session, so do that before unlocking. Operator access
-does not replace the approval a person writes on the audio host for a hardware change.
+is enough to change the hardware configuration with [**Apply now**](#apply-a-change), unless the owner's
+tuning policy forbids it. It cannot write the optional approval record; a person does that on the audio host.
 
 Every POST needs the session's CSRF token and an exact Origin and Host. Requests
 marked cross-site are refused.

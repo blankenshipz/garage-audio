@@ -290,10 +290,10 @@ roomPanel.onPlan=({name,positions,orientation})=>run('Create profile measurement
 const quickCopies=make('div','agent-quick-actions');quickCopies.append($('copy-mcp'),$('copy-task-brief'));document.querySelector('#connect .section-heading').after(quickCopies);
 journey=new Journey({onCancel:job=>{if(job)jobsPanel.action('cancel',()=>api.operation('jobs.cancel',{id:job.id}));}});
 const lifecycleHost=make('section');$('stage-verify').prepend(lifecycleHost);calibrationRunPanel=new CalibrationRunPanel(api,{host:lifecycleHost});
-document.querySelector('.authority-card>p.hint:last-child').textContent='Hardware capture needs calibrated-mic admission, commissioned routing and separate exact-manifest attended authority. Hardware correction is applied from Tune after a host-side approval.';
+document.querySelector('.authority-card>p.hint:last-child').textContent='Hardware capture needs calibrated-mic admission, commissioned routing and separate exact-manifest attended authority. Hardware correction is applied from Tune with Apply now, or by a connected agent, and always stays cut-only inside the protection limits.';
 $('stage-advanced').append($('technical-diagnostics'));
 // Quiet preparation is the main product; hardware and external-agent setup are secondary.
-text('connect-title','Use your own agent');document.querySelector('#connect .subtitle').textContent='Connect an MCP client you already run. It can prepare and read; it cannot approve sound.';
+text('connect-title','Use your own agent');document.querySelector('#connect .subtitle').textContent='Connect an MCP client you already run. It can read, prepare and, unless the owner’s tuning policy forbids it, change the configuration directly inside the protection limits; it cannot give a human approval.';
 const mcpCard=$('mcp-config').closest('.card'),external=make('details','stage-disclosure');external.append(make('summary','','Use my own agent · SSH MCP'));mcpCard.before(external);external.append(mcpCard,briefCard,quickCopies);
 text('check-title','Your room & listening goal');const readiness=make('details','stage-disclosure');readiness.append(make('summary','','System status — needed later for sound'));const checkCard=$('workflow-checks').closest('.card');checkCard.before(readiness);readiness.append(checkCard);$('check').insertBefore(roomHost,readiness);
 text('calibration-title','Bring in your measurements');text('improve-title','Review your recommendation');text('verify-title','Compare independent imported evidence');
