@@ -93,7 +93,10 @@ class Registration(unittest.TestCase):
                          [('system', READ), ('system', CONTROL)])
 
     def test_extend_adds_no_second_copy(self):
-        self.assertEqual(control_schema.extend(REGISTRY).names(), REGISTRY.names())
+        extended = control_schema.extend(REGISTRY).names()
+        for name in NAMES:  # control_schema may add other tools (listening scenes), never a second copy of these
+            self.assertEqual(extended.count(name), 1, name)
+        self.assertEqual([n for n in extended if n in REGISTRY.names()], REGISTRY.names())
 
     def test_both_mcp_servers_offer_them(self):
         for audience in ('mcp', 'agent'):
