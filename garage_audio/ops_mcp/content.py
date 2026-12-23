@@ -1,6 +1,10 @@
 """MCP resources and prompts (stdlib only; the transport adapts them to the SDK)."""
+import logging
+
 from . import dsp, health, measure_session, room, room_model
 from .errors import OpsError
+
+LOG = logging.getLogger('garage_audio.ops_mcp')
 
 
 def _plan(ctx):
@@ -45,6 +49,10 @@ def read_resource(ctx, uri):
         return entry[2](ctx)
     except OpsError as error:
         return {'error': error.payload()}
+    except Exception as error:  # never leak raw exception text to the agent
+        LOG.exception('resource %s failed unexpectedly', uri)
+        return {'error': OpsError('internal', f'{uri} failed unexpectedly ({type(error).__name__}); '
+                                              'see the server log').payload()}
 
 
 PROMPTS = {

@@ -110,10 +110,18 @@ def agent_ask(ctx, args):
                        'worker.token_file in the ops server configuration')
     reply = client.envelope('agent_ask', args, timeout=RUN_SECONDS + 30)
     if reply['ok']:
+        if 'result' not in reply:
+            raise OpsError('agent_failed', 'the on-platform agent answered without a result')
         return reply['result']
-    error = reply.get('error') or {}
-    raise OpsError(error.get('code') or 'agent_failed', error.get('message') or 'the on-platform agent failed',
-                   requirements=error.get('requirements') or [], **(error.get('details') or {}))
+    # The reply comes from another process: use only the parts that have the expected type.
+    error = reply.get('error') if isinstance(reply.get('error'), dict) else {}
+    code, message, requirements, details = (error.get(k) for k in ('code', 'message', 'requirements', 'details'))
+    refusal = OpsError(code if isinstance(code, str) and code else 'agent_failed',
+                       message if isinstance(message, str) and message else 'the on-platform agent failed',
+                       requirements=requirements if isinstance(requirements, list) else [])
+    if isinstance(details, dict):  # not as keyword arguments: any key may occur
+        refusal.details.update((k, v) for k, v in details.items() if k not in ('code', 'message', 'requirements'))
+    raise refusal
 
 
 ASK = REGISTRY.get('agent_ask')

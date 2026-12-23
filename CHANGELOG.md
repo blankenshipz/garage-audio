@@ -395,6 +395,9 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - The earlier dashboard tool names still work and are listed as "Legacy" after the registry
   tools. A failed call now also sets the MCP `isError` flag. `playback_play` without `player_id`
   now plays; it used to be locked.
+- The ops MCP server writes one bounded line for a rejected request whatever its path holds, hides
+  raw error text when a resource fails, replaces undecodable characters in results, and passes on
+  the real refusal of `agent_ask`.
 - **Breaking: the ops MCP server applies changes directly by default.** `allow_write`,
   `allow_playback` and `allow_measure` now default to `true`, and no approval record is needed.
   **A configuration file that leaves these keys out becomes writable on upgrade**: set them to
