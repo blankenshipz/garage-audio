@@ -1,4 +1,9 @@
-"""Strict validator for the JSON Schema subset used by the tool input schemas (stdlib only)."""
+"""Strict validator for the JSON Schema subset used by the tool input schemas (stdlib only).
+
+``validate`` checks a value. ``check_schema`` checks a schema: it refuses anything ``validate``
+would not enforce. Two rules are stricter than JSON Schema: 1.0 is not an integer, and an integer
+beyond 2**53 is refused.
+"""
 import math
 import re
 
@@ -6,6 +11,30 @@ from .errors import OpsError
 
 SAFE_INTEGER = 2 ** 53  # a larger integer changes when a JSON reader stores it as a double
 MAX_ITEMS = 10 ** 6     # when the schema sets no maxItems
+# How a value of each type is recognized, and the refusal when it is not one.
+TYPES = {
+    'object': (lambda v: isinstance(v, dict), 'must be an object'),
+    'array': (lambda v: isinstance(v, list), 'must be an array'),
+    'string': (lambda v: isinstance(v, str), 'must be a string'),
+    'integer': (lambda v: isinstance(v, int) and not isinstance(v, bool), 'must be an integer'),
+    'number': (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool), 'must be a number'),
+    'boolean': (lambda v: isinstance(v, bool), 'must be true or false'),
+    'null': (lambda v: v is None, 'must be null'),
+}
+BRANCHES = ('anyOf', 'oneOf', 'allOf')
+COUNTS = (('minLength', 'maxLength'), ('minItems', 'maxItems'), ('minProperties', 'maxProperties'))
+BOUNDS = ('minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum')
+METADATA = ('description', 'title')
+KEYWORDS = frozenset({'type', 'enum', 'const', 'properties', 'required', 'additionalProperties', 'items',
+                      'uniqueItems', 'pattern', *BRANCHES, *BOUNDS, *METADATA,
+                      *(name for pair in COUNTS for name in pair)})
+
+
+class UnsupportedSchema(OpsError):
+    """The schema, not the value, is at fault, so no branch of anyOf or oneOf may hide it."""
+
+    def __init__(self, path, message):
+        super().__init__('invalid_argument', f"{path or 'arguments'}: {message}")
 
 
 def _fail(path, message, **details):
@@ -44,13 +73,43 @@ def _unique(value, path):
         _fail(path, 'is nested too deeply')
 
 
+def _kind(schema, value, path):
+    """The type whose rules apply to this value. Without a ``type`` it is the value's own type."""
+    if 'type' not in schema:
+        return next((kind for kind, (matches, _) in TYPES.items() if matches(value)), None)
+    listed = isinstance(schema['type'], list)
+    kinds = schema['type'] if listed else [schema['type']]
+    if not kinds or not all(isinstance(kind, str) and kind in TYPES for kind in kinds):
+        raise UnsupportedSchema(path, f"the schema has an unsupported type {schema['type']!r}")
+    for kind in kinds:
+        if TYPES[kind][0](value):
+            return kind
+    _fail(path, f'must be one of the types {kinds}' if listed else TYPES[kinds[0]][1])
+
+
+def _matches(schema, value, path):
+    try:
+        validate(schema, value, path)
+    except UnsupportedSchema:
+        raise
+    except OpsError:
+        return False
+    return True
+
+
 def validate(schema, value, path=''):
-    kind = schema.get('type')
+    if not isinstance(schema, dict):
+        raise UnsupportedSchema(path, 'the schema is not an object')
+    if not KEYWORDS.issuperset(schema):
+        raise UnsupportedSchema(path, f'the schema has unsupported keyword(s) {sorted(set(schema) - KEYWORDS, key=str)}')
+    if not isinstance(schema.get('additionalProperties', True), bool):
+        raise UnsupportedSchema(path, 'the schema has an unsupported additionalProperties')
     if 'enum' in schema and not _is_one_of(value, schema['enum']):
         _fail(path, f"must be one of {schema['enum']}")
+    if 'const' in schema and not _is_one_of(value, [schema['const']]):
+        _fail(path, f"must be {schema['const']!r}")
+    kind = _kind(schema, value, path)
     if kind == 'object':
-        if not isinstance(value, dict):
-            _fail(path, 'must be an object')
         props = schema.get('properties', {})
         for key in schema.get('required', []):
             if key not in value:
@@ -61,12 +120,12 @@ def validate(schema, value, path=''):
                 _fail(path, f'unknown field(s) {extra}')
         if schema.get('minProperties') and len(value) < schema['minProperties']:
             _fail(path, f"needs at least {schema['minProperties']} field(s)")
+        if len(value) > schema.get('maxProperties', len(value)):
+            _fail(path, f"allows at most {schema['maxProperties']} field(s)")
         for key, item in value.items():
             if key in props:
                 validate(props[key], item, f'{path}.{key}'.lstrip('.'))
     elif kind == 'array':
-        if not isinstance(value, list):
-            _fail(path, 'must be an array')
         low, high = schema.get('minItems', 0), schema.get('maxItems', MAX_ITEMS)
         if len(value) < low and 'maxItems' not in schema:
             _fail(path, f'must have at least {low} items')
@@ -77,8 +136,6 @@ def validate(schema, value, path=''):
         for i, item in enumerate(value):
             validate(schema.get('items', {}), item, f'{path}[{i}]')
     elif kind == 'string':
-        if not isinstance(value, str):
-            _fail(path, 'must be a string')
         if len(value) < schema.get('minLength', 0) or len(value) > schema.get('maxLength', 10 ** 7):
             _fail(path, f"length must be {schema.get('minLength', 0)}-{schema.get('maxLength')}")
         if 'pattern' in schema and not re.fullmatch(schema['pattern'], value):
@@ -90,8 +147,6 @@ def validate(schema, value, path=''):
         except UnicodeEncodeError:
             _fail(path, 'must not contain a lone surrogate')
     elif kind in ('number', 'integer'):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or (kind == 'integer' and not isinstance(value, int)):
-            _fail(path, f'must be a{"n integer" if kind == "integer" else " number"}')
         if isinstance(value, int):  # never math.isfinite: it overflows on a large integer
             if not -SAFE_INTEGER <= value <= SAFE_INTEGER:
                 _fail(path, 'must be a safe integer')
@@ -101,7 +156,90 @@ def validate(schema, value, path=''):
             _fail(path, f"must be >= {schema['minimum']}", minimum=schema['minimum'])
         if 'maximum' in schema and value > schema['maximum']:
             _fail(path, f"must be <= {schema['maximum']}", maximum=schema['maximum'])
-    elif kind == 'boolean':
-        if not isinstance(value, bool):
-            _fail(path, 'must be true or false')
+        if 'exclusiveMinimum' in schema and value <= schema['exclusiveMinimum']:
+            _fail(path, f"must be > {schema['exclusiveMinimum']}", exclusiveMinimum=schema['exclusiveMinimum'])
+        if 'exclusiveMaximum' in schema and value >= schema['exclusiveMaximum']:
+            _fail(path, f"must be < {schema['exclusiveMaximum']}", exclusiveMaximum=schema['exclusiveMaximum'])
+    for branch in schema.get('allOf', ()):
+        validate(branch, value, path)
+    if 'anyOf' in schema and not any(_matches(branch, value, path) for branch in schema['anyOf']):
+        _fail(path, 'must match at least one of the allowed forms')
+    if 'oneOf' in schema and sum(_matches(branch, value, path) for branch in schema['oneOf']) != 1:
+        _fail(path, 'must match exactly one of the allowed forms')
     return value
+
+
+def _number(value):
+    return TYPES['number'][0](value) and (isinstance(value, int) or math.isfinite(value))
+
+
+def check_schema(schema, path=''):
+    """Raise ValueError, naming the path, for a schema ``validate`` could not fully enforce."""
+    def refuse(message):
+        raise ValueError(f"{path or 'schema'}: {message}")
+
+    if not isinstance(schema, dict):
+        refuse('must be an object')
+    unknown = sorted(set(schema) - KEYWORDS, key=str)
+    if unknown:
+        refuse(f'unsupported keyword(s) {unknown}')
+    if not {'type', 'enum', 'const', *BRANCHES} & set(schema):
+        refuse('accepts any type')
+
+    kinds = []
+    if 'type' in schema:
+        kinds = schema['type'] if isinstance(schema['type'], list) else [schema['type']]
+        if not kinds or not all(isinstance(kind, str) and kind in TYPES for kind in kinds):
+            refuse(f"unknown type {schema['type']!r}")
+        if len(set(kinds)) != len(kinds):
+            refuse('type lists the same type twice')
+    if 'enum' in schema and not (isinstance(schema['enum'], list) and schema['enum']):
+        refuse('enum must be a non-empty array')
+
+    if 'pattern' in schema:
+        if not isinstance(schema['pattern'], str):
+            refuse('pattern must be a string')
+        try:
+            re.compile(schema['pattern'])
+        except (re.error, OverflowError, RecursionError) as error:
+            refuse(f'pattern does not compile: {error}')
+
+    for name in BOUNDS:
+        if name in schema and not _number(schema[name]):
+            refuse(f'{name} must be a finite number')
+    for name in (name for pair in COUNTS for name in pair):
+        if name in schema and not (TYPES['integer'][0](schema[name]) and schema[name] >= 0):
+            refuse(f'{name} must be a non-negative integer')
+    for low, high in (('minimum', 'maximum'), *COUNTS):
+        if low in schema and high in schema and schema[low] > schema[high]:
+            refuse(f'{low} is above {high}')
+    for low, high in (('minimum', 'exclusiveMaximum'), ('exclusiveMinimum', 'maximum'),
+                      ('exclusiveMinimum', 'exclusiveMaximum')):
+        if low in schema and high in schema and schema[low] >= schema[high]:
+            refuse(f'{low} is not below {high}')
+
+    for name in ('additionalProperties', 'uniqueItems'):
+        if not isinstance(schema.get(name, True), bool):
+            refuse(f'{name} must be true or false')  # a schema here is not enforced
+    properties, required = schema.get('properties', {}), schema.get('required', [])
+    if not isinstance(properties, dict):
+        refuse('properties must be an object')
+    if not isinstance(required, list) or not all(isinstance(name, str) for name in required):
+        refuse('required must be an array of strings')
+    if schema.get('additionalProperties') is False:
+        missing = sorted(set(required) - set(properties))
+        if missing:
+            refuse(f'required name(s) {missing} are not in properties')
+
+    for name, child in properties.items():
+        check_schema(child, f'{path}.{name}'.lstrip('.'))
+    if 'items' in schema:
+        check_schema(schema['items'], f'{path}[]')
+    elif 'array' in kinds:
+        refuse('items is missing, so an item may have any type')
+    for keyword in BRANCHES:
+        if keyword in schema:
+            if not (isinstance(schema[keyword], list) and schema[keyword]):
+                refuse(f'{keyword} must be a non-empty array')
+            for i, child in enumerate(schema[keyword]):
+                check_schema(child, f'{path}.{keyword}[{i}]'.lstrip('.'))

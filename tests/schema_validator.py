@@ -1,9 +1,11 @@
 """The JSON Schema subset validator behind every tool call (stdlib only, nothing is contacted)."""
 import unittest
 
+from garage_audio import agent_harness
 from garage_audio.capability_registry import REGISTRY, CapabilityError
+from garage_audio.ops_mcp import tools
 from garage_audio.ops_mcp.errors import OpsError
-from garage_audio.ops_mcp.schema import validate
+from garage_audio.ops_mcp.schema import check_schema, validate
 
 HUGE = 10 ** 400
 SAFE = 2 ** 53
@@ -198,6 +200,187 @@ class Booleans(Case):
         self.accept({'type': 'boolean'}, True, False)
         for value in (0, 1, 'true', None):
             self.refuse({'type': 'boolean'}, value, 'must be true or false')
+
+
+class NewKeywords(Case):
+    def test_const(self):
+        self.accept({'const': 'a'}, 'a')
+        self.accept({'const': 1}, 1, 1.0)
+        self.accept({'const': None}, None)
+        self.accept({'const': {'a': [1], 'b': 2}}, {'b': 2, 'a': [1.0]})
+        self.refuse({'const': 'a'}, 'b', "must be 'a'")
+        self.refuse({'const': 1}, True, 'must be 1')
+        self.refuse({'const': False}, 0, 'must be False')
+        self.refuse({'const': None}, False, 'must be None')
+
+    def test_any_of(self):
+        schema = {'anyOf': [{'type': 'null'}, {'type': 'integer', 'minimum': 1}, {'type': 'integer', 'maximum': 5}]}
+        self.accept(schema, None, 0, 3, 9)
+        for value in ('a', True, 1.5):
+            self.refuse(schema, value, 'must match at least one of the allowed forms')
+        self.refuse(schema, HUGE, 'must be a safe integer')
+
+    def test_one_of(self):
+        schema = {'oneOf': [{'type': 'integer', 'minimum': 1}, {'type': 'integer', 'maximum': 5}]}
+        self.accept(schema, 0, 9)
+        for value in (3, 'a'):
+            self.refuse(schema, value, 'must match exactly one of the allowed forms')
+
+    def test_all_of(self):
+        schema = {'allOf': [{'type': 'integer', 'minimum': 1}, {'type': 'integer', 'maximum': 5}]}
+        self.accept(schema, 1, 5)
+        self.refuse(schema, 0, 'must be >= 1', minimum=1)
+        self.refuse(schema, 6, 'must be <= 5', maximum=5)
+
+    def test_branches_add_to_the_other_keywords(self):
+        for keyword in ('anyOf', 'oneOf', 'allOf'):
+            schema = {'type': 'integer', 'maximum': 5, keyword: [{'type': 'integer'}]}
+            self.accept(schema, 5)
+            self.refuse(schema, 6, 'must be <= 5', maximum=5)
+
+    def test_max_properties(self):
+        self.accept({'type': 'object', 'maxProperties': 1}, {}, {'a': 1})
+        self.refuse({'type': 'object', 'maxProperties': 1}, {'a': 1, 'b': 2}, 'allows at most 1 field(s)')
+        self.refuse({'type': 'object', 'maxProperties': 0}, {'a': 1}, 'allows at most 0 field(s)')
+
+    def test_exclusive_bounds(self):
+        for kind in ('integer', 'number'):
+            schema = {'type': kind, 'exclusiveMinimum': 0, 'exclusiveMaximum': 10}
+            self.accept(schema, 1, 9)
+            self.refuse(schema, 0, 'must be > 0', exclusiveMinimum=0)
+            self.refuse(schema, 10, 'must be < 10', exclusiveMaximum=10)
+        self.accept({'type': 'number', 'exclusiveMinimum': 0}, 5e-324)
+
+    def test_null(self):
+        self.accept({'type': 'null'}, None)
+        for value in (False, 0, '', [], {}):
+            self.refuse({'type': 'null'}, value, 'must be null')
+
+    def test_list_of_types(self):
+        schema = {'type': ['string', 'null', 'integer'], 'maxLength': 2, 'minimum': 1}
+        self.accept(schema, 'ab', None, 1)
+        self.refuse(schema, 'abc', 'length must be 0-2')
+        self.refuse(schema, 0, 'must be >= 1', minimum=1)
+        for value in (True, 1.5, [], {}):
+            self.refuse(schema, value, "must be one of the types ['string', 'null', 'integer']")
+        self.accept({'type': ['integer', 'number']}, 1, 1.5)
+
+    def test_keywords_apply_without_a_type(self):
+        self.refuse({'maximum': 5}, 6, 'must be <= 5', maximum=5)
+        self.refuse({}, HUGE, 'must be a safe integer')
+        self.refuse({'anyOf': [{'required': ['a']}, {'required': ['b']}]}, {'c': 1},
+                    'must match at least one of the allowed forms')
+        self.accept({}, 1, 'a', None, [], {}, True)
+
+    def test_unsupported_schema_fails_closed(self):
+        self.accept({'type': 'string', 'description': 'd', 'title': 't'}, 'a')
+        self.refuse({'type': 'string', 'format': 'uri', '$ref': '#'}, 'a',
+                    "the schema has unsupported keyword(s) ['$ref', 'format']")
+        self.refuse({'type': 'text'}, 'a', "the schema has an unsupported type 'text'")
+        for kind in ([], ['string', 'text'], None, [['string']]):
+            self.refuse({'type': kind}, 'a', f'the schema has an unsupported type {kind!r}')
+        self.refuse({'type': 'object', 'additionalProperties': {'type': 'string'}}, {},
+                    'the schema has an unsupported additionalProperties')
+        self.refuse(True, 'a', 'the schema is not an object')
+
+    def test_no_branch_hides_an_unsupported_keyword(self):
+        broken, fine = {'type': 'string', 'format': 'uri'}, {'type': 'string'}
+        for schema in ({'anyOf': [broken, fine]}, {'oneOf': [broken, fine]}, {'oneOf': [fine, broken]},
+                       {'allOf': [fine, broken]}, {'anyOf': [{'oneOf': [broken]}, fine]}):
+            self.refuse(schema, 'a', "the schema has unsupported keyword(s) ['format']")
+
+
+class CheckSchema(unittest.TestCase):
+    def check_all(self, schemas):
+        self.assertTrue(schemas)
+        for name, schema in schemas.items():
+            with self.subTest(name=name):
+                check_schema(schema, name)
+
+    def test_registry(self):
+        self.check_all({spec.name: spec.input_schema for spec in REGISTRY})
+
+    def test_ops_tools(self):
+        self.check_all({name: tool.schema for name, tool in tools.BY_NAME.items()})
+
+    def test_agent_operations(self):
+        self.check_all(agent_harness.OPERATION_SCHEMAS)
+
+    def test_mcp_server(self):
+        try:
+            from garage_audio import mcp_server
+        except ImportError as error:
+            self.skipTest(f'garage_audio.mcp_server needs the MCP SDK to import here: {error}')
+        self.check_all({'OPERATION_ARGUMENTS': mcp_server.OPERATION_ARGUMENTS})
+
+    def test_accepts_every_supported_form(self):
+        for schema in ({'enum': [None]}, {'const': None}, {'type': 'null'}, {'type': ['string', 'null']},
+                       {'type': 'object'}, {'type': 'object', 'required': ['a']},
+                       {'type': 'object', 'additionalProperties': True, 'title': 't', 'description': 'd'},
+                       {'type': 'number', 'minimum': 1, 'maximum': 1}, {'type': 'integer', 'maximum': HUGE},
+                       {'type': 'number', 'exclusiveMinimum': 0, 'exclusiveMaximum': 0.5},
+                       {'type': 'array', 'items': {'anyOf': [{'type': 'string'}, {'oneOf': [{'const': 1}]}]}},
+                       {'allOf': [{'type': 'string', 'pattern': '^a$', 'minLength': 1, 'maxLength': 1}]}):
+            with self.subTest(schema=schema):
+                check_schema(schema)
+
+    MALFORMED = (
+        (True, 'must be an object'),
+        ({'type': 'string', 'format': 'uri'}, "unsupported keyword(s) ['format']"),
+        ({}, 'accepts any type'),
+        ({'description': 'd', 'minimum': 1}, 'accepts any type'),
+        ({'type': 'text'}, "unknown type 'text'"),
+        ({'type': None}, 'unknown type None'),
+        ({'type': []}, 'unknown type []'),
+        ({'type': ['string', 1]}, "unknown type ['string', 1]"),
+        ({'type': ['string', 'string']}, 'type lists the same type twice'),
+        ({'type': 'string', 'pattern': 1}, 'pattern must be a string'),
+        ({'type': 'string', 'pattern': '('}, 'pattern does not compile'),
+        ({'enum': []}, 'enum must be a non-empty array'),
+        ({'enum': 'ab'}, 'enum must be a non-empty array'),
+        ({'type': 'number', 'minimum': 2, 'maximum': 1}, 'minimum is above maximum'),
+        ({'type': 'number', 'minimum': 1, 'exclusiveMaximum': 1}, 'minimum is not below exclusiveMaximum'),
+        ({'type': 'number', 'exclusiveMinimum': 1, 'maximum': 1}, 'exclusiveMinimum is not below maximum'),
+        ({'type': 'number', 'exclusiveMinimum': 1, 'exclusiveMaximum': 1},
+         'exclusiveMinimum is not below exclusiveMaximum'),
+        ({'type': 'string', 'minLength': 2, 'maxLength': 1}, 'minLength is above maxLength'),
+        ({'type': 'array', 'items': {'type': 'null'}, 'minItems': 2, 'maxItems': 1}, 'minItems is above maxItems'),
+        ({'type': 'object', 'minProperties': 2, 'maxProperties': 1}, 'minProperties is above maxProperties'),
+        *(({'type': 'number', name: bound}, f'{name} must be a finite number')
+          for name in ('minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum')
+          for bound in (float('nan'), float('inf'), float('-inf'), True, '1', None)),
+        *(({'type': 'object', name: count}, f'{name} must be a non-negative integer')
+          for name in ('minLength', 'maxLength', 'minItems', 'maxItems', 'minProperties', 'maxProperties')
+          for count in (-1, 1.5, True, None)),
+        ({'type': 'object', 'additionalProperties': {'type': 'string'}}, 'additionalProperties must be true or false'),
+        ({'type': 'array', 'items': {'type': 'null'}, 'uniqueItems': 1}, 'uniqueItems must be true or false'),
+        ({'type': 'object', 'properties': []}, 'properties must be an object'),
+        ({'type': 'object', 'required': 'a'}, 'required must be an array of strings'),
+        ({'type': 'object', 'required': [1]}, 'required must be an array of strings'),
+        ({'type': 'object', 'properties': {'a': {'type': 'null'}}, 'required': ['a', 'b'],
+          'additionalProperties': False}, "required name(s) ['b'] are not in properties"),
+        ({'type': 'array'}, 'items is missing, so an item may have any type'),
+        ({'type': ['array', 'null']}, 'items is missing, so an item may have any type'),
+        *(({name: branches}, f'{name} must be a non-empty array')
+          for name in ('anyOf', 'oneOf', 'allOf') for branches in ([], {'type': 'null'})),
+    )
+
+    def test_malformed_schema_is_refused_with_its_path(self):
+        places = (('schema', lambda s: s),
+                  ('a.b', lambda s: {'type': 'object', 'properties': {'a': {'type': 'object', 'properties': {'b': s}}}}),
+                  ('a[]', lambda s: {'type': 'object', 'properties': {'a': {'type': 'array', 'items': s}}}),
+                  *((f'{name}[1]', lambda s, name=name: {name: [{'type': 'null'}, s]})
+                    for name in ('anyOf', 'oneOf', 'allOf')))
+        for schema, message in self.MALFORMED:
+            for path, wrap in places:
+                with self.subTest(schema=schema, path=path):
+                    with self.assertRaises(ValueError) as caught:
+                        check_schema(wrap(schema))
+                    self.assertTrue(str(caught.exception).startswith(f'{path}: {message}'), caught.exception)
+
+    def test_path_prefix(self):
+        with self.assertRaisesRegex(ValueError, r'^tool\.a: accepts any type$'):
+            check_schema({'type': 'object', 'properties': {'a': {}}}, 'tool')
 
 
 if __name__ == '__main__':
