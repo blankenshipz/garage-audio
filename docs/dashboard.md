@@ -1,4 +1,21 @@
-# Private dashboard deployment
+# Private dashboard: use and deployment
+
+## Using the dashboard
+
+Open the address of your installation, for example `http://192.0.2.10:8098` on the same trusted
+LAN. Without the access token you can look and stop the speakers; press **Unlock for changes** and
+enter the token to do more ([view-only and operator sessions](#view-only-and-operator-sessions)).
+
+- [Tour of the pages](#page-layout): what each page is for
+- [Now playing](#now-playing): track, transport, source volume, mute and Up next
+- [Sound](#sound-listening-presets-and-ab-compare): listening presets, saved profiles and A/B compare
+- [Measurement report viewer](#measurement-report-viewer): response and target, decay, distortion
+- [Chat](agent-sdk.md): ask the on-platform agent, once a provider is configured
+
+The rest of this page is for the person who runs the server: [releases](#release-preparation),
+[access and state](#access-and-state) and [rollback](#rollback-and-proof).
+
+## About this deployment
 
 This dashboard is a separate service, not a replacement for Music Assistant (MA).
 No paid inference or public publishing is required. Existing MA Compose and its
@@ -11,7 +28,7 @@ Entrypoints are `garage_audio.webserver` and `garage_audio.mcp_server`;
 `GARAGE_APP_STATE`, `GARAGE_APP_TOKEN_FILE` and `GARAGE_APP_URL` match current code.
 `GARAGE_APP_BIND=0.0.0.0` enables the explicitly supported container bind option;
 published access is restricted to loopback and the explicitly authorized private
-LAN IPv4 address `192.0.2.10`, both port8098. Accepted Host/Origin authorities
+LAN IPv4 address `192.0.2.10`, both port 8098. Accepted Host/Origin authorities
 are an exact list, here `127.0.0.1:8098`, `localhost:8098` and `192.0.2.10:8098`
 (see [Tailscale, hostnames and HTTPS](#tailscale-hostnames-and-https)). The
 MA adapter honors `MA_URL` for service-network access. Do not pass
@@ -70,7 +87,11 @@ Do not forward this port publicly or use untrusted/guest Wi-Fi.
 `GARAGE_TRUSTED_LAN_AUTHORITY=192.0.2.10:8098` selects trusted-LAN mode. Only that
 one literal RFC1918 `host:port` opens a view-only session without a token, on GET
 `/api/session`. Anyone on that network can read ordinary room, photo and status
-data and can stop the speakers.
+data and can stop the speakers. The API also answers `playback.status` (Music Assistant
+player names and availability), `playback.queue` (item names in the garage player's queue) and
+`setup.config.get` for such a session. The two playback reads work only where the dashboard has
+`MA_TOKEN_FILE`, which `compose.dashboard-enrollment.yaml` sets; the queue also needs
+`GARAGE_MA_PLAYER_ID`. The full list is `VIEWER_READ_OPERATIONS` in `garage_audio/application.py`.
 
 To change something from the LAN page, press **Unlock for changes** and enter the
 token. **Lock changes** returns to view only. Connecting Music Assistant is accepted
@@ -217,22 +238,32 @@ operator sessions and does not wait for any other action.
 
 | Page | What it is for |
 |---|---|
-| **Listen** (default) | State, source, speaker layout and outputs, Stop, and what to do next |
+| **Listen** (default) | State, source, speaker layout and outputs, Stop, what to do next, [Now playing](#now-playing) and [Sound](#sound-listening-presets-and-ab-compare) |
 | **Setup** | Connect Music Assistant, set up Spotify Connect, room name |
-| **Tune** · Configuration | Speaker layout, crossover, proposals, trial countdown and protection |
+| **Tune** · Configuration | Speaker layout, crossover, proposals, trial countdown and protection. The form offers stereo and 2.1 only |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
-| **Measure** · Rooms, Measurements, Evidence | Listening positions, REW imports, before/after comparison |
+| **Measure** · Rooms | Listening positions and the listening goal |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
+| **Chat** | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
 
-Listen reads the layout (2.0, 2.1 or discovery-only standby), output numbers,
-crossover and headroom from `audio.status` and `audio.config.get`. These are
+Listen reads the layout (2.0, 2.1, 2.2, bi-amp or discovery-only standby), output numbers,
+crossover and headroom from `audio.status` and `audio.config.get`. A bi-amp system without an
+applied configuration is shown as not set up, and Play is refused
+([why](audio-configuration.md#role-based-topologies)). These are
 configured values; they do not prove which speaker is plugged in where. It also shows
-the Spotify volume and, while playing or paused, the time left before output stops by
-itself. If there is no sound, follow **What to do**: it turns the worker's readiness
+the Spotify volume, the output peak level and, while playing or paused, the time left before output
+stops by itself. If there is no sound, follow **What to do**: it turns the worker's readiness
 and reason codes into one instruction.
 
-The **Now playing** card on Listen shows the Music Assistant track, artist and state. It says
-that the speakers play only when the audio worker reports it. In an unlocked session it also has:
+### Now playing
+
+This card on Listen shows the Music Assistant track, artist and state. It says that the speakers
+play only when the audio worker reports it. **The card needs an unlocked session**: a
+view-only page shows neither the track nor the controls. That hides them, but does not keep the
+queue private: [the API still lets a view-only session read it](#view-only-and-operator-sessions).
+The card has:
 
 - **Previous, Play, Pause and Next.** They act on the configured Music Assistant player. After a
   press the card shows the play time left, when the server reports it. If Music Assistant does not
@@ -245,18 +276,80 @@ that the speakers play only when the audio worker reports it. In an unlocked ses
 - **Up next**, up to five items. The list is hidden when the queue is empty or cannot be read.
 
 The buttons are disabled while a command runs and while Music Assistant or the audio worker reports
-a problem. A view-only session has no controls and does not see the track. **Stop does not depend
-on this card**, on Music Assistant or on the agent. The card changes no DSP setting, limit or
-play time.
+a problem. **Stop does not depend on this card**, on Music Assistant or on the agent. The card
+changes no DSP setting, limit or play time.
 
-On Docker, master level, subwoofer trim and profile apply are not shown because the
-server cannot offer them there. They appear only when the server reports
+### Sound: listening presets and A/B compare
+
+The **Sound** card on Listen changes the tone with one click. It needs an unlocked session and the
+Docker stack; a view-only session sees only how many correction filters are active.
+
+| Preset | What it does |
+|---|---|
+| **Reference / Flat** | No correction EQ |
+| **Warm Garage** | A gentle upper-midrange cut for a warmer, more relaxed sound |
+| **Late Night (Reduced Bass)** | Less deep bass, for listening at lower volume |
+| **Vocal Clarity** | Less low-mid warmth, so voices and acoustic instruments stand out |
+
+Built-in presets only cut, never boost. They replace the correction EQ; layout, levels, delays,
+crossover and headroom stay. **Filters in this preset** lists what one does. They are a matter of
+taste, not a measured correction.
+
+Below them are your **saved profiles**, if there are any. A saved profile also changes levels, delays
+and crossover.
+
+**A/B compare.** The card shows the previous sound as A and the active one as B. **Switch to A** goes
+back to the previous sound; press it again to return.
+
+- Every change stops playback. Press Play in Spotify again to hear it.
+- Levels are not loudness-matched, so the louder sound can seem better.
+- Only one previous step is kept. Switch is off when there is none, or when the previous setup
+  differs in more than its correction; use Tune to go back then.
+
+**Your own correction.** Before a preset replaces a measured or custom correction, the card asks.
+Switch brings it back one step after a built-in preset; after a saved profile, use Tune. The card
+asks again before a second change that would drop your correction from that one step. To keep it for
+longer, ask an agent to save a [snapshot](agent-tools.md#speaker-alignment-and-snapshots).
+
+Presets are disabled, with the reason, while a configuration trial is pending and when the owner has
+switched direct changes off.
+
+### Measurement report viewer
+
+**View a measurement report** on **Measure** · Measurements draws a result that you already have. It
+measures nothing. Choose a `.json` file of up to 256 KiB, or paste the JSON. **It stays in the
+browser page:** nothing is uploaded or stored, and it is gone when you clear it, lock the session or
+reload.
+
+| What you load | Response | Target | Decay and distortion |
+|---|---|---|---|
+| `measure_get` result with `include_points` | Yes | No | Yes, for built-in sweeps |
+| `room_compare_to_target` result | Yes | Yes, drawn over the measured curve | No |
+| `measurement.json` file from the audio host | No | No | Yes |
+
+Both tools are in the [ops MCP server](ops-mcp.md). The viewer shows:
+
+- **Frequency response**, measured (solid) and target (dashed), with the smoothing, grid, units and
+  level reference as far as the report states them.
+- **Decay times** EDT, T20 and T30 per octave band, from the Schroeder decay curve. They are for one
+  microphone position, not a standard reverberation time. A hollow mark is an upper bound, limited by
+  the octave filter.
+- **Harmonic distortion** H2 and H3 in percent, with their noise floors and a line at 5 %. It covers
+  the whole chain at that sweep level: amplifier, speaker, room and microphone.
+
+Each chart has a table. A gap means "not measurable", not zero. REW sweeps, imports, averages and
+older records have no decay or distortion data. What the numbers mean:
+[measurement](ops-mcp-measurement.md#decay-times-decay).
+
+### Other controls
+
+On Docker, the master level, subwoofer trim and legacy profile apply controls are not shown because
+the server cannot offer them there. Saved profiles are applied from the Sound card instead. They appear only when the server reports
 `legacy-native`. In a view-only session, controls that need the token are hidden and
-each page offers **Unlock for changes**. Chat says what to configure
-until the [on-platform agent](agent-sdk.md) has a provider.
+each page offers **Unlock for changes**.
 
 Older links such as `#check`, `#calibration`, `#improve`, `#verify` and `#advanced`
-still work. `#connect` opens Listen while Chat is hidden.
+still work. `#connect` opens Listen while Chat is hidden, and `#tone` opens the Sound card.
 
 To work through a measurement: **Rooms** (positions and goal) → **Measurements** (save
 a quiet plan, import exports with their provenance) → **Profiles** (analyze, prepare a
@@ -264,7 +357,8 @@ proposal) → **Evidence** (compare). Synthetic files must be marked synthetic o
 and stay labelled that way. On plain HTTP the copy buttons may select text instead of
 copying it.
 
-No production hardware capture/executor, hardware sound approval or proposal application is available. Default
+This offline workflow has no production hardware capture/executor and no hardware sound approval, and it
+does not apply its proposals. Default
 server-attached UMIK/UMC planning and laptop REW imports are specifications/import
 paths, not verified hardware capture. Source workflow details and exact named MCP
 tools are in [agents.md](agents.md), [measurement-workflow.md](measurement-workflow.md)
@@ -293,7 +387,7 @@ the dashboard. Production hardware stays disabled; file/null evidence is synthet
 The new source interface is not a claim that its next release's LAN gates passed.
 
 Bootstrap login always yields role `automation`. On the deployed container dashboard,
-ALL human routes are unavailable, including via localhost8098 publication or an
+ALL human routes are unavailable, including via localhost:8098 publication or an
 SSH tunnel. A matching loopback Host/Origin, forwarded headers, collapsed proxy
 or accidentally configured verifier cannot change the wildcard listener boundary.
 No human credential/approve controls may be offered on unknown/false readiness;
@@ -318,7 +412,7 @@ source, logs, release archives or MCP config. Review mounting/configuration and
 realm isolation before any future manual provisioning; standard deployment does
 not enroll a human. Missing verifier remains a prerequisite.
 
-**Never enter an independent human password into deployed8098, LAN or its SSH
+**Never enter an independent human password into the deployed port 8098, LAN or its SSH
 tunnel.** Ordinary automation access through the retained tunnel is different from
 human authority. Only a standalone native FILE/null fixture with an actual
 127.0.0.1 listener and local loopback peer can offer approval, after separately

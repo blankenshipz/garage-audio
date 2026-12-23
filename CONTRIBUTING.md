@@ -45,8 +45,8 @@ python3 -m venv .venv
 ```
 
 `requirements.lock` pins versions without hashes, and one dependency (`camilladsp`) is a
-source archive from GitHub (`requirements.txt`). There are no console scripts: everything
-is started with `python -m ...`. The frontend in `web/` is plain ES modules with no build
+source archive from GitHub (`requirements.txt`). Installing the package adds one command,
+[`garage-audio`](docs/guides/cli.md); everything else is started with `python -m ...`. The frontend in `web/` is plain ES modules with no build
 step and no `npm install`.
 
 ## Running tests safely
@@ -74,8 +74,8 @@ another machine. Otherwise it says so and runs them directly; `--require-isolati
 that an error instead. It also removes the environment variables that switch the live
 checks on. CI runs it with `--web --require-isolation`.
 
-Observed on Linux with Python 3.13.5 and Node 24, isolated, no dependencies installed:
-all 23 files and the web tests pass.
+Every listed file and the web tests should pass on Linux with nothing installed. Some tests
+inside them are skipped when an optional dependency is missing.
 
 ### One file by hand
 
@@ -95,7 +95,7 @@ unshare -rn sh -c 'ip link set lo up; PYTHONPATH=. exec python3 -B tests/audio_r
 | Kind | Examples | Needs |
 |---|---|---|
 | Standard library only | everything in `scripts/run-synthetic-tests --list` | Python 3.13 |
-| Pinned dependencies | `application.py`, `remote_mcp.py`, `remote_oauth.py`, `mcp_client.py`, `ops_mcp_http.py`, the MCP SDK part of `unified_mcp.py`, most `measurement_*.py` and `room_*.py` | `pip install -r requirements.lock` |
+| Pinned dependencies | `application.py`, `version_consistency.py` (partly), `remote_mcp.py`, `remote_oauth.py`, `mcp_client.py`, `ops_mcp_http.py`, the MCP SDK part of `unified_mcp.py`, most `measurement_*.py` and `room_*.py` | `pip install -r requirements.lock` |
 | `numpy` | `ops_mcp_measure_engine.py`, most of `ops_mcp_measure_metrics.py`, `ops_mcp_measure_safety.py`, `ops_mcp_measure_session.py`, `ops_mcp_measure_calibration.py`, `test_active_control.py` | the `measurement` extra |
 | A CamillaDSP binary, Docker or root | `measurement_camilla.py`, `audio_config_render.py`, `spotify_socket_guard.py`, `policy_namespace.py`, `run_audio_container_file.py`, `audio_container_journey.py` | varies; read the file first |
 | **Live checks against a real audio host** | `audio_network.py`, `run_spotify_protocol.py`, `audio_receiver_metadata.py`, `connect_installed_readback.py`, `spotify_socket_soloist.py`, the seven `tests/*.cjs` browser tests | an installation, and specific environment variables |
@@ -113,7 +113,7 @@ The classification of the last three rows comes from reading, not from running t
 No test in CI and no test in the safe set opens an audio device. The following cannot be
 verified without the reference hardware, and a pull request should not claim otherwise:
 
-* anything that plays through the UMC1820, including muted start and unmute;
+* anything that plays through a real DAC, including muted start and unmute;
 * device identity admission against a real USB descriptor;
 * DHCP, macvlan and firewall behaviour of the carrier namespace on a real LAN;
 * Spotify Connect discovery and playback;
@@ -129,15 +129,25 @@ standing next to.
 1. `python scripts/check-no-host-values.py` (see the next section).
 2. `python scripts/gen-audio-boot-inputs.py --check`: the installer manifest matches the
    tree (see [files you should not edit casually](#files-you-should-not-edit-casually)).
-3. `python scripts/publication-check.py`: builds the sdist and wheel twice from a source
+3. `python scripts/check-mcp-docs.py`: the tool tables in `docs/guides/mcp.md` match the MCP
+   tools in the code. **Run it after adding, renaming or removing an MCP tool**, and update
+   the table ([what it checks](docs/guides/mcp.md#checking-this-page-against-the-code)).
+4. `python scripts/publication-check.py`: builds the sdist and wheel twice from a source
    snapshot and compares them.
-4. An install of `requirements.lock` plus the built wheel, `pip check`, and
+5. An install of `requirements.lock` plus the built wheel, `pip check`, and
    `scripts/publication-runtime-check.py`.
-5. `node --test web/tests/*.test.js` on Node 22.
-6. A `Dockerfile.dashboard` build, with the same runtime check inside the image.
+6. `node --test web/tests/*.test.js` on Node 22.
+7. `python scripts/run-synthetic-tests --web --require-isolation`: the safe set, without
+   network access.
+8. 15 more test files that need the pinned dependencies, `numpy` or the vendored CamillaDSP,
+   also isolated. The list is in the `python-dependency-tests` job.
+9. A `Dockerfile.dashboard` build, with the same runtime check inside the image.
+10. A `Dockerfile.audio` build on top of it, with an import check of its modules, and a
+    `Dockerfile.ma` build.
 
-CI does **not** run the Python tests in `tests/`, does not build `Dockerfile.audio` or
-`Dockerfile.ma`, and has no linter. Run the safe set yourself.
+CI does **not** run the rest of `tests/`: other files that need the pinned dependencies, and
+those that need Docker, root or a real audio host. It never opens an audio device and has no
+linter. Run the safe set yourself before you push.
 
 To run the packaging check locally (needs network for the build backend):
 
@@ -197,9 +207,9 @@ check somewhere else.
 
 ## Files you should not edit casually
 
-`config/audio-boot-inputs.json` lists the files a root installer trusts (45 at the time
-of writing), each with its sha256. It is generated by `scripts/gen-audio-boot-inputs.py`,
-and CI fails if it does not match the tree. So:
+`config/audio-boot-inputs.json` lists the files a root installer trusts, each with its
+sha256 (`python3 scripts/gen-audio-boot-inputs.py --check` prints the count). It is generated
+by the same script, and CI fails if it does not match the tree. So:
 
 * avoid touching the listed files for cosmetic reasons (three of them are documents:
   `docs/audio-boot.md`, `docs/container-audio.md`, `docs/audio-scalar-qualification.md`);
@@ -281,7 +291,8 @@ Copy this into the description, or use the template that GitHub fills in.
 
 ## Reporting bugs and asking questions
 
-Use the issue templates. For anything involving the running stack, the
+Use an issue template: bug report, feature request, or install or hardware report. For
+anything involving the running stack, the
 [troubleshooting guide](docs/guides/troubleshooting.md#what-to-put-in-a-bug-report) lists
 what to collect and what to redact. Unanswered design questions that block larger changes
 are listed in the [documentation index](docs/README.md#open-questions).

@@ -43,11 +43,11 @@ real token or a token file.
 In scope:
 
 * bypassing an authentication or authorisation check: the dashboard token, session, CSRF,
-  Host and Origin checks; the ops MCP bearer token and its write, playback and measure
-  gates; the remote MCP token validation;
+  Host and Origin checks; the bearer tokens of the Garage Audio and ops MCP
+  servers; the ops MCP write, playback and measure switches; the remote MCP token validation;
 * making an MCP tool or HTTP operation do more than its documented tier allows, in
-  particular starting playback, raising volume or changing DSP without the required flag
-  or human step;
+  particular getting past a [fixed speaker-safety limit](#what-an-agent-can-do), a switch the
+  owner has turned off, or `require_approval`;
 * reaching the CamillaDSP websocket, the Soloist control port, the worker's event socket
   or the Music Assistant API from somewhere the design says cannot reach it;
 * escaping the limits of a container role, or making a root component (the lifecycle
@@ -58,8 +58,10 @@ In scope:
 
 Out of scope, because they are documented properties rather than defects:
 
-* The dashboard uses plain HTTP, and trusted-LAN mode gives every device on that LAN an
-  ordinary session without a token (see below).
+* The dashboard uses plain HTTP, and trusted-LAN mode gives every device on that LAN a
+  view-only session without a token (see below).
+* A connected agent or MCP client changes settings and plays sound without asking, inside the
+  fixed limits. That is the default (see below).
 * A member of the `docker` group, or anyone with root on the host, controls everything.
 * Vulnerabilities in Music Assistant, CamillaDSP, PipeWire, Squeezelite, Docker or other
   upstream projects. Report those upstream. Do tell us if this project's use or pinned
@@ -78,7 +80,8 @@ None of it has had an independent security review, and the project has run on on
 1. The speakers and the people near them: no component should produce sound, or louder
    sound, without the documented authority.
 2. The audio interface: only one process, in one container with no network, may open it.
-3. Credentials: Spotify and Music Assistant account state, the dashboard token, MCP tokens.
+3. Credentials: Spotify and Music Assistant account state, the dashboard token, MCP tokens,
+   AI provider keys.
 4. The host: components that face the network should not be able to become root.
 
 **Trust boundaries**
@@ -87,8 +90,8 @@ None of it has had an independent security review, and the project has run on on
 |---|---|
 | LAN to Music Assistant and Soloist | They run in a private network namespace with its own address. An nftables ruleset with a default-drop policy admits DHCP, mDNS and only the Spotify Connect pairing ports that the owner has verified. TCP 8095, 1234 and 1235 from the LAN are dropped (`garage_audio/audio_network.py`, `Carrier.start`) |
 | Network to the audio interface | The device worker's container has `network_mode: none`. It receives audio through a PipeWire socket on a shared volume and play permission through a private event socket |
-| Dashboard to the audio path | The dashboard container has no Docker socket and no sound device. It reaches the worker only through a read-only socket that accepts status, pause, stop and configuration operations |
-| Agent to sound | The dashboard MCP server's playback tools are locked. The ops MCP server is read-only unless the operator sets `allow_write`, and needs `allow_playback` or `allow_measure` on top for anything audible |
+| Dashboard to the audio path | The dashboard container has no Docker socket and no sound device. It reaches the worker only through a control socket that accepts status, pause, stop, configuration and measurement operations. The worker checks its own limits on each one |
+| Agent to sound | **There is no approval step by default.** Access is the boundary: SSH, the bearer token or the dashboard token. Whoever has it can play sound and change settings, inside [limits that no tool can raise](#what-an-agent-can-do) |
 | Unprivileged to root | Root-run code reads its inputs only from root-owned, non-writable paths, pins them by sha256, and accepts only local image ids (`garage_audio/audio_boot.py`) |
 
 ## Things you should know before deploying
@@ -121,11 +124,18 @@ filesystem (the Compose files).
 
 * The dashboard listens on port 8098 of the host's LAN address and on loopback. There is
   no TLS.
-* With `GARAGE_TRUSTED_LAN_AUTHORITY` set, **anyone who can reach that address gets an
-  ordinary session without a token.** They can read room data and photos and use the
-  ordinary controls ([dashboard.md](docs/dashboard.md), "Access and state"). They do not get the separate human
-  authority that sound-making actions require; that is refused over plain LAN HTTP
-  (`confidential_origin_required` in `garage_audio/webserver.py`).
+* With `GARAGE_TRUSTED_LAN_AUTHORITY` set, **anyone who can reach that address gets a
+  view-only session without a token.** They can read room data, photos, measurements,
+  system and playback status, the setup configuration and the on-platform agent's
+  conversations, stop or pause the speakers, and connect Music Assistant. Where the dashboard
+  has `MA_TOKEN_FILE` (set by `compose.dashboard-enrollment.yaml`), they can also read the
+  Music Assistant player names and, with `GARAGE_MA_PLAYER_ID` set, the titles in the garage
+  player's queue. The current track is among them, but not marked. The dashboard pages do not
+  show the track to a view-only session, but the API answers (`VIEWER_READ_OPERATIONS` in
+  `garage_audio/application.py`). They cannot change settings, start playback or use the agent
+  ([view-only and operator sessions](docs/dashboard.md#view-only-and-operator-sessions)).
+* Entering the dashboard token gives an operator session, which can change settings, start
+  playback and use the agent.
 * Set the variable to an empty value to require the token on the LAN as well. The token
   then crosses the LAN unencrypted at login.
 * Requests must carry an exact configured `Host`, a same-origin `Origin`, and a CSRF token
@@ -135,19 +145,81 @@ filesystem (the Compose files).
 * Treat a guest network or any network with untrusted devices as untrusted: do not enable
   trusted-LAN mode there.
 
+### What an agent can do
+
+This applies to every MCP client and to the on-platform agent.
+
+**Changes apply directly.** An agent can start playback, set the volume anywhere from 0 to
+100, change EQ, crossover and presets, and play measurement signals, with no approval record
+and no confirmation. Where the server has the host access for it, it can also restart the
+audio stack.
+
+**These limits always apply on the supported Docker stack.** They are enforced in the tools and
+the device worker, and no tool can raise them:
+
+| Limit | Value |
+|---|---|
+| Correction EQ | Cut-only: -12 to 0 dB, at most six filters per channel |
+| Protection limiter | Always the last stage on every output, at -1 dBFS by default; only the root-owned policy can move it, between -12 and -0.1 dBFS |
+| Measurement signals | Peak at -12 dBFS or lower |
+| Playback | The worker stops the music 4 hours after it started. Pausing does not extend that, and a pause of more than 10 minutes ends playback. A new Play after a stop starts a new 4 hours |
+
+These are electrical and digital limits, not a loudness guarantee: they do not know your
+amplifier's gain or your speakers. Set the amplifier so that full volume is safe.
+
+**To allow less:**
+
+* On the Docker stack, for every client: the root-owned `/etc/garage-audio/tuning/tuning.json`
+  with `hardware_apply: false` (no DSP changes) or `measurement: false` (no measurement
+  signals). **With no file, both are allowed.** An unusable file refuses both, and playback too. A
+  valid file does not restrict playback or volume.
+* For the ops MCP server only: `allow_write`, `allow_playback` and `allow_measure`. All three
+  **default to `true`** (`garage_audio/ops_mcp/config.py`), so a configuration that leaves them
+  out is writable. `allow_write: false` makes it read-only. `require_approval: true` requires a
+  record that a human writes as root for each DSP change and measurement session.
+* For the remote connector: `GARAGE_REMOTE_READ_ONLY=true`, or tokens without `garage:control`.
+
+The Garage Audio MCP server has no read-only mode of its own.
+
 ### MCP servers
 
-* The **dashboard MCP** server has no listener. Access is by SSH plus `docker exec`, so an
-  account that can use it can already run Docker commands on the audio host, which is
-  root-equivalent. The dashboard token never leaves the container.
-* The **ops MCP** server binds to loopback and has no TLS. Its HTTP transport refuses to
-  start without a bearer token read from a private file. Enabling `allow_write` lets a
-  connected agent restart the owner and change DSP settings; `allow_playback` and
-  `allow_measure` let it make sound with no per-action human approval. Its
-  `get_containers` tool needs Docker socket access; grant that only if you accept that the
-  server account becomes root-equivalent. One tool, `measure_calibration_fetch`, makes
-  outbound HTTPS requests to an allowlisted host.
+* **Garage Audio MCP** (`garage_audio/mcp_server.py`), the main server, has two transports:
+  * **stdio** (default): no listener. Access is by SSH plus `docker exec`, so an account that can
+    use it can already run Docker commands on the audio host, which is root-equivalent. The
+    dashboard token never leaves the container.
+  * **HTTP** (`--transport http`): listens on `127.0.0.1:8770` by default and has no TLS. It
+    refuses to start without a bearer token of at least 32 characters. **Anyone with that token
+    controls the system.** Only a warning is logged if you bind it to another address with
+    `--host`; use an SSH tunnel or a TLS proxy you control instead. Do not reuse the dashboard
+    token.
+* **Ops MCP** runs on the audio host over stdio, or over HTTP on `127.0.0.1:8766` with the same
+  bearer token rule and no TLS. Its `get_containers` tool needs Docker socket access; grant that
+  only if you accept that the server account becomes root-equivalent. One tool,
+  `measure_calibration_fetch`, makes outbound HTTPS requests to an allowlisted host.
 * The **remote MCP** connector is source only and not deployed.
+
+Tool results can contain room names, notes, track titles and log lines. An MCP client normally
+passes them to its own AI provider.
+
+### The on-platform agent and your data
+
+The dashboard's agent is **off until you configure a provider** ([agent-sdk.md](docs/agent-sdk.md)).
+Once it is on, each request sends the following to that provider, which may be an external
+company:
+
+* the system prompt and the tool descriptions;
+* your messages and the earlier messages of the conversation;
+* tool results: system state, room names and notes, measurement data, track and player names.
+
+Room photos are not sent. The provider's own terms decide what it keeps, and it may bill you. To
+keep the data on your network, point `GARAGE_AGENT_BASE_URL` at a model server of your own.
+
+Text from outside, such as track titles and imported files, reaches the model. The agent is told
+to treat it as data, but that is not a guarantee; the fixed limits above are what protects the
+speakers.
+
+Conversations are stored in the dashboard state directory. `garage-audio backup` includes them,
+and a view-only LAN session can read them.
 
 ### Do not publish control sockets
 
@@ -158,9 +230,20 @@ for exactly this reason; that is the intended state.
 
 ### Credentials
 
-Tokens live in private files (mode 0600, owned by the reading account) and are referenced
-by path. Keep them out of `.env`, Git, issue reports, chat and MCP arguments. `state/`,
-`secrets/` and `.env*` are ignored by Git (`.gitignore`); keep it that way in forks.
+**Never commit a credential**, and keep them out of issue reports, chat, MCP arguments and
+client configuration files.
+
+* **Tokens** (dashboard, Music Assistant, MCP) belong in private files: mode 0600, owned by the
+  account that reads them. The configuration refers to them by path.
+* **AI provider keys** can go in either of two places:
+  * the file `agent-token`, mode 0600, in `GARAGE_DASHBOARD_AUTH_DIR`. This is the better choice:
+    the key stays out of the container's environment, which `docker inspect` shows;
+  * `.env`, or the frozen environment file on the owner-managed stack, as `ANTHROPIC_API_KEY`,
+    `OPENAI_API_KEY` or `GARAGE_AGENT_API_KEY`. That file is then a secret: set it to mode 0600.
+* `state/`, `secrets/`, `.env` and `.env.*` are ignored by Git, except `.env.example`, which holds
+  placeholders only. Keep it that way in forks.
+* `garage-audio backup` leaves out files whose names mark them as credentials, but the archive is
+  still private: it is not encrypted, and it holds your device serial and conversations.
 
 ### Supply chain
 

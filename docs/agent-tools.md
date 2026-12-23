@@ -51,6 +51,34 @@ A DSP change stops playback and takes effect at the next Play. `dsp_revert` undo
 one. Actions are logged to `control-audit.jsonl` in the dashboard state directory, without
 any text arguments.
 
+## Listening presets and A/B compare
+
+| Tool | What it does |
+| --- | --- |
+| `audio_preset_list` | Lists the built-in presets (`kind: builtin`, with their filters) and the saved profiles (`kind: saved`). |
+| `audio_preset_apply` | Applies one `preset` id from that list. |
+| `audio_ab_compare` | `action: status` shows the active and the previous configuration and their differences. `action: swap` makes the previous one active; swap again to go back. |
+
+| Built-in preset | Id | What it does |
+| --- | --- | --- |
+| Reference / Flat | `flat` | Removes all correction EQ |
+| Warm Garage | `builtin:warm-garage` | A gentle, wide cut around 1 kHz |
+| Late Night (Reduced Bass) | `builtin:late-night` | Cuts bass on the mains and the sub |
+| Vocal Clarity | `builtin:vocal-clarity` | Cuts some low mids and bass, so voices stand out |
+
+A built-in preset is cut-only and replaces the correction EQ, **also a measured one**. Layout, levels,
+delays, crossover and headroom stay. It is a matter of taste, not a measured correction. Without a
+sub, its sub filters are not used and `notes` says so. A saved profile (a 32-character id) also sets
+levels, delays and crossover. A preset that the device cannot reproduce is refused with
+`preset_not_supported` and the reasons.
+
+Tools do not ask before they replace a measured correction; the dashboard does. The previous
+configuration is kept one step back only, so save a snapshot first if you want to keep it.
+`dsp_status` names both sounds in `tone`; `tone_only` says whether only the EQ differs between them.
+A swap also works when more differs. Levels are not loudness-matched, so the louder of two sounds can
+seem better. In the dashboard this is the
+[Sound card](dashboard.md#sound-listening-presets-and-ab-compare).
+
 ## Speaker alignment and snapshots
 
 | Tool | What it does |
@@ -118,9 +146,20 @@ The DSP tools edit whatever layout is active, in both forms of
 side, and two subs move together. A preset goes through `garage_audio/dsp_model.py`: what the
 device cannot reproduce is refused by field, and headroom, outputs and layout stay as they are.
 
-No tool changes the layout, the outputs or a bi-amp tweeter high-pass. `2.2` and `bi-amp` run in
-FILE mode only. `dsp_status` gives a `reset_reason` when the worker had to set a saved
-configuration aside.
-Measured corrections (`room_correction_apply`, `calibration_apply`) are written for
-`left`/`right`/`sub`. On a role-based `2.0`, `2.2` or `bi-amp` configuration the worker refuses
-them; on `2.1` they apply, and `dsp_revert` undoes them.
+No tool changes the layout, the outputs or a bi-amp tweeter high-pass. `dsp_status` gives a
+`reset_reason` when the worker had to set a saved configuration aside.
+
+`2.0`, `2.1`, `2.2` and `bi-amp` all run on hardware when the root-owned
+[device policy](hardware-profiles.md) describes them; `2.2` and `bi-amp` need four outputs and a
+matching `layout` in it. **A bi-amp system stays silent at first:** Play is refused with
+`speaker_layout_unconfigured` until a configuration with an explicit tweeter high-pass is applied.
+`dsp_status` then shows `configuration_required`. The tools on this page cannot supply that high-pass; see
+[audio configuration](audio-configuration.md#role-based-topologies).
+
+Measured corrections (`room_correction_apply`, `calibration_apply`, `listening_profile_activate`) work
+on every layout, and `dsp_revert` undoes them. The cuts of `left`, `right` or `sub` go to every speaker
+that channel drives: both subs on `2.2`, tweeter and woofer of a side on `bi-amp`. Only the
+correction changes. Cuts for a channel without a speaker are refused with `channel_not_routed`, for
+example `sub` on `2.0`.
+
+All of this has been tested with fakes only, except stereo playback on the reference host.

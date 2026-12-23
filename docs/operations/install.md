@@ -17,7 +17,7 @@ units of generation A are legacy and are not covered
 ([architecture](../design/architecture.md#1-two-generations-in-one-tree)).
 
 Before starting, read [porting](porting.md). It lists the per-install values this
-procedure asks for (install root, USB serial, parent interface, carrier MAC), their exact
+procedure asks for (install root, DAC, parent interface, carrier MAC), their exact
 format and the error each one produces when wrong.
 
 Placeholders: `192.0.2.10` (the host's LAN address), `<user>` (the account with uid 1000),
@@ -36,7 +36,7 @@ id).
 | [2](#2-build-the-three-images) | Build dashboard, audio and patched Music Assistant images | [UNVERIFIED] |
 | [3](#3-state-directories-and-environment) | State directories, `.env`, dashboard token | [UNVERIFIED] |
 | [4](#4-music-assistant-spotify-connect-and-tokens) | Music Assistant onboarding, Soloist digest, MA tokens | No supported fresh-host path |
-| [5](#5-device-bootstrap) | udev rule, `garage-dac` account, device policy, lock | [UNVERIFIED] |
+| [5](#5-device-bootstrap) | Inspect, check and apply your DAC: udev rule, `garage-dac` account, device policy, lock | [UNVERIFIED] |
 | [6](#6-install-the-network-helper) | `scripts/install-audio-network.py` | [UNVERIFIED] |
 | [7](#7-frozen-inputs-and-boot-configuration) | Root-owned frozen inputs and `/etc/garage-audio/audio-boot.json` | [UNVERIFIED] |
 | [8](#8-owner-unit-and-drop-ins) | systemd unit, recovery drop-in, release directory | Layout undocumented |
@@ -49,8 +49,10 @@ Hardware and network:
 
 * A Linux x86_64 host with systemd and root access. arm64 is not supported
   ([porting](porting.md#amd64-only)).
-* A Behringer UMC1820 that enumerates as ALSA card id `UMC1820`, USB `1397:0514`, with a
-  12-channel `S24_3LE` 48 kHz playback descriptor. An amplifier on outputs 3 and 4.
+* A USB DAC with 2 to 32 output channels that [a device policy can describe](../hardware-profiles.md),
+  preferably with a 48 kHz mode (room measurement needs it), and amplification on the outputs you
+  name. Only the Behringer UMC1820 has been used on real hardware, with an amplifier on outputs 3
+  and 4.
 * A LAN port whose switch and DHCP server will give a second lease to an additional MAC
   address (the stack uses macvlan). The phone running Spotify must be on the same network.
 
@@ -88,15 +90,14 @@ use them in steps 3 and 7. Hashes, image ids and the serial stay as placeholders
 | Value | Goes into | Written in |
 |---|---|---|
 | `install_root`, for example `/srv/garage-audio` | `/etc/garage-audio/audio-boot.json`; `ma_settings` is derived from it, and `.env` must agree | Step 3 (`.env`), step 7 |
-| `<SERIAL>`, your interface's USB serial | `identity.serial` in `/etc/garage-audio/docker-device.json` | Step 5 (the bootstrap writes it) |
+| Your DAC: `<SERIAL>` (or its USB port), and for anything but a UMC1820 its model, format, outputs and layout | `/etc/garage-audio/docker-device.json` | Step 5 (the bootstrap writes it) |
 | `<PARENT_INTERFACE>` | `parent_interface` in `/etc/garage-audio/audio-boot.json` | Step 7 |
 | `<CARRIER_MAC>` | `carrier_mac` in `/etc/garage-audio/audio-boot.json` | Step 7 |
 | Carrier image, normally the id of the audio image you build in step 2 | `carrier_image` in `/etc/garage-audio/audio-boot.json` | Step 7 |
 
 ## 2. Build the three images
 
-**[UNVERIFIED]** None of these builds was run for this page. Only the first is built by
-CI. All three need network access to pull base images and packages, and the repository
+**[UNVERIFIED]** None of these builds was run for this page. CI builds all three. They need network access to pull base images and packages, and the repository
 root as build context (`.dockerignore` already limits what is sent).
 
 Order matters: the audio image is built **on top of** the dashboard image.
@@ -265,40 +266,81 @@ What the repository offers for each, and what is missing:
 
 ## 5. Device bootstrap
 
-`scripts/bootstrap-container-audio.py` makes the UMC1820's playback and control nodes
-belong to `1002:1003` mode 0600, permanently. Run it from the checkout (it adds the
-repository root to `sys.path`). **[UNVERIFIED]** on any host but the author's.
+`scripts/bootstrap-container-audio.py` writes the device policy for your DAC and makes its playback
+and control nodes belong to `1002:1003` mode 0600, permanently. Run it from the repository root.
+**[UNVERIFIED]** on any host but the author's.
 
-Inspect first. This changes nothing and needs no root:
+Work in three steps: **inspect, check, apply.** Only the last one changes anything. How to choose a
+profile, outputs and layout is in [hardware profiles](../hardware-profiles.md#set-up-your-dac).
+
+### 5a. Inspect
+
+```sh
+python3 scripts/bootstrap-container-audio.py --inspect
+```
+
+It needs no root and lists every attached USB sound card: ids, serial, USB port, playback modes and
+the matching [built-in profile](../hardware-profiles.md#built-in-profiles). What it finds is never
+used by itself; you pass the values in the next step.
+
+### 5b. Check
+
+Without `--apply` the script only compares your description with the connected device. No root is
+needed. Any DAC, here a stereo one:
+
+```sh
+python3 scripts/bootstrap-container-audio.py --serial <SERIAL> \
+  --vendor <VID> --product <PID> --card-id <CARD> \
+  --channels 2 --format S32_LE --rate 48000 --outputs 1,2
+```
+
+A UMC1820 needs only its serial, and gets a version 1 policy with outputs 3 and 4:
 
 ```sh
 python3 scripts/bootstrap-container-audio.py --serial <SERIAL>
 ```
 
-It needs exactly one of `--serial <SERIAL>` (your unit's serial, checked by
-`validate_serial`) or `--policy <path>` (read the serial from an existing root-owned
-device policy). There is no discovery fallback.
+| Option | Use |
+|---|---|
+| `--serial <SERIAL>` | Identifies your unit; checked by `validate_serial` |
+| `--usb-port 1-2.3` | Instead of `--serial`, for a DAC without a usable one. [Know the risk](../hardware-profiles.md#serial-number-or-usb-port) |
+| `--policy PATH` | Instead of `--serial`: takes the identity from an existing root-owned policy. A version 2 policy is used as it is. For a version 1 policy, pass `--sub-output` again if you have the sub, or the outputs become 3 and 4 |
+| `--profile <ID>` | Chooses a profile. Otherwise the best match supplies what you leave out |
+| `--outputs` | `left,right`, `left,right,sub`, or four outputs in the order of the layout |
+| `--layout 2.2` or `--layout bi-amp` | Required with four outputs. **The order matters:** a wrong one can send bass to a tweeter. [Order of the outputs](../hardware-profiles.md#3-write-the-policy) |
+| `--sub-output` | Instead of `--outputs`: the profile's subwoofer outputs (UMC1820: OUT5) |
 
-It prints a JSON object with `"inspect_only": true`, the identity, and the PCM and control
-node paths. It fails with `USB identity/capabilities changed; no remap or fallback` or
-`no playback alternate setting offers ...` if the connected interface does
-not match `audio_device.identity(<SERIAL>)` and `CAPABILITIES`, with
-`configured audio device not present` if no card has the id `UMC1820`, and with
-`identity.serial: ...` if the serial is malformed or a placeholder.
+For four outputs on a UMC1820, name the profile too:
+`--profile behringer-umc1820 --outputs 3,4,5,6 --layout 2.2`.
 
-Apply, as root:
+Success prints a JSON object with `"inspect_only": true`, the identity, and the PCM and control
+node paths. Common errors:
+
+| Message | Meaning |
+|---|---|
+| `no playback alternate setting offers ...` | Channels, format and rate must equal one mode of the DAC. The message lists the modes |
+| `USB identity/capabilities changed; no remap or fallback` | The connected device is not the one you described |
+| `configured audio device not present` | No attached USB sound card fits the description. Check power and cable, and compare with `--inspect` |
+| `ambiguous audio device` | Two attached DACs fit the description |
+| `identity.serial: ...` | The serial is malformed or a placeholder |
+
+### 5c. Apply
+
+Repeat the command from 5b as root, with `--apply` and the release arguments:
 
 ```sh
 sha=$(sha256sum /absolute/path/to/frozen-inventory.json | cut -d' ' -f1)
-sudo python3 scripts/bootstrap-container-audio.py --apply --serial <SERIAL> \
+sudo python3 scripts/bootstrap-container-audio.py --apply \
   --frozen-inventory /absolute/path/to/frozen-inventory.json \
   --candidate-sha256 "$sha" \
-  --receipt /root/garage-audio-receipts/device-bootstrap-1
-# add --sub-output to admit a powered sub on OUT5 (policy outputs 3, 4, 5)
+  --receipt /root/garage-audio-receipts/device-bootstrap-1 \
+  --serial <SERIAL>          # and every other option you used in 5b
 ```
 
-With `--sub-output` the first Play already uses the `powered-sub-2.1` graph (80 Hz LR4
-crossover). Read [step 10d](#10d-channel-map-and-the-sub) before you choose it.
+With a sub, the first Play already uses the `powered-sub-2.1` graph (80 Hz LR4
+crossover); read [step 10d](#10d-channel-map-and-the-sub) before you choose it. With `bi-amp`, Play is
+refused until you apply a configuration with a tweeter high-pass
+([audio configuration](../audio-configuration.md#role-based-topologies)).
 
 What the flags mean, from the code:
 
@@ -318,6 +360,10 @@ restores the nodes' previous owner and mode.
 
 Things to know:
 
+* **The audio service must be stopped to change the wiring.** While `garage-audio-network.service`
+  runs, or if that cannot be ruled out, the script refuses to change the outputs, layout, format or
+  device, and writes nothing. Follow
+  [changing the speaker layout](../hardware-profiles.md#changing-the-speaker-layout).
 * **A desktop sound server will block it.** If PipeWire or PulseAudio on the host has the
   interface open, the `fuser` check fails with
   `DAC/control owner exists or owner scan unavailable; no cutover`. The stack expects to
@@ -603,7 +649,8 @@ create the mount source itself. Keys to decide:
 | `protection.sub_highpass_hz` | `20.0` | Subsonic high-pass for the sub |
 | `protection.tweeter_highpass_hz` | not set (800) | Optional. Raises the lowest tweeter high-pass a `bi-amp` configuration may use, up to 8000 |
 
-An absent file means tuning is disabled and the default protection applies. A file that
+Without a file, agents may change the DSP and measure directly, and the default protection applies;
+only the older operations that need an approval record are refused. A file that
 exists but is unusable (wrong owner, writable by group or others, bad JSON, unknown key,
 value out of range) **refuses playback** with reason `tuning_policy_invalid`, so run the
 check after every edit. The worker reads the policy when it needs it; whether an edit
@@ -645,10 +692,10 @@ unavailable on a host where you rely on approval.
 
 ### 10d. Channel map and the sub
 
-The layout follows the root-owned device policy, not a proposal. To add a powered sub on
-output 5, change `"outputs": [3, 4]` to `[3, 4, 5]` in
-`/etc/garage-audio/docker-device.json` (root, 0444), or write the policy with
-`--sub-output` in step 5. The default layout then becomes `powered-sub-2.1` with an 80 Hz
+The layout follows the root-owned device policy, not a proposal. To add a powered sub, stop the
+service and repeat [step 5](#5-device-bootstrap) with `--sub-output`, or with three `--outputs`
+(UMC1820: output 5, so `outputs` becomes `[3, 4, 5]`). Two subs or a bi-amped pair need four
+`--outputs` and a `--layout`. With one sub, the default layout becomes `powered-sub-2.1` with an 80 Hz
 LR4 crossover, and the next Play uses it.
 
 Before the first Play with a sub:
@@ -673,7 +720,7 @@ In your private copy of [`config/ops-mcp.example.json`](../../config/ops-mcp.exa
 | `worker.url` | The dashboard on host loopback, `http://127.0.0.1:8098`. This switches on worker mode |
 | `worker.token_file` | A file holding the dashboard automation token (the token from step 3, in a separate copy), owned by `<ops-user>`, mode 0600. Do not put the token in the configuration, in client settings or in chat |
 | `allow_write`, `allow_measure` | `true` |
-| `camilladsp.channels` | `{"left": 2, "right": 3, "sub": 4}` |
+| `camilladsp.channels` | 0-based output indexes. For policy outputs 3, 4 and 5: `{"left": 2, "right": 3, "sub": 4}` |
 | `measurement.record_argv` | The recorder for your microphone. Templates are in the example file |
 | `measurement.mic`, `measurement.capture_channels`, `measurement.mic_channel` | Your microphone: kind, channel count the recorder writes, and the 0-based channel the mic is on |
 | `measurement.calibration.import_dir` | The only directory calibration files may be imported from |
@@ -684,7 +731,7 @@ inferred from `compose.dashboard.yaml`, not tested.
 
 **Microphone access.** `<ops-user>` needs read access to the microphone's ALSA capture
 node (usually membership of the `audio` group). Do not change the ownership or mode of
-the UMC1820's playback or control nodes; step 5 set them for the worker. For a USB
+the DAC's playback or control nodes; step 5 set them for the worker. For a USB
 calibrated mic, install both calibration files (0° and 90°) as described in
 [measurement](../ops-mcp-measurement.md#umik-style-workflow-usb-calibrated-mic).
 
@@ -724,8 +771,8 @@ applies above; this is the list in one place.
 
 | # | Gap | Effect | Evidence |
 |---|---|---|---|
-| 1 | The whole procedure has never been run end to end on a second host | Unknown unknowns | Project status |
-| 2 | **Resolved.** The carrier image was a source edit; it is now `carrier_image` in the boot configuration | None. The image must exist locally | [porting](porting.md#carrier-image) |
+| 1 | The whole procedure has never been run end to end on a second host, and no DAC other than the UMC1820 has been used on real hardware | Unknown unknowns | Project status |
+| 2 | **Resolved.** The carrier image was compiled in; it is now `carrier_image` in the boot configuration | None. The image must exist locally | [porting](porting.md#carrier-image) |
 | 3 | Release directory layout and how `garage_audio` becomes importable for `audio-lifecycle.py` and for the guard (`python -m garage_audio.audio_network`) | The shipped units may fail with `ModuleNotFoundError` | Neither unit sets `WorkingDirectory` or `PYTHONPATH`; docs mention one |
 | 4 | **Resolved.** `garage-ma-enrollment-admission.service` is shipped, and the owner starts it only when `ma_enrollment` is `"enabled"` | With enrollment enabled, you must render and install it by hand ([step 8](#8-owner-unit-and-drop-ins)) | `config/system/`, `scripts/audio-lifecycle.py` |
 | 5 | No token generator for the Music Assistant tokens; only the enrollment flow creates them | The policy script and the observer have nothing to authenticate with on a fresh host | `scripts/audio-lifecycle-policy.py`, `compose.audio-boot.yaml` |
@@ -733,7 +780,7 @@ applies above; this is the list in one place.
 | 7 | No documented way to onboard Music Assistant and Spotify Connect on a fresh state directory | Step 4 has no supported path | `audio_boot.py`: "existing retained MA data only" |
 | 8 | Soloist binary: origin, version, license and how it gets into the state directory | `receiver_binary_sha256` cannot be chosen with confidence | Not in the repository |
 | 9 | **Resolved by PR #9.** The base unit had `Restart=on-failure`; it now has `Restart=no` | None with the current files: only exit 75 is retried. A host with an older base unit must install the current one | The two unit files |
-| 10 | `Dockerfile.audio` and `Dockerfile.ma` are not built in CI; `Dockerfile.audio` has unpinned `apt-get` installs | Builds may break or differ over time | `.github/workflows/ci.yml`, `Dockerfile.audio` |
+| 10 | `Dockerfile.audio` has unpinned `apt-get` installs. CI builds all three images but never starts the stack or opens an audio device | Builds may differ over time | `.github/workflows/ci.yml`, `Dockerfile.audio` |
 | 11 | **Resolved.** Setting the carrier image no longer edits `audio_network.py` after the audio image is built | None | `carrier_image`, step 7 |
 | 12 | No images are published | Everything is a local build | Compose files |
 | 13 | Minimum Docker, Compose, distribution and kernel versions | Unknown | Not stated in the repository |

@@ -247,17 +247,39 @@ Use these. The list, the descriptions and the schemas come from the registry.
 
 | Group | Tools |
 |---|---|
-| playback | `playback_status`, `playback_play`, `playback_pause`, `playback_stop`, `playback_next`, `playback_previous`, `playback_queue_get`, `playback_queue_add`, `playback_queue_clear`, `playback_search`, `playback_browse`, `playback_source_switch` |
-| live_audio | `audio_volume_get`, `audio_volume_set`, `audio_mute_set`, `audio_sub_trim_set`, `audio_crossover_set`, `audio_preset_list`, `audio_preset_apply`, `audio_ab_compare`, `dsp_status`, `dsp_eq_set`, `dsp_filters_apply`, `dsp_revert` |
+| playback | `playback_status`, `playback_play`, `playback_pause`, `playback_stop`, `playback_next`, `playback_previous`, `playback_queue_get`, `playback_queue_add`, `playback_queue_clear`, `playback_search`, `playback_browse`, `playback_source_switch`, `playback_players_list`, `playback_group_set`, `playback_sleep_timer_set`, `playback_sleep_timer_get` |
+| live_audio | `audio_volume_get`, `audio_volume_set`, `audio_mute_set`, `audio_sub_trim_set`, `audio_speaker_align_set`, `audio_crossover_set`, `audio_preset_list`, `audio_preset_apply`, `audio_ab_compare`, `dsp_status`, `dsp_eq_set`, `dsp_filters_apply`, `dsp_revert`, `dsp_snapshot_save`, `dsp_snapshot_list`, `dsp_snapshot_restore`, `dsp_snapshot_delete` |
 | rooms | `room_list`, `room_get`, `room_create`, `room_update`, `room_archive`, `room_annotate`, `room_confirm`, `listening_profile_list`, `listening_profile_get`, `listening_profile_create`, `listening_profile_update`, `listening_profile_guide`, `listening_profile_activate` |
 | measurement | `measurement_status`, `measurement_start`, `measurement_abort`, `measurement_read`, `measurement_import`, `calibration_status`, `calibration_start`, `calibration_apply`, `room_correction_propose`, `room_correction_apply` |
-| system | `system_status`, `system_capabilities`, `hardware_inspect`, `pipewire_status`, `alsa_status`, `health_check`, `logs_read`, `recovery_status`, `recovery_run`, `setup_status`, `setup_configure`, `spotify_setup_status`, `ma_enrollment_status` |
+| system | `system_status`, `system_capabilities`, `hardware_inspect`, `pipewire_status`, `alsa_status`, `health_check`, `activity_list`, `logs_read`, `recovery_status`, `recovery_run`, `setup_status`, `setup_configure`, `spotify_setup_status`, `ma_enrollment_status` |
 | agent | `agent_ask` |
 
 Start with `system_status` or `health_check`. Every answer is
 `{"ok", "result", "error"}`; a failed call also sets the MCP `isError` flag.
 `dsp_revert` undoes the last DSP change. A DSP change stops playback and takes effect at the
 next Play.
+
+Tools for presets, alignment, snapshots, other rooms, the sleep timer and the activity log. None of
+them starts playback:
+
+| Tool | Key arguments | What it does | Changes |
+|---|---|---|---|
+| `audio_preset_list` | none | Lists the built-in listening presets with their filters, and the saved profiles | Nothing |
+| `audio_preset_apply` | `preset`: an id from the list | A built-in preset replaces only the correction EQ, also a measured one. A saved profile also sets levels, delays and crossover. What the device cannot reproduce is refused | DSP |
+| `audio_ab_compare` | `action`: `status` or `swap` | Shows the active and the previous configuration, or makes the previous one active. Levels are not loudness-matched | DSP with `swap`; nothing with `status` |
+| `audio_speaker_align_set` | `speakers`: per speaker `delay_ms` (0 to 20) and/or `trim_db` (−24 to 0) | Sets the delay and cut-only trim of single speakers. Never changes polarity, outputs, layout or a bi-amp tweeter high-pass | DSP |
+| `dsp_snapshot_save` | `name` (up to 60 characters), optional `note` (up to 200) | Saves the active DSP configuration under a name. A name that exists is refused, and so is a 33rd snapshot | The snapshot file |
+| `dsp_snapshot_list` | none | Lists the snapshots, which one matches the active configuration, and which fit the present speaker setup | Nothing |
+| `dsp_snapshot_restore` | `id` | Makes a snapshot active again. Refused if it would change the layout, outputs, polarity or a bi-amp tweeter high-pass | DSP |
+| `dsp_snapshot_delete` | `id` | Deletes one snapshot for good | The snapshot file |
+| `playback_players_list` | none | Lists up to 50 Music Assistant players with state, volume and group, the garage player first | Nothing |
+| `playback_group_set` | `member_player_ids`: up to 8 ids | Joins other players to the garage player, which always leads. An empty list takes them all out | The Music Assistant group: while the garage plays, the joined rooms play too, at their own volume |
+| `playback_sleep_timer_set` | `minutes`: 0 to 240, whole | Stops playback after that time. 0 cancels. A dashboard restart drops the timer | The timer. It cannot extend the 4-hour cap |
+| `playback_sleep_timer_get` | none | Reports the time left and how the last timer ended | Nothing |
+| `activity_list` | optional `limit` (1 to 200, default 50) and `since_seconds` (60 to 604800) | Lists what these tools changed, newest first: tool, result, numbers and flags. No names, notes or ids | Nothing |
+
+"DSP" means what is said above: playback stops, the change is heard at the next Play, and
+`dsp_revert` undoes it. More: [agent tools](../agent-tools.md).
 
 Resources (5): `garage://status`, `garage://capabilities`, `garage://measurement-jobs`,
 `garage://rooms`, `garage://listening-profiles`. Prompt (1): `measurement_next_action`.
@@ -452,27 +474,16 @@ Do not run it as root.
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
 
-**Local state only (11)**: `room_import_measurement`, `room_propose_peq`,
-`room_propose_alignment`, `room_profile_update`, `measure_import_calibration`,
-`measure_average`, `measure_session_start`, `measure_session_confirm_placement`,
-`measure_session_advance`, `measure_session_finish`, `measure_session_cancel`.
+**All other tiers (35)**
 
-**Write, needs `allow_write` (13)**: `recover_audio_stack`, `ma_stop_playback`,
-`dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`,
-`dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_restore_backup`,
-`room_apply_correction`, `room_confirm_correction`, `room_revert_correction`,
-`measure_calibration_fetch`.
-
-**Playback, needs `allow_write` and `allow_playback` (6)**: `ma_play_media`,
-`ma_player_command`, `ma_set_volume`, `ma_set_mute`, `ma_group_players`,
-`ma_ungroup_player`.
-
-**Measure, needs `allow_write` and `allow_measure` (3)**: `measure_noise_check`,
-`measure_level_check`, `measure_sweep`.
-
-**Agent (1)**: `agent_ask`.
-
-**Stop, always available (1)**: `measure_abort`.
+| Tier | Needs | Tools |
+|---|---|---|
+| Local state only (11) | Nothing | `room_import_measurement`, `room_propose_peq`, `room_propose_alignment`, `room_profile_update`, `measure_import_calibration`, `measure_average`, `measure_session_start`, `measure_session_confirm_placement`, `measure_session_advance`, `measure_session_finish`, `measure_session_cancel` |
+| Write (13) | `allow_write` | `recover_audio_stack`, `ma_stop_playback`, `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_restore_backup`, `room_apply_correction`, `room_confirm_correction`, `room_revert_correction`, `measure_calibration_fetch` |
+| Playback (6) | `allow_write` and `allow_playback` | `ma_play_media`, `ma_player_command`, `ma_set_volume`, `ma_set_mute`, `ma_group_players`, `ma_ungroup_player` |
+| Measure (3) | `allow_write` and `allow_measure` | `measure_noise_check`, `measure_level_check`, `measure_sweep` |
+| Agent (1) | All three switches, not `require_approval`, and `worker.url` | `agent_ask` |
+| Stop (1) | Nothing | `measure_abort` |
 
 Which correction tools apply depends on the mode:
 
@@ -511,8 +522,8 @@ endpoint to exist.
 
 What the source contains (`garage_audio/remote_mcp.py`, `garage_audio/remote_oauth.py`):
 
-* Three sanitized status tools, each taking exactly `{}`: `garage_status`,
-  `garage_capabilities`, `garage_diagnostics`. One resource: `garage://remote/status`.
+* Three sanitized status tools, each taking exactly `{}` (table below). One resource:
+  `garage://remote/status`.
 * The registry tools of the Garage Audio MCP server, as far as the token's scopes allow:
   `garage:read` gives the reading tools; `garage:read` with `garage:control` gives all of them,
   applied directly. A token that has only `garage:read` never gains control.
@@ -523,6 +534,10 @@ What the source contains (`garage_audio/remote_mcp.py`, `garage_audio/remote_oau
 * Configuration only through environment variables, all required except the one above:
   `GARAGE_REMOTE_RESOURCE`, `GARAGE_REMOTE_ISSUER`, `GARAGE_REMOTE_JWKS_FILE`,
   `GARAGE_REMOTE_POLICY_FILE`, `GARAGE_REMOTE_SOURCE_REVISION`.
+
+| Group | Tools |
+|---|---|
+| Remote status | `garage_status`, `garage_capabilities`, `garage_diagnostics` |
 
 The design, the activation steps that were never executed, and the security review are in
 [remote-mcp.md](../remote-mcp.md) and [remote-oauth.md](../remote-oauth.md). The
@@ -548,39 +563,21 @@ Git, chat messages or MCP tool arguments.
 
 ## Checking this page against the code
 
-Run from the repository root. For each server's section of this page it collects every
-backticked, tool-shaped name and compares the set with the tools in the source: a tool
-missing from the page, or a name on the page that is not a tool, fails the check. It needs
-no installed packages.
-
 ```sh
-PYTHONPATH=. python3 -B - <<'EOF'
-import re, sys
-from garage_audio.capability_registry import REGISTRY
-from garage_audio.mcp_server import LEGACY_TOOLS
-from garage_audio.ops_mcp.tools import TOOL_NAMES
-doc = open('docs/guides/mcp.md').read()
-real = {
-    'Garage Audio MCP': set(REGISTRY.names()) | set(LEGACY_TOOLS),
-    'Ops MCP': set(TOOL_NAMES),
-    'Remote MCP': set(re.findall(r"'(\w+)'", re.search(r'^TOOLS = \((.*)\)', open('garage_audio/remote_mcp.py').read(), re.M).group(1))),
-}
-PREFIXES = ('garage_', 'playback_', 'profile_', 'calibration_', 'measurement_', 'room_', 'listening_',
-            'get_', 'diagnose', 'plan_', 'check_', 'recover_', 'ma_', 'dsp_', 'measure_', 'tuning_', 'audio_',
-            'system_', 'hardware_', 'pipewire_', 'alsa_', 'health_', 'logs_', 'recovery_', 'setup_', 'spotify_', 'agent_')
-# Tool-shaped names this page mentions on purpose that are not tools.
-NOT_TOOLS = {'measurement_next_action', 'ma_volume_max', 'diagnose', 'ma_search'}
-ok = True
-for title, tools in real.items():
-    body = doc.split('\n## ' + title + '\n', 1)[1].split('\n## ', 1)[0]
-    if title == 'Ops MCP':
-        body = body.split('### Ops tools', 1)[1]
-    named = {n for n in re.findall(r'`([a-z][a-z0-9_]*)`', body) if n.startswith(PREFIXES)} - (NOT_TOOLS - tools)
-    missing, unknown = sorted(tools - named), sorted(named - tools)
-    print(f'{title}: {len(tools)} in code, {len(tools & named)} documented, missing {missing}, unknown {unknown}')
-    ok = ok and not missing and not unknown
-sys.exit(0 if ok else 1)
-EOF
+python3 scripts/check-mcp-docs.py
 ```
 
-Expected: each line ends with `missing [], unknown []`, and the exit status is 0.
+Run it after adding, renaming or removing a tool. It checks each server's section of this page and
+ignores fenced code blocks. It fails, and names the tool, in two cases:
+
+* **A tool in the source is not in a tool table.** Only backticked names in table columns headed
+  `Tools` or `Legacy name` count. A mention in prose, in a list, or in another column or table does
+  not. For the ops server, only the part below "Ops tools" is read.
+* **The section names a tool that the server does not have.** This covers every backticked name,
+  also in prose, that is a tool of another server or starts with the first word of any tool, such as
+  `playback_`. If the name is there on purpose and is not a tool, add it to `NOT_TOOLS` in the script.
+
+It does not check the descriptions, the counts in the text, or whether a tool is in the right row. It
+needs no installed packages, starts no server, and CI runs it.
+
+Expected: one line per server with the same number in the code and documented, and exit status 0.

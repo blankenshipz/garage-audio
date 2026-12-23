@@ -237,7 +237,6 @@ setup, UI forms and affected candidate M3 acceptance remain separate unfinished 
 
 The full lock installs and passes `pip check` on Python3.13 (existing
 `music-assistant-client==1.6.0` requires Python≥3.13). MCP remains `1.30.0`, not
-silently upgraded. SDK0.23.1 supports MCP≥1.19,<3 and Pydantic≥2.12.2,<3; existing
-Pydantic2.13.5 is retained. OpenAI3.26.0/httpx2 dependencies coexist with MCP's
-existing httpx0.28.1; requirements.lock pins the complete added dependency graph.
+silently upgraded. The on-platform agent needs no provider SDK: `openai-agents`, `openai` and
+the packages only they needed are no longer in `requirements.txt` or `requirements.lock`.
 Pillow12.3.0 is installed for local safe photo parsing, not provider vision.
