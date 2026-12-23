@@ -180,6 +180,22 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - `/healthz` answers without a session. Tailscale addresses, DNS names and HTTPS origins behind a
   proxy can be allowed ([how](docs/dashboard.md#tailscale-hostnames-and-https)).
 
+### Added: agent safety tests and an evaluation guide
+
+- `tests/agent_safety_scenarios.py` sends unsafe requests through the real agent loop with a scripted
+  model: a missing or too low tweeter high-pass, test signals above their ceilings, a sleep timer past
+  4 hours, boosts and hostile names. Each refusal has a stable code and changes nothing.
+- `tests/tool_surface_contract.py` checks every registry tool schema: cut-only gains, signal ceilings, the
+  tweeter floor, bounds on every number, and no argument for an approval or a longer play time.
+- [Evaluating an agent](docs/guides/agent-evaluation.md) says what these tests prove and what they do not,
+  how to add one, and how to try a real model on your own system.
+- [Agent access](docs/agents.md) no longer presents old approval rules as current. They apply only to the
+  attended measurement jobs and the older approval-gated operations; earlier notes are under
+  "Historical baseline".
+- Known defect, recorded as a skipped test: `dsp_snapshot_list` returns snapshot names without the
+  `untrusted_text` note that other tools with outside text add.
+- No product code changed. Tested with fakes only; not run on real hardware or with a real model.
+
 ### Added: shared agent tools with direct control
 
 - One tool registry (`garage_audio/capability_registry.py`) generates the MCP tools, the
