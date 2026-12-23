@@ -250,6 +250,10 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   Bass) and Vocal Clarity. They replace the correction EQ only; layout, levels, delays, crossover
   and headroom stay. Use the **Sound** card on the Listen page, or `audio_preset_list` and
   `audio_preset_apply`, which also cover saved profiles.
+- The Sound card reads the active sound again after a failed read. Before, one failure left every preset
+  disabled until the configuration changed or the page was reloaded. On the Listen page an older status answer
+  can no longer replace the result of Stop, and a state that has had no answer for 10 seconds is shown as
+  not answering. Tested with fakes only.
 - One-click A/B compare: **Switch** on the same card, or `audio_ab_compare`, goes back to the previous
   sound, and again to return. Levels are not loudness-matched. The dashboard asks before a preset
   replaces your own correction.
