@@ -93,10 +93,19 @@ class Findings(unittest.TestCase):
                     # The fixture is 10 dB down where (corner/f)**8 = 9.
                     self.assertLess(distance(result['rolloff']['minus_10_db_hz'], corner/9**(1/8)), 1/6)
 
+    def test_rolloff_close_to_the_edge_of_the_range(self):
+        for corner, tilt in ((22, 0), (22, -1), (25, -1), (25, -2)):
+            with self.subTest(corner=corner, tilt=tilt):
+                found = left(room(rolloff_hz=corner, tilt_db_per_octave=tilt))['rolloff']['minus_3_db_hz']
+                self.assertLess(distance(found, corner), .18 if tilt == -2 else 1/6)
+
     def test_no_rolloff_in_the_range(self):
-        for shape in ({}, {'modes': [MODE]}, {'tilt_db_per_octave': -2}):
+        # A low, wide mode lifts the level around it; the flat low end below it is not a roll-off.
+        for shape in ({}, {'modes': [MODE]}, {'tilt_db_per_octave': -2}, {'modes': [(40, 10, .5)]},
+                      {'modes': [(40, 10, .5)], 'channel': 'sub'}, {'modes': [(60, 12, .7)]},
+                      {'modes': [(40, 10, .5)], 'tilt_db_per_octave': -1}):
             with self.subTest(shape):
-                result = left(room(**shape))
+                (result,) = diagnostics.diagnose(room(**shape))['channels'].values()
                 self.assertEqual(result['rolloff'], {'minus_3_db_hz': None, 'minus_10_db_hz': None})
                 self.assertNotIn('rolloff_detected', result['codes'])
 
@@ -209,7 +218,8 @@ class Export(unittest.TestCase):
 
     def test_rew_refuses_boosts_and_other_filters(self):
         good = {'freq': 60, 'gain': -3, 'q': 2}
-        for change in ({'gain': .001}, {'gain': math.nan}, {'q': 0}, {'freq': 0}, {'freq': '60'}, {'type': 'Lowshelf'}):
+        for change in ({'gain': .001}, {'gain': math.nan}, {'q': 0}, {'freq': 0}, {'freq': '60'}, {'type': 'Lowshelf'},
+                       {'q': 1e-320}, {'q': 21}, {'gain': -21}, {'freq': 19}, {'freq': 20001}):
             with self.subTest(change), self.assertRaises(ValueError):
                 diagnostics.filters_to_rew([{**good, **change}])
 
@@ -304,6 +314,32 @@ class Command(unittest.TestCase):
                 {'channels': {'left': {'peq': [], 'target_fit': {'target': 'flat'}}}, 'sample_rate': RATE})))
         for document in documents:
             with self.subTest(str(document)[:90]): self.assert_refused(self.run_command(document))
+
+    def test_malformed_maximum(self):
+        target = {'low_hz': 40.0, 'high_hz': 640.0, 'tilt_db': -6.0}
+        session = {**self.session, 'proposal': measurement.propose(self.analysis, RATE, target)}
+        for value in ('3', None, True, [], math.nan, math.inf):
+            saved = copy.deepcopy(session)
+            saved['analysis']['channels']['left']['points'][5]['maximum_db'] = value
+            for style in ('text', 'json', 'csv'):
+                with self.subTest(value=value, style=style):
+                    self.assert_refused(self.run_command(saved, '--format', style), 'malformed')
+        saved = copy.deepcopy(session)  # It is optional.
+        for point in saved['analysis']['channels']['left']['points']: del point['maximum_db']
+        self.assertEqual(self.run_command(saved).returncode, 0)
+
+    def test_csv_never_holds_a_level_that_is_not_finite(self):
+        saved = copy.deepcopy(self.session)
+        saved['proposal']['channels']['left']['peq'] = [{'freq': 60, 'gain': -3, 'q': 1e-320}]
+        self.assert_refused(self.run_command(saved, '--format', 'csv'), 'filter q')
+        saved = merged(left=self.room_level(1.7e308), sub=room(channel='sub'))
+        self.assert_refused(self.run_command(saved, '--format', 'csv'), 'too large')
+
+    @staticmethod
+    def room_level(level):
+        analysis = room()
+        for index, point in enumerate(analysis['channels']['left']['points']): point['db'] = level*(-1)**index
+        return analysis
 
     def test_bad_arguments(self):
         self.assert_refused(self.run_command(self.session, '--channel', 'centre'), 'unknown channel')

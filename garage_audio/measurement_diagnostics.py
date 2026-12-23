@@ -22,6 +22,9 @@ MINIMUM_PEAK_DB = 2  # This and MAXIMUM_SPREAD_DB are the candidate rules of mea
 MAXIMUM_SPREAD_DB = 6
 NULL_DEPTH_DB = 6
 NULL_WIDTH_OCTAVES = .5
+ROLLOFF_DROP_DB = 6
+ROLLOFF_FALL_DB_PER_OCTAVE = 6
+FILTER_LIMITS = {'freq': (20, 20000), 'gain': (-20, 0), 'q': (.1, 20)}  # The bounds of profile.validate().
 NULL_ADVICE = 'do not equalise'
 WRAPPERS = ('result', 'session', 'structuredContent')
 REASONS = {
@@ -47,6 +50,7 @@ def check_analysis(analysis):
         points = curve.get('points') if isinstance(curve, dict) else None
         if not isinstance(points, list) or len(points) < 3 or not all(
                 isinstance(p, dict) and all(number(p.get(key)) for key in ('frequency_hz', 'db', 'minimum_db', 'spread_db'))
+                and number(p.get('maximum_db', 0))  # Optional, but a target moves it with db.
                 for p in points):
             raise ValueError(f'channel {name}: the curve points are missing or malformed')
         frequencies = [p['frequency_hz'] for p in points]
@@ -62,8 +66,9 @@ def check_peq(peq):
     for eq in peq:
         if not isinstance(eq, dict) or set(eq) != {'freq', 'gain', 'q'} or not all(map(number, eq.values())):
             raise ValueError('each filter needs exactly the numbers freq, gain and q')
-        if eq['freq'] <= 0 or eq['q'] <= 0: raise ValueError('filter freq and q must be above 0')
         if eq['gain'] > 0: raise ValueError('only cuts are supported: filter gain must not be above 0')
+        for key, (low, high) in FILTER_LIMITS.items():
+            if not low <= eq[key] <= high: raise ValueError(f'filter {key} must be from {low} to {high}')
 
 
 def check_proposal(proposal):
@@ -162,16 +167,28 @@ def rising_crossing(points, below):
     return None
 
 
+def low_end_falls(points):
+    """Whether the lowest frequencies are really down, and not only lower than a mode above them.
+
+    The low end must be 6 dB below the median of the whole curve, or below it and still falling by
+    6 dB per octave or more. The second case is a roll-off that starts close to the edge of the range.
+    """
+    lowest = points[0]
+    drop = statistics.median(p['db'] for p in points)-lowest['db']
+    fall = 6*(measurement.interpolate(points, lowest['frequency_hz']*2**(1/6))-lowest['db'])
+    return drop >= ROLLOFF_DROP_DB or (drop > 0 and fall >= ROLLOFF_FALL_DB_PER_OCTAVE)
+
+
 def find_rolloff(points):
     """The low corners, 3 and 10 dB below the median level of the two octaves above the 3 dB corner.
 
-    None for a corner that is below the analysed range.
+    None for a corner that is below the analysed range, and for both if the low end does not fall.
     """
     def level(hz):
         return statistics.median(p['db'] for p in points if hz <= p['frequency_hz'] <= 4*hz)
 
     corner = rising_crossing(points, lambda p: level(p['frequency_hz'])-3-p['db'])
-    if corner is None: return {'minus_3_db_hz': None, 'minus_10_db_hz': None}
+    if corner is None or not low_end_falls(points): return {'minus_3_db_hz': None, 'minus_10_db_hz': None}
     # The corner can lie just above the last point by rounding, never by more.
     reference = level(min(corner, points[-1]['frequency_hz']))
     deep = rising_crossing(points, lambda p: reference-10-p['db'])
@@ -258,14 +275,19 @@ def to_csv(analysis, proposal=None):
     grid = {}
     for points in curves.values():
         for point in points: grid.setdefault(round(point['frequency_hz'], 3), point['frequency_hz'])
+
+    def cell(level):
+        if not math.isfinite(level): raise ValueError('a level is too large to export')
+        return f'{level:.3f}'
+
     output = io.StringIO()
     writer = csv.writer(output, lineterminator='\n')
     writer.writerow(['frequency_hz', *(f'{name}_db' for name in curves), *(f'{name}_predicted_db' for name in responses)])
     for key, hz in sorted(grid.items()):
         levels = {name: measurement.interpolate(points, hz) for name, points in curves.items()
                   if round(points[0]['frequency_hz'], 3) <= key <= round(points[-1]['frequency_hz'], 3)}
-        writer.writerow([f'{key:.3f}', *(f'{levels[name]:.3f}' if name in levels else '' for name in curves),
-                         *(f'{levels[name]+response(hz):.3f}' if name in levels else ''
+        writer.writerow([f'{key:.3f}', *(cell(levels[name]) if name in levels else '' for name in curves),
+                         *(cell(levels[name]+response(hz)) if name in levels else ''
                            for name, response in responses.items())])
     return output.getvalue()
 

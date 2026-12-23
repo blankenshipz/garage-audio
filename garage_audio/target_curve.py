@@ -16,17 +16,21 @@ MAX_TILT_DB = 12
 LEVELS = ('db', 'minimum_db', 'maximum_db')
 
 
+class TargetError(ValueError):
+    """The target itself is invalid, or it cannot be used with this analysis."""
+
+
 def validate(target):
-    """A new dict of floats, or ValueError. FLAT is not a target dict and is refused here."""
+    """A new dict of floats, or TargetError. FLAT is not a target dict and is refused here."""
     if not isinstance(target, dict) or set(target) != KEYS:
-        raise ValueError('target needs exactly low_hz, high_hz and tilt_db')
+        raise TargetError('target needs exactly low_hz, high_hz and tilt_db')
     if any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in target.values()):
-        raise ValueError('target values must be numbers')
+        raise TargetError('target values must be numbers')
     # NaN and infinity fail these comparisons too.
     if not MIN_HZ <= target['low_hz'] < target['high_hz'] <= MAX_HZ:
-        raise ValueError(f'target band must satisfy {MIN_HZ} <= low_hz < high_hz <= {MAX_HZ}')
+        raise TargetError(f'target band must satisfy {MIN_HZ} <= low_hz < high_hz <= {MAX_HZ}')
     if not -MAX_TILT_DB <= target['tilt_db'] <= MAX_TILT_DB:
-        raise ValueError(f'target tilt_db must be from -{MAX_TILT_DB} to {MAX_TILT_DB}')
+        raise TargetError(f'target tilt_db must be from -{MAX_TILT_DB} to {MAX_TILT_DB}')
     return {key: float(target[key]) for key in ('low_hz', 'high_hz', 'tilt_db')}
 
 
@@ -41,11 +45,11 @@ def level_db(target, hz):
 
 
 def band(target, lo, hi):
-    """The part of [lo, hi] inside the target band; ValueError if it is under one octave."""
+    """The part of [lo, hi] inside the target band; TargetError if it is under one octave."""
     if target is FLAT: return lo, hi
     low, high = max(lo, target['low_hz']), min(hi, target['high_hz'])
     if high/low < 2:
-        raise ValueError('target band covers less than one octave of the analysed range')
+        raise TargetError('target band covers less than one octave of the analysed range')
     return low, high
 
 
@@ -53,7 +57,7 @@ def centre_db(points, target):
     """The median distance of the in-band points from the target."""
     inside = [p['db']-level_db(target, p['frequency_hz']) for p in points
               if target['low_hz'] <= p['frequency_hz'] <= target['high_hz']]
-    if not inside: raise ValueError('no points inside the target band')
+    if not inside: raise TargetError('no points inside the target band')
     return statistics.median(inside)
 
 

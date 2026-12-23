@@ -265,7 +265,7 @@ def target_residual(curve, target):
     positions = [{**p,'points':inside(p['points']),'import_points':inside(p['import_points'])}
                  for p in residual['position_curves']]
     if not all(p['import_points'] for p in positions):
-        raise ValueError('a position has no imported point inside the target band')
+        raise target_curve.TargetError('a position has no imported point inside the target band')
     return {**residual,'points':inside(residual['points']),'position_curves':positions}, low, high
 
 def propose(analysis, rate, target=None):
@@ -275,7 +275,8 @@ def propose(analysis, rate, target=None):
     and only inside the target band. target_fit 'before' and 'after' are then the RMS of that
     residual, not comparable with those of a fit without a target; target_db stays 0, the level
     reference. The predicted and electrical points always describe the original curve and the
-    filters over the full range. ValueError if a channel has under one octave inside the band.
+    filters over the full range. target_curve.TargetError if the target is invalid or a channel
+    has under one octave inside the band.
     """
     if target is not None: target = target_curve.validate(target)
     if analysis.get('analysis_revision') != ANALYSIS_REVISION:

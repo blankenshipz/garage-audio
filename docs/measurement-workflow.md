@@ -193,7 +193,8 @@ This section has been checked with synthetic tests only; not acoustic proof.
 ### Aim at a target instead of flat
 
 Without a target, `calibration.propose` aims at a flat response. The optional
-`target_curve` argument gives it a band and a tilt to aim at:
+`target_curve` argument gives it a band and a tilt to aim at. It is an argument of the
+application operation `calibration.propose`; the MCP tools and the CLI will get it later:
 
 ```json
 {"id": "<session-id>", "target_curve": {"low_hz": 40, "high_hz": 640, "tilt_db": -4}}
@@ -206,6 +207,7 @@ Without a target, `calibration.propose` aims at a flat response. The optional
   Negative values tilt down towards high frequencies. The range is -12 to 12 dB.
 
 The curve is compared with the target after matching their median level in the band.
+With a target, the check that no position gets worse covers the target band only.
 A target that cannot be used is refused with `target_invalid`, and nothing is stored.
 
 The correction still only cuts. A target can reduce or move cuts; it can never add
@@ -236,7 +238,7 @@ an argument cannot be used.
 | Peaks | Peaks more than 2 dB high. One can be cut if every position has it above 2 dB, the positions differ by at most 6 dB, and its width can be measured. | `correctable_peaks` or `no_correctable_peaks` |
 | Nulls | Dips more than 6 dB below the level around them and under half an octave wide. Do not equalise them. | `null_detected` |
 | High spread | Ranges where the positions differ by more than 6 dB. One filter cannot suit them all. | `high_spread` |
-| Low roll-off | Where the low end is 3 dB and 10 dB down. Empty if that is below the analysed range. | `rolloff_detected` |
+| Low roll-off | Where the low end is 3 dB and 10 dB down. Empty if that is below the analysed range, or if the low end is only lower than a peak above it. | `rolloff_detected` |
 | Slope | The overall tilt of the measured curve, in dB per octave. | none |
 | Left/right difference | How much the shapes of left and right differ (RMS). A plain level difference is not counted. | none |
 

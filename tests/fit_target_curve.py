@@ -1,18 +1,62 @@
-"""Target curves for the PEQ fit. All curves are SYNTHETIC; standard library only."""
+"""Target curves for the PEQ fit. All curves are SYNTHETIC; standard library only.
+
+When jsonschema is not installed, a small stand-in backed by the repository's own validator lets
+the real Application load, as in agent_runtime.py.
+"""
 import copy
 import hashlib
-import importlib.util
 import json
 import math
 from pathlib import Path
 import statistics
 import sys
 import tempfile
+import types
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from acoustic_fixtures import GRID, RATE, room
+from garage_audio.ops_mcp.errors import OpsError
+from garage_audio.ops_mcp.schema import validate
+
+try:
+    import jsonschema  # noqa: F401
+except ImportError:
+    def without_nan(schema, value):
+        """value with each NaN replaced by an allowed number: jsonschema lets NaN pass every bound."""
+        if isinstance(value, dict):
+            known = schema.get('properties', {})
+            return {key: without_nan(known.get(key, {}), item) for key, item in value.items()}
+        return schema.get('minimum', 0) if isinstance(value, float) and math.isnan(value) else value
+
+    class ValidationError(Exception):
+        pass
+
+    class Draft202012Validator:
+        def __init__(self, schema):
+            self.schema = schema
+
+        def validate(self, value):
+            try:
+                validate(self.schema, without_nan(self.schema, value))
+            except OpsError as error:
+                raise ValidationError(str(error)) from None
+
+        def is_valid(self, value):
+            try:
+                self.validate(value)
+            except ValidationError:
+                return False
+            return True
+
+    module, exceptions = types.ModuleType('jsonschema'), types.ModuleType('jsonschema.exceptions')
+    module.Draft202012Validator = Draft202012Validator
+    module.exceptions, exceptions.ValidationError = exceptions, ValidationError
+    sys.modules.update({'jsonschema': module, 'jsonschema.exceptions': exceptions})
+
 from garage_audio import measurement, target_curve
+from garage_audio.application import Application
 
 TARGET = {'low_hz': 40.0, 'high_hz': 640.0, 'tilt_db': -6.0}  # Four octaves.
 
@@ -260,14 +304,14 @@ class TargetFit(unittest.TestCase):
         left, sub = room([(60, 6, .2)]), room([(60, 6, .2)], channel='sub')
         for analysis, wanted in ((left, target(80, 150, 0)), (left, target(600, 5000, 0)), (sub, target(200, 1000, 0)),
                                  (left, target(200, 80, 0)), (left, {}), (left, {**TARGET, 'gain': 3})):
-            with self.subTest(wanted=wanted), self.assertRaises(ValueError):
+            with self.subTest(wanted=wanted), self.assertRaises(target_curve.TargetError):
                 measurement.propose(analysis, RATE, wanted)
 
     def test_band_without_an_imported_point_raises(self):
         analysis = room([(60, 6, .2)])
         position = analysis['channels']['left']['position_curves'][1]
         position['import_points'] = [p for p in position['import_points'] if not 80 <= p['frequency_hz'] <= 200]
-        with self.assertRaisesRegex(ValueError, 'imported point'):
+        with self.assertRaisesRegex(target_curve.TargetError, 'imported point'):
             measurement.propose(analysis, RATE, target(80, 200, 0))
 
     def test_every_filter_is_a_bounded_cut_inside_the_band(self):
@@ -298,11 +342,9 @@ class TargetFit(unittest.TestCase):
         self.assertGreater(filters, len(targets))  # The loop above did check filters.
 
 
-@unittest.skipUnless(importlib.util.find_spec('jsonschema'), 'jsonschema not installed')
 class Operation(unittest.TestCase):
     """calibration.propose with target_curve; no broker call and no sound."""
     def setUp(self):
-        from garage_audio.application import Application
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
 
@@ -355,6 +397,15 @@ class Operation(unittest.TestCase):
             for wanted in (None, 'flat', {}, {**TARGET, 'gain': 3}, target(10, 640, 0), target(40, 640, 13)):
                 with self.subTest(wanted=wanted): refused('invalid_arguments', wanted)
             self.op('calibration.propose', id=self.id)
+
+    def test_other_failures_are_not_blamed_on_the_target(self):
+        before = self.stored()
+        for failure in (ValueError('electrical headroom validation failed'), ValueError('math domain error')):
+            with self.subTest(str(failure)), patch.object(measurement, 'fit_metrics', side_effect=failure):
+                answer = self.app.execute('calibration.propose', {'id': self.id, 'target_curve': target(40, 640, -3)})
+                self.assertFalse(answer['ok'])
+                self.assertNotEqual(answer['error']['code'], 'target_invalid')
+                self.assertEqual(self.stored(), before)
 
 
 if __name__ == '__main__':

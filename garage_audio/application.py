@@ -447,7 +447,7 @@ class Application:
                 if 'target_curve' in a:
                     try:
                         s['proposal'] = measurement.propose(s['analysis'],s['plan']['sample_rate'],target_curve.validate(a['target_curve']))
-                    except ValueError:
+                    except target_curve.TargetError:
                         raise Requirement('target_invalid','Target curve cannot be used with this analysis; nothing was stored',
                             ['Use low_hz below high_hz; the band must share at least one octave, with imported points, with the analysed range of every channel (at most 1000 Hz, sub 300 Hz)']) from None
                 else: s['proposal'] = measurement.propose(s['analysis'],s['plan']['sample_rate'])
