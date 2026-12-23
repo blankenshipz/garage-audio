@@ -29,6 +29,7 @@ import uuid
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+from .agent_guard import REPEAT_LIMIT, REPEAT_LIMITED
 from .capability_registry import BOUNDS, PLAY_CAP_SECONDS, REGISTRY
 
 ANTHROPIC, OPENAI, COMPATIBLE = PROVIDERS = ('anthropic', 'openai', 'openai_compatible')
@@ -642,6 +643,7 @@ class ToolLoop:
         self.provider, self.execute, self.run_state, self.max_turns = provider, execute, run, max_turns
         self.allowed = {spec.name for spec in registry.select('agent')}
         self.trace, self.usage = [], {'input_tokens': 0, 'output_tokens': 0}
+        self.repeats = dict.fromkeys(REPEAT_LIMITED, 0)
 
     def __call__(self, items):
         run, start = self.run_state, len(items)
@@ -709,7 +711,12 @@ class ToolLoop:
             envelope = _refusal('unknown_tool', 'No such tool')
         elif call.arguments is None:
             envelope = _refusal('invalid_arguments', 'The arguments were not a JSON object of a reasonable size')
+        elif self.repeats.get(call.name, 0) >= REPEAT_LIMIT:
+            envelope = _refusal('tool_repeat_limit', f'{call.name} already ran {REPEAT_LIMIT} times in this run; '
+                                                     'this call did not run. Tell the user what was done so far')
         else:
+            if call.name in self.repeats:
+                self.repeats[call.name] += 1  # a failed attempt counts too
             try:
                 envelope = self.execute(call.name, call.arguments)
             except Exception:

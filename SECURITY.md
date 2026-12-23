@@ -214,6 +214,10 @@ company:
 Room photos are not sent. The provider's own terms decide what it keeps, and it may bill you. To
 keep the data on your network, point `GARAGE_AGENT_BASE_URL` at a model server of your own.
 
+The agent refuses new messages above an hourly and a daily [budget](docs/agent-sdk.md#budget) of
+runs and tokens, so a loop or a client that keeps calling `agent_ask` cannot run up an unbounded
+bill. The token count is what the provider reports; also set a spending limit at the provider.
+
 Text from outside, such as track titles and imported files, reaches the model. The agent is told
 to treat it as data, but that is not a guarantee; the fixed limits above are what protects the
 speakers.

@@ -15,7 +15,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import agent_runtime, private_records
+from . import agent_guard, agent_runtime, private_records
 from .agent_runtime import MAX_TIMEOUT, MAX_TURNS, PROVIDERS, AgentFailure, Cancelled
 from .ops_mcp.errors import OpsError
 from .ops_mcp.schema import validate
@@ -68,6 +68,7 @@ class Store:
         self.root = Path(root)
         self.fd = None
         self.environ = os.environ
+        self.clock = time.time  # of the budget; tests replace it
         self.provider_factory = agent_runtime.Provider  # tests replace it with a scripted provider
         self.runs, self.runs_lock, self.stopping = {}, threading.Lock(), False
         try:
@@ -152,6 +153,9 @@ class Store:
     def settings(self):
         return agent_runtime.resolve(self.environ, self.saved_config())
 
+    def budget(self):
+        return agent_guard.Budget(self.root, self.environ, self.clock)
+
     def status(self):
         out = {'runtime': 'built-in', 'providers': list(PROVIDERS), 'direct_changes': True,
                'provider_photo_upload': False, 'manual_and_mcp_available': True, 'active_runs': len(self.runs)}
@@ -160,10 +164,10 @@ class Store:
         except (AgentFailure, OSError, ValueError) as error:
             if not isinstance(error, AgentFailure):
                 error = AgentFailure('storage_invalid', 'Agent configuration unavailable')
-            return {**out, 'state': error.code, 'inference_enabled': False, 'provider': None, 'model': None,
-                    'local': None, 'credential_source': None, 'reason': error.message, 'requirements': error.requirements}
-        return {**out, 'state': 'ready', 'inference_enabled': True, 'provider': settings.provider,
-                'model': settings.model, 'local': settings.local, 'credential_source': settings.credential_source,
+            return {**out, 'budget': self.budget().status(), 'state': error.code, 'inference_enabled': False,
+                    'provider': None, 'model': None, 'local': None, 'credential_source': None, 'reason': error.message, 'requirements': error.requirements}
+        return {**out, 'budget': self.budget().status(settings.local), 'state': 'ready', 'inference_enabled': True,
+                'provider': settings.provider, 'model': settings.model, 'local': settings.local, 'credential_source': settings.credential_source,
                 'reason': None, 'requirements': []}
 
     def _config(self, operation, args):
@@ -258,6 +262,12 @@ class Store:
                 raise AgentFailure('agent_busy', 'The agent is still working on an earlier message',
                                    ['Wait for it to finish, or cancel that run'])
             self.runs[run.session_id] = run
+        try:  # counted here, so a run that fails before any reply counts too
+            self.budget().begin(run.id, settings.local)
+        except agent_guard.BudgetExhausted as error:
+            raise AgentFailure('agent_budget_exhausted', error.message, error.requirements) from None
+        except (OSError, ValueError):
+            raise AgentFailure('storage_invalid', 'Private agent storage unavailable') from None
         record['items'].append({'role': 'user', 'content': args['message'], 'created_at': time.time()})
         record.setdefault('runs', []).append({
             'id': run.id, 'state': 'running', 'created_at': time.time(), 'finished_at': None,
@@ -266,7 +276,12 @@ class Store:
         record.update(state='running', last_error=None, version=record['version'] + 1, updated_at=time.time())
         return self.save(record)
 
-    def _finish(self, run, items, loop, state, failure):
+    def _finish(self, run, settings, items, loop, state, failure):
+        if loop is not None and not settings.local:  # tokens of a local server cost nothing
+            try:
+                self.budget().add(run.id, sum(loop.usage.values()))
+            except (OSError, ValueError):
+                pass  # the conversation is still saved; the next run cannot begin on this storage
         record = self.read(run.session_id)
         error = None if failure is None else {'code': failure.code, 'message': failure.message,
                                               'requirements': failure.requirements}
@@ -313,7 +328,7 @@ class Store:
                 failure = error
             finally:
                 with application.locked():
-                    saved = self._finish(run, items, loop, state, failure)
+                    saved = self._finish(run, settings, items, loop, state, failure)
                     self._release(run)
         finally:
             self._release(run)

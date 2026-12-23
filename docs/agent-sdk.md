@@ -43,6 +43,38 @@ OpenAI), 24,000 characters per tool result. Four runs at a time, one per convers
 is held while the provider or a tool works. Cancel stops a silent provider at once; a tool that
 has started finishes first, and changes already made stay.
 
+`audio_volume_set`, `audio_mute_set`, `playback_next`, `playback_previous`, `playback_play` and
+`measurement_start` run at most 6 times each in one run, failed attempts included. A further call
+does not run, and the model receives `tool_repeat_limit`.
+
+## Budget
+
+| Limit | Default | Variable | Allowed values |
+| --- | --- | --- | --- |
+| Runs per hour | 30 | `GARAGE_AGENT_RUNS_PER_HOUR` | 1 to 600 |
+| Runs per day | 200 | `GARAGE_AGENT_RUNS_PER_DAY` | 1 to 2,000 |
+| Tokens per day | 2,000,000 | `GARAGE_AGENT_TOKENS_PER_DAY` | 1,000 to 100,000,000 |
+
+- The windows roll: a run stops counting 60 minutes or 24 hours after it began. An invalid value
+  gives the default; there is no "unlimited".
+- `compose.dashboard.yaml` does not pass these variables to the container. To change a limit there,
+  add the variable to the service's `environment` in a Compose override file.
+- One user message is one run, from Chat or from `agent_ask`. It counts when it begins, so a run
+  that fails before the provider answers counts too.
+- Over a limit, `agent.run` answers `agent_budget_exhausted` with the limit and the time it resets,
+  and does not save the message. `agent.status` shows `limit`, `remaining` and `resets_at` for each
+  limit under `budget`; `resets_at` is null while runs are accepted.
+- Tokens are input (cached input included) plus output, as the provider reports them, and are added
+  when a run ends. A run that has begun is never stopped by this limit, so the total can end above
+  it. Replies that were cut off, and servers that report no token counts, add nothing. Set a
+  spending limit at the provider as well.
+- A model server on a private address has no token limit, and its tokens are not counted.
+- Usage is in `agent-config/usage.json` in the dashboard state directory. If that file is damaged,
+  runs are refused for one hour and counting then starts again.
+
+These limits bound inference and repetition only. They add no approval step, and tools that an MCP
+client calls directly are not limited.
+
 ## Operations
 
 | Operation | Arguments | Result |

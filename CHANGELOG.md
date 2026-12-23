@@ -184,6 +184,18 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - The card needs an unlocked session. The Stop buttons are unchanged and do not depend on it.
 - Tested with fakes only; not run on real hardware.
 
+### Added: limits on how much the on-platform agent runs
+
+- The agent accepts 30 runs per hour, 200 runs per day and 2,000,000 provider tokens per day. A
+  message over a limit is refused with `agent_budget_exhausted`, which names the limit and when it
+  resets, and is not saved. A model server on a private address has no token limit.
+- `GARAGE_AGENT_RUNS_PER_HOUR`, `GARAGE_AGENT_RUNS_PER_DAY` and `GARAGE_AGENT_TOKENS_PER_DAY` change
+  the limits. `compose.dashboard.yaml` does not pass them to the container yet. `agent.status`
+  shows what is left under `budget`.
+- One run can call each of volume, mute, next, previous, play and measurement start 6 times. A
+  further call answers `tool_repeat_limit` and does not run.
+- There is still no approval step, and tools that an MCP client calls directly are not limited.
+
 ### Added: a working on-platform agent
 
 - The Chat page now runs an agent that controls the system with the shared tools and applies

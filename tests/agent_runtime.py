@@ -59,7 +59,8 @@ KEY = 'synthetic-key-0123456789'
 MA_TOKEN = 'synthetic-ma-token-0123456789'
 WEB_TOKEN = 'synthetic-web-token-0123456789'
 VARIABLES = ('GARAGE_AGENT_PROVIDER', 'GARAGE_AGENT_MODEL', 'GARAGE_AGENT_BASE_URL', 'GARAGE_AGENT_API_KEY',
-             'GARAGE_AGENT_TOKEN_FILE', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY')
+             'GARAGE_AGENT_TOKEN_FILE', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY',
+             'GARAGE_AGENT_RUNS_PER_HOUR', 'GARAGE_AGENT_RUNS_PER_DAY', 'GARAGE_AGENT_TOKENS_PER_DAY')
 
 
 # ---- scripted servers ----------------------------------------------------------------------
@@ -648,6 +649,7 @@ class Control(Case):
                          ('agent_not_configured', False, runtime.NOT_CONFIGURED))
         session = self.ok('agent.session.create')
         error = self.failed('agent.run', {'id': session['id'], 'expected_version': 1, 'message': 'Hi'}, 'agent_not_configured')
+        self.assertEqual(self.ok('agent.status')['budget'], status['budget'])  # nothing ran, nothing counted
         self.assertTrue(error['requirements'])
         self.assertEqual(self.ok('agent.session.get', {'id': session['id']}), session)
         self.failed('agent_ask', {'message': 'Hi'}, 'agent_not_configured')
