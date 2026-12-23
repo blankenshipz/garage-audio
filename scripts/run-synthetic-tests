@@ -39,6 +39,7 @@ TESTS = (
     'audio_device_policy.py',
     'host_config_pins.py',
     'hardware_profiles.py',
+    'hardware_compat_docs.py',
     'audio_tuning.py',
     'capability_registry.py',
     'agent_tuning_tools.py',

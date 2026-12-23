@@ -18,6 +18,8 @@ You often do not need a new profile. An ordinary stereo USB DAC works with
 
 ## Built-in profiles
 
+See [hardware compatibility](hardware-compatibility.md) for USB ids, possible layouts and buying advice.
+
 | Profile | Channels | Format | Outputs (left, right) | With subwoofer | Status |
 |---|---|---|---|---|---|
 | `behringer-umc1820` | 12 | `S24_3LE` | 3, 4 | 3, 4, 5 | verified |
