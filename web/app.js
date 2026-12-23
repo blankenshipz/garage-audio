@@ -59,7 +59,7 @@ function setControls(){
   // One failed status read must not close a conversation in the middle of a reply.
   const chat=authenticated&&(status?chatAvailable(status):!!journey?.chat);journey?.setChatAvailable(chat);
   speakersPanel.setAuthenticated(authenticated);
-  if(chat)chatPanel?.setStatus(status?.agent);chatPanel?.setAuthenticated(chat);chatPanel?.setAccess({canMutate:access.canMutate});
+  if(chat)chatPanel?.setStatus(status?.agent);chatPanel?.setAuthenticated(chat);chatPanel?.setAccess({canMutate:access.canMutate});chatPanel?.setAudio(authenticated?status?.audio:null);
   setupPanel?.setAccess({authenticated,canMutate:access.canMutate,accessMode:access.accessMode});
   tonePanel?.setAccess({authenticated,canMutate:access.canMutate});
   nowPlayingPanel?.setAccess({authenticated,canMutate:access.canMutate});pollNowPlaying();

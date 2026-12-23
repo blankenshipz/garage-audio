@@ -32,6 +32,45 @@ and `error` events always have both. See
 [the on-platform agent](docs/agent-sdk.md) for schemas and events. MCP uses
 `garage_operation`, never a separate runner. Unknown key/enable fields fail validation.
 
+### Agent context and tool timeline
+
+`agent.context {}` is read-only and needs an operator session. It sends no provider request and does not touch
+the hardware. Result:
+
+| Field | Content |
+|---|---|
+| `direct_apply_enabled` | `true`: the agent applies changes without an approval step |
+| `safety_guardrails` | List of `{id,label,value,unit,description}`; `unit` can be null |
+| `quick_actions` | List of `{id,label,prompt,category}`: starter prompts that only read |
+| `runtime_available`, `tool_count`, `tool_categories` | The agent's tools; categories are `{id,label,tool_count}`. Without a usable tool registry: `false`, `null`, `[]` |
+| `agent` | `{state,inference_enabled,active_runs}`. `state` is `ready` or a reason such as `agent_not_configured` or `storage_invalid` |
+
+The guardrails are fixed and this operation cannot change them:
+
+| `id` | `value` | Meaning |
+|---|---|---|
+| `eq_cut_only` | 0 dB | Highest EQ gain |
+| `limiter_always_on` | `true` | The protection limiter cannot be switched off |
+| `measurement_ceiling` | -12 dBFS | Highest peak of a measurement signal |
+| `identify_ceiling` | -20 dBFS | Highest peak of a speaker identification tone |
+| `tweeter_highpass_floor` | 800 Hz | Lowest tweeter high-pass; the protection policy can demand a higher one |
+| `play_cap` | 240 minutes | Longest playback; it cannot be extended |
+
+`agent.run {id,expected_version,message,timeline?}`: with `timeline:true` the streamed tool events keep all
+their fields and gain the ones below. Without it, or with `false`, the events are unchanged. A server without
+`agent.context` refuses the argument, so send it only after `agent.context` has answered.
+
+| Added field | `tool_call` | `tool_result` |
+|---|---|---|
+| `tool_call_id`, `tool_name` | Same as `id` and `name` | Same as `id` and `name` |
+| `status` | `running` | `ok` or `error` |
+| `duration_ms` | 0 | Already present without `timeline` |
+| `arguments` | Redacted object; when long, `{truncated:true,text}` | The same |
+| `result_summary` | Absent | Start of the redacted result or the error message, up to 240 characters |
+
+Recognized credentials are redacted from these fields, from `summary`, and from the tool-call arguments that
+`agent.session.get` and the other conversation results return.
+
 ## Executable file/null measurement jobs (next journey)
 
 Implemented additive manifest revision2: disposable pinned CamillaDSP4.1.3 FILE route,

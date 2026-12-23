@@ -406,6 +406,14 @@ older records have no decay or distortion data. What the numbers mean:
 
 Chat talks to the [on-platform agent](agent-sdk.md).
 
+- **Health and safety strip.** At the top, three badges show whether the agent is ready, what the last status
+  read said about the audio service, and that the speaker-safety limits apply, for example "Direct-apply ·
+  Speaker safety & 4h cap active". Point at the last badge to read each limit. The strip reports what the
+  server answered, not whether sound can be heard.
+- **Quick actions** above the message box send a ready-made question with one click, for example **Diagnose
+  audio path**. The built-in ones only ask the agent to read. A draft you were typing comes back afterwards.
+  They are off in a view-only session, while the page is locked, when no provider is set and while the agent
+  is working. When the server sends no list, Chat uses its own.
 - **Budget line.** Under the agent state, Chat shows how many runs are left this hour and today, and how
   many tokens are left today. A model on your own network has no token limit, so no tokens are shown.
   When a [limit](agent-sdk.md#budget) is used up, the line says until when the agent is paused, in your
@@ -424,6 +432,12 @@ Chat talks to the [on-platform agent](agent-sdk.md).
 - These four buttons need an operator session: a view-only session does not show them. They are off while the
   agent is working. If the server refuses, Chat shows the error and keeps the conversation. After
   "Agent session changed", press **Reload conversation** and try again.
+
+**Tool activity.** Inside each turn, a timeline lists every tool call with its status (Running, OK or Error),
+name and duration. Open **Details** to see the arguments and the start of the result, or the error. Recognized
+credentials are redacted. Saved conversations show the same timeline; a call from an older version may have no
+duration. While a reply streams from a server without `agent.context`, the details show only a short form of
+the arguments; reload the page after an update so that page and server match.
 
 **Changes made.** Under a reply, a card lists every change call of that turn: what it did, to what, whether
 it worked and how long it took. It also appears when a run failed or was cancelled. A turn that only read
