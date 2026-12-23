@@ -18,8 +18,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from garage_audio import audio_container, audio_public, audio_tuning, calibration_lifecycle, control_bridge, measurement
-from garage_audio.audio_config import (BIAMP_CROSSOVER_LIMITS, DEFAULT, EQ_LIMITS, Configurations, compile_graph,
-                                       routed_outputs, validate_spec)
+from garage_audio.audio_config import (BIAMP_CROSSOVER_LIMITS, DEFAULT, EQ_LIMITS, FILTER_TYPES, Configurations,
+                                       compile_graph, routed_outputs, validate_spec)
 from garage_audio.audio_device import LIMITER
 from garage_audio.audio_measure import DIRECT_START
 from garage_audio.capability_registry import (BOUNDS, BRIDGE, CATEGORIES, DELEGATE, OPERATION, PLAY_CAP_SECONDS, READ,
@@ -133,6 +133,20 @@ class Registry(unittest.TestCase):
         self.assertEqual(list(fields), REGISTRY.names())
         self.assertEqual(schemas['audio_volume_set'], REGISTRY.get('audio_volume_set').input_schema)
 
+    def test_eq_filters_offer_the_three_types_and_no_boost(self):
+        tools = {t['function']['name']: t['function']['parameters']['properties'] for t in REGISTRY.openai_tools()}
+        items = [tools['dsp_eq_set']['filters']['items'],
+                 *(tools['dsp_filters_apply'][c]['items'] for c in ('left', 'right', 'sub'))]
+        for item in items:
+            properties = item['properties']
+            self.assertEqual(properties['type']['enum'], ['Peaking', 'Lowshelf', 'Highshelf'])
+            self.assertEqual(properties['type']['enum'], list(FILTER_TYPES))
+            self.assertEqual(item['required'], ['freq', 'q', 'gain'])
+            self.assertEqual({k: (properties[k]['minimum'], properties[k]['maximum']) for k in item['required']},
+                             {'freq': (20, 16000), 'q': (.4, 10), 'gain': (-12, 0)})
+        for name in ('dsp_eq_set', 'dsp_filters_apply'):
+            self.assertIn('a sub takes only a Lowshelf', REGISTRY.get(name).safety_notes)
+
     def test_exported_schemas_are_copies(self):
         before = REGISTRY.fingerprint()
         REGISTRY.mcp_tools()[1]['inputSchema']['properties'].clear()
@@ -153,6 +167,7 @@ class Registry(unittest.TestCase):
         self.assertEqual(BOUNDS['identify_level_dbfs'], (-60, -20))
         self.assertEqual(BOUNDS['sleep_minutes'], (0, 240))
         self.assertEqual(BOUNDS['eq_freq_hz'], EQ_LIMITS['freq'])
+        self.assertEqual(BOUNDS['eq_q'], EQ_LIMITS['q'])
         self.assertEqual({k: BOUNDS[k] for k in BIAMP_CROSSOVER_LIMITS}, BIAMP_CROSSOVER_LIMITS)
         for spec in REGISTRY:  # no tool takes a play time, a limiter setting or an MA player
             self.assertFalse({'max_play', 'hours', 'deadline', 'limiter_db', 'player_id'} & set(spec.input_schema['properties']))
@@ -558,7 +573,7 @@ class DirectApply(WorkerCase):
                            ('audio_crossover_set', {'frequency_hz': 39}), ('audio_crossover_set', {'frequency_hz': 161}),
                            ('audio_crossover_set', {'mains_highpass_hz': 20}), ('audio_crossover_set', {'sub_lowpass_hz': 201}),
                            ('dsp_eq_set', eq(gain=.1)), ('dsp_eq_set', eq(gain=-13)), ('dsp_eq_set', eq(q=.1)),
-                           ('dsp_eq_set', eq(freq=5000)), ('dsp_eq_set', {'channel': 'sub', 'filters': [dict(CUT, freq=301)]}),
+                           ('dsp_eq_set', eq(freq=16001)), ('dsp_eq_set', {'channel': 'sub', 'filters': [dict(CUT, freq=301)]}),
                            ('dsp_filters_apply', {'left': [dict(CUT, gain=6)]})):
             with self.subTest(tool=tool, args=args):
                 self.refused(self.tools, tool, 'out_of_range', **args)

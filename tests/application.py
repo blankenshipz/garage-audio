@@ -112,7 +112,10 @@ class Tests(unittest.TestCase):
                     fields=['50','70','0'];fields[column]=token
                     body='20 70 0\n'+' '.join(fields)+'\n100 75 0'
                     self.assertFalse(self.runop('measurements.import',session_id=sid,filename='bad.txt',format=kind,text=body)['ok'],(kind,token,column))
-            self.assertFalse(self.runop('measurements.import',session_id=sid,filename='bad.txt',format=kind,text='unknown arbitrary header\n20 0\n100 1')['ok'])
+            # A leading line that is not data is a header row (measurement text import, Wave 9B)...
+            self.assertTrue(self.runop('measurements.import',session_id=sid,filename='header.txt',format=kind,text='unknown arbitrary header\n20 0\n100 1')['ok'])
+            # ...but an unreadable line after the data has started is still refused.
+            self.assertFalse(self.runop('measurements.import',session_id=sid,filename='bad.txt',format=kind,text='20 0\nunknown arbitrary line\n100 1')['ok'])
             self.assertTrue(self.runop('measurements.import',session_id=sid,filename='comment.txt',format=kind,text='* REW exported response\n# recognized comment\n20 0\n100 1')['ok'])
 
     def test_lightweight_manifests_and_storage_limits(self):

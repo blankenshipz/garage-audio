@@ -60,7 +60,20 @@ install_root, parent_interface, carrier_mac, carrier_image              (NEW)
   as that image is still on the host, or the id of the audio image you build for the
   redeploy. The owner refuses to start if the image is absent; it never pulls.
 
-One more key is optional: `ma_enrollment`, `"disabled"` (the default) or `"enabled"`. **The
+Three more keys are optional. You can leave all of them out.
+
+| Optional key | Default | Values |
+|---|---|---|
+| `ma_enrollment` | `"disabled"` | `"disabled"` or `"enabled"`; see below |
+| `carrier_network` | DHCP with the hostname `garage-audio` | `{"mode": "dhcp", "hostname": "<name>"}` or `{"mode": "static", "address": "<CARRIER_IPV4>/24", "gateway": "<ROUTER_IPV4>"}`; `hostname` and `gateway` may be left out ([porting](porting.md#carrier-address-carrier_network)) |
+| `notify_hook` | `"disabled"` | `"disabled"` or `{"path": "<absolute path>", "sha256": "<sha256-of-the-hook>"}` ([notification hook](../audio-recovery.md#notification-hook-optional)) |
+
+`carrier_network` and `notify_hook` have **not yet been verified on real hardware or with a real
+router**. Older releases refuse both keys as unknown, so remove them before you go back to one.
+Even without the key, the carrier now sends the DHCP hostname `garage-audio` instead of a new name
+for each generation. Its MAC address is unchanged.
+
+About `ma_enrollment`: **the
 old code started `garage-ma-enrollment-admission.service` in every generation; the new code
 does so only with `"enabled"`.** If this host uses enrollment, add the key and make sure that
 unit is installed ([install, step 8](install.md#8-owner-unit-and-drop-ins)).
@@ -111,9 +124,11 @@ which the validator rejects. It is not the installed policy.
 | Live tests (`tests/audio_network.py`, `audio_network_live.py`, `audio_boot_live.py`) | Read `parent_interface` and `carrier_mac` from the host's own `/etc/garage-audio/audio-boot.json`. |
 
 The input manifest `config/audio-boot-inputs.json` now also pins
-`garage_audio/audio_recovery.py` and `garage_audio/host_config.py`. Regenerate it with
-`python3 scripts/gen-audio-boot-inputs.py --write`. CI runs `--check`, which also prints the
-number of pinned files.
+`garage_audio/audio_recovery.py`, `garage_audio/host_config.py` and `garage_audio/audio_config.py`
+(50 files in total). **The manifest's own sha256 therefore changes: update the digest you pin and
+pass to `scripts/install-audio-network.py` when you deploy.** After a change to a listed file,
+regenerate the manifest with `python3 scripts/gen-audio-boot-inputs.py --write`. CI runs `--check`,
+which also prints the number of pinned files.
 
 ## Building the values from the live host
 

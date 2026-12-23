@@ -34,6 +34,7 @@ SCHEMAS = {
     'agent.config.set': (['provider', 'model', 'credential_ref', 'max_turns', 'timeout_seconds'], []),
     'agent.session.create': ([], ['name', 'room_id']),
     'agent.session.get': (['id'], []),
+    'agent.session.delete': (['id', 'expected_version'], []),
     'agent.run': (['id', 'expected_version', 'message'], []),
     'agent.cancel': (['id', 'expected_version'], []),
 }
@@ -138,6 +139,22 @@ class Store:
             raise AgentFailure('storage_invalid', 'Private agent storage unavailable') from None
         return copy.deepcopy(record)
 
+    def _delete(self, identifier):
+        """Remove one conversation that ``read`` accepted. The application lock keeps a run from
+        beginning meanwhile, and ``_begin`` takes the two locks in the same order."""
+        with self.runs_lock:
+            if identifier in self.runs:
+                raise AgentFailure('agent_busy', 'The agent is still working in this conversation',
+                                   ['Wait for it to finish, or cancel that run'])
+            try:
+                os.unlink(identifier + '.json', dir_fd=self.fd)
+                os.fsync(self.fd)
+            except FileNotFoundError:
+                raise AgentFailure('not_found', 'Agent session not found') from None
+            except OSError:
+                raise AgentFailure('storage_invalid', 'Private agent storage unavailable') from None
+        return {'deleted': True, 'id': identifier}
+
     # ---- configuration and status ----------------------------------------------------------
     def saved_config(self):
         """The saved provider choice, or None. Never a credential."""
@@ -228,6 +245,8 @@ class Store:
             return self.view(record)
         if record['version'] != args['expected_version']:
             raise AgentFailure('version_conflict', 'Agent session changed; reload before editing')
+        if operation == 'agent.session.delete':
+            return self._delete(args['id'])
         record.update(state='cancelled', version=record['version'] + 1, updated_at=time.time())
         return self.view(self.save(record))
 

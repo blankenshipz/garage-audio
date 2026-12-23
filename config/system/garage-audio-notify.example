@@ -1,0 +1,17 @@
+#!/bin/sh
+# EXAMPLE ONLY - never installed automatically. Optional recovery notification hook.
+# The lifecycle owner runs it as root: <this file> <state> <kind>. Both arguments are fixed
+# lower-case words. Installation, the sha256 pin and limits: docs/audio-recovery.md.
+#
+# The webhook URL is the only line of $url_file (root-owned, mode 0600 or 0400).
+# The URL is a secret: keep it out of this file, and out of the curl command line.
+set -eu
+url_file=/etc/garage-audio/notify-webhook-url
+
+[ -f "$url_file" ] && [ ! -L "$url_file" ] || exit 1
+case "$(stat -c '%u:%a' "$url_file")" in 0:600|0:400) ;; *) exit 1 ;; esac
+IFS= read -r url < "$url_file" || [ -n "$url" ]
+case "$url" in *[\"\\]*) exit 1 ;; https://?*) ;; *) exit 1 ;; esac
+
+printf 'url = "%s"\n' "$url" |
+    curl -fsS --max-time 5 --config - --data-urlencode "state=$1" --data-urlencode "kind=$2"

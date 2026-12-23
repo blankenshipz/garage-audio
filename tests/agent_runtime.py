@@ -687,6 +687,10 @@ class Control(Case):
         self.provider((401, 'application/json', [b'{}']))
         error = self.failed('agent_ask', {'message': 'x', 'session_id': first['session_id']}, 'agent_auth_failed')
         self.assertEqual(error['details']['session_id'], first['session_id'])
+        # A new conversation whose message was saved stays too, and the error names it.
+        self.provider((401, 'application/json', [b'{}']))
+        error = self.failed('agent_ask', {'message': 'Keep me'}, 'agent_auth_failed')
+        self.assertEqual(self.ok('agent.session.get', {'id': error['details']['session_id']})['items'][0]['content'], 'Keep me')
 
 
 # ---- web server ----------------------------------------------------------------------------
@@ -756,6 +760,24 @@ class Stream(Case):
         for session in self.server.sessions.values():
             session['role'] = 'viewer'
         self.assertEqual(self.post('/api/chat/stream', self.arguments()).status, 403)
+
+    def test_delete_needs_an_operator_session(self):
+        session = self.ok('agent.session.create')
+        body = {'operation': 'agent.session.delete', 'args': {'id': session['id'], 'expected_version': 1}}
+
+        def role(name):
+            for browser in self.server.sessions.values():
+                browser['role'] = name
+        operator = next(iter(self.server.sessions.values()))['role']
+        role('viewer')
+        response = self.post('/api/operations', body)
+        self.assertEqual((response.status, json.loads(response.read())['error']['code']), (403, 'operator_session_required'))
+        self.assertEqual(self.ok('agent.session.get', {'id': session['id']}), session)
+        role(operator)
+        response = self.post('/api/operations', body)
+        self.assertEqual((response.status, json.loads(response.read())['result']),
+                         (200, {'deleted': True, 'id': session['id']}))
+        self.assertEqual(self.ok('agent.session.list'), [])
 
     def test_plain_json_endpoint_still_works(self):
         self.provider(claude('Hi.'))

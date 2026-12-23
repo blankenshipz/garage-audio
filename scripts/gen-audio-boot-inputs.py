@@ -45,6 +45,7 @@ FILES = (
     'garage_audio/audio_boot.py',
     'garage_audio/audio_boot_wait.py',
     'garage_audio/audio_child.py',
+    'garage_audio/audio_config.py',
     'garage_audio/audio_container.py',
     'garage_audio/audio_device.py',
     'garage_audio/audio_measure.py',

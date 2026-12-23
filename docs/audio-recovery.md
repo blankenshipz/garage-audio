@@ -206,6 +206,74 @@ revokes the generation, and the classification is write-once, like `driver_timeo
 - The unlimited retries do not change the exit rules: only exit 75 is restarted by
   systemd (see "Why systemd `Restart=` is not the safety net" above).
 
+With a static carrier address (`carrier_network`, see
+[porting](operations/porting.md#carrier-address-carrier_network)) there is no DHCP client and no
+lease to lose, so neither kind occurs and the owner never waits for DHCP.
+
+## Notification hook (optional)
+
+The owner can run one program of yours when the recovery state changes, for example to send a
+message to your phone. It is off unless you configure it. **This feature has been tested only
+with synthetic tests. It has not yet been verified on real hardware or against a real
+notification service.**
+
+**What runs.** After `recovery-state.json` is written, and only if the state differs from the
+last published one, the owner runs exactly:
+
+```
+<path> <state> <kind>
+```
+
+- `<state>` is one of `starting`, `ready`, `backoff`, `waiting_for_dhcp`, `waiting_for_device`,
+  `stopped`, `terminal` or `exhausted` (see the table under "Heartbeat tolerance and stall recovery").
+- `<kind>` is the guard's failure kind recorded with that state, for example `dhcp_lease_lost`,
+  `guard_heartbeat_stall` or `driver_timeout`. It is `none` if there is none.
+- Nothing else is passed: no message text, address or generation id. The environment holds only
+  `PATH=/usr/sbin:/usr/bin:/sbin:/bin`. Input and output are `/dev/null`.
+- The hook runs as **root**, in its own session. Keep it short.
+- During a long outage each retry publishes `starting` and then the waiting state again, so the
+  hook runs twice per retry (every 300 s in the end). Ignore the states you do not want in the hook.
+
+**Install it.** [`config/system/garage-audio-notify.example`](../config/system/garage-audio-notify.example)
+posts both words to a webhook. Its URL comes from a root-only file. Nothing installs it for you:
+
+```sh
+sudo install -o root -g root -m 0755 config/system/garage-audio-notify.example /usr/local/libexec/garage-audio-notify
+sudo install -o root -g root -m 0600 /dev/null /etc/garage-audio/notify-webhook-url
+sudoedit /etc/garage-audio/notify-webhook-url      # one line: the https:// URL
+sudo /usr/local/libexec/garage-audio-notify ready none; echo $?    # sends one test message
+sha256sum /usr/local/libexec/garage-audio-notify
+```
+
+Mode 0700 works too. Then pin the file in `/etc/garage-audio/audio-boot.json`, and start the
+owner again when it suits you; it reads this key once, at its start:
+
+```json
+"notify_hook": {"path": "/usr/local/libexec/garage-audio-notify", "sha256": "<sha256-of-the-hook>"}
+```
+
+`"notify_hook": "disabled"`, or no key, means no hook. After you edit the hook, update its
+`sha256`, or it no longer runs.
+
+**Checks before every run.** The path is absolute; the hook is a regular file, not a symlink; the
+file and every parent directory up to `/` belong to root and are not writable by group or others;
+the sha256 matches. Otherwise the hook does not run.
+
+**Limits.** A hook that runs longer than 10 s is killed with its process group. At most two run
+at once; a further notification is dropped, not queued.
+
+**It never affects recovery.** The hook runs in the background, and its result is ignored. Every
+failure (refused file, dropped call, timeout, non-zero exit) is counted, logged as one fixed line
+starting with `garage-audio notify hook:` in the owner's journal, and otherwise ignored. If the
+`notify_hook` value is unusable the notifier stays off, but the boot configuration check refuses
+the same value, so the generation does not start either.
+
+**Delivery is best effort.** systemd kills a hook that is still running when the owner exits.
+After a failure that nothing restarts (exit 1), the owner therefore releases its lock and then
+waits up to 11 s for running hooks. It does not wait on a deliberate stop or before exit 75, so the
+last message (`stopped`, or `exhausted` before a systemd retry) can be lost. A
+host that is down sends nothing at all.
+
 ## Heartbeat tolerance and stall recovery
 
 The independent guardian process publishes `guard-heartbeat.json` after each full

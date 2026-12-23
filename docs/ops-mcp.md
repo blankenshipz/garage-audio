@@ -377,7 +377,9 @@ Peaking/shelf/pass/notch/bandpass/allpass, and Butterworth/Linkwitz-Riley
 `BiquadCombo` crossovers. Any other filter (Biquad `Free` or `LinkwitzTransform`, `Conv`,
 `DiffEq`, `Loudness`, `Volume` on an Aux fader, other `BiquadCombo` shapes, unknown
 types) is reported as an "unbounded filter type" violation. Second-order shelves also
-need `q` within the Q limits or `slope` within 1–12 dB/octave.
+need `q` within the Q limits or `slope` within 1–12 dB/octave. Second-order high-pass and
+low-pass filters need a `q` whose resonance stays within 6 dB (`q` up to about 1.9);
+steeper crossovers belong in a `BiquadCombo`.
 
 The same applies outside `filters`. Every entry in the `processors` section (for
 example a `Compressor`, whose `makeup_gain` can add level), every `Processor` pipeline

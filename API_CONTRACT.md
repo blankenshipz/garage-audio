@@ -21,8 +21,10 @@ alone cannot supply response measurements, exact geometry or delay corrections.
 `agent.status`, `agent.config.*`, `agent.session.*`, `agent.run`, `agent.cancel` and
 `agent_ask` run the on-platform agent when a provider is configured; otherwise a run answers
 `agent_not_configured`. `POST /api/chat/stream` is `agent.run` as server-sent events for an
-operator session. See [the on-platform agent](docs/agent-sdk.md) for schemas and events. MCP
-uses `garage_operation`, never a separate runner. Unknown key/enable fields fail validation.
+operator session. `agent.session.delete {id,expected_version}` needs an operator session and
+returns `{deleted:true,id}`, or `not_found` / `agent_busy` / `version_conflict`. See
+[the on-platform agent](docs/agent-sdk.md) for schemas and events. MCP uses
+`garage_operation`, never a separate runner. Unknown key/enable fields fail validation.
 
 ## Executable file/null measurement jobs (next journey)
 

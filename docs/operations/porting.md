@@ -53,8 +53,14 @@ as the owner, needs no network and no Docker, and never prints values.
 and `NaN`/`Infinity`, including overflowing literals such as `1e999`, are refused) and has **exactly** eleven required keys
 (`host_config.BOOT_KEYS`): `project`, `compose`, `environment`, `images`, `hook`,
 `receiver_binary_sha256`, `ma_settings`, `install_root`, `parent_interface`,
-`carrier_mac`, `carrier_image`. One more key is optional: `ma_enrollment`, `"disabled"`
-(the default) or `"enabled"`. Start from
+`carrier_mac`, `carrier_image`. Three more keys are optional (`host_config.OPTIONAL_BOOT_KEYS`):
+
+* `ma_enrollment`: `"disabled"` (the default) or `"enabled"`;
+* `carrier_network`: the [carrier's address](#carrier-address-carrier_network), DHCP by default;
+* `notify_hook`: `"disabled"` (the default) or a pinned
+  [notification program](../audio-recovery.md#notification-hook-optional).
+
+Start from
 [`config/audio-boot.example.json`](../../config/audio-boot.example.json); its placeholder
 values are all rejected, so a copied example cannot start the owner by accident.
 
@@ -265,9 +271,10 @@ needs a 48 kHz policy. The worker always runs as uid 1002.
 
 ## Network: parent interface, carrier MAC, carrier image
 
-`Carrier.start(hook, link, image)` in `garage_audio/audio_network.py` receives
+`Carrier.start(hook, link, image, network)` in `garage_audio/audio_network.py` receives
 `(parent_interface, carrier_mac)` from `host_config.carrier_link` and the image from
-`host_config.carrier_image`, and validates all three before any container or link exists. It then creates the macvlan with
+`host_config.carrier_image`, plus the optional address settings from
+`host_config.carrier_network`, and validates them all before any container or link exists. It then creates the macvlan with
 `ip link add link <parent_interface> name ga-lan netns <pid> address <carrier_mac> type
 macvlan mode bridge`.
 
@@ -312,6 +319,45 @@ still holds it (`mac_holders`, up to `MAC_RELEASE_WAIT` = 20 s), and for the DHC
 capture filter. If you make a DHCP reservation for the carrier (advice, untested; see
 [troubleshooting](../guides/troubleshooting.md#the-address-changed-dhcp)), this is the
 address to reserve. Keep it stable: changing it gives the carrier a new lease.
+
+### Carrier address (`carrier_network`)
+
+Optional. It sets how the carrier gets its own LAN address. **Everything in this section has been
+tested only with synthetic tests, not yet on real hardware or with a real router.**
+
+**DHCP (default).** Without the key, the carrier uses DHCP and sends the stable hostname
+`garage-audio`, so your router can show the same name for every generation. To use
+another name, for example for a second installation on the same LAN:
+
+```json
+"carrier_network": {"mode": "dhcp", "hostname": "garage-audio-2"}
+```
+
+The hostname is one label of 1 to 63 characters `a-z`, `0-9` and `-`, without a `-` at either
+end. Whether the router also resolves the name depends on the router; nothing here needs it.
+
+**Static address.** Use this if you do not want to depend on a DHCP server:
+
+```json
+"carrier_network": {"mode": "static", "address": "<CARRIER_IPV4>/24", "gateway": "<ROUTER_IPV4>"}
+```
+
+* `address` must be a private (RFC1918) IPv4 address with a prefix length of 16 to 30, and not
+  the network or broadcast address. Choose one **outside the router's DHCP range** that no other
+  device uses, and not the host's own address.
+* `gateway` is optional and must be another host address in the same subnet.
+* Before using the address the owner probes for another device that has it, and refuses to
+  continue if one answers (`static carrier address already in use on the LAN`). The probe needs the
+  `arping` applet of the host's `busybox`; without it the probe is skipped and
+  `arping-skipped.json` is written to the generation directory.
+
+**No router.** If the DHCP server offers no router, or a static address has no `gateway`, the
+carrier starts without a default route. It is then reachable only from its own subnet and has no
+internet access, which Spotify needs. DNS servers offered by DHCP are recorded in `lease.json`
+but not applied.
+
+The owner validates the key again for every generation, and a change applies to the next one.
+Change it while the owner is stopped.
 
 ### Carrier image
 
@@ -447,6 +493,7 @@ the manifest as what it is meant to be: a statement, by you, of exactly which by
 reviewed. The top-level keys `base_audio_image` and `base_ma_image` are not read by the
 installer.
 
+`garage_audio/audio_config.py` is in the list too, although the network helper does not install it.
 Three documents are in that list (`docs/audio-boot.md`, `docs/container-audio.md`,
 `docs/audio-scalar-qualification.md`). Editing them changes the manifest too.
 

@@ -238,6 +238,23 @@ class DirectControl(Stack):
         self.refusal('audio_sub_trim_set', {'trim_db': 1})
         self.assertEqual((json.dumps(self.worker.configuration), self.worker.calls), (before, []))
 
+    def test_shelves_reach_the_worker_and_bad_ones_do_not(self):
+        shelf = {'type': 'Highshelf', 'freq': 8000, 'q': .7, 'gain': -3}
+        self.result('dsp_eq_set', {'channel': 'mains', 'filters': [shelf]})
+        correction = self.result('dsp_status')['configuration']['correction']
+        self.assertEqual((correction['left'], correction['right']), ([shelf], [shelf]))
+        before = json.dumps(self.worker.configuration)
+        self.worker.calls.clear()
+        peak = {'freq': 8000, 'q': 1.0, 'gain': -2}
+        for code, filters in (('out_of_range', [dict(shelf, gain=1)]), ('invalid_arguments', [dict(shelf, type='Notch')]),
+                              ('outside_safe_limits', [dict(peak, type='Peaking')]), ('outside_safe_limits', [peak]),
+                              ('outside_safe_limits', [shelf, shelf]), ('outside_safe_limits', [dict(shelf, q=.9)])):
+            with self.subTest(filters=filters):
+                self.assertEqual(self.refusal('dsp_eq_set', {'channel': 'left', 'filters': filters})['code'], code)
+                self.assertEqual(self.refusal('dsp_filters_apply', {'left': filters})['code'], code)
+        self.assertEqual(json.dumps(self.worker.configuration), before)
+        self.assertEqual(set(self.worker.calls), {'audio.config.get'})
+
     def test_agent_ask_runs_the_on_platform_agent(self):
         self.provider(agent.claude('', [('t1', 'dsp_eq_set', {'channel': 'left', 'filters': CUT})]),
                       agent.claude('Done.'))

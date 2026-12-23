@@ -145,6 +145,20 @@ filesystem (the Compose files).
 * Treat a guest network or any network with untrusted devices as untrusted: do not enable
   trusted-LAN mode there.
 
+Two test files guard these rules over real HTTP on loopback. `tests/trusted_lan.py` pins the exact
+list of operations that a view-only session may call, and checks that every other operation is
+refused with `operator_session_required` before it reaches the application.
+`tests/dashboard_sessions.py` covers login throttling, and DNS rebinding: a request whose `Host` is
+not exactly a configured one is refused. It also covers session capacity, HTTPS origins and which
+addresses may be configured. Both are in `scripts/run-synthetic-tests`, so CI runs them on every
+push and pull request. CI runs them isolated, with only a loopback interface, so two
+listener tests in `trusted_lan.py` are skipped there because they need a non-loopback address. To run
+both files yourself, with nothing installed:
+
+```sh
+python3 scripts/run-synthetic-tests trusted_lan.py dashboard_sessions.py --require-isolation
+```
+
 ### What an agent can do
 
 This applies to every MCP client and to the on-platform agent.

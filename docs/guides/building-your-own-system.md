@@ -14,7 +14,7 @@ need a subwoofer, microphone or agent just to listen.
 | Piece | What to plan for |
 |---|---|
 | Host | Linux amd64 with systemd and root access, Docker Engine, a Docker Compose new enough for the `!reset` and `!override` tags used in `compose.audio.yaml` and `compose.audio-network.yaml`, persistent storage, a trusted LAN and SSH access. |
-| Audio interface | One USB DAC with 2 to 32 output channels, described in the root-owned device policy. Six [built-in profiles](../hardware-profiles.md) supply defaults, and `scripts/bootstrap-container-audio.py --inspect` shows what yours offers. Only the Behringer UMC1820 has been used on real hardware. The system opens exactly the DAC in the policy; it is not plug-and-play. |
+| Audio interface | See [hardware compatibility](../hardware-compatibility.md) before you buy. One USB DAC with 2 to 32 output channels, described in the root-owned device policy. Six [built-in profiles](../hardware-profiles.md) supply defaults, and `scripts/bootstrap-container-audio.py --inspect` shows what yours offers. Only the Behringer UMC1820 has been used on real hardware. The system opens exactly the DAC in the policy; it is not plug-and-play. |
 | Speakers and amplification | A compatible amplifier and passive speakers, or suitable powered speakers, with correctly matched line-level connections and accessible physical volume/mute controls. |
 | Optional subwoofer | A powered sub with a compatible line/LFE input on a free interface output (UMC1820: output 5). Listing that output third in the root-owned device policy switches the layout to 2.1 with an 80 Hz LR4 crossover; [two subs (2.2) or bi-amping](../audio-configuration.md#role-based-topologies) need four outputs. The crossover, sub trim and delay can be changed later. Plan the crossover and set the sub's own controls (gain at minimum, low-pass open, phase 0) before enabling 2.1. |
 | Optional measurement kit | A calibrated microphone, its matching calibration file and repeatable placement. A USB calibrated microphone (UMIK-style, with its 0° and 90° calibration files) or an analogue mic on an interface input both work. REW text import supports measurements made externally; automated capture has additional hardware and approval prerequisites. |
@@ -24,6 +24,8 @@ speaker models. **The hardware output policy is device-specific**: you write one
 your wiring. Nothing is detected and used by itself.
 
 ## Your path from hardware to music to DSP
+
+For parts, wiring and an example configuration per speaker layout, use the [recipes](../recipes/README.md).
 
 1. **Map the physical system.** Identify the interface, left/right outputs, amplifier
    inputs and safe gain settings. Leave any uncommissioned sub output disabled.
@@ -112,5 +114,8 @@ historical 20-channel software templates do not establish the physical jack map.
 
 ## Related
 
+* [Recipes: one page per speaker layout](../recipes/README.md)
+* [Hardware compatibility](../hardware-compatibility.md)
+* [Sound troubleshooting](sound-troubleshooting.md): start from what you hear
 * [Why this project exists](why-not-an-avr.md)
 * [Architecture](../design/architecture.md)

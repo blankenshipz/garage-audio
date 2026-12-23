@@ -4,8 +4,9 @@ Every subcommand is read-only except `init`, which writes candidates into one di
 `backup` and `support-bundle`, which write one new file and read the rest (`backup verify`
 writes nothing), and `restore`, which writes only inside a directory it creates.
 Exit status: 0 on success, 1 when `doctor` finds a failed check, `init` refuses to replace a
-file, `backup verify` or `restore` finds a mismatch or `support-bundle` finds something it could
-not redact, 2 on a usage error or an invalid value, 130 when interrupted.
+file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds something it could
+not redact or `status-page` cannot listen on its address, 2 on a usage error or an invalid value,
+130 when interrupted.
 """
 import argparse
 import importlib.metadata  # noqa: F401 - callers patch it through this module
@@ -32,6 +33,28 @@ def run_status(args, host):
     from . import doctor
     report = doctor.collect_status(host)
     print(json.dumps(report, indent=2) if args.json else doctor.format_status(report))
+    return 0
+
+
+def run_status_page(args, host):
+    from . import host_status
+    root = host_status.DEFAULT_ROOT if args.root is None else args.root
+    try:
+        bind = host_status.validate_bind(host_status.DEFAULT_BIND if args.bind is None else args.bind)
+        port = host_status.validate_port(host_status.DEFAULT_PORT if args.port is None else args.port)
+        url = None if args.dashboard_url is None else host_status.validate_url(args.dashboard_url)
+    except ValueError as error:
+        args.usage_error(str(error))  # exits with status 2
+    if args.once:
+        print(host_status.render(host_status.collect(root), url), end='')
+        return 0
+    print(f'garage-audio status-page: starting on http://{bind}:{port}/ (Ctrl-C stops it)', file=sys.stderr)
+    try:
+        host_status.serve(bind, port, root, url)
+    except OSError as error:
+        # Not 2: the address may only be missing until the network is up, so a retry can help.
+        print(f'garage-audio status-page: cannot listen on {bind}:{port}: {error.strerror}', file=sys.stderr)
+        return 1
     return 0
 
 
@@ -128,6 +151,27 @@ class RefuseToken(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         parser.error('there is no option for the bearer token, because arguments end up in shell history and '
                      'process lists')
+
+
+def add_status_page(commands):
+    command = commands.add_parser(
+        'status-page', help='serve a read-only page with the last recorded state', allow_abbrev=False,
+        description='Serve a small web page that says which state the audio service last recorded and what to do '
+                    'about it. It works while the dashboard is down. Read-only: no request can change anything. '
+                    'It has no login, so anyone who can reach the address can read the page. It does not prove '
+                    'that the audio service is running.',
+        epilog='Exit status: 0 after --once, 1 if it cannot listen on the address, 2 on a usage error or an invalid '
+               'value, 130 when interrupted.')
+    # The defaults live in host_status, which is imported only when the command runs.
+    command.add_argument('--bind', metavar='IP', help='address to listen on: a literal loopback or private (RFC 1918) '
+                         'IPv4 address (default: 127.0.0.1, this host only)')
+    command.add_argument('--port', metavar='PORT', help='port to listen on, 1024 to 65535 (default: 8099)')
+    command.add_argument('--root', metavar='DIR', help='state directory of the audio service, normally readable by '
+                         'root only (default: /var/lib/garage-audio-network)')
+    command.add_argument('--dashboard-url', metavar='URL',
+                         help='http or https address of the dashboard, linked while the recorded state is ready')
+    command.add_argument('--once', action='store_true', help='print the page once and exit; listen on nothing')
+    command.set_defaults(run=run_status_page, usage_error=command.error)
 
 
 def add_mcp_config(commands, name):
@@ -231,6 +275,8 @@ def build_parser():
     command = commands.add_parser('status', help='show whether this host is set up and its last recorded state')
     command.add_argument('--json', action='store_true', help='print JSON')
     command.set_defaults(run=run_status)
+
+    add_status_page(commands)
 
     command = commands.add_parser(
         'init', help='write configuration candidates for review', allow_abbrev=False,

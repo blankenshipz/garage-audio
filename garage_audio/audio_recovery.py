@@ -1,5 +1,5 @@
 """Private lifecycle recovery: classified workload exits only, never authority renewal."""
-import argparse,errno,fcntl,json,math,os,shutil,signal,socket,stat,subprocess,sys,time,uuid
+import argparse,errno,fcntl,hashlib,json,math,os,re,shutil,signal,socket,stat,subprocess,sys,threading,time,uuid
 from pathlib import Path
 from .audio_device import DeviceUnavailable
 from .audio_network import (DHCP_ADDRESS_CHANGED_KIND,DHCP_LEASE_LOST_KIND,DRIVER_TIMEOUT_KIND,HEARTBEAT_TOLERANCE_DEFAULT,
@@ -350,6 +350,92 @@ def prune_artifacts(root,keep=20,max_age_days=30,current_generation=None,docker_
         except Exception:pass
     return summary
 
+NOTIFY_KIND=re.compile(r'[a-z_]{1,40}')
+NOTIFY_ENVIRONMENT={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin'}
+
+def notify_log(reason):
+    """One fixed stderr line; reason is always a literal from this repository, never data."""
+    try:print('garage-audio notify hook: '+reason,file=sys.stderr,flush=True)
+    except Exception:pass
+
+def failure_kind(failure):
+    """The guard's failure kind from a published last_failure (see latest_failure), else 'none'."""
+    guard=failure.get('guard_failure') if isinstance(failure,dict) else None
+    kind=guard.get('kind') if isinstance(guard,dict) else guard
+    return kind if isinstance(kind,str) and NOTIFY_KIND.fullmatch(kind) else 'none'
+
+class NotifyRefused(RuntimeError):
+    """The hook file is not the pinned, privately owned one. The message is a fixed reason."""
+
+class Notifier:
+    """Runs the operator's pinned hook as `<path> <state> <kind>`, in the background.
+
+    Calling it never blocks on the hook and never raises: every failure is counted in
+    `failures`, logged as one fixed line and dropped. It has no influence on recovery."""
+    def __init__(self,path,sha256,*,timeout=10,max_concurrent=2,owner_uid=0,check_ancestors=True):
+        self.path=Path(path);self.sha256=sha256;self.timeout=timeout;self.max_concurrent=max_concurrent
+        # Only tests change these two: an unprivileged test cannot create a root-owned file.
+        self.owner_uid=owner_uid;self.check_ancestors=check_ancestors
+        self.failures=0;self.running=0;self.changed=threading.Condition()
+    def __call__(self,state,kind='none'):
+        try:
+            if not isinstance(state,str) or state not in STATE_HELP:return self._fail('unknown state refused')
+            if not isinstance(kind,str) or not NOTIFY_KIND.fullmatch(kind):kind='none'
+            with self.changed:
+                admitted=self.running<self.max_concurrent
+                if admitted:self.running+=1
+            if not admitted:return self._fail('dropped, too many hooks still running')
+            try:threading.Thread(target=self._work,args=(state,kind),daemon=True).start()
+            except BaseException:
+                self._release();raise
+        except Exception:self._fail('could not be started')
+    def wait(self,timeout=None):
+        """Wait, bounded, for running hooks. Only for an owner that has already finished."""
+        with self.changed:
+            return self.changed.wait_for(lambda:not self.running,self.timeout+1 if timeout is None else timeout)
+    def _fail(self,reason):
+        with self.changed:self.failures+=1
+        notify_log(reason)
+    def _release(self):
+        with self.changed:
+            self.running-=1;self.changed.notify_all()
+    def _work(self,state,kind):
+        try:
+            self.verify();self._run([str(self.path),state,kind])
+        except NotifyRefused as error:self._fail(str(error))
+        except Exception:self._fail('could not be run')
+        finally:self._release()
+    def _private(self,info):
+        return info.st_uid==self.owner_uid and not info.st_mode&0o022
+    def verify(self):
+        """Raise unless the hook is the pinned file and nobody but its owner can replace it."""
+        if not self.path.is_absolute() or '..' in self.path.parts:raise NotifyRefused('refused, absolute path required')
+        if self.check_ancestors:
+            for parent in self.path.parents:
+                info=os.lstat(parent)  # a symlink is not a directory here
+                if not stat.S_ISDIR(info.st_mode) or not self._private(info):
+                    raise NotifyRefused('refused, a parent directory is not private to its owner')
+        if not stat.S_ISREG(os.lstat(self.path).st_mode):raise NotifyRefused('refused, not a regular file')
+        # The checks below use the opened file. Between them and the exec only the owner of the
+        # file and of every parent directory could replace it.
+        fd=os.open(self.path,os.O_RDONLY|os.O_CLOEXEC|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as handle:
+            info=os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):raise NotifyRefused('refused, not a regular file')
+            if not self._private(info):raise NotifyRefused('refused, the file is not private to its owner')
+            if hashlib.sha256(handle.read()).hexdigest()!=self.sha256:raise NotifyRefused('refused, sha256 differs')
+    def _run(self,argv):
+        process=subprocess.Popen(argv,env=dict(NOTIFY_ENVIRONMENT),stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+        try:status=process.wait(self.timeout)
+        except subprocess.TimeoutExpired:
+            # Not reaped yet, so the pid still names this hook's own process group.
+            try:os.killpg(process.pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+            process.wait();self._fail('killed after its timeout')
+        else:
+            if status:self._fail('exited with a failure status')
+
 # A generation that stayed ready this long gives the retry budget back (see Supervisor.run).
 HEALTHY_RESET_SECONDS=21600
 
@@ -359,9 +445,10 @@ class Supervisor:
     # Persistent outage mode (no DHCP lease, or the audio device absent): unbounded, last delay
     # repeated, separate from the lifetime cap.
     outage_delays=(5,30,60,120,300)
-    def __init__(self,root,stop,clock=time.monotonic,healthy_reset_sec=HEALTHY_RESET_SECONDS):
+    def __init__(self,root,stop,clock=time.monotonic,healthy_reset_sec=HEALTHY_RESET_SECONDS,notify=None):
         self.root=Path(root);self.stop=stop;self.clock=clock
         self.healthy_reset_sec=healthy_reset_sec
+        self.notify=notify;self.published=None  # callable(state,kind), and the last published state
         self.ready_at=None  # clock() when the running generation reached ready, else None
         self.invocation=uuid.uuid4().hex;self.retries=0;self.generation=None;self.last=None
         self.outage_attempts=None  # None: not in an outage mode
@@ -371,6 +458,10 @@ class Supervisor:
         atomic(self.root/'recovery-state.json',{'schema':1,'invocation':self.invocation,
             'state':state,'retries':self.retries,'generation':self.generation,
             'observed':time.monotonic(),**fields})
+        changed=state!=self.published;self.published=state
+        if self.notify is None or not changed:return
+        try:self.notify(state,failure_kind(fields.get('last_failure')))
+        except Exception:notify_log('could not be started')
     def ready(self,generation):
         self.generation=generation;self.ready_at=self.clock()
         self.outage_attempts=None  # a generation that reached ready ends any outage mode

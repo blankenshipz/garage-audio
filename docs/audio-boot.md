@@ -36,9 +36,11 @@ them. `install_root` is an absolute normalized directory; `ma_settings` must equ
 `install_root` + `/state/ma/settings.json`; `parent_interface` is the wired LAN interface
 for the macvlan (not `lo`, not `ga-*`); `carrier_mac` is a lower-case, locally administered
 unicast MAC unique on the LAN; `carrier_image` is a local image id or a registry reference
-pinned by digest, and must already exist locally. The one optional key, `ma_enrollment`
-(`"disabled"` by default, or `"enabled"`), makes the lifecycle owner drive the enrollment
-units. Missing or invalid values refuse to start, naming the key.
+pinned by digest, and must already exist locally. Three keys are optional: `ma_enrollment`
+(`"disabled"` by default, or `"enabled"`) makes the lifecycle owner drive the enrollment
+units; `carrier_network` sets the DHCP hostname or a static address
+([porting](operations/porting.md#carrier-address-carrier_network)); `notify_hook` pins a
+notification program ([recovery](audio-recovery.md#notification-hook-optional)). Missing or invalid values refuse to start, naming the key.
 Check a candidate with `scripts/check-host-config`; see
 [operations/host-config-migration.md](operations/host-config-migration.md).
 

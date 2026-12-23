@@ -1,8 +1,10 @@
 """Ops MCP configuration: file + env overrides, strict keys, credential files. Synthetic, no network."""
+import copy
 import importlib.util
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -14,6 +16,35 @@ fakes = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fakes)
 
 EXAMPLE = Path(__file__).parents[1] / 'config/ops-mcp.example.json'
+
+
+def key_paths(tree, prefix=()):
+    for key, value in tree.items():
+        yield prefix + (key,)
+        if isinstance(value, dict):
+            yield from key_paths(value, prefix + (key,))
+
+
+def nested(path, value):
+    for key in reversed(path):
+        value = {key: value}
+    return value
+
+
+def refusal_without_hanging(case, call):
+    """Run call() in a daemon thread, so a blocking open fails the test instead of hanging it."""
+    caught = []
+
+    def run():
+        try:
+            call()
+        except BaseException as error:  # noqa: BLE001 - reported by the assertion below
+            caught.append(error)
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(5)
+    case.assertFalse(thread.is_alive(), 'opening a FIFO blocked')
+    case.assertEqual([type(e) for e in caught], [ConfigError])
 
 
 class ConfigLoading(unittest.TestCase):
@@ -126,9 +157,58 @@ class ConfigLoading(unittest.TestCase):
 
     def test_env_errors(self):
         for env in ({'GARAGE_OPS_MCP_ALLOW_WRITE': 'maybe'}, {'GARAGE_OPS_MCP_PORT': 'eighty'},
-                    {'GARAGE_OPS_MCP_PORT': '70000'}):
+                    {'GARAGE_OPS_MCP_PORT': '70000'}, {'GARAGE_OPS_MCP_PORT': '1_0_0_0'},
+                    {'GARAGE_OPS_MCP_PORT': '\uff19\uff10\uff10\uff10'}, {'GARAGE_OPS_MCP_PORT': '+9000'},
+                    {'GARAGE_OPS_MCP_PORT': '009000'}, {'GARAGE_OPS_MCP_PORT': ''},
+                    {'GARAGE_OPS_MCP_CAMILLA_PORT': '1_2_3_4'},
+                    {'GARAGE_OPS_MCP_MA_URL': 'http://['},
+                    {'GARAGE_OPS_MCP_WORKER_URL': 'http://[::1',
+                     'GARAGE_OPS_MCP_WORKER_TOKEN_FILE': str(self.dir / 'worker-token')}):
             with self.subTest(env=env), self.assertRaises(ConfigError):
                 cfg.load_config(None, environ=env)
+        self.assertEqual(cfg.load_config(None, environ={'GARAGE_OPS_MCP_PORT': ' 9000\n'}).port, 9000)
+
+    def test_any_wrong_value_loads_or_is_a_config_error(self):
+        values = [None, True, 0, -1, 1.5, '', 'x', 'http://[', [], [[]], [1], ['x'], {}, {'x': 1}, 10 ** 400,
+                  'http://h:99999']
+        paths = list(key_paths(cfg.DEFAULT))
+        self.assertIn(('measurement', 'calibration', 'providers', 'url', 'enabled'), paths)
+        for path in paths:
+            for value in values:
+                file = self.write(nested(path, value))
+                try:
+                    json.dumps(cfg.load_config(file, environ={}).public())
+                except ConfigError:
+                    pass
+                except Exception as error:  # noqa: BLE001 - any other type is the defect under test
+                    self.fail(f'{".".join(path)} = {str(value)[:20]!r} raised {type(error).__name__}: {error}')
+
+    def test_urls_with_impossible_ports_are_refused(self):
+        for section in (('music_assistant',), ('measurement', 'rew')):
+            for url in ('http://h:99999', 'http://h:0', 'http://h:x', 'http://['):
+                with self.subTest(section=section, url=url), self.assertRaises(ConfigError) as caught:
+                    cfg.load_config(self.write(nested(section + ('url',), url)), environ={})
+                self.assertIn('.'.join(section) + '.url', caught.exception.message)
+            for url in ('http://h', 'http://h:65535', 'https://[::1]:8095'):
+                with self.subTest(section=section, url=url):
+                    cfg.load_config(self.write(nested(section + ('url',), url)), environ={})
+
+    def test_numbers_beyond_the_float_range_are_refused(self):
+        for literal in (b'1e999', b'-1e999', b'1' + b'0' * 400):
+            for raw in (b'{"limits": {"max_boost_db": %s}}', b'{"measurement": {"limits": {"max_level_dbfs": %s}}}'):
+                with self.subTest(literal=literal[:8], raw=raw):
+                    self.assertIn('too large', self.refused(raw % literal).message)
+
+    def test_configuration_file_must_be_a_regular_file(self):
+        fifo = self.dir / 'fifo.json'
+        os.mkfifo(fifo)
+        refusal_without_hanging(self, lambda: cfg.load_config(str(fifo), environ={}))
+        with self.assertRaises(ConfigError):
+            cfg.load_config(str(self.dir), environ={})
+        real = self.write({'allow_write': False})
+        link = self.dir / 'link.json'
+        os.symlink(real, link)
+        self.assertFalse(cfg.load_config(str(link), environ={}).allow_write)   # a symlink still loads
 
     def test_unreadable_and_invalid_json(self):
         with self.assertRaises(ConfigError):
@@ -137,6 +217,81 @@ class ConfigLoading(unittest.TestCase):
         bad.write_text('{not json')
         with self.assertRaises(ConfigError):
             cfg.load_config(str(bad), environ={})
+
+    def refused(self, raw):
+        """Load a file with these exact bytes; it must be refused. Returns the ConfigError."""
+        path = self.dir / 'raw.json'
+        path.write_bytes(raw)
+        with self.assertRaises(ConfigError) as caught:
+            cfg.load_config(str(path), environ={})
+        self.assertEqual(caught.exception.details, {'path': str(path)})
+        self.assertEqual(len(caught.exception.message.splitlines()), 1)
+        return caught.exception
+
+    def test_repeated_keys_are_refused_by_name(self):
+        cases = [
+            (b'{"allow_write": false, "allow_write": true}', 'allow_write'),
+            (b'{"allow_write": false, "allow_write": false}', 'allow_write'),      # even with equal values
+            (b'{"allow_write": false, "allow_\\u0077rite": true}', 'allow_write'),  # compared after unescaping
+            (b'{"server": {"port": 9000, "port": 9001}}', 'port'),
+            (b'{"measurement": {"mic": {"kind": "secret-a", "kind": "secret-b"}}}', 'kind'),
+            (b'{"containers": {"names": [{"x": 1, "x": 2}]}}', 'x'),
+        ]
+        for raw, key in cases:
+            with self.subTest(raw=raw):
+                error = self.refused(raw)
+                self.assertEqual(error.message, f'configuration file repeats the key "{key}"')
+        # A hostile key name cannot break the one-line message.
+        message = self.refused(b'{"a\\n\\ud800' + b'k' * 5000 + b'": 1, "a\\n\\ud800' + b'k' * 5000 + b'": 2}').message
+        self.assertTrue(message.isascii() and len(message) < 200)
+
+    def test_unknown_key_message_is_one_line(self):
+        for value, shown in (({'a\nb': 1}, '"a\\nb"'), ({'server': {'x\u2028y': 1}}, '"server.x\\u2028y"'),
+                             ({'server': {'hots': 1}}, 'server.hots')):
+            with self.subTest(value=value), self.assertRaises(ConfigError) as caught:
+                cfg.load_config(self.write(value), environ={})
+            self.assertEqual(caught.exception.message, f'unknown configuration key {shown}')
+
+    def test_repeated_comments_are_accepted(self):
+        path = self.dir / 'comments.json'
+        path.write_text('{"_comment": "a", "_comment": "b", "_comment_x": 1, "_comment_x": 2, "allow_write": false}')
+        self.assertFalse(cfg.load_config(str(path), environ={}).allow_write)
+
+    def test_malformed_file_bytes_are_config_errors(self):
+        deep = 3000   # parses, but is too deep to copy
+        cases = [
+            (b'{"state_dir": "/tmp/\xff"}', 'UTF-8'),
+            ('{"allow_write": false}'.encode('utf-16'), 'UTF-8'),
+            (b'[' * 100000, 'nested too deeply'),
+            (b'{"limits": ' + b'[' * deep + b']' * deep + b'}', 'nested too deeply'),
+            (b'{"limits": {"max_boost_db": NaN}}', 'NaN or Infinity'),
+            (b'{"limits": {"max_boost_db": Infinity}}', 'NaN or Infinity'),
+            (b'{"limits": {"max_boost_db": -Infinity}}', 'NaN or Infinity'),
+            (b'{"server": {"port": ' + b'9' * 5000 + b'}}', 'not valid JSON'),   # int() digit limit
+            (b'', 'not valid JSON'),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw[:40]):
+                self.assertIn(expected, self.refused(raw).message)
+        with self.assertRaises(ConfigError):
+            cfg.load_config('bad\0path', environ={})
+
+    def test_file_size_cap(self):
+        body = b'{"allow_write": false}'
+        path = self.dir / 'full.json'
+        path.write_bytes(body.ljust(1048576))
+        self.assertFalse(cfg.load_config(str(path), environ={}).allow_write)
+        self.assertIn('larger than 1048576 bytes', self.refused(body.ljust(1048577)).message)
+
+    def test_strict_parsing_does_not_change_valid_configurations(self):
+        plain = {k: v for k, v in json.loads(EXAMPLE.read_text(encoding='utf-8')).items()
+                 if not k.startswith('_comment')}
+        expected = cfg.Config(cfg._merge(cfg.DEFAULT, plain), source=str(EXAMPLE)).public()
+        self.assertEqual(cfg.load_config(str(EXAMPLE), environ={}).public(), expected)
+        defaults = cfg.Config(copy.deepcopy(cfg.DEFAULT)).public()
+        self.assertEqual(cfg.load_config(None, environ={}).public(), defaults)
+        empty = self.write({})
+        self.assertEqual(cfg.load_config(empty, environ={}).public(), {**defaults, 'source': empty})
 
     def test_public_projection_has_no_credentials(self):
         token_file = fakes.write_private(self.dir / 'token', fakes.TOKEN)
@@ -203,6 +358,14 @@ class Credentials(unittest.TestCase):
         for path in (str(link), str(self.dir / 'absent')):
             with self.subTest(path=path), self.assertRaises(ConfigError):
                 cfg.load_bearer_token(self.config(path), environ={})
+
+    def test_fifo_directory_and_unencodable_path_rejected(self):
+        fifo = self.dir / 'fifo'
+        os.mkfifo(fifo, 0o600)
+        refusal_without_hanging(self, lambda: cfg.read_private_secret(str(fifo), 'server token'))
+        for path in (str(self.dir), str(self.dir / '\ud800')):
+            with self.subTest(path=ascii(path)), self.assertRaises(ConfigError):
+                cfg.read_private_secret(path, 'server token')
 
     def test_weak_tokens_rejected(self):
         for value in ('short', 'has space ' + 'x' * 40, 'ünicode' + 'x' * 40):

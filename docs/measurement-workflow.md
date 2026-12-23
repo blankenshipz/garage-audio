@@ -186,6 +186,82 @@ The resulting normalized magnitude multiplication plot is a **prediction**,
 not a measured after-response. New attended measurements are needed for actual
 acoustic verification. No automatic profile creation/application is provided.
 
+## Targets and diagnostics
+
+This section has been checked with synthetic tests only; not acoustic proof.
+
+### Aim at a target instead of flat
+
+Without a target, `calibration.propose` aims at a flat response. The optional
+`target_curve` argument gives it a band and a tilt to aim at. It is an argument of the
+application operation `calibration.propose`; the MCP tools and the CLI will get it later:
+
+```json
+{"id": "<session-id>", "target_curve": {"low_hz": 40, "high_hz": 640, "tilt_db": -4}}
+```
+
+- `low_hz` and `high_hz` limit the correction to this band, within 20–20000 Hz. The
+  band must cover at least one octave of the analysed range of every channel.
+- `tilt_db` is the **total** change across the band, not a slope per octave. It is a
+  straight line in log frequency, from 0 dB at `low_hz` to `tilt_db` at `high_hz`.
+  Negative values tilt down towards high frequencies. The range is -12 to 12 dB.
+
+The curve is compared with the target after matching their median level in the band.
+With a target, the check that no position gets worse covers the target band only.
+A target that cannot be used is refused with `target_invalid`, and nothing is stored.
+
+The correction still only cuts. A target can reduce or move cuts; it can never add
+boost. Where the room is below the target it stays below. The limits are the same as
+without a target: at most four filters per channel and at most 6 dB per cut. Nulls are
+not equalised: a null is sound cancelling itself at one place, so a boost there costs
+power and headroom and does not fill it. Move the speaker, sub or seat instead.
+
+### Read the diagnostics
+
+Save the JSON result of `calibration.get` or `measurement_read`, after
+`calibration.analyze`, to a file. Then, from the repository root:
+
+```sh
+python3 -m garage_audio.measurement_diagnostics session.json
+python3 -m garage_audio.measurement_diagnostics session.json --format json
+python3 -m garage_audio.measurement_diagnostics session.json --format csv > curves.csv
+python3 -m garage_audio.measurement_diagnostics session.json --format rew --channel left > left.txt
+```
+
+The command reads that one file, prints, and writes nothing itself. `--channel` limits
+the output to one channel. The exit status is 2, with a short message, if the file or
+an argument cannot be used.
+
+| Finding | Meaning | Code |
+|---|---|---|
+| Positions | One position cannot show whether a peak is stable. Measure more. | `single_position` |
+| Peaks | Peaks more than 2 dB high. One can be cut if every position has it above 2 dB, the positions differ by at most 6 dB, and its width can be measured. | `correctable_peaks` or `no_correctable_peaks` |
+| Nulls | Dips more than 6 dB below the level around them and under half an octave wide. Do not equalise them. | `null_detected` |
+| High spread | Ranges where the positions differ by more than 6 dB. One filter cannot suit them all. | `high_spread` |
+| Low roll-off | Where the low end is 3 dB and 10 dB down. Empty if that is below the analysed range, or if the low end is only lower than a peak above it. | `rolloff_detected` |
+| Slope | The overall tilt of the measured curve, in dB per octave. | none |
+| Left/right difference | How much the shapes of left and right differ (RMS). A plain level difference is not counted. | none |
+
+"Can be cut" means that a proposal would consider a cut there, not that it will make
+one: it also skips peaks within half an octave of a stronger one, for example. If the
+file holds a proposal made with a target, peaks are measured from that target. All
+other findings describe the measured curve.
+
+The CSV has one row for each frequency and one column for each channel, in dB relative
+to that channel's median level. If channels have different frequencies, the rows
+cover all of them: levels in between are interpolated, and cells outside the range of a
+channel are empty. With a proposal there are also predicted columns. They are
+calculated, not measured.
+
+The REW text holds the proposed filters of one channel, so `--channel` is required if
+the proposal has several. A channel without filters is an error, because REW text
+without filters cannot be imported here.
+
+Numbers are rounded to at most six decimals, the most that the REW import accepts.
+Proposals have three, so importing the text gives exactly the proposed filters. More
+than 10 filters, or a cut that is 0 dB after rounding, is an error: the import would
+refuse the text or leave that filter out.
+
 ## Executable checks
 
 `PYTHONPATH=. python tests/measurement_workflow.py` covers strict schema/authority,

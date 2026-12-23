@@ -28,6 +28,26 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Fixed: exported room-correction filters can be imported again
+
+- `python3 -m garage_audio.measurement_diagnostics --format rew` could write numbers with more digits
+  than the stricter REW filter import accepts. It now rounds to six decimals. Proposed filters have
+  three, so they still come back exactly.
+- The export stops with an error if the import could not read every filter back: more than 10
+  filters, or a gain that is 0 dB after rounding. A 0 dB filter does nothing and the import skips it,
+  so the export refuses it, even if it was exactly 0, instead of letting the filter count change unnoticed.
+- The rules of the REW import are unchanged.
+
+### Changed: measurement-job and architecture docs match the code; links are tested
+
+- [Measurement jobs](docs/measurement-jobs.md) no longer says that hardware jobs are always
+  rejected. It describes the attended hardware adapter and its refusal codes, and points agents to
+  the direct measurement tools. Neither path has been verified acoustically.
+- [Architecture](docs/design/architecture.md) now covers USB-port binding for a DAC without a
+  serial, cut-only shelves, the `waiting_for_device` state, and who plays a sweep in worker mode.
+- A new test, `tests/docs_links.py`, fails on a broken relative link or heading anchor in any
+  Markdown file.
+
 ### Added: specific stop reasons and a stricter worker guard
 
 - `reason` in `audio.status` now says why playback stopped. `playback_cap_reached`,
@@ -53,6 +73,24 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - Tested with fakes, and the level reading also with CamillaDSP writing to a file; not run on real
   hardware.
 
+### Changed: snapshot names without invisible or control characters
+
+- Saving a DSP snapshot now refuses a name or note that contains a control character (such as a tab
+  or an escape code), an invisible format character (such as a zero-width space, a soft hyphen or
+  a text-direction override) or a Unicode line or paragraph separator. The error gives the code
+  point. The two joiners that emoji and some scripts need are allowed, but flag emoji built from tag
+  characters (such as the flags of England, Scotland and Wales) are refused.
+- Notes may still contain newlines (LF). A note with Windows line endings (CR LF) is refused; use LF.
+- A name must have at least one visible character.
+- A name counts as taken if it matches an existing one after Unicode compatibility normalisation
+  (NFKC), without regard to case, and with each run of spaces treated as one. "Movie night" and
+  "movie  NIGHT" are the same name. Joiners and invisible fillers are ignored in this comparison,
+  but the saved name keeps them.
+- A newline or tab at the start or end of a name is now refused; before, it was stripped. Ordinary
+  spaces there are still stripped.
+- Existing snapshots are unaffected, whatever their names: they are still listed, restored and
+  deleted as before.
+
 ### Added: cut-only shelves and joint PEQ refinement
 
 - A correction filter may have a `type`: `Peaking` (the default), `Lowshelf` or `Highshelf`. Each speaker
@@ -69,6 +107,25 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   [how the dashboard fits the cuts](docs/guides/measure-improve-verify.md#how-the-dashboard-fits-the-cuts).
 - Tested with synthetic data only; not run on real hardware.
 
+### Added: static carrier address, stable DHCP name and recovery notifications
+
+- The audio stack now asks your router for an address under the fixed name `garage-audio`. The
+  optional boot key `carrier_network` changes that name, or sets a static address without DHCP. See
+  [carrier address](docs/operations/porting.md#carrier-address-carrier_network).
+- A DHCP server that offers no router no longer stops the start. The stack then works on its own
+  subnet only, without internet access.
+- Stopping the stack on a busy host retries slow container stops, within a time limit, before it
+  reports a failure.
+- The optional boot key `notify_hook` runs one program of yours when the recovery state changes, with
+  two fixed words: the state and the failure kind. The program must belong to root and is pinned by
+  sha256. It never delays or changes recovery. See
+  [notification hook](docs/audio-recovery.md#notification-hook-optional).
+- Both keys are optional; existing boot configurations stay valid.
+- **The boot input manifest changed** (`config/audio-boot-inputs.json`) and now also pins
+  `garage_audio/audio_config.py` (50 files). If you pin its digest, update the pin when you deploy
+  this release.
+- Tested with fakes only; not verified on real hardware or with a real router.
+
 ### Added: four-output device policies (2.2 and bi-amp)
 
 - A version 2 device policy may list four outputs. It must then declare
@@ -84,6 +141,19 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - **The boot input manifest changed** (`config/audio-boot-inputs.json`). If you pin its digest,
   update the pin when you deploy this release.
 - Tested with fakes only; not run on real hardware.
+
+### Fixed: measurement job admission and an unreadable job record
+
+- If the microphone or audio device is missing, or a check fails or times out, while a hardware
+  measurement job is prepared, the request is refused with `hardware_prerequisites_required` and leaves
+  nothing behind. An approved job that fails the same check expires. Before, some of these failures
+  came out as an internal error.
+- A job record with damaged content no longer stops the service from starting or hides the other jobs.
+  Reading, approving, running or cancelling the damaged job answers `storage_invalid`, and the job list
+  leaves it out. Nothing is deleted or changed: inspect or archive the job directory yourself. Until
+  then it still counts toward the limit of 24 jobs.
+- Human approval of hardware measurement jobs is unchanged.
+- This is tested with fakes only, never on a real microphone or device.
 
 ### Added: measured room correction on every speaker layout
 
@@ -110,6 +180,21 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - See [first-time layout setup](docs/agent-tools.md#first-time-layout-setup). Tested with fakes only; not run
   on real hardware.
 
+### Added: shelves for agents, conversation delete and budget settings in Docker
+
+- `dsp_eq_set` and `dsp_filters_apply` now also take cut-only shelves: a filter may have the `type`
+  `Lowshelf` or `Highshelf`, and is `Peaking` without one. Each speaker takes at most one of each shelf,
+  and a sub only a low shelf. See [shelves](docs/agent-tools.md#shelves).
+- New operation `agent.session.delete` removes one conversation for good. It needs an operator session
+  and is refused while a run is active in that conversation.
+- `agent_ask` no longer leaves an empty conversation behind when it is refused, for example with
+  `agent_budget_exhausted` or `agent_busy`.
+- `compose.dashboard.yaml` now passes `GARAGE_AGENT_RUNS_PER_HOUR`, `GARAGE_AGENT_RUNS_PER_DAY` and
+  `GARAGE_AGENT_TOKENS_PER_DAY` to the container, so you can set these limits in `.env`. An empty value
+  gives the default. **If a Compose override file sets them, it still wins.** See
+  [Budget](docs/agent-sdk.md#budget).
+- Tested with synthetic data only; not run on real hardware or with a real model.
+
 ### Added: tuning, multi-room and activity tools for agents
 
 - `audio_speaker_align_set` sets the delay (0 to 20 ms) and cut-only trim (-24 to 0 dB) of single
@@ -127,6 +212,19 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - See [agent tools](docs/agent-tools.md). Tested with fakes only; not run on real hardware or
   against a real Music Assistant server.
 
+### Added: hardware compatibility, speaker recipes and sound troubleshooting
+
+- [Hardware compatibility](docs/hardware-compatibility.md): a table of all built-in DAC profiles with their
+  status, USB ids, formats and possible layouts, and advice on what to buy. The table is generated from the
+  profiles by `scripts/gen-hardware-compat.py`; a test fails when it is out of date.
+- [Recipes](docs/recipes/README.md): one page each for stereo, 2.1, 2.2 and bi-amp, from parts and wiring to
+  a safe first power-on and the way back. A test compiles every example configuration and checks that the
+  limiter comes last, that nothing adds gain, and that bi-amp tweeters have their high-pass.
+- [Sound troubleshooting](docs/guides/sound-troubleshooting.md): starts from what you hear, such as a silent
+  subwoofer, hum or thin bass. Every step says whether it is read-only or makes sound.
+- Documentation, one script and tests only; nothing changes in how the system behaves. Only stereo playback on
+  the reference installation has been used on real hardware.
+
 ### Added: listening presets, A/B compare and measurement reports
 
 - Four built-in, cut-only listening presets: Reference / Flat, Warm Garage, Late Night (Reduced
@@ -142,6 +240,18 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   `measurement.json` file. The file stays in the browser.
 - Tested with fakes and synthetic data only; not run on real hardware.
 
+### Added: target curves and room-measurement diagnostics
+
+- `calibration.propose` takes an optional `target_curve`: a frequency band and a tilt, instead of
+  always aiming at flat. The filters still only cut, by at most 6 dB, with at most four per channel.
+  Without the argument the proposals are the same as before.
+- `python3 -m garage_audio.measurement_diagnostics FILE` describes a saved measurement: which peaks
+  are stable enough to cut, which dips are nulls that must not be equalised, where the positions
+  disagree, and where the low end rolls off. It also exports the curves as CSV and the proposed
+  filters as REW text. It reads one file and writes nothing.
+- See [targets and diagnostics](docs/measurement-workflow.md#targets-and-diagnostics). Tested with
+  synthetic data only; not acoustic proof.
+
 ### Added: decay and distortion metrics
 
 - Built-in sweeps store decay times (EDT, T20, T30 per octave band) and second and third harmonic
@@ -150,6 +260,31 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   be measured.
 - `room_compare_to_target` returns the target and measured curves with their smoothing and grid.
   See [measurement](docs/ops-mcp-measurement.md#decay-times-decay).
+
+### Changed: REW filter import accepts real export files
+
+- The import of REW filter text (a text file of `Filter N: ...` lines) now accepts a full export with
+  unused slots. It skips filters that are switched off, empty slots (`ON None`) and filters with a gain
+  of exactly 0 dB. Header and comment lines are ignored. A frequency such as `1,250` is read as 1250 Hz
+  when the same line shows a decimal point in the gain or Q.
+- A line that starts with `Filter` but not with `Filter N:` refuses the whole file if it contains a digit
+  or the word `ON` or `OFF`, for example `Filter 5 ON PK ...` without the colon. This way no filter is
+  dropped silently. A header such as `Filter Settings file` is ignored.
+- A file whose slots are all 0 dB, switched off or empty is refused with "no enabled filters".
+- Numbers may have at most six digits before and six after the decimal point and must use the plain
+  digits 0 to 9. Only spaces or tabs may separate the parts of a filter line. A few unusual forms that
+  were accepted before are therefore refused now.
+- A byte order mark at the start of the file no longer hides a filter on the first line.
+- The whole file is refused if an enabled filter is a boost, is not a peaking (PK) filter, cuts by more
+  than 20 dB, or has a frequency outside 20 to 20000 Hz or a Q outside 0.1 to 20. It is also refused for
+  an unclear comma, an unknown layout, more than ten filters to import, no filters to import, or a size
+  above 262144 bytes. If one line is the cause, the reason names the filter and the line.
+- Shelves are not imported on this path: an enabled shelf refuses the file.
+- `python3 -m garage_audio.rew --check FILE` shows what would be imported, what is skipped and why a file
+  is refused. It writes nothing. The exit status is 0 if the file can be imported, 1 if not, and 2 if
+  the command is wrong or the file cannot be read.
+- The dashboard still shows only a general message when it refuses a file; use `--check` for the reason.
+- Tested with synthetic text only, not with a file exported by REW.
 
 ### Added: 2.2 and bi-amp in the dashboard's Tune form
 
@@ -168,6 +303,19 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - Tested with fakes only, not on real hardware. See
   [speaker layout and crossover](docs/dashboard.md#speaker-layout-and-crossover).
 
+### Changed: dashboard wording for direct apply, refusal texts and chat upkeep
+
+- The dashboard no longer says that a hardware correction needs an approval on the audio host. It is
+  applied from Tune with **Apply now**, or by a connected agent, inside the unchanged protection limits,
+  unless the owner's tuning policy forbids it.
+- Every refusal code of the audio worker now has a plain explanation that says what to do, for example
+  for a tweeter high-pass below the protection floor or a measurement while music plays.
+- Chat shows how many agent runs and tokens are left. When a limit is used up, it says until when the
+  agent is paused. See [Chat](docs/dashboard.md#chat).
+- Chat has a **Delete conversation** button. It needs a server that offers `agent.session.delete`;
+  an older server answers with an error, and the conversation stays.
+- Tested with fakes only.
+
 ### Changed: dashboard home page, view-only sessions and login limits
 
 - **Listen** is the start page. It shows the reported outputs and explains why there is no sound.
@@ -179,6 +327,22 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   limited.
 - `/healthz` answers without a session. Tailscale addresses, DNS names and HTTPS origins behind a
   proxy can be allowed ([how](docs/dashboard.md#tailscale-hostnames-and-https)).
+
+### Added: agent safety tests and an evaluation guide
+
+- `tests/agent_safety_scenarios.py` sends unsafe requests through the real agent loop with a scripted
+  model: a missing or too low tweeter high-pass, test signals above their ceilings, a sleep timer past
+  4 hours, boosts and hostile names. Each refusal has a stable code and changes nothing.
+- `tests/tool_surface_contract.py` checks every registry tool schema: cut-only gains, signal ceilings, the
+  tweeter floor, bounds on every number, and no argument for an approval or a longer play time.
+- [Evaluating an agent](docs/guides/agent-evaluation.md) says what these tests prove and what they do not,
+  how to add one, and how to try a real model on your own system.
+- [Agent access](docs/agents.md) no longer presents old approval rules as current. They apply only to the
+  attended measurement jobs and the older approval-gated operations; earlier notes are under
+  "Historical baseline".
+- Known defect, recorded as a skipped test: `dsp_snapshot_list` returns snapshot names without the
+  `untrusted_text` note that other tools with outside text add.
+- No product code changed. Tested with fakes only; not run on real hardware or with a real model.
 
 ### Added: shared agent tools with direct control
 
@@ -194,6 +358,23 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   The cut-only limits, the limiter, the -12 dBFS measurement ceiling and the 4-hour play cap
   are unchanged. The older approval-gated operations are unchanged too.
 - Tested with fakes only; not run on real hardware.
+
+### Fixed: stricter checking of tool arguments
+
+- A huge integer (such as `10**400`) is now refused as `invalid_argument`; it used to crash the check.
+  Every integer outside ±2**53 is refused, because a JSON reader may round it. So is text with a lone
+  surrogate, which cannot be encoded as UTF-8.
+- `enum` and `uniqueItems` compare values as JSON does: `true` is not `1`, `1` equals `1.0`, and the
+  order of an object's keys does not matter.
+- Tool schemas may use `const`, `anyOf`, `oneOf`, `allOf`, `maxProperties`, `exclusiveMinimum`,
+  `exclusiveMaximum`, `null` and a list of types. A schema with any other keyword now refuses every
+  value; the keyword used to be ignored.
+- The new `check_schema` finds a tool schema that could not be fully enforced. The tests run it on
+  every schema of the tool registry, the ops MCP tools and the agent operations.
+- CI compares the validator with the `jsonschema` package: a value accepted here must also be valid
+  under JSON Schema Draft 2020-12. The few rules that are stricter on purpose are listed in
+  `tests/schema_validator_reference.py`.
+- The checks ran with synthetic values only; nothing was run on real hardware.
 
 ### Changed: one MCP server with direct control
 
@@ -218,6 +399,26 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   only.
 - Tested with fakes and synthetic services only; not run on real hardware.
 
+### Added: a test inventory, and a repaired trusted-LAN test
+
+- `tests/trusted_lan.py` passes again. Its hand-kept list of operator operations had gone stale. It
+  now pins the operations that a view-only LAN session may call, and treats every other operation as
+  operator-only. Giving that session more access therefore needs a deliberate edit of the test. What
+  a session may do has not changed.
+- New `tests/test_inventory.py`, in the standard-library runner: every `tests/*.py` file must be in a
+  known group, so a new test cannot be forgotten. Files that nobody has promoted yet are listed as
+  `UNREVIEWED`, and that list may only shrink.
+- Five more files now run in the standard-library runner, and so in CI: `tests/trusted_lan.py`,
+  `tests/dashboard_sessions.py`, `tests/private_records.py`, `tests/webserver_lifecycle.py` and
+  `tests/measurement_signal.py`. The first four use the existing stand-in for `jsonschema` when that
+  package is missing.
+- `tests/private_records.py` and `tests/room_profiles_domain.py` no longer need a hard-coded macOS
+  temporary directory. The second still needs `PIL`, so it is not in the runner.
+- [CONTRIBUTING](CONTRIBUTING.md#where-a-new-test-file-goes) explains where a new test file goes.
+  [SECURITY](SECURITY.md#the-dashboard-on-your-lan-is-plain-http) names the tests that guard view-only
+  access, login throttling and DNS rebinding. CI now runs them, except two listener tests that need
+  a non-loopback address.
+
 ### Added: now playing, transport and source volume on the Listen page
 
 - The Listen page has a **Now playing** card with the Music Assistant track and state, Previous,
@@ -227,6 +428,25 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   shown is the value read back from the server.
 - The card needs an unlocked session. The Stop buttons are unchanged and do not depend on it.
 - Tested with fakes only; not run on real hardware.
+
+### Fixed: stored names and notes are marked as untrusted for the agent
+
+- Names and notes that someone saved earlier, or that Music Assistant or a device reports, could reach
+  the model of the on-platform agent without a label. A DSP snapshot named like an instruction was one
+  case. These results and refusals now lose control and invisible characters and are marked as
+  untrusted, as titles, room lists and log lines already were:
+  - snapshots and presets: `dsp_snapshot_list`, `dsp_snapshot_save`, `dsp_snapshot_restore`,
+    `dsp_snapshot_delete`, `audio_preset_list`
+  - calibration: `calibration_status`, `room_correction_propose`
+  - rooms and listening profiles: `room_update`, `room_archive`, `room_annotate`, `room_confirm`,
+    `listening_profile_update`, `listening_profile_guide`, `listening_profile_activate`
+  - Music Assistant: `playback_source_switch`, `playback_group_set`, `ma_enrollment_status`
+  - system: `alsa_status`, `hardware_inspect`, `system_status`, `setup_status`
+- `health_check` is not yet marked, although it can repeat Music Assistant player names.
+- The label only informs the model. No tool, limit or approval changed, and MCP clients that call the
+  tools directly get the same results as before.
+- A new test fails when an agent tool is added without deciding whether its results need the label.
+- Tested with fakes only; not run with a real model or real hardware.
 
 ### Added: limits on how much the on-platform agent runs
 
@@ -250,6 +470,29 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - See [the on-platform agent](docs/agent-sdk.md). Tested with scripted models and fakes only, not with a
   real model or real hardware.
 
+### Changed: stricter handling of Music Assistant replies
+
+- A Music Assistant reply that contains NaN, Infinity or a number too large to be finite, or that is
+  nested too deeply, is refused as invalid JSON. A truncated or malformed HTTP response is refused
+  with `ma_error`.
+- `error_code` is passed on only if it is a small whole number or a short identifier. The version
+  fields from `/info` are left out if their type is wrong or a schema version is out of range.
+- Player, queue and search results are checked field by field. A value of the wrong type becomes
+  `null`, and so does a volume outside 0 to 100, a negative duration or a number of 2^53 or more.
+  Invalid entries in group member and artist lists are dropped.
+- Display text loses control characters, text-direction overrides and line separators, and is cut to
+  200 characters. Ids and URIs are never altered: one that contains such characters, or is too long
+  (over 1024 characters for a media URI, 200 for other ids), becomes `null`.
+- `ma_get_queue` asks for a queue's items by the id in the reply only if that id is valid, and
+  otherwise by the player id it was given. An album sent as an object is reduced to its name.
+- Results are limited to 256 players, 64 group members, 5 artists per item, and the requested number
+  of queue items and search results. Search returns only the known result lists: artists, albums,
+  tracks, playlists, radio, audiobooks and podcasts.
+- The volume that the shared bridge reads back after a volume change gets the same check. The room list
+  that the bridge builds itself (`playback_players_list`, including its volumes) and the list of
+  sources are not type-checked yet.
+- Tested with fakes only; not run with a real Music Assistant server.
+
 ### Added: a working on-platform agent
 
 - The Chat page now runs an agent that controls the system with the shared tools and applies
@@ -263,6 +506,19 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - Tested with scripted loopback providers only, not with a real model.
 - `garage-audio doctor` checks the agent provider configuration. It never reads a key file and
   does not contact the provider.
+
+### Added: always-on status page, uninstall and everyday operations guides
+
+- `garage-audio status-page` serves a small read-only page with the audio service's last recorded
+  state and what to do about it. It works while the dashboard is down. It listens on loopback by
+  default and accepts only loopback and private addresses; it has no login. The unit
+  `config/system/garage-audio-status.service.example` keeps it running; nothing installs it. See
+  [the command](docs/guides/cli.md#status-page).
+- [Everyday operations](docs/guides/everyday-operations.md): what to do after a router restart or a
+  power cut, with the DAC off or a full disk, and how to reserve an address for the audio system.
+- [Uninstall](docs/operations/uninstall.md): removing the Docker stack by hand, and what to keep for
+  a reinstall. Written from the installers and not run on a real host.
+- The quickstart lists every standard-library test file again.
 
 ### Added: backup, restore and support bundle
 
@@ -278,6 +534,20 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   `--logs`; credentials in URLs, common token formats and e-mail addresses are masked in them.
 - None of these commands controls a service, contacts Docker or the network, or makes sound.
   Tested with synthetic data only.
+
+### Fixed: agent conversations survive malformed tool calls
+
+- Every tool call of the on-platform agent now gets exactly one result, also when the model sends an
+  unusable tool name or id, when a tool returns something unreadable, or when the run fails midway.
+  Before, such a conversation could stay unusable: the provider refused each later message.
+- A tool call whose id the conversation already holds is stored with a new unique id. Some local
+  servers use the same ids in every reply.
+- Conversations that were already damaged work again. The request to the provider is repaired: an
+  interrupted call is reported as failed with an unknown outcome, a result without a call is left
+  out, and unusable names, ids and arguments are replaced. Ids that an older conversation repeats
+  are also replaced in the request. The stored conversation is not changed, and the request for a
+  conversation without such problems is the same as before.
+- Tested with scripted providers only.
 
 ### Agent tools and speaker topologies
 
@@ -307,6 +577,15 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   policy default then applies, at −6 dB headroom and without the old correction. This includes a
   saved trial with no previous configuration, which used to stop the worker at every start.
 - Integers beyond the floating-point range are refused like any other out-of-range value.
+
+### Fixed: ops MCP audit bounds resonant pass filters
+
+- The configuration audit now reports a second-order `Highpass` or `Lowpass` whose `q` is missing,
+  not a positive finite number, or gives a resonance above 6 dB (`q` above about 1.9). Before, any
+  `q` passed. `dsp_get_config` lists such a filter when it is already live.
+- `dsp_restore_backup` can no longer restore a backup with such a filter, even when the same filter
+  is already live. Build steeper crossovers as a `BiquadCombo`.
+- Changes to other filters still work beside one that is already live. Tested with fakes only.
 
 ### Breaking: ops MCP consent and the websocket path
 
@@ -340,6 +619,17 @@ server with direct control" above.
   `config/audio-boot-inputs.json` digest all change on redeploy. See
   [host configuration migration](docs/operations/host-config-migration.md#agent-tuning-what-an-existing-host-needs).
 
+### Fixed: doctor and status with interfaces other than the UMC1820
+
+- `garage-audio doctor` and `status` compare the attached USB DAC with the installed device
+  policy. Any interface that a valid version 2 policy names is accepted, and `status` can
+  report `ready` for it. An attached interface that the policy does not name is now a warning.
+- Without a usable policy, a DAC that matches a shipped hardware profile passes, and the
+  result names the profile. Other DACs get a pointer to the generic profiles.
+- The device policy check accepts identities with a `binding` (serial or USB port), and the
+  Music Assistant check uses the address in the ops MCP configuration. Both ended as "this
+  check could not finish" before.
+
 ### Breaking: redeploying an existing host
 
 - `/etc/garage-audio/audio-boot.json` now has eleven required keys. Four are new:
@@ -355,6 +645,16 @@ server with direct control" above.
 - `scripts/bootstrap-container-audio.py` requires `--serial SERIAL` or `--policy PATH`.
 - The enrollment daemon (`garage_audio.ma_enrollment_installer`) requires `--root` if you
   later replace the installed unit. Do not swap the module under an existing unit.
+
+### Changed: measurement and microphone-calibration text import
+
+- Text imports also accept semicolon-separated rows, decimal commas, quoted or unit header
+  rows, `!` comment lines and one trailing separator per row.
+- Numbers must be plain ASCII. Values such as `2_0` or full-width digits, which used to be
+  read as numbers, are refused. A refused row is named by its line number.
+- `python3 -m garage_audio.calibration --check FILE` reports whether a file would be
+  accepted, and why not, without writing anything.
+- Tested with synthetic files only.
 
 ### Added
 
@@ -497,6 +797,20 @@ server with direct control" above.
   a token. See [connecting MCP clients](docs/guides/mcp.md#generating-a-client-entry).
 - `system_status`, the ops MCP status and the MCP servers now report the Garage Audio version.
 
+### Fixed: Ops MCP configuration is refused, not guessed
+
+- **A configuration file with a repeated key or an impossible port no longer loads.** Before, the
+  last of two `allow_write` or `require_approval` keys silently won, and a URL such as
+  `http://host:99999` was accepted. Repeated `_comment` keys are still allowed.
+- Every malformed value now gives one configuration error that names the problem. Some wrong
+  types, broken URLs, files that are not UTF-8 and very deep nesting used to end in a traceback.
+- `NaN`, `Infinity`, numbers too large to represent and files over 1 MiB are refused.
+- The configuration file must be a regular file or a symlink to one. A named pipe, including shell
+  process substitution, is refused. A token file that is a named pipe is refused instead of
+  blocking the server forever.
+- `GARAGE_OPS_MCP_PORT` and `GARAGE_OPS_MCP_CAMILLA_PORT` accept only 1 to 5 ASCII digits.
+- This also applies to `garage-audio-mcp --host-config`. Defaults and safety limits are unchanged.
+
 ### Changed
 
 - **The owner's base unit has `Restart=no`** instead of `Restart=on-failure`, so systemd
@@ -588,6 +902,14 @@ server with direct control" above.
 - The version is defined once, in `garage_audio/_version.py`; `pyproject.toml` reads it.
 - The sdist now includes `skills/`, and there are issue forms for feature requests and for
   install or hardware reports (PR #24).
+
+### Fixed: support bundle masks tailnet names and account identifiers
+
+- `garage-audio support-bundle` now masks tailnet names (`*.ts.net`), Tailscale keys and macOS
+  home paths.
+- It masks Spotify user URIs and session cookies (`sp_dc`, `sp_key`, `sp_t`), and values labelled
+  as a user, login or account name.
+- Serial numbers written as `S/N:` or `serial#` are masked too.
 
 ### Known issues
 

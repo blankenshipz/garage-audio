@@ -1,24 +1,96 @@
 """Music Assistant tools over the MA server JSON RPC API (command names target the MA 2.x server API)."""
+import re
+
 from .errors import OpsError
 from .safety import check_ma_volume
 
 MEDIA_TYPES = ('track', 'album', 'artist', 'playlist', 'radio')
-PLAYER_KEYS = ('player_id', 'display_name', 'name', 'provider', 'type', 'available', 'powered', 'state',
-               'volume_level', 'volume_muted', 'group_childs', 'synced_to', 'active_source', 'active_group')
+SEARCH_KEYS = ('artists', 'albums', 'tracks', 'playlists', 'radio', 'audiobooks', 'podcasts')
+MAX_TEXT, MAX_PLAYERS, MAX_GROUP, MAX_ARTISTS = 200, 256, 64, 5
+MAX_IDENT, MAX_URI = 200, 1024  # ma_play_media accepts a uri of up to 1024 characters
+MAX_NUMBER = 2 ** 53  # larger whole numbers are not exact in a JSON double
+# C0/C1 controls, line and paragraph separators, bidi overrides and isolates, lone surrogates.
+_CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]')
+
+
+def text(value):
+    """Display text: a string without control characters, cut to MAX_TEXT, else None."""
+    return _CONTROL.sub('', value)[:MAX_TEXT] if isinstance(value, str) else None
+
+
+def ident(value, limit=MAX_IDENT):
+    """An identifier exactly as sent, else None: a cut or cleaned one would name something else."""
+    if not isinstance(value, str) or len(value) > limit or _CONTROL.search(value):
+        return None
+    return value
+
+
+def _uri(value):
+    return ident(value, MAX_URI)
+
+
+def number(value):
+    """An int or float smaller in size than MAX_NUMBER, else None. NaN and Infinity fail the comparison."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if abs(value) < MAX_NUMBER else None
+
+
+def flag(value):
+    return value if isinstance(value, bool) else None
+
+
+def _duration(value):
+    value = number(value)
+    return value if value is not None and value >= 0 else None
+
+
+def _volume(value):
+    value = number(value)
+    return value if value is not None and 0 <= value <= 100 else None
+
+
+def _texts(values, limit):
+    """At most ``limit`` texts; entries of any other type are dropped."""
+    return [text(v) for v in values if isinstance(v, str)][:limit]
+
+
+def _group(value):
+    """At most MAX_GROUP player ids; entries that are not valid identifiers are dropped."""
+    return [v for v in value if ident(v) is not None][:MAX_GROUP] if isinstance(value, list) else None
+
+
+def _album(value):
+    """The album name: MA sends an object on tracks and a string in current_media."""
+    return text(value.get('name') if isinstance(value, dict) else value)
+
+
+# Reply key -> type check. A key in the reply stays in the result, as None if its type is wrong.
+PLAYER_FIELDS = {'player_id': ident, 'display_name': text, 'name': text, 'provider': ident, 'type': text,
+                 'available': flag, 'powered': flag, 'state': text, 'volume_level': _volume, 'volume_muted': flag,
+                 'group_childs': _group, 'synced_to': ident, 'active_source': ident, 'active_group': ident}
+MEDIA_FIELDS = {'uri': _uri, 'title': text, 'name': text, 'artist': text, 'album': _album, 'duration': _duration,
+                'media_type': text}
+QUEUE_FIELDS = {'queue_id': ident, 'display_name': text, 'state': text, 'shuffle_enabled': flag, 'repeat_mode': text,
+                'current_index': number, 'items': number}
+
+
+def _project(value, fields):
+    return {k: check(value[k]) for k, check in fields.items() if k in value}
 
 
 def _media(value):
     if not isinstance(value, dict):
         return None
-    out = {k: value.get(k) for k in ('uri', 'title', 'name', 'artist', 'album', 'duration', 'media_type') if k in value}
+    out = _project(value, MEDIA_FIELDS)
     artists = value.get('artists')
     if isinstance(artists, list):
-        out['artists'] = [a.get('name') for a in artists if isinstance(a, dict)][:5]
+        out['artists'] = _texts((a.get('name') for a in artists if isinstance(a, dict)), MAX_ARTISTS)
     return out
 
 
 def _player(value, allowed):
-    out = {k: value.get(k) for k in PLAYER_KEYS if k in value}
+    out = _project(value, PLAYER_FIELDS)
     if 'current_media' in value:
         out['current_media'] = _media(value.get('current_media'))
     out['controllable'] = not allowed or value.get('player_id') in allowed
@@ -36,45 +108,48 @@ def players(ctx, _args):
     value = ctx.clients.ma.call('players/all')
     if not isinstance(value, list):
         raise OpsError('ma_error', 'unexpected players response')
-    return {'players': [_player(p, ctx.config.ma_players) for p in value if isinstance(p, dict)]}
+    return {'players': [_player(p, ctx.config.ma_players) for p in value if isinstance(p, dict)][:MAX_PLAYERS]}
 
 
 def queue(ctx, args):
-    player_id = args['player_id']
+    player_id, limit = args['player_id'], args.get('limit', 20)
     queues = ctx.clients.ma.call('player_queues/all')
     match = None
     for item in queues if isinstance(queues, list) else []:
         if isinstance(item, dict) and player_id in (item.get('queue_id'), item.get('player_id')):
             match = item
             break
-    queue_id = (match or {}).get('queue_id', player_id)
-    items = ctx.clients.ma.call('player_queues/items', {'queue_id': queue_id, 'limit': args.get('limit', 20),
+    # The caller's player_id goes upstream as given, but is cleaned like any other text in the result.
+    own_id = ident((match or {}).get('queue_id'))
+    queue_id, shown_id = own_id or player_id, own_id or text(player_id)
+    items = ctx.clients.ma.call('player_queues/items', {'queue_id': queue_id, 'limit': limit,
                                                         'offset': args.get('offset', 0)})
     projected = []
     for entry in items if isinstance(items, list) else []:
         if isinstance(entry, dict):
-            projected.append({'queue_item_id': entry.get('queue_item_id'), 'name': entry.get('name'),
-                              'duration': entry.get('duration'), 'media': _media(entry.get('media_item'))})
+            projected.append({'queue_item_id': ident(entry.get('queue_item_id')), 'name': text(entry.get('name')),
+                              'duration': _duration(entry.get('duration')), 'media': _media(entry.get('media_item'))})
     head = {}
     if match:
-        head = {k: match.get(k) for k in ('queue_id', 'display_name', 'state', 'shuffle_enabled', 'repeat_mode',
-                                          'current_index', 'items') if k in match}
+        head = _project(match, QUEUE_FIELDS) | {'queue_id': shown_id}
         head['current_item'] = _media((match.get('current_item') or {}).get('media_item')) if isinstance(
             match.get('current_item'), dict) else None
-    return {'queue': head or {'queue_id': queue_id}, 'items': projected}
+    return {'queue': head or {'queue_id': shown_id}, 'items': projected[:limit]}
 
 
 def search(ctx, args):
+    limit = args.get('limit', 10)
     types = args.get('media_types') or ['track', 'album', 'artist', 'playlist']
     value = ctx.clients.ma.call('music/search', {'search_query': args['query'], 'media_types': types,
-                                                 'limit': args.get('limit', 10),
+                                                 'limit': limit,
                                                  'library_only': args.get('library_only', False)})
     results = {}
     if isinstance(value, dict):
-        for key, items in value.items():
+        for key in SEARCH_KEYS:
+            items = value.get(key)
             if isinstance(items, list):
-                results[key] = [_media(i) | {'item_id': i.get('item_id'), 'provider': i.get('provider')}
-                                for i in items[:args.get('limit', 10)] if isinstance(i, dict)]
+                results[key] = [_media(i) | {'item_id': ident(i.get('item_id')), 'provider': ident(i.get('provider'))}
+                                for i in items[:limit] if isinstance(i, dict)]
     return {'query': args['query'], 'results': results}
 
 

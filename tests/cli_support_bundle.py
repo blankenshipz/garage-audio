@@ -30,6 +30,8 @@ SECRETS = {'serial': SERIAL, 'mac': MAC, 'address': ADDRESS, 'bearer': 'syntheti
            'home': '/home/someone', 'user': 'fixtureperson', 'json': 'jsonsecretvalue', 'env': 'envsecretvalue',
            'hex': 'abcdef0123456789abcdef0123456789', 'ipv6': '2001:db8:1:2:3:4:5:6'}
 JWT = 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJzeW50aGV0aWMifQ.c3ludGhldGlj'
+# Joined because scripts/check-no-host-values.py forbids the literal in tracked files.
+MAC_HOME = '/' + 'Users' + '/'
 # name: (log line, what must not survive, what must)
 LEAKS = {
     'URL password': ('GET https://urluser:urlpass@music.example/info', ('urluser', 'urlpass'), '@music.example/info'),
@@ -58,13 +60,66 @@ LEAKS = {
     'GitHub token': ('used ghp_synthetic0000000000 once', ('ghp_', 'synthetic0'), ' once'),
     'fine-grained GitHub token': ('used github_pat_synthetic_00000000 once', ('github_pat', 'synthetic_0'), ' once'),
     'AWS key': ('used AKIAIOSFODNN7EXAMPLE once', ('AKIA',), ' once'),
+    'Tailscale key': ('joined with ' + 'tskey-' + 'auth-kSYNTHETIC0000-abcdefghijklmnop' + ' once',
+                      ('tskey', 'kSYNTHETIC0000', 'abcdefghijklmnop'), 'joined with <token> once'),
+    'Tailscale key in a variable': ('TS_AUTHKEY=' + 'tskey-' + 'client-kSYNTHETIC1111-abcdefghijklmnop',
+                                    ('tskey', 'kSYNTHETIC1111'), 'TS_AUTHKEY='),
+    'encoded Tailscale key': ('GET /x?next=a%3D' + 'tskey-' + 'auth-kSYNTHETIC2222-abcdefghijklmnop' + '&y=1',
+                              ('tskey', 'kSYNTHETIC2222'), 'next=a%3D<token>&y=1'),
+    'tailnet name': ('lookup of other-box.tail0000.ts.net failed', ('other-box', 'tail0000', 'ts.net'),
+                     'lookup of <tailnet-host> failed'),
+    'tailnet URL': ('GET https://other-box.tail0000.ts.net:8443/info', ('other-box', 'tail0000'),
+                    'GET https://<tailnet-host>:8443/info'),
+    'tailnet URL with a password': ('GET https://urluser:urlpass@other-box.tail0000.ts.net/x',
+                                    ('urluser', 'urlpass', 'other-box', 'tail0000'), '@<tailnet-host>/x'),
+    'encoded tailnet URL': ('GET /x?next=https%3A%2F%2Fother-box.tail0000.ts.net%2Finfo', ('other-box', 'tail0000'),
+                            'https%3A%2F%2F<tailnet-host>%2Finfo'),
+    'tailnet name of this machine': ('serving synthetic-box.tail0000.ts.net now', ('synthetic-box', 'tail0000'),
+                                     'serving <tailnet-host> now'),
+    'tailnet name with a final dot': ('PTR Other-Box.Tail0000.TS.NET. found', ('Other-Box', 'Tail0000', 'TS.NET'),
+                                      'PTR <tailnet-host>. found'),
+    'tailnet without a machine': ('search tail0000.ts.net, local', ('tail0000',), 'search <tailnet-host>, local'),
+    'short tailnet name': ('peer nas.tail1a2b3.ts.net is up', ('nas', 'tail1a2b3'), 'peer <tailnet-host> is up'),
+    'Spotify user': ('playing for spotify:user:syntheticlistener now', ('syntheticlistener',),
+                     'for spotify:user:<redacted> now'),
+    'Spotify playlist': ('open "spotify:user:syntheticlistener:playlist:abc", ok', ('syntheticlistener',),
+                         '"spotify:user:<redacted>:playlist:abc", ok'),
+    'Spotify cookies': ('sp_dc=AQsyntheticdc; sp_key=synthetickey; sp_t=synthetict; path=/',
+                        ('AQsyntheticdc', 'synthetickey', 'synthetict'),
+                        'sp_dc=<redacted>; sp_key=<redacted>; sp_t=<redacted>; path=/'),
+    'Spotify cookie header': ('Cookie: sp_t=synthetict; sp_dc=AQsyntheticdc', ('synthetict', 'AQsyntheticdc'),
+                              'Cookie: <redacted>; sp_dc=<redacted>'),
+    'S/N': ('S/N: QWERTY99', ('QWERTY99',), 'S/N: <redacted>'),
+    'serial#': ('serial# ABC123XYZ found', ('ABC123XYZ',), 'serial# <redacted> found'),
+    'serial# with a colon': ('Serial #: ABCxyz found', ('ABCxyz',), 'Serial #: <redacted> found'),
+    'serial# without a space': ('serial#ABCxyz found', ('ABCxyz',), 'serial#<redacted> found'),
+    'username': ('username=synthetic.person, ok', ('synthetic.person',), 'username=<redacted>, ok'),
+    'user': ('user: syntheticperson logged in', ('syntheticperson',), 'user: <redacted> logged in'),
+    'user name': ('User Name: syntheticperson', ('syntheticperson',), 'User Name: <redacted>'),
+    'user_name': ('ma_user_name=syntheticperson', ('syntheticperson',), 'ma_user_name=<redacted>'),
+    'login': ('GET /x?login=syntheticperson&y=1', ('syntheticperson',), 'login=<redacted>&y=1'),
+    'account': ('account = syntheticperson', ('syntheticperson',), 'account = <redacted>'),
+    'camel case account': ('remoteUser=syntheticperson', ('syntheticperson',), 'remoteUser=<redacted>'),
+    'JSON username': ('{"username": "synthetic person", "volume": 3}', ('synthetic', 'person'),
+                      '{"username": <redacted>, "volume": 3}'),
+    'escaped JSON username': (r'{\\"username\\":\\"syntheticperson\\",\\"volume\\":3}', ('syntheticperson',), 'volume'),
+    'user of this machine': ('user=fixtureperson on synthetic-box', ('fixtureperson', 'synthetic-box'),
+                             'user=<redacted> on <host>'),
+    'password in the place of a user': ('login: password synthetic1', ('synthetic1',), 'login: '),
+    'passphrase inside an account': ('{"user": {"passphrase": "correct horse"}}', ('correct', 'horse'), '"user": '),
 }
 ORDINARY = (
     'Correct the named key, then run this again.', 'monkey=1 hotkey: play', 'keys: volume, balance', 'keyboard: none',
     'sessions=2', 'Session opened for the audio service', 'user@1000.service: Deactivated successfully.',
     'Started getty@tty1.service - Getty on tty1.', 'image name@sha256 pinned by registry digest',
     'GET http://music.example:8095/a@b answered', 'media.session.quantum = 1024', 'usb 1-2: new high-speed USB device',
-    'the ops MCP configuration cannot be used', 'the boot configuration is private to root')
+    'the ops MCP configuration cannot be used', 'the boot configuration is private to root',
+    'assets.net', 'tests.network', 'parts.netloc', 'results.ts',
+    f'GET https://example.com{MAC_HOME}guide answered', f'GET http://music.example:8095{MAC_HOME}guide answered',
+    f'see docs{MAC_HOME}guide.md', f'{MAC_HOME.lower()}guide', f'nothing in {MAC_HOME} yet', 'users: 2',
+    'sudo usermod -aG audio "$USER", then log out and in again.', 'this account is in group audio',
+    'Run this as the account that owns the file.', 'superuser: no', 'spotify:track:abc',
+    'the serial number is not shown', 'a.b.ts.net-old')
 JOURNAL = f'''started on {HOSTNAME} (SYNTHETIC-BOX) by fixtureperson
 identity serial={SERIAL} carrier {MAC}
 no answer from {ADDRESS}. Retrying {ADDRESS}: refused; [{SECRETS['ipv6']}] and {SECRETS['ipv6']}: refused
@@ -415,6 +470,30 @@ class BundleTests(cli_doctor.Case):
         # Also as one long string, where a rule could reach into its neighbour.
         once = support_bundle.redact(self.host, [' '.join(JOURNAL.splitlines()), JOURNAL])
         self.assertEqual(support_bundle.redact(self.host, once), once)
+
+    def test_macos_home_paths(self):
+        # Not in LEAKS: the host-value guard also matches the masked form, which has to stay readable.
+        masked = f'{MAC_HOME}<user>'
+        lines = {f'{MAC_HOME}macperson': masked,
+                 f'cannot read {MAC_HOME}macperson/Music/a.flac': f'cannot read {masked}/Music/a.flac',
+                 f'{{"path": "{MAC_HOME}macperson"}}': f'{{"path": "{masked}"}}',
+                 rf'{{\"path\":\"{MAC_HOME}macperson\"}}': rf'{{\"path\":\"{masked}\"}}',
+                 f"open '{MAC_HOME}mac.person-2/x'": f"open '{masked}/x'",
+                 f'PATH={MAC_HOME}macperson/bin:{MAC_HOME}macperson': f'PATH={masked}/bin:{masked}',
+                 f'{MAC_HOME}macperson: Permission denied': f'{masked}: Permission denied',
+                 f'file://{MAC_HOME}macperson/x and /home/someone/x': f'file://{masked}/x and /home/<user>/x'}
+        for line, expected in lines.items():
+            with self.subTest(line):
+                self.assertIn('macOS home path', support_bundle.check(self.host, json.dumps([line])))
+                once = support_bundle.redact(self.host, [line])
+                self.assertEqual(once, [expected])
+                self.assertEqual(support_bundle.redact(self.host, once), once)
+                self.assertEqual(support_bundle.check(self.host, json.dumps(once)), [])
+        self.host.journal = (0, '\n'.join([*lines, JOURNAL]), '')
+        document, text = self.bundle('--logs')
+        self.assertEqual(document['logs'][:len(lines)], list(lines.values()))
+        self.assertNotIn('macperson', text)
+        self.assertIsNone(cli_mcp_config.host_value_pattern().search(text.replace(masked, '')))
 
     def test_ordinary_text_is_left_alone(self):
         self.assertEqual(support_bundle.redact(self.host, list(ORDINARY)), list(ORDINARY))

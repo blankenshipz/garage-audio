@@ -22,6 +22,7 @@ from .agent_harness import Store as AgentStore, AgentFailure, SCHEMAS as AGENT_S
 from . import commissioning_proof
 from . import offline_candidate, private_records, setup, audio_public, spotify_setup
 from . import calibration_lifecycle
+from . import target_curve
 from . import runtime_readback
 from .capability_registry import REGISTRY
 from .control_bridge import ControlBridge
@@ -40,7 +41,8 @@ SCHEMAS = {
     'playback.status':([],[]), **{f'playback.{c}':(['player_id'],[]) for c in ('queue','pause','stop','clear','play','next')},
     'playback.play_url':(['player_id','url'],[]),
     'calibration.plan':(['name'],['positions','channels','sample_rate','orientation','target']),
-    **{f'calibration.{op}':(['id'],[]) for op in ('get','analyze','propose','cancel')},
+    **{f'calibration.{op}':(['id'],[]) for op in ('get','analyze')},
+    'calibration.propose':(['id'],['target_curve']), 'calibration.cancel':(['id'],[]),
     'jobs.request':(['session_id','position','channel'],['adapter']),
     'jobs.list':([],[]), **{f'jobs.{op}':(['id'],[]) for op in ('get','execute','cancel')},
     'measurement.hardware.status':([],[]),
@@ -72,7 +74,8 @@ ARG_TYPES = {
     'positions':{'type':'array','minItems':1,'maxItems':8,'uniqueItems':True,'items':{'type':'string','minLength':1,'maxLength':80}},
     'channels':{'type':'array','minItems':1,'maxItems':3,'uniqueItems':True,'items':{'enum':['left','right','sub']}},
     'sample_rate':{'type':'integer','enum':[44100,48000,96000]}, 'orientation':{'enum':['0','90']},
-    'target':{'enum':['server-umik-umc','laptop-rew']},
+    'target':{'enum':['server-umik-umc','laptop-rew']},  # Who captures; not the target of the fit.
+    'target_curve':object_schema({'low_hz':numeric(20,20000),'high_hz':numeric(20,20000),'tilt_db':numeric(-12,12)}),
     'position':{'type':'string','minLength':1,'maxLength':80},'adapter':{'enum':['file-null','hardware']},
 }
 OPERATION_SCHEMAS = {op:object_schema({k:ARG_TYPES[k] for k in required+optional},required) for op,(required,optional) in SCHEMAS.items() if op not in ('dsp.volume','dsp.sub_trim')}
@@ -441,7 +444,13 @@ class Application:
                 if not s['analysis']['proposal_eligibility']['eligible']:
                     raise Requirement('clock_quality_required','Known uncompensated clock drift exceeds conservative proposal limit',
                         ['Acquire new qualified measurements with absolute known drift at most 100 ppm; compensation is not implemented; unknown remains explicitly provisional magnitude-only'])
-                s['proposal'] = measurement.propose(s['analysis'],s['plan']['sample_rate'])
+                if 'target_curve' in a:
+                    try:
+                        s['proposal'] = measurement.propose(s['analysis'],s['plan']['sample_rate'],target_curve.validate(a['target_curve']))
+                    except target_curve.TargetError:
+                        raise Requirement('target_invalid','Target curve cannot be used with this analysis; nothing was stored',
+                            ['Use low_hz below high_hz; the band must share at least one octave, with imported points, with the analysed range of every channel (at most 1000 Hz, sub 300 Hz)']) from None
+                else: s['proposal'] = measurement.propose(s['analysis'],s['plan']['sample_rate'])
                 s['state'] = 'proposed'
             s['sound_disabled'] = True
             return self.save('sessions',s)

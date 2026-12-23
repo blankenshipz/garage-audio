@@ -73,8 +73,7 @@ that has started finishes first, and changes already made stay.
 
 - The windows roll: a run stops counting 60 minutes or 24 hours after it began. An invalid value
   gives the default; there is no "unlimited".
-- `compose.dashboard.yaml` does not pass these variables to the container. To change a limit there,
-  add the variable to the service's `environment` in a Compose override file.
+- With Docker, set the limits in `.env` and recreate the container; `compose.dashboard.yaml` passes them on.
 - One user message is one run, from Chat or from `agent_ask`. It counts when it begins, so a run
   that fails before the provider answers counts too.
 - Over a limit, `agent.run` answers `agent_budget_exhausted` with the limit and the time it resets,
@@ -135,6 +134,7 @@ model answers.
 | `agent.session.create` | optional name, room_id | new conversation |
 | `agent.session.list` | | conversations without their messages, newest first |
 | `agent.session.get` | id | one conversation |
+| `agent.session.delete` | id, expected_version | `{deleted: true, id}`; the conversation is gone for good |
 | `agent.run` | id, expected_version, message | the conversation after the reply; waits for the whole run |
 | `agent.cancel` | id, expected_version | stops the active run |
 | `agent_ask` | message, optional session_id | `{session_id, state, reply, tool_calls}` |
@@ -149,7 +149,15 @@ server-sent events: `run_start`, `delta` (`text`), `tool_call` (`id`, `name`, `s
 not stop the run.
 
 Conversations are private files in `agent-sessions` in the dashboard state directory: 128
-conversations, and a new message is refused once one is larger than 1 MiB or 384 items.
+conversations, and a new message is refused once one is larger than 1 MiB or 384 items. At 128 a new
+conversation is refused with `storage_limit` until you delete one with `agent.session.delete`, which
+needs an operator session. It removes that one file and cannot be undone. It answers `agent_busy`
+while a run is active in the conversation and `version_conflict` when `expected_version` is out of date.
+
+`agent_ask` without a `session_id` starts a conversation. When the budget is used up it answers
+`agent_budget_exhausted` before it creates one, and when the run is refused before the message is
+saved, for example with `agent_busy`, it deletes the empty conversation again. It never deletes a
+conversation whose `session_id` you gave.
 
 ## Record storage
 

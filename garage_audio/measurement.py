@@ -5,6 +5,8 @@ import math
 import operator
 import statistics
 
+from . import target_curve
+
 VERSION = 1
 ANALYSIS_REVISION = 2
 MAX_KNOWN_DRIFT_PPM = 100  # Conservative policy, not a validated synchronization claim.
@@ -217,14 +219,14 @@ def series_nonworsening(before, after):
         accepted.append(new)
     return accepted
 
-def refine_steps(value, key, freq_max):
+def refine_steps(value, key, freq_max, freq_min=20):
     """The two neighbouring values of one filter parameter, clamped to its bounds."""
-    if key == 'freq': steps, low, high = (value*2**(1/24),value/2**(1/24)), 20, freq_max
+    if key == 'freq': steps, low, high = (value*2**(1/24),value/2**(1/24)), freq_min, freq_max
     elif key == 'q': steps, low, high = (value*1.12,value/1.12), .5, 10
     else: steps, low, high = (value+.25,value-.25), -6, 0
     return [float(min(high,max(low,round(step,3)))) for step in steps]
 
-def refine(curve, filters, rate, freq_max):
+def refine(curve, filters, rate, freq_max, freq_min=20):
     """Tune the greedy filters jointly by coordinate descent; never add, remove or boost.
 
     A step is kept only if the aggregate improves and no position worsens.
@@ -239,7 +241,7 @@ def refine(curve, filters, rate, freq_max):
             residual = fit.residual(responses[:index]+responses[index+1:])
             current = list(series_rms(residual,responses[index]))
             for key in ('freq','q','gain'):
-                for value in refine_steps(eq[key],key,freq_max):
+                for value in refine_steps(eq[key],key,freq_max,freq_min):
                     if key == 'freq' and any(abs(math.log2(value/e['freq'])) < .5 for e in others): continue
                     trial = {**eq,key:value}
                     response = fit.responses(trial)
@@ -254,19 +256,45 @@ def refine(curve, filters, rate, freq_max):
         if not improved: break
     return filters
 
-def propose(analysis, rate):
+def target_residual(curve, target):
+    """The curve relative to a validated target, only inside its band, and the band itself."""
+    frequencies = [p['frequency_hz'] for p in curve['points']]
+    low, high = target_curve.band(target,frequencies[0],frequencies[-1])
+    def inside(points): return [p for p in points if low <= p['frequency_hz'] <= high]
+    residual = target_curve.residual_curve(curve,target)
+    positions = [{**p,'points':inside(p['points']),'import_points':inside(p['import_points'])}
+                 for p in residual['position_curves']]
+    if not all(p['import_points'] for p in positions):
+        raise target_curve.TargetError('a position has no imported point inside the target band')
+    return {**residual,'points':inside(residual['points']),'position_curves':positions}, low, high
+
+def propose(analysis, rate, target=None):
+    """A cut-only PEQ proposal per channel, aimed at flat or at a target (see target_curve).
+
+    With a target the whole search runs on the residual: the curve minus the target, re-centred
+    and only inside the target band. target_fit 'before' and 'after' are then the RMS of that
+    residual, not comparable with those of a fit without a target; target_db stays 0, the level
+    reference. The predicted and electrical points always describe the original curve and the
+    filters over the full range. target_curve.TargetError if the target is invalid or a channel
+    has under one octave inside the band.
+    """
+    if target is not None: target = target_curve.validate(target)
     if analysis.get('analysis_revision') != ANALYSIS_REVISION:
         raise ValueError('fresh position-preserving analysis required')
     if not analysis['proposal_eligibility']['eligible']:
         raise ValueError('known high uncompensated clock drift')
     channels = {}
     for channel,curve in analysis['channels'].items():
-        points = curve['points']
+        fitted, freq_bounds = curve, (channel_freq_max(channel),)
+        if target is not None:
+            fitted, low, high = target_residual(curve,target)
+            freq_bounds = min(high,channel_freq_max(channel)), low
+        points = fitted['points']
         candidates = [(i,p) for i,p in enumerate(points[1:-1],1)
                       if p['db'] >= points[i-1]['db'] and p['db'] > points[i+1]['db']
                       and p['minimum_db'] > 2 and p['spread_db'] <= 6]
         filters = []
-        baseline = fit_metrics(curve,[],rate)
+        baseline = fit_metrics(fitted,[],rate)
         current_fit = baseline
         skipped = 0
         for index,peak in sorted(candidates,key=lambda item:-item[1]['minimum_db']):
@@ -282,7 +310,7 @@ def propose(analysis, rate):
             for scale in (1,.5,.25,.125):
                 trial = filters + [{'freq':round(freq,3),'q':round(q,3),
                                     'gain':round(-min(6,remaining*.65)*scale,3)}]
-                predicted_fit = fit_metrics(curve,trial,rate)
+                predicted_fit = fit_metrics(fitted,trial,rate)
                 if fit_nonworsening(current_fit,predicted_fit):
                     filters = trial
                     current_fit = predicted_fit
@@ -291,8 +319,8 @@ def propose(analysis, rate):
             if not accepted: skipped += 1
             if len(filters) == 4: break
         if filters:
-            filters = refine(curve,filters,rate,channel_freq_max(channel))
-            current_fit = fit_metrics(curve,filters,rate)
+            filters = refine(fitted,filters,rate,*freq_bounds)
+            current_fit = fit_metrics(fitted,filters,rate)
         electrical = [{'frequency_hz':20*(1000**(i/480)),
                        'db':peq_db(filters,20*(1000**(i/480)),rate)-6} for i in range(481)]
         maximum = max(p['db'] for p in electrical)
@@ -305,7 +333,8 @@ def propose(analysis, rate):
                              'useful_cut_available':bool(filters),'skipped_candidates':skipped,
                              'selection_message':'Predicted target fit improved without worsening any imported position' if filters else 'No useful conservative cut available; leave unchanged',
                              'predicted_normalized_points':[{'frequency_hz':p['frequency_hz'],
-                                 'db':p['db']+peq_db(filters,p['frequency_hz'],rate)} for p in points]}
+                                 'db':p['db']+peq_db(filters,p['frequency_hz'],rate)} for p in curve['points']]}
+        if target is not None: channels[channel]['target_fit']['target'] = dict(target)
     return {'version':VERSION, 'analysis_revision':ANALYSIS_REVISION, 'kind':'offline-cut-only-peq-proposal', 'source':analysis['source'],
             'channels':channels, 'sample_rate':rate, 'reserved_headroom_db':6,
             'max_filters_per_channel':4, 'maximum_cut_db':6, 'boost_allowed':False,

@@ -108,6 +108,61 @@ unset** unless you have your own installation and have read the test.
 
 The classification of the last three rows comes from reading, not from running them.
 
+### Where a new test file goes
+
+Every `tests/*.py` file belongs to a group. `tests/test_inventory.py` is part of the safe set and
+fails if a file is in none.
+
+| Group | Where it is listed | For |
+|---|---|---|
+| Synthetic runner | `TESTS` in `scripts/run-synthetic-tests` | tests that need only the standard library and this repository |
+| CI dependency job | the `python-dependency-tests` job in `.github/workflows/ci.yml` | synthetic tests that need `numpy`, `PIL`, the MCP SDK or another pinned package |
+| `LIVE` | `tests/test_inventory.py` | anything that contacts a host, Docker or a browser |
+| `HELPERS` | `tests/test_inventory.py` | files that other tests import or start. A name ending in `_fixture.py` or `_fixtures.py` counts as a helper without being listed |
+| `UNREVIEWED` | `tests/test_inventory.py` | older files that nobody has promoted yet. Do not add new files |
+
+A new test normally goes into the runner or the CI job, and then `tests/test_inventory.py` needs
+no edit. CI runs the runner with nothing installed, so a test that cannot run without `numpy`,
+`PIL` or another pinned package belongs in the CI dependency job, **not** in the runner. A file may
+be in both lists if it skips the parts it cannot run.
+
+`jsonschema` alone does not keep a test out of the runner. `garage_audio/application.py` and
+`garage_audio/webserver.py` import it, but `tests/agent_runtime.py` installs a small stand-in,
+backed by the repository's own validator, when the package is missing. Load that file with
+`importlib` **before** the first `garage_audio` import, as `tests/version_consistency.py` and
+`tests/trusted_lan.py` do. A child process that imports those modules must load it too; see
+`tests/webserver_lifecycle.py`. The stand-in covers only the schema features that the validator
+knows, so a test about `jsonschema` behaviour itself belongs in the CI dependency job.
+
+The inventory test reads the two lists and the source text of the tests. It never imports or runs
+them. Only top-level `tests/*.py` files are covered, not `tests/fixtures/`, `*.cjs` or `*.sh`. It
+also fails if:
+
+* a listed file does not exist, or a name is repeated in or across the lists in
+  `tests/test_inventory.py`;
+* a `LIVE` or `UNREVIEWED` file is also in the runner or the CI job;
+* a file outside `LIVE` names a variable that switches live checks on. A file in the runner or the
+  CI job may use such a name as test data, but may not read the variable. That read check is best
+  effort; direct reads only: it misses a read through another name or an alias of `os.environ`;
+* `UNREVIEWED` has more than `UNREVIEWED_MAX` entries.
+
+It cannot tell whether a test is safe. That still takes a person who reads it.
+
+To promote a file out of `UNREVIEWED`:
+
+1. Read all of it. It must not contact a host, Docker or a browser, or read a live variable.
+2. Run it twice, isolated, with the command under [One file by hand](#one-file-by-hand). Use a
+   Python with nothing installed for the runner, or the virtual environment for the CI job. Both
+   runs must pass and leave `git status` clean.
+3. Add it to the runner or the CI job, remove it from `UNREVIEWED`, and lower `UNREVIEWED_MAX` to
+   the new length.
+
+The trusted-LAN and dashboard session tests (`trusted_lan.py`, `dashboard_sessions.py`) are in the
+runner, so CI runs them. If you change `garage_audio/webserver.py` or the operations in
+`garage_audio/application.py`, run both before you push
+([command](SECURITY.md#the-dashboard-on-your-lan-is-plain-http)). `trusted_lan.py` binds `0.0.0.0`
+on an ephemeral port while it runs, so run it isolated.
+
 ### What needs hardware
 
 No test in CI and no test in the safe set opens an audio device. The following cannot be

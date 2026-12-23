@@ -9,9 +9,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from garage_audio import agent_guard
-from garage_audio.agent_harness import AgentFailure, Store
+from garage_audio.agent_harness import MAX_ACTIVE_RUNS, AgentFailure, Store
 from garage_audio.agent_runtime import Call, Reply, Run, ToolLoop, system_prompt
-from garage_audio.capability_registry import REGISTRY
+from garage_audio.capability_registry import REGISTRY, CapabilityError
+from garage_audio.control_bridge import ControlBridge
 
 START = 1_700_000_000
 HOSTED = {'ANTHROPIC_API_KEY': 'synthetic-key-0123456789'}
@@ -153,6 +154,29 @@ class BudgetTests(unittest.TestCase):
                 self.now += 1
                 self.run_once()
 
+    def test_agent_ask_recovers_one_hour_after_corrupt_usage(self):
+        self.run_once()
+        before = self.sessions()
+        self.usage.write_bytes(b'{')
+        for self.now in (START, START + 1800, START + 3599):  # a refusal does not extend the block
+            error = self.ask_refused('agent_budget_exhausted')
+            self.assertIn('unreadable', error.message)
+            self.assertIn('2023-11-14 23:13:20 UTC', error.message)
+            self.assertEqual((error.details, self.sessions()), ({}, before))
+            self.assertEqual(json.loads(self.usage.read_text()), {'runs': [], 'blocked_until': START + 3600})
+        self.now = START + 3600
+        self.assertEqual(self.bridge().do_agent_ask('Hi')['reply'], 'Done.')
+        self.assertEqual(len(self.sessions()), len(before) + 1)
+
+    def test_agent_ask_without_a_budget_in_status(self):
+        execute = self.store.execute
+
+        def older(operation, *args):  # a dashboard from before budgets
+            result = execute(operation, *args)
+            return {k: v for k, v in result.items() if k != 'budget'} if operation == 'agent.status' else result
+        self.store.execute = older
+        self.assertEqual(self.bridge().do_agent_ask('Hi')['reply'], 'Done.')
+
     def test_unsafe_usage_file_is_not_replaced(self):
         self.run_once()
         self.usage.chmod(0o644)
@@ -171,6 +195,14 @@ class BudgetTests(unittest.TestCase):
         self.refused()
         self.now = START + 3600
         self.run_once()
+
+    def test_empty_budget_variable_gives_the_default(self):
+        # compose.dashboard.yaml passes "" for a variable that .env does not set
+        for name, (variable, default, *_rest) in agent_guard.LIMITS.items():
+            with self.subTest(variable=variable):
+                self.assertEqual(agent_guard.limits({variable: ''})[name], default)
+                self.store.environ = {**HOSTED, variable: ''}
+                self.assertEqual(self.store.status()['budget'][name]['limit'], default)
 
     def test_bad_environment_values_give_the_defaults(self):
         defaults = {'runs_per_hour': 30, 'runs_per_day': 200, 'tokens_per_day': 2_000_000}
@@ -191,6 +223,59 @@ class BudgetTests(unittest.TestCase):
             self.store.run(self.app, {'id': record['id'], 'expected_version': record['version'], 'message': 'Hi'},
                            events.append)
         self.assertEqual((path.read_bytes(), events, self.store.runs), (original, [], {}))
+
+    def bridge(self):
+        def execute(operation, args):
+            try:
+                if operation == 'agent.run':
+                    return {'ok': True, 'result': self.store.run(self.app, args), 'error': None}
+                return {'ok': True, 'result': self.store.execute(operation, args, self.app), 'error': None}
+            except AgentFailure as error:
+                return {'ok': False, 'result': None, 'error': {'code': error.code, 'message': error.message,
+                                                              'requirements': error.requirements}}
+        return ControlBridge(execute, environ={}, audit_path=Path(self.temp.name) / 'audit.jsonl')
+
+    def ask_refused(self, code, **arguments):
+        with self.assertRaises(CapabilityError) as caught:
+            self.bridge().do_agent_ask('Hi', **arguments)
+        self.assertEqual(caught.exception.code, code)
+        return caught.exception
+
+    def sessions(self):
+        return self.store.execute('agent.session.list', {}, self.app)
+
+    def test_agent_ask_over_budget_creates_no_conversation(self):
+        self.store.environ['GARAGE_AGENT_RUNS_PER_HOUR'] = '1'
+        self.bridge().do_agent_ask('Hi')
+        before = self.sessions()
+        self.assertEqual(len(before), 1)
+        error = self.ask_refused('agent_budget_exhausted')
+        self.assertEqual(self.sessions(), before)
+        self.assertEqual(error.requirements, ['Try again after 2023-11-14 23:13:20 UTC',
+                                              'The other tools give the same control directly'])
+        self.assertEqual(error.details, {'budget': self.store.status()['budget']})
+
+    def test_agent_ask_never_deletes_the_callers_conversation(self):
+        self.store.environ['GARAGE_AGENT_RUNS_PER_HOUR'] = '1'
+        self.run_once()
+        record = self.session()  # empty, and still not deleted
+        error = self.ask_refused('agent_budget_exhausted', session_id=record['id'])
+        self.assertEqual(error.details, {'session_id': record['id']})
+        self.assertEqual(self.store.read(record['id']), record)
+
+    def test_agent_ask_refused_as_busy_leaves_nothing_behind(self):
+        runs = [Run(f'{n:032x}') for n in range(MAX_ACTIVE_RUNS)]
+        self.store.runs.update({run.session_id: run for run in runs})
+        error = self.ask_refused('agent_busy')
+        self.assertEqual((error.details, self.sessions()), ({}, []))
+        execute = self.store.execute
+
+        def failing(operation, *args):  # a failed cleanup does not replace the refusal
+            if operation == 'agent.session.delete':
+                raise AgentFailure('storage_invalid', 'Synthetic failure')
+            return execute(operation, *args)
+        self.store.execute = failing
+        self.assertEqual(self.ask_refused('agent_busy').details, {})
 
     def test_budget_in_status_without_a_provider(self):
         self.store.environ = {}

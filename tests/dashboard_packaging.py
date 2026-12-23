@@ -2,6 +2,8 @@
 import importlib.machinery
 import importlib.util
 import json
+import re
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -10,6 +12,9 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from garage_audio import agent_guard
+
 loader = importlib.machinery.SourceFileLoader('dashboard_stage', str(ROOT/'scripts/dashboard-stage'))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 stage = importlib.util.module_from_spec(spec)
@@ -107,6 +112,21 @@ class PackagingTests(unittest.TestCase):
         self.assertIn('networks: [music, audio-backend]', text)
         for private in ('audio-events:', 'audio-pipewire:', '/dev/snd', 'docker.sock'):
             self.assertNotIn(private, text)
+
+    def test_dashboard_environment_passes_every_agent_setting(self):
+        text = (ROOT/'compose.dashboard.yaml').read_text()
+        service = re.search(r'^  dashboard:\n((?:    .*\n|\n)+)', text, re.M)[1]
+        block = re.search(r'^    environment:\n((?:      .*\n|\n)+)', service, re.M)[1]
+        passed = dict(re.findall(r'^      (\w+): (.*)$', block, re.M))
+        limits = {entry[0] for entry in agent_guard.LIMITS.values()}
+        documented = set(re.findall(r'\bGARAGE_AGENT_[A-Z0-9_]+', (ROOT/'.env.example').read_text()))
+        self.assertLessEqual(limits, documented)
+        for name in sorted(limits | documented):
+            with self.subTest(name=name):
+                self.assertIn(name, passed)
+                self.assertTrue(passed[name].startswith('${'+name+':-'), passed[name])
+        for name in limits:  # the default lives in agent_guard only
+            self.assertEqual(passed[name], '${'+name+':-}')
 
     def test_real_dashboard_inputs(self):
         paths = stage.package_paths(SimpleNamespace(docker_stack=False))

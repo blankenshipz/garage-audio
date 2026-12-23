@@ -87,7 +87,7 @@ export class CalibrationRunPanel {
     this.summary.append(this.el('p',tx?`Transaction: ${tx.state.replaceAll('_',' ')} · ${sourceLabel(tx.source)}`:'No correction transaction in the selected session.'));
     if(runtime?.configuration_readback_available===false)this.summary.append(this.el('p',runtime.unavailable_reason),this.el('p',`Status only: ${runtime.observed_status?.device_mode||'unknown'} / ${runtime.observed_status?.state||'unknown'}. No configuration inferred.`));
     else if(runtime)this.summary.append(this.el('p',`Runtime: ${runtime.binding.kind} · accepted revision ${runtime.revision} · loaded ${runtime.loaded?'reported (process launch only)':'not running / not loaded'}`));
-    if(runtime?.binding?.kind==='hardware')this.summary.append(this.el('p','This page accepts corrections only for a virtual FILE output. On a real audio interface, corrections go through Tune with an approval on the audio host.'));
+    if(runtime?.binding?.kind==='hardware')this.summary.append(this.el('p','This page accepts corrections only for a virtual FILE output. On a real audio interface, corrections are applied from Tune with Apply now, or by a connected agent, and always stay cut-only inside the protection limits.'));
     if(tx&&!this.state.inputs_current)this.summary.append(this.el('p','Inputs changed. Apply/compare blocked; rollback remains available only while this transaction still owns the runtime revision.'));
     for(const [name,session] of [['Before',this.beforeSession],['After',this.afterSession]]){
       const detail=this.el('details');detail.append(this.el('summary',`${name} source, QC & provenance`));

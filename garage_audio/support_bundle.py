@@ -31,6 +31,8 @@ REVIEW = 'Review the file before attaching it to an issue.'
 SEPARATOR = r'(?:\\*["\'])?\s*[=:]\s*'
 QUOTED = r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\''
 VALUE = rf'(?:{QUOTED}|(?:bearer|basic)\s+[^\s,;]+|[^\s,;]+)'
+# Joined because scripts/check-no-host-values.py forbids the literal in tracked files.
+MAC_HOME = '/' + 'Users' + '/'
 # Applied in this order, before doctor's own: a rule that knows the whole value must see it unbroken.
 EXTRA = (
     # The second form allows a slash in the password, but not what looks like a port and a path.
@@ -43,9 +45,17 @@ EXTRA = (
         r'(?i)(?<![\w.%+-])[\w.%+-]+(?:@|%40)(?:[\w-]+\.)+'
         r'(?!(?:service|socket|target|timer|mount|automount|slice|scope|path|device|swap)(?![\w-]))[^\W\d_]{2,}'),
      '<email>'),
+    ('Tailscale key', re.compile(r'(?:(?<![A-Za-z0-9])|(?<=%[0-9A-Fa-f]{2}))tskey-[A-Za-z0-9-]{8,}'), '<token>'),
+    # Every label goes, because the machine and the tailnet each identify somebody. A port or a path stays,
+    # and so does an encoded character before the name (%2F).
+    ('tailnet name', re.compile(
+        r'(?i)(?:(?<![\w-])(?<![\w-]\.)(?!(?<=%)[0-9a-f]{2}[\w-])|(?<=%[0-9a-f]{2}))(?:[\w-]+\.)+ts\.net(?![\w-])'),
+     '<tailnet-host>'),
+    ('Spotify account', re.compile(r'(?i)(spotify:user:)[^\s:,;"\'\\]+'), r'\1<redacted>'),
     ('credential', re.compile(
         r'(?i)((?:serial(?:[ _-]?(?:number|num|no|nr|short))?|token|passw(?:or)?d|secret|credential|api[_-]?key'
-        rf'|authorization|cookie)s?{SEPARATOR}){VALUE}'), r'\1<redacted>'),
+        r'|authorization|cookie|(?<![^\W_])(?:s/n|sp_(?:dc|key|t)))'
+        rf's?{SEPARATOR}|serial[ _-]?#(?:{SEPARATOR}|\s*(?![\s=:]))){VALUE}'), r'\1<redacted>'),
     # `key` and `session` only as a word of their own (client_key, sshKey), not as the end of one (monkey).
     ('key or session', re.compile(
         r'(?i)((?:(?:(?<![^\W_])|(?-i:(?<=[a-z0-9])(?=K))|private|access|shared|encryption|signing)key'
@@ -56,10 +66,18 @@ EXTRA = (
     # Also at the end of a sentence, or followed by a colon.
     ('IPv4 address', re.compile(r'(?<!\d)(?<!\d\.)\d{1,3}(?:\.\d{1,3}){3}(?!\d)(?!\.\d)'), '<ip>'),
     ('IPv6 address', re.compile(r'(?i)(?<![0-9a-z:])(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}(?![0-9a-z])'), '<ip>'),
+    # Only where a path can start: https://example.com has pages of that name too.
+    ('macOS home path', re.compile(rf'(?<![\w.-]){MAC_HOME}[^/\s\'"\\:,;&]+'), f'{MAC_HOME}<user>'),
 )
+# After doctor's own, which need to see words such as `password` that could stand in the place of a name.
+# A word of its own, as for `key`: not `users: 2`, nor the `user:` of a Spotify URI. An & ends a query value.
+ACCOUNT = ('account name', re.compile(
+    r'(?i)((?:(?<![^\W_])|(?-i:(?<=[a-z0-9])(?=[UAL])))(?<!spotify:)(?:user|login|account)(?:[ _-]?name)?'
+    rf'{SEPARATOR})(?:{QUOTED}|[^\s,;&]+)'), r'\1<redacted>')
 COLOUR = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
 # Names that identify nobody, or that are part of a placeholder.
-GENERIC = {'root', 'localhost', 'user', 'host', 'ip', 'mac', 'hex', 'token', 'redacted', 'email'}
+GENERIC = {'root', 'localhost', 'user', 'host', 'ip', 'mac', 'hex', 'token', 'redacted', 'email', 'tailnet',
+           'tailnet-host'}
 
 
 class BundleError(ValueError):
@@ -135,6 +153,7 @@ def rules(host):
              for serial in sorted(host.sensitive, key=len, reverse=True)]
     found += EXTRA
     found += [(re.sub(r'\\\d', '', replacement), pattern, replacement) for pattern, replacement in doctor.REDACTIONS]
+    found.append(ACCOUNT)
     return found + [('host name' if label == '<host>' else 'user name',
                       re.compile(rf'(?i)(?<![^\W_]){re.escape(name)}(?![^\W_])'), label) for name, label in names(host)]
 
