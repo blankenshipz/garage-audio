@@ -589,6 +589,14 @@ server with direct control" above.
 - The sdist now includes `skills/`, and there are issue forms for feature requests and for
   install or hardware reports (PR #24).
 
+### Fixed: support bundle masks tailnet names and account identifiers
+
+- `garage-audio support-bundle` now masks tailnet names (`*.ts.net`), Tailscale keys and macOS
+  home paths.
+- It masks Spotify user URIs and session cookies (`sp_dc`, `sp_key`, `sp_t`), and values labelled
+  as a user, login or account name.
+- Serial numbers written as `S/N:` or `serial#` are masked too.
+
 ### Known issues
 
 Documented in the [install procedure](docs/operations/install.md#known-gaps):
