@@ -264,6 +264,19 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - `garage-audio doctor` checks the agent provider configuration. It never reads a key file and
   does not contact the provider.
 
+### Added: always-on status page, uninstall and everyday operations guides
+
+- `garage-audio status-page` serves a small read-only page with the audio service's last recorded
+  state and what to do about it. It works while the dashboard is down. It listens on loopback by
+  default and accepts only loopback and private addresses; it has no login. The unit
+  `config/system/garage-audio-status.service.example` keeps it running; nothing installs it. See
+  [the command](docs/guides/cli.md#status-page).
+- [Everyday operations](docs/guides/everyday-operations.md): what to do after a router restart or a
+  power cut, with the DAC off or a full disk, and how to reserve an address for the audio system.
+- [Uninstall](docs/operations/uninstall.md): removing the Docker stack by hand, and what to keep for
+  a reinstall. Written from the installers and not run on a real host.
+- The quickstart lists every standard-library test file again.
+
 ### Added: backup, restore and support bundle
 
 - `garage-audio backup` saves the dashboard records and the root-owned policies into one private
