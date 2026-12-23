@@ -71,7 +71,7 @@ high-pass. It says nothing about how the room sounds now: measure again if speak
 furniture moved.
 
 To see what was changed, ask "what did the agent change today?" (`activity_list`). The log has
-tools, numbers and flags, but no names or media.
+tools, numbers and flags, such as the new delay of a speaker, but no names, media or EQ filter values.
 
 ## Play in two rooms
 

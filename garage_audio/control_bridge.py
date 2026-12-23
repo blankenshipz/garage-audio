@@ -14,6 +14,7 @@ Configuration (environment; an empty value counts as unset):
   GARAGE_RECOVERY_STATUS_ROOT  optional: read-only mount of the recovery status directory
 """
 import copy
+import itertools
 import json
 import math
 import os
@@ -37,6 +38,9 @@ DEFAULT_MA_URL = 'http://music-assistant:8095'
 MA_TIMEOUT = 5.0
 MAX_AUDIT_BYTES = 1024 * 1024
 MAX_ACTIVITY_BYTES = 256 * 1024  # read per activity_list call, over both audit files
+MAX_AUDIT_VALUES = 64  # numbers and flags kept per audit line
+MAX_PLAYERS = 50
+SLEEP_RETRY_SECONDS = (5, 15, 30)  # waits before each new try when the stop of the sleep timer fails
 DEFAULT_LEVEL_DBFS = -30
 SUB_MAX_HZ = audio_config.EQ_LIMITS['sub_freq_max']
 MA_SETUP = {
@@ -106,8 +110,10 @@ class ControlBridge:
     """
 
     def __init__(self, execute, *, environ=None, audit_path=None, host=None, registry=REGISTRY, opener=None,
-                 clock=time.time, sound_cards=Path('/proc/asound/cards'), timer_factory=threading.Timer):
+                 clock=time.time, sound_cards=Path('/proc/asound/cards'), timer_factory=threading.Timer,
+                 monotonic=time.monotonic):
         self.execute, self.registry, self.host, self.clock = execute, registry, host, clock
+        self.monotonic = monotonic
         self.environ = os.environ if environ is None else environ
         self.audit_path = None if audit_path is None else Path(audit_path)
         self.opener, self.sound_cards = opener, sound_cards
@@ -115,7 +121,8 @@ class ControlBridge:
         self.snapshots = None if audit_path is None else SnapshotStore(
             self.audit_path.with_name('dsp-snapshots.json'), clock)
         # The sleep timer: one (timer, minutes, monotonic end) at most, and how the last one ended.
-        self.timer_factory, self.sleep_lock = timer_factory, threading.Lock()
+        # Reentrant, so that a timer that fires inside its own start() cannot deadlock.
+        self.timer_factory, self.sleep_lock = timer_factory, threading.RLock()
         self.sleep, self.sleep_ended = None, None
 
     # ---- entry point -------------------------------------------------------------------
@@ -136,13 +143,24 @@ class ControlBridge:
             self._audit(spec, arguments, envelope)
         return envelope
 
+    @classmethod
+    def _numbers(cls, schema, arguments, prefix=''):
+        """The numbers and flags in ``arguments`` as (dotted name, value). Text and lists are dropped. Only
+        names that the schema itself declares are followed, so no caller text can become a name."""
+        for name, child in schema.get('properties', {}).items():
+            value = arguments.get(name)
+            if isinstance(value, (bool, int, float)):
+                yield prefix + name, value
+            elif isinstance(value, dict):
+                yield from cls._numbers(child, value, f'{prefix}{name}.')
+
     def _audit(self, spec, arguments, envelope):
         """One JSON line per action, for the owner to read later. Never blocks or fails the action.
         Only numbers and flags are kept from the arguments, never text."""
         if self.audit_path is None:
             return
         try:
-            kept = {k: v for k, v in (arguments or {}).items() if isinstance(v, (bool, int, float))}
+            kept = dict(itertools.islice(self._numbers(spec.input_schema, arguments or {}), MAX_AUDIT_VALUES))
             error = envelope['error'] or {}
             line = json.dumps({'time': self.clock(), 'tool': spec.name, 'access': spec.access_level,
                                'ok': envelope['ok'], 'code': error.get('code'), 'arguments': kept})
@@ -345,11 +363,13 @@ class ControlBridge:
     # ---- other rooms -------------------------------------------------------------------
     def do_playback_players_list(self):
         ctx = self._ma(need_player=False)
+        # The garage first, so that the bound can never hide it.
+        players = sorted(self._raw_players(ctx), key=lambda p: ctx.player is None or p.get('player_id') != ctx.player)
         return {'players': [{'player_id': p.get('player_id'), 'name': p.get('display_name') or p.get('name'),
                              **{k: p.get(k) for k in ('available', 'state', 'volume_level')},
                              'group_childs': self._group_members(p), 'synced_to': p.get('synced_to'),
                              'is_garage_player': ctx.player is not None and p.get('player_id') == ctx.player}
-                            for p in self._raw_players(ctx)]}
+                            for p in players[:MAX_PLAYERS]], 'truncated': len(players) > MAX_PLAYERS}
 
     def do_playback_group_set(self, member_player_ids):
         # The leader is always the configured player, so the garage can never be attached to another one.
@@ -359,6 +379,12 @@ class ControlBridge:
                                   ['List only the other rooms'])
         players = self._raw_players(ctx)
         garage = self._raw_player(ctx, players)
+        leader = garage.get('synced_to')
+        if leader and leader != ctx.player:
+            raise CapabilityError('garage_player_grouped', 'The garage player follows another player, so it cannot lead '
+                                  'a group now; nothing was changed',
+                                  ['Take the garage player out of that group in Music Assistant, then try again'],
+                                  synced_to=leader)
         if member_player_ids:
             available = {p.get('player_id') for p in players if p.get('available') is True}
             missing = [p for p in member_player_ids if p not in available]
@@ -387,34 +413,49 @@ class ControlBridge:
         with self.sleep_lock:
             sleep, ended = self.sleep, self.sleep_ended
         return {'active': sleep is not None, 'minutes': sleep and sleep[1],
-                'remaining_seconds': sleep and round(max(0, sleep[2] - time.monotonic()), 1),
+                'remaining_seconds': sleep and round(max(0, sleep[2] - self.monotonic()), 1),
                 'last_ended': ended, 'play_cap': self._play_cap()}
 
     def do_playback_sleep_timer_set(self, minutes):
         with self.sleep_lock:
-            old, new = self.sleep, None
+            old = self.sleep
             if minutes:
-                timer = self.timer_factory(minutes * 60, lambda: self._sleep_fire(new))
-                timer.daemon = True
-                new = (timer, minutes, time.monotonic() + minutes * 60)
-                timer.start()  # before the old one is cancelled: if this fails, that one still runs
+                self._sleep_arm(minutes * 60, minutes)  # if this fails, the old one still runs
+            else:
+                self.sleep = None
             if old is not None:
                 old[0].cancel()
-            self.sleep = new
         return self._sleep_status()
+
+    def _sleep_arm(self, seconds, minutes, retry=0):
+        """Start a timer and make it the current one; the caller holds ``sleep_lock``."""
+        before = self.sleep
+        timer = self.timer_factory(seconds, lambda: self._sleep_fire(new, retry))
+        timer.daemon = True
+        self.sleep = new = (timer, minutes, self.monotonic() + seconds)
+        try:
+            timer.start()
+        except Exception:
+            self.sleep = before
+            raise
 
     def do_playback_sleep_timer_get(self):
         return self._sleep_status()
 
-    def _sleep_fire(self, sleep):
+    def _sleep_fire(self, sleep, retry):
         with self.sleep_lock:
             if self.sleep is not sleep:  # cancelled or replaced while this one was already firing
                 return
-            self.sleep = None
         reply = self.call('playback_stop')  # through call(), so the stop is in the audit log
         with self.sleep_lock:
             self.sleep_ended = {'time': self.clock(), 'stopped': reply['ok'],
                                 'code': (reply['error'] or {}).get('code')}
+            if self.sleep is not sleep:  # cancelled or replaced during the stop: that decision counts
+                return
+            self.sleep = None
+            if not reply['ok'] and retry < len(SLEEP_RETRY_SECONDS):
+                # Shown and cancelled like any sleep timer. It only ever stops; the play cap still applies.
+                self._sleep_arm(SLEEP_RETRY_SECONDS[retry], sleep[1], retry + 1)
 
     # ---- volume ------------------------------------------------------------------------
     def do_audio_volume_get(self):
@@ -466,8 +507,9 @@ class ControlBridge:
     def _allowed(spec):
         try:
             return audio_config.validate_spec(spec, audio_config.MAX_CHANNELS)
-        except ValueError as error:
-            raise CapabilityError('outside_safe_limits', f'The resulting configuration is not allowed: {error}',
+        except (ValueError, KeyError, TypeError) as error:
+            reason = error if isinstance(error, ValueError) else 'it is not a complete configuration'
+            raise CapabilityError('outside_safe_limits', f'The resulting configuration is not allowed: {reason}',
                                   ['Keep every value inside the limits in system_capabilities']) from None
 
     def _apply(self, state, spec):
@@ -647,8 +689,9 @@ class ControlBridge:
 
     @staticmethod
     def _snapshot_summary(record):
+        layout = record['configuration'].get('layout')
         return {**{k: record[k] for k in ('id', 'name', 'note', 'created', 'revision')},
-                'layout': record['configuration'].get('layout')}
+                'layout': audio_config.LAYOUT_ALIASES.get(layout, layout) if isinstance(layout, str) else None}
 
     @staticmethod
     def _fixed(spec):
@@ -660,12 +703,24 @@ class ControlBridge:
                 'tweeter_highpass': ((crossover['tweeter_highpass_hz'], crossover.get('type', 'LR4'))
                                      if 'tweeter_highpass_hz' in crossover else None)}
 
+    def _fixed_differences(self, spec, stored):
+        before, after = self._fixed(spec), self._fixed(stored)
+        return [key for key in before if before[key] != after[key]]
+
+    def _restorable(self, active, configuration):
+        """Whether a restore would get past the checks made here; the device worker still makes its own."""
+        stored, _ = self._try(self._allowed, configuration)
+        return stored is not None and not self._fixed_differences(active, stored)
+
     def do_dsp_snapshot_list(self):
         records = self._snapshots().list()
         state, error = self._try(self._dsp_state)
         active = None if state is None else self._bare(state['configuration'])
-        return {'snapshots': [{**self._snapshot_summary(r), 'matches_active':
-                               None if active is None else self._bare(r['configuration']) == active} for r in records],
+        spec = None if state is None else self._try(self._allowed, state['configuration'])[0]
+        return {'snapshots': [{**self._snapshot_summary(r),
+                               'matches_active': None if active is None else self._bare(r['configuration']) == active,
+                               'compatible': None if spec is None else self._restorable(spec, r['configuration'])}
+                              for r in records],
                 'active_error': error}
 
     def do_dsp_snapshot_save(self, name, note=''):
@@ -680,8 +735,7 @@ class ControlBridge:
 
         def mutate(spec, _protection):
             stored = self._allowed(record['configuration'])
-            before, after = self._fixed(spec), self._fixed(stored)
-            differs = [key for key in before if before[key] != after[key]]
+            differs = self._fixed_differences(spec, stored)
             if differs:
                 raise CapabilityError('snapshot_not_compatible', 'This snapshot was saved with another '
                                       + ', '.join(d.replace('_', ' ') for d in differs) + '; a restore never changes that',

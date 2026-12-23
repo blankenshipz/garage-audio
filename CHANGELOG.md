@@ -63,10 +63,13 @@ and has not been run on real hardware.
 - `dsp_snapshot_save`, `dsp_snapshot_list`, `dsp_snapshot_restore` and `dsp_snapshot_delete` keep up to 32
   named DSP configurations. A restore passes the same checks as any other change.
 - `playback_players_list` and `playback_group_set` join other Music Assistant players to the garage
-  player, which always leads the group. Grouping does not start playback.
+  player, which always leads the group. Grouping does not start playback, and is refused
+  (`garage_player_grouped`) while the garage player follows another one.
 - `playback_sleep_timer_set` and `playback_sleep_timer_get` stop playback after up to 240 minutes. The timer
-  never extends the 4-hour play cap, and a dashboard restart drops it.
-- `activity_list` shows what the tools changed, from the audit log: tools, numbers and flags, no text.
+  never extends the 4-hour play cap, and a dashboard restart drops it. A failed stop is tried again
+  three times within a minute.
+- `activity_list` shows what the tools changed, from the audit log: tools, numbers and flags, no
+  text or lists. The log now also has numbers inside objects, such as `speakers.left.delay_ms`.
 - See [agent tools](docs/agent-tools.md). Tested with fakes only; not run on real hardware or
   against a real Music Assistant server.
 

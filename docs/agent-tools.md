@@ -57,7 +57,7 @@ any text arguments.
 | --- | --- |
 | `audio_speaker_align_set` | Sets `delay_ms` and/or `trim_db` of single speakers: `{"speakers": {"left": {"delay_ms": 0.4}}}`. Everything not given stays as it is. |
 | `dsp_snapshot_save` | Saves the active DSP configuration under a name (and an optional note). Changes no sound. |
-| `dsp_snapshot_list` | Lists the snapshots and says which one matches the active configuration. |
+| `dsp_snapshot_list` | Lists the snapshots and says which one matches the active configuration (`matches_active`) and which ones fit the present speaker setup (`compatible`). |
 | `dsp_snapshot_restore` | Makes a snapshot active again, however many changes ago it was saved. `dsp_revert` goes back one change only. |
 | `dsp_snapshot_delete` | Deletes one snapshot for good. |
 
@@ -70,18 +70,20 @@ A restore passes the same checks as any other change. It is refused with `snapsh
 if it would change the layout, outputs, polarity or a bi-amp tweeter high-pass. Snapshots are in
 `dsp-snapshots.json` in the dashboard state directory (mode 600, at most 32). Nothing is deleted
 automatically: a full store refuses with `snapshot_limit` and names the oldest one. A damaged file is
-reported as `snapshots_unreadable` and left as it is.
+reported as `snapshots_unreadable` and left as it is; so is a state directory that other users can open.
 
 ## Other rooms and the sleep timer
 
 | Tool | What it does |
 | --- | --- |
-| `playback_players_list` | Lists every Music Assistant player with its state, volume and group. `is_garage_player` marks the garage. |
+| `playback_players_list` | Lists every Music Assistant player with its state, volume and group. `is_garage_player` marks the garage, which comes first. At most 50; `truncated` says that there are more. |
 | `playback_group_set` | Joins up to 8 other players to the garage player. An empty list takes all of them out. |
 | `playback_sleep_timer_set` | Stops playback after the given minutes, as `playback_stop` does. 0 cancels. |
 | `playback_sleep_timer_get` | Reports the time left, how the last timer ended, and the time left of the 4-hour cap. |
 
-The garage player always leads the group; no tool joins it to another player. `playback_group_set`
+The garage player always leads the group; no tool joins it to another player. If it was joined to
+another one in Music Assistant, `playback_group_set` refuses with `garage_player_grouped`, also for
+an empty list: take it out of that group there first. `playback_group_set`
 adds rooms and keeps those already in the group. To change to other rooms, send an empty list
 first. It does not start playback, and Music Assistant can leave out a player that it cannot
 group, so read `playback_players_list` afterwards. Other rooms play at their own volume, which these
@@ -89,13 +91,15 @@ tools do not change.
 
 The sleep timer is kept in the memory of the dashboard: a restart drops it. It stops whatever is
 playing when it runs out. If the device worker did not confirm the stop, `last_ended` has
-`stopped: false`.
+`stopped: false` and the timer tries again after 5, 15 and 30 seconds. Meanwhile it shows as active,
+and 0 cancels it. After that only the 4-hour play cap is left.
 
 ## Activity log
 
 `activity_list` reads `control-audit.jsonl` and its older file, newest first: time, tool, access
-level, result code, and the numbers and flags of the call. Names, notes, media and player ids are
-never logged. `limit` is 1 to 200 (default 50) and `since_seconds` 60 to 604800. One call reads at
+level, result code, and the numbers and flags of the call. Values inside an object have a dotted name,
+such as `speakers.left.delay_ms`. Text and lists are never logged: no names, notes, media or player
+ids, and no EQ filter values. `limit` is 1 to 200 (default 50) and `since_seconds` 60 to 604800. One call reads at
 most 256 KiB; `truncated` says that there is more. Reads, and calls refused for their arguments, are
 not logged.
 

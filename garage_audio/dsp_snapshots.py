@@ -48,18 +48,19 @@ class SnapshotStore:
     def _directory(self):
         fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
+            private_records.check(os.fstat(fd), True)  # another user could replace the file in an open directory
             yield fd
         finally:
             os.close(fd)
 
     def _read(self):
-        """Every record, oldest first. Only an absent file counts as empty."""
+        """Every record, oldest first. Only an absent file (or directory) counts as empty."""
         try:
-            with self._directory() as fd:
-                try:
+            try:
+                with self._directory() as fd:
                     data = private_records.read(fd, self.path.name, MAX_BYTES)  # O_NOFOLLOW; private, regular file
-                except FileNotFoundError:
-                    return []
+            except FileNotFoundError:
+                return []
             records = data['snapshots']
             if (set(data) != {'schema', 'snapshots'} or data['schema'] != SCHEMA or not isinstance(records, list)
                     or len(records) > MAX_SNAPSHOTS or not all(map(_usable, records))
@@ -69,7 +70,8 @@ class SnapshotStore:
         except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
             raise CapabilityError('snapshots_unreadable', 'The snapshot file cannot be read; it was left as it is',
                                   ['The owner checks dsp-snapshots.json in the dashboard state directory: a private '
-                                   'file (mode 600) with valid content. Move it away to start again']) from None
+                                   'file (mode 600) with valid content, in a private directory (mode 700). Move a '
+                                   'damaged file away to start again']) from None
 
     def _write(self, data):
         try:
@@ -120,6 +122,9 @@ class SnapshotStore:
                 raise self._full(records)
             record = {'id': secrets.token_hex(16), 'name': name, 'note': note, 'created': self.clock(),
                       'revision': revision, 'configuration': copy.deepcopy(configuration)}
+            if not _usable(record):  # it would make the whole file unreadable
+                raise CapabilityError('snapshots_not_saved', 'The configuration could not be saved as a valid record',
+                                      ['Read dsp_status; the dashboard and the audio worker may be different versions'])
             data = self._encode([*records, record])
             if len(data) > MAX_BYTES:
                 raise self._full(records)

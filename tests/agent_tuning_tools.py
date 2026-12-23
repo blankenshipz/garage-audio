@@ -9,15 +9,17 @@ Run it with PYTHONPATH=. python3 -B tests/agent_tuning_tools.py. Synthetic, not 
 import copy
 import json
 import os
+import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import capability_registry as shared  # by module, so that its own tests do not run here again
 from capability_registry import CUT, PLAYER, SUB, BridgeCase, FakeMA, WorkerCase
 from garage_audio import control_bridge, dsp_model, dsp_snapshots
 from garage_audio.audio_config import DEFAULT, routed_outputs, validate_spec
-from garage_audio.capability_registry import BOUNDS, PLAY_CAP_SECONDS, READ, REGISTRY, SILENCE
+from garage_audio.capability_registry import BOUNDS, PLAY_CAP_SECONDS, READ, REGISTRY, SILENCE, obj
 from garage_audio.control_bridge import ControlBridge
 
 NEUTRAL = {'trim_db': 0, 'delay_ms': 0}
@@ -127,6 +129,12 @@ class Alignment(ToolCase):
         self.assertEqual([self.spec()[k] for k in FIXED], [before[k] for k in FIXED])
         self.align_refused('channel_not_routed', sub={'delay_ms': 1})
 
+    def test_the_activity_log_shows_the_numbers(self):
+        self.align(left={'delay_ms': .4, 'trim_db': -2}, sub={'delay_ms': 0})
+        entry = self.ok(self.tools, 'activity_list')['entries'][0]
+        self.assertEqual((entry['tool'], entry['arguments']), ('audio_speaker_align_set', {
+            'speakers.left.delay_ms': .4, 'speakers.left.trim_db': -2, 'speakers.sub.delay_ms': 0}))
+
     def test_the_owner_switch_still_refuses(self):
         self.policy()  # hardware_apply false
         self.unchanged()
@@ -140,7 +148,7 @@ class Snapshots(ToolCase):
         wanted = copy.deepcopy(self.spec())
         saved = self.save(note='for films')
         self.assertEqual((saved['name'], saved['note'], saved['layout'], saved['revision']),
-                         ('Movie night', 'for films', SUB['layout'], 1))
+                         ('Movie night', 'for films', '2.1', 1))
         self.assertEqual(self.worker.configurations.state['revision'], 1)  # saving changes no sound
         self.eq(-3); self.eq(-5)
         self.ok(self.tools, 'dsp_revert')
@@ -176,6 +184,7 @@ class Snapshots(ToolCase):
                 before = copy.deepcopy(self.worker.configurations.state)
                 error = self.refused(self.tools, 'dsp_snapshot_restore', 'snapshot_not_compatible', id=identifier)
                 self.assertEqual(error['details']['differs'], differs)
+                self.assertIs(self.ok(self.tools, 'dsp_snapshot_list')['snapshots'][0]['compatible'], False)
                 self.assertEqual(self.worker.configurations.state, before)
                 self.ok(self.tools, 'dsp_snapshot_delete', id=identifier)
 
@@ -184,8 +193,68 @@ class Snapshots(ToolCase):
         wanted = copy.deepcopy(self.spec())
         identifier = self.save()['id']
         self.align(left={'delay_ms': 1})
+        listed, = self.ok(self.tools, 'dsp_snapshot_list')['snapshots']
+        self.assertEqual((listed['matches_active'], listed['compatible']), (False, True))
         self.ok(self.tools, 'dsp_snapshot_restore', id=identifier)
         self.assertEqual(self.spec(), wanted)
+
+    def test_a_snapshot_in_the_older_form_fits_the_same_speakers_by_role(self):
+        self.on_hardware(SUB)
+        self.eq(-2)
+        wanted, identifier = copy.deepcopy(self.spec()), self.save()['id']
+        self.assertNotIn('outputs', wanted)
+        self.on_hardware({'layout': '2.1', 'headroom_db': -9,
+                          'outputs': {'main_left': 3, 'main_right': 4, 'sub_1': 5}})
+        self.assertIs(self.ok(self.tools, 'dsp_snapshot_list')['snapshots'][0]['compatible'], True)
+        self.ok(self.tools, 'dsp_snapshot_restore', id=identifier)
+        self.assertEqual(self.spec(), wanted)
+
+    def test_a_malformed_configuration_is_refused_as_such(self):
+        identifier = self.save()['id']
+        self.unchanged()
+        for configuration in ({'layout': SUB['layout']}, {**SUB, 'layout': ['2.1']}, {**SUB, 'correction': 3}):
+            data = json.loads(self.store.read_text())
+            data['snapshots'][0]['configuration'] = configuration
+            self.store.write_text(json.dumps(data))
+            self.refused(self.tools, 'dsp_snapshot_restore', 'outside_safe_limits', id=identifier)
+            self.assertIs(self.ok(self.tools, 'dsp_snapshot_list')['snapshots'][0]['compatible'], False)
+        for error in (KeyError('left'), TypeError('x')):
+            with patch.object(control_bridge.audio_config, 'validate_spec', side_effect=error):
+                with self.assertRaises(control_bridge.CapabilityError) as caught:
+                    ControlBridge._allowed(SUB)
+            self.assertEqual(caught.exception.code, 'outside_safe_limits')
+
+    def test_a_record_that_could_not_be_read_back_is_never_written(self):
+        state = {'revision': 1, 'configuration': SUB}
+        tools = ControlBridge(lambda *_: {'ok': True, 'error': None, 'result': state}, environ={}, audit_path=self.audit)
+        for first in (True, False):  # without and with an earlier snapshot in the file
+            before = None if first else self.store.read_bytes()
+            for revision in ('7', None, 1.0, True):
+                state['revision'] = revision
+                self.refused(tools, 'dsp_snapshot_save', 'snapshots_not_saved', name='bad')
+                self.assertEqual(self.store.read_bytes() if self.store.exists() else None, before)
+            state['revision'] = 7
+            self.ok(tools, 'dsp_snapshot_save', name=f'good {first}')
+        self.assertEqual(len(self.ok(tools, 'dsp_snapshot_list')['snapshots']), 2)
+
+    def test_parallel_changes_lose_nothing(self):
+        kept, errors = self.save('kept')['id'], []
+
+        def work(index):
+            for turn in range(6):
+                saved = self.tools.call('dsp_snapshot_save', {'name': f'{index}-{turn}'})
+                replies = [saved, self.tools.call('dsp_snapshot_restore', {'id': kept}),
+                           self.tools.call('dsp_snapshot_list')]
+                if turn % 2 and saved['ok']:
+                    replies.append(self.tools.call('dsp_snapshot_delete', {'id': saved['result']['id']}))
+                errors.extend(r['error'] for r in replies if not r['ok'])
+        threads = [threading.Thread(target=work, args=(i,), daemon=True) for i in range(3)]
+        for thread in threads: thread.start()
+        for thread in threads: thread.join(30)
+        self.assertFalse(any(t.is_alive() for t in threads))
+        self.assertEqual(errors, [])
+        self.assertEqual({s['name'] for s in self.ok(self.tools, 'dsp_snapshot_list')['snapshots']},
+                         {'kept', *(f'{i}-{t}' for i in range(3) for t in (0, 2, 4))})
 
     def test_the_worker_still_checks_its_own_policy(self):
         identifier = self.save()['id']
@@ -275,6 +344,24 @@ class Snapshots(ToolCase):
         self.assertTrue(self.store.is_symlink())
         self.assertEqual(target.read_bytes(), before)
 
+    def test_the_directory_must_be_private(self):
+        self.save()
+        before = self.store.read_bytes()
+        self.addCleanup(self.root.chmod, 0o700)
+        for mode in (0o777, 0o770, 0o755):
+            self.root.chmod(mode)
+            self.refused(self.tools, 'dsp_snapshot_list', 'snapshots_unreadable')
+            self.refused(self.tools, 'dsp_snapshot_save', 'snapshots_unreadable', name='second')
+        self.root.chmod(0o700)
+        self.assertEqual(self.store.read_bytes(), before)
+
+    def test_a_missing_directory_is_empty_and_cannot_be_written(self):
+        tools = ControlBridge(self.execute, environ={}, audit_path=self.root / 'gone' / 'control-audit.jsonl')
+        self.assertEqual(self.ok(tools, 'dsp_snapshot_list')['snapshots'], [])
+        self.refused(tools, 'dsp_snapshot_restore', 'snapshot_not_found', id='a' * 32)
+        self.refused(tools, 'dsp_snapshot_save', 'snapshots_not_saved', name='x')
+        self.assertFalse((self.root / 'gone').exists())
+
     def test_a_failed_write_keeps_the_earlier_file(self):
         self.save()
         before = self.store.read_bytes()
@@ -303,6 +390,7 @@ class Snapshots(ToolCase):
         down = lambda operation, args: {'ok': False, 'result': None, 'error': {'code': 'audio_unavailable', 'message': 'm'}}
         result = self.ok(ControlBridge(down, environ={}, audit_path=self.audit), 'dsp_snapshot_list')
         self.assertIsNone(result['snapshots'][0]['matches_active'])
+        self.assertIsNone(result['snapshots'][0]['compatible'])
         self.assertEqual(result['active_error']['code'], 'audio_unavailable')
 
     def test_the_tools_reach_both_audiences(self):
@@ -346,6 +434,36 @@ class Activity(BridgeCase):
         self.assertNotIn('private', json.dumps(result))
         self.assertEqual(result, self.ok(self.live, 'activity_list'))  # reading is not an action
         self.assertEqual(REGISTRY.get('activity_list').access_level, READ)
+
+    def test_nested_text_and_lists_are_never_logged(self):
+        text = {'type': 'string'}
+        inner = obj({'gain': {'type': 'number'}, 'on': {'type': 'boolean'}, 'name': text,
+                     'ids': {'type': 'array', 'items': text}, 'levels': {'type': 'array', 'items': {'type': 'number'}}})
+        many = {f'n{x}': {'type': 'number'} for x in range(control_bridge.MAX_AUDIT_VALUES + 10)}
+        spec = SimpleNamespace(name='test_tool', access_level='tune', input_schema=obj(
+            {'part': obj({'deep': inner}), 'open': {'type': 'object'}, 'items': {'type': 'array'}}))
+        reply = {'ok': True, 'result': None, 'error': None}
+        self.live._audit(spec, {'part': {'deep': {'gain': -1.5, 'on': True, 'name': 'secret', 'ids': ['secret'],
+                                                  'levels': [12345]}},
+                                'open': {'secret': 1}, 'items': [{'secret': 1}]}, reply)
+        spec.input_schema = obj(many)
+        self.live._audit(spec, dict.fromkeys(many, 1), reply)
+        bounded, nested = self.ok(self.live, 'activity_list')['entries']
+        self.assertEqual(nested['arguments'], {'part.deep.gain': -1.5, 'part.deep.on': True})
+        self.assertEqual(len(bounded['arguments']), control_bridge.MAX_AUDIT_VALUES)
+        for word in ('secret', '12345'):
+            self.assertNotIn(word, self.audit.read_text())
+
+    def test_a_real_rotation_loses_no_line(self):
+        with patch.object(control_bridge, 'MAX_AUDIT_BYTES', 300):
+            count = 0
+            while not self.older.exists():
+                self.now += 1
+                count += 1
+                self.ok(self.live, 'playback_stop')
+                self.assertLess(count, 20)
+        self.assertEqual(self.times(), [1_000_000.0 + x for x in range(count, 0, -1)])
+        self.assertEqual({p.stat().st_mode & 0o777 for p in (self.audit, self.older)}, {0o600})
 
     def test_limit_and_time_window(self):
         self.write(self.older, self.entry(time=self.now - 5000), self.entry(time=self.now - 4000))
@@ -445,6 +563,21 @@ class Grouping(shared.MusicAssistant):
         self.assertEqual({p['is_garage_player'] for p in self.ok(bridge, 'playback_players_list')['players']}, {False})
         self.assertEqual(self.commands(), [])
 
+    def test_the_players_list_is_bounded_and_keeps_the_garage(self):
+        self.assertIs(self.ok(self.live, 'playback_players_list')['truncated'], False)
+        self.server.players = [{'player_id': f'p{x}', 'available': True} for x in range(60)] + [self.garage]
+        result = self.ok(self.live, 'playback_players_list')
+        self.assertEqual((len(result['players']), result['truncated']), (50, True))
+        self.assertEqual([p['player_id'] for p in result['players'][:2]], [PLAYER, 'p0'])
+
+    def test_a_garage_player_that_follows_another_one_is_refused(self):
+        self.garage['synced_to'] = 'kitchen'
+        for members in (['patio'], ['kitchen'], []):
+            error = self.group_refused('garage_player_grouped', *members)
+            self.assertEqual(error['details'], {'synced_to': 'kitchen'})
+        self.assertEqual(self.commands(), [])
+        self.assertNotIn('kitchen', (self.root / 'audit.jsonl').read_text())
+
     def test_the_leader_is_always_the_garage_player(self):
         result = self.group('kitchen', 'patio')
         self.assertEqual(self.commands(), [('players/cmd/group_many', {
@@ -502,8 +635,8 @@ class FakeTimer:
 class SleepTimer(BridgeCase):
     def setUp(self):
         super().setUp()
-        self.timers = []
-        self.live = self.bridge(timer_factory=self.timer, clock=lambda: 1000.0)
+        self.timers, self.now = [], 50.0
+        self.live = self.bridge(timer_factory=self.timer, clock=lambda: 1000.0, monotonic=lambda: self.now)
 
     def timer(self, *args):
         self.timers.append(FakeTimer(*args))
@@ -521,7 +654,9 @@ class SleepTimer(BridgeCase):
     def test_firing_stops_the_worker_first(self):
         result = self.set(30)
         self.assertEqual((result['active'], result['minutes'], result['last_ended']), (True, 30, None))
-        self.assertTrue(1795 < result['remaining_seconds'] <= 1800, result)
+        self.assertEqual(result['remaining_seconds'], 1800)
+        self.now += 100
+        self.assertEqual(self.get()['remaining_seconds'], 1700)
         timer, = self.timers
         self.assertEqual((timer.seconds, timer.daemon, timer.started), (1800, True, True))
         self.assertNotIn('audio.stop', self.operations())
@@ -540,6 +675,67 @@ class SleepTimer(BridgeCase):
         self.dashboard.failing['audio.stop'] = {'code': 'audio_unavailable'}
         self.timers[0].function()
         self.assertEqual(self.get()['last_ended'], {'time': 1000.0, 'stopped': False, 'code': 'audio_unavailable'})
+
+    def test_a_failed_stop_is_tried_again_a_few_times(self):
+        self.set(1)
+        self.dashboard.failing['audio.stop'] = {'code': 'audio_unavailable'}
+        for seconds in control_bridge.SLEEP_RETRY_SECONDS:
+            self.timers[-1].function()
+            status = self.get()
+            self.assertEqual((status['active'], status['remaining_seconds'], status['last_ended']['stopped']),
+                             (True, seconds, False))
+            self.assertEqual((self.timers[-1].seconds, self.timers[-1].daemon, self.timers[-1].started),
+                             (seconds, True, True))
+        self.timers[-1].function()
+        self.assertIs(self.get()['active'], False)  # it gives up; the play cap is left
+        self.assertEqual((len(self.timers), self.operations().count('audio.stop')), (4, 4))
+        self.assertEqual(set(self.operations()), {'audio.status', 'audio.stop'})
+
+    def test_a_retry_ends_with_success_or_a_cancel(self):
+        self.dashboard.failing['audio.stop'] = {'code': 'audio_unavailable'}
+        self.set(1)
+        self.timers[0].function()
+        self.set(0)
+        self.assertTrue(self.timers[1].cancelled)
+        self.timers[1].function()  # was already firing
+        self.assertEqual((self.get()['active'], self.operations().count('audio.stop')), (False, 1))
+        self.set(1)
+        self.timers[2].function()
+        del self.dashboard.failing['audio.stop']
+        self.timers[3].function()
+        status = self.get()
+        self.assertEqual((status['active'], status['last_ended']['stopped'], len(self.timers)), (False, True, 4))
+
+    def test_a_cancel_or_new_timer_during_a_failing_stop_counts(self):
+        for minutes, active in ((0, False), (20, True)):
+            self.timers.clear()
+            self.set(1)
+
+            def stop():
+                self.set(minutes)
+                raise control_bridge.CapabilityError('audio_unavailable', 'm')
+            with patch.object(self.live, 'do_playback_stop', stop):
+                self.timers[0].function()
+            status = self.get()
+            self.assertEqual((status['active'], status['minutes']), (active, minutes or None))
+            self.assertEqual(len(self.timers), 1 + active)
+
+    def test_a_timer_that_fires_inside_start_does_not_deadlock(self):
+        class Immediate(FakeTimer):
+            def start(self): self.function()
+        for failing, stops in (({}, 1), ({'audio.stop': {'code': 'audio_unavailable'}}, 4)):
+            self.dashboard.calls.clear()
+            self.dashboard.failing.clear()
+            self.dashboard.failing.update(failing)
+            live, replies = self.bridge(timer_factory=Immediate), []
+            thread = threading.Thread(target=lambda: replies.append(
+                live.call('playback_sleep_timer_set', {'minutes': 1})), daemon=True)
+            thread.start()
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+            result = replies[0]['result']
+            self.assertEqual((result['active'], result['last_ended']['stopped']), (False, not failing))
+            self.assertEqual(self.operations().count('audio.stop'), stops)
 
     def test_cancel_and_replace(self):
         self.set(30)
