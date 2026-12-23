@@ -127,6 +127,19 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - See [agent tools](docs/agent-tools.md). Tested with fakes only; not run on real hardware or
   against a real Music Assistant server.
 
+### Added: hardware compatibility, speaker recipes and sound troubleshooting
+
+- [Hardware compatibility](docs/hardware-compatibility.md): a table of all built-in DAC profiles with their
+  status, USB ids, formats and possible layouts, and advice on what to buy. The table is generated from the
+  profiles by `scripts/gen-hardware-compat.py`; a test fails when it is out of date.
+- [Recipes](docs/recipes/README.md): one page each for stereo, 2.1, 2.2 and bi-amp, from parts and wiring to
+  a safe first power-on and the way back. A test compiles every example configuration and checks that the
+  limiter comes last, that nothing adds gain, and that bi-amp tweeters have their high-pass.
+- [Sound troubleshooting](docs/guides/sound-troubleshooting.md): starts from what you hear, such as a silent
+  subwoofer, hum or thin bass. Every step says whether it is read-only or makes sound.
+- Documentation, one script and tests only; nothing changes in how the system behaves. Only stereo playback on
+  the reference installation has been used on real hardware.
+
 ### Added: listening presets, A/B compare and measurement reports
 
 - Four built-in, cut-only listening presets: Reference / Flat, Warm Garage, Late Night (Reduced

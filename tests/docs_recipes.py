@@ -1,4 +1,9 @@
-"""docs/recipes: every example configuration compiles with its protection. No device is touched."""
+"""docs/recipes, hardware compatibility and sound troubleshooting: examples compile, links and commands exist.
+
+No device is touched.
+"""
+import contextlib
+import io
 import json
 from pathlib import Path
 import re
@@ -6,12 +11,21 @@ import unittest
 from garage_audio.audio_config import (DEFAULT_PROTECTION, LAYOUTS, TWEETER_HIGHPASS_MIN_HZ, compile_graph,
                                        output_roles, routed_outputs, validate_spec)
 from garage_audio.audio_device import LIMITER
+from garage_audio.cli import build_parser
 
 ROOT = Path(__file__).resolve().parents[1]
 RECIPES = ROOT/'docs/recipes'
 PAGES = {'stereo-2.0.md': '2.0', 'sub-2.1.md': '2.1', 'dual-sub-2.2.md': '2.2', 'bi-amp.md': 'bi-amp'}
 SECTIONS = ['Parts', 'Before you wire anything', 'Wiring', 'Example configuration', 'Safe first power-on',
             'Identify each output', 'Starting crossover and gains', 'Checks', 'Common mistakes', 'Going back']
+SOUND_GUIDE = ROOT/'docs/guides/sound-troubleshooting.md'
+ALL_PAGES = [ROOT/'docs/hardware-compatibility.md', SOUND_GUIDE, *sorted(RECIPES.glob('*.md'))]
+LABELS = ('**Read-only.**', '**Makes sound.**')
+SYMPTOMS = ('Not installed', 'Not visible in Spotify', 'Visible but silent', 'Plays but sounds wrong',
+            'Measurement failed')
+# Tools and commands that play something, or can.
+AUDIBLE = re.compile(r'speaker_identify|measurement_start|measure_level_check|measure_sweep|playback_play'
+                     r'|systemctl (?:re)?start|recovery_run')
 FENCE = re.compile(r'^```(.*?)\n(.*?)^```$', re.MULTILINE | re.DOTALL)
 
 
@@ -130,13 +144,103 @@ class PageTests(unittest.TestCase):
                 self.assertIn('](README.md)', read(name))
         self.assertIn('**Two zones**', dict(sections(text))['Not supported'])
 
+
+def links(path):
+    """[(target, anchor)] of the relative links on a page."""
+    return re.findall(r'\]\((?!https?:)([^)#]*)#?([^)]*)\)', prose(path.read_text(encoding='utf-8')))
+
+
+def subcommands(text):
+    """Words that follow the garage-audio command in inline code and fenced blocks, also after its sudo form."""
+    code = [body for _, body in FENCE.findall(text)] + re.findall(r'`([^`\n]+)`', prose(text))
+    return [word for part in code for word in re.findall(r'garage-audio(?:\)")? +([a-z][\w-]*)', part)]
+
+
+def known(subcommand):
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        try:
+            build_parser().parse_args([subcommand, '--help'])
+        except SystemExit as stop:
+            return stop.code == 0
+    return False
+
+
+class AllPagesTests(unittest.TestCase):
     def test_relative_links_and_anchors_exist(self):
-        for name in ('README.md', *PAGES):
-            for target, anchor in re.findall(r'\]\((?!https?:)([^)#]*)#?([^)]*)\)', prose(read(name))):
-                with self.subTest(page=name, target=target, anchor=anchor):
-                    path = RECIPES/(target or name)
-                    self.assertTrue(path.is_file())
+        for page in ALL_PAGES:
+            self.assertTrue(links(page), page.name)
+            for target, anchor in links(page):
+                with self.subTest(page=page.name, target=target, anchor=anchor):
+                    path = page.parent/target if target else page
+                    self.assertTrue(path.exists())
                     if anchor: self.assertIn(anchor, anchors(path))
+
+    def test_no_link_to_pages_that_are_not_here_yet(self):
+        for page in ALL_PAGES:
+            with self.subTest(page.name):
+                names = {Path(target).name for target, _ in links(page)}
+                self.assertFalse(names & {'everyday-operations.md', 'uninstall.md'})
+
+    def test_every_garage_audio_subcommand_exists(self):
+        found = {(page.name, word) for page in ALL_PAGES for word in subcommands(page.read_text(encoding='utf-8'))}
+        self.assertLessEqual({(SOUND_GUIDE.name, word) for word in ('status', 'doctor', 'support-bundle')}, found)
+        for page, word in sorted(found):
+            with self.subTest(page=page, subcommand=word):
+                self.assertTrue(known(word))
+        # The check itself notices a command that does not exist, in both ways of writing it.
+        self.assertEqual(subcommands('`garage-audio repair`, `sudo "$(command -v garage-audio)" fix`'), ['repair', 'fix'])
+        self.assertFalse(known('repair'))
+
+
+class SoundGuideTests(unittest.TestCase):
+    def setUp(self):
+        self.text = SOUND_GUIDE.read_text(encoding='utf-8')
+
+    def steps(self):
+        """Every numbered step with its indented lines."""
+        return re.findall(r'^ *\d+\. .*(?:\n +\S.*)*', prose(self.text), re.MULTILINE)
+
+    def test_every_step_starts_with_its_only_label(self):
+        self.assertGreater(len(self.steps()), 20)
+        for step in self.steps():
+            with self.subTest(step[:70]):
+                self.assertRegex(step, r'^\d+\. \*\*(?:Read-only|Makes sound)\.\*\* ')
+                self.assertEqual(sum(step.count(label) for label in LABELS), 1)
+
+    def test_every_step_says_what_to_expect_and_what_to_do_next(self):
+        for step in self.steps():
+            for part in ('* **Expected:**', '* **Likely cause', '* **Next step:**'):
+                with self.subTest(step=step[:70], part=part):
+                    self.assertEqual(step.count(part), 1)
+
+    def test_commands_that_play_are_labelled(self):
+        self.assertTrue([step for step in self.steps() if AUDIBLE.search(step)])
+        for step in self.steps():
+            if AUDIBLE.search(step):
+                with self.subTest(step[:70]):
+                    self.assertIn('**Makes sound.**', step)
+        outside = prose(self.text)
+        for step in self.steps(): outside = outside.replace(step, '')
+        self.assertIsNone(AUDIBLE.search(outside))
+
+    def test_each_path_starts_read_only(self):
+        for part in re.split(r'^#{2,3} ', prose(self.text), flags=re.MULTILINE):
+            first = re.search(r'^1\. .*', part, re.MULTILINE)
+            if first:
+                with self.subTest(part.split('\n')[0]):
+                    self.assertIn('**Read-only.**', first[0])
+
+    def test_decision_tree_covers_every_section(self):
+        tree = self.text.split('```mermaid\n')[1].split('```')[0]
+        self.assertEqual(tuple(re.findall(r'Q --> \w+\["(.+?)"\]', tree)), SYMPTOMS)
+        headings = [heading for heading, _ in sections(self.text)]
+        self.assertEqual([heading for heading in headings if heading in SYMPTOMS], list(SYMPTOMS))
+        leaves = re.findall(r'^  \w\d? --> \w\d\["(.+?)"\]', tree, re.MULTILINE)
+        self.assertEqual(leaves, re.findall(r'^### (.+)$', prose(self.text), re.MULTILINE))
+
+    def test_operator_page_is_linked_without_an_anchor(self):
+        anchors_used = {anchor for target, anchor in links(SOUND_GUIDE) if target == 'troubleshooting.md'}
+        self.assertEqual(anchors_used, {''})
 
 
 if __name__ == '__main__':
