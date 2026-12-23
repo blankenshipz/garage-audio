@@ -606,6 +606,7 @@ class RewReplyNumbers(unittest.TestCase):
         defaults = self.fetch(ir={'sampleRate': None, 'startTime': None})
         self.assertEqual(defaults['impulse_rate'], 48000)
         self.assertEqual(defaults['timing']['arrival_ms'], 5.0)
+        self.assertEqual(self.fetch(ir={'sampleRate': 0, 'startTime': 0}), defaults)
 
     def test_huge_phase_returns_at_once(self):
         box = {}
@@ -660,20 +661,33 @@ class RewReplyNumbers(unittest.TestCase):
         sequences += [[0.0, 180.0, 0.0, -180.0, 0.0], [0.0, 540.0, 0.0, -540.0], [-180.0, 180.0, -180.0],
                       [0.0, 360.0, 720.0, -360.0], [90.0, -90.0, 90.0, 270.0, 450.0], [0.0, 900.0, -900.0], [], [7.0],
                       # Steps just above half a turn after many turns: a rounded division miscounts some of these.
-                      *([-(2.0 ** -33), 360.0 * k + 180.0] for k in range(1400, 2700))]
+                      *([-(2.0 ** -33), 360.0 * k + 180.0] for k in range(1400, 2700)),
+                      # The rounded remainder lands just above, or exactly on, half a turn.
+                      [13.446933034555713, 553.4469330345557], [2.0 ** -37, -541980.0],
+                      [1000000.0, -1000000.0] * 50]
+        for n in range(3000):  # random walks in odd half turns, a hair off
+            values = [rng.uniform(-180, 180)]
+            turns = (1, 3, 50, 2700)[n % 4]
+            for _ in range(40):
+                value = values[-1] + 180.0 * (2 * rng.randint(-turns, turns) + 1)
+                value += rng.choice((0.0, 1.0, -1.0)) * 2.0 ** -rng.randint(20, 50)
+                values.append(value if abs(value) <= 1e6 else rng.uniform(-180, 180))
+            sequences += [values, list(struct.unpack('>41f', struct.pack('>41f', *values)))]
         for i, phases in enumerate(sequences):
             with self.subTest(i=i):
                 self.assertEqual(measure_rew._unwrap(phases), self.old_unwrap(phases))
         self.assertEqual(measure_rew._unwrap([0.0, 180.0, 0.0, -180.0]), [0.0, 180.0, 0.0, -180.0])
         self.assertEqual(measure_rew._unwrap([0.0, 540.0]), [0.0, 180.0])
         self.assertEqual(measure_rew._unwrap([0.0, -540.0]), [0.0, -180.0])
+        self.assertAlmostEqual(measure_rew._unwrap([13.446933034555713, 553.4469330345557])[1], -166.553066965, places=6)
+        self.assertEqual(measure_rew._unwrap([2.0 ** -37, -541980.0])[1], 180.0)
 
     def test_unusable_impulse_keeps_the_frequency_response(self):
         good = self.fetch()
         cases = [('data', v) for v in ('%%%', 'AAA=', [1], 5, True, FakeRew.floats([0.0, math.nan]),
                                        FakeRew.floats([math.inf]))]
-        cases += [('sampleRate', v) for v in self.BAD + (7999, 768001, -48000)]
-        cases += [('startTime', v) for v in self.BAD + (-3601, 3601, 10 ** 400)]
+        cases += [('sampleRate', v) for v in self.BAD + (False, 7999, 768001, -48000)]
+        cases += [('startTime', v) for v in self.BAD + (False, -3601, 3601, 10 ** 400)]
         for field, value in cases:
             with self.subTest(field=field, value=repr(value)[:20]):
                 notes = []
@@ -821,6 +835,53 @@ class RewBackend(unittest.TestCase):
             sweep(h, 'left')
         self.assertEqual(caught.exception.code, 'rew_unreachable')
         self.assertIsNone(measure.runtime(h.ctx).active)
+
+    def truncated_blocking(self, method_to_break, blocking):
+        """A sweep during which the reply to ``method_to_break`` blocking is cut off once, after REW acted on it."""
+        rew = FakeRew(blocking=blocking)
+        broken = []
+
+        def transport(method, url, body, timeout):
+            reply = rew(method, url, body, timeout)
+            if method == method_to_break and url.endswith('/application/blocking') and not broken:
+                broken.append(body)
+                raise http.client.IncompleteRead(b'tr', 2)
+            return reply
+        h = self.make(transport)
+        with self.assertRaises(OpsError) as caught:
+            sweep(h, 'left')
+        self.assertEqual(caught.exception.code, 'rew_error')
+        self.assertEqual(caught.exception.message, 'REW returned an unreadable response')
+        self.assertEqual(len(broken), 1)
+        self.assertIs(rew.blocking, blocking)
+        self.assertEqual([c for c in rew.calls if c[1].startswith('/measure/')], [])
+        self.assertIsNone(measure.runtime(h.ctx).active)
+        self.assertEqual(tools.call(h.ctx, 'room_list_measurements', {})['measurements'], [])
+        return [body for method, path, body in rew.calls if method == 'POST' and path == '/application/blocking']
+
+    def test_truncated_blocking_set_restores_the_mode(self):
+        self.assertEqual(self.truncated_blocking('POST', False), [True, False])
+        self.assertEqual(self.truncated_blocking('POST', True), [True])  # it was on before: left on
+
+    def test_truncated_blocking_get_starts_nothing(self):
+        for blocking in (False, True):
+            with self.subTest(blocking=blocking):
+                self.assertEqual(self.truncated_blocking('GET', blocking), [])
+
+    def test_other_blocking_read_failures_still_measure(self):
+        for error in (OSError('refused'), OpsError('rew_error', 'REW returned invalid JSON'), None):
+            rew = FakeRew()
+
+            def transport(method, url, body, timeout, rew=rew, error=error):
+                if method == 'GET' and url.endswith('/application/blocking'):
+                    if error is None:
+                        return 500, None
+                    raise error
+                return rew(method, url, body, timeout)
+            with self.subTest(error=repr(error)):
+                result = sweep(self.make(transport), 'left')
+                self.assertEqual(sum('blocking mode could not be read' in n for n in result['notes']), 1)
+                self.assertEqual(sum(b == {'command': 'Measure'} for _m, _p, b in rew.calls), 1)
 
     def test_non_finite_axis_stores_nothing(self):
         rew = FakeRew()

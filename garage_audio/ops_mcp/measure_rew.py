@@ -73,6 +73,7 @@ POLL_S = 0.1
 RESULT_WAIT_S = 5.0     # after the blocking call returns: how long to look for the new measurement
 CANCEL_JOIN_S = 2.0     # after cancel: how long to wait for the worker before returning anyway
 
+UNREADABLE = 'REW returned an unreadable response'
 IMPULSE_NOTE = "REW's impulse response was unusable, so no arrival time or impulse file is stored."
 
 
@@ -143,7 +144,7 @@ class RewClient:
             raise OpsError('rew_unreachable', 'the REW API is not reachable at measurement.rew.url (is REW running '
                            'with the API enabled?)') from None
         except (http.client.HTTPException, RecursionError):  # truncated or malformed HTTP, absurdly nested JSON
-            raise OpsError('rew_error', 'REW returned an unreadable response') from None
+            raise OpsError('rew_error', UNREADABLE) from None
         if not 200 <= int(status) < 300:
             raise OpsError('rew_error', f'REW API {method} {path} answered HTTP {status}', http_status=status)
         return value
@@ -214,20 +215,29 @@ def _phases(text, count):
 
 
 def _unwrap(phases):
-    """Remove whole turns so that no step exceeds 180 degrees; a step of exactly +-180 is kept."""
+    """Remove whole turns so that no step exceeds 180 degrees; a step of exactly +-180 is kept.
+
+    Expects phases within +-MAX_PHASE_DEG (see _phases)."""
     out, offset, prev = [], 0.0, None
     for p in phases:
         if prev is not None:
             step = p + offset - prev
-            if abs(step) > 180:
-                # remainder() is exact, so no rounding can miscount the turns. Half a turn keeps the step's sign.
-                rest = math.remainder(step, 360)
-                if abs(rest) == 180:
-                    rest = math.copysign(180, step)
-                offset -= 360 * round((step - rest) / 360)
+            if abs(step) > 540:
+                # Take off all whole turns but one, which leaves 360..720 degrees: too few to pass the answer.
+                offset -= math.copysign(360 * (int(abs(step) / 360) - 1), step)
+            # At most a few rounds. The rounded sum decides, so steps next to half a turn depend on its rounding.
+            while p + offset - prev > 180:
+                offset -= 360
+            while p + offset - prev < -180:
+                offset += 360
         prev = p + offset
         out.append(prev)
     return out
+
+
+def _or_default(value, default):
+    """``default`` for a missing, null or zero field; anything else (false too) is left for _number to judge."""
+    return default if value is None or (value == 0 and not isinstance(value, bool)) else value
 
 
 def _impulse(ir):
@@ -235,8 +245,8 @@ def _impulse(ir):
     samples = decode_floats(ir['data'])
     if not samples:
         raise OpsError('rew_error', 'REW impulse response is empty')
-    rate = int(_number(ir.get('sampleRate') or 48000, 'sampleRate', 8000, 768000))
-    start = _number(ir.get('startTime') or 0.0, 'startTime', -3600, 3600)
+    rate = int(_number(_or_default(ir.get('sampleRate'), 48000), 'sampleRate', 8000, 768000))
+    start = _number(_or_default(ir.get('startTime'), 0.0), 'startTime', -3600, 3600)
     peak = max(range(len(samples)), key=lambda i: abs(samples[i]))
     first = max(0, peak - int(0.05 * rate))
     return round((start + peak / rate) * 1000.0, 3), {
@@ -272,10 +282,13 @@ class RewBackend:
         return 1
 
     def _blocking(self):
-        """REW's current blocking mode (None if it cannot be read)."""
+        """REW's current blocking mode (None if it cannot be read). A broken reply is raised: nothing has
+        changed in REW yet, and the mode could not be restored after a sweep."""
         try:
             value = self.client.call('blocking_get')
-        except OpsError:
+        except OpsError as error:
+            if error.code == 'rew_error' and error.message == UNREADABLE:
+                raise
             return None
         if isinstance(value, dict):  # tolerate {"blocking": bool} as well as a bare bool
             value = value.get('blocking', value.get('value'))
@@ -287,8 +300,8 @@ class RewBackend:
         previous = self._blocking()
         if previous is None:
             self.notes.append("REW's blocking mode could not be read; it is left enabled after the measurement.")
-        self.client.call('blocking_set', True)
         try:
+            self.client.call('blocking_set', True)  # inside: it may take effect even when its reply is lost
             self.client.call('level', {'value': round(level_dbfs, 2), 'unit': 'dBFS'})
             length = 1 << max(16, min(22, int(math.log2(max(1.0, seconds * rate)))))
             self.client.call('sweep_config', {p['field.sweep_start']: f1, p['field.sweep_end']: f2,
