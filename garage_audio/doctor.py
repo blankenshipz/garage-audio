@@ -47,6 +47,7 @@ RUNTIME_MODULES = {'PyYAML': 'yaml', 'Pillow': 'PIL', 'mcp': 'mcp', 'PyJWT': 'jw
 
 INSTALL_DOC = 'docs/operations/install.md'
 PORTING_DOC = 'docs/operations/porting.md'
+PROFILES_DOC = 'docs/hardware-profiles.md'
 TROUBLESHOOTING_DOC = 'docs/guides/troubleshooting.md'
 OPS_DOC = 'docs/ops-mcp.md'
 AS_ROOT = 'sudo "$(command -v garage-audio)" doctor'
@@ -328,6 +329,36 @@ def usb_dacs(cards):
     return [card for card in cards or () if card['usb'] and card['playback']]
 
 
+def _hide_serial(host, policy):
+    """Keep the serial a validated policy names out of all output. A USB port path is not private,
+    and masking a value that short would damage unrelated text."""
+    kind, value = host_config.identity_binding(policy['identity'])
+    if kind == 'serial' and len(value) >= 4:
+        host.sensitive.add(value)
+
+
+def installed_policy(host):
+    """The installed device policy, or None when it is missing, unreadable or invalid. Never raises:
+    check_device_policy reports what is wrong with it."""
+    try:
+        text, _ = host.read(host.path(audio_device.HOST_POLICY), MAX_POLICY_BYTES)
+        policy = audio_device.validate_policy(host_config.strict_json(text))
+        _hide_serial(host, policy)
+        return policy
+    except Exception:  # noqa: BLE001 - see above
+        return None
+
+
+def shipped_profile(card):
+    """The shipped profile for this model of interface, or None. Generic fallbacks do not count."""
+    vendor, _, product = (card['usb_id'] or '').partition(':')
+    try:
+        profile = hardware_profile.match_profile(vendor=vendor, product=product, alsa_card=card['id'])
+    except Exception:  # noqa: BLE001 - unusable profile files mean that none matches
+        return None
+    return None if profile.status == 'generic' else profile
+
+
 def check_audio_devices(host, options):
     cards = sound_cards(host)
     if cards is None:
@@ -343,14 +374,28 @@ def check_audio_devices(host, options):
                       'and other capture-only devices do not count.',
                       'Connect and power on the USB audio interface, then check that it appears in: '
                       'cat /proc/asound/cards', cards=cards)
-    model = f"{audio_device.MODEL['vendor']}:{audio_device.MODEL['product']}"
     names = ', '.join(card['id'] or f"card {card['card']}" for card in dacs)
-    if not any(card['usb_id'] == model and card['id'] == audio_device.MODEL['alsa_card'] for card in dacs):
-        return result('audio-devices', WARN, f'USB DAC attached ({names}), but not the supported model',
-                      f"This release only drives USB {model} with ALSA card id {audio_device.MODEL['alsa_card']}.",
-                      'Attach the supported interface, or follow "To use a different interface" in the porting guide.',
-                      PORTING_DOC, cards=cards)
-    return result('audio-devices', PASS, f'USB DAC attached ({names})', cards=cards)
+    policy = installed_policy(host)
+    if policy is not None:
+        wanted = policy['identity']
+        model = f"{wanted['vendor']}:{wanted['product']}"
+        if any(card['usb_id'] == model and card['id'] == wanted['alsa_card'] for card in dacs):
+            return result('audio-devices', PASS, f'USB DAC attached ({names}), as the device policy names it',
+                          cards=cards, policy_match=True, profile=policy.get('profile_id'))
+        return result('audio-devices', WARN,
+                      f'the attached interface is not the one the device policy names (attached: {names})',
+                      'The audio service only opens the interface in the device policy, so nothing can play.',
+                      'Attach the interface the device policy names, or repeat the device bootstrap (step 5 of the '
+                      'install guide) for this one.', cards=cards, policy_match=False, profile=None)
+    profile = next(filter(None, map(shipped_profile, dacs)), None)
+    if profile is not None:
+        return result('audio-devices', PASS, f'USB DAC attached ({names}), profile {profile.id} ({profile.status})',
+                      cards=cards, policy_match=None, profile=profile.id)
+    return result('audio-devices', WARN, f'USB DAC attached ({names}), but no shipped profile matches',
+                  'Its format, channels and outputs are not known in advance. It can still be used through a generic '
+                  'profile and a version 2 device policy.',
+                  'Follow docs/hardware-profiles.md to choose a generic profile, then do the device bootstrap (step 5 '
+                  'of the install guide).', PROFILES_DOC, cards=cards, policy_match=None, profile=None)
 
 
 def check_pipewire(host, options):
@@ -423,14 +468,6 @@ def check_boot_config(host, options):
     form = 'local image ID' if config['carrier_image'].startswith('sha256:') else 'registry digest'
     note = '; owner and mode not checked for a file outside the installed location' if explicit else ''
     return result('boot-config', PASS, f'valid, carrier_image pinned by {form}{note}', docs=docs, state=state)
-
-
-def _hide_serial(host, policy):
-    """Keep the serial a validated policy names out of all output. A USB port path is not private,
-    and masking a value that short would damage unrelated text."""
-    kind, value = host_config.identity_binding(policy['identity'])
-    if kind == 'serial' and len(value) >= 4:
-        host.sensitive.add(value)
 
 
 def check_device_policy(host, options):
