@@ -28,17 +28,6 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
-### Fixed: agent conversations that a provider refused after a bad tool call
-
-- Every tool call of the on-platform agent now gets exactly one result, also when the model sends an
-  unusable tool name or id, when a tool returns something unreadable, or when the run fails midway.
-  Before, such a conversation could stay unusable: the provider refused each later message.
-- Conversations that were already damaged work again. The request to the provider is repaired: an
-  interrupted call is reported as failed with an unknown outcome, a result without a call is left
-  out, and unusable names, ids and arguments are replaced. The stored conversation is not changed,
-  and the request for an undamaged one is the same as before.
-- Tested with scripted models and fakes only, not with a real provider.
-
 ### Added: specific stop reasons and a stricter worker guard
 
 - `reason` in `audio.status` now says why playback stopped. `playback_cap_reached`,
@@ -289,6 +278,17 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   `--logs`; credentials in URLs, common token formats and e-mail addresses are masked in them.
 - None of these commands controls a service, contacts Docker or the network, or makes sound.
   Tested with synthetic data only.
+
+### Fixed: agent conversations survive malformed tool calls
+
+- Every tool call of the on-platform agent now gets exactly one result, also when the model sends an
+  unusable tool name or id, when a tool returns something unreadable, or when the run fails midway.
+  Before, such a conversation could stay unusable: the provider refused each later message.
+- Conversations that were already damaged work again. The request to the provider is repaired: an
+  interrupted call is reported as failed with an unknown outcome, a result without a call is left
+  out, and unusable names, ids and arguments are replaced. The stored conversation is not changed,
+  and the request for an undamaged one is the same as before.
+- Tested with scripted providers only.
 
 ### Agent tools and speaker topologies
 
