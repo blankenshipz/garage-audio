@@ -453,7 +453,7 @@ server-side with `write_disabled` before its arguments are parsed.
 |---|---|---|
 | `[read-only]` | Always | Reads state. No changes |
 | `[local state only]` | Always | Writes only under `state_dir` |
-| `[WRITE]` | `allow_write` | Restart the owner unit, pause or stop players, apply or revert a correction, DSP changes within limits, save or delete DSP snapshots, save, delete, apply or revert listening scenes, guided room tuning, download a calibration file |
+| `[WRITE]` | `allow_write` | Restart the owner unit, pause or stop players, apply or revert a correction, DSP changes within limits, save or delete DSP snapshots, save, delete, apply or revert listening scenes, guided room tuning, import or roll back a profile bundle, download a calibration file |
 | `[PLAYBACK]` | `allow_write` **and** `allow_playback` | Start or resume playback, player volume, mute and grouping |
 | `[MEASURE]` | `allow_write` **and** `allow_measure` | Play measurement signals and speaker-identify tones |
 | `[DELEGATE]` | All three, and not `require_approval`; needs `worker.url` | Hand a request to the on-platform agent, which can do all of the above |
@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (37)**
+**Read-only (40)**
 
 | Area | Tools |
 |---|---|
@@ -493,15 +493,16 @@ Do not run it as root.
 | CamillaDSP | `dsp_get_config`, `dsp_get_filters`, `dsp_get_levels`, `dsp_list_backups` |
 | Snapshots, presets and scenes | `dsp_snapshot_list`, `dsp_preset_list`, `scene_list`, `scene_preview` |
 | Guided room tuning | `guided_tuning_status` |
+| Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
 
-**All other tiers (53)**
+**All other tiers (55)**
 
 | Tier | Needs | Tools |
 |---|---|---|
 | Local state only (11) | Nothing | `room_import_measurement`, `room_propose_peq`, `room_propose_alignment`, `room_profile_update`, `measure_import_calibration`, `measure_average`, `measure_session_start`, `measure_session_confirm_placement`, `measure_session_advance`, `measure_session_finish`, `measure_session_cancel` |
-| Write (30) | `allow_write` | `recover_audio_stack`, `diagnostics_remediate`, `ma_stop_playback`, `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_set_crossover`, `dsp_snapshot_save`, `dsp_snapshot_restore`, `dsp_snapshot_delete`, `dsp_preset_apply`, `dsp_ab_compare`, `dsp_restore_backup`, `room_apply_correction`, `room_confirm_correction`, `room_revert_correction`, `measure_calibration_fetch`, `scene_save`, `scene_delete`, `scene_apply`, `scene_revert`, `guided_tuning_start`, `guided_tuning_next`, `guided_tuning_ab`, `guided_tuning_commit`, `guided_tuning_rollback`, `guided_tuning_cancel` |
+| Write (32) | `allow_write` | `recover_audio_stack`, `diagnostics_remediate`, `ma_stop_playback`, `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_set_crossover`, `dsp_snapshot_save`, `dsp_snapshot_restore`, `dsp_snapshot_delete`, `dsp_preset_apply`, `dsp_ab_compare`, `dsp_restore_backup`, `room_apply_correction`, `room_confirm_correction`, `room_revert_correction`, `measure_calibration_fetch`, `scene_save`, `scene_delete`, `scene_apply`, `scene_revert`, `guided_tuning_start`, `guided_tuning_next`, `guided_tuning_ab`, `guided_tuning_commit`, `guided_tuning_rollback`, `guided_tuning_cancel`, `bundle_import`, `bundle_rollback` |
 | Playback (6) | `allow_write` and `allow_playback` | `ma_play_media`, `ma_player_command`, `ma_set_volume`, `ma_set_mute`, `ma_group_players`, `ma_ungroup_player` |
 | Measure (4) | `allow_write` and `allow_measure` | `measure_noise_check`, `measure_level_check`, `measure_sweep`, `dsp_identify_speaker` |
 | Agent (1) | All three switches, not `require_approval`, and `worker.url` | `agent_ask` |
@@ -535,6 +536,7 @@ Which DSP tools apply depends on the mode:
 | Crossover, snapshots, presets, A/B, speaker identify | The nine tools under [DSP tools in worker mode](#dsp-tools-in-worker-mode) | Refused (`worker_not_configured`) |
 | Listening scenes | All six [scene tools](#listening-scenes) | `scene_list`, `scene_save` and `scene_delete`; the other three are refused (`worker_not_configured`) |
 | Guided room tuning | The seven [guided tools](#guided-room-tuning), offline | The same |
+| Profile bundles | The five [bundle tools](#profile-bundles), on this server's own records | The same |
 | Keep (only with `require_approval`; otherwise a change just stays) | `room_confirm_correction` | `dsp_confirm_change` |
 | Undo | `room_revert_correction` | `dsp_restore_backup` |
 | Refused in this mode | `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_restore_backup` (`not_available_worker_mode`) | `room_confirm_correction`, `room_revert_correction` |
@@ -622,6 +624,31 @@ profiles are in `guided-tuning` below `state_dir`, apart from the sessions of `g
 A measurement level above −12 dBFS, an identify level above −20 dBFS, a boost, a tweeter high-pass below
 the floor, or a candidate without the limiter is refused, and nothing is recorded. The Garage Audio MCP
 server and the on-platform agent do not have these tools.
+
+#### Profile bundles
+
+A [profile bundle](../profile-bundles.md) is one portable JSON document with listening scenes, DSP snapshots,
+room profiles and guided-tuning profiles. These tools read and write **stored records only**: they play
+nothing, contact nothing and do not change the live sound.
+
+| Tools | Needs | Key arguments | Effect |
+|---|---|---|---|
+| `bundle_export` | Nothing | optional name for the bundle | Returns the bundle, without host-specific values. Writes nothing |
+| `bundle_validate` | Nothing | `bundle` | Checks format, checksum and limits. An invalid bundle is a normal result: `valid` is false and `errors` says why |
+| `bundle_diff` | Nothing | `bundle`, optional `mode`: `merge` (default) or `replace` | Dry run of `bundle_import`. Writes nothing |
+| `bundle_import` | `allow_write` | `bundle`, optional `mode` | Saves the previous files, then stores the records. `replace` also deletes the records the bundle does not have. Returns a backup id |
+| `bundle_rollback` | `allow_write` | The backup id | Puts the previous files back. Can itself be undone with the undo id it returns |
+
+The records are those in this server's `state_dir`, in both modes. That has limits:
+
+* In worker mode the dashboard keeps its own scenes, snapshots and room profiles, which these tools do not
+  reach. Use `garage-audio bundle` with the dashboard's state directory for them.
+* Of the other ops tools, only the scene tools in legacy mode use these records. `guided_tuning_commit`
+  saves its profiles in another directory, so they are not exported.
+
+A bundle with a boost, a weakened limiter or protection, a value outside a limit, or a host-specific value is
+refused as a whole. Over HTTP a request has at most 1 MiB, so import a larger bundle with the command line.
+The Garage Audio MCP server and the on-platform agent do not have these tools.
 
 Things worth knowing before you rely on a tool:
 

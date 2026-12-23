@@ -31,8 +31,8 @@ from typing import Callable
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
-from . import (approval, diagnostics, discovery, dsp, guided_tuning, health, measure, measure_cal, measure_session, music,
-               recovery, room, room_model, scenes, worker_dsp)
+from . import (approval, bundles, diagnostics, discovery, dsp, guided_tuning, health, measure, measure_cal,
+               measure_session, music, recovery, room, room_model, scenes, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -156,6 +156,11 @@ TUNING_PROFILE = {'type': 'string', 'pattern': '^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$
                   'description': 'Name for the saved profile: letters, digits, "-" and "_".'}
 TUNING_NOTE = (' Offline: plays nothing, contacts nothing and does not change the live sound; writes only the private '
                'state of this server.')
+BUNDLE = {'type': 'object', 'description': 'The whole bundle document, unchanged: "bundle" from a bundle_export result.'}
+BUNDLE_MODE = {'type': 'string', 'enum': list(bundles.MODES), 'description': 'merge (default) adds and updates; replace '
+               'also deletes the stored records that the bundle does not have.'}
+BUNDLE_NOTE = (' Only records in the state directory of this server: plays nothing, contacts nothing and does not '
+               'change the live sound. In worker mode the scenes and snapshots of the dashboard are not among them.')
 ASK, ANALYZE, REMEDIATE = (REGISTRY.get(name) for name in ('agent_ask', 'diagnostics_analyze', 'diagnostics_remediate'))
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
@@ -556,7 +561,27 @@ TOOLS = [
          'as a profile.' + TUNING_NOTE, obj(), guided_tuning.rollback),
     Tool('guided_tuning_cancel', WRITE, 'Cancel the guided room-tuning session in any phase, with its baseline '
          'selected.' + TUNING_NOTE, obj(), guided_tuning.cancel),
-    # 11 Delegation -------------------------------------------------------------------
+    # 11 Profile bundles --------------------------------------------------------------
+    Tool('bundle_export', READ, 'Collect the stored listening scenes, DSP snapshots, room profiles and tuning profiles '
+         'as one portable bundle without host-specific values. removed and omitted list what was left out. Profiles '
+         'saved by guided_tuning_commit are kept elsewhere and not included. Writes nothing.' + BUNDLE_NOTE,
+         obj({'bundle_name': {'type': 'string', 'minLength': 1, 'maxLength': bundles.MAX_NAME,
+                              'description': 'Name inside the bundle, without host-specific values.'}}),
+         bundles.export_bundle),
+    Tool('bundle_validate', READ, 'Check a bundle: format, checksum, safety limits and host-specific values. An invalid '
+         'one is a normal result with valid false and the errors. Reads and writes no stored record.',
+         obj({'bundle': BUNDLE}, ['bundle']), bundles.validate_bundle),
+    Tool('bundle_diff', READ, 'Dry run of bundle_import: what is added, updated, unchanged or deleted, per section. '
+         'Writes nothing.' + BUNDLE_NOTE, obj({'bundle': BUNDLE, 'mode': BUNDLE_MODE}, ['bundle']), bundles.diff_bundle),
+    Tool('bundle_import', WRITE, 'Store the records of a bundle after saving the previous files. backup_id in the '
+         'result undoes it with bundle_rollback. A bundle that breaks one safety limit is refused as a whole. Run bundle_diff '
+         'first.' + BUNDLE_NOTE, obj({'bundle': BUNDLE, 'mode': BUNDLE_MODE}, ['bundle']), bundles.import_bundle),
+    Tool('bundle_rollback', WRITE, 'Put back the files that a bundle_import changed. Later changes to those files are '
+         'lost; undo_backup_id in the result brings them back.' + BUNDLE_NOTE,
+         obj({'backup_id': {'type': 'string', 'minLength': 1, 'maxLength': 64,
+                            'description': 'backup_id from bundle_import, or undo_backup_id from bundle_rollback.'}},
+             ['backup_id']), bundles.rollback_bundle),
+    # 12 Delegation -------------------------------------------------------------------
     Tool(ASK.name, DELEGATE, ASK.full_description, ASK.input_schema, agent_ask),
 ]
 BY_NAME = {tool.name: tool for tool in TOOLS}
