@@ -1,14 +1,18 @@
 """Target curves for the PEQ fit. All curves are SYNTHETIC; standard library only."""
 import copy
+import hashlib
+import importlib.util
+import json
 import math
 from pathlib import Path
 import statistics
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from acoustic_fixtures import GRID, room
-from garage_audio import target_curve
+from acoustic_fixtures import GRID, RATE, room
+from garage_audio import measurement, target_curve
 
 TARGET = {'low_hz': 40.0, 'high_hz': 640.0, 'tilt_db': -6.0}  # Four octaves.
 
@@ -160,6 +164,197 @@ class Fixture(unittest.TestCase):
         points = room(tilt_db_per_octave=-6/math.log2(50))['channels']['left']['points']
         for point in target_curve.residual(points, target):
             self.assertAlmostEqual(point['db'], 0, delta=1e-9)
+
+
+# (room, SHA-256 of the proposal as sorted JSON), computed at f447fc4, before propose() knew targets.
+PINNED = {
+    'modes': ({'modes': [(60, 6, .2), (150, 8, .3)]},
+              '10da2be6391c5d4f1b2a8b2d5ce520023c35e0789d0400c9df6a31e5bfc54986'),
+    'tilt': ({'modes': [(90, 7, .25)], 'tilt_db_per_octave': -1.5, 'rolloff_hz': 35, 'seed': 2},
+             'af60d0bbdb4ec1028cae487c035cd5e33a76df6d0dddeb48fdf076e0dfcc89c0'),
+    'null': ({'modes': [(55, 9, .25)], 'nulls': [(110, -12, .1)], 'positions': 4, 'seed': 3, 'channel': 'sub'},
+             'efcd2e761abc1448d2430fcd6aa069aea892b6b37c8b23b38595fba84808f923')}
+
+
+def digest(proposal):
+    return hashlib.sha256(json.dumps(proposal, sort_keys=True).encode()).hexdigest()
+
+
+def target(low, high, tilt):
+    return {'low_hz': low, 'high_hz': high, 'tilt_db': tilt}
+
+
+def fit(analysis, wanted=None):
+    (result,) = measurement.propose(analysis, RATE, wanted)['channels'].values()
+    return result
+
+
+def octaves(first, second):
+    return abs(math.log2(first/second))
+
+
+class DefaultFit(unittest.TestCase):
+    def test_output_without_a_target_is_pinned(self):
+        for name, (shape, expected) in PINNED.items():
+            with self.subTest(name):
+                analysis = room(**shape)
+                proposal = measurement.propose(analysis, RATE)
+                self.assertEqual(digest(proposal), expected)
+                self.assertEqual(digest(measurement.propose(analysis, RATE, target_curve.FLAT)), expected)
+                for channel in proposal['channels'].values(): self.assertNotIn('target', channel['target_fit'])
+
+
+class TargetFit(unittest.TestCase):
+    def test_mode_is_cut_under_a_tilted_target(self):
+        analysis = room([(60, 6, .2)])
+        before = copy.deepcopy(analysis)
+        wanted = target(20, 1000, -3)
+        result = fit(analysis, wanted)
+        self.assertEqual(analysis, before)
+        self.assertTrue(any(octaves(eq['freq'], 60) < 1/12 and eq['gain'] < -1 for eq in result['peq']), result['peq'])
+        self.assertLess(result['target_fit']['after']['aggregate_rms_db'],
+                        result['target_fit']['before']['aggregate_rms_db'])
+
+    def test_result_shape_and_prediction_of_the_original_curve(self):
+        analysis = room([(60, 6, .2)])
+        plain, result = measurement.propose(analysis, RATE), measurement.propose(analysis, RATE, target(40, 640, -3))
+        self.assertEqual(set(result), set(plain))
+        old, new = plain['channels']['left'], result['channels']['left']
+        self.assertEqual(set(new), set(old))
+        self.assertEqual(set(new['target_fit']), set(old['target_fit']) | {'target'})
+        self.assertEqual(new['target_fit']['target'], target(40, 640, -3))
+        self.assertEqual(new['target_fit']['target_db'], 0)
+        points = analysis['channels']['left']['points']
+        self.assertEqual(len(new['predicted_normalized_points']), len(points))  # Not cut to the band.
+        for point, predicted in zip(points, new['predicted_normalized_points']):
+            self.assertAlmostEqual(predicted['db'], point['db']+measurement.peq_db(
+                new['peq'], point['frequency_hz'], RATE), delta=1e-9)
+
+    def test_curve_on_the_target_is_left_alone(self):
+        analysis = room(tilt_db_per_octave=-6/math.log2(50))
+        self.assertEqual(fit(analysis, target(20, 1000, -6))['peq'], [])
+        # A bare slope has no local peak, so it gets no filter under flat either. This room follows the
+        # tilt within 2 dB, the threshold for a cut; its bump exceeds that only on top of the slope.
+        analysis = room([(60, 1.9, .2)], tilt_db_per_octave=-6/math.log2(50), variation=0)
+        self.assertTrue(fit(analysis)['peq'])
+        self.assertTrue(fit(analysis, target(20, 1000, 0))['peq'])
+        self.assertEqual(fit(analysis, target(20, 1000, -6))['peq'], [])
+
+    def test_mode_outside_the_band_is_ignored(self):
+        analysis = room([(50, 8, .2)])
+        self.assertTrue(any(octaves(eq['freq'], 50) < 1/12 for eq in fit(analysis)['peq']))
+        self.assertEqual(fit(analysis, target(80, 200, 0))['peq'], [])
+        both = fit(room([(50, 8, .2), (120, 7, .2)]), target(80, 200, 0))['peq']
+        self.assertTrue(both)
+        self.assertTrue(all(80 <= eq['freq'] <= 200 for eq in both), both)
+
+    def test_metrics_use_only_the_band(self):
+        wanted = target(80, 200, 0)
+        quiet, loud = (fit(room(modes, variation=0), wanted)['target_fit']['before']
+                       for modes in ([(120, 7, .2)], [(120, 7, .2), (30, 12, .1)]))
+        self.assertAlmostEqual(quiet['aggregate_rms_db'], loud['aggregate_rms_db'], delta=1e-6)
+        for one, other in zip(quiet['positions'], loud['positions']):
+            for key in ('grid_rms_db', 'import_rms_db'): self.assertAlmostEqual(one[key], other[key], delta=1e-6)
+
+    def test_bad_targets_raise(self):
+        left, sub = room([(60, 6, .2)]), room([(60, 6, .2)], channel='sub')
+        for analysis, wanted in ((left, target(80, 150, 0)), (left, target(600, 5000, 0)), (sub, target(200, 1000, 0)),
+                                 (left, target(200, 80, 0)), (left, {}), (left, {**TARGET, 'gain': 3})):
+            with self.subTest(wanted=wanted), self.assertRaises(ValueError):
+                measurement.propose(analysis, RATE, wanted)
+
+    def test_band_without_an_imported_point_raises(self):
+        analysis = room([(60, 6, .2)])
+        position = analysis['channels']['left']['position_curves'][1]
+        position['import_points'] = [p for p in position['import_points'] if not 80 <= p['frequency_hz'] <= 200]
+        with self.assertRaisesRegex(ValueError, 'imported point'):
+            measurement.propose(analysis, RATE, target(80, 200, 0))
+
+    def test_every_filter_is_a_bounded_cut_inside_the_band(self):
+        rooms = [{'modes': [(45, 9, .2), (90, 7, .15), (180, 8, .2), (360, 6, .2), (700, 7, .2)]},
+                 {'modes': [(60, 14, .3), (130, 10, .3)], 'nulls': [(85, -12, .1)], 'seed': 4},
+                 {'modes': [(41, 8, .2), (630, 8, .2)], 'tilt_db_per_octave': -1, 'seed': 5},
+                 {'modes': [(70, 8, .25)], 'tilt_db_per_octave': 1.5, 'rolloff_hz': 40, 'seed': 6},
+                 {'modes': [(50, 9, .25), (110, 8, .2), (280, 9, .2)], 'channel': 'sub', 'seed': 7},
+                 {'modes': [(100, 9, .25)], 'positions': 1, 'seed': 8}]
+        targets = [target(*band, tilt) for band in ((20, 20000), (40, 640), (80, 200), (43, 260))
+                   for tilt in (-12, -3, 0, 6, 12)]
+        filters = 0
+        for shape in rooms:
+            analysis = room(**shape)
+            limit = measurement.channel_freq_max(shape.get('channel', 'left'))
+            for wanted in targets:
+                with self.subTest(shape=shape, target=wanted):
+                    result = fit(analysis, wanted)
+                    self.assertLessEqual(len(result['peq']), 4)
+                    for eq in result['peq']:
+                        self.assertTrue(-6 <= eq['gain'] <= 0, eq)
+                        self.assertTrue(wanted['low_hz'] <= eq['freq'] <= min(limit, wanted['high_hz']), eq)
+                    self.assertLessEqual(result['maximum_electrical_db'], -5.99)
+                    before, after = result['target_fit']['before'], result['target_fit']['after']
+                    if result['peq']: self.assertTrue(measurement.fit_nonworsening(before, after))
+                    else: self.assertEqual(before, after)
+                    filters += len(result['peq'])
+        self.assertGreater(filters, len(targets))  # The loop above did check filters.
+
+
+@unittest.skipUnless(importlib.util.find_spec('jsonschema'), 'jsonschema not installed')
+class Operation(unittest.TestCase):
+    """calibration.propose with target_curve; no broker call and no sound."""
+    def setUp(self):
+        from garage_audio.application import Application
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+
+        def forbidden(_): raise AssertionError('offline workflow must never call DSP')
+        self.app = Application(temporary.name, forbidden)
+        self.id = self.op('calibration.plan', name='synthetic only', channels=['left'], positions=['seat'])['id']
+        text = '\n'.join(f'{hz:.8f} {70+8*math.exp(-(math.log2(hz/100)/.25)**2):.8f}' for hz in GRID)
+        self.op('measurements.import', session_id=self.id, filename='seat.txt', format='rew-response', text=text,
+                metadata={'source': 'synthetic', 'position': 'seat', 'channel': 'left', 'sample_rate': RATE,
+                          'orientation': '90', 'calibration_sha256': 'a'*64, 'calibration_applied': True,
+                          'timing_reference': 'synthetic', 'timing_quality': 'unknown'})
+        self.op('calibration.analyze', id=self.id)
+
+    def op(self, operation, **args):
+        answer = self.app.execute(operation, args)
+        self.assertTrue(answer['ok'], answer)
+        return answer['result']
+
+    def stored(self):
+        return self.app.path('sessions', self.id).read_bytes()
+
+    def test_without_the_argument_the_record_is_as_before(self):
+        analyzed = json.loads(self.stored())
+        self.op('calibration.propose', id=self.id)
+        expected = {**analyzed, 'proposal': measurement.propose(analyzed['analysis'], RATE),
+                    'state': 'proposed', 'sound_disabled': True}
+        self.assertEqual(json.loads(self.stored()), expected)
+        self.assertNotIn('target', expected['proposal']['channels']['left']['target_fit'])
+
+    def test_valid_target_is_stored(self):
+        analysis = json.loads(self.stored())['analysis']
+        self.op('calibration.propose', id=self.id, target_curve=target(40, 640, -3))
+        proposal = json.loads(self.stored())['proposal']
+        self.assertEqual(proposal, measurement.propose(analysis, RATE, target(40, 640, -3)))
+        self.assertEqual(proposal['channels']['left']['target_fit']['target'], target(40, 640, -3))
+        self.assertTrue(proposal['channels']['left']['peq'])
+
+    def test_refused_target_stores_nothing(self):
+        def refused(code, wanted):
+            before = self.stored()
+            answer = self.app.execute('calibration.propose', {'id': self.id, 'target_curve': wanted})
+            self.assertFalse(answer['ok'])
+            self.assertEqual(answer['error']['code'], code)
+            self.assertEqual(self.stored(), before)
+        for _ in range(2):  # Once without and once with an earlier proposal.
+            for wanted in (target(200, 80, 0), target(100, 100, 0), target(80, 150, 0), target(600, 5000, 0),
+                           target(40, 640, math.nan)):
+                with self.subTest(wanted=wanted): refused('target_invalid', wanted)
+            # The argument schema refuses these first, as for every other operation.
+            for wanted in (None, 'flat', {}, {**TARGET, 'gain': 3}, target(10, 640, 0), target(40, 640, 13)):
+                with self.subTest(wanted=wanted): refused('invalid_arguments', wanted)
+            self.op('calibration.propose', id=self.id)
 
 
 if __name__ == '__main__':
