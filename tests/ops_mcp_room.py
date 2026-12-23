@@ -2,8 +2,11 @@
 
 Synthetic measurements only (generated responses written in REW's text export format).
 """
+import collections
+import copy
 import importlib.util
 import json
+import random
 import unittest
 from pathlib import Path
 
@@ -684,6 +687,189 @@ class BasisAndOutcome(unittest.TestCase):
         self.assertIn('only what they left over', second['note'])
         self.assertIn(second['backup_id'], second['note'])
         self.assertFalse([n for n in h.camilla.config['filters'] if n.startswith('ops_rc_left_')])
+
+
+class DamagedRecords(unittest.TestCase):
+    """A damaged measurement or proposal is refused by name: never ``internal``, never half applied."""
+
+    MODES = (('legacy', None), ('worker', fakes.FakeWorker))
+    PEQ = {'kind': 'peq', 'channel': 'left', 'settings': {'max_boost': 0.0}, 'warnings': [],
+           'filters': [{'freq': 63.0, 'q': 4.0, 'gain': -6.0}, {'freq': 120.0, 'q': 3.0, 'gain': -2.5}]}
+    ALIGNMENT = {'kind': 'alignment', 'delay_ms': {'left': 0.0, 'sub': 4.0}, 'gain_db': {'left': 0.0, 'sub': -3.0},
+                 'warnings': []}
+
+    def harness(self, worker):
+        return fakes.Harness(self, {'allow_write': True}, worker=worker and worker())
+
+    def refused(self, h, tool, code, **args):
+        with self.assertRaises(OpsError) as caught:
+            tools.call(h.ctx, tool, args)
+        self.assertEqual(caught.exception.code, code, caught.exception.message)
+        return caught.exception
+
+    @staticmethod
+    def writes(h):
+        """Everything sent so far that could change the sound."""
+        return (h.camilla.events.count('set_config'),
+                [c for c in h.worker.calls if c.startswith('audio.config.apply')] if h.worker else [])
+
+    def test_damaged_points_are_unreadable(self):
+        good = [{'frequency_hz': f, 'db': d} for f, d in fakes.synthetic_response(peaks=[(63.0, 9.0, 0.15)])]
+        at = 7
+
+        def point(**change):
+            return good[:at] + [{**good[at], **change}] + good[at + 1:]
+        cases = {'a string point': good[:at] + ['x'] + good[at + 1:], 'a null point': good[:at] + [None] + good[at + 1:],
+                 'a list point': good[:at] + [[20.0, 80.0]] + good[at + 1:],
+                 'no frequency': good[:at] + [{'db': 80.0}] + good[at + 1:],
+                 'no level': good[:at] + [{'frequency_hz': good[at]['frequency_hz']}] + good[at + 1:],
+                 'zero frequency': point(frequency_hz=0), 'negative frequency': point(frequency_hz=-20.0),
+                 'equal frequency': point(frequency_hz=good[at - 1]['frequency_hz']),
+                 'decreasing frequency': point(frequency_hz=good[at - 2]['frequency_hz'])}
+        for label, value in (('string', '80'), ('null', None), ('boolean', True), ('NaN', float('nan')),
+                             ('Infinity', float('inf')), ('-Infinity', float('-inf')), ('huge integer', 10 ** 400)):
+            cases[f'{label} frequency'] = point(frequency_hz=value)
+            cases[f'{label} level'] = point(db=value)
+        h = self.harness(None)
+        intact = [stored(h, label='first')]
+        damaged = {label: h.ctx.history.save({'kind': 'measurement', 'channel': 'left', 'points': points})['id']
+                   for label, points in cases.items()}
+        short = {label: h.ctx.history.save({'kind': 'measurement', 'channel': 'left', 'points': points})['id']
+                 for label, points in (('none', None), ('empty', []), ('one', good[:1]), ('object', {'a': 1}))}
+        torn = h.ctx.history.save({'kind': 'measurement'})['id']
+        (h.ctx.history.directory / f'{torn}.json').write_text('{"id": ')
+        intact.append(stored(h, label='last'))
+        for label, ident in {**damaged, **short}.items():
+            for tool in ('room_compare_to_target', 'room_propose_peq'):
+                with self.subTest(case=label, tool=tool):
+                    error = self.refused(h, tool, 'unreadable', measurement_id=ident)
+                    self.assertIn(ident, error.message)
+                    if label in damaged:
+                        self.assertIn(f'point {at} ', error.message)
+                        self.assertEqual(error.details['index'], at)
+        self.assertEqual(room.proposals(h.ctx).list(), [])
+        rows = {row['id']: row for row in tools.call(h.ctx, 'room_list_measurements', {})['measurements']}
+        self.assertEqual(set(rows), {*damaged.values(), *short.values(), torn, *intact})
+        for ident in (*damaged.values(), *short.values(), torn):
+            self.assertEqual(set(rows[ident]), {'id', 'error'})
+            self.assertEqual(rows[ident]['error']['code'], 'unreadable')
+        for ident, label in zip(intact, ('first', 'last')):
+            self.assertEqual((rows[ident]['label'], rows[ident]['points'], rows[ident]['freq_range_hz']),
+                             (label, len(good), [good[0]['frequency_hz'], good[-1]['frequency_hz']]))
+
+    def test_damaged_proposals_are_refused_by_name(self):
+        def without(base, *names):
+            return {k: v for k, v in base.items() if k not in names}
+        cut = self.PEQ['filters'][0]
+        cases = [('kind', without(self.PEQ, 'kind')), ('kind', {**self.PEQ, 'kind': ['peq']}),
+                 ('kind', {**self.ALIGNMENT, 'kind': 'other'}),
+                 ('channel', without(self.PEQ, 'channel')), ('channel', {**self.PEQ, 'channel': ['left']}),
+                 ('channel', {**self.PEQ, 'channel': 'sum'}),
+                 ('filters', without(self.PEQ, 'filters')), ('filters', {**self.PEQ, 'filters': None}),
+                 ('filters', {**self.PEQ, 'filters': {'0': cut}}),
+                 ('settings', {**self.PEQ, 'settings': None}), ('settings', {**self.PEQ, 'settings': {'max_boost': '0'}}),
+                 ('warnings', {**self.PEQ, 'warnings': 'none'}), ('warnings', {**self.ALIGNMENT, 'warnings': [1]}),
+                 ('delay_ms', without(self.ALIGNMENT, 'delay_ms')), ('gain_db', without(self.ALIGNMENT, 'gain_db')),
+                 ('delay_ms', {**self.ALIGNMENT, 'delay_ms': [4.0]}), ('gain_db', {**self.ALIGNMENT, 'gain_db': None}),
+                 ('delay_ms', {**self.ALIGNMENT, 'delay_ms': {'left': True}}),
+                 ('gain_db', {**self.ALIGNMENT, 'gain_db': {'sub': float('nan')}}),
+                 ('delay_ms', {**self.ALIGNMENT, 'delay_ms': {'roof': 1.0}}),
+                 ('neither', {**self.ALIGNMENT, 'delay_ms': {}, 'gain_db': {}}), ('delay_ms', {'kind': 'alignment'})]
+        cases += [('filter 1', {**self.PEQ, 'filters': [cut, item]}) for item in (
+            None, 'x', {}, without(cut, 'q'), {**cut, 'gain': '-3'}, {**cut, 'gain': False}, {**cut, 'freq': float('inf')},
+            {**cut, 'extra': {}}, {**cut, 'type': None}, {**cut, 'type': 'Notch'})]
+        for mode, worker in self.MODES:
+            h = self.harness(worker)
+            ident = stored(h)
+            for name, record in cases:
+                saved = room.proposals(h.ctx).save({'measurement_id': ident, **record})['id']
+                for tool in ('room_preview_yaml', 'room_apply_correction'):
+                    with self.subTest(mode=mode, tool=tool, name=name, record=record):
+                        error = self.refused(h, tool, 'unreadable', proposal_id=saved)
+                        self.assertIn(name, error.message)
+                        self.assertIn(saved, error.message)
+            if worker:      # the worker path checks the sweep behind a PEQ proposal, so it needs the id
+                saved = room.proposals(h.ctx).save(self.PEQ)['id']
+                self.assertIn('measurement_id', self.refused(h, 'room_apply_correction', 'unreadable',
+                                                             proposal_id=saved).message)
+                self.assertEqual(h.worker.calls, [])
+            self.assertEqual(self.writes(h), (0, []))
+            for record in (self.PEQ, {**self.PEQ, 'filters': []}, without(self.PEQ, 'settings', 'warnings'),
+                           self.ALIGNMENT, {**self.ALIGNMENT, 'delay_ms': {}}):
+                with self.subTest(mode=mode, valid=record):
+                    saved = room.proposals(h.ctx).save({'measurement_id': ident, **record})['id']
+                    tools.call(h.ctx, 'room_preview_yaml', {'proposal_id': saved})
+                    self.assertTrue(tools.call(h.ctx, 'room_apply_correction', {'proposal_id': saved})['ok'])
+
+    def test_unusable_arrival_times_and_delays_are_refused(self):
+        h = self.harness(None)
+        timing = {'timing_source': 'loopback', 'timing_confidence': 'high', 'arrival_ms': 9.0}
+        delays = {'left': 0.0, 'sub': 0.0}
+        sub = stored(h, 'sub', timing={**timing, 'arrival_ms': 3.0}, ops_delays_ms=delays)
+        bad = (True, False, float('nan'), float('inf'), float('-inf'), 10 ** 400, '9', None)
+        cases = [('no usable arrival time', {**timing, 'arrival_ms': value}, delays) for value in bad]
+        cases += [('no usable arrival time', value, delays) for value in ('9.0', [9.0], None)]
+        cases += [('did not record the DSP delay', timing, {**delays, 'left': value}) for value in bad]
+        for text, times, active in cases:
+            with self.subTest(timing=times, delays=active):
+                ident = stored(h, timing=times, ops_delays_ms=active)
+                error = self.refused(h, 'room_propose_alignment', 'invalid_argument', measurement_ids=[ident, sub])
+                self.assertIn(text, error.message)
+        odd = stored(h, timing={**timing, 'reference_channel': ['x']}, ops_delays_ms=delays, position_id={'a': 1})
+        proposed = tools.call(h.ctx, 'room_propose_alignment', {'measurement_ids': [odd, sub]})
+        self.assertEqual(proposed['delay_ms'], {'left': 0.0, 'sub': 6.0})
+        self.assertEqual(len(proposed['timing']['notes']), 1)
+
+    def test_fuzzed_proposals_never_fail_unexpectedly(self):
+        rng = random.Random(1212)
+        junk = (None, True, False, 0, -1, 7, 1e9, 10 ** 400, float('nan'), float('inf'), '', 'left', 'peq', 'alignment',
+                [], {}, [None], [[]], ['left'], {'left': 1.0}, {'freq': 60.0}, {'a': {'b': [1]}})
+
+        def containers(value):
+            found = [value] if isinstance(value, (dict, list)) and value else []
+            for item in value.values() if isinstance(value, dict) else value if isinstance(value, list) else ():
+                found += containers(item)
+            return found
+
+        def damage(record):
+            for _ in range(rng.randint(1, 3)):
+                where = rng.choice(containers(record) or [record])
+                if not where:
+                    return
+                key = rng.choice(sorted(where) if isinstance(where, dict) else range(len(where)))
+                action = rng.choice(('delete', 'retype', 'nest'))
+                if action == 'delete':
+                    del where[key]
+                elif action == 'retype':
+                    where[key] = copy.deepcopy(rng.choice(junk))
+                else:
+                    where[key] = rng.choice(([where[key]], {'left': where[key]}, {'nested': where[key]}))
+        harnesses = [self.harness(worker) for _mode, worker in self.MODES]
+        idents = [stored(h) for h in harnesses]
+        outcomes = collections.Counter()
+        for number in range(400):
+            record = copy.deepcopy(self.PEQ if number % 2 else self.ALIGNMENT)
+            record['measurement_id'] = 'the sweep'
+            damage(record)
+            for (mode, _worker), h, ident in zip(self.MODES, harnesses, idents):
+                own = {**record, 'measurement_id': ident} if record.get('measurement_id') == 'the sweep' else record
+                saved = room.proposals(h.ctx).save(own)['id']
+                for tool in ('room_preview_yaml', 'room_apply_correction'):
+                    before = self.writes(h)
+                    with self.subTest(number=number, mode=mode, tool=tool, record=record):
+                        try:
+                            result = tools.call(h.ctx, tool, {'proposal_id': saved})
+                        except OpsError as error:
+                            self.assertNotEqual(error.code, 'internal', error.message)
+                            self.assertEqual(self.writes(h), before)
+                            outcomes[mode, tool, 'refused'] += 1
+                        else:
+                            self.assertEqual(result['proposal_id'], saved)
+                            outcomes[mode, tool, 'result'] += 1
+        for mode, _worker in self.MODES:            # the fuzz reaches both sides of every check
+            for tool in ('room_preview_yaml', 'room_apply_correction'):
+                for outcome in ('refused', 'result'):
+                    self.assertGreater(outcomes[mode, tool, outcome], 20, outcomes)
 
 
 if __name__ == '__main__':

@@ -272,11 +272,75 @@ def alignment(distances_m=None, impulse_peaks_ms=None, levels_db=None):
 
 
 # ---- tool handlers ---------------------------------------------------------------------
+def _number(value):
+    """A finite int or float; not a boolean and not an integer beyond the float range."""
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def _points(record):
-    points = record.get('points')
+    """The (frequency, dB) points of a history record, or a refusal that names the first bad one."""
+    ident, points, last = record.get('id'), record.get('points'), 0
     if not isinstance(points, list) or len(points) < 2:
-        raise OpsError('unreadable', 'measurement has no points')
+        raise OpsError('unreadable', f'measurement {ident} is damaged: it has no list of at least two points', id=ident)
+    for index, p in enumerate(points):
+        if not isinstance(p, dict):
+            why = 'is not an object'
+        elif not _number(p.get('frequency_hz')) or p['frequency_hz'] <= 0:
+            why = 'has no finite positive frequency_hz'
+        elif not _number(p.get('db')):
+            why = 'has no finite db'
+        elif p['frequency_hz'] <= last:
+            why = 'does not have a higher frequency_hz than the point before it'
+        else:
+            last = p['frequency_hz']
+            continue
+        raise OpsError('unreadable', f'measurement {ident} is damaged: point {index} {why}', id=ident, index=index)
     return [(p['frequency_hz'], p['db']) for p in points]
+
+
+def _proposal_problem(ctx, proposal):
+    """What is missing or malformed in a stored proposal, in words, or None. Ranges are checked at apply."""
+    kind, names, worker = proposal.get('kind'), CHANNELS + ROLES, ctx.config.worker_mode
+    warnings = proposal.get('warnings', [])
+    if not isinstance(warnings, list) or not all(isinstance(w, dict) for w in warnings):
+        return 'warnings is not a list of objects'
+    if kind == 'peq':
+        if proposal.get('channel') not in names:
+            return 'channel is not a speaker channel'
+        if worker and not isinstance(proposal.get('measurement_id'), str):
+            return 'measurement_id is missing'
+        settings = proposal.get('settings', {})
+        if not isinstance(settings, dict) or not _number(settings.get('max_boost', 0.0)):
+            return 'settings is not an object with a finite max_boost'
+        if not isinstance(proposal.get('filters'), list):
+            return 'filters is not a list'
+        types = audio_config.FILTER_TYPES if worker else ('Peaking',)     # legacy apply writes only Peaking
+        for index, item in enumerate(proposal['filters']):
+            if (not isinstance(item, dict) or set(item) - {'type'} != {'freq', 'q', 'gain'}
+                    or not all(_number(item[key]) for key in ('freq', 'q', 'gain'))):
+                return f'filter {index} is not an object with exactly a finite freq, q and gain'
+            if item.get('type', 'Peaking') not in types:
+                return f"filter {index} has an unknown type (allowed: {', '.join(types)})"
+        return None
+    if kind == 'alignment':
+        for field in ('delay_ms', 'gain_db'):
+            values = proposal.get(field)
+            if not isinstance(values, dict) or not all(ch in names and _number(v) for ch, v in values.items()):
+                return f'{field} is not an object with a finite number per speaker channel'
+        return None if proposal['delay_ms'] or proposal['gain_db'] else 'it has neither a delay nor a level trim'
+    return 'kind is not peq or alignment'
+
+
+def _proposal(ctx, ident):
+    """A stored proposal with every field its kind needs, or a refusal that names the damaged field."""
+    proposal = proposals(ctx).get(ident)
+    problem = _proposal_problem(ctx, proposal)
+    if problem:
+        raise OpsError('unreadable', f'room proposal {ident} is damaged: {problem}. Propose it again', id=ident)
+    return proposal
 
 
 def import_measurement(ctx, args):
@@ -301,14 +365,17 @@ def list_measurements(ctx, args):
     for ident in ctx.history.list(args.get('limit', 50)):
         try:
             rec = ctx.history.get(ident)
-        except OpsError:
+            _points(rec)
+        except OpsError as error:
+            if error.code != 'not_found':       # pruned since the listing: nothing to show
+                out.append({'id': ident, 'error': error.payload()})
             continue
-        pts = rec.get('points') or []
+        pts = rec['points']
         out.append({'id': ident, 'channel': rec.get('channel'), 'label': rec.get('label'),
                     'saved_at': rec.get('saved_at'), 'points': len(pts), 'distance_m': rec.get('distance_m'),
                     'source': rec.get('source', 'rew_import'), 'quality': rec.get('quality'),
                     'position_id': rec.get('position_id'), 'session_id': rec.get('session_id'),
-                    'freq_range_hz': [pts[0]['frequency_hz'], pts[-1]['frequency_hz']] if pts else None})
+                    'freq_range_hz': [pts[0]['frequency_hz'], pts[-1]['frequency_hz']]})
     return {'measurements': out, 'directory': str(ctx.history.directory)}
 
 
@@ -523,24 +590,26 @@ def measured_peaks(ctx, ids):
     peaks, sources, refs, positions, confidence = {}, set(), set(), set(), 'high'
     for ident in ids:
         rec = ctx.history.get(ident)
-        channel, timing = rec.get('channel'), rec.get('timing') or {}
+        channel, timing = rec.get('channel'), rec.get('timing')
+        timing = timing if isinstance(timing, dict) else {}
         if channel not in ('left', 'right', 'sub'):
             raise OpsError('invalid_argument', f'measurement {ident} is for {channel!r}; alignment needs left/right/sub')
         if channel in peaks:
             raise OpsError('invalid_argument', f'two measurements for {channel}; pass one per channel')
         arrival = timing.get('arrival_ms')
         delays = rec.get('ops_delays_ms')
-        if not isinstance(arrival, (int, float)) or timing.get('timing_source') not in ('loopback', 'acoustic_reference'):
+        if not _number(arrival) or timing.get('timing_source') not in ('loopback', 'acoustic_reference'):
             raise OpsError('invalid_argument', f'measurement {ident} has no usable arrival time (only built-in '
                            'measure_sweep results carry one)')
-        if not isinstance(delays, dict) or not isinstance(delays.get(channel), (int, float)):
+        if not isinstance(delays, dict) or not _number(delays.get(channel)):
             raise OpsError('invalid_argument', f'measurement {ident} did not record the DSP delay that was active '
                            'while measuring, so an absolute delay cannot be derived; re-measure')
         peaks[channel] = round(float(arrival) - float(delays[channel]), 3)
         sources.add(timing['timing_source'])
-        refs.add(timing.get('reference_channel') or (channel if timing['timing_source'] == 'acoustic_reference'
-                                                      else None))
-        positions.add(rec.get('position_id'))
+        # Only compared with each other, so a damaged (unhashable) value counts as one of its own.
+        refs.add(repr(timing.get('reference_channel') or (channel if timing['timing_source'] == 'acoustic_reference'
+                                                           else None)))
+        positions.add(repr(rec.get('position_id')))
         if timing.get('timing_confidence') != 'high':
             confidence = 'low'
     if len(peaks) < 2:
@@ -660,7 +729,7 @@ def _fragment(ctx, proposal):
 
 
 def preview_yaml(ctx, args):
-    proposal = proposals(ctx).get(args['proposal_id'])
+    proposal = _proposal(ctx, args['proposal_id'])
     if ctx.config.worker_mode:
         # No CamillaDSP fragment in worker mode: the worker compiles the graph from its configuration.
         change = ({'correction': {proposal['channel']: worker_filters(proposal['channel'], proposal['filters'])}}
@@ -777,7 +846,7 @@ def _trial_reply(result):
 
 
 def _apply_worker(ctx, args):
-    proposal = proposals(ctx).get(args['proposal_id'])
+    proposal = _proposal(ctx, args['proposal_id'])
     if proposal.get('kind') == 'peq':
         worker_filters(proposal['channel'], proposal['filters'])   # 1. cut-only, inside the worker limits
     warnings = proposal.get('warnings') or []
@@ -976,7 +1045,7 @@ def tuning_status(ctx, _args=None):
 def apply(ctx, args):
     if ctx.config.worker_mode:
         return _apply_worker(ctx, args)
-    proposal = proposals(ctx).get(args['proposal_id'])
+    proposal = _proposal(ctx, args['proposal_id'])
     policy, replaced = ctx.config.policy, []
     if proposal.get('kind') == 'peq':
         channel = proposal['channel']
@@ -998,7 +1067,7 @@ def apply(ctx, args):
                 dsp.ensure_in_pipeline(config, name, index)
                 names.append(name)
             return names + old
-    elif proposal.get('kind') == 'alignment':
+    else:
         delays = {ch: safety.check_delay_ms(policy, v, f'{ch} delay_ms') for ch, v in proposal['delay_ms'].items()}
         gains = {ch: safety.check_channel_gain(policy, v, f'{ch} gain_db') for ch, v in proposal['gain_db'].items()}
 
@@ -1016,8 +1085,6 @@ def apply(ctx, args):
                 dsp.ensure_in_pipeline(config, name, dsp.channel_index(ctx, ch, config))
                 names.append(name)
             return names
-    else:
-        raise OpsError('unreadable', 'unknown proposal kind')
     result = dsp.apply_config(ctx, 'room_apply_correction', f"room correction {args['proposal_id']}", mutate)
     result.update(proposal_id=args['proposal_id'], warnings=proposal.get('warnings') or [], replaced_filters=replaced)
     if replaced:
