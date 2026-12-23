@@ -43,6 +43,7 @@ TESTS = (
     'room_diagnostics.py',
     'audio_device_identity.py',
     'audio_device_policy.py',
+    'measurement_text_import.py',
     'host_config_pins.py',
     'hardware_profiles.py',
     'hardware_compat_docs.py',
