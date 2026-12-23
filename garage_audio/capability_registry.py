@@ -579,6 +579,20 @@ def _build():
               'words. Pass session_id to continue a conversation.',
               obj({'message': _text(4000), 'session_id': ID}, ('message',)),
               safety='The agent has the same tools and the same hard limits.'),
+        # ---- diagnostics: the same specs as control_schema.DIAGNOSTIC_TOOLS (tested), which cannot be imported
+        # here because it imports this module. Last, so that control_schema.extend() keeps the order.
+        system(READ, 'diagnostics_analyze', 'Find why there is no sound, in one call. Reads the device worker, DSP '
+               'configuration, Music Assistant, sound cards, measurement and recovery state, and returns the root '
+               'cause, the evidence and what to do. Use it first when the user says "no sound" or "playback is not '
+               'working".',
+               obj({'include_logs': {'type': 'boolean', 'description': 'Also look for known fault codes in recent host '
+                                     'logs. Default true; needs the host service.'}})),
+        system(CONTROL, 'diagnostics_remediate', 'Diagnose, apply only the known-safe fixes, then diagnose again. It '
+               'can unmute, abort a measurement that blocks playback, revert a broken configuration trial and request '
+               'one stack recovery. Returns before, after and every action taken or skipped.',
+               obj({'dry_run': {'type': 'boolean', 'description': 'Only report what would be done. Default false.'}}),
+               safety='Never sets a volume, starts playback, edits EQ or changes a limit. A recovery may restart the '
+               'stack, only while nothing plays.'),
     ]
 
 
