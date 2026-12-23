@@ -932,6 +932,132 @@ class FetchDeadline(NoSockets):
 
 
 # ---- serial evidence: one component, one contiguous run ------------------------------------------
+class MalformedLinks(NoSockets):
+    """Malformed URLs from the site or the caller are refused with the manual steps, never an internal error."""
+    MALFORMED = ('https://[', 'https://[name]/x', 'https://[::1/0000000.txt')
+    URL_ON = UrlProviderTests.URL_ON
+    GOOD = '/dl/0000000_90deg.txt'
+    GOOD_URL = 'https://cal.example.com/f_90deg.txt'
+
+    def failed(self, code, h, requests, **args):
+        error = self.refused(code, self.fetch, h, **args)
+        self.assertTrue(error.details['manual_steps'])
+        self.assertEqual(len(error.details['requests']), requests)
+        return error
+
+    def page_site(self, *links, kind='<a href="{}">file</a>'):
+        body = ''.join(kind.format(link) for link in links)
+        site = FakeSite().minidsp(html(f'<html><body>{body}</body></html>'))
+        return site.route('GET', site_mod.HOST, self.GOOD, text_file(cal_text(header=False)))
+
+    def url_harness(self):
+        site = FakeSite().route('GET', 'cal.example.com', '/f_90deg.txt', text_file(cal_text()))
+        return self.harness(self.URL_ON, site=site), site
+
+    def test_malformed_redirect(self):
+        for location in self.MALFORMED:
+            with self.subTest(location=location):
+                site = FakeSite().minidsp((302, [('Location', location)], b''))
+                self.failed('url_refused', self.harness(site=site), 2)
+                self.assertEqual(len(site.calls), 2)
+
+    def test_malformed_form_action(self):
+        for action in self.MALFORMED:
+            with self.subTest(action=action):
+                page = site_mod.product_page().replace(b'action="#', f'action="{action}#'.encode())
+                site = FakeSite().minidsp(html(''), page=page)
+                error = self.failed('provider_changed', self.harness(site=site), 1)
+                self.assertIn('unverified', error.details['verification'])
+                self.assertEqual([c['method'] for c in site.calls], ['GET'])
+
+    def test_malformed_page_links_are_counted(self):
+        bad = self.MALFORMED + ('https://www.minidsp.com:port/0000000.txt',)
+        for kind in ('<a href="{}">file</a>', '<iframe src="{}"></iframe>', '<script>location.href = "{}";</script>'):
+            for link in bad:
+                with self.subTest(kind=kind, link=link):
+                    site = self.page_site(link, kind=kind)
+                    error = self.failed('calibration_unparseable', self.harness(site=site), 2)
+                    self.assertEqual(error.details['ignored_offsite_links'], 1)
+        error = self.failed('calibration_unparseable', self.harness(site=self.page_site(*bad)), 2)
+        self.assertEqual(error.details['ignored_offsite_links'], len(bad))
+
+    def test_malformed_link_does_not_discard_a_good_one(self):
+        for bad in self.MALFORMED:
+            for links in ((bad, self.GOOD), (self.GOOD, bad)):
+                with self.subTest(links=links):
+                    site = self.page_site(*links)
+                    out = self.fetch(self.harness(site=site))
+                    self.assertEqual(list(out['activated']), ['90'])
+                    self.assertEqual([c['path'] for c in site.calls[2:]], [self.GOOD])
+
+    def test_links_are_requested_percent_encoded(self):
+        cases = {'/dl/0000000 0deg.txt': ('/dl/0000000%200deg.txt', '0'),
+                 '/dl/mic 0000000_90deg.txt': ('/dl/mic%200000000_90deg.txt', '90'),
+                 '/dl/mic%200000000_90deg.txt': ('/dl/mic%200000000_90deg.txt', '90'),  # not encoded twice
+                 '/dl/m\u00e9t 0000000_90deg.txt': ('/dl/m%C3%A9t%200000000_90deg.txt', '90'),
+                 '/dl/0000000_90deg.txt?a=b c&amp;d=%20#e f': ('/dl/0000000_90deg.txt?a=b%20c&d=%20', '90'),
+                 # U+0410 is %D0%90: the encoded '90' is not an orientation marker
+                 '/dl/0000000_\u0410.txt': ('/dl/0000000_%D0%90.txt', None)}
+        for link, (sent, orientation) in cases.items():
+            with self.subTest(link=link):
+                site = self.page_site(link)
+                # No SERNO header: the serial in the (decoded) name is the only evidence.
+                site.route('GET', site_mod.HOST, sent.split('?')[0], text_file(cal_text(header=False)))
+                out = self.fetch(self.harness(site=site))
+                self.assertEqual([c['path'] for c in site.calls[2:]], [sent])
+                self.assertEqual(list(out['activated']), [orientation] if orientation else [])
+
+    def test_decoded_path_keeps_one_contiguous_run_in_one_component(self):
+        for link in ('/dl/000%2F0000_90deg.txt', '/dl/000 0000_90deg.txt', '/dl/1%30000000_90deg.txt'):
+            with self.subTest(link=link):
+                site = self.page_site(link)
+                self.failed('calibration_unparseable', self.harness(site=site), 2)
+                self.assertEqual(len(site.calls), 2)
+
+    def test_encoding_does_not_loosen_the_link_rules(self):
+        for link in ('http://www.minidsp.com/0000000 a.txt', 'https://other.example.com/0000000 a.txt',
+                     'https://www.minidsp.com /0000000.txt'):
+            with self.subTest(link=link):
+                error = self.failed('calibration_unparseable', self.harness(site=self.page_site(link)), 2)
+                self.assertEqual(error.details['ignored_offsite_links'], 1)
+        for link in ('https://u:p@www.minidsp.com/0000000 a.txt', 'https://www.minidsp.com:8443/0000000 a.txt'):
+            with self.subTest(link=link):
+                self.failed('url_refused', self.harness(site=self.page_site(link)), 2)
+
+    def test_refused_url_does_not_use_up_the_rate_limit(self):
+        for url in self.MALFORMED + ('https://other.example.com/f.txt', 'https://cal.example.com/f.txt?token=abc',
+                                     'https://cal.example.com:8443/f.txt', 'https://u:p@cal.example.com/f.txt', None):
+            with self.subTest(url=url):
+                h, site = self.url_harness()
+                args = {'url': url} if url else {}
+                self.failed('url_refused' if url else 'invalid_argument', h, 0, model='ECM8000', **args)
+                self.assertEqual((site.calls, site.resolved), ([], []))
+                out = self.fetch(h, model='ECM8000', url=self.GOOD_URL)  # at once: the clock did not move
+                self.assertEqual(list(out['activated']), ['90'])
+
+    def test_unsupported_model_does_not_use_up_the_rate_limit(self):
+        site = self.page_site(self.GOOD)
+        h = self.harness(site=site)
+        self.failed('invalid_argument', h, 0, model='ECM8000', provider='minidsp')
+        self.assertEqual(site.calls, [])
+        self.assertEqual(list(self.fetch(h)['activated']), ['90'])
+
+    def test_rate_limit_still_applies_after_a_real_request(self):
+        h, site = self.url_harness()
+        self.fetch(h, model='ECM8000', url=self.GOOD_URL)
+        error = self.failed('rate_limited', h, 0, model='ECM8000', url=self.GOOD_URL)
+        self.assertGreater(error.details['retry_after_seconds'], 0)
+        self.failed('url_refused', h, 0, model='ECM8000', url='https://[')  # refused, and the interval is kept
+        self.failed('rate_limited', h, 0, model='ECM8000', url=self.GOOD_URL)
+        self.assertEqual(len(site.calls), 1)
+
+    def test_check_url_malformed(self):
+        for url in self.MALFORMED + ('https://[name]:443/x', 'https://cal.example.com\uff0fx/a.txt'):
+            with self.subTest(url=url):
+                error = self.refused('url_refused', measure_cal.check_url, url, frozenset({'cal.example.com'}))
+                self.assertEqual(error.message, 'invalid URL')
+
+
 class SerialEvidence(NoSockets):
     def test_serial_in_matches_one_contiguous_run_per_component(self):
         for text in ('0000000_90deg.txt', '000-0000.txt', 'UMIK 000-0000 90.txt', '/files/cal/0000000.txt'):
