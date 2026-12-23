@@ -119,6 +119,7 @@ test('Tune: an unconfigured bi-amp host needs an explicit tweeter corner before 
       await page.evaluate(`document.querySelector('#audio-config-error').hidden=true`);await page.click(button);
       await page.until(`${visible}(document.querySelector('#audio-config-error'))`);assert.match(await page.text('#audio-config-error'),/Tweeter high-pass \(Hz\) is required\. Nothing was applied/);
       assert.equal(await page.evaluate('document.activeElement.id'),'audio-config-tweeter_highpass_hz');
+      assert.deepEqual(await page.evaluate(`['aria-invalid','aria-describedby'].map(name=>document.activeElement.getAttribute(name))`),['true','audio-config-biamp-warning audio-config-error']);
     }
     assert.equal(await page.evaluate('document.documentElement.scrollWidth<=innerWidth'),true,`overflows at ${width}`);
     assert.equal(log().length,before);await page.shot(`tune-bi-amp-${width}`);

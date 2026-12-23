@@ -337,7 +337,8 @@ layouts are greyed out, and the worker refuses outputs that differ from the poli
 see [changing the speaker layout](hardware-profiles.md#changing-the-speaker-layout).
 
 If you change the layout or an output in a 2.2 or bi-amp configuration, its correction and alignment
-are dropped, because they belong to one speaker on one output.
+are dropped, because they belong to one speaker on one output. The form says so before you apply, and
+the message after **Apply now** names what was removed.
 
 #### Apply a change
 
@@ -348,7 +349,7 @@ is applied: press **Read configuration** and enter your change again.
 **Create exact proposal** only shows the difference, so that you can check it first. Applying it with
 an approval record is the other path: a person approves that exact proposal as root on the audio host,
 and the change is a trial that reverts unless you confirm it. The **Tuning** panel shows the command
-and the countdown. This page has no approve button.
+(only when the policy allows this path) and the countdown. This page has no approve button.
 
 The owner's tuning policy decides which path works ([details](audio-configuration.md#hardware-apply)):
 

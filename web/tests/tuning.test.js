@@ -66,6 +66,14 @@ test('pending proposal shows the full id, the diff and the copyable command',()=
   const pre=view.el.all().find(el=>el.tag==='pre');assert.equal(pre.textContent,`sudo scripts/approve-audio-change apply ${ID}`);
   assert.ok(view.el.buttons().some(button=>button.textContent==='Copy command'));
 });
+test('no approval command is shown where the worker refuses the approval path',()=>{
+  for(const extra of [{tuning_policy_status:'absent'},{tuning_policy_status:'present'},{tuning_policy_status:'invalid',protection:null}]){
+    const state=hardware({...extra,hardware_apply_available:false,pending:[pendingItem]}),text=panel(state).view.el.text();
+    assert.equal(tuningView(state).pending[0].command,null);assert.ok(text.includes(ID));assert.ok(!text.includes(APPROVE_SCRIPT));
+    assert.match(text,/approval record cannot be used here[^]*hardware_apply: true/);
+  }
+  assert.doesNotMatch(panel(hardware({pending:[pendingItem]})).view.el.text(),/cannot be used here/);
+});
 test('the introduction describes direct apply and the owner switch',()=>{
   const text=panel(hardware()).view.el.text();
   assert.match(text,/change the configuration directly, without an approval/);assert.match(text,/hardware_apply: false in the root tuning policy refuses every hardware apply/);

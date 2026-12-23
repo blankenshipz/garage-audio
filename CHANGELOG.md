@@ -132,7 +132,10 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   no default, and nothing is sent without it. A banner says when Play is refused because the layout is
   not configured yet.
 - **Apply now** proposes, validates and applies in one step, and stops playback. It is hidden when the
-  owner's policy does not allow it.
+  owner's policy does not allow it. The form says which accepted correction and alignment settings a
+  new layout or output removes.
+- Outputs up to 32 can be entered for every layout; stereo and 2.1 used to stop at 12.
+- The Tuning panel shows the approval command only when the tuning policy allows that path.
 - The Tuning panel no longer says that every change needs a human approval, or that a missing policy
   file switches changes off.
 - Tested with fakes only, not on real hardware. See

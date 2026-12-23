@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {El} from './dom.js';
 import {ApiError} from '../api.js';
-import {AudioConfigPanel,BIAMP_LIMITS,CONFIGURATION_REQUIRED,CROSSOVER_TYPES,ConfigurationInputError,EQ_LIMITS,LAYOUT_ROLES,buildConfiguration,buildRoleConfiguration,directApplyAvailable,formatValue,layoutChoices,limitsText,refusalText} from '../audio-config.js';
+import {AudioConfigPanel,BIAMP_LIMITS,CONFIGURATION_REQUIRED,CROSSOVER_TYPES,ConfigurationInputError,EQ_LIMITS,LAYOUT_ROLES,MAX_OUTPUT,buildConfiguration,buildRoleConfiguration,directApplyAvailable,formatValue,layoutChoices,limitsText,refusalText,removedSettings} from '../audio-config.js';
 const form={layout:'powered-sub-2.1',left:'3',right:'4',sub:'5',crossover_hz:'80',headroom_db:'-6'};
 const cut={freq:60,q:4,gain:-12};
 test('correction limits are six cut-only filters down to -12 dB',()=>{
@@ -111,6 +111,7 @@ test('role, crossover and type mirrors match the worker source',()=>{
   assert.match(worker,new RegExp(`^TWEETER_HIGHPASS_MIN_HZ = ${BIAMP_LIMITS.tweeter_highpass_hz[0]}$`,'m'));
   assert.match(worker,new RegExp(`^TWEETER_HIGHPASS_MAX_HZ = ${BIAMP_LIMITS.tweeter_highpass_hz[1]}$`,'m'));
   assert.ok(worker.includes(`'woofer_lowpass_hz': (${BIAMP_LIMITS.woofer_lowpass_hz.join(', ')})`));
+  assert.match(worker,new RegExp(`^MAX_CHANNELS = ${MAX_OUTPUT}\\b`,'m'));
   const layouts=worker.match(/^LAYOUTS = \{([^}]*)\}/m)[1];
   assert.deepEqual([...layouts.matchAll(/'([^']+)': \(([^)]*)\)/g)].map(([,name,roles])=>[name,[...roles.matchAll(/'([^']+)'/g)].map(m=>m[1])]),Object.entries(LAYOUT_ROLES));
   const types=worker.match(/^CROSSOVER_TYPES = \{([\s\S]*?)\}$/m)[1];
@@ -123,6 +124,7 @@ test('EQ_LIMITS keeps the literal shape the Python protection test reads',()=>{
 
 // ---- Panel ----
 Object.defineProperty(El.prototype,'elements',{get(){return this.all().filter(el=>['input','select','button'].includes(el.tag));}});
+El.prototype.removeAttribute=function(name){delete this.attributes[name];};
 const PROPOSAL='ab'.repeat(32),clone=value=>JSON.parse(JSON.stringify(value));
 const stereo={layout:'stereo',left:3,right:4,sub:null,crossover_hz:80,headroom_db:-6};
 const reported=(configuration,extra={})=>({revision:3,configuration,accepted_for_next_play:configuration,previous:null,loaded:null,load_verification:'not_running',proposal_id:null,
@@ -257,4 +259,42 @@ test('a viewer session sees the banner but no form',async()=>{
   assert.match(source('../style.css'),/body\[data-access="viewer"\] \[data-operator\][^{]*\{display:none!important\}/);
   for(const el of [view.form,view.card,view.rollback,view.applyNow])assert.equal(el.attributes['data-operator'],'');
   assert.ok(view.form.all().includes(view.applyNow));assert.equal(view.required.attributes['data-operator'],undefined);
+});
+test('every output field allows the worker range, in both form modes',async()=>{
+  const {view,worker,type}=await panel(reported(stereo));
+  for(const key of ['left','right','sub','sub_2',...LAYOUT_ROLES['bi-amp']]){assert.equal(view.inputs[key].min,1,key);assert.equal(view.inputs[key].max,MAX_OUTPUT,key);}
+  type({left:'13',right:'32'});await view.applyNow.onclick();assert.deepEqual(worker.state.configuration,{...stereo,left:13,right:32});
+});
+test('the form says which accepted settings a reroute removes, and still applies it',async()=>{
+  const active={schema:2,layout:'2.2',outputs:{main_left:1,main_right:2,sub_1:3,sub_2:4},headroom_db:-6,crossover_hz:80,correction:{main_left:[cut]},alignment:{sub_1:{delay_ms:2}}};
+  const {view,worker,type}=await panel(reported(active));
+  assert.equal(view.removal.hidden,false);assert.equal(view.removal.textContent,'Changing the layout or an output removes the accepted correction and alignment.');
+  type({headroom_db:'-9'});await view.applyNow.onclick();assert.deepEqual(worker.state.configuration,{...active,headroom_db:-9});assert.doesNotMatch(view.feedback.textContent,/Removed/);
+  type({sub:'4',sub_2:'3'});await view.applyNow.onclick();
+  assert.equal(worker.state.configuration.correction,undefined);assert.match(view.feedback.textContent,/^Applied\.[^]* Removed: correction and alignment\.$/);
+  assert.equal(view.removal.hidden,true);
+});
+test('the older form names only what it really drops',async()=>{
+  const sub={...stereo,layout:'powered-sub-2.1',sub:5,correction:{left:[cut],right:[],sub:[cut]},crossover:{mains_highpass_hz:90,sub_lowpass_hz:70},mains_delay_ms:1};
+  const {view,choose}=await panel(reported(sub));
+  // Here a changed output keeps them, so there is nothing to announce.
+  assert.equal(view.removal.hidden,true);
+  choose('stereo');assert.equal(view.removal.textContent,'Changing to this layout removes the accepted sub correction, mains delay and split crossover.');
+  choose('2.2');assert.equal(view.removal.textContent,'Changing the layout or an output removes the accepted correction, mains delay and split crossover.');
+  assert.deepEqual(removedSettings(stereo,{...stereo,correction:{left:[],right:[],sub:[]}}),[]);
+  // The bi-amp crossover is in the form itself.
+  assert.deepEqual(removedSettings(null,buildRoleConfiguration(biamp)),[]);
+});
+test('a failed reread after a successful apply is not reported as a failed apply',async()=>{
+  const fail={},{view,sent,type}=await panel(placeholder(),{fail});type({...BIAMP_OUTPUTS,tweeter_highpass_hz:'2500'});
+  fail['audio.config.get']=new Error('offline');await view.applyNow.onclick();
+  assert.equal(sent().at(-1)[0],'audio.config.apply_direct');assert.equal(view.feedback.textContent,'Applied; the reread failed, press Read configuration.');assert.equal(view.card.hidden,true);
+});
+test('a refused field is marked and linked to the error until the next submit',async()=>{
+  const {view,type}=await panel(placeholder()),{tweeter_highpass_hz:corner,low_left:woofer}=view.inputs;type(BIAMP_OUTPUTS);
+  await view.applyNow.onclick();assert.equal(corner.attributes['aria-invalid'],'true');assert.equal(corner.attributes['aria-describedby'],'audio-config-biamp-warning audio-config-error');
+  type({tweeter_highpass_hz:'2500',low_left:''});await view.applyNow.onclick();
+  assert.equal(corner.attributes['aria-invalid'],undefined);assert.equal(corner.attributes['aria-describedby'],'audio-config-biamp-warning');
+  assert.equal(woofer.attributes['aria-invalid'],'true');assert.equal(woofer.attributes['aria-describedby'],'audio-config-error');
+  type({low_left:'3'});await view.applyNow.onclick();assert.equal(woofer.attributes['aria-invalid'],undefined);assert.equal(woofer.attributes['aria-describedby'],undefined);
 });
