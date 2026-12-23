@@ -49,6 +49,7 @@ TESTS = (
     'audio_measure.py',
     'agent_layout_tools.py',
     'agent_safety_scenarios.py',
+    'tool_surface_contract.py',
     'speaker_identify.py',
     'dashboard_packaging.py',
     'ops_mcp_tools.py',
