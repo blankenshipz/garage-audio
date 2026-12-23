@@ -326,6 +326,11 @@ class Target(Case):
         self.invalid('target.synthesize', measurement=good)
         self.invalid('target.synthesize', measurement=good, target_id='flat-reference', target_curve=curve())
         self.invalid('target.synthesize', measurement={'freqs_hz': [20, 30], 'db': [1, 2]}, target_id='flat-reference')
+        point = {'freq_hz': 20, 'db': 1}
+        for bands in ([], [point], [point, {'freq_hz': 30, 'db': 2}], [point, point, {'freq_hz': 30}]):
+            self.invalid('target.synthesize', measurement={'bands': bands}, target_id='flat-reference')
+        for points in ([], [point]):
+            self.invalid('target.synthesize', measurement=good, target_curve=curve(points=points))
         self.failure('not_found', 'target.synthesize', measurement=good, target_id='absent')
         for bad in ({}, {**good, 'db': good['db'][:-1]}, {**good, 'freqs_hz': GRID[::-1]}):
             self.failure('invalid_request', 'target.synthesize', measurement=bad, target_id='flat-reference')

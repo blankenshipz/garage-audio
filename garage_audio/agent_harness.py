@@ -202,6 +202,11 @@ def _measured(items):
     return {'type': 'array', 'minItems': 3, 'maxItems': target_curves.MAX_MEASUREMENT_POINTS, 'items': items}
 
 
+def _any_length(array):
+    """The array schema without its minItems. ``Store._target_plan`` refuses a list that is too short."""
+    return {name: value for name, value in array.items() if name != 'minItems'}
+
+
 AUDIT_DIRECTORY, MAX_AUDIT_FILES = 'audit-reports', 128
 # Arguments of one group of operations. Here a name may mean something else than in _TYPES.
 _GROUP_TYPES = {
@@ -214,11 +219,13 @@ _GROUP_TYPES = {
         'replace': {'type': 'boolean'},
     },
     'target': {
-        'id': _CURVE_ID, 'curve_id': _CURVE_ID, 'target_id': _CURVE_ID, 'curve': _CURVE, 'target_curve': _CURVE,
+        'id': _CURVE_ID, 'curve_id': _CURVE_ID, 'target_id': _CURVE_ID, 'curve': _CURVE,
+        'target_curve': {**_CURVE, 'properties': {
+            **_CURVE['properties'], 'points': _any_length(_CURVE['properties']['points'])}},
         # Not closed: a snapshot of acoustic.history is a measurement as it is.
         'measurement': {'type': 'object', 'properties': {
             'freqs_hz': _measured(_MEASURED_HZ), 'db': _measured(_LEVEL),
-            'bands': _measured(_object({'freq_hz': _MEASURED_HZ, 'db': _LEVEL}, ['freq_hz', 'db']))}},
+            'bands': _any_length(_measured(_object({'freq_hz': _MEASURED_HZ, 'db': _LEVEL}, ['freq_hz', 'db'])))}},
         'max_bands': _bounded('integer', (0, target_curves.MAX_BANDS)),
         'min_freq_hz': _bounded('number', target_curves.FREQ_HZ),
         'max_freq_hz': _bounded('number', target_curves.FREQ_HZ),
@@ -246,10 +253,12 @@ def _operation_schema(operation, required, optional):
 
 OPERATION_SCHEMAS = {op: _operation_schema(op, *fields) for op, fields in SCHEMAS.items()}
 for _operation, _names in (('routing.get', ('rule_id', 'id')), ('routing.delete', ('rule_id', 'id')),
-                           ('target.get', ('curve_id', 'id')), ('target.delete', ('curve_id', 'id')),
-                           ('target.synthesize', ('target_curve', 'target_id'))):
+                           ('target.get', ('curve_id', 'id')), ('target.delete', ('curve_id', 'id'))):
     # Exactly one of the two names.
     OPERATION_SCHEMAS[_operation]['oneOf'] = [{'type': 'object', 'required': [name]} for name in _names]
+# At least one of the two. _target_plan refuses both together.
+OPERATION_SCHEMAS['target.synthesize']['anyOf'] = [
+    {'type': 'object', 'required': [name]} for name in ('target_curve', 'target_id')]
 # The rollout log is longer than the acoustic history, whose limit has the same name.
 OPERATION_SCHEMAS['fleet.history']['properties']['limit'] = {
     'type': 'integer', 'minimum': 1, 'maximum': fleet_profiles.DEFAULT_MAX_EVENTS}
@@ -695,6 +704,11 @@ class Store:
         return {'deleted': True, 'curve_id': curve['id'], 'curve': {**curve, 'builtin': False}}
 
     def _target_plan(self, measurement, target_curve=None, target_id=None, **options):
+        # The limits that the schema leaves out, refused like every other invalid argument.
+        if (target_curve is None) == (target_id is None) \
+                or 'bands' in measurement and len(measurement['bands']) < 3 \
+                or target_curve is not None and len(target_curve['points']) < 2:
+            raise ValueError('Invalid agent operation arguments')
         freqs, levels = target_curves.load_measurement(measurement)
         plan = target_curves.synthesize_cut_only_peq(
             freqs, levels, target_id if target_curve is None else target_curve, state_dir=self.root, **options)
