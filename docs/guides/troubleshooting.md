@@ -103,7 +103,7 @@ Files you may find there, and who writes them:
 | `driver-failure.json` | Exception class name, errno, and the `recovery` classification (`recoverable`, `preadmission`, `lease_outage`, `terminal`). No message text (`scripts/audio-lifecycle.py`) |
 | `guard-failure.json`, `guard-revoked.json`, `authority/revoked.json` | Why the guard ended the generation (`kind` or `reason`) |
 | `guard-heartbeat.json` | Time of the guard's last full pass |
-| `lease.json`, `lease-events.jsonl` | The DHCP lease and its history (`scripts/bootstrap-audio-network.py`) |
+| `lease.json`, `lease-events.jsonl` | The DHCP lease and its history (`scripts/bootstrap-audio-network.py`). With a static address only `lease.json`, with `"static": true` |
 | `dhcp.stdout`, `dhcp.stderr`, `dhcp-packets.txt`, `capture.stderr` | Output of `busybox udhcpc` and of the `tcpdump` that records DHCP packets |
 | `generation.env`, `boot-inputs.json`, `boot-ready.json` | The per-generation Compose variables, role container ids and image ids |
 | `policy-<ns>.stdout`, `.stderr`, `.exit` | One set per policy-admission attempt. stdout holds `safe_error_class` on failure |
@@ -380,9 +380,16 @@ the owner starts again. The path is now traced:
 Look at `driver-failure.json` `recovery` and at `audio_recovery status` (state
 `waiting_for_dhcp`, with `dhcp outage attempts`).
 
-**Advice (not tested on any installation):** give the carrier a fixed address with a DHCP
-reservation on your router, so the address does not change. For that you need the
-carrier's MAC address. It is `carrier_mac` in the root-only boot configuration:
+**Keep the address stable (not yet verified on real hardware or with a real router).** There are
+two ways:
+
+1. A DHCP reservation on your router. The carrier always sends the hostname `garage-audio`
+   (`carrier_network.hostname` changes it), so look for that name in the router's device list.
+2. A static address, without DHCP: `carrier_network` with `"mode": "static"` in
+   `/etc/garage-audio/audio-boot.json`. Choose an address outside the router's DHCP range. See
+   [porting](../operations/porting.md#carrier-address-carrier_network).
+
+A reservation needs the carrier's MAC address. It is `carrier_mac` in the root-only boot configuration:
 
 ```sh
 # From the boot configuration, as root:
@@ -429,7 +436,20 @@ your LAN (it is validated for shape only; a well-formed name of a missing interf
 later, at `ip link add`).
 
 **Check.** `dhcp.stderr`, `dhcp-packets.txt` and `capture.stderr` in the generation
-directory; `ip link` for the parent interface.
+directory; `ip link` for the parent interface. In the router's device list the carrier appears
+under the hostname `garage-audio`, unless `carrier_network.hostname` sets another one.
+
+**A lease without a router is accepted.** If the DHCP server offers no router, the
+carrier starts without a default route: it works on its own subnet only, and Spotify has no
+internet access. `gateway` in `lease.json` is then `null`. Fix the router option on the DHCP server.
+
+**Without a DHCP server.** Set a static address with `carrier_network`
+([porting](../operations/porting.md#carrier-address-carrier_network)). If the owner then reports
+`static carrier address already in use on the LAN`, another device answered for that address:
+choose a free one.
+
+The stable hostname, the static address and the missing-router case have not yet been verified on
+real hardware or with a real router.
 
 ## Device node ownership after reboot or replug
 
@@ -649,13 +669,15 @@ anything ([porting](../operations/porting.md#checking-the-configuration)).
 | `private root boot configuration required` | Not run as root, or the file is not a root-owned regular file with no group or world permission bits (use mode 0600) |
 | `bounded root boot configuration required` | The file is larger than 64 KiB |
 | `exact network-only boot schema required: missing key(s) <names> (see docs/operations/host-config-migration.md)` | One or more of the eleven required keys is absent. A boot configuration written for the earlier compiled-in version lacks `carrier_image`, `carrier_mac`, `install_root` and `parent_interface`; see [host configuration migration](../operations/host-config-migration.md) |
-| `exact network-only boot schema required: unknown key(s) <names>` | A key that is neither one of the eleven nor `ma_enrollment` |
+| `exact network-only boot schema required: unknown key(s) <names>` | A key that is neither one of the eleven nor `ma_enrollment`, `carrier_network` or `notify_hook` |
 | `exact network-only boot schema required` | `project` is not `garage-audio-next`, or the file is not a JSON object |
 | `duplicate JSON key refused`, `non-finite JSON number refused` | Strict JSON parsing |
 | `install_root: ...` | `install_root` is not an absolute, normalized, dedicated directory. The suffix says which rule failed ([porting](../operations/porting.md#install_root-validate_install_root)) |
 | `parent_interface: ...` | Not a 1 to 15 character interface name, `lo` or `ga-*`, or a placeholder ([porting](../operations/porting.md#parent_interface-validate_interface)) |
 | `carrier_mac: ...` | Not a lower-case, unicast, locally administered MAC, or a placeholder ([porting](../operations/porting.md#carrier_mac-validate_mac)) |
 | `carrier_image: ...` | Not a local `sha256:` image id or a reference pinned by digest (a tag is refused), or a placeholder ([porting](../operations/porting.md#carrier-image)) |
+| `carrier_network: ...` | The optional address settings are wrong; the suffix says which rule failed ([porting](../operations/porting.md#carrier-address-carrier_network)) |
+| `notify_hook: ...`, `notify_hook.path: ...`, `notify_hook.sha256: ...` | Not `"disabled"` and not an object with exactly an absolute `path` and a lowercase `sha256` ([notification hook](../audio-recovery.md#notification-hook-optional)) |
 | `carrier image not present locally; build or load the configured carrier_image first` | The image named by `carrier_image` is not on this host. The owner never pulls it |
 | `existing retained MA data only: ma_settings must equal install_root + /state/ma/settings.json` | `ma_settings` is not derived from `install_root` |
 | `authorized actual receiver binary digest required` | `receiver_binary_sha256` is not 64 lowercase hex characters |

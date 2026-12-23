@@ -69,6 +69,25 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   [how the dashboard fits the cuts](docs/guides/measure-improve-verify.md#how-the-dashboard-fits-the-cuts).
 - Tested with synthetic data only; not run on real hardware.
 
+### Added: static carrier address, stable DHCP name and recovery notifications
+
+- The audio stack now asks your router for an address under the fixed name `garage-audio`. The
+  optional boot key `carrier_network` changes that name, or sets a static address without DHCP. See
+  [carrier address](docs/operations/porting.md#carrier-address-carrier_network).
+- A DHCP server that offers no router no longer stops the start. The stack then works on its own
+  subnet only, without internet access.
+- Stopping the stack on a busy host retries slow container stops, within a time limit, before it
+  reports a failure.
+- The optional boot key `notify_hook` runs one program of yours when the recovery state changes, with
+  two fixed words: the state and the failure kind. The program must belong to root and is pinned by
+  sha256. It never delays or changes recovery. See
+  [notification hook](docs/audio-recovery.md#notification-hook-optional).
+- Both keys are optional; existing boot configurations stay valid.
+- **The boot input manifest changed** (`config/audio-boot-inputs.json`) and now also pins
+  `garage_audio/audio_config.py` (50 files). If you pin its digest, update the pin when you deploy
+  this release.
+- Tested with fakes only; not verified on real hardware or with a real router.
+
 ### Added: four-output device policies (2.2 and bi-amp)
 
 - A version 2 device policy may list four outputs. It must then declare

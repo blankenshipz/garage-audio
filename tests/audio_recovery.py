@@ -822,12 +822,13 @@ class DhcpLeaseLifecycle(unittest.TestCase):
   events,seen=self.wired(plan,operator_stop=lambda:handlers[signal.SIGTERM](signal.SIGTERM,None))
   state=self.root/'state'
   class Clocked(recovery.Supervisor):
-   def __init__(self,root,stop):
-    super().__init__(root,SimpleNamespace(is_set=stop.is_set,wait=lambda delay:delays.append(delay) or stop.is_set()),lambda:0)
+   def __init__(self,root,stop,notify=None):
+    super().__init__(root,SimpleNamespace(is_set=stop.is_set,wait=lambda delay:delays.append(delay) or stop.is_set()),lambda:0,notify=notify)
   real=lifecycle.pathlib.Path
   patch.object(lifecycle,'pathlib',SimpleNamespace(Path=lambda value:state if value=='/var/lib/garage-audio-network' else real(value))).start()
   for name,value in [('Supervisor',Clocked),('load_config',lambda:self.config),('owner_lock',lambda:os.open(os.devnull,os.O_RDONLY))]:
    patch.object(lifecycle,name,value).start()
+  patch.object(lifecycle.host_config,'read_boot_config',return_value={}).start()
   patch.object(lifecycle.os,'geteuid',return_value=0).start()
   patch.object(lifecycle.signal,'signal',side_effect=lambda sig,handler:handlers.__setitem__(sig,handler)).start()
   try:lifecycle.main();code=None

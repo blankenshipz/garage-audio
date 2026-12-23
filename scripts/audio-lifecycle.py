@@ -3,12 +3,13 @@
 Policy must be the frozen audio-lifecycle-policy.py beside this entrypoint. This preserves the
 deployed external-normal-r20 sequencing, with bounded classified recovery added.
 """
-import json,pathlib,subprocess,time,signal,os,threading
+import json,pathlib,subprocess,sys,time,signal,os,threading
+from garage_audio import host_config
 from garage_audio.audio_boot import Boot,load_config
 from garage_audio.host_config import carrier_image,carrier_link,carrier_network,ma_enrollment_enabled
 from garage_audio.audio_network import Carrier,atomic,docker,run
 from garage_audio.audio_receiver import ReceiverEndpoint,ReceiverOwnershipError,PairingAdvertisements,pairing_instances,verify_pairing_instances
-from garage_audio.audio_recovery import EX_TEMPFAIL,Supervisor,TransientNetworkError,policy_failure_transient,classify_failure,guard_classification,owner_lock,prune_artifacts,verify_closed
+from garage_audio.audio_recovery import EX_TEMPFAIL,Notifier,Supervisor,TransientNetworkError,policy_failure_transient,classify_failure,guard_classification,owner_lock,prune_artifacts,verify_closed
 
 ROOT=pathlib.Path(__file__).parent
 ENROLLMENT_ADMISSION_UNIT='garage-ma-enrollment-admission.service'
@@ -165,21 +166,36 @@ def generation(config,stop,root,ready=None,failed=None):
   if result in ('recoverable','preadmission','lease_outage'):verify_closed(c)
  return 'stopped' if stop.is_set() else result
 
+def notifier():
+ """The configured notification hook, or None. A bad configuration only disables notifications."""
+ try:
+  hook=host_config.notify_hook(host_config.read_boot_config())
+  return None if hook is None else Notifier(hook['path'],hook['sha256'])
+ except Exception:
+  print('garage-audio notify hook: configuration unusable, notifications are off',file=sys.stderr,flush=True)
+  return None
+
 def main():
  if os.geteuid()!=0:raise PermissionError('trusted host administrator only')
  stop=threading.Event()
  signal.signal(signal.SIGTERM,lambda *_:stop.set());signal.signal(signal.SIGINT,lambda *_:stop.set())
- lock=owner_lock()
+ lock=owner_lock();notify=None;linger=True
  try:
   root=pathlib.Path('/var/lib/garage-audio-network');root.mkdir(mode=0o700,exist_ok=True)
   # Revalidate all frozen inputs and image IDs for EVERY generation.
-  supervisor=Supervisor(root,stop)
+  notify=notifier();supervisor=Supervisor(root,stop,notify=notify)
   result=supervisor.run(lambda:generation(load_config(),stop,root,supervisor.ready,supervisor.failed))
   # Only exhausted pre-admission (carrier/DHCP/Docker not ready) is EX_TEMPFAIL, which
   # the unit's RestartForceExitStatus retries; every other failure stays manual. The outage modes
   # (no DHCP lease, device absent) never exhaust: they end only by stop, by the lease or device
   # returning, or by a result that follows these rules.
-  if result!='stopped':raise SystemExit(EX_TEMPFAIL if supervisor.last=='preadmission' else 1)
- finally:os.close(lock)
+  retried=result!='stopped' and supervisor.last=='preadmission'
+  linger=result!='stopped' and not retried
+  if result!='stopped':raise SystemExit(EX_TEMPFAIL if retried else 1)
+ finally:
+  os.close(lock)
+  # systemd kills a hook that is still running when the owner exits. After a final failure nothing
+  # restarts the owner, so give the hook its bounded time. Never delay a stop or a systemd retry.
+  if linger and notify is not None:notify.wait()
 
 if __name__=='__main__':main()
