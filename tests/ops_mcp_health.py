@@ -3,6 +3,7 @@ import importlib.util
 import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from garage_audio.ops_mcp import clients, health, tools
 from garage_audio.ops_mcp.errors import OpsError
@@ -111,6 +112,122 @@ class Status(unittest.TestCase):
         self.assertEqual(status['owner_unit']['error']['code'], 'unit_state_unavailable')
         self.assertIsNone(status['containers']['containers'])
         self.assertIn('could not be read', tools.call(h.ctx, 'diagnose', {})['summary'])
+
+
+class ProbeFailures(unittest.TestCase):
+    """One failing probe is reported in its own place; get_status and diagnose still answer."""
+    SECRET = 'secret-exc-detail'
+
+    def raising(self, kind):
+        def probe(*_args, **_kwargs):
+            raise kind(self.SECRET)
+        return probe
+
+    def harness(self, **kwargs):
+        h = fakes.Harness(self, **kwargs)
+        h.recovery_state('ready', generation='g1', retries=0)
+        return h
+
+    def results(self, h, logged=True):
+        """(status, diagnosis); checks that neither leaks the exception text and that the log has it."""
+        if logged:
+            with self.assertLogs('garage_audio.ops_mcp', 'ERROR') as log:
+                status, diagnosis = tools.call(h.ctx, 'get_status', {}), tools.call(h.ctx, 'diagnose', {})
+            self.assertEqual(len(log.records), 2)
+            self.assertTrue(all(self.SECRET in entry for entry in log.output))
+        else:
+            with self.assertNoLogs('garage_audio.ops_mcp', 'ERROR'):
+                status, diagnosis = tools.call(h.ctx, 'get_status', {}), tools.call(h.ctx, 'diagnose', {})
+        for result in (status, diagnosis):
+            self.assertNotIn(self.SECRET, json.dumps(result))
+        self.assertIs(diagnosis['healthy'], False)
+        return status, diagnosis
+
+    def assert_probe_failed(self, error, kind):
+        self.assertEqual(error, {'code': 'probe_failed', 'message':
+                                 f'the probe failed unexpectedly ({kind.__name__}); see the server log'})
+
+    def test_containers_raise(self):
+        for kind in (ValueError, AttributeError):
+            with self.subTest(kind=kind.__name__):
+                h = self.harness()
+                h.system.containers = self.raising(kind)
+                status, diagnosis = self.results(h)
+                for report in (status, diagnosis['evidence']):
+                    self.assertIsNone(report['containers']['containers'])
+                    self.assert_probe_failed(report['containers']['error'], kind)
+                self.assertEqual(status['owner_unit']['ActiveState'], 'active')      # the others still answer
+                self.assertTrue(status['music_assistant']['reachable'])
+                self.assertIn(f'Container states could not be read (the probe failed unexpectedly ({kind.__name__})',
+                              diagnosis['summary'])
+
+    def test_unit_state_raises(self):
+        h = self.harness()
+        h.system.unit_state = self.raising(RuntimeError)
+        status, diagnosis = self.results(h)
+        for report in (status, diagnosis['evidence']):
+            self.assert_probe_failed(report['owner_unit']['error'], RuntimeError)
+        self.assertIn('could not be read (the probe failed unexpectedly (RuntimeError)', diagnosis['summary'])
+
+    def test_recovery_still_stops_on_an_unexpected_unit_error(self):
+        h = self.harness()
+        h.system.unit_state = self.raising(RuntimeError)
+        with self.assertLogs('garage_audio.ops_mcp', 'ERROR'), self.assertRaises(OpsError) as caught:
+            tools.call(h.ctx, 'recover_audio_stack', {})
+        self.assertEqual(caught.exception.code, 'internal')
+        self.assertEqual(h.system.actions, [])
+
+    def test_reachability_probes_raise(self):
+        for key, client, method in (('music_assistant', 'ma', 'info'), ('camilladsp', 'camilla', 'get_state'),
+                                    ('worker', 'worker', 'call')):
+            with self.subTest(key=key):
+                h = self.harness(**({'worker': fakes.FakeWorker()} if key == 'worker' else {}))
+                setattr(getattr(h.ctx.clients, client), method, self.raising(KeyError))
+                status, diagnosis = self.results(h)
+                for report in (status, diagnosis['evidence']):
+                    self.assertIs(report[key]['reachable'], False)
+                    self.assert_probe_failed(report[key]['error'], KeyError)
+
+    def test_worker_returns_none(self):
+        worker = fakes.FakeWorker()
+        worker.call = lambda *_args, **_kwargs: None
+        status, diagnosis = self.results(self.harness(worker=worker), logged=False)
+        self.assertEqual(status['worker'], {'reachable': False, 'status': None, 'error': None})
+        self.assertIn('did not answer through the dashboard (no details)', diagnosis['summary'])
+
+    def test_other_probes_return_none(self):
+        h = self.harness()
+        h.camilla.get_state = h.system.containers = h.system.unit_state = h.ctx.clients.ma.info = lambda: None
+        status, diagnosis = self.results(h, logged=False)
+        self.assertEqual((status['camilladsp']['reachable'], status['camilladsp']['error']), (False, None))
+        for needle in ('CamillaDSP websocket is not reachable (no details)', 'Container states could not be read (no '
+                       'details)', 'Music Assistant is not reachable (no details)', 'service could not be read (no details)'):
+            self.assertIn(needle, diagnosis['summary'])
+
+    def test_camilla_state_none_alone(self):
+        h = self.harness()
+        h.camilla.get_state = lambda: None
+        _status, diagnosis = self.results(h, logged=False)
+        self.assertIn('CamillaDSP websocket is not reachable (no details)', diagnosis['summary'])
+
+    def test_nameless_and_malformed_containers(self):
+        h = self.harness()
+        h.system.container_list = ['not-a-dict', None, {'running': False, 'oom_killed': True},
+                                   {'name': '', 'running': True, 'health': 'unhealthy'}, {'name': 'ma', 'running': True}]
+        _status, diagnosis = self.results(h, logged=False)
+        for needle in ('Containers not running: (unnamed).', 'Unhealthy containers: (unnamed).',
+                       'Containers killed for memory: (unnamed).'):
+            self.assertIn(needle, diagnosis['findings'])
+
+    def test_recovery_status_raises(self):
+        h = self.harness()
+        with mock.patch.object(health.audio_recovery, 'collect_status', self.raising(ValueError)):
+            status, diagnosis = self.results(h)
+        for report in (status['recovery'], diagnosis['evidence']['recovery']):
+            self.assertEqual(report['state'], 'unavailable')
+            self.assertIn('(ValueError)', report['explanation'])
+            self.assertIn(report['restart_guidance'], diagnosis['next_steps'])
+        self.assertIn("Owner recovery state is 'unavailable'", diagnosis['summary'])
 
 
 class Logs(unittest.TestCase):

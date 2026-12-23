@@ -1,20 +1,45 @@
 """Read-only health: owner recovery state, unit state, heartbeat, containers, MA reachability, logs, diagnose."""
+import logging
 import re
 
 from .. import audio_recovery
 from . import SERVER_NAME, VERSION
 from .errors import OpsError
 
+LOG = logging.getLogger('garage_audio.ops_mcp')
+
 SINCE_PATTERN = re.compile(r'^(?:-?[0-9]{1,6}\s?(?:s|sec|min|m|h|hour|hours|d|days)(?:\s?ago)?|today|yesterday|'
                            r'[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[ T][0-9]{2}:[0-9]{2}(?::[0-9]{2})?)?)$')
 
 
-def _safe(fn):
-    """Run one probe; return (value, None) or (None, error payload). Never raises OpsError."""
+def _strict(fn):
+    """Run one probe; return (value, None) or (None, error payload). Only an OpsError is a probe result.
+
+    For single-probe tools and recovery planning: a bug there still ends the call (masked as 'internal').
+    """
     try:
         return fn(), None
     except OpsError as error:
         return None, error.payload()
+
+
+def _safe(fn):
+    """Like _strict, but an unexpected exception is a probe result too. For reports built from many probes."""
+    try:
+        return _strict(fn)
+    except Exception as exc:  # one broken probe must not hide the others; the text stays in the server log
+        LOG.exception('a health probe failed unexpectedly')
+        return None, {'code': 'probe_failed',
+                      'message': f'the probe failed unexpectedly ({type(exc).__name__}); see the server log'}
+
+
+def _error_text(error):
+    """The message of a probe error payload; a probe may also return None without any error."""
+    return (error or {}).get('message') or 'no details'
+
+
+def _container_name(container):
+    return str(container.get('name') or '(unnamed)')
 
 
 def recovery_status(ctx):
@@ -39,18 +64,18 @@ def recovery_status(ctx):
     return report
 
 
-def unit_state(ctx):
-    value, error = _safe(lambda: ctx.clients.system.unit_state())
+def unit_state(ctx, run=_strict):
+    value, error = run(lambda: ctx.clients.system.unit_state())
     return value if value is not None else {'unit': ctx.config.unit, 'error': error}
 
 
-def containers(ctx):
-    value, error = _safe(lambda: ctx.clients.system.containers())
+def containers(ctx, run=_strict):
+    value, error = run(lambda: ctx.clients.system.containers())
     return {'containers': value} if value is not None else {'containers': None, 'error': error}
 
 
-def ma_reachability(ctx):
-    value, error = _safe(lambda: ctx.clients.ma.info())
+def ma_reachability(ctx, run=_strict):
+    value, error = run(lambda: ctx.clients.ma.info())
     return {'url': ctx.config.ma_url, 'reachable': value is not None, 'info': value, 'error': error}
 
 
@@ -70,10 +95,22 @@ def worker_reachability(ctx):
     return {'reachable': status is not None, 'status': status, 'error': error}
 
 
+def _recovery_or_unavailable(ctx):
+    """recovery_status for the reports. Recovery actions call recovery_status itself, so they still stop on a bug."""
+    try:
+        return recovery_status(ctx)
+    except Exception as exc:
+        LOG.exception('the owner recovery record could not be evaluated')
+        return {'state': 'unavailable',
+                'explanation': f'the recovery record could not be evaluated ({type(exc).__name__}); see the server log',
+                'restart_guidance': 'Check the ops server log and the service manager state of the owner unit before '
+                                    'restarting anything.'}
+
+
 def overall_status(ctx):
-    status = {'server': {'name': SERVER_NAME, 'version': VERSION}, 'recovery': recovery_status(ctx),
-              'owner_unit': unit_state(ctx), 'containers': containers(ctx),
-              'music_assistant': ma_reachability(ctx), 'camilladsp': camilla_reachability(ctx),
+    status = {'server': {'name': SERVER_NAME, 'version': VERSION}, 'recovery': _recovery_or_unavailable(ctx),
+              'owner_unit': unit_state(ctx, _safe), 'containers': containers(ctx, _safe),
+              'music_assistant': ma_reachability(ctx, _safe), 'camilladsp': camilla_reachability(ctx),
               'mode': 'worker' if ctx.config.worker_mode else 'legacy',
               'write_enabled': ctx.config.allow_write,
               'playback_enabled': ctx.config.allow_write and ctx.config.allow_playback}
@@ -126,7 +163,7 @@ def diagnose(ctx):
         steps.append(rec['restart_guidance'])
     unit = status['owner_unit']
     if 'error' in unit:
-        findings.append(f"The service manager state for {ctx.config.unit} could not be read ({unit['error']['message']}).")
+        findings.append(f"The service manager state for {ctx.config.unit} could not be read ({_error_text(unit['error'])}).")
     else:
         active = unit.get('ActiveState')
         findings.append(f"Service manager reports {ctx.config.unit} as {active}/{unit.get('SubState')}"
@@ -158,17 +195,18 @@ def diagnose(ctx):
         findings.append(f"Last guard failure: {failure.get('kind')}.")
     cont = status['containers']
     if cont.get('containers') is None:
-        findings.append(f"Container states could not be read ({cont['error']['message']}).")
+        findings.append(f"Container states could not be read ({_error_text(cont['error'])}).")
     else:
-        down = [c['name'] for c in cont['containers'] if not c.get('running')]
-        unhealthy = [c['name'] for c in cont['containers'] if c.get('health') == 'unhealthy']
-        oom = [c['name'] for c in cont['containers'] if c.get('oom_killed')]
-        if not cont['containers']:
+        found = [c for c in cont['containers'] if isinstance(c, dict)]
+        down = [_container_name(c) for c in found if not c.get('running')]
+        unhealthy = [_container_name(c) for c in found if c.get('health') == 'unhealthy']
+        oom = [_container_name(c) for c in found if c.get('oom_killed')]
+        if not found:
             findings.append('No stack containers were found (none labelled or configured).')
         elif down:
             findings.append('Containers not running: ' + ', '.join(down) + '.')
         else:
-            findings.append(f"All {len(cont['containers'])} stack containers are running.")
+            findings.append(f"All {len(found)} stack containers are running.")
         if unhealthy:
             findings.append('Unhealthy containers: ' + ', '.join(unhealthy) + '.')
         if oom:
@@ -179,7 +217,7 @@ def diagnose(ctx):
                          'let the owner recover or use the sanctioned restart once.')
     ma = status['music_assistant']
     findings.append('Music Assistant is reachable.' if ma['reachable'] else
-                    f"Music Assistant is not reachable ({ma['error']['message']}).")
+                    f"Music Assistant is not reachable ({_error_text(ma['error'])}).")
     dsp = status['camilladsp']
     worker_mode = ctx.config.worker_mode
     worker_ok = True
@@ -192,7 +230,7 @@ def diagnose(ctx):
                             f"readiness {seen.get('readiness')}). The CamillaDSP websocket is private by design in "
                             'worker mode and is not probed.')
         else:
-            findings.append(f"The device worker did not answer through the dashboard ({worker['error']['message']}).")
+            findings.append(f"The device worker did not answer through the dashboard ({_error_text(worker['error'])}).")
             steps.append('Check that the dashboard and the audio worker containers are running and that '
                          'worker.url / worker.token_file in the ops configuration are right.')
     elif dsp['reachable']:
@@ -200,12 +238,15 @@ def diagnose(ctx):
         if dsp['processing_state'] not in ('Running', 'Starting'):
             steps.append('CamillaDSP is not processing; check the capture/playback devices and the owner log.')
     else:
-        findings.append(f"CamillaDSP websocket is not reachable ({dsp['error']['message']}). In isolated deployments "
+        findings.append(f"CamillaDSP websocket is not reachable ({_error_text(dsp['error'])}). In isolated deployments "
                         'the raw websocket is private by design; that alone is not a fault.')
     # Worker mode: DSP reachability is not evidence either way (private by design); the worker's answer is.
     dsp_ok = worker_ok if worker_mode else dsp['reachable']
-    healthy = bool(state == 'ready' and ma['reachable'] and dsp_ok and
-                   (cont.get('containers') is not None and all(c.get('running') for c in cont['containers'])))
+    # A crashed unit probe is a fault of its own; an expected refusal (OpsError) stays only a finding.
+    unit_ok = (unit.get('error') or {}).get('code') != 'probe_failed'
+    healthy = bool(state == 'ready' and unit_ok and ma['reachable'] and dsp_ok and
+                   (cont.get('containers') is not None and
+                    all(c.get('running') for c in cont['containers'] if isinstance(c, dict))))
     if healthy:
         steps.append('No fault detected. If there is still no sound, check the player volume, mute and the source.')
     out = {'healthy': healthy, 'summary': ' '.join(findings), 'findings': findings, 'next_steps': steps,
