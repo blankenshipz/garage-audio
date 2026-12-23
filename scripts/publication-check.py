@@ -16,12 +16,13 @@ TOP = {'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'pyproject.toml',
        '.dockerignore', 'API_CONTRACT.md', 'API_CONTRACT_ROOM.md',
        'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'CHANGELOG.md'}
 TREES = {'garage_audio', 'ma_provider', 'profiles', 'web', 'docs', 'config',
-         'scripts', 'vendor', 'tests', 'research', '.github'}
+         'scripts', 'skills', 'vendor', 'tests', 'research', '.github'}
 FORBIDDEN = {'state', 'secrets', 'tools', 'venv', '.venv', '__pycache__',
              'node_modules', '.git', '.pytest_cache'}
 REQUIRED = {'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', '.env.example',
             'pyproject.toml', 'garage_audio/__init__.py', 'web/index.html',
-            'profiles/uncalibrated.json', 'vendor/dsp/PROVENANCE.md',
+            'profiles/uncalibrated.json', 'skills/garage-audio/SKILL.md',
+            'vendor/dsp/PROVENANCE.md',
             'vendor/dsp/SHA256SUMS', 'vendor/dsp/licenses/ALSA-LGPL-COPYING',
             'vendor/dsp/licenses/LICENSE_GLPv3.txt',
             'vendor/dsp/licenses/LICENSE_MPL2.0.txt'}
@@ -113,7 +114,7 @@ def main():
         extracted.mkdir()
         with tarfile.open(archive) as bundle:
             # archive_inventory already rejects traversal, links and forbidden paths.
-            bundle.extractall(extracted)
+            bundle.extractall(extracted, filter='data')
         source, = extracted.iterdir()
         run([os.sys.executable, '-m', 'build', '--wheel', '--outdir', str(target)], source, f'wheel-{number}')
         wheel, = target.glob('*.whl')

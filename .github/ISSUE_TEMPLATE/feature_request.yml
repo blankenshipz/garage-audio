@@ -1,0 +1,67 @@
+name: Feature request
+description: Something Garage Audio should do, or do differently
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the idea. Please read this first.
+
+        * **Security problems do not go here.** Use the repository's Security tab ("Report a vulnerability"). See SECURITY.md.
+        * Garage Audio has been run on one installation. Say what hardware you have if the request depends on it.
+        * Speaker-safety limits (cut-only EQ, the limiter, the measurement level, the playback time limit) are fixed on purpose. A request to change one needs a safety argument.
+        * **Redact before you paste:** LAN and public IP addresses, MAC addresses, host names, user names and home paths, USB serial numbers, account names, and anything that looks like a token. Never attach token files, `.env` files, `lease.json`, `generation.env` or Music Assistant settings.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part?
+      options:
+        - CLI (garage-audio command)
+        - On-platform agent / Chat
+        - MCP servers
+        - Dashboard or web UI
+        - DSP or measurement
+        - Install or porting procedure
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: What you are trying to do, and what stops you today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What it should do. For a command, a tool or a page, an example of how you would use it helps.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Workarounds you use now, or other solutions you considered.
+    validations:
+      required: false
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else
+      description: Related issues, documents, or the hardware this depends on.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I looked for an existing issue that asks for the same thing.
+          required: true
+        - label: I removed addresses, host names, user names, serial numbers and tokens from everything I pasted.
+          required: true
+        - label: This is not a security vulnerability (those go through the Security tab).
+          required: true
