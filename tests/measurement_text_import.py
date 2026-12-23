@@ -1,6 +1,11 @@
 """Text import of REW responses and microphone calibration files. All data is SYNTHETIC."""
+import contextlib
 import hashlib
+import io
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from garage_audio import calibration
 
@@ -158,6 +163,77 @@ class TextImport(unittest.TestCase):
             self.refused(text, 'invalid or oversized UTF-8 text')
         with self.assertRaisesRegex(ValueError, '^supported formats: rew-response, mic-calibration$'):
             calibration.parse(rows, 'other')
+
+
+class Check(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.file = Path(directory.name) / 'import.txt'
+
+    def run_main(self, *arguments):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                status = calibration.main(list(arguments))
+            except SystemExit as stopped:  # argparse usage errors
+                status = stopped.code
+        return status, out.getvalue(), err.getvalue()
+
+    def check(self, content, *arguments):
+        self.file.write_bytes(content)
+        result = self.run_main('--check', str(self.file), *arguments)
+        self.assertEqual(self.file.read_bytes(), content)
+        self.assertEqual(list(self.file.parent.iterdir()), [self.file])
+        return result
+
+    def test_accepted(self):
+        self.assertEqual(self.check(b'Hz dB\n20 1\n19999.95 2\n'), (
+            0, 'format: rew-response\npoints: 2\nfrequency range: 20.0 to 19999.95 Hz\n'
+               'decimal comma: no\n', ''))
+        self.assertEqual(self.check(b'\xef\xbb\xbf20,5;1\r\n30,5;2\r\n40;3\r\n',
+                                    '--format', MICROPHONE), (
+            0, 'format: mic-calibration\npoints: 3\nfrequency range: 20.5 to 40.0 Hz\n'
+               'decimal comma: yes\n', ''))
+
+    def test_refused_with_line(self):
+        self.assertEqual(self.check(b'* note\n20 1\n2_1 2\n'),
+                         (1, '', 'refused: malformed number (line 3)\n'))
+        self.assertEqual(self.check(b'20 1\r\n30 \xff\r\n'),
+                         (1, '', 'refused: not UTF-8 text (line 2)\n'))
+        self.assertEqual(self.check(b''),
+                         (1, '', 'refused: at least two numeric rows required\n'))
+
+    def test_usage_errors(self):
+        self.file.write_bytes(b'20 1\n30 2\n')
+        for arguments in ((), ('--check',), (str(self.file),),
+                          ('--check', str(self.file), '--format', 'other')):
+            with self.subTest(arguments):
+                status, out, err = self.run_main(*arguments)
+                self.assertEqual((status, out), (2, ''))
+                self.assertIn('usage: python3 -m garage_audio.calibration', err)
+
+    def test_unreadable_file(self):
+        self.assertEqual(self.run_main('--check', str(self.file)),
+                         (2, '', 'cannot read file: No such file or directory\n'))
+        self.assertEqual(self.run_main('--check', str(self.file.parent)),
+                         (2, '', 'cannot read file: Is a directory\n'))
+
+    def test_size_bound(self):
+        rows = b'20 1\n30 2\n#'
+        largest = rows + b'x' * (calibration.MAX_TEXT - len(rows))
+        self.assertEqual(self.check(largest)[0], 0)
+        refusal = (1, '', f'refused: file is larger than {calibration.MAX_TEXT} bytes\n')
+        self.assertEqual(self.check(largest + b'x'), refusal)
+        # The bounded read ends inside a two-byte character.
+        self.assertEqual(self.check(largest + '\u00b0'.encode()), refusal)
+
+    def test_read_is_bounded(self):
+        source = mock.mock_open(read_data=b'20 1\n30 2\n')
+        with mock.patch('builtins.open', source):
+            self.assertEqual(self.run_main('--check', 'any')[0], 0)
+        source.assert_called_once_with('any', 'rb')
+        source().read.assert_called_once_with(calibration.MAX_TEXT + 1)
 
 
 if __name__ == '__main__':

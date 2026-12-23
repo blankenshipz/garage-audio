@@ -37,6 +37,7 @@ TESTS = (
     'measurement_fit_refine.py',
     'audio_device_identity.py',
     'audio_device_policy.py',
+    'measurement_text_import.py',
     'host_config_pins.py',
     'hardware_profiles.py',
     'audio_tuning.py',

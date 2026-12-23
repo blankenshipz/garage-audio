@@ -1,8 +1,10 @@
 """Bounded text imports and electrical-only profile previews. No acoustic claims."""
+import argparse
 import cmath
 import hashlib
 import math
 import re
+import sys
 from .profile import validate
 
 MAX_TEXT = 262144
@@ -140,3 +142,43 @@ def preview(profile):
     return {'kind':'electrical-only', 'sample_rate':48000, 'channels':result,
             'includes':'LR4 crossover, channel gain, sub trim, PEQ and -6 dB headroom; excludes master gain, summing and room/speaker/microphone',
             'acoustic_prediction':False, 'measured':False}
+
+def _check(raw, kind):
+    """Return a summary of the file content, or raise ValueError with the refusal reason."""
+    # Size first: a bounded read may end inside a character.
+    if len(raw) > MAX_TEXT:
+        raise ValueError(f'file is larger than {MAX_TEXT} bytes')
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError as error:
+        number = len((raw[:error.start].decode('utf-8') + '.').splitlines())
+        raise ValueError(f'not UTF-8 text (line {number})') from None
+    points = parse(text, kind)['points']
+    decimal_comma = _split_lines(text)[2]
+    return (f'format: {kind}\npoints: {len(points)}\n'
+            f"frequency range: {points[0]['frequency_hz']} to {points[-1]['frequency_hz']} Hz\n"
+            f"decimal comma: {'yes' if decimal_comma else 'no'}")
+
+def main(argv=None):
+    """Exit status: 0 accepted, 1 refused, 2 usage error or unreadable file."""
+    parser = argparse.ArgumentParser(
+        prog='python3 -m garage_audio.calibration', allow_abbrev=False,
+        description='Check whether a measurement or calibration text file can be imported. Writes nothing.')
+    parser.add_argument('--check', metavar='FILE', required=True)
+    parser.add_argument('--format', choices=('rew-response', 'mic-calibration'), default='rew-response')
+    args = parser.parse_args(argv)
+    try:
+        with open(args.check, 'rb') as source:
+            raw = source.read(MAX_TEXT + 1)
+    except OSError as error:
+        print(f'cannot read file: {error.strerror}', file=sys.stderr)
+        return 2
+    try:
+        print(_check(raw, args.format))
+    except ValueError as error:
+        print(f'refused: {error}', file=sys.stderr)
+        return 1
+    return 0
+
+if __name__ == '__main__':
+    sys.exit(main())

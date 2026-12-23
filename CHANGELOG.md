@@ -356,6 +356,16 @@ server with direct control" above.
 - The enrollment daemon (`garage_audio.ma_enrollment_installer`) requires `--root` if you
   later replace the installed unit. Do not swap the module under an existing unit.
 
+### Changed: measurement and microphone-calibration text import
+
+- Text imports also accept semicolon-separated rows, decimal commas, quoted or unit header
+  rows, `!` comment lines and one trailing separator per row.
+- Numbers must be plain ASCII. Values such as `2_0` or full-width digits, which used to be
+  read as numbers, are refused. A refused row is named by its line number.
+- `python3 -m garage_audio.calibration --check FILE` reports whether a file would be
+  accepted, and why not, without writing anything.
+- Tested with synthetic files only.
+
 ### Added
 
 - `garage-audio` command with `doctor` (read-only host checks with a fix for each finding,

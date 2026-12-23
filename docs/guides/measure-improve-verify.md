@@ -68,6 +68,15 @@ Rather than asking an agent to "fix the bass" from that description alone:
    Automated capture through the dashboard's measurement jobs is only an option when the
    server reports hardware readiness. The ops MCP server can run sweeps through the
    device worker.
+
+   Text imports accept columns separated by whitespace, commas or semicolons, with one
+   optional trailing separator, and files that use a decimal comma throughout. Header
+   rows before the data, such as quoted or unit headers, and comment lines starting with
+   `*`, `#`, `;`, `//` or `!` are not read as data. Numbers must be plain ASCII. To see
+   whether a file would be accepted, or which line is refused and why, run
+   `python3 -m garage_audio.calibration --check FILE` from the checkout; add
+   `--format mic-calibration` for a microphone file. It writes nothing.
+
 3. **Review a correction, not a promise.** Ask for an analysis of the imported peaks
    and conservative cut-only EQ. Inspect the proposed filters and electrical preview.
    Do not boost a null or infer delay from data with unknown timing. A useful result
