@@ -14,9 +14,6 @@ How to read the classes:
 | **Record** | A historical journal or evidence note from the reference installation. **Not instructions.** Kept for provenance. Statements in these files were true on their date and may contradict newer files. |
 | **Research** | Exploratory work with no connection to the running system. |
 
-The classification follows the project review and a skim of each file's opening lines. The
-files were not all read end to end for this index.
-
 ## Start here
 
 | Document | Class | What it is |
@@ -36,13 +33,14 @@ files were not all read end to end for this index.
 | [guides/why-not-an-avr.md](guides/why-not-an-avr.md) | Motivation and the tradeoff against a conventional receiver |
 | [guides/agent-workflows.md](guides/agent-workflows.md) | What to ask an MCP-connected agent, and what stays with you |
 | [guides/measure-improve-verify.md](guides/measure-improve-verify.md) | The intended measurement and correction workflow, with its limits |
+| [agent-tools.md](agent-tools.md) | The shared agent tools: limits, listening presets and A/B compare, speaker alignment, snapshots, other rooms, sleep timer, activity log, speaker layouts |
 | [guides/mcp.md](guides/mcp.md) | The canonical MCP server and its endpoints, client entries, tokens, every tool, and the two special-case servers |
 | [spotify-only-quickstart.md](spotify-only-quickstart.md) | Everyday Spotify listening once an installation is running |
 | [agents.md](agents.md) | Agent rules for the MCP server, then the older contract of the dashboard operations |
 | [ops-mcp.md](ops-mcp.md) | The host-side ops MCP server: running, configuration, security model, tools |
 | [ops-mcp-room-correction.md](ops-mcp-room-correction.md) | Ops MCP: from measurements to bounded corrections |
-| [ops-mcp-measurement.md](ops-mcp-measurement.md) | Ops MCP: built-in sweeps, guided microphone placement, calibration files |
-| [audio-configuration.md](audio-configuration.md) | The declarative DSP configuration and the powered sub on OUT5 |
+| [ops-mcp-measurement.md](ops-mcp-measurement.md) | Ops MCP: built-in sweeps, decay and distortion, guided microphone placement, calibration files. The dashboard's [report viewer](dashboard.md#measurement-report-viewer) shows the results |
+| [audio-configuration.md](audio-configuration.md) | The declarative DSP configuration: speaker layouts 2.0, 2.1, 2.2 and bi-amp, crossovers, correction limits, protection, and the powered sub on OUT5 |
 | [measurement-workflow.md](measurement-workflow.md) | The offline measurement workflow in the dashboard application. Opens with a dated "source update" preamble |
 
 ## Operations
@@ -50,13 +48,13 @@ files were not all read end to end for this index.
 | Document | Class | What it is |
 |---|---|---|
 | [operations/install.md](operations/install.md) | Guide | Best-effort install procedure for the Docker stack, the only supported deployment. Not verified end to end; marks what is broken or unverified and lists the known gaps |
-| [operations/porting.md](operations/porting.md) | Guide | Every host-bound value: the per-install configuration keys with their formats, validators and error messages, and the few values that are still source edits |
+| [operations/porting.md](operations/porting.md) | Guide | Every host-bound value: the per-install configuration keys with their formats, validators and error messages, and the few values that are fixed in the code |
 | [operations/host-config-migration.md](operations/host-config-migration.md) | Guide | For a host that ran the earlier, compiled-in version: the new required boot-configuration keys and what to do **before the next redeploy**, verification and rollback |
 | [operations/backup-restore.md](operations/backup-restore.md) | Guide | Backing up rooms, measurements, profiles and host policies, what is not included, and restoring by hand |
 | [audio-recovery.md](audio-recovery.md) | Reference | The lifecycle owner, what recovers, heartbeat tolerance, startup sound risk. The first half is reference; from "Frozen deployment and rollback" onward it is a record of the reference host |
 | [audio-boot.md](audio-boot.md) | Reference | The root-owned boot configuration schema and the frozen boot transaction |
 | [container-audio.md](container-audio.md) | Reference | Container topology, sockets and volumes. Its opening status lines predate the hardware implementation |
-| [dashboard.md](dashboard.md) | Reference | Dashboard deployment, access, trusted-LAN mode, rollback |
+| [dashboard.md](dashboard.md) | Reference | [Using the dashboard](dashboard.md#using-the-dashboard): Now playing, listening presets, A/B compare, measurement report viewer. Then deployment, access, trusted-LAN mode, rollback |
 | [docker-install.md](docker-install.md) | Reference | Packaging and installation gates. Mostly gates and decisions for the reference host, not a step list |
 | [docker-rollback.md](docker-rollback.md) | Reference | Rollback contract. Headed "procedure not yet release-verified" |
 | [dac-isolation.md](dac-isolation.md) | Reference | Device policy boundary for the legacy, unsupported native generation A. Headed "staged, not installed" |
@@ -82,6 +80,7 @@ reference and is not supported; see
 | `scripts/check-host-config` | Read-only check of a boot configuration, device policy and `.env` with the same validators the runtime uses (`garage_audio/host_config.py`). Prints key names and verdicts, never values. `--installed` adds the root ownership and mode checks. See [porting](operations/porting.md#checking-the-configuration) |
 | `scripts/gen-audio-boot-inputs.py` | `--check` or `--write` the hash-pinned installer manifest `config/audio-boot-inputs.json`. Deterministic; CI runs `--check` |
 | `scripts/check-no-host-values.py` | Rejects the author's host-specific values in tracked files; run `git add -N .` first so new files are scanned |
+| `scripts/check-mcp-docs.py` | Checks that [guides/mcp.md](guides/mcp.md) lists every MCP tool and no unknown one; CI runs it |
 | `scripts/run-synthetic-tests` | Runs the standard-library test files, each without network access where possible; `--web` adds the web tests |
 
 ## Design and contracts

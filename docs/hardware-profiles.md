@@ -98,7 +98,7 @@ Success prints JSON with `"inspect_only": true`. If you see
 ### 3. Write the policy
 
 Repeat the same command as root with `--apply` and its release arguments. Follow
-[install step 5](operations/install.md#5-device-bootstrap): it explains those arguments, the
+[install step 5](operations/install.md#5c-apply): it explains those arguments, the
 udev rules that are written, and why other sound servers must release the DAC first.
 
 The result is a version 2 policy like this one:

@@ -110,7 +110,7 @@ which the validator rejects. It is not the installed policy.
 | `scripts/bootstrap-container-audio.py` | Now requires exactly one of `--serial SERIAL` or `--policy PATH`. With `--policy`, it reads the serial from an existing root-owned policy. |
 | Live tests (`tests/audio_network.py`, `audio_network_live.py`, `audio_boot_live.py`) | Read `parent_interface` and `carrier_mac` from the host's own `/etc/garage-audio/audio-boot.json`. |
 
-The input manifest `config/audio-boot-inputs.json` now pins 45 files. Two are new:
+The input manifest `config/audio-boot-inputs.json` now pins 49 files, among them
 `garage_audio/audio_recovery.py` and `garage_audio/host_config.py`. Regenerate it with
 `python3 scripts/gen-audio-boot-inputs.py --write`. CI runs `--check`.
 

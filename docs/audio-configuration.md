@@ -9,14 +9,19 @@ revisions and a before/after diff. Validate the exact proposal before accepting 
 Rollback requires a **fresh proposal** of the previous accepted configuration and
 the same validation and authorization rules. Stale proposals cannot apply.
 
-A server-owned, declared virtual FILE binding applies without approval. Hardware apply
-is off by default and is gated in the worker itself (see
+A server-owned, declared virtual FILE binding applies without approval. The `.apply`
+operation is off by default on hardware and is gated in the worker itself (see
 [Hardware apply](#hardware-apply)): no trusted-LAN session, browser button, chat “yes”
 or agent assertion counts as approval, and nothing here verifies cabling or powered-sub
 compatibility. The hardware layout still follows the root-owned device policy (see
 [Powered sub on OUT5](#powered-sub-on-out5)).
 
 ## Hardware apply
+
+> **Two ways to apply.** This section describes `.apply`, which needs an approval record. The
+> [agent tools](agent-tools.md) and the dashboard's Sound card use `audio.config.apply_direct`, which
+> needs neither a record nor a confirmation. It is allowed when there is no tuning policy file and
+> refused when the file says `hardware_apply: false` or is unusable. All other checks are the same.
 
 In hardware mode the worker checks, in this order, on every `.apply` (and `.rollback`):
 

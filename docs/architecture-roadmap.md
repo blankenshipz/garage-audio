@@ -250,7 +250,7 @@ runtime/lease and normal-policy unit tests; room/photo/profile domain, disabled 
 application, measurement workflow/signal, trusted-LAN HTTP and research tests;
 58 frontend unit tests; commissioning proof fixtures; actual local MCP stdio/HTTP
 inventory and quiet mutation/readback, measurement and room journeys. MCP source
-inventory was verified as34 tools, five resources and one prompt, not asserted for
+inventory was verified as 34 tools, five resources and one prompt, not asserted for
 the deployed installation. All inputs/evidence remain measured/synthetic as labeled.
 
 Portable tests used Python3.11 on macOS; affected MCP transport checks used a new

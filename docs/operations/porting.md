@@ -13,8 +13,8 @@ Read this first:
 * **The per-install values are configuration.** The USB serial, the macvlan parent
   interface, the carrier MAC, the carrier image and the install root are read from root-owned files under
   `/etc/garage-audio/` and validated by `garage_audio/host_config.py`. Nothing has a
-  default. What is still a code edit: a different audio interface model in a version 1
-  device policy, and the fixed uids and gids.
+  default. A different audio interface model needs a version 2 device policy, not a code
+  edit. What is still fixed in the code: the uids and gids.
 * **Search by symbol name, not by line number.** Line numbers move.
 * This page does not print the author's own values. Errors from the validators name the
   key and never echo the value.
@@ -33,7 +33,7 @@ earlier, compiled-in version), [architecture](../design/architecture.md),
 | # | What | Where | Kind of change |
 |---|---|---|---|
 | 1 | [Install root and Music Assistant paths](#install-root-and-music-assistant-paths) | `install_root` and `ma_settings` in `/etc/garage-audio/audio-boot.json`; `.env` | Configuration |
-| 2 | [USB serial and the hardware model](#usb-serial-and-the-hardware-model) | `identity.serial` in `/etc/garage-audio/docker-device.json`; model in `garage_audio/audio_device.py` | Configuration |
+| 2 | [USB serial and the hardware model](#usb-serial-and-the-hardware-model) | `/etc/garage-audio/docker-device.json`: `identity.serial`, and in version 2 the whole model. The version 1 model (UMC1820) is in `garage_audio/audio_device.py` | Configuration |
 | 3 | [Network: parent interface, carrier MAC, carrier image](#network-parent-interface-carrier-mac-carrier-image) | `parent_interface`, `carrier_mac` and `carrier_image` in `/etc/garage-audio/audio-boot.json` | Configuration |
 | 4 | [Fixed uids and gids 1000 to 1003](#fixed-uids-and-gids-1000-to-1003) | Compose files, `Dockerfile.audio`, several modules | Host preparation; not parametrised |
 | 5 | [Images: build and pin](#images-build-and-pin) | `Dockerfile.*`, `/etc/garage-audio/audio-boot.json` | Procedure |
@@ -257,7 +257,9 @@ synthetic devices only; no maintainer has run one on real hardware yet.
    and another unit of the same model in that port is accepted. Two attached DACs that match the
    same identity are always refused as ambiguous.
 
-Limits: 2 to 32 channels, 44.1 to 192 kHz, two outputs or three (the third is the subwoofer).
+Limits: 2 to 32 channels, 44.1 to 192 kHz, two to four outputs: two are stereo, a third is the
+subwoofer, and four need a `layout` (`2.2` or `bi-amp`), given with `--outputs` and `--layout`. See
+[hardware profiles](../hardware-profiles.md#3-write-the-policy).
 The pipeline itself runs at 48 kHz and is resampled for any other device rate; measurement
 needs a 48 kHz policy. The worker always runs as uid 1002.
 
@@ -354,7 +356,7 @@ not parametrised, and changing them is a wide edit. Plan the host around them in
 |---|---|---|
 | uid 1000, gid 1000 | Music Assistant and the dashboard run as `1000:1000`; this uid must own the Music Assistant state directory and the dashboard data and auth directories on the host. The Soloist receiver process is required to run as uid 1000 | `compose.yaml`, `compose.dashboard.yaml`, `Dockerfile.dashboard`, `Dockerfile.ma`, `garage_audio/audio_receiver.py`, `scripts/audio-lifecycle.py` (`docker exec --user 1000:1000`), `config/system/garage-ma-enrollment.service` and `.tmpfiles` (group 1000) |
 | uid 1001, gid 1001 | `audio-transport` and `audio-observer` | `compose.audio.yaml`, `compose.audio-boot.yaml`, `Dockerfile.audio` (`garage-transport`) |
-| uid 1002 | The device worker; owner of the UMC1820 device nodes and of the device lock file | `compose.audio.yaml`, `Dockerfile.audio` (`garage-device`), `garage_audio/audio_device.py`, `scripts/bootstrap-container-audio.py` (which also creates the host account `garage-dac` with uid 1002 through `/etc/sysusers.d/garage-audio.conf`) |
+| uid 1002 | The device worker; owner of the DAC's device nodes and of the device lock file | `compose.audio.yaml`, `Dockerfile.audio` (`garage-device`), `garage_audio/audio_device.py`, `scripts/bootstrap-container-audio.py` (which also creates the host account `garage-dac` with uid 1002 through `/etc/sysusers.d/garage-audio.conf`) |
 | gid 1003 | The "control" group: group of the device nodes, of the PipeWire socket and of the public control socket. The dashboard joins it with `group_add` | `compose.audio.yaml`, `compose.dashboard.yaml`, `Dockerfile.audio` (`garage-control`), `scripts/container-transport`, `garage_audio/audio_device.py` |
 
 What that means for your host:
@@ -424,7 +426,7 @@ today.
 ## The input manifest
 
 `config/audio-boot-inputs.json` lists the files the network helper installer trusts
-(45 at the time of writing), each with a sha256. Its consumer is
+(49 at the time of writing), each with a sha256. Its consumer is
 `scripts/install-audio-network.py`, which takes the manifest's own sha256 as an argument
 and refuses to install (`frozen package input differs`) if the manifest or any listed
 file differs.
@@ -439,7 +441,7 @@ sha256sum config/audio-boot-inputs.json            # the value you pass to the i
 
 CI runs `--check`, so the manifest in the repository matches the tree at every commit.
 Pinning per-install values in configuration means a normal port edits **none** of the
-listed files. If you do change one (for example for a different interface model),
+listed files. If you do change one (for example a Compose file),
 run `--write`, review the diff, and pass the new manifest sha256 to the installer. Treat
 the manifest as what it is meant to be: a statement, by you, of exactly which bytes you
 reviewed. The top-level keys `base_audio_image` and `base_ma_image` are not read by the

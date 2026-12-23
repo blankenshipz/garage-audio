@@ -84,15 +84,15 @@ flowchart TB
 
   subgraph dash["dashboard (uid 1000)<br/>garage_audio.webserver, port 8098"]
     WEB[HTTP UI and API]
-    DMCP["python -m garage_audio.mcp_server<br/>stdio, started by docker exec"]
+    DMCP["python -m garage_audio.mcp_server<br/>stdio by docker exec, or HTTP on loopback"]
   end
 
   TR -- "volume audio-pipewire: socket garage-pipewire, group 1003, mode 0660" --> CAP
   OBS -- "volume audio-events: event socket" --> dev
-  dev -- "volume audio-public: control.sock, status/pause/stop only" --> dash
+  dev -- "volume audio-public: control.sock, status, stop, DSP changes, measurement" --> dash
   dash -- "audio-management bridge network" --> MA
-  DSP -- "ALSA hw:CARD=UMC1820,DEV=0, 12 ch S24_3LE 48 kHz" --> UMC[Behringer UMC1820]
-  UMC -- "OUT3/4, optional OUT5 sub" --> AMP["amplifier or powered sub"] --> SPK[speakers]
+  DSP -- "ALSA hw device named in the device policy" --> UMC["USB DAC (reference: Behringer UMC1820)"]
+  UMC -- "2 to 4 outputs (reference: OUT3/4, optional OUT5 sub)" --> AMP["amplifier or powered sub"] --> SPK[speakers]
   agent[MCP client] -- "ssh -T, docker exec -i (scripts/dashboard-mcp)" --> DMCP
   browser[browser on the trusted LAN] --> WEB
 ```
@@ -109,7 +109,7 @@ Roles and where they are defined:
 | `dashboard` | `compose.dashboard.yaml` | `1000:1000`, extra group 1003 | `audio-management` bridge only (`compose.audio-network.yaml`) |
 | `audio-volume-init` | `compose.audio.yaml` | root, one shot | none |
 
-Shared named volumes (`compose.audio.yaml`): `audio-public` (status and silence socket),
+Shared named volumes (`compose.audio.yaml`): `audio-public` (the public control socket),
 `audio-events` (observer to worker), `audio-pipewire` (the PipeWire socket) and
 `audio-evidence` (worker diagnostics).
 
@@ -135,19 +135,22 @@ Shared named volumes (`compose.audio.yaml`): `audio-public` (status and silence 
    into `/opt/garage-audio/dsp/camilladsp` (`garage_audio/audio_child.py`,
    `garage_audio/audio_container.py`).
 5. **DSP graph.** The CamillaDSP graph is compiled from a small declarative specification
-   (`garage_audio/audio_config.py`): layout `stereo` or `powered-sub-2.1`, left/right on
-   outputs 3 and 4 by default, headroom between -60 and -6 dB (default -6), crossover between
-   40 and 160 Hz (default 80), and at most four cut-only peaking filters per channel (gain
-   -6 to 0 dB). With a sub, the mains get two cascaded high-pass biquads and the sub two
+   (`garage_audio/audio_config.py`): layout 2.0, 2.1, 2.2 or bi-amp on the outputs of the device
+   policy, headroom between -60 and -6 dB (default -6), subwoofer crossover between
+   40 and 160 Hz (default 80), and at most six cut-only peaking filters per channel (gain
+   -12 to 0 dB, `EQ_LIMITS`). Every graph ends in a protection limiter. With a sub,
+   the mains get two cascaded high-pass biquads and the sub two
    cascaded low-pass biquads at Q = 0.707, which is a fourth-order Linkwitz-Riley crossover.
-   In hardware mode the output device is forced to `hw:CARD=UMC1820,DEV=0`, 12 channels,
-   `S24_3_LE`, with `volume_limit=0` (`garage_audio/audio_device.py`).
+   In hardware mode the output device, channel count, format and rate are forced to those of the
+   device policy (UMC1820: `hw:CARD=UMC1820,DEV=0`, 12 channels, `S24_3_LE`), with
+   `volume_limit=0` (`garage_audio/audio_device.py`). See
+   [audio configuration](../audio-configuration.md).
 6. **Muted start.** In hardware mode CamillaDSP is started with `--gain=-90 --mute`; the
    worker reads that state back and only then unmutes (`audio_container.py`,
    `open_muted_device`).
-7. **DAC to speakers.** UMC1820 analog outputs 3 and 4 feed the amplifier; output 5 feeds a
-   powered sub when the root-owned device policy lists `[3, 4, 5]`
-   (`audio_device.py`, `STEREO_OUTPUTS`, `SUB_OUTPUTS`).
+7. **DAC to speakers.** The root-owned device policy lists the two to four outputs in use and, for
+   four, the `layout`. On the reference host, UMC1820 outputs 3 and 4 feed the amplifier, and
+   `[3, 4, 5]` adds a powered sub on output 5.
 
 ## 4. Control and admission path
 
@@ -164,23 +167,29 @@ play time and a 10 min maximum pause (`audio_container.py`: `WATCHDOG`, `MAX_PLA
 **Device identity.** `garage_audio/audio_device.py` admits exactly one device:
 
 * The policy file (`/etc/garage-audio/docker-device.json`) must be a root-owned regular
-  file, not group or world writable, strict JSON, and equal, type for type, to one of two
-  exact values: the compiled-in `MODEL` (USB vendor `1397`, product `0514`, ALSA card id
-  `UMC1820`) plus the installation's serial in `identity.serial`, and `CAPABILITIES`
-  (12 channels, `S24_3LE`, 48000 Hz) with `outputs` `[3, 4]` or `[3, 4, 5]`. The serial is
-  operator configuration, checked by `host_config.validate_serial` (1 to 32 ASCII letters
-  and digits, placeholders refused).
+  file, not group or world writable, and strict JSON. There are two versions:
+  * **Version 2** describes any supported USB DAC: USB vendor and product, ALSA card id, a serial
+    or an opt-in USB port, 2 to 32 channels, format, rate, two to four `outputs`, and a `layout`
+    (`2.2` or `bi-amp`) with four (`hardware_profile.validate_policy_v2`).
+  * **Version 1** is the UMC1820 only. It must equal, type for type, the compiled-in `MODEL` (USB
+    vendor `1397`, product `0514`, ALSA card id `UMC1820`) plus your unit's serial, and
+    `CAPABILITIES` (12 channels, `S24_3LE`, 48000 Hz) with `outputs` `[3, 4]` or `[3, 4, 5]`.
+
+  In both, `identity.serial` is operator configuration, checked by `host_config.validate_serial`:
+  1 to 64 ASCII letters, digits or `-` `_` `.` `:`, placeholders refused.
 * The PCM and control device nodes must be owned by uid 1002, gid 1003, mode 0600.
 * An exclusive `flock` is held on a lock file owned by uid 1002.
 
-There is no device autodetection and no fallback: the device must match the configured
-serial exactly. Another UMC1820 needs only its serial in the policy; a different interface
-model needs source edits ([porting](../operations/porting.md#usb-serial-and-the-hardware-model)).
+There is no device autodetection and no fallback: the device must match the policy exactly.
+Another UMC1820 needs only its serial in the policy; a different interface model needs a version 2
+policy, which the device bootstrap writes with defaults from a built-in profile. Only the UMC1820
+has been used on real hardware ([hardware profiles](../hardware-profiles.md)).
 
 **Public control socket.** The dashboard reaches the worker only through
 `/run/garage-audio/public/control.sock`, mounted read-only. `garage_audio/audio_public.py`
 accepts `audio.status`, `audio.stop` and `audio.pause`, plus the `audio.config.*`
-operations defined in `audio_config.py`. It carries no path, command or gain argument
+operations defined in `audio_config.py` and the `audio.measure.*` operations in
+`audio_measure.py`. It carries no path, command or gain argument
 (`audio_container.py` docstring).
 
 **Firewall inside the carrier namespace.** `Carrier.start` installs an nftables ruleset
@@ -355,7 +364,8 @@ plain-JavaScript UI in `web/` and a typed JSON API (`API_CONTRACT.md`,
 * **Allowed authorities.** `GARAGE_APP_AUTHORITIES` is an exact comma-separated list of
   `host:port` values.
 * **Trusted LAN.** `GARAGE_TRUSTED_LAN_AUTHORITY`, if non-empty, names one authority that
-  gets an ordinary session without the token. It must be an address in `10.0.0.0/8`,
+  gets a view-only session without the token: it can read and stop, not change. It must be an address in
+  `10.0.0.0/8`,
   `172.16.0.0/12` or `192.168.0.0/16` (`webserver.PRIVATE_NETWORKS`). This traffic is
   plain HTTP. See [dashboard.md](../dashboard.md).
 * **No device access.** The dashboard container has no Docker socket and no sound device.
@@ -385,10 +395,13 @@ Two properties of the ops MCP server matter for the architecture:
 * Its core (configuration, safety policy, tool handlers, room-correction math) uses only
   the standard library. Only `ops_mcp/transport.py` imports the MCP SDK
   ([ops-mcp.md](../ops-mcp.md), "Running it").
-* In the generation B topology its `dsp_*` tools and `room_apply_correction` report
-  `camilladsp_unreachable`, because CamillaDSP's websocket exists only inside the
-  network-less `audio-device` container. This is intended; the websocket must not be
-  published to work around it ([ops-mcp.md](../ops-mcp.md), "Known limits and open risks").
+* On generation B it runs in **worker mode** (`worker.url` set). `room_apply_correction` and the
+  measurement tools then go through the dashboard to the device worker, the `dsp_get_*` tools
+  answer `private_by_design`, and the `dsp_*` write tools are refused with
+  `not_available_worker_mode`. CamillaDSP's websocket exists only inside the network-less
+  `audio-device` container. Only without `worker.url` do the `dsp_*` tools and
+  `room_apply_correction` report `camilladsp_unreachable`. Do not publish the websocket to work
+  around that ([two modes](../ops-mcp.md#two-modes-worker-docker-stack-and-legacy)).
 
 ## 9. Measurement, room correction and microphone calibration
 
@@ -404,7 +417,9 @@ There are two independent implementations. Neither has been verified acousticall
 | Measurement jobs | `garage_audio/measurement_jobs.py`, `measurement_runner.py` | [measurement-jobs.md](../measurement-jobs.md) is titled "file/null only" |
 | Correction rendering and verification | `garage_audio/measurement_correction.py`, `measurement_verification.py` | "fixtures never acoustic proof" |
 | Profile and proposal conversion | `garage_audio/dsp_model.py` | Saved profiles and room proposals to worker configurations; pure, refuses instead of clamping |
-| Declarative DSP configuration | `garage_audio/audio_config.py` | "Hardware apply needs three things the worker checks itself": the root-owned tuning policy switch (off by default), a root-written approval record for the exact proposal, and a confirmation inside the dead-man window |
+| Declarative DSP configuration | `garage_audio/audio_config.py` | The agent tools use `audio.config.apply_direct`: no approval record and no confirmation. It checks everything else, and is also refused if the root-owned tuning policy says `hardware_apply: false` or is unusable. The older `audio.config.apply` needs that switch on, a root-written approval record for the exact proposal, and a confirmation inside the dead-man window |
+| Listening presets | `garage_audio/listening_presets.py` | Four built-in cut-only presets. "They are matters of taste, not a measured correction" |
+| DSP snapshots | `garage_audio/dsp_snapshots.py` | Named configurations; a restore passes the same checks as any other change |
 
 **In the ops MCP server** (`garage_audio/ops_mcp/`):
 
@@ -443,7 +458,7 @@ purpose; search for the named symbol.
 
 | What | Where |
 |---|---|
-| USB vendor, product, ALSA card id, channel count, sample format (the hardware model) | `garage_audio/audio_device.py`: `MODEL`, `CAPABILITIES` |
+| The hardware model of a **version 1** device policy (UMC1820): USB vendor, product, ALSA card id, channel count, sample format. In a version 2 policy these are configuration | `garage_audio/audio_device.py`: `MODEL`, `CAPABILITIES` |
 | Device node owner uid 1002, gid 1003 | `garage_audio/audio_device.py`; users created in `Dockerfile.audio` |
 | Compose project name `garage-audio-next` | `garage_audio/host_config.py`: `PROJECT` |
 | Player id `02:00:00:00:21:01` (overridable only for the observer, via `GARAGE_AUDIO_PLAYER`) | `scripts/container-transport`, `scripts/audio-lifecycle-policy.py`, `garage_audio/audio_observer.py` |
@@ -459,6 +474,7 @@ the key and never echo the value.
 | Value | Where it is configured | Validator |
 |---|---|---|
 | USB serial of the interface | `identity.serial` in `/etc/garage-audio/docker-device.json` | `validate_serial` |
+| Any other USB DAC: model, format, outputs, layout | A version 2 `/etc/garage-audio/docker-device.json` ([hardware profiles](../hardware-profiles.md)) | `hardware_profile.validate_policy_v2` |
 | Macvlan parent interface | `parent_interface` in `/etc/garage-audio/audio-boot.json` | `validate_interface` |
 | Carrier MAC address | `carrier_mac` in `/etc/garage-audio/audio-boot.json` | `validate_mac` |
 | Carrier image: a local image id, or a registry reference pinned by digest | `carrier_image` in `/etc/garage-audio/audio-boot.json` | `validate_carrier_image` |

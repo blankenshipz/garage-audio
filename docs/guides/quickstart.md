@@ -7,7 +7,7 @@ do with it depends on what you have:
 |---|---|---|---|
 | [1. Look, don't touch](#path-1-look-dont-touch) | Python 3.13, optionally Node 22 | The synthetic tests running on your machine | Minutes |
 | [2. Ops MCP](#path-2-the-ops-mcp-server-against-your-own-music-assistant-or-camilladsp) | Python 3.13, a virtual environment, optionally an existing Music Assistant or CamillaDSP | An MCP server your agent can use to inspect, and to do room-correction math | Under an hour |
-| [3. Full audio stack](#path-3-the-full-audio-stack-is-a-porting-job) | A Linux amd64 host with root, a Behringer UMC1820, root-owned configuration files | A port of the reference installation | Days, not verified by anyone but the author |
+| [3. Full audio stack](#path-3-the-full-audio-stack-is-a-porting-job) | A Linux amd64 host with root, a USB DAC that a [device policy](../hardware-profiles.md) can describe (only the Behringer UMC1820 is verified on real hardware), root-owned configuration files | A port of the reference installation | Days, not verified by anyone but the author |
 
 Nothing on this page plays sound, opens an audio device or connects to another machine,
 except where a step says so explicitly.
@@ -70,26 +70,14 @@ PYTHONPATH=. python3 -B tests/ops_mcp_safety.py
 PYTHONPATH=. python3 -B tests/ops_mcp_recovery.py
 ```
 
-Each prints a standard `unittest` summary ending in `OK`. When this page was written
-(Python 3.13.5, Linux, no project dependencies installed, network disabled) the counts were:
-
-| File | Result |
-|---|---|
-| `tests/audio_recovery.py` | 79 tests, OK |
-| `tests/audio_transport_socket.py` | 6 tests, OK |
-| `tests/audio_capture_failure.py` | 6 tests, OK (1 skipped) |
-| `tests/audio_guard_heartbeat.py` | 145 tests, OK |
-| `tests/ops_mcp_tools.py` | 15 tests, OK |
-| `tests/ops_mcp_config.py` | 16 tests, OK |
-| `tests/ops_mcp_safety.py` | 36 tests, OK |
-| `tests/ops_mcp_recovery.py` | 12 tests, OK |
+Each prints a standard `unittest` summary ending in `OK`. Some tests may be skipped.
 
 `python3 scripts/run-synthetic-tests` runs these eight and the other standard-library files
 (`--list` names them)
 in one go, each inside a network namespace with no connectivity when `unshare` allows it
 (see [CONTRIBUTING.md](../../CONTRIBUTING.md#running-tests-safely)).
 
-Counts will change as tests are added. `audio_transport_socket.py` runs
+`audio_transport_socket.py` runs
 `scripts/container-transport` with fake `pipewire` binaries, so it needs a POSIX shell.
 
 ### Run the web tests
@@ -100,16 +88,16 @@ Counts will change as tests are added. `audio_transport_socket.py` runs
 node --test web/tests/*.test.js
 ```
 
-Expected: `pass 128`, `fail 0`, `skipped 8` (observed with Node 24; CI runs the same command on Node 22).
+Expected: `fail 0`. A few browser tests are skipped unless you set them up.
 `npm test` inside `web/` runs the same thing.
 
 ### Do not run the whole `tests/` directory blindly
 
-`tests/` holds 145 Python files and 7 Playwright `.cjs` files. They are not one suite:
+`tests/` holds well over a hundred Python files and a few Playwright `.cjs` files. They are not one suite:
 
 | Kind | Examples | What it needs |
 |---|---|---|
-| Standard library only | the eight files above; `ops_mcp_health.py`, `ops_mcp_dsp.py`, `ops_mcp_music.py`, `ops_mcp_room.py`, `audio_device_identity.py`, `audio_device_policy.py`, `hardware_profiles.py`, `host_config_pins.py`, `audio_tuning.py`, `audio_config_protection.py`, `audio_config_hardware_apply.py`, `dsp_model.py`, `dsp_topologies.py`, `ops_mcp_worker.py`, `unified_mcp.py` (its MCP SDK part is skipped without the SDK), `capability_registry.py`, `agent_harness.py`, `agent_runtime.py`, `measurement_stimulus.py`, `audio_measure.py`, `ops_mcp_measure_metrics.py`, `dashboard_packaging.py`, `cli_doctor.py`, `cli_init.py`, `version_consistency.py` (its MCP SDK part is skipped without the SDK), `cli_mcp_config.py` | Python 3.13 |
+| Standard library only | The files in `python3 scripts/run-synthetic-tests --list`: the eight above; `ops_mcp_health.py`, `ops_mcp_dsp.py`, `ops_mcp_music.py`, `ops_mcp_room.py`, `audio_device_identity.py`, `audio_device_policy.py`, `hardware_profiles.py`, `host_config_pins.py`, `audio_tuning.py`, `audio_config_protection.py`, `audio_config_hardware_apply.py`, `dsp_model.py`, `dsp_topologies.py`, `listening_presets.py`, `worker_guard_faults.py`, `ops_mcp_worker.py`, `unified_mcp.py` (its MCP SDK part is skipped without the SDK), `capability_registry.py`, `agent_tuning_tools.py`, `agent_harness.py`, `agent_runtime.py`, `measurement_stimulus.py`, `audio_measure.py`, `ops_mcp_measure_metrics.py`, `dashboard_packaging.py`, `cli_doctor.py`, `cli_init.py`, `version_consistency.py` (its MCP SDK part is skipped without the SDK), `cli_mcp_config.py`, `cli_backup.py`, `cli_support_bundle.py` | Python 3.13 |
 | Needs the pinned dependencies | `application.py`, `remote_mcp.py`, `remote_oauth.py`, `mcp_client.py`, most `measurement_*.py` and `room_*.py` | `pip install -r requirements.lock` (see path 2). Not run while writing this page |
 | Needs `numpy` | `ops_mcp_measure_engine.py`, `ops_mcp_measure_metrics.py` (listed above too; most of it is skipped without `numpy`), `ops_mcp_measure_safety.py`, `ops_mcp_measure_session.py`, `ops_mcp_measure_calibration.py`, `test_active_control.py` | The `measurement` extra. These passed here with a newer numpy than the pinned 2.2.6 |
 | Needs a CamillaDSP binary, Docker, or root | `measurement_camilla.py`, `audio_config_render.py`, `spotify_socket_guard.py`, `policy_namespace.py`, `run_audio_container_file.py`, `audio_container_journey.py` | Varies. Classified by reading, not by running |
@@ -127,8 +115,11 @@ reviewed for this page; do not run them on a machine you care about without read
 `python3 -m unittest discover -s tests -p '*.py'` is therefore **not** recommended.
 
 CI runs only the `scripts/run-synthetic-tests` list, the web tests and, with the pinned
-dependencies, the five `ops_mcp_measure_*.py` files, `ops_mcp_http.py`, `unified_mcp.py`,
-`capability_registry.py` and `version_consistency.py`.
+dependencies, `numpy` and the vendored CamillaDSP, the five `ops_mcp_measure_*.py` files,
+`ops_mcp_http.py`, `unified_mcp.py`, `capability_registry.py`, `application.py`, `audio_public.py`,
+`room_integration.py`, `calibration_lifecycle.py`, `calibration_lifecycle_transport.py`,
+`measurement_hardware.py` and `version_consistency.py`. The `python-dependency-tests` job in
+`.github/workflows/ci.yml` has the current list.
 Everything else in `tests/` is not run in CI.
 
 ### Read the recovery status command
@@ -264,7 +255,7 @@ For the HTTP transport, the token file rules and the example systemd unit, see
 ## Path 3: the full audio stack is a porting job
 
 **You cannot install the full stack from published artifacts, and nobody has done it on a
-second machine.** The per-install values (install root, USB serial, network interface,
+second machine.** The per-install values (install root, DAC, network interface,
 carrier MAC, carrier image) are now configuration in root-owned files, but other blockers remain. These
 are the concrete ones, each checked in the code:
 
@@ -279,21 +270,26 @@ are the concrete ones, each checked in the code:
 
 The per-install values go into `/etc/garage-audio/audio-boot.json` (`install_root`,
 `parent_interface`, `carrier_mac`, `carrier_image`) and `/etc/garage-audio/docker-device.json`
-(`identity.serial`). `python3 scripts/check-host-config` validates them without starting
+(your DAC, written by the device bootstrap). `python3 scripts/check-host-config` validates them without starting
 anything; [porting](../operations/porting.md) lists every key, its format and its error
 message.
 
-### What is not possible without a UMC1820
+### Which DAC you can use
 
-* **Any sound through the hardware path.** The worker's hardware mode forces
-  `hw:CARD=UMC1820,DEV=0` with 12 channels of `S24_3_LE`, and the identity check requires
-  USB vendor `1397`, product `0514` and the serial configured in the device policy.
-* **Using another DAC model by configuration.** There is no device autodetection; only the
-  serial is configuration, the model (`MODEL`, `CAPABILITIES` in
-  `garage_audio/audio_device.py`) is a source edit.
+The hardware path opens exactly one USB DAC: the one described in the root-owned device policy,
+`/etc/garage-audio/docker-device.json`. **Another DAC needs no code change.** Six built-in profiles
+supply defaults, and a version 2 policy describes any USB DAC with 2 to 32 output channels and a
+supported format. Only the UMC1820 has been used on real hardware; the rest is tested with
+synthetic devices.
 
-Another UMC1820 needs no source edit: give its serial to the device bootstrap
-(`scripts/bootstrap-container-audio.py --serial <SERIAL>`), which writes the policy file.
+List what is attached. This changes nothing, plays nothing and needs no root:
+
+```sh
+python3 scripts/bootstrap-container-audio.py --inspect
+```
+
+Then follow [hardware profiles](../hardware-profiles.md). Nothing is detected and used by itself: a
+device that does not match the policy is refused. An arm64 host is still not supported.
 
 What still works without the interface: everything in paths 1 and 2, the dashboard image
 build (below), and the worker's `file` mode used by the tests.

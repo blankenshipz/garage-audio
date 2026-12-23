@@ -866,9 +866,21 @@ Music Assistant enrollment flow is described in [ma-enrollment.md](../ma-enrollm
 
 ## What to put in a bug report
 
-Use the issue template. Include:
+Use the issue template. Start with a support bundle, on the audio host:
 
-1. **Version.** `git rev-parse --short HEAD`, or the release tag.
+```sh
+garage-audio support-bundle          # setup checks, status and the last recorded state
+garage-audio support-bundle --logs   # also the last 300 journal lines of the audio service
+```
+
+It writes one private JSON file with addresses, serials, tokens and your user name masked, and sends
+nothing. **Read the file before you attach it**: it does not recognise every name
+([what it masks](cli.md#support-bundle)). It holds the version, the kernel, the `doctor` and `status`
+results and the recovery state, but nothing from Docker, no systemd unit settings and no receipts.
+Include:
+
+1. **Version.** `git rev-parse --short HEAD`, or the release tag. `garage-audio version` alone does
+   not tell two commits of the same version apart.
 2. **Which part.** Tests only, ops MCP, dashboard, or the full stack (only the Docker stack is supported; the native generation A units are legacy).
 3. **Host.** Distribution and kernel (`uname -sr`), `docker version --format '{{.Server.Version}}'`,
    `docker compose version`, `python3 --version`. Whether you changed any source file

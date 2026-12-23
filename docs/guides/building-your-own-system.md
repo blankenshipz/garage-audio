@@ -1,9 +1,10 @@
 # Planning your own system
 
 This page was moved out of the top-level README. It is **planning advice, not an install
-procedure**. The full audio stack cannot be installed on another host from this repository
-without source changes; see [Quickstart, path 3](quickstart.md#path-3-the-full-audio-stack-is-a-porting-job)
-for the exact reasons.
+procedure**. The values of your host and your DAC are configuration, but nobody has installed the
+full audio stack on a second host yet; see
+[Quickstart, path 3](quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) for what is still in
+the way.
 
 Start with a working stereo, then add DSP experiments and measurement. You do not
 need a subwoofer, microphone or agent just to listen.
@@ -13,15 +14,14 @@ need a subwoofer, microphone or agent just to listen.
 | Piece | What to plan for |
 |---|---|
 | Host | Linux amd64 with systemd and root access, Docker Engine, a Docker Compose new enough for the `!reset` and `!override` tags used in `compose.audio.yaml` and `compose.audio-network.yaml`, persistent storage, a trusted LAN and SSH access. |
-| Audio interface | The implemented device policy targets one Behringer UMC1820, identified by USB vendor and product (compiled into `garage_audio/audio_device.py`) **and the serial number** you configure in the root-owned device policy. Another UMC1820 needs only its serial and commissioning; another DAC model needs source edits. Arbitrary USB audio is not plug-and-play. |
+| Audio interface | One USB DAC with 2 to 32 output channels, described in the root-owned device policy. Six [built-in profiles](../hardware-profiles.md) supply defaults, and `scripts/bootstrap-container-audio.py --inspect` shows what yours offers. Only the Behringer UMC1820 has been used on real hardware. The system opens exactly the DAC in the policy; it is not plug-and-play. |
 | Speakers and amplification | A compatible amplifier and passive speakers, or suitable powered speakers, with correctly matched line-level connections and accessible physical volume/mute controls. |
-| Optional subwoofer | A powered sub with a compatible line/LFE input on interface output 5. Listing output 5 in the root-owned device policy switches the layout to 2.1 with an 80 Hz LR4 crossover; the crossover, sub trim, delay and polarity can then be changed by an approved proposal. Plan the crossover and set the sub's own controls (gain at minimum, low-pass open, phase 0) before enabling 2.1. |
+| Optional subwoofer | A powered sub with a compatible line/LFE input on a free interface output (UMC1820: output 5). Listing that output third in the root-owned device policy switches the layout to 2.1 with an 80 Hz LR4 crossover; [two subs (2.2) or bi-amping](../audio-configuration.md#role-based-topologies) need four outputs. The crossover, sub trim and delay can be changed later. Plan the crossover and set the sub's own controls (gain at minimum, low-pass open, phase 0) before enabling 2.1. |
 | Optional measurement kit | A calibrated microphone, its matching calibration file and repeatable placement. A USB calibrated microphone (UMIK-style, with its 0° and 90° calibration files) or an analogue mic on an interface input both work. REW text import supports measurements made externally; automated capture has additional hardware and approval prerequisites. |
 
 The browser/MCP workspace, room records and REW analysis are not tied to the author's
-speaker models. **The hardware output policy is device-specific.** Treat the current
-interface and wiring as a reference integration to adopt or deliberately port, not
-as a generic sound-card autodetector.
+speaker models. **The hardware output policy is device-specific**: you write one for your DAC and
+your wiring. Nothing is detected and used by itself.
 
 ## Your path from hardware to music to DSP
 
@@ -38,7 +38,7 @@ as a generic sound-card autodetector.
    physical gain, then verify Play, Pause, Stop and reconnect. Spotify Connect is
    the project's demonstrated route; qualify a different provider before relying on it.
 5. **Prepare your DSP configuration.** Inspect the active routing and headroom;
-   prepare a stereo or 2.1 proposal, review its diff and validation, and retain
+   prepare a proposal for your layout, review its diff and validation, and retain
    the previous configuration. An agent can apply it directly unless the
    root-owned tuning policy says `hardware_apply: false`. If you want a human approval
    record and a self-reverting trial for each change, set `require_approval: true` on the
