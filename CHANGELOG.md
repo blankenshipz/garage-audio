@@ -56,6 +56,23 @@ and has not been run on real hardware.
 - The attended microphone job refuses a channel that drives two speakers, with a clear message.
 - Tested with fakes only; not run on real hardware.
 
+### Added: tuning, multi-room and activity tools for agents
+
+- `audio_speaker_align_set` sets the delay (0 to 20 ms) and cut-only trim (-24 to 0 dB) of single
+  speakers. Polarity, outputs, layout and a bi-amp tweeter high-pass are never changed.
+- `dsp_snapshot_save`, `dsp_snapshot_list`, `dsp_snapshot_restore` and `dsp_snapshot_delete` keep up to 32
+  named DSP configurations. A restore passes the same checks as any other change.
+- `playback_players_list` and `playback_group_set` join other Music Assistant players to the garage
+  player, which always leads the group. Grouping does not start playback, and is refused
+  (`garage_player_grouped`) while the garage player follows another one.
+- `playback_sleep_timer_set` and `playback_sleep_timer_get` stop playback after up to 240 minutes. The timer
+  never extends the 4-hour play cap, and a dashboard restart drops it. A failed stop is tried again
+  three times within a minute.
+- `activity_list` shows what the tools changed, from the audit log: tools, numbers and flags, no
+  text or lists. The log now also has numbers inside objects, such as `speakers.left.delay_ms`.
+- See [agent tools](docs/agent-tools.md). Tested with fakes only; not run on real hardware or
+  against a real Music Assistant server.
+
 ### Added: shared agent tools with direct control
 
 - One tool registry (`garage_audio/capability_registry.py`) generates the MCP tools, the
@@ -93,6 +110,16 @@ and has not been run on real hardware.
   read-only; changes need `garage:control` as well. `GARAGE_REMOTE_READ_ONLY=true` offers reads
   only.
 - Tested with fakes and synthetic services only; not run on real hardware.
+
+### Added: now playing, transport and source volume on the Listen page
+
+- The Listen page has a **Now playing** card with the Music Assistant track and state, Previous,
+  Play, Pause, Next, source volume, Mute and Up next. It says that the speakers play only when the
+  audio worker reports it.
+- One action raises the source volume by at most 5 points; lowering is not limited. The number
+  shown is the value read back from the server.
+- The card needs an unlocked session. The Stop buttons are unchanged and do not depend on it.
+- Tested with fakes only; not run on real hardware.
 
 ### Added: a working on-platform agent
 

@@ -38,6 +38,7 @@ TESTS = (
     'hardware_profiles.py',
     'audio_tuning.py',
     'capability_registry.py',
+    'agent_tuning_tools.py',
     'unified_mcp.py',
     'agent_harness.py',
     'agent_runtime.py',
