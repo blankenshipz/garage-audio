@@ -6,8 +6,9 @@ violation, asks CamillaDSP to validate it, saves a backup of the config being
 replaced (atomic, timestamped, bounded retention), applies it and reads it back.
 
 This websocket path is the LEGACY path (native installs without the device worker). In worker
-mode (``worker.url`` set) every write here is refused and the read tools report
-``private_by_design``: the device worker is the only DSP writer (see room.py).
+mode (``worker.url`` set) the device worker is the only DSP writer: ``dsp_update_peq``,
+``dsp_set_channel_delay`` and ``dsp_set_channel_gain`` go to it (worker_dsp.py), the other writes
+here are refused and the read tools report ``private_by_design``.
 
 A change applies at once and stays; ``dsp_restore_backup`` undoes it. EQ and channel gain are
 cut-only, and no write may remove or weaken an active protection limiter.
@@ -543,8 +544,19 @@ def remove_filters(config, names):
     config['pipeline'] = kept
 
 
+def _worker_dsp():
+    from . import worker_dsp  # late import: worker_dsp imports room, which imports this module
+    return worker_dsp
+
+
 def update_peq(ctx, args):
-    approval.legacy_only(ctx, 'dsp_update_peq', WORKER_TOOLS)
+    if ctx.config.worker_mode:
+        return _worker_dsp().update_peq(ctx, args)
+    if 'filters' in args or 'type' in args:
+        raise OpsError('invalid_argument', 'filters and type need worker mode (worker.url); the websocket path edits '
+                       'one Peaking filter at a time')
+    if 'filter' not in args:
+        raise OpsError('invalid_argument', 'filter is required on the websocket path')
     name = args['filter']
     if not NAME_PATTERN.fullmatch(name):
         raise OpsError('invalid_argument', 'filter name must be 1-64 letters, digits, _ or -')
@@ -575,7 +587,8 @@ def update_peq(ctx, args):
 
 
 def set_delay(ctx, args):
-    approval.legacy_only(ctx, 'dsp_set_channel_delay', WORKER_TOOLS)
+    if ctx.config.worker_mode:
+        return _worker_dsp().set_delay(ctx, args)
     channel = args['channel']
     value = safety.check_delay_ms(ctx.config.policy, args['delay_ms'])
     name = f'{OPS_PREFIX}{channel}_delay'
@@ -591,7 +604,8 @@ def set_delay(ctx, args):
 
 
 def set_channel_gain(ctx, args):
-    approval.legacy_only(ctx, 'dsp_set_channel_gain', WORKER_TOOLS)
+    if ctx.config.worker_mode:
+        return _worker_dsp().set_channel_gain(ctx, args)
     channel = args['channel']
     value = safety.check_channel_gain(ctx.config.policy, args['gain_db'])
     name = f'{OPS_PREFIX}{channel}_gain'

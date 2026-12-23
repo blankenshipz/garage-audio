@@ -439,9 +439,9 @@ server-side with `write_disabled` before its arguments are parsed.
 |---|---|---|
 | `[read-only]` | Always | Reads state. No changes |
 | `[local state only]` | Always | Writes only under `state_dir` |
-| `[WRITE]` | `allow_write` | Restart the owner unit, pause or stop players, apply or revert a correction, legacy CamillaDSP edits within limits, download a calibration file |
+| `[WRITE]` | `allow_write` | Restart the owner unit, pause or stop players, apply or revert a correction, DSP changes within limits, save or delete DSP snapshots, download a calibration file |
 | `[PLAYBACK]` | `allow_write` **and** `allow_playback` | Start or resume playback, player volume, mute and grouping |
-| `[MEASURE]` | `allow_write` **and** `allow_measure` | Play measurement signals |
+| `[MEASURE]` | `allow_write` **and** `allow_measure` | Play measurement signals and speaker-identify tones |
 | `[DELEGATE]` | All three, and not `require_approval`; needs `worker.url` | Hand a request to the on-platform agent, which can do all of the above |
 | `[STOP]` | Always | Abort a running measurement |
 
@@ -452,7 +452,7 @@ measurements also need a record that a human writes as root on the audio host:
 
 | Action | Command | Checked by |
 |---|---|---|
-| Apply one correction on the Docker stack | `approve-audio-change apply <64-hex proposal id>` | The device worker |
+| Apply one correction or other DSP change on the Docker stack | `approve-audio-change apply <64-hex proposal id>` | The device worker |
 | Audible measurement (level check, sweeps) | `approve-audio-change measure` | The device worker (legacy: the ops server) |
 | Legacy websocket DSP writes, unmute, volume increase | `approve-audio-change dsp` | The ops server |
 
@@ -469,35 +469,82 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (30)**
+**Read-only (32)**
 
 | Area | Tools |
 |---|---|
 | Health and supervisor | `get_status`, `diagnose`, `get_supervisor_state`, `get_heartbeat`, `get_containers`, `get_recent_logs`, `plan_recovery`, `get_ops_config` |
 | Music Assistant | `check_music_assistant`, `ma_list_players`, `ma_get_queue`, `ma_search` |
 | CamillaDSP | `dsp_get_config`, `dsp_get_filters`, `dsp_get_levels`, `dsp_list_backups` |
+| Snapshots and presets | `dsp_snapshot_list`, `dsp_preset_list` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
 
-**All other tiers (35)**
+**All other tiers (42)**
 
 | Tier | Needs | Tools |
 |---|---|---|
 | Local state only (11) | Nothing | `room_import_measurement`, `room_propose_peq`, `room_propose_alignment`, `room_profile_update`, `measure_import_calibration`, `measure_average`, `measure_session_start`, `measure_session_confirm_placement`, `measure_session_advance`, `measure_session_finish`, `measure_session_cancel` |
-| Write (13) | `allow_write` | `recover_audio_stack`, `ma_stop_playback`, `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_restore_backup`, `room_apply_correction`, `room_confirm_correction`, `room_revert_correction`, `measure_calibration_fetch` |
+| Write (19) | `allow_write` | `recover_audio_stack`, `ma_stop_playback`, `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_set_crossover`, `dsp_snapshot_save`, `dsp_snapshot_restore`, `dsp_snapshot_delete`, `dsp_preset_apply`, `dsp_ab_compare`, `dsp_restore_backup`, `room_apply_correction`, `room_confirm_correction`, `room_revert_correction`, `measure_calibration_fetch` |
 | Playback (6) | `allow_write` and `allow_playback` | `ma_play_media`, `ma_player_command`, `ma_set_volume`, `ma_set_mute`, `ma_group_players`, `ma_ungroup_player` |
-| Measure (3) | `allow_write` and `allow_measure` | `measure_noise_check`, `measure_level_check`, `measure_sweep` |
+| Measure (4) | `allow_write` and `allow_measure` | `measure_noise_check`, `measure_level_check`, `measure_sweep`, `dsp_identify_speaker` |
 | Agent (1) | All three switches, not `require_approval`, and `worker.url` | `agent_ask` |
 | Stop (1) | Nothing | `measure_abort` |
 
-Which correction tools apply depends on the mode:
+Which DSP tools apply depends on the mode:
 
 | | Worker mode (Docker stack) | Legacy mode |
 |---|---|---|
-| Apply | `room_apply_correction` | `room_apply_correction`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain` |
+| Apply a correction | `room_apply_correction` | `room_apply_correction` |
+| Change EQ, delay or level | `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain` | The same three tools, on CamillaDSP's websocket |
+| Crossover, snapshots, presets, A/B, speaker identify | The nine tools under [DSP tools in worker mode](#dsp-tools-in-worker-mode) | Refused (`worker_not_configured`) |
 | Keep (only with `require_approval`; otherwise a change just stays) | `room_confirm_correction` | `dsp_confirm_change` |
 | Undo | `room_revert_correction` | `dsp_restore_backup` |
-| Refused | The `dsp_*` write tools (`not_available_worker_mode`) | `room_confirm_correction`, `room_revert_correction` |
+| Refused in this mode | `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_restore_backup` (`not_available_worker_mode`) | `room_confirm_correction`, `room_revert_correction` |
+
+#### DSP tools in worker mode
+
+With `worker.url` set, these tools change the configuration of the device worker through the
+dashboard. The websocket is not used. A change is proposed, validated and applied in one call.
+It stays, stops playback, and takes effect at the next Play. The reply has a
+`worker_proposal_id`: pass it as `proposal_id` to `room_revert_correction` to undo the change.
+The worker keeps one earlier configuration, so only the last change can be undone.
+
+Three tools work in both modes, with different behavior:
+
+| Tools | Worker mode | Legacy mode |
+|---|---|---|
+| `dsp_update_peq` | Edits the correction EQ in one of three ways. `filter` (named `<speaker>_correction_<number>`, for example `left_correction_0`) with any of `type`, `freq`, `q`, `gain` changes only those values. `channel` with `freq`, `q`, `gain` and optional `type` adds a filter. `channel` with `filters` replaces the whole list; an empty list removes it. `type` is `Peaking` (default), `Lowshelf` or `Highshelf` | `filter` is required. Changes `freq`, `q` or `gain` of one Peaking filter, or creates one on `channel`. `type` and `filters` are refused |
+| `dsp_set_channel_delay` | Sets `delay_ms` of `channel`: 0 to 20 ms, absolute. The other speakers keep theirs | Sets the filter `ops_<channel>_delay` |
+| `dsp_set_channel_gain` | Sets `gain_db` of `channel`: −24 to 0 dB, absolute. The other speakers keep theirs | Sets the filter `ops_<channel>_gain` |
+
+In worker mode `channel` is `left`, `right`, `sub` or one speaker role of the active layout,
+such as `main_left`. In legacy mode it is `left`, `right` or `sub`, and each change saves a
+backup first; the worker path keeps no backup files.
+
+Nine tools need worker mode:
+
+| Tools | Key arguments | Effect |
+|---|---|---|
+| `dsp_set_crossover` | Subwoofer layouts: `frequency_hz` (40 to 160) for one shared corner, or `mains_highpass_hz` (40 to 160) and/or `sub_lowpass_hz` (40 to 200). Bi-amp: `tweeter_highpass_hz` (800 to 8000), `woofer_lowpass_hz` (400 to 8000) and/or `crossover_type` (`LR4`, `BW4`, `BW2`) | Sets the crossover of the active layout. Corners that are not given stay; `frequency_hz` replaces a split crossover. The two groups cannot be mixed. The tweeter high-pass is never below the floor in the owner protection policy |
+| `dsp_snapshot_list` | none | Lists the snapshots, which one matches the active configuration, and which fit the present speaker setup |
+| `dsp_snapshot_save` | `name` (up to 60 characters), optional `note` (up to 200) | Saves the active DSP configuration on the dashboard. Changes no sound. A name that exists is refused, and so is a 33rd snapshot |
+| `dsp_snapshot_restore` | `id` | Makes a snapshot active again. Refused if it would change the layout, outputs, polarity or a bi-amp tweeter high-pass |
+| `dsp_snapshot_delete` | `id` | Deletes one snapshot for good. Changes no sound |
+| `dsp_preset_list` | none | Lists the built-in listening presets and the saved profiles |
+| `dsp_preset_apply` | `preset`: an id from the list | A built-in preset replaces only the correction EQ, also a measured one; `flat` removes it. A saved profile also sets levels, delays and the subwoofer crossover. Refused if the device cannot reproduce it exactly |
+| `dsp_ab_compare` | `action`: `start`, `toggle`, `keep` or `revert` | Compares the configuration before the last change (A) with the changed one (B). `start` changes no sound, `toggle` switches, `keep` ends with the active one, `revert` ends with A. Levels are not matched. Any other DSP change ends the comparison |
+| `dsp_identify_speaker` | `speaker`: a role of the active layout; optional `level_dbfs` (−60 to −20, default −30) | **Audible**: three short tones on one speaker, to check the wiring. The worker picks the frequency. Refused while music plays. Changes no configuration |
+
+The ranges above are the widest ones. The operator's `limits` and `measurement.limits`, and the
+owner policy on the device, can only tighten them. A value outside a limit is refused with
+`safety_limit`, and nothing is applied.
+
+With `require_approval`, a DSP change first returns `awaiting_human_approval` with the command
+for the human; call the tool again with the same arguments after they ran it. The change is then
+a trial: `room_confirm_correction` keeps it, otherwise the worker reverts it. Every A/B switch
+needs its own approval. `dsp_snapshot_restore` and `dsp_identify_speaker` have no reviewed form
+and are refused with `not_available_with_approval`.
 
 Things worth knowing before you rely on a tool:
 
@@ -505,14 +552,15 @@ Things worth knowing before you rely on a tool:
   write tier. The example configuration notes that the miniDSP download is unverified
   against a real serial number and that the site's `robots.txt` disallows `/`.
 * In the Docker topology CamillaDSP's websocket is inside a container with no network.
-  That is intended. Set `worker.url` (worker mode): corrections and measurement then go
-  through the device worker, the `dsp_get_*` tools answer `private_by_design`, and the
-  `dsp_*` write tools are refused with `not_available_worker_mode`. Without `worker.url`
-  on such a host the `dsp_*` tools and `room_apply_correction` return
+  That is intended. Set `worker.url` (worker mode): corrections, DSP changes and
+  measurement then go through the device worker, and the `dsp_get_*` tools answer
+  `private_by_design`. Without `worker.url` on such a host the websocket `dsp_*` tools and `room_apply_correction` return
   `camilladsp_unreachable` and the measure tools return `stack_not_ready`. See
   [troubleshooting](troubleshooting.md#camilladsp-websocket-not-reachable-by-design).
-* On the worker path a correction is cut-only: at most 6 filters per channel, −12 to
-  0 dB, no boost. Apply and revert stop playback; press Play again.
+* On the worker path EQ is cut-only: at most 6 filters per channel, −12 to 0 dB, no boost.
+  Peaking filters take 20 to 1000 Hz and Q 0.5 to 10. Each speaker can have one `Lowshelf`
+  (20 to 500 Hz) and one `Highshelf` (1000 to 16000 Hz) among them, with Q 0.4 to 0.7071. A
+  sub takes no `Highshelf`, and nothing above 300 Hz. Apply and revert stop playback; press Play again.
 * `recover_audio_stack` starts or restarts the owner unit. That can make sound.
 
 Workflows: [ops-mcp.md](../ops-mcp.md) (running, configuration, security, every tool),

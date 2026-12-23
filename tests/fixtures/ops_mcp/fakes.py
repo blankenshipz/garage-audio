@@ -7,6 +7,7 @@ from pathlib import Path
 
 from garage_audio import audio_config, audio_tuning
 from garage_audio import measurement_stimulus as stimulus
+from garage_audio.control_bridge import ControlBridge
 from garage_audio.ops_mcp.clients import Clients
 from garage_audio.ops_mcp.config import DEFAULT, Config, _merge
 from garage_audio.ops_mcp.context import Context
@@ -221,6 +222,10 @@ class FakeWorker:
         self.runs = 0
         self.asked = []
         self.agent_reply = {'ok': True, 'error': None, 'result': {'session_id': 'a' * 32, 'reply': 'Done.'}}
+        self.tweeter_floor = None       # the optional tweeter floor of the owner's protection policy
+        self.profiles = {}              # saved dashboard profiles by id
+        self.identified = []            # (role, level) of every speaker_identify
+        self.dashboard = None           # see use_dashboard
 
     def approve(self, proposal_id):
         self.approved.add(proposal_id)
@@ -228,6 +233,28 @@ class FakeWorker:
     def _refuse(self, operation, reason):
         raise OpsError('worker_rejected', f'the device worker refused {operation} ({reason})',
                        operation=operation, reason=reason)
+
+    def use_dashboard(self, state_dir):
+        """Answer the dashboard's own tools too, with its real code (snapshots are kept in ``state_dir``)."""
+        os.chmod(state_dir, 0o700)
+        self.dashboard = ControlBridge(self._operation, environ={}, audit_path=Path(state_dir) / 'control-audit.jsonl')
+        return self
+
+    def _operation(self, operation, args):
+        """``Application.execute`` for the worker operations and the saved profiles."""
+        if operation == 'profiles.list':
+            return {'ok': True, 'result': list(self.profiles.values()), 'error': None}
+        if operation == 'profiles.get':
+            found = self.profiles.get(args['id'])
+            return {'ok': found is not None, 'result': found, 'error': None if found else {
+                'code': 'not_found', 'message': 'Record not found', 'requirements': []}}
+        try:
+            return {'ok': True, 'result': self.call(operation, args), 'error': None}
+        except OpsError as error:
+            rejected = error.code == 'worker_rejected'
+            return {'ok': False, 'result': None, 'error': {
+                'code': 'audio_operation_rejected' if rejected else 'audio_unavailable', 'message': 'refused',
+                'requirements': [], **({'reason': error.details['reason']} if rejected else {})}}
 
     def _get(self):
         pending = [{'proposal_id': i, 'diff': r['diff']} for i, r in self.proposals.items()
@@ -239,7 +266,8 @@ class FakeWorker:
             'tuning_policy_status': self.policy_status if self.mode == 'hardware' else 'not_applicable',
             'approval_requirement': 'root-held-record' if self.mode == 'hardware' else 'none-file-only',
             'measurement_available': self.mode == 'hardware' and self.measurement,
-            'protection': {'limiter_db': -1.0, 'soft_clip': False, 'mains_highpass_hz': None, 'sub_highpass_hz': 20.0},
+            'protection': {'limiter_db': -1.0, 'soft_clip': False, 'mains_highpass_hz': None, 'sub_highpass_hz': 20.0,
+                           **({} if self.tweeter_floor is None else {'tweeter_highpass_hz': self.tweeter_floor})},
             'trial': self.trial, 'pending': pending[-4:]})
 
     def _revert(self):
@@ -252,10 +280,15 @@ class FakeWorker:
             self._revert()
 
     def envelope(self, operation, args=None, timeout=None):
-        """The dashboard's own reply; only the on-platform agent is asked this way."""
-        assert operation == 'agent_ask' and timeout > 60, (operation, timeout)
-        self.asked.append(args)
-        return copy.deepcopy(self.agent_reply)
+        """The dashboard's own reply: the on-platform agent, saved profiles and the dashboard's tools."""
+        if operation == 'agent_ask':
+            assert timeout > 60, timeout
+            self.asked.append(args)
+            return copy.deepcopy(self.agent_reply)
+        if operation.startswith('profiles.'):
+            return copy.deepcopy(self._operation(operation, args))
+        assert self.dashboard is not None and timeout >= 60, (operation, timeout)
+        return self.dashboard.call(operation, args)
 
     def call(self, operation, args=None):
         args = args or {}
@@ -331,6 +364,17 @@ class FakeWorker:
             if self.run is not None:
                 self._end('aborted', 'measurement_aborted', False)
             return dict(self.last)
+        if operation == 'audio.measure.identify_direct':
+            if not self.measurement and self.policy_status != 'absent':
+                self._refuse(operation, 'measurement_disabled')
+            if args['level_dbfs'] > min(-20.0, self.measure_cap):
+                self._refuse(operation, 'level_above_cap')
+            if args['role'] not in audio_config.output_roles(self.configuration):
+                self._refuse(operation, 'role_not_routed')
+            if self.state == 'playing':
+                self._refuse(operation, 'playback_active')
+            self.identified.append((args['role'], args['level_dbfs']))
+            return {'run_id': f'{len(self.identified):032x}', 'seconds': 3.5, 'config_revision': self.revision}
         if operation in ('audio.measure.start', 'audio.measure.start_direct'):
             direct = operation == 'audio.measure.start_direct'
             if self.mode == 'hardware' and not self.measurement and not (direct and self.policy_status == 'absent'):

@@ -29,8 +29,10 @@ from dataclasses import dataclass
 from typing import Callable
 
 from ..agent_runtime import RUN_SECONDS
-from ..capability_registry import REGISTRY, CapabilityError
-from . import approval, dsp, health, measure, measure_cal, measure_session, music, recovery, room, room_model
+from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
+from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
+from . import (approval, dsp, health, measure, measure_cal, measure_session, music, recovery, room, room_model,
+               worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -57,11 +59,30 @@ def obj(properties=None, required=(), **extra):
 
 
 NUM = {'type': 'number'}
-REASON = {'type': 'string', 'maxLength': 200, 'description': 'Short reason, stored with the automatic backup.'}
+REASON = {'type': 'string', 'maxLength': 200, 'description': 'Short reason, stored with the automatic backup (legacy '
+          'mode; the worker keeps none).'}
 PLAYER = {'type': 'string', 'minLength': 1, 'maxLength': 256, 'description': 'Music Assistant player_id.'}
 CHANNEL = {'type': 'string', 'enum': list(CHANNELS)}
 # Room proposals also take the worker's speaker roles (2.2, bi-amp); refused outside worker mode.
 SPEAKERS = tuple(CHANNELS) + room.ROLES
+SPEAKER = {'type': 'string', 'enum': list(SPEAKERS),
+           'description': 'left, right or sub; worker mode also takes one speaker role of the active layout.'}
+
+
+def _bound(name, unit):
+    """A number whose range is in the text only: a value outside it is refused as ``safety_limit``."""
+    low, high = BOUNDS[name]
+    return {'type': 'number', 'description': f'{low:g} to {high:g} {unit}.'}
+
+
+EQ_ITEM = obj({'type': {'type': 'string', 'enum': list(FILTER_TYPES)}, 'freq': NUM, 'q': NUM, 'gain': NUM},
+              ['freq', 'q', 'gain'])
+EQ_LIMITS_TEXT = REGISTRY.get('dsp_eq_set').safety_notes.split('Applied at once')[0].strip()
+SNAPSHOT_ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$', 'description': 'id from dsp_snapshot_list.'}
+APPLIED = ('Applies at once and stays; it stops playback and takes effect at the next Play. room_revert_correction '
+           'with the returned worker_proposal_id undoes it. With require_approval it first returns awaiting_human_approval '
+           'with the command for the user.')
+WORKER_ONLY = 'Worker mode only. '
 PER_CHANNEL = lambda low, high: obj({c: {'type': 'number', 'minimum': low, 'maximum': high} for c in SPEAKERS},  # noqa: E731
                                     minProperties=2)
 ID = {'type': 'string', 'pattern': r'^[0-9]{8}T[0-9]{6}\.[0-9]{6}Z-[0-9a-f]{8}$'}
@@ -213,16 +234,71 @@ TOOLS = [
          'Only needed when the operator set require_approval: then every configuration write is a trial, and '
          'without this call within limits.confirm_seconds the configuration from before it is restored.',
          obj(), dsp.confirm_change),
-    Tool('dsp_update_peq', WRITE, 'LEGACY websocket path (refused in worker mode). '
-         'Change freq/Q/gain of a Biquad Peaking filter, or create one on a mapped channel. Cut-only. '
-         'Validated against hard and configured limits; backup first.',
-         obj({'filter': {'type': 'string', 'pattern': r'^[A-Za-z0-9_-]{1,64}$'}, 'channel': CHANNEL,
-              'freq': NUM, 'q': NUM, 'gain': NUM, 'reason': REASON}, ['filter']), dsp.update_peq),
-    Tool('dsp_set_channel_delay', WRITE, 'LEGACY websocket path (refused in worker mode). Set delay (ms) on left/right/sub via an ops_<channel>_delay filter. Backup first.',
-         obj({'channel': CHANNEL, 'delay_ms': NUM, 'reason': REASON}, ['channel', 'delay_ms']), dsp.set_delay),
-    Tool('dsp_set_channel_gain', WRITE, 'LEGACY websocket path (refused in worker mode). Set level trim (dB) on left/right/sub via an ops_<channel>_gain filter. '
-         'Backup first.', obj({'channel': CHANNEL, 'gain_db': NUM, 'reason': REASON}, ['channel', 'gain_db']),
-         dsp.set_channel_gain),
+    Tool('dsp_update_peq', WRITE, 'Change, add or replace EQ filters. Worker mode: filter names one filter as '
+         '<speaker>_correction_<number> (e.g. left_correction_0) and changes only the values given; channel with freq, '
+         'q and gain adds a filter; channel with filters replaces its whole EQ (an empty list removes it). type is '
+         f'Peaking (default), Lowshelf or Highshelf. {EQ_LIMITS_TEXT} {APPLIED} Legacy mode: changes freq/Q/gain of a '
+         'Biquad Peaking filter, or creates one on a mapped channel; filter is required. Cut-only, validated against '
+         'hard and configured limits; backup first.',
+         obj({'filter': {'type': 'string', 'pattern': r'^[A-Za-z0-9_-]{1,64}$'}, 'channel': SPEAKER,
+              'type': {'type': 'string', 'enum': list(FILTER_TYPES), 'description': 'Worker mode only.'},
+              'freq': NUM, 'q': NUM, 'gain': NUM,
+              'filters': {'type': 'array', 'maxItems': 10, 'items': EQ_ITEM,
+                          'description': 'Worker mode only: the complete new list for channel.'},
+              'reason': REASON}, minProperties=1), dsp.update_peq),
+    Tool('dsp_set_channel_delay', WRITE, 'Set the delay (ms) of one channel. Worker mode: '
+         f"{BOUNDS['speaker_delay_ms'][0]:g} to {BOUNDS['speaker_delay_ms'][1]:g} ms, absolute; other speakers keep "
+         f'theirs. {APPLIED} Legacy mode: an ops_<channel>_delay filter on left/right/sub; backup first.',
+         obj({'channel': SPEAKER, 'delay_ms': NUM, 'reason': REASON}, ['channel', 'delay_ms']), dsp.set_delay),
+    Tool('dsp_set_channel_gain', WRITE, 'Set the level trim (dB) of one channel. Cut-only. Worker mode: '
+         f"{BOUNDS['speaker_trim_db'][0]:g} to {BOUNDS['speaker_trim_db'][1]:g} dB, absolute; other speakers keep "
+         f'theirs. {APPLIED} Legacy mode: an ops_<channel>_gain filter on left/right/sub; backup first.',
+         obj({'channel': SPEAKER, 'gain_db': NUM, 'reason': REASON}, ['channel', 'gain_db']), dsp.set_channel_gain),
+    Tool('dsp_set_crossover', WRITE, WORKER_ONLY + 'Set the crossover of the active layout. Mains and subwoofer: '
+         'frequency_hz for one shared corner, or mains_highpass_hz and/or sub_lowpass_hz for a split one (slope fixed '
+         'at LR4). Bi-amp: tweeter_highpass_hz, woofer_lowpass_hz and/or crossover_type (slope). What is not given '
+         'stays as it is. The tweeter high-pass is never below the floor in the owner protection policy: too low a '
+         f'corner can destroy a tweeter, so ask the user for the corner its maker allows and never guess it. {APPLIED}',
+         obj({'frequency_hz': _bound('crossover_hz', 'Hz'), 'mains_highpass_hz': _bound('mains_highpass_hz', 'Hz'),
+              'sub_lowpass_hz': _bound('sub_lowpass_hz', 'Hz'),
+              'tweeter_highpass_hz': _bound('tweeter_highpass_hz', 'Hz, and at or above the policy floor'),
+              'woofer_lowpass_hz': _bound('woofer_lowpass_hz', 'Hz'),
+              'crossover_type': {'type': 'string', 'enum': list(CROSSOVER_TYPES),
+                                 'description': 'LR4 and BW4: 24 dB/octave; BW2: 12 dB/octave.'}}, minProperties=1),
+         worker_dsp.set_crossover),
+    Tool('dsp_snapshot_list', READ, WORKER_ONLY + 'Saved DSP snapshots: id, name, note, time, layout, whether each one '
+         'matches the active configuration and whether it is compatible with the present speaker setup.', obj(),
+         worker_dsp.snapshot_list),
+    Tool('dsp_snapshot_save', WRITE, WORKER_ONLY + 'Save the active DSP configuration under a new name on the '
+         'dashboard. Changes no sound. A name that exists is refused; nothing is deleted when the store is full.',
+         REGISTRY.get('dsp_snapshot_save').input_schema, worker_dsp.snapshot_save),
+    Tool('dsp_snapshot_restore', WRITE, WORKER_ONLY + 'Make a saved snapshot the active DSP configuration again. Refused '
+         'when it would change the layout, outputs, polarity or a bi-amp tweeter high-pass. Applies at once and stays; it '
+         'stops playback and takes effect at the next Play. room_revert_correction with the returned worker_proposal_id '
+         'undoes it. Refused with require_approval.', obj({'id': SNAPSHOT_ID}, ['id']), worker_dsp.snapshot_restore),
+    Tool('dsp_snapshot_delete', WRITE, WORKER_ONLY + 'Delete one saved DSP snapshot for good. Changes no sound.',
+         obj({'id': SNAPSHOT_ID}, ['id']), worker_dsp.snapshot_delete),
+    Tool('dsp_preset_list', READ, WORKER_ONLY + 'Presets that dsp_preset_apply accepts: the built-in listening presets '
+         '(kind builtin, with their filters) and the saved profiles (kind saved).', obj(), worker_dsp.preset_list),
+    Tool('dsp_preset_apply', WRITE, WORKER_ONLY + 'Apply a preset from dsp_preset_list. A built-in one ("builtin:*") '
+         'replaces only the correction EQ, also a measured one; "flat" removes it. A saved profile also sets levels, '
+         f'delays and the subwoofer crossover. One the device cannot reproduce exactly is refused. {APPLIED}',
+         obj({'preset': {'type': 'string', 'minLength': 1, 'maxLength': 32, 'description': 'id from dsp_preset_list.'}},
+             ['preset']), worker_dsp.preset_apply),
+    Tool('dsp_ab_compare', WRITE, WORKER_ONLY + 'Compare the configuration before the last DSP change (A) with the changed '
+         'one (B). action: start opens the comparison and changes no sound; toggle makes the other one active; keep ends '
+         'it with the active one; revert ends it with A. A switch stops playback and takes effect at the next Play. '
+         'Levels are not loudness-matched. Any other DSP change ends the comparison. With require_approval every switch '
+         'needs approval.',
+         obj({'action': {'type': 'string', 'enum': ['start', 'toggle', 'keep', 'revert']}}, ['action']),
+         worker_dsp.ab_compare),
+    Tool('dsp_identify_speaker', MEASURE, WORKER_ONLY + 'AUDIBLE: three short tones on one speaker, to check the wiring. '
+         'Tell the user first and ask afterwards which speaker they heard. speaker is a role of the active layout. The '
+         f"worker picks a frequency that is safe for it. Level {BOUNDS['identify_level_dbfs'][0]:g} to "
+         f"{BOUNDS['identify_level_dbfs'][1]:g} dBFS (default -30); the operator and the owner policy can only lower that "
+         'ceiling. Refused while music plays and with require_approval. Changes no configuration.',
+         obj({'speaker': {'type': 'string', 'enum': list(room.ROLES)},
+              'level_dbfs': _bound('identify_level_dbfs', 'dBFS')}, ['speaker']), worker_dsp.identify_speaker),
     Tool('dsp_list_backups', READ, 'Automatic DSP backups (newest first).',
          obj({'limit': {'type': 'integer', 'minimum': 1, 'maximum': 200}}), dsp.list_backups),
     Tool('dsp_restore_backup', WRITE, 'LEGACY websocket path (refused in worker mode). Restore a DSP backup. The restore is validated against limits and itself backed '
@@ -431,7 +507,10 @@ CANONICAL = {
     'ma_set_volume': 'audio_volume_set', 'ma_set_mute': 'audio_mute_set', 'dsp_update_peq': 'dsp_eq_set',
     'room_apply_correction': 'room_correction_apply', 'room_propose_peq': 'room_correction_propose',
     'room_revert_correction': 'dsp_revert', 'tuning_status': 'dsp_status', 'measure_sweep': 'measurement_start',
-    'measure_status': 'measurement_status',
+    'measure_status': 'measurement_status', 'dsp_set_channel_delay': 'audio_speaker_align_set',
+    'dsp_set_channel_gain': 'audio_speaker_align_set', 'dsp_set_crossover': 'audio_crossover_set',
+    'dsp_preset_list': 'audio_preset_list', 'dsp_preset_apply': 'audio_preset_apply',
+    'dsp_ab_compare': 'audio_ab_compare', 'dsp_identify_speaker': 'speaker_identify',
 }
 OPEN_WORLD = frozenset({'measure_calibration_fetch'})  # the only tool that talks to the internet
 
