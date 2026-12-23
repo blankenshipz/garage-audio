@@ -8,7 +8,7 @@ import unittest
 import urllib.error
 from pathlib import Path
 
-from garage_audio.ops_mcp import clients
+from garage_audio.ops_mcp import clients, music, tools
 from garage_audio.ops_mcp.errors import OpsError
 
 _spec = importlib.util.spec_from_file_location('ops_mcp_fakes', Path(__file__).parent / 'fixtures/ops_mcp/fakes.py')
@@ -147,6 +147,140 @@ class MAReplies(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(OpsError) as caught:
                 self.info(value)
             self.assertEqual(caught.exception.code, 'ma_error')
+
+
+LONG = 'A\x1b[31m\x9b\n' + 'x' * 5000
+MEDIA_KEYS = {'uri', 'title', 'name', 'artist', 'album', 'duration', 'media_type', 'artists'}
+PLAYER_KEYS = {'player_id', 'display_name', 'name', 'provider', 'type', 'available', 'powered', 'state',
+               'volume_level', 'volume_muted', 'group_childs', 'synced_to', 'active_source', 'active_group',
+               'current_media', 'controllable'}
+QUEUE_KEYS = {'queue_id', 'display_name', 'state', 'shuffle_enabled', 'repeat_mode', 'current_index', 'items',
+              'current_item'}
+HOSTILE_MEDIA = {'uri': ['x'], 'title': LONG, 'name': {'n': 1}, 'artist': 7, 'album': True, 'duration': -1,
+                 'media_type': LONG, 'invented': MARKER,
+                 'artists': [{'name': 5}, 'text', None] + [{'name': LONG}] * 9}
+
+
+class HostileMA(fakes.FakeMA):
+    """The fake server with chosen replies for some commands."""
+
+    def __init__(self, replies):
+        super().__init__()
+        self.replies = replies
+
+    def call(self, command, args=None):
+        value = super().call(command, args)
+        return self.replies.get(command, value)
+
+
+class MAProjections(unittest.TestCase):
+    def call(self, tool, args, replies):
+        self.ma = HostileMA(replies)
+        result = tools.call(fakes.Harness(self, ma=self.ma).ctx, tool, args)
+        self.assertNotIn(MARKER, json.dumps(result, allow_nan=False))
+        self.assert_clean(result)
+        return result
+
+    def assert_clean(self, value):
+        """Every string, keys included, is short and has no control characters."""
+        if isinstance(value, dict):
+            for key, item in value.items():
+                self.assert_clean(key)
+                self.assert_clean(item)
+        elif isinstance(value, list):
+            for item in value:
+                self.assert_clean(item)
+        elif isinstance(value, str):
+            self.assertLessEqual(len(value), 200)
+            self.assertNotRegex(value, r'[\x00-\x1f\x7f-\x9f]')
+
+    def player(self, **fields):
+        return self.call('ma_list_players', {}, {'players/all': [fields]})['players'][0]
+
+    def test_helpers(self):
+        self.assertEqual(music.text('a\x00\x1f\x7f\x9fb\u00e9'), 'ab\u00e9')
+        self.assertEqual(music.text('\x1b' * 300 + 'y' * 201), 'y' * 200)
+        for value in (None, 1, True, b'x', ['x'], {'x': 1}):
+            self.assertIsNone(music.text(value))
+        for value in (0, -3, 2.5):
+            self.assertEqual(music.number(value), value)
+        for value in (None, True, '1', [1], float('nan'), float('inf'), 10 ** 400, -10 ** 400):
+            self.assertIsNone(music.number(value))
+        self.assertIs(music.flag(False), False)
+        for value in (None, 0, 1, 'yes'):
+            self.assertIsNone(music.flag(value))
+
+    def test_hostile_player(self):
+        player = self.player(player_id='player-a', display_name=LONG, volume_level='loud', volume_muted='yes',
+                             available=1, powered=None, state=['playing'], group_childs={'a': 1}, synced_to=5,
+                             current_media=HOSTILE_MEDIA, invented=MARKER)
+        self.assertEqual(set(player), {'player_id', 'display_name', 'volume_level', 'volume_muted', 'available',
+                                       'powered', 'state', 'group_childs', 'synced_to', 'current_media',
+                                       'controllable'})
+        self.assertLessEqual(set(player), PLAYER_KEYS)
+        self.assertEqual(player['display_name'], ('A[31m' + 'x' * 200)[:200])
+        for key in ('volume_level', 'volume_muted', 'available', 'powered', 'state', 'group_childs', 'synced_to'):
+            self.assertIsNone(player[key], key)
+        media = player['current_media']
+        self.assertEqual(set(media), MEDIA_KEYS)
+        for key in ('uri', 'name', 'artist', 'album', 'duration'):
+            self.assertIsNone(media[key], key)
+        self.assertEqual(len(media['artists']), 5)
+
+    def test_player_bounds(self):
+        for value in (0, 42.5, 100):
+            self.assertEqual(self.player(volume_level=value)['volume_level'], value)
+        for value in (-1, 101, True, 10 ** 400):
+            self.assertIsNone(self.player(volume_level=value)['volume_level'])
+        members = self.player(group_childs=[1, None, ['x']] + [f'p{i}' for i in range(100)])['group_childs']
+        self.assertEqual(members, [f'p{i}' for i in range(64)])
+
+    def test_players_are_capped(self):
+        players = [{'player_id': f'p{i}'} for i in range(300)]
+        result = self.call('ma_list_players', {}, {'players/all': ['text', None] + players})
+        self.assertEqual([p['player_id'] for p in result['players']], [f'p{i}' for i in range(256)])
+
+    def test_hostile_queue(self):
+        head = {'queue_id': {'a': 1}, 'player_id': 'player-a', 'display_name': LONG, 'state': 3,
+                'shuffle_enabled': 'yes', 'repeat_mode': ['all'], 'current_index': '0', 'items': 10 ** 400,
+                'current_item': {'media_item': HOSTILE_MEDIA}, 'invented': MARKER}
+        item = {'queue_item_id': 9, 'name': LONG, 'duration': -5, 'media_item': HOSTILE_MEDIA, 'invented': MARKER}
+        result = self.call('ma_get_queue', {'player_id': 'player-a', 'limit': 5},
+                           {'player_queues/all': [None, head], 'player_queues/items': ['text'] + [item] * 1000})
+        self.assertEqual(self.ma.calls[-1][1]['queue_id'], 'player-a')
+        self.assertEqual(set(result), {'queue', 'items'})
+        self.assertEqual(set(result['queue']), QUEUE_KEYS)
+        self.assertEqual(result['queue']['queue_id'], 'player-a')
+        for key in ('state', 'shuffle_enabled', 'repeat_mode', 'current_index', 'items'):
+            self.assertIsNone(result['queue'][key], key)
+        self.assertEqual(len(result['items']), 5)
+        for entry in result['items']:
+            self.assertEqual(set(entry), {'queue_item_id', 'name', 'duration', 'media'})
+            self.assertIsNone(entry['queue_item_id'])
+            self.assertIsNone(entry['duration'])
+            self.assertEqual(set(entry['media']), MEDIA_KEYS)
+
+    def test_queue_default_limit_and_own_queue_id(self):
+        result = self.call('ma_get_queue', {'player_id': 'player-a'},
+                           {'player_queues/all': [{'queue_id': 'queue-7', 'player_id': 'player-a'}],
+                            'player_queues/items': [{'name': 'Song', 'media_item': 'text'}] * 50})
+        self.assertEqual(self.ma.calls[-1][1]['queue_id'], 'queue-7')
+        self.assertEqual(result['queue']['queue_id'], 'queue-7')
+        self.assertEqual(len(result['items']), 20)
+        self.assertIsNone(result['items'][0]['media'])
+
+    def test_hostile_search(self):
+        hit = {**HOSTILE_MEDIA, 'item_id': 12, 'provider': LONG}
+        lists = ('artists', 'albums', 'tracks', 'playlists', 'radio', 'audiobooks', 'podcasts')
+        reply = {**{key: [hit] * 10000 for key in lists}, 'invented': [hit], LONG: [hit], 'albums': {'a': 1}}
+        for args, limit in (({'limit': 3}, 3), ({}, 10)):
+            with self.subTest(limit=limit):
+                results = self.call('ma_search', {'query': 'song', **args}, {'music/search': reply})['results']
+                self.assertEqual(set(results), set(lists) - {'albums'})
+                for items in results.values():
+                    self.assertEqual(len(items), limit)
+                    self.assertEqual(set(items[0]), MEDIA_KEYS | {'item_id', 'provider'})
+                    self.assertIsNone(items[0]['item_id'])
 
 
 if __name__ == '__main__':
