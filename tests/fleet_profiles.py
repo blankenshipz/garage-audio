@@ -281,14 +281,18 @@ class PlannerTests(FleetCase):
         result = self.plan(document)
         self.assertEqual(set(result), {'ok', 'bundle_name', 'digest', 'bundle_validation', 'targets', 'summary'})
         self.assertEqual((result['ok'], result['bundle_name'], result['digest']), (True, 'Workshop', document['digest']))
-        self.assertEqual(result['summary'], {'compatible': 2, 'needs_review': 0, 'incompatible': 0, 'total': 2})
+        self.assertEqual(result['summary'], {'compatible': 1, 'needs_review': 1, 'incompatible': 0, 'total': 2})
         first, second = result['targets']
         self.assertEqual({key: first[key] for key in first if key != 'risk_notes'}, {
             'target_id': 'a', 'name': 'Main', 'topology': '2.0', 'status': 'compatible', 'reasons': [],
             'sections': {'listening_scenes': 1, 'dsp_snapshots': 1, 'room_profiles': 0, 'guided_tuning_profiles': 0},
             'backup_recommended': True})
-        self.assertFalse(any('tweeters' in note for note in first['risk_notes']))
-        self.assertTrue(any('tweeters' in note for note in second['risk_notes']))
+        self.assertEqual((second['status'], second['backup_recommended']), ('needs_review', True))
+        reason, = second['reasons']
+        self.assertEqual(reason['code'], 'non_biamp_layout_for_biamp_target')
+        self.assertIn('layout 2.0.', reason['message'])
+        self.assertIn('can feed tweeters without a high-pass', reason['message'])
+        self.assertFalse(any('tweeters' in note for item in result['targets'] for note in item['risk_notes']))
 
     def test_selection(self):
         for name in 'abc': self.add(name)
@@ -307,6 +311,28 @@ class PlannerTests(FleetCase):
             for topology in ('2.0', 'custom'):
                 self.assertEqual(self.verdict(document, topology), ('incompatible', ['biamp_topology_mismatch']))
             self.assertEqual(self.verdict(document, 'biamp'), ('compatible', []))
+
+    def test_a_non_biamp_layout_needs_review_on_a_biamp_target(self):
+        code = 'non_biamp_layout_for_biamp_target'
+        stereo = dict(audio_config.DEFAULT)
+        for layout, spec in (('2.0', STEREO), ('2.1', WITH_SUB), ('2.2', TWO_SUBS), ('2.0', {**stereo, 'layout': 'stereo'}),
+                             ('2.1', {**stereo, 'layout': 'powered-sub-2.1', 'sub': 5})):
+            with self.subTest(spec['layout']):
+                document = bundle(dsp_snapshots=[dsp(spec)])
+                self.assertEqual(self.verdict(document, 'biamp', has_subwoofer=True), ('needs_review', [code]))
+                self.add('b', 'biamp')
+                self.assertIn(f'layout {layout}.', self.plan(document, ['b'])['targets'][0]['reasons'][0]['message'])
+        self.assertEqual(self.verdict(bundle(guided_tuning_profiles=[guided(audio_config.DEFAULT)]), 'biamp'),
+                         ('needs_review', [code]))
+        self.assertEqual(self.verdict(bundle(dsp_snapshots=[dsp(WITH_SUB)]), 'biamp'),
+                         ('needs_review', [code, 'sub_content_without_subwoofer']))
+        # A bi-amp configuration beside it does not hide it, and a blocking reason still decides.
+        mixed = bundle(dsp_snapshots=[dsp(biamp(1500)), {**dsp(STEREO), 'id': 'd' * 32, 'name': 'Two'}])
+        self.assertEqual(self.verdict(mixed, 'biamp'), ('needs_review', [code]))
+        self.assertEqual(self.verdict(mixed, 'biamp', tweeter_hpf_floor_hz=2000),
+                         ('incompatible', ['tweeter_highpass_below_floor', code]))
+        # Records without a layout do not trigger it.
+        self.assertEqual(self.verdict(bundle(listening_scenes=[scene()]), 'biamp'), ('compatible', []))
 
     def test_tweeter_floor(self):
         document = bundle(dsp_snapshots=[dsp(biamp(1500))])

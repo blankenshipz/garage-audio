@@ -431,6 +431,11 @@ def _evaluate(target: dict[str, Any], needs: dict[str, Any], digest: str, counts
     if needs['corner'] is not None and needs['corner'] < floor:
         add(blocking, 'tweeter_highpass_below_floor',
             f"The bundle has a tweeter high-pass of {needs['corner']:g} Hz, below the {floor:g} Hz floor of this target")
+    foreign = sorted(needs['layouts'] - {'bi-amp'})
+    if is_biamp and foreign:
+        add(review, 'non_biamp_layout_for_biamp_target',
+            f"The bundle holds configurations for the layout {', '.join(foreign)}. Do not apply one to a "
+            'bi-amped system: its outputs can feed tweeters without a high-pass')
     if needs['sub'] and not target['has_subwoofer']:
         add(review, 'sub_content_without_subwoofer',
             f"The bundle holds subwoofer settings ({', '.join(needs['sub'])}); this target has no subwoofer")
@@ -440,10 +445,6 @@ def _evaluate(target: dict[str, Any], needs: dict[str, Any], digest: str, counts
     if target['current_bundle_digest'] == digest:
         add(review, 'already_synced', 'This bundle is already the current one of the target; nothing needs to be synced')
 
-    foreign = sorted(needs['layouts'] - {'bi-amp'})
-    if is_biamp and foreign:
-        notes.append(f"The bundle holds configurations for the layout {', '.join(foreign)}. Do not apply one to a "
-                     'bi-amped system: its outputs can feed tweeters without a high-pass')
     if target['topology'] == 'sub_only' and any(counts.values()):
         notes.append('This target has only a subwoofer; settings for the main speakers do not suit it')
     if target['topology'] == 'custom':

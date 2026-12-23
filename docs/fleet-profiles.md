@@ -68,6 +68,7 @@ Then each target gets a status. The strictest reason decides, and all of them ar
 | --- | --- | --- |
 | `biamp_topology_mismatch` | `incompatible` | The bundle has a `bi-amp` layout, a tweeter high-pass or a woofer low-pass, and the target is not `biamp` |
 | `tweeter_highpass_below_floor` | `incompatible` | The lowest tweeter high-pass in the bundle is below the floor of the target (at least 800 Hz) |
+| `non_biamp_layout_for_biamp_target` | `needs_review` | The bundle has a configuration for a `2.0`, `2.1` or `2.2` layout (or the aliases `stereo` and `powered-sub-2.1`), and the target is `biamp` |
 | `sub_content_without_subwoofer` | `needs_review` | The bundle has subwoofer settings and `has_subwoofer` is false |
 | `target_drift_detected` | `needs_review` | `last_drift_status` is `drift_detected` |
 | `already_synced` | `needs_review` | The bundle is already the current one of the target; there is nothing to do |
@@ -76,10 +77,12 @@ No reason means `compatible`. Subwoofer settings are a `2.1` or `2.2` layout, a 
 channel, a scene with sub filters or a `sub_trim_db` that is not null (0 counts), and routing, alignment or
 crossover fields of a sub.
 
+**Do not apply a 2.0, 2.1 or 2.2 configuration to a bi-amped system:** its outputs can feed tweeters without a
+high-pass. One such configuration in the bundle is enough for `non_biamp_layout_for_biamp_target`, even if the
+bundle also has a `bi-amp` one.
+
 `compatible` means that no rule objects. It does not mean that the bundle will sound right. Read
-`risk_notes` too. In particular, a `biamp` target can be `compatible` with a bundle that holds a 2.0, 2.1 or
-2.2 configuration. **Do not apply such a configuration to a bi-amped system:** its outputs can feed tweeters
-without a high-pass. The plan has a risk note for this case.
+`risk_notes` too.
 
 `backup_recommended` is false only if the target is incompatible or if `already_synced` is the only reason.
 

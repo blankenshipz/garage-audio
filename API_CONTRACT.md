@@ -124,7 +124,10 @@ changes the DSP. They need an operator session; MCP uses `garage_operation`.
   is `compatible`, `needs_review` or `incompatible`; a reason is `{code,message}`; `sections` has the number of
   records per bundle section. `summary` is `{compatible,needs_review,incompatible,total}`.
 - Reason codes: `biamp_topology_mismatch` and `tweeter_highpass_below_floor` (incompatible),
-  `sub_content_without_subwoofer`, `target_drift_detected` and `already_synced` (needs review).
+  `non_biamp_layout_for_biamp_target`, `sub_content_without_subwoofer`, `target_drift_detected` and
+  `already_synced` (needs review). `non_biamp_layout_for_biamp_target` means that the bundle has a 2.0, 2.1 or
+  2.2 configuration (or an alias) and the target is `biamp`: it can feed tweeters without a high-pass. An
+  incompatible reason always decides the status.
 - A log entry is `{event_id,recorded_at,target_id,bundle_digest,bundle_name,backup_id,mode,status,notes}`. `mode`
   is `merge` or `replace`; `status` is `applied`, `failed`, `skipped` or `rolled_back`. `applied` sets the
   target's `current_bundle_digest`; `rolled_back` clears it if it is that digest. The log keeps 128 entries.
