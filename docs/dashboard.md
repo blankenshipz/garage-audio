@@ -11,6 +11,7 @@ enter the token to do more ([view-only and operator sessions](#view-only-and-ope
 - [Sound](#sound-listening-presets-and-ab-compare): listening presets, saved profiles and A/B compare
 - [Speaker layout and crossover](#speaker-layout-and-crossover): stereo, one or two subs, bi-amp
 - [Measurement report viewer](#measurement-report-viewer): response and target, decay, distortion
+- [Acoustic history and drift](#acoustic-history-and-drift): saved measurements, before/after and room drift
 - [Chat](#chat): ask the on-platform agent, once a provider is configured
 
 The rest of this page is for the person who runs the server: [releases](#release-preparation),
@@ -245,7 +246,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -401,6 +402,29 @@ Both tools are in the [ops MCP server](ops-mcp.md). The viewer shows:
 Each chart has a table. A gap means "not measurable", not zero. REW sweeps, imports, averages and
 older records have no decay or distortion data. What the numbers mean:
 [measurement](ops-mcp-measurement.md#decay-times-decay).
+
+### Acoustic history and drift
+
+**Acoustic history & room drift** on **Measure** · Measurements shows the room measurements saved in the
+[acoustic history](acoustic-history.md). It reads, compares and pins them; it never plays sound or changes the
+DSP. Snapshots are recorded by an agent with `acoustic.record`, not by this panel.
+
+- **Drift badge.** *Nominal*: every check is within its threshold. *Drift detected*: at least one is not, and
+  each finding is listed with its severity, change, threshold and explanation. *No baseline yet*: there are
+  not two different snapshots to compare. If nothing is pinned, the earliest snapshot stands in as the reference.
+- **Ask agent to diagnose** and **Start guided tuning** open Chat and send a ready-made message at once, in the
+  open conversation. The message holds snapshot IDs and numbers, never labels or notes. Both need a configured
+  AI provider. The tuning message tells the agent to ask you before it plays a sound or applies a change.
+- **Before and after** compares any two snapshots. It starts with the pinned reference against the newest one;
+  when the newest is the reference, with the one before it. You see the verdict, smoothness, largest shift,
+  RMS and mean delta, and a chart: levels on top, the difference around a 0 dB line below. Point at the chart
+  to read one band, or open the table.
+- **Snapshots** are listed newest first. **Pin as Reference** makes one the *Golden Reference* and rereads the
+  drift and the comparison.
+
+Reading the history needs an operator session, so a view-only session sees a note instead of data. Press
+**Refresh history** after an agent has recorded something new. A server without the `acoustic.*` operations
+shows "Not available"; the rest of the page works as before.
 
 ### Chat
 
