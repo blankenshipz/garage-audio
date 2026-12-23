@@ -63,6 +63,7 @@ TESTS = (
     'unified_mcp.py',
     'dsp_snapshot_names.py',
     'agent_harness.py',
+    'agent_harness_routing_target_audit.py',
     'agent_sessions_audit.py',
     'agent_context_timeline.py',
     'acoustic_history.py',
