@@ -79,6 +79,7 @@ TESTS = (
     'ops_mcp_music.py',
     'ops_mcp_room.py',
     'ops_mcp_worker.py',
+    'ops_mcp_diagnostics_discovery.py',
     'test_inventory.py',
     'measurement_signal.py',
     'trusted_lan.py',
