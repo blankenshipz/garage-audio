@@ -21,6 +21,7 @@ afterwards. The blocking measure call runs in a worker thread; an abort or the d
 the cancel command and returns without waiting for REW. Measurement indices are 1-based.
 """
 import base64
+import http.client
 import json
 import math
 import re
@@ -138,6 +139,8 @@ class RewClient:
         except (OSError, ValueError):
             raise OpsError('rew_unreachable', 'the REW API is not reachable at measurement.rew.url (is REW running '
                            'with the API enabled?)') from None
+        except (http.client.HTTPException, RecursionError):  # truncated or malformed HTTP, absurdly nested JSON
+            raise OpsError('rew_error', 'REW returned an unreadable response') from None
         if not 200 <= int(status) < 300:
             raise OpsError('rew_error', f'REW API {method} {path} answered HTTP {status}', http_status=status)
         return value
@@ -159,6 +162,42 @@ def decode_floats(text):
     if not all(math.isfinite(v) for v in values):
         raise OpsError('rew_error', 'REW array has non-finite values')
     return values
+
+
+def _number(value, field, low, high, above=False):
+    """One finite number from a REW reply within low..high (``above``: low itself is refused too)."""
+    if not isinstance(value, (int, float, str)) or isinstance(value, bool):
+        raise OpsError('rew_error', f'REW reply field {field} is not a number')
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        raise OpsError('rew_error', f'REW reply field {field} is not a number') from None
+    if not math.isfinite(number):
+        raise OpsError('rew_error', f'REW reply field {field} is not a finite number')
+    if not low <= number <= high or (above and number == low):
+        raise OpsError('rew_error', f'REW reply field {field} is outside the accepted range')
+    return number
+
+
+def _frequency_axis(fr, count):
+    """The ``count`` frequencies of a REW response: log axis with ppo, else linear with freqStep."""
+    start = _number(fr['startFreq'], 'startFreq', 0, 100000, above=True)
+    if fr.get('ppo'):
+        ppo, step = _number(fr['ppo'], 'ppo', 0, 10000, above=True), None
+    elif fr.get('freqStep'):
+        ppo, step = None, _number(fr['freqStep'], 'freqStep', 0, 10000, above=True)
+    else:
+        raise OpsError('rew_error', 'REW frequency response has neither ppo nor freqStep')
+    try:
+        if ppo is not None:
+            freqs = [start * 2 ** (i / ppo) for i in range(count)]
+        else:
+            freqs = [start + i * step for i in range(count)]
+    except (OverflowError, ValueError, TypeError):
+        raise OpsError('rew_error', 'REW frequency response has an unusable frequency axis') from None
+    if not all(math.isfinite(f) for f in freqs) or any(b <= a for a, b in zip(freqs, freqs[1:])):
+        raise OpsError('rew_error', 'REW frequency response has an unusable frequency axis')
+    return freqs
 
 
 def _log_resample(freqs, values, grid):
@@ -287,15 +326,8 @@ class RewBackend:
             raise OpsError('rew_error', 'REW frequency response has an unexpected shape')
         mags = decode_floats(fr['magnitude'])
         phases = decode_floats(fr['phase']) if fr.get('phase') else [0.0] * len(mags)
-        start = float(fr['startFreq'])
-        if fr.get('ppo'):
-            freqs = [start * 2 ** (i / float(fr['ppo'])) for i in range(len(mags))]
-        else:
-            step = float(fr.get('freqStep') or 0)
-            if step <= 0:
-                raise OpsError('rew_error', 'REW frequency response has neither ppo nor freqStep')
-            freqs = [start + i * step for i in range(len(mags))]
-        if len(freqs) < 2 or freqs[0] <= 0:
+        freqs = _frequency_axis(fr, len(mags))
+        if len(freqs) < 2:
             raise OpsError('rew_error', 'REW frequency response is too short')
         lo, hi = max(f1, freqs[0]), min(f2, freqs[-1])
         if hi <= lo * 2:
@@ -317,9 +349,9 @@ class RewBackend:
         ir = self.client.call('impulse_response', id=ident)
         if isinstance(ir, dict) and ir.get('data'):
             samples = decode_floats(ir['data'])
-            rate = int(ir.get('sampleRate') or 48000)
+            rate = int(_number(ir.get('sampleRate') or 48000, 'sampleRate', 8000, 768000))
             peak = max(range(len(samples)), key=lambda i: abs(samples[i])) if samples else 0
-            start_t = float(ir.get('startTime') or 0.0)
+            start_t = _number(ir.get('startTime') or 0.0, 'startTime', -3600, 3600)
             out['timing']['arrival_ms'] = round((start_t + peak / rate) * 1000.0, 3)
             lo_i = max(0, peak - int(0.05 * rate))
             out.update({'impulse': samples[lo_i:peak + rate], 'impulse_peak_offset': peak - lo_i, 'impulse_rate': rate})

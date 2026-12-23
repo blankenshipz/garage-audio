@@ -7,6 +7,7 @@ Stated tolerances (check ``synthetic-recovery``):
   * room-mode peaks: frequency within 3 %, level within 1.0 dB of the analytic peak
 """
 import base64
+import http.client
 import importlib.util
 import json
 import math
@@ -529,6 +530,99 @@ class FakeRew:
         return 200, None
 
 
+class RewReplyNumbers(unittest.TestCase):
+    """Untrusted numbers and broken transports, on the backend alone (no numpy needed)."""
+
+    BAD = ('NaN', math.nan, math.inf, 'text', [1], True)
+
+    def fetch(self, fr=None, ir=None, count=480, drop=()):
+        from garage_audio.ops_mcp import measure_rew
+        reply = {'startFreq': 20.0, 'ppo': 48, 'magnitude': FakeRew.floats([80.0 + i % 7 for i in range(count)]),
+                 **(fr or {})}
+        impulse = {'sampleRate': 48000, 'startTime': -0.001, 'data': FakeRew.floats([0.0] * 240 + [1.0] + [0.0] * 99),
+                   **(ir or {})}
+        for key in drop:
+            del reply[key]
+
+        def transport(_method, url, _body, _timeout):
+            return 200, (reply if url.endswith('/frequency-response') else impulse)
+        client = measure_rew.RewClient('http://127.0.0.1:4735', 5, transport)
+        return measure_rew.RewBackend(client)._fetch('1', 20.0, 20000.0)
+
+    def refused(self, text, **kwargs):
+        with self.assertRaises(OpsError) as caught:
+            self.fetch(**kwargs)
+        self.assertEqual(caught.exception.code, 'rew_error')
+        self.assertIn(text, caught.exception.message)
+        return caught.exception.message
+
+    def test_unusable_numbers_are_refused(self):
+        cases = (('startFreq', 'fr', {}, (None, 0, -20, 100001, 10 ** 400)),
+                 ('ppo', 'fr', {}, (-48, 10001)),
+                 ('freqStep', 'fr', {'ppo': None}, (-1, 10001)),
+                 ('sampleRate', 'ir', {}, (7999, 768001, -48000)),
+                 ('startTime', 'ir', {}, (-3601, 3601)))
+        for field, part, base, outside in cases:
+            for value in self.BAD + outside:
+                with self.subTest(field=field, value=repr(value)[:20]):
+                    self.refused(f'field {field} ', **{part: {**base, field: value}})
+
+    def test_message_does_not_echo_the_value(self):
+        self.assertNotIn('zebra', self.refused('startFreq', fr={'startFreq': 'zebra'}))
+
+    def test_unusable_axis_is_refused(self):
+        # Overflow, infinite exponent, and steps too small to change the frequency.
+        for fr in ({'ppo': 1e-3}, {'ppo': 5e-324}, {'ppo': None, 'freqStep': 1e-300}):
+            with self.subTest(fr=fr):
+                self.refused('unusable frequency axis', fr=fr)
+
+    def test_existing_messages_are_kept(self):
+        for step in (0, None, ''):
+            with self.subTest(step=step):
+                self.refused('neither ppo nor freqStep', fr={'ppo': 0, 'freqStep': step})
+        self.refused('neither ppo nor freqStep', drop=('ppo',))
+        for count in (0, 1):
+            with self.subTest(count=count):
+                self.refused('too short', count=count)
+        self.refused('does not cover the requested range', count=10)
+
+    def test_valid_replies_are_unchanged(self):
+        expected = self.fetch()
+        self.assertEqual(expected['grid'][0], 20.0)
+        self.assertEqual(expected['grid'][-1], 20000.0)  # clipped to the requested range
+        self.assertEqual(expected['timing']['arrival_ms'], 4.0)
+        self.assertEqual(expected['impulse_rate'], 48000)
+        text = self.fetch(fr={'startFreq': '20', 'ppo': '48.0'}, ir={'sampleRate': '48000', 'startTime': '-0.001'})
+        self.assertEqual(text, expected)
+        for ppo in (0, None, ''):
+            with self.subTest(ppo=ppo):
+                linear = self.fetch(fr={'ppo': ppo, 'freqStep': 5})
+                self.assertEqual(linear['grid'][-1], 20.0 + 479 * 5.0)
+        defaults = self.fetch(ir={'sampleRate': None, 'startTime': None})
+        self.assertEqual(defaults['impulse_rate'], 48000)
+        self.assertEqual(defaults['timing']['arrival_ms'], 5.0)
+
+    def test_transport_failures(self):
+        from garage_audio.ops_mcp import measure_rew
+        for error, code in ((http.client.IncompleteRead(b'x', 9), 'rew_error'),
+                            (http.client.BadStatusLine('x'), 'rew_error'),
+                            (RecursionError('nested'), 'rew_error'),
+                            (http.client.RemoteDisconnected('gone'), 'rew_unreachable'),
+                            (OSError('refused'), 'rew_unreachable'),
+                            (OpsError('kept', 'as is'), 'kept')):
+            calls = []
+
+            def transport(*args, error=error, calls=calls):
+                calls.append(args)
+                raise error
+            with self.subTest(error=type(error).__name__), self.assertRaises(OpsError) as caught:
+                measure_rew.RewClient('http://127.0.0.1:4735', 5, transport).call('version')
+            self.assertEqual(caught.exception.code, code)
+            self.assertEqual(len(calls), 1)  # never repeated
+            if code == 'rew_error':
+                self.assertEqual(caught.exception.message, 'REW returned an unreadable response')
+
+
 @unittest.skipIf(sim is None, 'numpy (measurement extra) not installed')
 class RewBackend(unittest.TestCase):
     def make(self, rew, **rew_config):
@@ -629,6 +723,24 @@ class RewBackend(unittest.TestCase):
             sweep(h, 'left')
         self.assertEqual(caught.exception.code, 'rew_unreachable')
         self.assertIsNone(measure.runtime(h.ctx).active)
+
+    def test_non_finite_axis_stores_nothing(self):
+        rew = FakeRew()
+
+        def transport(method, url, body, timeout):
+            status, value = rew(method, url, body, timeout)
+            return status, ({**value, 'startFreq': 'NaN'} if url.endswith('/frequency-response') else value)
+        h = self.make(transport)
+        with self.assertRaises(OpsError) as caught:
+            sweep(h, 'left')
+        self.assertEqual(caught.exception.code, 'rew_error')
+        self.assertIn('startFreq', caught.exception.message)
+        self.assertEqual(tools.call(h.ctx, 'room_list_measurements', {})['measurements'], [])
+        root = Path(h.config.state_dir) / measure.ARTIFACT_DIR
+        self.assertEqual(list(root.iterdir()) if root.exists() else [], [])
+        self.assertIsNone(measure.runtime(h.ctx).active)
+        self.assertIs(rew.blocking, False)
+        self.assertEqual(sum(b == {'command': 'Measure'} for _m, _p, b in rew.calls), 1)
 
 
 class NoNumpy(unittest.TestCase):
