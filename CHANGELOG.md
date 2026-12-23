@@ -28,6 +28,18 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Fixed: sound stopped as soon as playback had started
+
+- The audio worker started its capture and CamillaDSP processes from the thread that answered the
+  Play request. They are set to die with their parent, and Linux applies that to the parent
+  *thread*, so they were killed when the request was answered: Spotify showed playing, without
+  sound, and `audio.status` said `owned_child_exited`. Worker-run measurements had the same fault.
+- One thread that lives as long as the worker now starts them. They still die at once if the
+  worker process dies.
+- **The boot input manifest changed** (`config/audio-boot-inputs.json`). If you pin its digest,
+  update the pin when you deploy this release.
+- Tested with synthetic child processes; not run on real hardware.
+
 ### Fixed: exported room-correction filters can be imported again
 
 - `python3 -m garage_audio.measurement_diagnostics --format rew` could write numbers with more digits
