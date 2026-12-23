@@ -57,11 +57,11 @@ class Case(unittest.TestCase):
             self.addCleanup(patcher.stop)
         os.environ.pop('GARAGE_DASHBOARD_DATA_DIR', None)
 
-    def cli(self, *argv):
+    def cli(self, *argv, command=('backup',)):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
-                code = cli.main(['backup', *map(str, argv)])
+                code = cli.main([*command, *map(str, argv)])
             except SystemExit as stop:
                 code = stop.code
         return code, out.getvalue(), err.getvalue()
@@ -369,6 +369,35 @@ class VerifyTests(Case):
                     code, out, err = self.cli('verify', path)
                     self.assertEqual((code, out), (1, ''))
                     self.assertIn('FAILED', err)
+
+    def test_a_long_chain_of_headers_is_a_finding(self):
+        # tarfile calls itself for each of these headers, until Python stops it.
+        good = gzip.decompress(self.build().read_bytes()).rstrip(b'\0')
+        good += b'\0' * (-len(good) % tarfile.BLOCKSIZE)  # both members, without the end of the archive
+        path, target = self.root / 'chain.tar.gz', self.root / 'restored'
+        finding = 'damaged or not a backup archive (RecursionError)'
+        for kind in (tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK, tarfile.XHDTYPE):
+            info = tarfile.TarInfo('././@LongLink')
+            info.type = kind
+            chain = info.tobuf(tarfile.GNU_FORMAT) * 5000
+            for start in (b'', good):  # as the first member, and after valid ones
+                path.write_bytes(gzip.compress(start + chain))
+                with self.subTest(kind=kind, start=len(start)):
+                    self.assertEqual(self.problems(path), f'None: {finding}')
+                    code, out, err = self.cli('verify', path)
+                    self.assertEqual((code, out), (1, ''))
+                    self.assertIn(finding, err)
+                    self.assertNotIn('Traceback', err)
+                    before = sorted(self.root.rglob('*'))
+                    # The second time the archive only turns bad after `verify`, when files are being written.
+                    for checked in (backup.verify(path), {**backup.verify(path), 'ok': True, 'findings': []}):
+                        with patch.object(backup, 'verify', return_value=checked):
+                            code, out, err = self.cli('restore', path, '--output', target, command=())
+                        self.assertEqual((code, out), (1, ''))
+                        self.assertIn(finding, err)
+                        self.assertIn('Nothing was restored', err)
+                        self.assertNotIn('Traceback', err)
+                        self.assertEqual(sorted(self.root.rglob('*')), before)
 
     def test_an_endless_tail_of_zeros_is_refused(self):
         path = self.build()

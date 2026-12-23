@@ -539,7 +539,9 @@ def scan(archive, save=None):
             raise
         except Damaged as error:
             find(None, str(error))
-        except (tarfile.TarError, zlib.error, OSError, EOFError, ValueError, ArithmeticError, LookupError) as error:
+        # RecursionError: tarfile calls itself once for each long-name or extended header that follows another.
+        except (tarfile.TarError, zlib.error, OSError, EOFError, ValueError, ArithmeticError, LookupError,
+                RecursionError) as error:
             find(None, f'damaged or not a backup archive ({type(error).__name__})')
     report['ok'] = not report['findings']
     return report
