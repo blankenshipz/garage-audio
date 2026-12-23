@@ -8,6 +8,7 @@ import io
 import json
 import types
 import unittest
+from unittest import mock
 
 from garage_audio import agent_runtime as runtime
 
@@ -147,24 +148,30 @@ def anthropic_message(*blocks, stop='tool_use'):
     return {'content': list(blocks), 'stop_reason': stop}
 
 
-def tool_use(identifier, name='room_list'):
-    return {'type': 'tool_use', 'id': identifier, 'name': name, 'input': {}}
+def tool_use(identifier, name='room_list', arguments=None):
+    return {'type': 'tool_use', 'id': identifier, 'name': name, 'input': {} if arguments is None else arguments}
 
 
-def run_provider(name, *answers, execute=None, on_event=None):
-    """Run the loop on scripted answers: (loop, items, failure or None)."""
+def event_stream(*events, end=b''):
+    return StreamedResponse(b''.join(b'data: ' + json.dumps(e).encode() + b'\n\n' for e in events) + end)
+
+
+def run_provider(name, *answers, execute=None, on_event=None, bodies=None, items=None):
+    """Run the loop on scripted answers: (loop, items, failure or None). ``bodies`` collects the requests."""
     answers = list(answers)
 
-    def opener(_request, timeout):
+    def opener(request, timeout):
+        if bodies is not None:
+            bodies.append(json.loads(request.data))
         if not answers:
             raise OSError('No scripted answer left')  # anything else would leave the loop waiting for its deadline
         answer = answers.pop(0)
         return answer if isinstance(answer, io.BytesIO) else Response(json.dumps(answer).encode())
-    return run_loop(make_provider(name, opener), execute, on_event)
+    return run_loop(make_provider(name, opener), execute, on_event, items)
 
 
-def run_loop(provider, execute=None, on_event=None):
-    items = [{'role': 'user', 'content': 'Hello'}]
+def run_loop(provider, execute=None, on_event=None, items=None):
+    items = [{'role': 'user', 'content': 'Hello'}] if items is None else items
     loop = runtime.ToolLoop(provider, execute or (lambda _name, _arguments: {'ok': True, 'result': 1}),
                             runtime.Run('session', on_event), registry=TinyRegistry())
     try:
@@ -258,11 +265,75 @@ class ModelAnswers(Case):
     def test_openai_streamed_name_that_is_not_text(self):
         events = [{'choices': [{'delta': {'tool_calls': [{'index': 0, **openai_call('a', ['room_list'])}]}}]},
                   {'choices': [{'delta': {}, 'finish_reason': 'tool_calls'}]}]
-        stream = StreamedResponse(b''.join(b'data: ' + json.dumps(e).encode() + b'\n\n' for e in events) + b'data: [DONE]\n\n')
-        _loop, items, failure = run_provider('openai_compatible', stream, openai_message(text='Done.'))
+        _loop, items, failure = run_provider(
+            'openai_compatible', event_stream(*events, end=b'data: [DONE]\n\n'), openai_message(text='Done.'))
         self.assertIsNone(failure)
         self.assert_paired(items)
         self.assertEqual(self.errors(items), ['unknown_tool'])
+
+    def test_ids_reused_by_a_later_reply_are_stored_unique(self):
+        # As servers that count from zero in each reply do, within one run and in the next one.
+        bodies, events = [], []
+        answer = openai_message([openai_call('call_0', 'room_list'), openai_call('call_1', 'room_list')])
+        loop, items, failure = run_provider('openai_compatible', answer, answer, openai_message(text='Done.'),
+                                            bodies=bodies, on_event=events.append)
+        self.assertIsNone(failure)
+        items.append(user('Again'))
+        _loop, items, failure = run_provider('openai_compatible', answer, openai_message(text='Done.'),
+                                             bodies=bodies, items=items)
+        self.assertIsNone(failure)
+        self.assert_paired(items)
+        stored = [call['id'] for item in items for call in item.get('tool_calls', [])]
+        self.assertEqual(stored[:2], ['call_0', 'call_1'])
+        self.assertEqual(len(set(stored)), 6)
+        for identifier in stored[2:]:
+            self.assertRegex(identifier, r'\Acall_[0-9a-f]{32}\Z')
+        self.assertEqual([entry['id'] for entry in loop.trace], stored[:4])
+        self.assertEqual([e['id'] for e in events if e['type'] == 'tool_call'], stored[:4])
+        self.assertNotIn('repaired_', json.dumps(bodies))
+        sent = bodies[-1]['messages']
+        self.assertEqual([c['id'] for m in sent for c in m.get('tool_calls', [])], stored)
+        self.assertEqual([m['tool_call_id'] for m in sent if m['role'] == 'tool'], stored)
+        for body in bodies:  # each request repeats the earlier ones, so provider caches keep working
+            self.assertEqual(sent[:len(body['messages'])], body['messages'])
+
+    def test_reused_anthropic_id_leaves_the_native_content_alone(self):
+        bodies, answer = [], anthropic_message(THINKING, tool_use('a'))
+        _loop, items, failure = run_provider(
+            'anthropic', answer, answer, anthropic_message({'type': 'text', 'text': 'Done.'}, stop='end_turn'), bodies=bodies)
+        self.assertIsNone(failure)
+        self.assert_paired(items)
+        identifier = items[3]['tool_calls'][0]['id']
+        self.assertNotEqual(identifier, 'a')
+        self.assertEqual(items[3]['native']['content'], [THINKING, tool_use('a')])
+        self.assertEqual([m['content'] for m in bodies[-1]['messages'] if m['role'] == 'assistant'],
+                         [[THINKING, tool_use('a')], [tool_use(identifier)]])
+
+    def test_anthropic_input_that_is_not_an_object_is_refused(self):
+        def streamed(value, delta):
+            block = tool_use('a') if delta else tool_use('a', arguments=value)
+            return event_stream(
+                {'type': 'message_start', 'message': {}},
+                {'type': 'content_block_start', 'index': 0, 'content_block': block},
+                *([{'type': 'content_block_delta', 'index': 0, 'delta': {
+                    'type': 'input_json_delta', 'partial_json': json.dumps(value)}}] if delta else []),
+                {'type': 'content_block_start', 'index': 1, 'content_block': tool_use('b')},
+                {'type': 'message_delta', 'delta': {'stop_reason': 'tool_use'}}, {'type': 'message_stop'})
+        forms = {'whole': lambda value: anthropic_message(tool_use('a', arguments=value), tool_use('b')),
+                 'streamed': lambda value: streamed(value, False), 'streamed as text': lambda value: streamed(value, True)}
+        for label, form in forms.items():
+            for value in (['x'], 'text', 7, True):
+                with self.subTest(form=label, value=value):
+                    executed, bodies = [], []
+                    _loop, items, failure = run_provider(
+                        'anthropic', form(value), anthropic_message({'type': 'text', 'text': 'Done.'}, stop='end_turn'),
+                        execute=lambda *call: executed.append(call) or {'ok': True, 'result': 1}, bodies=bodies)
+                    self.assertIsNone(failure)
+                    self.assert_paired(items)
+                    self.assertEqual(self.errors(items), ['invalid_arguments', None])
+                    self.assertEqual(executed, [('room_list', {})])
+                    self.assertEqual(items[1]['native']['content'], [tool_use('a'), tool_use('b')])
+                    self.assertEqual(bodies[1]['messages'][1]['content'], [tool_use('a'), tool_use('b')])
 
     def test_anthropic_bad_block_is_an_unreadable_answer(self):
         bad = {'id': [tool_use(7)], 'missing id': [tool_use(None)], 'name': [tool_use('a', ['room_list'])],
@@ -320,8 +391,13 @@ class ToolResults(Case):
         self.assertNotIn('private detail', json.dumps(items))
 
     def test_error_inside_the_loop_answers_every_call(self):
-        # An error that is not an object breaks the loop itself, after the tool ran.
-        _loop, items, failure = run_loop(scripted(self.calls()), self.execute(lambda: {'ok': False, 'error': 'text'}))
+        def emit(_run, kind, **_data):  # breaks the loop itself, after the tool ran
+            if kind == 'tool_result':
+                raise RuntimeError('private detail')
+        executed = []
+        with mock.patch.object(runtime.Run, 'emit', emit):
+            _loop, items, failure = run_loop(scripted(self.calls()), self.execute(lambda: executed.append(1) or {'ok': True}))
+        self.assertEqual(executed, [1])
         self.assertEqual((failure.code, failure.message, failure.requirements),
                          ('service_unavailable', 'The agent run could not complete',
                           ['Read the current state, then try again']))
@@ -331,6 +407,18 @@ class ToolResults(Case):
         contents = [item['content'] for item in items if item['role'] == 'tool']
         self.assertIn('may have acted', contents[0])  # it ran, so nothing may claim that it did not
         self.assertTrue(all('did not run' in content for content in contents[1:]))
+
+    def test_error_that_is_not_an_object_keeps_the_run_and_its_trace(self):
+        for error in ('text', ['text'], 7):
+            with self.subTest(error=error):
+                loop, items, failure = run_loop(scripted(self.calls(), runtime.Reply('Done.')),
+                                                self.execute(lambda: {'ok': False, 'error': error}))
+                self.assertIsNone(failure)
+                self.assert_paired(items)
+                envelope = json.loads(items[2]['content'])
+                self.assertEqual((envelope['ok'], envelope['error']), (False, error))
+                self.assertEqual(loop.trace[0], {'id': 'a', 'name': 'room_list', 'ok': False, 'error': None})
+                self.assertEqual([entry['ok'] for entry in loop.trace], [False, True, True])
 
     def test_interpreter_exit_answers_every_call(self):
         def stop():
@@ -479,10 +567,41 @@ class Replay(Case):
             ([('a', 'room_list', {}), ('repaired_1_1', 'room_create', {})], [('a', 'one'), ('repaired_1_1', 'two')]),
             ([('repaired_4_0', 'playback_status', {})], [('repaired_4_0', 'three')])])
 
-    def test_replacement_id_avoids_the_stored_ones(self):
-        pairs, _messages = self.replay([user(), assistant(('', 'room_list', {}), ('repaired_1_0', 'room_list', {})),
-                                        result(''), result('repaired_1_0', 'own'), user()])
-        self.assertEqual(pairs[0][1], [('repaired_1_0_', '{"ok": true}'), ('repaired_1_0', 'own')])
+    def test_replacement_id_avoids_the_earlier_ones(self):
+        pairs, _messages = self.replay([user(), assistant(('repaired_1_1', 'room_list', {}), ('', 'room_list', {})),
+                                        result('repaired_1_1', 'own'), result(''), user()])
+        self.assertEqual(pairs[0][1], [('repaired_1_1', 'own'), ('repaired_1_1_', '{"ok": true}')])
+
+    def test_later_id_does_not_change_the_earlier_replacement(self):
+        items = [user(), assistant(('', 'room_list', {})), result('')]
+        _pairs, before = self.replay([*items, user()])
+        pairs, after = self.replay([*items, user(), assistant(('repaired_1_0', 'room_list', {})),
+                                    result('repaired_1_0', 'own'), user()])
+        self.assertEqual(after[:2], before[:2])
+        self.assertEqual(after[2]['content'][0], before[2]['content'][0])
+        self.assertEqual([results for _calls, results in pairs],
+                         [[('repaired_1_0', '{"ok": true}')], [('repaired_4_0', 'own')]])
+
+    def test_stored_calls_that_are_not_objects_are_repaired(self):
+        for call in ('text', None, 7, ['a']):
+            with self.subTest(call=call):
+                pairs, _messages = self.replay([user(), {**assistant(), 'tool_calls': [call]}, user()])
+                self.assertEqual(pairs[0][0], [('repaired_1_0', 'invalid_tool', {})])
+                self.assertIn('interrupted', pairs[0][1][0][1])
+        for calls in ('text', 7, {'id': 'a'}, None):
+            with self.subTest(calls=calls):
+                pairs, messages = self.replay([user(), {**assistant(text='Done.'), 'tool_calls': calls}, user()])
+                self.assertEqual(pairs, [])
+                self.assertEqual(messages[1]['content'], [{'type': 'text', 'text': 'Done.'}])
+
+    def test_unreadable_native_content_is_not_replayed(self):
+        prefix = make_provider('anthropic').prefix
+        natives = ['text', 7, ['x'], *({'provider': 'anthropic', 'prefix': prefix, 'content': content}
+                                       for content in ('text', 7, None, {'type': 'text'}, ['text'], [None, THINKING]))]
+        for native in natives:
+            with self.subTest(native=native):
+                _pairs, messages = self.replay([user(), {**assistant(text='Done.'), 'native': native}, user()])
+                self.assertEqual(messages[1]['content'], [{'type': 'text', 'text': 'Done.'}])
 
     def test_arguments_that_are_not_an_object_become_empty(self):
         for arguments in (['x'], 'text', 7, None):

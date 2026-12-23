@@ -460,7 +460,6 @@ def _replayable(items):
     A valid conversation comes back unchanged. A damaged one, for example from an older version, is repaired
     in the copy only. Equal input gives equal output, so later requests repeat the same prefix.
     """
-    taken = {call.get('id') for item in items for call in item.get('tool_calls') or [] if _portable(call.get('id'))}
     out, seen, pending = [], set(), []  # pending: (stored id, replayed id) of the calls still without a result
     owner = None                        # where in out the assistant item of those calls is
 
@@ -484,13 +483,13 @@ def _replayable(items):
             out.append(item)
             continue
         stored, calls = item.get('tool_calls') or [], []
-        for index, call in enumerate(stored):
+        for index, call in enumerate(stored if isinstance(stored, list) else []):
+            call = call if isinstance(call, dict) else {}
             identifier, name, arguments = call.get('id'), call.get('name'), call.get('arguments')
             if not _portable(identifier) or identifier in seen:
                 identifier = f'repaired_{position}_{index}'
-                while identifier in taken:
+                while identifier in seen:  # only earlier ids count: a later one must not change what was already sent
                     identifier += '_'
-                taken.add(identifier)
             seen.add(identifier)
             pending.append((call.get('id'), identifier))
             calls.append({'id': identifier, 'name': name if _portable(name) else 'invalid_tool',
@@ -499,8 +498,10 @@ def _replayable(items):
             item = _without_native({**item, 'tool_calls': calls})
         elif item.get('native'):
             # An answer that ended for another reason can hold tool_use blocks that never became calls.
-            blocks = [b for b in item['native'].get('content') or [] if b.get('type') == 'tool_use']
-            if [b.get('id') for b in blocks] != [c['id'] for c in calls] \
+            content = item['native'].get('content') if isinstance(item['native'], dict) else None
+            readable = isinstance(content, list) and all(isinstance(b, dict) for b in content)
+            blocks = [b for b in content if b.get('type') == 'tool_use'] if readable else []
+            if not readable or [b.get('id') for b in blocks] != [c['id'] for c in calls] \
                     or not all(isinstance(b.get('input'), dict) for b in blocks):
                 item = _without_native(item)
         owner = len(out)
@@ -567,7 +568,7 @@ class Provider:
                 else:
                     add('assistant', [*([{'type': 'text', 'text': text}] if text and text.strip() else []),
                                       *({'type': 'tool_use', 'id': c['id'], 'name': c['name'], 'input': c['arguments']}
-                                        for c in item.get('tool_calls', []))])
+                                        for c in item.get('tool_calls') or [])])
         return out
 
     def _anthropic_body(self, items, final):
@@ -622,6 +623,8 @@ class Provider:
                     raise ValueError('Unusable tool call')
                 seen.add(block['id'])
                 arguments = _arguments(partial_json[index]) if index in partial_json else block.get('input') or {}
+                if not isinstance(arguments, dict):
+                    arguments = None  # the loop refuses the call and the model can correct it
                 calls.append(Call(block['id'], block['name'], arguments))
                 block['input'] = arguments or {}
             elif block['type'] == 'text' and not block['text'].strip():
@@ -708,6 +711,15 @@ def _refusal(code, message):
     return {'ok': False, 'result': None, 'error': {'code': code, 'message': message, 'requirements': []}}
 
 
+def _fresh_ids(items, calls):
+    """The calls with ids that the conversation does not hold yet. Some local servers count from zero in each reply."""
+    used = [item.get('tool_call_id') for item in items if item.get('role') == 'tool']
+    for item in items:
+        stored = item.get('tool_calls')
+        used += [call.get('id') for call in stored if isinstance(call, dict)] if isinstance(stored, list) else []
+    return [Call('call_' + uuid.uuid4().hex, c.name, c.arguments) if c.id in used else c for c in calls]
+
+
 class ToolLoop:
     """Alternates model replies and tool calls until the model answers.
 
@@ -765,16 +777,17 @@ class ToolLoop:
         return reply.text
 
     def _tools(self, items, reply):
+        calls = _fresh_ids(items, reply.calls)
         item = {'role': 'assistant', 'content': reply.text,
                 'tool_calls': [{'id': c.id, 'name': _string(c.name), 'arguments': c.arguments or {}}
-                               for c in reply.calls]}
-        if reply.native:
+                               for c in calls]}
+        if reply.native:  # stored as received; with a replaced id the replay sends the plain form instead
             item['native'] = reply.native
         items.append(item)
         self.run_state.partial = ''
         answered = 0
         try:
-            for call in reply.calls:
+            for call in calls:
                 envelope = self._tool(call)
                 text = json.dumps(envelope, allow_nan=False, ensure_ascii=False)
                 if len(text) > MAX_RESULT_CHARS:
@@ -784,7 +797,7 @@ class ToolLoop:
                 self._result(items, call, envelope['ok'], text)
                 answered += 1
         finally:  # whatever stopped the loop, no call stays without a result
-            for index, call in enumerate(reply.calls[answered:]):
+            for index, call in enumerate(calls[answered:]):
                 envelope = _refusal('service_unavailable', 'The run stopped during this call. The tool may have acted; '
                                     'read the current state before trying again' if index == 0 else
                                     'The run stopped early; this tool did not run')
@@ -826,7 +839,7 @@ class ToolLoop:
         except (TypeError, ValueError, RecursionError):  # not an envelope, not JSON, NaN or infinity, or too deep
             envelope = _refusal('service_unavailable', 'The result could not be read and was withheld. The tool may '
                                                        'have acted; read the current state before trying again')
-        error = envelope.get('error') or {}
+        error = envelope.get('error') if isinstance(envelope.get('error'), dict) else {}
         entry = {'id': call.id, 'name': name, 'ok': envelope['ok'] is True,
                  'error': {'code': error.get('code'), 'message': error.get('message')} if error else None}
         self.trace.append(entry)
