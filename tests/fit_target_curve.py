@@ -243,6 +243,15 @@ class DefaultFit(unittest.TestCase):
             with self.subTest(name):
                 analysis = room(**shape)
                 proposal = measurement.propose(analysis, RATE)
+                if digest(proposal) != expected:
+                    def rounded(value):
+                        if isinstance(value, float): return round(value, 6)
+                        if isinstance(value, dict): return {k: rounded(v) for k, v in value.items()}
+                        if isinstance(value, list): return [rounded(v) for v in value]
+                        return value
+                    import sys
+                    print('DIAG', sys.version, digest(rounded(proposal)), file=sys.stderr)
+                    print('DIAG', json.dumps({ch: c['peq'] for ch, c in proposal['channels'].items()}), file=sys.stderr)
                 self.assertEqual(digest(proposal), expected)
                 self.assertEqual(digest(measurement.propose(analysis, RATE, target_curve.FLAT)), expected)
                 for channel in proposal['channels'].values(): self.assertNotIn('target', channel['target_fit'])
