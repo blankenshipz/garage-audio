@@ -108,6 +108,21 @@ and has not been run on real hardware.
 - `garage-audio doctor` checks the agent provider configuration. It never reads a key file and
   does not contact the provider.
 
+### Added: backup, restore and support bundle
+
+- `garage-audio backup` saves the dashboard records and the root-owned policies into one private
+  archive with a SHA-256 manifest, and `garage-audio backup verify` checks it. Credentials are
+  left out by name. Music Assistant's own data is not included. See
+  [backup and restore](docs/operations/backup-restore.md).
+- `garage-audio restore` verifies an archive, unpacks it into a new directory and prints the
+  remaining steps. It never writes into a live system, and does not copy a DSP configuration
+  into the worker.
+- `garage-audio support-bundle` writes redacted diagnostics to attach to an issue, and refuses to
+  write if its own check still finds something to mask. Journal lines are included only with
+  `--logs`.
+- None of these commands controls a service, contacts Docker or the network, or makes sound.
+  Tested with synthetic data only.
+
 ### Agent tools and speaker topologies
 
 - `audio_preset_apply` and the EQ tools use the shared converter (`garage_audio/dsp_model.py`).

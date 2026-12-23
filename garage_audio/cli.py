@@ -1,10 +1,11 @@
 """The `garage-audio` command. Standard library only.
 
-Every subcommand is read-only except `init`, which writes candidates into one directory, and
-`backup`, which writes one new file and reads the rest (`backup verify` writes nothing).
+Every subcommand is read-only except `init`, which writes candidates into one directory,
+`backup` and `support-bundle`, which write one new file and read the rest (`backup verify`
+writes nothing), and `restore`, which writes only inside a directory it creates.
 Exit status: 0 on success, 1 when `doctor` finds a failed check, `init` refuses to replace a
-file or `backup verify` finds a mismatch, 2 on a usage error or an invalid value, 130 when
-interrupted.
+file, `backup verify` or `restore` finds a mismatch or `support-bundle` finds something it could
+not redact, 2 on a usage error or an invalid value, 130 when interrupted.
 """
 import argparse
 import importlib.metadata  # noqa: F401 - callers patch it through this module
@@ -92,6 +93,34 @@ def run_backup_verify(args, host):
     return 0 if report['ok'] else 1
 
 
+def run_restore(args, host):
+    from . import backup
+    try:
+        report = backup.restore(args.archive, args.output)
+    except (backup.BackupError, OSError) as error:
+        print(f'garage-audio restore: {error}', file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2) if args.json else backup.format_restored(report),
+          file=sys.stdout if report['ok'] or args.json else sys.stderr)
+    return 0 if report['ok'] else 1
+
+
+def run_support_bundle(args, host):
+    from . import doctor, support_bundle
+    host = host or doctor.Host()
+    try:
+        report = support_bundle.write(host, support_bundle.collect(host, logs=args.logs), args.output)
+    except support_bundle.Unsafe as error:
+        print(f'garage-audio support-bundle: nothing was written, because the redacted text still matches: {error}',
+              file=sys.stderr)
+        return 1
+    except (support_bundle.BundleError, OSError) as error:
+        print(f'garage-audio support-bundle: {error}', file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2) if args.json else support_bundle.format_written(report))
+    return 0
+
+
 class RefuseToken(argparse.Action):
     """Stops at once: argparse would otherwise repeat the token in its "unrecognized arguments" message."""
 
@@ -150,6 +179,35 @@ def add_backup(commands):
     verify.set_defaults(run=run_backup_verify)
 
 
+def add_restore(commands):
+    command = commands.add_parser(
+        'restore', help='unpack a backup into a new directory for review', allow_abbrev=False,
+        description='Check a backup and unpack it into a new private directory. Never writes into a live system: it '
+                    'prints the steps that put the files into place, and runs none of them.',
+        epilog='Exit status: 0 on success, 1 if the archive is not intact, 2 on a usage error or a directory it '
+               'cannot use. After a failure the new directory is removed.')
+    command.add_argument('archive', metavar='ARCHIVE', help='file written by `garage-audio backup`')
+    command.add_argument('--output', metavar='DIR', required=True, help='directory to create; it must not exist')
+    command.add_argument('--json', action='store_true', help='print JSON')
+    command.set_defaults(run=run_restore)
+
+
+def add_support_bundle(commands):
+    command = commands.add_parser(
+        'support-bundle', help='write redacted diagnostics to attach to an issue', allow_abbrev=False,
+        description='Write the results of `doctor` and `status` to one new private file (mode 0600), with addresses, '
+                    'serials, credentials, host and user names masked. Contacts neither Docker nor the network. '
+                    'Review the file before attaching it to an issue.',
+        epilog='Exit status: 0 on success, 1 if something could not be redacted (nothing is written), 2 on a usage '
+               'error or a file it cannot create.')
+    command.add_argument('--output', metavar='FILE',
+                         help='file to create (default: ./garage-audio-support-<UTC>.json)')
+    command.add_argument('--logs', action='store_true',
+                         help='also include the last 300 journal lines of the audio service')
+    command.add_argument('--json', action='store_true', help='print JSON about the written file')
+    command.set_defaults(run=run_support_bundle)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -200,6 +258,8 @@ def build_parser():
     command.set_defaults(run=run_init)
 
     add_backup(commands)
+    add_restore(commands)
+    add_support_bundle(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')

@@ -1,7 +1,7 @@
 # The `garage-audio` command
 
-It checks a host, says how far its setup is, and writes configuration candidates for you to
-review. It needs only Python 3.13 or newer, without the project's dependencies. It does not
+It checks a host, says how far its setup is, writes configuration candidates for you to
+review, backs up the host's records, and collects diagnostics for a bug report. It needs only Python 3.13 or newer, without the project's dependencies. It does not
 install, start or stop the audio stack: that is the
 [install procedure](../operations/install.md).
 
@@ -11,6 +11,10 @@ install, start or stop the audio stack: that is the
 | `garage-audio doctor` | Checks the host and says how to fix what is missing | Nothing |
 | `garage-audio status` | Shows the setup mode, the next steps and the audio service's last recorded state | Nothing |
 | `garage-audio init` | Writes configuration candidates | One directory, `./garage-audio-setup` by default |
+| `garage-audio backup` | Saves dashboard records and host policies | One new file in the current directory by default |
+| `garage-audio backup verify` | Checks a backup against its own manifest | Nothing |
+| `garage-audio restore` | Checks a backup and unpacks it for review | One new directory |
+| `garage-audio support-bundle` | Collects redacted diagnostics for an issue | One new file in the current directory by default |
 | `garage-audio mcp-config` | Prints the entry that connects an MCP client | Nothing |
 
 Every command has `--help`.
@@ -124,6 +128,48 @@ It runs none of them. They need Docker and `sudo`, and have not been tried yet. 
 gets no sound device, cannot play anything, and shows audio and Music Assistant as
 unavailable until the full stack runs.
 
+## `backup` and `restore`
+
+```sh
+sudo "$(command -v garage-audio)" backup --state /srv/garage-audio/state/dashboard/data --output /root
+sudo "$(command -v garage-audio)" backup verify /root/garage-audio-backup-<UTC>.tar.gz
+sudo "$(command -v garage-audio)" restore /root/garage-audio-backup-<UTC>.tar.gz --output /root/garage-audio-restored
+```
+
+`backup` needs root to include every host policy. `restore` never writes into a live system: it
+unpacks into a directory it creates and prints the steps you then do by hand. What a backup
+contains, what it leaves out (Music Assistant's own data and all credentials) and those steps:
+[backup and restore](../operations/backup-restore.md).
+
+| Option | Applies to | Effect |
+|---|---|---|
+| `--state DIR` | `backup` | Dashboard state directory. Default: `GARAGE_DASHBOARD_DATA_DIR` |
+| `--config-dir DIR` | `backup` | Host policies. Default: `/etc/garage-audio`, as far as it is readable |
+| `--worker-evidence DIR` | `backup` | Also saves the accepted DSP configuration and its audit log |
+| `--output DIR` | `backup` | Existing directory for the new file |
+| `--output DIR` | `restore` | Directory to create. Required; it must not exist |
+| `--json` | All | Prints JSON |
+
+## `support-bundle`
+
+```sh
+garage-audio support-bundle          # doctor, status and the last recorded state
+garage-audio support-bundle --logs   # also the last 300 journal lines of the audio service
+```
+
+It writes one JSON file, `garage-audio-support-<UTC>.json` or the one named with `--output`,
+with mode 0600. It never replaces a file and sends nothing anywhere. **Review the file before
+attaching it to an issue.**
+
+It masks MAC and IP addresses, the DAC's serial, tokens and keys, long hexadecimal strings,
+home directories, and this machine's host and user names. It does not recognise other names,
+such as those of rooms, network interfaces or people. If something it should have masked is
+still there, it writes nothing, names the kind of value and exits with 1.
+
+Docker, Music Assistant and MCP addresses are not contacted, so those checks are `skip` in the
+file; add the output of `garage-audio doctor` if they matter. With `sudo`, more can be read, and
+the file belongs to root. `--json` prints JSON about the written file, not its contents.
+
 ## `mcp-config`
 
 ```sh
@@ -174,6 +220,12 @@ candidates written.
 | 0 | No check failed; warnings do not count | Success, in every setup mode | Written, unchanged or dry run | Printed |
 | 1 | At least one check failed | | Existing files differ and were left alone | |
 | 2 | Usage error | Usage error | Usage error, invalid value or a directory it cannot use | Usage error or invalid value |
+
+| Status | `backup` | `backup verify` | `restore` | `support-bundle` |
+|---|---|---|---|---|
+| 0 | Written | Intact | Unpacked | Written, also when the journal could not be read |
+| 1 | | Not intact | Not intact; nothing is left behind | Something could not be masked; nothing is written |
+| 2 | Usage error, or something cannot be backed up | Usage error or no such file | Usage error, no such file or a directory it cannot use | Usage error or a file it cannot create |
 
 Any command exits with 130 when interrupted and 141 when its output is cut off by a closed
 pipe.

@@ -1,7 +1,8 @@
-"""Back up a Garage Audio host's own records into one private archive, and check such an archive.
+"""Back up a Garage Audio host's own records into one private archive, check it, and unpack it.
 
 Standard library only. No subprocess, service, Docker, network or sound device. `create` writes
-exactly one new file and only reads everything else; `verify` writes nothing.
+exactly one new file and only reads everything else; `verify` writes nothing; `restore` writes only
+inside a directory it has just created, and leaves putting the files into place to the operator.
 
 An archive is a gzip-compressed tar. Its first member, manifest.json, lists every other member with its
 size and SHA-256. Members live under state/ (dashboard records), config/ (root-owned policies) and
@@ -20,6 +21,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import stat
 import tarfile
 import tempfile
@@ -284,6 +287,9 @@ def output_directory(plan, output):
     if any(real.is_relative_to(os.path.realpath(root)) for root in plan.roots.values()):
         os.close(fd)
         raise BackupError(f'--output {shown(directory)}: is inside a directory being backed up; choose another one')
+    if reason := protected(real):
+        os.close(fd)
+        raise BackupError(f'--output {shown(directory)}: is inside {reason}; choose another directory')
     return directory, fd
 
 
@@ -411,7 +417,8 @@ def read_manifest(data):
     return manifest, expected
 
 
-def check_members(tar, report, find):
+def check_members(tar, report, find, save=None):
+    """Check every member. `save(name)` gives a context with a function that stores the bytes being checked."""
     expected, seen, total = {}, set(), 0
     for index, info in enumerate(tar):
         name = info.name
@@ -444,9 +451,11 @@ def check_members(tar, report, find):
             find(name, f'size is {info.size} bytes, the manifest says {expected[name]["bytes"]}')
             continue
         digest, data = hashlib.sha256(), bytearray()
-        with tar.extractfile(info) as stream:
+        with tar.extractfile(info) as stream, (save(name) if save else contextlib.nullcontext()) as write:
             while chunk := stream.read(CHUNK):
                 digest.update(chunk)
+                if write:
+                    write(chunk)
                 if index == 0:
                     data += chunk
         if index == 0:
@@ -469,6 +478,10 @@ def verify(archive):
     """Check an archive against its own manifest without unpacking it anywhere.
 
     Raises BackupError when there is no file to check; everything wrong with the file is a finding."""
+    return scan(archive)
+
+
+def scan(archive, save=None):
     path = os.path.abspath(archive)
     report = {'ok': False, 'archive': path, 'schema': None, 'created': None, 'garage_audio_version': None,
               'files': 0, 'bytes': 0, 'findings': []}
@@ -488,17 +501,171 @@ def verify(archive):
             # What tarfile's 'r:gz' does, with a bound on the unpacked size and access to what follows the tar.
             with BoundedGzip(fileobj=raw, mode='rb') as packed:
                 with tarfile.open(fileobj=packed, mode='r:') as tar:
-                    check_members(tar, report, find)
+                    check_members(tar, report, find, save)
                 # Reading to the end also makes gzip check its own checksum.
                 while chunk := packed.read(CHUNK):
                     if chunk.strip(b'\0'):
                         raise Damaged('data follows the last member')
+        except BackupError:  # from `save`: the problem is where the files go, not the archive
+            raise
         except Damaged as error:
             find(None, str(error))
         except (tarfile.TarError, zlib.error, OSError, EOFError, ValueError, ArithmeticError, LookupError) as error:
             find(None, f'damaged or not a backup archive ({type(error).__name__})')
     report['ok'] = not report['findings']
     return report
+
+
+# ---- restore -----------------------------------------------------------------------------------
+def protected(path):
+    """Why nothing may be written at this resolved path, or None."""
+    live = [('/etc', 'the host configuration'), (DEFAULT_CONFIG, 'the host configuration'),
+            ('/var/lib/docker', "Docker's own storage")]
+    if os.environ.get('GARAGE_DASHBOARD_DATA_DIR'):
+        live.append((os.environ['GARAGE_DASHBOARD_DATA_DIR'], 'the live dashboard state'))
+    return next((text for root, text in live if Path(path).is_relative_to(os.path.realpath(root))), None)
+
+
+@contextlib.contextmanager
+def new_file(root_fd, name):
+    """Create `name` below the directory `root_fd`: parents 0700, file 0600, no link followed, nothing replaced."""
+    try:
+        fd = create_below(root_fd, name)
+    except OSError as error:
+        raise BackupError(f'{shown(name)}: {error.strerror or error}') from None
+
+    def write(data):
+        view = memoryview(data)
+        try:
+            while view:
+                view = view[os.write(fd, view):]
+        except OSError as error:
+            raise BackupError(f'{shown(name)}: {error.strerror or error}') from None
+
+    try:
+        yield write
+    finally:
+        os.close(fd)
+
+
+def create_below(root_fd, name):
+    *directories, filename = name.split('/')
+    fd = os.dup(root_fd)
+    try:
+        for part in directories:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(part, 0o700, dir_fd=fd)
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def release(text):
+    match = re.match(r'\d{1,9}(?:\.\d{1,9})*', text, re.ASCII)
+    if not match:
+        return None
+    numbers = [int(part) for part in match[0].split('.')]
+    while numbers and not numbers[-1]:
+        numbers.pop()  # 0.2 and 0.2.0 are the same release
+    return numbers
+
+
+def version_warnings(made_by):
+    running = version()
+    theirs, ours = release(made_by), release(running)
+    if theirs is None or ours is None:
+        return [f'Cannot compare the version that wrote this backup ({shown(made_by)}) with this one ({running}).']
+    if theirs > ours:
+        return [f'This backup was written by the newer version {shown(made_by)}; this is {running}. Records it does '
+                'not know may be refused. Consider updating first.']
+    return []
+
+
+def next_steps(directory, sections):
+    """What the operator does by hand. Nothing here is ever executed."""
+    def source(name):
+        return shlex.quote(os.path.join(directory, name))
+
+    steps = []
+    if 'state' in sections:
+        steps += [
+            'Stop the dashboard. Dashboard alone: docker stop garage-audio-dashboard. Full stack: sudo systemctl stop '
+            'garage-audio-network.service, which also stops the music.',
+            'Move the current state directory (GARAGE_DASHBOARD_DATA_DIR) aside. Do not delete it: sudo mv '
+            '<state-dir> <state-dir>.before-restore',
+            'Copy the records into place with the uid of the dashboard, which is 1000: sudo install -d -o 1000 -g 1000 '
+            f'-m 0750 <state-dir> && sudo cp -R {source("state")}/. <state-dir>/ && sudo chown -R 1000:1000 <state-dir>']
+    if 'config' in sections:
+        steps += [
+            f'Compare each file in {source("config")} with the one in {DEFAULT_CONFIG}, and install as root only what '
+            'you want back. The device serial, network interface and image IDs must match this host.',
+            'Check the installed files, from a checkout: sudo scripts/check-host-config --installed (see --help for the '
+            'file options).']
+    if 'worker' in sections:
+        steps.append(
+            'Do not copy the DSP configuration into the worker. Restore it with dsp_snapshot_restore where that tool '
+            'exists, or apply it again through the agent, so that the worker checks every limit. For reference, see '
+            f'accepted-configuration.json in {source("worker")}.')
+    if 'state' in sections:
+        steps.append('Start again what you stopped. Turn the amplifiers down first: starting the full stack can make '
+                     'sound.')
+    return steps
+
+
+def restore(archive, output):
+    """Unpack a verified archive into the new directory `output`. Never touches anything that exists.
+
+    An archive that fails verification gives a report with findings, and leaves nothing behind."""
+    checked = verify(archive)
+    report = {**checked, 'output': None, 'warnings': [], 'next_steps': []}
+    if not checked['ok']:
+        return report
+    directory = os.path.abspath(output)
+    if reason := protected(os.path.realpath(directory)):
+        raise BackupError(f'--output {shown(directory)}: is inside {reason}; choose another directory')
+    try:
+        os.mkdir(directory, 0o700)
+    except FileExistsError:
+        raise BackupError(f'--output {shown(directory)}: already exists and was left alone; name a new '
+                          'directory') from None
+    except OSError as error:
+        raise BackupError(f'--output {shown(directory)}: {error.strerror}') from None
+    sections = set()
+    try:
+        root_fd = open_directory(directory)
+        try:
+            def save(name):
+                sections.add(name.partition('/')[0])
+                return new_file(root_fd, name)
+
+            # The file may have changed since `verify`, so the bytes written go through every check again.
+            checked = scan(archive, save)
+        finally:
+            os.close(root_fd)
+    except BaseException as error:  # also on Ctrl-C: half a restore must not look like one
+        discard(directory)
+        if isinstance(error, OSError):
+            raise problem(directory, error) from None
+        raise
+    report.update(checked)
+    if not checked['ok']:
+        discard(directory)
+        return report
+    report.update(output=directory, warnings=version_warnings(checked['garage_audio_version']),
+                  next_steps=next_steps(directory, sections))
+    return report
+
+
+def discard(directory):
+    """Remove the directory `restore` made. rmtree does not follow links."""
+    try:
+        shutil.rmtree(directory)
+    except OSError as error:
+        raise BackupError(f'{shown(directory)}: could not be removed after a failed restore: '
+                          f'{error.strerror}') from None
 
 
 # ---- text output -------------------------------------------------------------------------------
@@ -519,3 +686,14 @@ def format_verified(report):
     lines += ['  ' + (f'{shown(item["name"])}: ' if item['name'] is not None else '') + item['problem']
               for item in report['findings']]
     return '\n'.join(lines)
+
+
+def format_restored(report):
+    if not report['ok']:
+        return format_verified(report) + '\nNothing was restored.'
+    lines = [f'Restored {report["files"]} files, {report["bytes"]} bytes, into {shown(report["output"])}',
+             'Nothing else was changed, and no service was stopped or started.']
+    lines += [f'Warning: {warning}' for warning in report['warnings']]
+    lines += ['', 'Next steps, by hand:']
+    lines += [f'  {number}. {shown(step)}' for number, step in enumerate(report['next_steps'], 1)]
+    return '\n'.join([*lines, '', NOTE])
