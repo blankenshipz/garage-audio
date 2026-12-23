@@ -7,6 +7,7 @@ import statistics
 VERSION = 1
 ANALYSIS_REVISION = 2
 MAX_KNOWN_DRIFT_PPM = 100  # Conservative policy, not a validated synchronization claim.
+REFINE_PASSES = 8
 PREREQUISITES = ['Calibrated server-attached UMIK serial/orientation verified',
                  'Bound UMC outputs/wiring independently commissioned',
                  'Independent attended human sound authorization (not implemented)',
@@ -34,6 +35,9 @@ def plan(args):
             'maximum_total_seconds': 8 * len(positions) * len(channels),
             'prerequisites': prerequisites, 'hardware_verified': False,
             'sound_disabled': True, 'capture_available': False}
+
+def channel_freq_max(channel):
+    return 300 if channel == 'sub' else 1000
 
 def interpolate(points, frequency):
     frequencies = [p['frequency_hz'] for p in points]
@@ -78,7 +82,7 @@ def analyze(session):
         if len({(f['metadata']['calibration_sha256'], f['metadata'].get('microphone_serial')) for f in files}) != 1:
             raise ValueError('incompatible microphone calibration provenance')
         lo = max(20, max(f['points'][0]['frequency_hz'] for f in files))
-        hi = min(300 if channel == 'sub' else 1000, min(f['points'][-1]['frequency_hz'] for f in files))
+        hi = min(channel_freq_max(channel), min(f['points'][-1]['frequency_hz'] for f in files))
         if hi / lo < 2: raise ValueError('insufficient common low-frequency bandwidth')
         grid = [lo * (hi/lo)**(i/120) for i in range(121)]
         series = [[interpolate(f['points'], hz) for hz in grid] for f in files]
@@ -158,6 +162,50 @@ def peak_q(points, index):
     q = peak['frequency_hz']/width
     return max(.5,q) if q <= 10 else None
 
+def with_filters(curve, filters, rate):
+    """The curve as it would be with these filters applied, in the shape fit_metrics reads."""
+    def apply(points):
+        return [{'frequency_hz':p['frequency_hz'],'db':p['db']+peq_db(filters,p['frequency_hz'],rate)} for p in points]
+    return {'points':apply(curve['points']),
+            'position_curves':[{**p,'points':apply(p['points']),'import_points':apply(p['import_points'])}
+                               for p in curve['position_curves']]}
+
+def refine_steps(value, key, freq_max):
+    """The two neighbouring values of one filter parameter, clamped to its bounds."""
+    if key == 'freq': steps, low, high = (value*2**(1/24),value/2**(1/24)), 20, freq_max
+    elif key == 'q': steps, low, high = (value*1.12,value/1.12), .5, 10
+    else: steps, low, high = (value+.25,value-.25), -6, 0
+    return [min(high,max(low,round(step,3))) for step in steps]
+
+def refine(curve, filters, rate, freq_max):
+    """Tune the greedy filters jointly by coordinate descent; never add, remove or boost.
+
+    A step is kept only if the aggregate improves and no position worsens.
+    """
+    filters = [dict(eq) for eq in filters]
+    for _ in range(REFINE_PASSES):
+        improved = False
+        for index,eq in enumerate(filters):
+            others = filters[:index]+filters[index+1:]
+            # Cascaded filters add in dB: apply the others once, then evaluate only this one.
+            # Same metrics as the full cascade, several times faster on dense imports.
+            residual = with_filters(curve,others,rate)
+            current = fit_metrics(residual,[eq],rate)
+            for key in ('freq','q','gain'):
+                for value in refine_steps(eq[key],key,freq_max):
+                    if key == 'freq' and any(abs(math.log2(value/e['freq'])) < .5 for e in others): continue
+                    trial = {**eq,key:value}
+                    # Most steps fail here, before the costly check of every imported point.
+                    if rms(residual['points'],[trial],rate) >= current['aggregate_rms_db']: continue
+                    predicted = fit_metrics(residual,[trial],rate)
+                    if fit_nonworsening(current,predicted):
+                        eq = filters[index] = trial
+                        current = predicted
+                        improved = True
+                        break
+        if not improved: break
+    return filters
+
 def propose(analysis, rate):
     if analysis.get('analysis_revision') != ANALYSIS_REVISION:
         raise ValueError('fresh position-preserving analysis required')
@@ -194,6 +242,9 @@ def propose(analysis, rate):
                     break
             if not accepted: skipped += 1
             if len(filters) == 4: break
+        if filters:
+            filters = refine(curve,filters,rate,channel_freq_max(channel))
+            current_fit = fit_metrics(curve,filters,rate)
         electrical = [{'frequency_hz':20*(1000**(i/480)),
                        'db':peq_db(filters,20*(1000**(i/480)),rate)-6} for i in range(481)]
         maximum = max(p['db'] for p in electrical)
