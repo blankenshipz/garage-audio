@@ -45,7 +45,15 @@ UNSET_VARIABLES = ('DASHBOARD_IMAGE', 'AUDIO_IMAGE', 'MA_PATCHED_IMAGE', 'GARAGE
 
 
 # A refusal shows a diff of the existing file, which may be one a person put credentials in.
-SECRET_LINE = re.compile(r'(?im)^([-+ ]\s*(?:export\s+)?"?[\w.-]*(?:token|secret|password|passwd|api_?key)"?\s*[=:]\s*)\S.*$')
+# Every key of a `key = value` or `key: value` pair, wherever it starts. The lookbehind keeps the scan linear.
+KEY = re.compile(r"""(?<![\w.-])([\w.-]+)["']?\s*[=:]\s*(?=\S)""")
+SECRET_KEY = re.compile(r'(?i)token|secret|password|passwd|passphrase|credential|api[_.-]?key|private[_.-]?key'
+                        r'|(?:^|[_.-])(?:auth|authorization|bearer|cookie|key|pass|pwd)(?:$|[_.-])')
+PLAIN_KEY = re.compile(r'(?i)(?:_(?:file|dir|path|sha256)|tokens_per_day)$')
+# Also a user part that `redact` already cut at a key inside it.
+URL_USERINFO = re.compile(r'(://)[^/\s]*(?:(?=@)|<redacted>$)')
+AUTH_SCHEME = re.compile(r'(?i)\b((?:bearer|basic)\s+)[\w.~+/=-]{8,}')
+ONE_LINE_BLOCK = re.compile(r'(-----BEGIN [^-]*-----).+')
 
 
 class SetupError(ValueError):
@@ -404,6 +412,29 @@ def recorded_mac(output):
         return None
 
 
+def redact(line):
+    """The line without the credentials it shows. A value on a line after its key is not recognised."""
+    for match in KEY.finditer(line):
+        if SECRET_KEY.search(match[1]) and not PLAIN_KEY.search(match[1]):
+            line = line[:match.end()] + '<redacted>'  # all of it: the rest may continue the value
+            break
+    for pattern in (URL_USERINFO, AUTH_SCHEME, ONE_LINE_BLOCK):
+        line = pattern.sub(r'\1<redacted>', line)
+    return line
+
+
+def key_block_lines(lines):
+    """The lines after each PEM BEGIN line, up to its END line or the end of the file."""
+    found, inside = set(), False
+    for line in lines:
+        if '-----BEGIN ' in line:
+            inside = '-----END ' not in line
+        elif inside:
+            found.add(line)
+            inside = '-----END ' not in line
+    return found
+
+
 def compare(output, files, manifest):
     """One {name, action, ...} per file: create, unchanged, or replace with the diff."""
     found = []
@@ -412,11 +443,14 @@ def compare(output, files, manifest):
         if old is None or old == text.encode():
             found.append({'name': name, 'action': 'create' if old is None else 'unchanged'})
             continue
-        diff = difflib.unified_diff(old.decode('utf-8', 'replace').splitlines(), text.splitlines(),
-                                    f'{name} (existing)', f'{name} (new)', lineterm='')
+        lines = old.decode('utf-8', 'replace').splitlines()
+        # From the whole file: the few lines of context in a diff may start after the BEGIN line.
+        block = key_block_lines(lines)
+        diff = [line[0] + '<redacted>' if line[1:] in block else redact(line) for line in difflib.unified_diff(
+            lines, text.splitlines(), f'{name} (existing)', f'{name} (new)', lineterm='')]
         found.append({'name': name, 'action': 'replace', 'generated': name in manifest,
                       'edited': name in manifest and manifest[name] != hashlib.sha256(old).hexdigest(),
-                      'diff': SECRET_LINE.sub(r'\1<redacted>', '\n'.join(diff)) or 'only line endings or undecodable bytes differ'})
+                      'diff': '\n'.join(diff) or 'only line endings or undecodable bytes differ'})
     return found
 
 
