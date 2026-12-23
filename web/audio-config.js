@@ -130,8 +130,13 @@ export function policyLines(state){
   if(status==='not_applicable')return [['Root tuning policy','Not read on this FILE binding. Nothing here reaches speakers.']];
   if(status==='invalid')return [['Root tuning policy','Unusable (wrong owner, mode or content). Hardware apply and measurement are disabled and Play is refused (tuning_policy_invalid) until root fixes the file.']];
   if(status!=='absent'&&status!=='present')return [['Root tuning policy','Not reported by this worker. Nothing is assumed to be enabled.']];
+  // Without a file the worker takes the direct operations and refuses the approval-record ones.
+  if(status==='absent')return [
+    ['Root tuning policy','No policy file: default protection applies.'],
+    ['Hardware apply (cut-only)','direct apply allowed; applying with an approval record needs a policy file'],
+    ['Worker-run measurement','direct measurement allowed; measuring with an approval record needs a policy file']];
   return [
-    ['Root tuning policy',status==='absent'?'No policy file: everything below is off and default protection applies.':'Present.'],
+    ['Root tuning policy','Present.'],
     ['Hardware apply (cut-only)',state.hardware_apply_available===true?'enabled':off],
     ['Worker-run measurement',state.measurement_available===true?'enabled':off]];
 }
@@ -172,7 +177,7 @@ export class TuningPanel {
     this.policy=node('dl');this.protection=node('dl');this.trial=node('div');this.trial.className='tuning-trial';this.pending=node('div');
     this.countdown=node('p');this.countdown.setAttribute('role','timer');
     this.note=node('p');this.note.className='hint';this.note.setAttribute('role','status');
-    this.el.append(node('h3','Tuning'),node('p','What the device worker accepts right now. An agent can propose and, after a human approval, apply a cut-only correction; it cannot approve. Approval is a short-lived record that a human writes as root in a host shell. This page has no approve button, and Confirm is not an approval.'),
+    this.el.append(node('h3','Tuning'),node('p','What the device worker accepts right now. Apply now and connected agents change the configuration directly, without an approval. Correction stays cut-only and the protection limiter stays on. The owner can switch this off: hardware_apply: false in the root tuning policy refuses every hardware apply. An approval is optional: a short-lived record that a human writes as root in a host shell, for a change that starts as a trial. This page has no approve button, and Confirm is not an approval.'),
       node('h4','Root policy'),this.policy,node('h4','Trial'),this.trial,node('h4','Proposals waiting for a human'),this.pending,node('h4','Active protection'),this.protection,this.note);
     this.render();
   }
@@ -269,7 +274,7 @@ export class AudioConfigPanel {
   constructor(api,{host,onState=()=>{}}) {
     this.api=api;this.onState=onState;this.authenticated=false;this.pending=false;this.proposal=null;this.state=null;this.observed=null;
     host.className='card audio-config-panel';host.id='audio-configuration';
-    host.append(node('h2','Speaker layout and crossover'),node('p','See what the next Play uses and change it. Where the audio host’s policy turns direct apply off, a person must approve the exact proposal on the host first; see Tuning below.'));
+    host.append(node('h2','Speaker layout and crossover'),node('p','See what the next Play uses and change it. Apply now is missing while a trial is pending or when the audio host’s tuning policy does not allow it; see Tuning below.'));
     this.required=node('p',CONFIGURATION_REQUIRED);this.required.id='audio-config-required';this.required.className='audio-config-notice';this.required.hidden=true;
     this.feedback=node('p','Unlock to inspect configuration.');this.feedback.setAttribute('role','status');
     this.readback=node('div');this.readback.className='metadata';

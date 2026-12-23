@@ -33,7 +33,9 @@ test('policy lines say what the root policy allows, and never assume',()=>{
   assert.match(lines(hardware()),/Hardware apply \(cut-only\): enabled\nWorker-run measurement: enabled/);
   const off=lines(hardware({hardware_apply_available:false,measurement_available:false}));
   assert.match(off,/Hardware apply \(cut-only\): disabled by root policy/);assert.match(off,/Worker-run measurement: disabled by root policy/);
-  assert.match(lines(hardware({tuning_policy_status:'absent',hardware_apply_available:false,measurement_available:false})),/No policy file[^]*disabled by root policy[^]*disabled by root policy/);
+  // No file is not "off": the worker takes the direct operations and refuses only the approval-record ones.
+  const absent=lines(hardware({tuning_policy_status:'absent',hardware_apply_available:false,measurement_available:false}));
+  assert.match(absent,/No policy file: default protection applies[^]*direct apply allowed[^]*direct measurement allowed/);assert.doesNotMatch(absent,/disabled/);
   assert.match(lines(hardware({tuning_policy_status:'invalid'})),/Unusable[^]*Play is refused \(tuning_policy_invalid\)/);
   assert.match(lines({tuning_policy_status:'not_applicable'}),/FILE binding/);
   assert.match(lines({}),/Not reported by this worker\. Nothing is assumed/);
@@ -63,6 +65,11 @@ test('pending proposal shows the full id, the diff and the copyable command',()=
   assert.match(text,/root-owned release copy/);assert.match(text,/not with what an agent told you/);
   const pre=view.el.all().find(el=>el.tag==='pre');assert.equal(pre.textContent,`sudo scripts/approve-audio-change apply ${ID}`);
   assert.ok(view.el.buttons().some(button=>button.textContent==='Copy command'));
+});
+test('the introduction describes direct apply and the owner switch',()=>{
+  const text=panel(hardware()).view.el.text();
+  assert.match(text,/change the configuration directly, without an approval/);assert.match(text,/hardware_apply: false in the root tuning policy refuses every hardware apply/);
+  assert.match(text,/no approve button, and Confirm is not an approval/);assert.doesNotMatch(text,/after a human approval/);
 });
 test('there is no approve button in any state',()=>{
   const states=[null,hardware(),hardware({pending:[pendingItem]}),hardware({trial:{proposal_id:ID,seconds_remaining:600}}),

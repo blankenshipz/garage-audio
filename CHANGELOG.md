@@ -124,6 +124,20 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - `room_compare_to_target` returns the target and measured curves with their smoothing and grid.
   See [measurement](docs/ops-mcp-measurement.md#decay-times-decay).
 
+### Added: 2.2 and bi-amp in the dashboard's Tune form
+
+- The form on the Tune page now covers all four speaker layouts: stereo, 2.1, 2.2 and bi-amp. A layout
+  declared by the device policy cannot be changed there.
+- Bi-amp requires a tweeter high-pass of at least 800 Hz, or the tuning policy's higher floor. It has
+  no default, and nothing is sent without it. A banner says when Play is refused because the layout is
+  not configured yet.
+- **Apply now** proposes, validates and applies in one step, and stops playback. It is hidden when the
+  owner's policy does not allow it.
+- The Tuning panel no longer says that every change needs a human approval, or that a missing policy
+  file switches changes off.
+- Tested with fakes only, not on real hardware. See
+  [speaker layout and crossover](docs/dashboard.md#speaker-layout-and-crossover).
+
 ### Changed: dashboard home page, view-only sessions and login limits
 
 - **Listen** is the start page. It shows the reported outputs and explains why there is no sound.
