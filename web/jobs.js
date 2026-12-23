@@ -49,7 +49,9 @@ export class JobsPanel {
     if(!authenticated||!status)this.fileReadiness=null;
     if(status!==previousStatus)this.readiness=status?humanReadiness(status):null;
     if(!status){this.readiness=null;this.human=null;this.humanAPI.csrf=null;}
-    if(!authenticated){this.generation++;clearTimeout(this.pollTimer);this.pollUntil=null;this.jobs=[];this.job=null;this.stale=true;this.readiness=null;this.hardwareReadiness=null;this.human=null;this.humanAPI.csrf=null;}
+    if(!authenticated){this.generation++;clearTimeout(this.pollTimer);this.pollUntil=null;this.jobs=[];this.job=null;this.draft=null;this.stale=true;this.readiness=null;this.hardwareReadiness=null;this.human=null;this.humanAPI.csrf=null;}
+    // A reload of the same session passes through null, so only another session drops the form choices.
+    if(session&&session.id!==this.draft?.session)this.draft=null;
     this.render();
   }
   supported(op){return this.context?.authenticated&&!!this.context.capabilities?.operations?.[op];}
@@ -99,16 +101,24 @@ export class JobsPanel {
     if(!this.jobs.length)history.append(this.el('p','empty','No jobs in the current readback.'));
     for(const job of this.jobs){const row=this.el('div','job-history-row'),body=this.el('div');body.append(this.el('strong','',`${job.manifest?.channel||'Job'} · ${job.manifest?.position||job.id}`),this.el('p','',`${job.state} · ${job.adapter==='hardware'?(job.evidence?sourceLabel(job.evidence.source):'Hardware request · no completed capture'):'SYNTHETIC file/null'} · ${job.id}`));const b=this.el('button','',job.id===this.job?.id?'Selected':'Review job');b.disabled=this.pending.has('refresh');b.onclick=()=>this.select(job.id);row.append(body,b);history.append(row);}
   }
+  // The form is rebuilt on every render, so its choices live here: a redraw must not send another position.
+  // A choice that is no longer offered is forgotten, so it cannot come back without the user.
+  keepChoice(session,select,offered){
+    const draft=this.draft??={session},name=select.name;
+    if(offered.includes(draft[name]))select.value=draft[name];else delete draft[name];
+    select.onchange=()=>{draft[name]=select.value;};
+  }
   renderRequest(host){
     const session=this.context.session,p=session?.plan;
     if(!p||session.state==='cancelled'){host.append(this.el('p','hint','Select an active versioned measurement plan below to prepare a bounded synthetic job.'));return;}
     const form=this.el('form','job-request-form');form.id='job-request-form';form.append(this.el('p','eyebrow','PREPARE WITHOUT SOUND'));
-    for(const [name,values] of [['position',p.positions],['channel',p.channels]]){const label=this.el('label','',name==='position'?'Planned position':'Planned channel'),select=this.el('select');select.name=name;for(const value of values){const option=this.el('option','',value);option.value=value;select.append(option);}label.append(select);form.append(label);}
+    for(const [name,values] of [['position',p.positions],['channel',p.channels]]){const label=this.el('label','',name==='position'?'Planned position':'Planned channel'),select=this.el('select');select.name=name;for(const value of values){const option=this.el('option','',value);option.value=value;select.append(option);}this.keepChoice(session.id,select,values);label.append(select);form.append(label);}
     const adapterLabel=this.el('label','','Acquisition adapter'),adapter=this.el('select');adapter.name='adapter';
-    for(const [value,text] of [['file-null','Synthetic FILE / null'],...(this.hardwareReadiness?.hardware_capture_available===true?[['hardware','Calibrated hardware capture']]:[])]){const option=this.el('option','',text);option.value=value;adapter.append(option);}adapterLabel.append(adapter);form.append(adapterLabel);
+    for(const [value,text] of [['file-null','Synthetic FILE / null'],...(this.hardwareReadiness?.hardware_capture_available===true?[['hardware','Calibrated hardware capture']]:[])]){const option=this.el('option','',text);option.value=value;adapter.append(option);}this.keepChoice(session.id,adapter,[...adapter.children].map(option=>option.value));adapterLabel.append(adapter);form.append(adapterLabel);
     form.append(this.el('p','hint',this.hardwareReadiness?.hardware_capture_available===true?'Hardware metadata admitted. Preparing is not consent; separate exact-manifest attended approval remains required.':`Hardware capture unavailable: ${(this.hardwareReadiness?.requirements||['Refresh to read microphone and commissioned-output admission']).join('; ')}. FILE jobs remain synthetic.`));
     const b=this.el('button','primary','Prepare synthetic file/null job');b.disabled=this.pending.has('request')||this.context.busy;b.dataset.jobAction='request';form.append(b);
-    adapter.onchange=()=>{b.textContent=adapter.value==='hardware'?'Prepare attended hardware manifest':'Prepare synthetic file/null job';};
+    const name=()=>{b.textContent=adapter.value==='hardware'?'Prepare attended hardware manifest':'Prepare synthetic file/null job';},keep=adapter.onchange;
+    adapter.onchange=()=>{keep();name();};name();
     form.onsubmit=e=>{e.preventDefault();if(b.disabled)return;const data=new FormData(form),id=session.id;this.action('request',()=>this.api.operation('jobs.request',{session_id:id,position:data.get('position'),channel:data.get('channel'),adapter:data.get('adapter')}));};host.append(form);
   }
   renderJob(host){

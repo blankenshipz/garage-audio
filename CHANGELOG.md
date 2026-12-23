@@ -258,6 +258,9 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   sound, and again to return. Levels are not loudness-matched. The dashboard asks before a preset
   replaces your own correction.
 - As with every DSP change, applying a preset or switching stops playback until the next Play.
+- The measurement job form keeps the chosen position, channel and adapter when the page is redrawn. Before, any
+  other dashboard action reset it to the first position and channel, and the job was requested for those.
+  Tested with fakes only.
 - A measurement report viewer on the Measure page: frequency response with the target curve, decay
   times and distortion, from a `measure_get` or `room_compare_to_target` result or a
   `measurement.json` file. The file stays in the browser.
