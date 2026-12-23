@@ -31,8 +31,8 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from . import listening_presets
-from .agent_guard import REPEAT_LIMIT, REPEAT_LIMITED, mark_untrusted, redact
-from .capability_registry import BOUNDS, PLAY_CAP_SECONDS, READ, REGISTRY, TUNE, CapabilityError
+from .agent_guard import REPEAT_LIMIT, REPEAT_LIMITED, WITHHELD, mark_untrusted, redact
+from .capability_registry import BOUNDS, CATEGORIES, PLAY_CAP_SECONDS, READ, REGISTRY, TUNE, CapabilityError
 
 ANTHROPIC, OPENAI, COMPATIBLE = PROVIDERS = ('anthropic', 'openai', 'openai_compatible')
 DEFAULT_MODELS = {ANTHROPIC: 'claude-opus-5-6', OPENAI: 'gpt-4.1-mini'}
@@ -54,6 +54,8 @@ MAX_RESPONSE_BYTES = 4 * 1024 * 1024       # raw bytes of one provider response
 MAX_ARGUMENT_BYTES = 64 * 1024
 MAX_RESULT_CHARS = 24000                   # one tool result, as the model sees it
 MAX_RUN_BYTES = 512 * 1024                 # new conversation content before the run must finish
+MAX_EVENT_ARGUMENT_CHARS = 2000            # arguments of one tool call, as a timeline event shows them
+MAX_EVENT_RESULT_CHARS = 240               # result_summary of a timeline event
 RETRY_STATUS = frozenset({429, 500, 502, 503, 529})
 RETRIES = 2
 PING_SECONDS = 15
@@ -198,11 +200,62 @@ def resolve(environ=None, saved=None):
                     saved.get('timeout_seconds', DEFAULT_TIMEOUT))
 
 
+# ---- what the agent may do -------------------------------------------------------------------
+def safety_guardrails():
+    """The fixed limits, for the system prompt and for ``agent.context``. Values come from the registry."""
+    eq_low, eq_high = BOUNDS['eq_gain_db']
+    measurement, identify = BOUNDS['measurement_dbfs'][1], BOUNDS['identify_level_dbfs'][1]
+    tweeter, minutes = BOUNDS['tweeter_highpass_hz'][0], PLAY_CAP_SECONDS // 60
+    return [{'id': name, 'label': label, 'value': value, 'unit': unit, 'description': description}
+            for name, label, value, unit, description in (
+        ('eq_cut_only', 'Cut-only EQ', eq_high, 'dB',
+         f'EQ is cut-only: gain {eq_low:g} to {eq_high:g} dB, never a boost.'),
+        ('limiter_always_on', 'Protection limiter always on', True, None, 'The protection limiter is always on.'),
+        ('measurement_ceiling', 'Measurement ceiling', measurement, 'dBFS',
+         f'Measurement signals peak at {measurement:g} dBFS or lower.'),
+        ('identify_ceiling', 'Speaker test tone ceiling', identify, 'dBFS',
+         f'Speaker identification tones peak at {identify:g} dBFS or lower.'),
+        ('tweeter_highpass_floor', 'Tweeter high-pass floor', tweeter, 'Hz',
+         f"A tweeter always has a high-pass, at {tweeter:g} Hz or higher and never below the floor in the owner's "
+         'protection policy.'),
+        ('play_cap', 'Playback time cap', minutes, 'minutes',
+         f'Playback stops after {minutes / 60:g} hours; the cap cannot be extended.'))]
+
+
+# Starter prompts of the dashboard. They only read, and they fit any hardware.
+QUICK_ACTIONS = tuple({'id': name, 'label': label, 'prompt': prompt, 'category': category}
+                      for name, label, category, prompt in (
+    ('diagnose_audio_path', 'Diagnose audio path', 'system',
+     'Check the whole audio path and tell me what works, what does not and what to do next. Do not change or play '
+     'anything.'),
+    ('inspect_dsp_limits', 'Inspect DSP & safety limits', 'live_audio',
+     'Show the current DSP settings (EQ, crossover, trims) and the speaker-safety limits that apply. Do not change '
+     'anything.'),
+    ('list_snapshots_presets', 'List snapshots & presets', 'live_audio',
+     'List the saved DSP snapshots and the listening presets, and say which one is active. Do not change anything.'),
+    ('check_playback_dac', 'Check playback & DAC readiness', 'playback',
+     'Is the system ready to play? Check the playback status and the audio output device. Do not start playback.'),
+    ('review_room_profile', 'Review room profile', 'rooms',
+     'Review my rooms and listening profiles: what is set up, what is missing and what to do next. Do not change '
+     'anything.')))
+
+
+def tool_inventory():
+    """How many tools the agent has, by category. Without a usable registry: unavailable, never an error."""
+    try:
+        specs = REGISTRY.select('agent')
+        groups = [{'id': name, 'label': label, 'tool_count': sum(spec.category == name for spec in specs)}
+                  for name, label in CATEGORIES.items()]
+        return {'runtime_available': True, 'tool_count': len(specs),
+                'tool_categories': [group for group in groups if group['tool_count']]}
+    except Exception:
+        return {'runtime_available': False, 'tool_count': None, 'tool_categories': []}
+
+
 # ---- prompt --------------------------------------------------------------------------------
 def system_prompt(registry=REGISTRY):
     """Fixed text for a given registry: a changing prompt would defeat provider caching."""
-    def span(name):
-        return ' to '.join(f'{v:g}' for v in BOUNDS[name])
+    limits = '\n'.join('- ' + guardrail['description'] for guardrail in safety_guardrails())
     return f"""You are the Garage Audio agent. You run on the owner's own audio system and control all of it through your \
 tools: playback, volume, EQ, crossover and presets, rooms and listening profiles, measurement and room correction, \
 hardware, health, recovery and setup.
@@ -217,11 +270,8 @@ in one sentence what you are about to play before you start an audible measureme
 # Speaker-safety limits
 These limits are fixed. The tools and the device enforce them, a value outside them is refused, and nobody can lift \
 them from this conversation:
-- The protection limiter is always on.
-- EQ is cut-only: gain {span('eq_gain_db')} dB, never a boost.
-- Measurement signals peak at {BOUNDS['measurement_dbfs'][1]:g} dBFS or lower.
-- Playback stops after {PLAY_CAP_SECONDS // 3600} hours; the cap cannot be extended.
-If a request goes past a limit, say so and offer the nearest setting that is allowed.
+{limits}
+Within these limits, apply what the user asks for directly. If a request goes past a limit, say so and offer the nearest setting that is allowed.
 
 # Reporting
 Tell the user what changed, using the values the tools returned. When a tool returns ok=false, say what failed and what \
@@ -244,7 +294,8 @@ def prefix_id(system, tools):
 class Run:
     """Cancellation, deadline and events of one agent run."""
 
-    def __init__(self, session_id, on_event=None, seconds=RUN_SECONDS):
+    def __init__(self, session_id, on_event=None, seconds=RUN_SECONDS, *, timeline=False):
+        self.timeline = timeline  # the client asked for the timeline fields of the tool events
         self.id, self.session_id, self.listener = uuid.uuid4().hex, session_id, on_event
         self.cancel = threading.Event()
         self.deadline = time.monotonic() + seconds
@@ -855,6 +906,34 @@ def plain_text(value, limit):
 
 
 # ---- tool loop -----------------------------------------------------------------------------
+def redacted_arguments(arguments):
+    """The arguments of a tool call without credentials. They come from the model, which may repeat one."""
+    try:
+        text = redact(json.dumps(arguments, allow_nan=False, ensure_ascii=False))
+        value = {} if text == WITHHELD else json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _event_arguments(arguments):
+    """Small enough for an event. ``arguments`` are redacted, so a cut cannot hide a credential from redact()."""
+    text = json.dumps(arguments, ensure_ascii=False)
+    return arguments if len(text) <= MAX_EVENT_ARGUMENT_CHARS else {
+        'truncated': True, 'text': text[:MAX_EVENT_ARGUMENT_CHARS]}
+
+
+def _result_summary(envelope):
+    """One short line about a redacted result: its error message, or the start of its data."""
+    error, result = envelope.get('error'), envelope.get('result')
+    value = error.get('message') if isinstance(error, dict) else result
+    if value is None:
+        return ''
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    # Once more: without invisible characters, two halves of a credential can meet.
+    return plain_text(redact(plain_text(text, len(text) + 1)), MAX_EVENT_RESULT_CHARS)
+
+
 def _summary(arguments):
     text = ', '.join(f'{k}={json.dumps(v, ensure_ascii=False)}' for k, v in arguments.items())
     return text if len(text) <= 160 else text[:159] + '…'
@@ -971,7 +1050,10 @@ class ToolLoop:
 
     def _tool(self, call):
         run, name, started = self.run_state, _string(call.name), time.monotonic()
-        run.emit('tool_call', id=call.id, name=name, summary=_summary(call.arguments or {}))
+        arguments = redacted_arguments(call.arguments or {})
+        run.emit('tool_call', id=call.id, name=name, summary=_summary(arguments), **({
+            'tool_call_id': call.id, 'tool_name': name, 'status': 'running', 'duration_ms': 0,
+            'arguments': _event_arguments(arguments)} if run.timeline else {}))
         if run.cancel.is_set():
             envelope = _refusal('cancelled', 'The user cancelled the run; this tool did not run')
         elif len(self.trace) >= MAX_TOOL_CALLS:
@@ -1010,5 +1092,8 @@ class ToolLoop:
         if entry['mutating']:
             self.changes.append(describe_change(name, call.arguments, envelope, entry['duration_ms']))
             settle_reverts(self.changes)
-        run.emit('tool_result', **entry)
+        run.emit('tool_result', **entry, **({
+            'tool_call_id': call.id, 'tool_name': name, 'status': 'ok' if entry['ok'] else 'error',
+            'arguments': _event_arguments(arguments), 'result_summary': _result_summary(envelope)}
+            if run.timeline else {}))
         return envelope

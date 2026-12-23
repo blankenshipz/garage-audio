@@ -307,6 +307,12 @@ it. Through `garage_operation`, `agent_ask` hands a request to that agent, and `
 the other `agent.*` operations gives access to saved conversations. `agent.status` says whether
 it is ready and what is missing. No operation accepts or returns a key.
 
+- `agent.context` takes no arguments and changes nothing. It returns `direct_apply_enabled`, the fixed
+  `safety_guardrails` (each with `id`, `label`, `value`, `unit`, `description`), `quick_actions` (`id`, `label`,
+  `prompt`, `category`), `tool_count`, `tool_categories` and the readiness of the agent. It also answers when no
+  provider is configured. It needs an operator session.
+- `agent.run` accepts an optional `timeline: true`, which adds redacted arguments, a status and a short result
+  to the streamed `tool_call` and `tool_result` events ([fields](../API_CONTRACT.md#agent-context-and-tool-timeline)).
 - `agent.session.list` shows the title, `message_count`, `last_activity` and `mutating_tool_call_count` of
   each conversation. `agent.session.rename`, `.clear` and `.delete` need `expected_version` from a fresh
   read; clear and delete cannot be undone, so ask the user first.
