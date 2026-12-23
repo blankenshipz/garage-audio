@@ -564,6 +564,10 @@ server with direct control" above.
 - `scripts/check-no-host-values.py` also matches the author's serial, interface and MAC
   prefix, and the LAN prefix in regex-escaped form. Its allowlist covers only the
   copyright holder's name on the lines that state it.
+- **REW replies are checked.** Non-finite or out-of-range numbers, unusable frequency axes
+  and phase data of the wrong length or range are refused with `rew_error` instead of
+  stored, and the phase unwrap is bounded. An unusable impulse response keeps the
+  frequency response, with a note.
 - **Docker is the supported stack.** The native generation A (systemd user units,
   `config/system/garage-audio-dsp.service`, `config/system/garage-speakers.service`,
   `ma_provider/`, `scripts/provision.py`, `scripts/install-native` and their helpers) is

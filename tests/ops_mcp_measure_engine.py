@@ -12,6 +12,7 @@ import importlib.util
 import json
 import math
 import os
+import random
 import stat
 import struct
 import subprocess
@@ -535,7 +536,7 @@ class RewReplyNumbers(unittest.TestCase):
 
     BAD = ('NaN', math.nan, math.inf, 'text', [1], True)
 
-    def fetch(self, fr=None, ir=None, count=480, drop=()):
+    def fetch(self, fr=None, ir=None, count=480, drop=(), notes=None, ir_error=None):
         from garage_audio.ops_mcp import measure_rew
         reply = {'startFreq': 20.0, 'ppo': 48, 'magnitude': FakeRew.floats([80.0 + i % 7 for i in range(count)]),
                  **(fr or {})}
@@ -545,9 +546,15 @@ class RewReplyNumbers(unittest.TestCase):
             del reply[key]
 
         def transport(_method, url, _body, _timeout):
-            return 200, (reply if url.endswith('/frequency-response') else impulse)
-        client = measure_rew.RewClient('http://127.0.0.1:4735', 5, transport)
-        return measure_rew.RewBackend(client)._fetch('1', 20.0, 20000.0)
+            if url.endswith('/frequency-response'):
+                return 200, reply
+            if isinstance(ir_error, Exception):
+                raise ir_error
+            return ir_error or 200, impulse
+        backend = measure_rew.RewBackend(measure_rew.RewClient('http://127.0.0.1:4735', 5, transport))
+        if notes is not None:
+            backend.notes = notes
+        return backend._fetch('1', 20.0, 20000.0)
 
     def refused(self, text, **kwargs):
         with self.assertRaises(OpsError) as caught:
@@ -559,9 +566,7 @@ class RewReplyNumbers(unittest.TestCase):
     def test_unusable_numbers_are_refused(self):
         cases = (('startFreq', 'fr', {}, (None, 0, -20, 100001, 10 ** 400)),
                  ('ppo', 'fr', {}, (-48, 10001)),
-                 ('freqStep', 'fr', {'ppo': None}, (-1, 10001)),
-                 ('sampleRate', 'ir', {}, (7999, 768001, -48000)),
-                 ('startTime', 'ir', {}, (-3601, 3601)))
+                 ('freqStep', 'fr', {'ppo': None}, (-1, 10001)))
         for field, part, base, outside in cases:
             for value in self.BAD + outside:
                 with self.subTest(field=field, value=repr(value)[:20]):
@@ -601,6 +606,99 @@ class RewReplyNumbers(unittest.TestCase):
         defaults = self.fetch(ir={'sampleRate': None, 'startTime': None})
         self.assertEqual(defaults['impulse_rate'], 48000)
         self.assertEqual(defaults['timing']['arrival_ms'], 5.0)
+
+    def test_huge_phase_returns_at_once(self):
+        box = {}
+
+        def work():
+            try:
+                self.fetch(fr={'phase': FakeRew.floats([0.0, 1e30] + [0.0] * 478)})
+            except OpsError as error:
+                box['error'] = error
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        worker.join(1.0)
+        self.assertFalse(worker.is_alive(), 'the phase unwrap does not end')
+        self.assertEqual(box['error'].code, 'rew_error')
+        self.assertIn('phase is outside', box['error'].message)
+
+    def test_phase_length_and_range(self):
+        for count in (1, 479, 481):
+            with self.subTest(count=count):
+                self.refused('different lengths', fr={'phase': FakeRew.floats([0.0] * count)})
+        for value in (1000001.0, -1000001.0):
+            with self.subTest(value=value):
+                self.refused('phase is outside', fr={'phase': FakeRew.floats([0.0] * 479 + [value])})
+        self.fetch(fr={'phase': FakeRew.floats([1000000.0, -1000000.0] * 240)})
+        flat = self.fetch(fr={'phase': FakeRew.floats([0.0] * 480)})
+        for phase in (None, ''):
+            with self.subTest(phase=phase):
+                self.assertEqual(self.fetch(fr={'phase': phase}), flat)
+
+    @staticmethod
+    def old_unwrap(phases):
+        """The loop the bounded unwrap replaced."""
+        unwrapped, offset, prev = [], 0.0, None
+        for p in phases:
+            if prev is not None:
+                while p + offset - prev > 180:
+                    offset -= 360
+                while p + offset - prev < -180:
+                    offset += 360
+            prev = p + offset
+            unwrapped.append(prev)
+        return unwrapped
+
+    def test_unwrap_matches_the_old_loop(self):
+        from garage_audio.ops_mcp import measure_rew
+        rng = random.Random(11)
+        sequences = []
+        for n in range(200):
+            span = (180.0, 720.0, 5000.0, 100000.0)[n % 4]
+            values = [rng.uniform(-span, span) for _ in range(300)]
+            sequences.append(list(struct.unpack('>300f', struct.pack('>300f', *values))))  # as REW sends them
+        sequences += [[0.0, 180.0, 0.0, -180.0, 0.0], [0.0, 540.0, 0.0, -540.0], [-180.0, 180.0, -180.0],
+                      [0.0, 360.0, 720.0, -360.0], [90.0, -90.0, 90.0, 270.0, 450.0], [0.0, 900.0, -900.0], [], [7.0],
+                      # Steps just above half a turn after many turns: a rounded division miscounts some of these.
+                      *([-(2.0 ** -33), 360.0 * k + 180.0] for k in range(1400, 2700))]
+        for i, phases in enumerate(sequences):
+            with self.subTest(i=i):
+                self.assertEqual(measure_rew._unwrap(phases), self.old_unwrap(phases))
+        self.assertEqual(measure_rew._unwrap([0.0, 180.0, 0.0, -180.0]), [0.0, 180.0, 0.0, -180.0])
+        self.assertEqual(measure_rew._unwrap([0.0, 540.0]), [0.0, 180.0])
+        self.assertEqual(measure_rew._unwrap([0.0, -540.0]), [0.0, -180.0])
+
+    def test_unusable_impulse_keeps_the_frequency_response(self):
+        good = self.fetch()
+        cases = [('data', v) for v in ('%%%', 'AAA=', [1], 5, True, FakeRew.floats([0.0, math.nan]),
+                                       FakeRew.floats([math.inf]))]
+        cases += [('sampleRate', v) for v in self.BAD + (7999, 768001, -48000)]
+        cases += [('startTime', v) for v in self.BAD + (-3601, 3601, 10 ** 400)]
+        for field, value in cases:
+            with self.subTest(field=field, value=repr(value)[:20]):
+                notes = []
+                result = self.fetch(ir={field: value}, notes=notes)
+                self.assertEqual(len(notes), 1)
+                self.assertIn('impulse response was unusable', notes[0])
+                self.assertIsNone(result['timing']['arrival_ms'])
+                self.assertEqual([k for k in result if k.startswith('impulse')], [])
+                self.assertEqual(result['magnitude_db'], good['magnitude_db'])
+                self.assertEqual(result['phase_rad'], good['phase_rad'])
+
+    def test_absent_impulse_adds_no_note(self):
+        for data in (None, ''):
+            with self.subTest(data=data):
+                notes = []
+                result = self.fetch(ir={'data': data, 'sampleRate': 'NaN'}, notes=notes)
+                self.assertEqual(notes, [])
+                self.assertIsNone(result['timing']['arrival_ms'])
+                self.assertNotIn('impulse', result)
+
+    def test_impulse_call_errors_stay_errors(self):
+        for error, code in ((500, 'rew_error'), (OSError('refused'), 'rew_unreachable')):
+            with self.subTest(code=code), self.assertRaises(OpsError) as caught:
+                self.fetch(ir_error=error)
+            self.assertEqual(caught.exception.code, code)
 
     def test_transport_failures(self):
         from garage_audio.ops_mcp import measure_rew
@@ -741,6 +839,27 @@ class RewBackend(unittest.TestCase):
         self.assertIsNone(measure.runtime(h.ctx).active)
         self.assertIs(rew.blocking, False)
         self.assertEqual(sum(b == {'command': 'Measure'} for _m, _p, b in rew.calls), 1)
+
+    def test_unusable_impulse_is_stored_with_a_note(self):
+        rew = FakeRew()
+
+        def transport(method, url, body, timeout):
+            status, value = rew(method, url, body, timeout)
+            return status, ({**value, 'sampleRate': 'NaN'} if url.endswith('/impulse-response') else value)
+        h = self.make(transport)
+        result = sweep(h, 'left')
+        text = 'impulse response was unusable'
+        self.assertEqual(sum(text in n for n in result['notes']), 1)
+        self.assertIsNone(result['timing']['arrival_ms'])
+        freqs, dbs, record = points(h, result['measurement_id'])
+        self.assertAlmostEqual(sim.peak_near(freqs, dbs, 60.0)[1], 83.0, delta=0.1)
+        self.assertIn(text, record['notes'])
+        folder = Path(result['files'])
+        meta = json.loads((folder / 'measurement.json').read_text())
+        self.assertEqual(sum(text in n for n in meta['notes']), 1)
+        self.assertIsNone(meta['impulse'])
+        self.assertFalse((folder / 'impulse.wav').exists())
+        self.assertIs(rew.blocking, False)
 
 
 class NoNumpy(unittest.TestCase):
