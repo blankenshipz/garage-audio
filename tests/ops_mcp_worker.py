@@ -11,6 +11,7 @@ import io
 import json
 import os
 import random
+import re
 import socket
 import tempfile
 import threading
@@ -21,7 +22,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from garage_audio import audio_config, audio_measure, audio_public, measurement_stimulus
-from garage_audio.ops_mcp import approval, clients, dsp, measure, measure_io, room, tools
+from garage_audio.capability_registry import REGISTRY
+from garage_audio.control_bridge import WORKER_HINTS
+from garage_audio.ops_mcp import approval, clients, dsp, measure, measure_io, room, tools, worker_dsp
 from garage_audio.ops_mcp.config import DEFAULT, Config, _merge
 from garage_audio.ops_mcp.context import Context
 from garage_audio.ops_mcp.errors import ConfigError, OpsError
@@ -721,9 +724,7 @@ class ApplyFlow(unittest.TestCase):
 
     def test_websocket_tools_are_refused_and_reads_are_private_by_design(self):
         h = worker_harness(self, allow_playback=True)
-        writes = {'dsp_update_peq': {'filter': 'peq_left_1', 'gain': -4}, 'dsp_set_main_volume': {'volume_db': -40},
-                  'dsp_set_channel_delay': {'channel': 'sub', 'delay_ms': 2}, 'dsp_set_mute': {'muted': True},
-                  'dsp_set_channel_gain': {'channel': 'sub', 'gain_db': -2}, 'dsp_confirm_change': {},
+        writes = {'dsp_set_main_volume': {'volume_db': -40}, 'dsp_set_mute': {'muted': True}, 'dsp_confirm_change': {},
                   'dsp_restore_backup': {'backup_id': '20261122T100000.000000Z-0123abcd'}}
         for name, args in writes.items():
             with self.subTest(tool=name):
@@ -1261,6 +1262,374 @@ class Legacy(unittest.TestCase):
         refused(self, h, 'dsp_update_peq', 'approval_required', filter='peq_left_1', gain=-4)
         self.assertEqual(approval.grants(h.ctx), [])
         self.assertNotIn('set_config', h.camilla.events)
+
+
+# ---- direct DSP control in worker mode -----------------------------------------------------
+BIAMP = {'schema': 2, 'layout': 'bi-amp', 'headroom_db': -6,
+         'outputs': {'high_left': 1, 'high_right': 2, 'low_left': 3, 'low_right': 4},
+         'crossover': {'tweeter_highpass_hz': 2500, 'type': 'LR4'}}
+TWO_SUBS = {'schema': 2, 'layout': '2.2', 'headroom_db': -6, 'crossover_hz': 80,
+            'outputs': {'main_left': 3, 'main_right': 4, 'sub_1': 5, 'sub_2': 6}}
+CUT = {'freq': 63, 'q': 4, 'gain': -5}
+STEREO = {'layout': 'stereo', 'left': 1, 'right': 2, 'sub': None, 'crossover_hz': 80, 'headroom_db': -6}
+WORKER_DSP_CALLS = {
+    'dsp_set_crossover': {'frequency_hz': 90}, 'dsp_snapshot_list': {}, 'dsp_snapshot_save': {'name': 'Evening'},
+    'dsp_snapshot_restore': {'id': 'a' * 32}, 'dsp_snapshot_delete': {'id': 'a' * 32}, 'dsp_preset_list': {},
+    'dsp_preset_apply': {'preset': 'flat'}, 'dsp_ab_compare': {'action': 'start'},
+    'dsp_identify_speaker': {'speaker': 'main_left'}}
+
+
+class DirectDsp(unittest.TestCase):
+    def harness(self, configuration=None, direct=True, **overrides):
+        worker = fakes.FakeWorker(configuration=configuration)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return worker_harness(self, worker.use_dashboard(directory.name), direct=direct, **overrides)
+
+    def unchanged(self, h, code, tool, **args):
+        """The call is refused with ``code``, and nothing was applied or played."""
+        before = (h.worker.revision, copy.deepcopy(h.worker.configuration), list(h.worker.identified))
+        error = refused(self, h, tool, code, **args)
+        self.assertEqual((h.worker.revision, h.worker.configuration, h.worker.identified), before)
+        return error
+
+    def applied(self, h, tool, **args):
+        result = call(h, tool, **args)
+        self.assertEqual((result['ok'], result['status']), (True, 'applied'), result)
+        self.assertEqual(result['worker_proposal_id'], h.worker.proposal_id)
+        self.assertEqual(result['config_revision'], h.worker.revision)
+        self.assertIsNone(result['trial_expires_in_seconds'])
+        self.assertEqual(h.camilla.events, [])                     # never the websocket
+        audio_config.compile_graph(h.worker.configuration, '/dev/null')   # the worker can play it
+        return result
+
+    # -- EQ --
+    def test_peq_add_change_replace_and_undo(self):
+        h = self.harness()
+        before = copy.deepcopy(h.worker.configuration)
+        added = self.applied(h, 'dsp_update_peq', channel='left', **CUT)
+        self.assertEqual(added['filters'], {'left': [{'filter': 'left_correction_0', **CUT}]})
+        changed = self.applied(h, 'dsp_update_peq', filter='left_correction_0', gain=-3)
+        self.assertEqual(h.worker.configuration['correction'], {'left': [{**CUT, 'gain': -3}], 'right': [], 'sub': []})
+        # The returned name is the one in the compiled graph.
+        graph = audio_config.compile_graph(h.worker.configuration, '/dev/null')
+        self.assertIn('left_correction_0', graph['filters'])
+        self.assertEqual(call(h, 'dsp_update_peq', filter='left_correction_0', gain=-3)['status'], 'unchanged')
+        call(h, 'room_revert_correction', proposal_id=changed['worker_proposal_id'])
+        self.assertEqual(h.worker.configuration['correction']['left'], [CUT])
+        shelf = {'type': 'Highshelf', 'freq': 4000, 'q': .7, 'gain': -2}
+        self.applied(h, 'dsp_update_peq', channel='left', filters=[CUT, shelf])
+        self.assertEqual(h.worker.configuration['correction']['left'], [CUT, shelf])
+        self.applied(h, 'dsp_update_peq', channel='left', filters=[])
+        self.assertFalse(any(h.worker.configuration['correction'].values()))
+        self.assertEqual({k: v for k, v in h.worker.configuration.items() if k != 'correction'}, before)
+
+    def test_peq_refuses_boost_and_values_outside_the_worker_limits(self):
+        h = self.harness()
+        self.applied(h, 'dsp_update_peq', channel='left', **CUT)
+        shelf = {'type': 'Lowshelf', 'freq': 100, 'q': .7, 'gain': -3}
+        for args in ({'channel': 'left', **CUT, 'gain': .1}, {'filter': 'left_correction_0', 'gain': 3},
+                     {'channel': 'left', 'filters': [{**shelf, 'gain': 1}]},
+                     {'channel': 'left', **shelf, 'type': 'Highshelf', 'freq': 4000, 'gain': 2},
+                     {'channel': 'left', **CUT, 'gain': -13}, {'channel': 'left', **CUT, 'freq': 1500},
+                     {'channel': 'left', **CUT, 'q': .4}, {'channel': 'sub', **CUT, 'freq': 301},
+                     {'channel': 'left', **shelf, 'q': 1},         # a resonant shelf rises above 0 dB
+                     {'channel': 'left', 'filters': [CUT] * 7}, {'channel': 'left', 'filters': [shelf, shelf]}):
+            with self.subTest(args=args):
+                self.unchanged(h, 'safety_limit', 'dsp_update_peq', **args)
+        for code, args in (
+                ('not_found', {'filter': 'peq_left_1', 'gain': -4}), ('not_found', {'filter': 'left_correction_5', 'gain': -4}),
+                ('channel_not_routed', {'channel': 'high_left', **CUT}),
+                ('invalid_argument', {'channel': 'left', 'gain': -4}), ('invalid_argument', {'gain': -4}),
+                ('invalid_argument', {'filter': 'left_correction_0'}), ('invalid_argument', {'filters': []}),
+                ('invalid_argument', {'filter': 'left_correction_0', 'channel': 'right', 'gain': -4}),
+                ('invalid_argument', {'channel': 'left', 'filters': [], 'gain': -4}),
+                ('invalid_argument', {'channel': 'sub', 'type': 'Highshelf', 'freq': 200, 'q': .7, 'gain': -2}),
+                ('invalid_argument', {'channel': 'left', **CUT, 'type': 'Free'}), ('invalid_argument', {})):
+            with self.subTest(args=args):
+                self.unchanged(h, code, 'dsp_update_peq', **args)
+
+    def test_peq_on_a_channel_with_two_speakers(self):
+        h = self.harness(TWO_SUBS)
+        self.applied(h, 'dsp_update_peq', channel='sub', **CUT)
+        self.assertEqual(h.worker.configuration['correction'], {'sub_1': [CUT], 'sub_2': [CUT]})
+        self.applied(h, 'dsp_update_peq', filter='sub_2_correction_0', gain=-2)
+        self.assertEqual(h.worker.configuration['correction'], {'sub_1': [CUT], 'sub_2': [{**CUT, 'gain': -2}]})
+        # Changing only the frequency would leave two different filters under one name.
+        self.unchanged(h, 'invalid_argument', 'dsp_update_peq', filter='sub_correction_0', freq=50)
+
+    # -- level and delay --
+    def test_delay_and_gain_are_absolute_and_touch_one_channel(self):
+        h = self.harness()
+        self.applied(h, 'dsp_set_channel_delay', channel='sub', delay_ms=2.5)
+        self.applied(h, 'dsp_set_channel_gain', channel='sub', gain_db=-3)
+        self.assertEqual(h.worker.configuration['sub_alignment'], {'trim_db': -3, 'delay_ms': 2.5, 'invert': False})
+        self.assertNotIn('mains_alignment', h.worker.configuration)
+        result = self.applied(h, 'dsp_set_channel_gain', channel='left', gain_db=-1)
+        self.assertEqual({role: v['trim_db'] for role, v in result['alignment'].items()},
+                         {'main_left': -1, 'main_right': 0, 'sub_1': -3})
+        self.applied(h, 'dsp_set_channel_gain', channel='left', gain_db=0)
+        self.assertEqual(call(h, 'dsp_set_channel_delay', channel='sub', delay_ms=2.5)['status'], 'unchanged')
+        for tool, args in (('dsp_set_channel_gain', {'gain_db': .5}), ('dsp_set_channel_gain', {'gain_db': -24.5}),
+                           ('dsp_set_channel_gain', {'gain_db': -60}), ('dsp_set_channel_delay', {'delay_ms': -.1}),
+                           ('dsp_set_channel_delay', {'delay_ms': 20.1})):
+            with self.subTest(tool=tool, args=args):
+                self.unchanged(h, 'safety_limit', tool, channel='left', **args)
+        self.unchanged(h, 'channel_not_routed', 'dsp_set_channel_gain', channel='sub_2', gain_db=-1)
+
+    def test_operator_limits_tighten_the_worker_path(self):
+        h = self.harness(limits={'min_gain_db': -4, 'delay_max_ms': 1, 'channel_gain_min_db': -2,
+                                 'max_filters_per_channel': 1},
+                         room_correction={'max_filters': 1},       # may not exceed max_filters_per_channel
+                         measurement={'limits': {'sweep_level_max_dbfs': -35, 'start_level_dbfs': -50}})
+        self.unchanged(h, 'safety_limit', 'dsp_update_peq', channel='left', **CUT)
+        self.unchanged(h, 'safety_limit', 'dsp_set_channel_delay', channel='sub', delay_ms=2)
+        self.unchanged(h, 'safety_limit', 'dsp_set_channel_gain', channel='sub', gain_db=-3)
+        self.applied(h, 'dsp_update_peq', channel='left', **{**CUT, 'gain': -4})
+        self.unchanged(h, 'safety_limit', 'dsp_update_peq', channel='left', **{**CUT, 'gain': -4})
+        self.unchanged(h, 'safety_limit', 'dsp_identify_speaker', speaker='main_left', level_dbfs=-30)
+        self.assertEqual(call(h, 'dsp_identify_speaker', speaker='main_left')['level_dbfs'], -35)   # the default follows
+
+    # -- crossover --
+    def test_subwoofer_crossover(self):
+        h = self.harness()
+        self.applied(h, 'dsp_set_crossover', mains_highpass_hz=100)
+        self.assertEqual(h.worker.configuration['crossover'], {'mains_highpass_hz': 100, 'sub_lowpass_hz': 80})
+        self.applied(h, 'dsp_set_crossover', frequency_hz=90)
+        self.assertEqual(h.worker.configuration['crossover_hz'], 90)
+        self.assertNotIn('crossover', h.worker.configuration)
+        for args in ({'frequency_hz': 39}, {'frequency_hz': 161}, {'sub_lowpass_hz': 201}, {'mains_highpass_hz': 20}):
+            with self.subTest(args=args):
+                self.unchanged(h, 'safety_limit', 'dsp_set_crossover', **args)
+        for args in ({}, {'frequency_hz': 90, 'sub_lowpass_hz': 90}, {'frequency_hz': 90, 'tweeter_highpass_hz': 2000},
+                     {'crossover_type': 'LR8'}, {'frequency_hz': 'low'}):
+            with self.subTest(args=args):
+                self.unchanged(h, 'invalid_argument', 'dsp_set_crossover', **args)
+        self.unchanged(h, 'not_biamp', 'dsp_set_crossover', tweeter_highpass_hz=3000)
+        self.unchanged(self.harness(STEREO), 'no_sub_routed', 'dsp_set_crossover', frequency_hz=90)
+
+    def test_biamp_crossover_keeps_the_tweeter_floor(self):
+        h = self.harness(BIAMP)
+        result = self.applied(h, 'dsp_set_crossover', tweeter_highpass_hz=3000, crossover_type='BW4')
+        self.assertEqual(h.worker.configuration['crossover'], {'tweeter_highpass_hz': 3000, 'type': 'BW4'})
+        self.assertEqual((result['floor_hz'], result['lowered']), (800, False))
+        self.unchanged(h, 'safety_limit', 'dsp_set_crossover', tweeter_highpass_hz=799)
+        self.unchanged(h, 'safety_limit', 'dsp_set_crossover', woofer_lowpass_hz=399)
+        h.worker.tweeter_floor = 2000                              # the owner raised it
+        error = self.unchanged(h, 'safety_limit', 'dsp_set_crossover', tweeter_highpass_hz=1999)
+        self.assertEqual((error.details['reason'], error.details['minimum']), ('tweeter_below_protection_floor', 2000))
+        self.assertTrue(self.applied(h, 'dsp_set_crossover', tweeter_highpass_hz=2000)['lowered'])
+        self.unchanged(h, 'no_sub_routed', 'dsp_set_crossover', frequency_hz=80)
+
+    # -- snapshots --
+    def test_snapshots(self):
+        h = self.harness()
+        saved = call(h, 'dsp_snapshot_save', name='Before', note='flat')
+        self.assertTrue(saved['ok'])
+        self.assertEqual(self.unchanged(h, 'snapshot_name_taken', 'dsp_snapshot_save', name='before').code,
+                         'snapshot_name_taken')
+        original = copy.deepcopy(h.worker.configuration)
+        self.applied(h, 'dsp_update_peq', channel='left', **CUT)
+        self.applied(h, 'dsp_set_channel_gain', channel='sub', gain_db=-4)
+        listed = call(h, 'dsp_snapshot_list')['snapshots']
+        self.assertEqual([(s['id'], s['matches_active'], s['compatible']) for s in listed], [(saved['id'], False, True)])
+        result = self.applied(h, 'dsp_snapshot_restore', id=saved['id'])
+        self.assertEqual((h.worker.configuration, result['snapshot']['name']), (original, 'Before'))
+        self.assertEqual(call(h, 'dsp_snapshot_restore', id=saved['id'])['status'], 'unchanged')
+        call(h, 'room_revert_correction', proposal_id=result['worker_proposal_id'])
+        self.assertEqual(h.worker.configuration['sub_alignment']['trim_db'], -4)
+        self.assertTrue(call(h, 'dsp_snapshot_delete', id=saved['id'])['deleted'])
+        self.assertEqual(call(h, 'dsp_snapshot_list')['snapshots'], [])
+        for tool in ('dsp_snapshot_restore', 'dsp_snapshot_delete'):
+            self.unchanged(h, 'snapshot_not_found', tool, id=saved['id'])
+            self.unchanged(h, 'invalid_argument', tool, id='../x')
+
+    def test_a_snapshot_never_changes_the_speaker_setup(self):
+        h = self.harness(BIAMP)
+        saved = call(h, 'dsp_snapshot_save', name='Low corner')
+        self.applied(h, 'dsp_set_crossover', tweeter_highpass_hz=4000)
+        error = self.unchanged(h, 'snapshot_not_compatible', 'dsp_snapshot_restore', id=saved['id'])
+        self.assertEqual(error.details['differs'], ['tweeter_highpass'])
+
+    # -- presets --
+    def test_presets(self):
+        h = self.harness()
+        saved = {'id': 'c' * 32, 'profile': {'name': 'Mine', 'sub_trim': -2, 'peq_bypass': False, 'crossover_hz': 90,
+                 'channels': {c: {'gain': 0, 'mute': False, 'delay_ms': 0, 'invert': False, 'peq': []}
+                              for c in ('left', 'right', 'sub')}}}
+        h.worker.profiles[saved['id']] = saved
+        listed = {p['id']: p['kind'] for p in call(h, 'dsp_preset_list')['presets']}
+        self.assertEqual((listed['flat'], listed['builtin:late-night'], listed['c' * 32]), ('builtin', 'builtin', 'saved'))
+        result = self.applied(h, 'dsp_preset_apply', preset='builtin:late-night')
+        self.assertEqual((result['preset'], result['notes']), ('builtin:late-night', []))
+        self.applied(h, 'dsp_preset_apply', preset='flat')
+        self.assertFalse(any((h.worker.configuration.get('correction') or {}).values()))
+        self.applied(h, 'dsp_preset_apply', preset='c' * 32)
+        self.assertEqual((h.worker.configuration['crossover_hz'], h.worker.configuration['sub_alignment']['trim_db']),
+                         (90, -2))
+        self.unchanged(h, 'unknown_preset', 'dsp_preset_apply', preset='builtin:loud')
+        self.unchanged(h, 'not_found', 'dsp_preset_apply', preset='d' * 32)
+        saved['profile']['channels']['left']['gain'] = 3           # a saved boost is refused, not clamped
+        self.unchanged(h, 'preset_not_supported', 'dsp_preset_apply', preset='c' * 32)
+
+    # -- A/B --
+    def test_ab_toggle_keep_and_revert(self):
+        h = self.harness()
+        a = copy.deepcopy(h.worker.configuration)
+        self.unchanged(h, 'nothing_to_compare', 'dsp_ab_compare', action='start')
+        for action in ('toggle', 'keep', 'revert'):
+            self.unchanged(h, 'no_comparison', 'dsp_ab_compare', action=action)
+        for action in ('swap', '', 'A', None):
+            self.unchanged(h, 'invalid_argument', 'dsp_ab_compare', action=action)
+        self.applied(h, 'dsp_update_peq', channel='left', **CUT)
+        b, revision = copy.deepcopy(h.worker.configuration), h.worker.revision
+        started = call(h, 'dsp_ab_compare', action='start')
+        self.assertEqual((started['active'], list(started['diff']), h.worker.revision), ('b', ['correction'], revision))
+        self.assertEqual((self.applied(h, 'dsp_ab_compare', action='toggle')['active'], h.worker.configuration), ('a', a))
+        self.assertEqual(call(h, 'dsp_ab_compare', action='start')['active'], 'a')      # A stays A on a second start
+        self.assertEqual((self.applied(h, 'dsp_ab_compare', action='toggle')['active'], h.worker.configuration), ('b', b))
+        reverted = self.applied(h, 'dsp_ab_compare', action='revert')
+        self.assertEqual((reverted['active'], reverted['comparison_open'], h.worker.configuration), ('a', False, a))
+        self.unchanged(h, 'no_comparison', 'dsp_ab_compare', action='toggle')
+        call(h, 'dsp_ab_compare', action='start')                                       # now b (previous) against a
+        self.applied(h, 'dsp_ab_compare', action='toggle')
+        revision = h.worker.revision
+        kept = call(h, 'dsp_ab_compare', action='keep')
+        self.assertEqual((kept['status'], kept['comparison_open'], h.worker.configuration, h.worker.revision),
+                         ('unchanged', False, b, revision))
+
+    def test_ab_ends_when_something_else_changed(self):
+        h = self.harness()
+        self.applied(h, 'dsp_update_peq', channel='left', **CUT)
+        call(h, 'dsp_ab_compare', action='start')
+        self.applied(h, 'dsp_set_channel_gain', channel='sub', gain_db=-1)
+        self.unchanged(h, 'comparison_changed', 'dsp_ab_compare', action='revert')
+        self.unchanged(h, 'no_comparison', 'dsp_ab_compare', action='toggle')
+        (h.state_dir / 'ab-compare.json').write_text('{broken')
+        self.unchanged(h, 'no_comparison', 'dsp_ab_compare', action='toggle')
+
+    # -- identify --
+    def test_identify_level_ceiling_and_refusals(self):
+        h = self.harness()
+        self.assertEqual(call(h, 'dsp_identify_speaker', speaker='sub_1', level_dbfs=-20)['status'], 'playing')
+        self.assertEqual(call(h, 'dsp_identify_speaker', speaker='main_left')['level_dbfs'], -30)
+        self.assertEqual(h.worker.identified, [('sub_1', -20.0), ('main_left', -30.0)])
+        for level in (-19.9, -12, 0, -91):
+            self.unchanged(h, 'safety_limit', 'dsp_identify_speaker', speaker='main_left', level_dbfs=level)
+        self.unchanged(h, 'invalid_argument', 'dsp_identify_speaker', speaker='left')
+        self.unchanged(h, 'invalid_argument', 'dsp_identify_speaker', speaker='main_left', freq=5000)
+        self.assertEqual(self.unchanged(h, 'worker_rejected', 'dsp_identify_speaker', speaker='high_left')
+                         .details['reason'], 'role_not_routed')
+        h.worker.measure_cap = -40                                 # a lower cap in the owner policy
+        self.unchanged(h, 'safety_limit', 'dsp_identify_speaker', speaker='main_left')
+        h.worker.measure_cap, h.worker.state = -12.0, 'playing'
+        self.unchanged(h, 'stack_busy', 'dsp_identify_speaker', speaker='main_left')
+        off = self.harness(allow_measure=False)
+        self.unchanged(off, 'write_disabled', 'dsp_identify_speaker', speaker='main_left')
+
+    # -- the worker says no, or nothing --
+    def test_worker_refusals(self):
+        h = self.harness()
+        h.worker.hardware_apply = False
+        self.unchanged(h, 'hardware_apply_disabled', 'dsp_set_channel_gain', channel='sub', gain_db=-1)
+        saved = call(h, 'dsp_snapshot_save', name='Now')           # changes no sound
+        h.worker.hardware_apply = True
+        self.applied(h, 'dsp_set_channel_gain', channel='sub', gain_db=-1)
+        h.worker.hardware_apply = False
+        self.unchanged(h, 'hardware_apply_disabled', 'dsp_snapshot_restore', id=saved['id'])
+        h.worker.hardware_apply = True
+        h.worker.trial = {'proposal_id': HEX, 'seconds_remaining': 60.0}
+        for tool, args in (('dsp_update_peq', {'channel': 'left', **CUT}), ('dsp_ab_compare', {'action': 'start'}),
+                           ('dsp_snapshot_restore', {'id': saved['id']})):
+            error = self.unchanged(h, 'trial_pending', tool, **args)
+            self.assertNotIn('dsp_revert', json.dumps(error.payload()))   # no tool this server does not have
+        h.worker.trial, h.worker.reachable = None, False
+        for tool, args in (('dsp_set_crossover', {'frequency_hz': 90}), ('dsp_snapshot_save', {'name': 'x'}),
+                           ('dsp_ab_compare', {'action': 'start'}), ('dsp_identify_speaker', {'speaker': 'main_left'})):
+            self.unchanged(h, 'worker_unavailable', tool, **args)
+
+    def test_a_change_in_between_is_never_overwritten(self):
+        h = self.harness()
+        real = h.worker.call
+
+        def racing(operation, args=None):
+            if operation == 'audio.config.propose':                # somebody else applies something first
+                h.worker.configuration = {**h.worker.configuration, 'headroom_db': -20}
+                h.worker.revision += 1
+            return real(operation, args)
+        h.worker.call = racing
+        refused(self, h, 'dsp_set_channel_gain', 'stale_proposal', channel='sub', gain_db=-1)
+        self.assertEqual(h.worker.configuration['headroom_db'], -20)
+        self.assertNotIn('audio.config.apply_direct', h.worker.calls)
+
+    def test_a_lost_apply_reply_is_read_back(self):
+        for arrived in (True, False):
+            with self.subTest(arrived=arrived):
+                h = self.harness()
+                real = h.worker.call
+
+                def lossy(operation, args=None, real=real, arrived=arrived):
+                    if operation == 'audio.config.apply_direct':
+                        if arrived:
+                            real(operation, args)
+                        raise OpsError('worker_unavailable', 'no reply', cause='no_reply', operation=operation)
+                    return real(operation, args)
+                h.worker.call = lossy
+                if arrived:
+                    result = self.applied(h, 'dsp_set_channel_gain', channel='sub', gain_db=-1)
+                    self.assertIn('read back', result['notes'][-1])
+                else:
+                    error = refused(self, h, 'dsp_set_channel_gain', 'worker_unavailable', channel='sub', gain_db=-1)
+                    self.assertEqual(error.details['outcome'], 'unknown')
+
+    # -- the operator's switches --
+    def test_require_approval_covers_every_change(self):
+        h = self.harness(direct=False)
+        saved = call(h, 'dsp_snapshot_save', name='Now')
+        for tool, args in (('dsp_update_peq', {'channel': 'left', **CUT}),
+                           ('dsp_set_channel_delay', {'channel': 'sub', 'delay_ms': 1}),
+                           ('dsp_set_channel_gain', {'channel': 'sub', 'gain_db': -1}),
+                           ('dsp_set_crossover', {'frequency_hz': 90}), ('dsp_preset_apply', {'preset': 'builtin:late-night'})):
+            with self.subTest(tool=tool):
+                revision = h.worker.revision
+                waiting = call(h, tool, **args)
+                self.assertEqual((waiting['ok'], waiting['status']), (False, 'awaiting_human_approval'))
+                self.assertIn(waiting['worker_proposal_id'], waiting['command'])
+                self.assertEqual(h.worker.revision, revision)
+                h.worker.approve(waiting['worker_proposal_id'])
+                result = call(h, tool, **args)
+                self.assertEqual((result['status'], result['trial_expires_in_seconds']), ('applied', 600.0))
+                call(h, 'room_confirm_correction', proposal_id=result['worker_proposal_id'])
+        started = call(h, 'dsp_ab_compare', action='start')
+        waiting = call(h, 'dsp_ab_compare', action='revert')
+        self.assertEqual((waiting['status'], waiting['active']), ('awaiting_human_approval', started['active']))
+        self.unchanged(h, 'not_available_with_approval', 'dsp_snapshot_restore', id=saved['id'])
+        self.unchanged(h, 'not_available_with_approval', 'dsp_identify_speaker', speaker='main_left')
+        self.assertNotIn('audio.config.apply_direct', h.worker.calls)
+
+    def test_worker_tools_need_worker_mode(self):
+        h = fakes.Harness(self)
+        for tool, args in WORKER_DSP_CALLS.items():
+            with self.subTest(tool=tool):
+                refused(self, h, tool, 'worker_not_configured', **args)
+        self.assertEqual(h.camilla.events, [])
+        # The websocket path has no lists and no shelves, and still needs a filter name.
+        for args in ({'channel': 'left', 'filters': []}, {'channel': 'left', **CUT},
+                     {'filter': 'peq_left_1', 'type': 'Lowshelf'}):
+            refused(self, h, 'dsp_update_peq', 'invalid_argument', **args)
+        self.assertTrue(call(h, 'dsp_update_peq', filter='peq_left_1', gain=-4)['ok'])
+        self.assertTrue(call(h, 'dsp_set_channel_delay', channel='sub', delay_ms=2)['ok'])
+        self.assertTrue(call(h, 'dsp_set_channel_gain', channel='sub', gain_db=-2)['ok'])
+
+    def test_no_argument_reaches_the_limiter_or_names_a_foreign_tool(self):
+        names = set(tools.TOOL_NAMES)
+        for tool in (*WORKER_DSP_CALLS, 'dsp_update_peq', 'dsp_set_channel_delay', 'dsp_set_channel_gain'):
+            self.assertNotIn('limiter', json.dumps(tools.BY_NAME[tool].schema))
+        foreign = set(REGISTRY.names()) - names
+        for hint in WORKER_HINTS.values():
+            said = set(re.findall(r'[a-z]+(?:_[a-z]+)+', worker_dsp.advice(hint).replace(
+                worker_dsp.ADVICE['audio_layout_apply'], '')))
+            self.assertFalse(said & foreign, hint)
 
 
 class Descriptions(unittest.TestCase):
