@@ -247,7 +247,7 @@ Use these. The list, the descriptions and the schemas come from the registry.
 
 | Group | Tools |
 |---|---|
-| playback | `playback_status`, `playback_play`, `playback_pause`, `playback_stop`, `playback_next`, `playback_previous`, `playback_queue_get`, `playback_queue_add`, `playback_queue_clear`, `playback_search`, `playback_browse`, `playback_source_switch`, `playback_players_list`, `playback_group_set`, `playback_sleep_timer_set`, `playback_sleep_timer_get` |
+| playback | `playback_status`, `playback_play`, `playback_pause`, `playback_stop`, `playback_next`, `playback_previous`, `playback_queue_get`, `playback_queue_add`, `playback_queue_clear`, `playback_search`, `playback_browse`, `playback_source_switch`, `playback_players_list`, `playback_group_set`, `playback_sleep_timer_set`, `playback_sleep_timer_get`, `schedule_list`, `schedule_save`, `schedule_delete`, `schedule_evaluate`, `sleep_timer_set`, `sleep_timer_cancel` |
 | live_audio | `audio_volume_get`, `audio_volume_set`, `audio_mute_set`, `audio_sub_trim_set`, `audio_speaker_align_set`, `audio_crossover_set`, `audio_layout_apply`, `audio_biamp_crossover_set`, `audio_preset_list`, `audio_preset_apply`, `audio_ab_compare`, `dsp_status`, `dsp_eq_set`, `dsp_filters_apply`, `dsp_revert`, `dsp_snapshot_save`, `dsp_snapshot_list`, `dsp_snapshot_restore`, `dsp_snapshot_delete`, `scene_list`, `scene_preview`, `scene_save`, `scene_delete`, `scene_apply`, `scene_revert` |
 | rooms | `room_list`, `room_get`, `room_create`, `room_update`, `room_archive`, `room_annotate`, `room_confirm`, `listening_profile_list`, `listening_profile_get`, `listening_profile_create`, `listening_profile_update`, `listening_profile_guide`, `listening_profile_activate` |
 | measurement | `measurement_status`, `measurement_start`, `speaker_identify`, `measurement_abort`, `measurement_read`, `measurement_import`, `calibration_status`, `calibration_start`, `calibration_apply`, `room_correction_propose`, `room_correction_apply` |
@@ -261,7 +261,7 @@ server has both tools too ([details](#diagnostics-and-discovery)). Every answer 
 `dsp_revert` undoes the last DSP change. A DSP change stops playback and takes effect at the
 next Play.
 
-Tools for the speaker layout, EQ, presets, alignment, snapshots, listening scenes, other rooms, the sleep timer and the activity log. None of
+Tools for the speaker layout, EQ, presets, alignment, snapshots, listening scenes, other rooms, the sleep timers, quiet hours and the activity log. None of
 them starts playback; only `speaker_identify` makes a sound of its own:
 
 | Tool | Key arguments | What it does | Changes |
@@ -289,6 +289,12 @@ them starts playback; only `speaker_identify` makes a sound of its own:
 | `playback_group_set` | `member_player_ids`: up to 8 ids | Joins other players to the garage player, which always leads. An empty list takes them all out | The Music Assistant group: while the garage plays, the joined rooms play too, at their own volume |
 | `playback_sleep_timer_set` | `minutes`: 0 to 240, whole | Stops playback after that time. 0 cancels. A dashboard restart drops the timer | The timer. It cannot extend the 4-hour cap |
 | `playback_sleep_timer_get` | none | Reports the time left and how the last timer ended | Nothing |
+| `schedule_list` | none | Lists the [quiet-hours rules](../playback-schedules.md) and the stored sleep timer | Nothing |
+| `schedule_save` | `id`, `name`, `days` (`all` or a list of `mon` to `sun`), `start_hhmm`, `end_hhmm`; optional `enabled`, `max_volume_pct` (1 to 100), the scene id, `action` (`cap_and_scene` or `stop_playback`) | Creates a rule or replaces it as a whole. At most 32 rules. A rule acts only through `schedule_evaluate` | The schedule file |
+| `schedule_delete` | `id` | Deletes a rule for good | The schedule file |
+| `schedule_evaluate` | optional `apply` (default false), `now` (ISO 8601 with a UTC offset), `timezone` | Shows which rules apply now and whether the stored timer has expired; with `apply` it carries that out. Never raises the volume | Nothing without `apply`. With it: playback stops or pauses, a volume above the ceiling is lowered, a scene is applied |
+| `sleep_timer_set` | `duration_minutes`: 1 to 240, whole; optional `action` (`pause` or `stop`), `reason` | Stores a one-time timer that survives a restart. It acts only through `schedule_evaluate`; `playback_sleep_timer_set` stops playback by itself | The schedule file. It cannot extend the 4-hour cap |
+| `sleep_timer_cancel` | none | Removes the stored timer; the one of `playback_sleep_timer_set` stays | The schedule file |
 | `activity_list` | optional `limit` (1 to 200, default 50) and `since_seconds` (60 to 604800) | Lists what these tools changed, newest first: tool, result, numbers and flags. No names, notes or ids | Nothing |
 
 "DSP" means what is said above: playback stops, the change is heard at the next Play, and

@@ -19,9 +19,8 @@ bridge.call('schedule_evaluate')                    # what applies now; changes 
 bridge.call('schedule_evaluate', {'apply': True})   # carry it out
 ```
 
-`ControlBridge` adds the tools to its own copy of the registry, as it does for the scene tools. They are not
-in `capability_registry.REGISTRY`, so whatever is generated from it (the dashboard operations, the
-on-platform agent's tool list and the MCP tool list) does not offer them yet.
+The tools are in `capability_registry.REGISTRY` too, so whatever is generated from it (the dashboard
+operations, the on-platform agent's tool list and the [MCP tool list](guides/mcp.md#tools)) offers them.
 
 ## Tools
 

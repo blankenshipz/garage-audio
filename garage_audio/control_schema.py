@@ -93,7 +93,7 @@ SCHEDULE_TOOLS = (
                  ('id', 'name', 'days', 'start_hhmm', 'end_hhmm')),
              CONTROL, 'bridge:schedule_save',
              f'Volume ceiling {VOLUME_CEILING[0]} to {VOLUME_CEILING[1]}, at most {playback_schedules.MAX_RULES} rules. '
-             'A rule cannot start playback, raise a volume or change a limit.'),
+             'A rule never starts playback, raises a volume or changes a limit.'),
     ToolSpec('schedule_delete', 'playback', 'Delete a quiet-hours rule for good. Changes no sound: a volume or scene '
              'that the rule set stays.', obj({'id': RULE_KEY}, ('id',)), CONTROL, 'bridge:schedule_delete'),
     # The access level is that of the strongest effect, a scene; the default is a dry run.

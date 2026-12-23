@@ -121,6 +121,8 @@ class Schemas(unittest.TestCase):
         registry = control_schema.extend(REGISTRY)
         self.assertEqual({t.name: t.access_level for t in control_schema.SCHEDULE_TOOLS}, TOOLS)
         self.assertEqual(set(control_schema.SCHEDULE_OUTPUTS), set(TOOLS))
+        for spec in control_schema.SCHEDULE_TOOLS:
+            self.assertEqual(REGISTRY.get(spec.name), spec)  # every field, so the two copies cannot drift
         for name in TOOLS:
             self.assertEqual(registry.get(name).handler_key, 'bridge:' + name)
             check_schema(registry.get(name).input_schema)

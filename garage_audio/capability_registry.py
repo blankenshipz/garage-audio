@@ -282,6 +282,13 @@ METADATA = obj({**{k: _text(2000, 0) for k in ('room', 'position', 'profile', 't
 # control_schema.SCENE_TOOLS keeps the two copies equal.
 SCENE_KEY = {'type': 'string', 'pattern': '^[a-z0-9][a-z0-9_-]{0,39}$', 'description': 'A scene id from scene_list.'}
 SCENE_VOLUME, SCENE_MINUTES = (1, BOUNDS['volume'][1]), (1, PLAY_CAP_SECONDS // 60)
+# Quiet hours and the stored sleep timer. playback_schedules imports this module too, so its limits are repeated here;
+# the parity test with control_schema.SCHEDULE_TOOLS keeps the two copies equal.
+RULE_KEY = {'type': 'string', 'pattern': '^[a-z0-9][a-z0-9_-]{0,39}$', 'description': 'A rule id from schedule_list.'}
+CLOCK_TIME = {'type': 'string', 'pattern': '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+SCHEDULE_DAYS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
+SCHEDULE_ACTIONS, TIMER_ACTIONS = ('cap_and_scene', 'stop_playback'), ('pause', 'stop')
+MAX_RULES, MAX_REASON, TIMER_MINUTES = 32, 200, (1, PLAY_CAP_SECONDS // 60)
 RECOVERY_ACTION = {'type': 'string', 'enum': ['auto', 'start', 'restart']}
 
 # ---- safety notes --------------------------------------------------------------------------
@@ -306,6 +313,8 @@ EQ_NOTE = (f"Cut-only: gain {_span('eq_gain_db', 'dB')}, Q {_span('eq_q', '').st
 
 TWEETER_NOTE = (f"Tweeter high-pass {_span('tweeter_highpass_hz', 'Hz')}, never below the floor in the owner's protection "
                 'policy: too low a corner can destroy a tweeter, so use the lowest crossover its maker allows, or higher. ')
+
+SCHEDULE_NOTE = 'Nothing runs by itself: a rule or timer acts only when schedule_evaluate is called with apply=true. '
 
 
 def _spec(category, access, name, description, schema=None, handler=None, safety='', aliases=()):
@@ -630,6 +639,54 @@ def _build():
              'DSP changes are undone too. The volume is not raised again.',
              safety='Never starts playback. Refused when it would change the layout, outputs, polarity or a bi-amp '
              'tweeter high-pass. ' + APPLY_NOTE),
+        # ---- quiet hours and the stored sleep timer: the same specs as control_schema.SCHEDULE_TOOLS (tested), here
+        # for the same reason.
+        playback(READ, 'schedule_list', 'The quiet-hours rules and the stored sleep timer with the time left. '
+                 'schedule_evaluate tells which rules apply now.'),
+        playback(CONTROL, 'schedule_save', 'Create a quiet-hours rule, or replace the rule with this id as a whole. '
+                 'Changes no sound. ' + SCHEDULE_NOTE + 'An end before the start means the next morning; that part '
+                 'belongs to the day on which the window starts.',
+                 obj({'id': {**RULE_KEY, 'description': 'Lower-case id.'}, 'name': _text(60),
+                      'enabled': {'type': 'boolean', 'description': 'Default true.'},
+                      'days': {'description': 'Days on which the window starts: "all" or a list.', 'anyOf': [
+                          {'type': 'string', 'enum': ['all']},
+                          {'type': 'array', 'minItems': 1, 'maxItems': 7, 'uniqueItems': True,
+                           'items': {'type': 'string', 'enum': list(SCHEDULE_DAYS)}}]},
+                      'start_hhmm': {**CLOCK_TIME, 'description': 'Local start time, HH:MM, included.'},
+                      'end_hhmm': {**CLOCK_TIME, 'description': 'Local end time, HH:MM, not included. Not equal to the '
+                                                                'start.'},
+                      'max_volume_pct': _range(*SCENE_VOLUME, 'integer', description='A higher volume is lowered to '
+                                               'this; it never raises one.'),
+                      'scene_id': {**SCENE_KEY, 'description': 'Listening scene to apply; an id from scene_list.'},
+                      'action': {'type': 'string', 'enum': list(SCHEDULE_ACTIONS),
+                                 'description': 'Default cap_and_scene. stop_playback stops playback and applies no '
+                                                'scene.'}},
+                     ('id', 'name', 'days', 'start_hhmm', 'end_hhmm')),
+                 safety=f'Volume ceiling {SCENE_VOLUME[0]} to {SCENE_VOLUME[1]}, at most {MAX_RULES} rules. A rule '
+                 'never starts playback, raises a volume or changes a limit.'),
+        playback(CONTROL, 'schedule_delete', 'Delete a quiet-hours rule for good. Changes no sound: a volume or scene '
+                 'that the rule set stays.', obj({'id': RULE_KEY}, ('id',))),
+        # The access level is that of the strongest effect, a scene; the default is a dry run.
+        playback(TUNE, 'schedule_evaluate', 'Which rules apply now, whether the stored sleep timer has expired, and '
+                 'the resulting volume ceiling, scene and stop or pause. A dry run by default; apply=true carries it out '
+                 'and reports each action as done, unchanged or skipped with the reason. The lowest ceiling counts and a '
+                 'stop wins.',
+                 obj({'now': _text(64, description='Evaluate at this time instead of now: ISO 8601 with a UTC offset.'),
+                      'apply': {'type': 'boolean', 'description': 'Carry it out. Default false.'},
+                      'timezone': _text(64, description='IANA time zone of the rules. Default: the zone of the '
+                                                        'host.')}),
+                 safety='Never starts playback, raises a volume or changes a limit. A scene that changes the '
+                 'configuration stops current playback and takes effect at the next Play. Nothing is restored when a '
+                 'window ends.'),
+        playback(CONTROL, 'sleep_timer_set', 'Store a one-time sleep timer, replacing the stored one. It survives a '
+                 'restart. ' + SCHEDULE_NOTE + 'For a timer that stops playback by itself, use '
+                 'playback_sleep_timer_set.',
+                 obj({'duration_minutes': _range(*TIMER_MINUTES, 'integer'),
+                      'action': {'type': 'string', 'enum': list(TIMER_ACTIONS), 'description': 'Default pause.'},
+                      'reason': _text(MAX_REASON)}, ('duration_minutes',)),
+                 safety=f'{TIMER_MINUTES[0]} to {TIMER_MINUTES[1]} minutes (the play cap, which it does not extend).'),
+        playback(CONTROL, 'sleep_timer_cancel', 'Remove the stored sleep timer and report whether one was active. The '
+                 'timer of playback_sleep_timer_set is another one and stays.'),
     ]
 
 
