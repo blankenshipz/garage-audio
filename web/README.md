@@ -14,6 +14,11 @@ arrow keys, Home and End. Navigation changes no server state.
 
 - `listen.js` is the pure view model: layout, state, hints and countdown. Every worker
   halt reason needs an entry in `REASON_HINTS`; `tests/listen.test.js` enforces it.
+- `now-playing.js` is the Now playing card: view model, transport, source volume, mute and Up next.
+  It uses only `textContent`, because titles are untrusted. `volumeRequest` limits a raise to 5
+  points per action; the number shown is always the readback. "Playing" needs
+  `worker.state === 'playing'`. Never route Stop through this card, and never call its tools from
+  a viewer session.
 - `access.js` maps the session to locked, viewer or operator. Mark a control that a
   viewer cannot use with `operatorOnly(node)`; CSS hides it. The server is what
   enforces the rule.
@@ -191,8 +196,8 @@ journey below describes these retained controls, not the primary agent flow.
 
 Bound to root `API_CONTRACT.md`: JSON envelopes, `/api/session`, login/logout,
 same-origin cookie credentials and `X-CSRF-Token`, exact operation args.
-The initial contract does not report hardware discovery, active profile ID,
-sub-trim readback or now-playing/transport state; these are explicitly unverified.
+The initial contract does not report hardware discovery, active profile ID or
+sub-trim readback; these are explicitly unverified.
 MA browse URL is not reported, so the external browsing link stays hidden rather
 than assuming the browser host can reach the remote loopback port. Profile data
 is imported, not seeded. Sound-producing playback remains locked. The current

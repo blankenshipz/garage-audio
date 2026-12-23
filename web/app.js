@@ -320,6 +320,8 @@ const toneHost=make('section');toneHost.dataset.docker='';$('listen-facts').afte
 tonePanel=new TonePanel(api,{host:toneHost,onUnauthorized:()=>renewSession(),onChanged:()=>audioConfigPanel.run(()=>audioConfigPanel.refresh())});
 audioConfigPanel=new AudioConfigPanel(api,{host:configHost,onState:state=>{speakersPanel.setConfiguration(state);tonePanel.setState(state);const kind=state?.binding?.kind||null;if(kind!==audioBinding){audioBinding=kind;setControls();}}});
 nowPlayingPanel=new NowPlayingPanel(api,{host:$('now-playing'),onUnauthorized:()=>renewSession()});setInterval(pollNowPlaying,1000);
+// Stop does not go through the card. The card only rereads soon after a press, once the worker had time to act.
+document.addEventListener('click',event=>{if(event.target.closest?.('#speakers-stop,#listen-stop'))setTimeout(()=>{nowPlayingPanel.due();pollNowPlaying();},1000);});
 const nativeTune=make('p','card','This server runs in native mode. Its output controls are in Advanced.');nativeTune.dataset.legacy='';$('stage-tune').append(nativeTune);
 chatPanel=new ChatPanel(api,{host:chatHost,onUnauthorized:()=>renewSession()});
 $('stage-advanced').append($('connect'));const reportHost=make('section');$('stage-calibration').append(reportHost,fileOnly);reportPanel=new ReportPanel({host:reportHost});
@@ -333,7 +335,7 @@ renderCandidateForm();
 function viewerNote(message){const note=make('div','viewer-note'),unlock=make('button','','Unlock for changes');unlock.type='button';unlock.onclick=showUnlock;note.append(make('p','',message),unlock);return note;}
 for(const stage of ['setup','tune','improve','check','calibration','verify','advanced','connect'])
   $('stage-'+stage).prepend(viewerNote(stage==='setup'?VIEWER_NOTE+' Connecting Music Assistant works without unlocking.':VIEWER_NOTE));
-$('now-playing').after(viewerNote('The current track is shown after unlocking. '+VIEWER_NOTE));
+$('now-playing').after(viewerNote('The current track and its controls are shown after unlocking. '+VIEWER_NOTE));
 operatorOnly($('session-form').closest('details'),$('measurement-import'),$('plan-preparation'),importCTA,$('profile-edit'),$('peq-form'),profileImport,candidateHost,$('job-request-details'),$('journey-cancel-job'));
 function adopt(opened){access=sessionAccess(opened);authenticated=true;$('login-panel').hidden=true;setControls();}
 // One renewal at a time. On the home network this opens a view-only session; elsewhere it locks.
