@@ -154,6 +154,29 @@ class BudgetTests(unittest.TestCase):
                 self.now += 1
                 self.run_once()
 
+    def test_agent_ask_recovers_one_hour_after_corrupt_usage(self):
+        self.run_once()
+        before = self.sessions()
+        self.usage.write_bytes(b'{')
+        for self.now in (START, START + 1800, START + 3599):  # a refusal does not extend the block
+            error = self.ask_refused('agent_budget_exhausted')
+            self.assertIn('unreadable', error.message)
+            self.assertIn('2023-11-14 23:13:20 UTC', error.message)
+            self.assertEqual((error.details, self.sessions()), ({}, before))
+            self.assertEqual(json.loads(self.usage.read_text()), {'runs': [], 'blocked_until': START + 3600})
+        self.now = START + 3600
+        self.assertEqual(self.bridge().do_agent_ask('Hi')['reply'], 'Done.')
+        self.assertEqual(len(self.sessions()), len(before) + 1)
+
+    def test_agent_ask_without_a_budget_in_status(self):
+        execute = self.store.execute
+
+        def older(operation, *args):  # a dashboard from before budgets
+            result = execute(operation, *args)
+            return {k: v for k, v in result.items() if k != 'budget'} if operation == 'agent.status' else result
+        self.store.execute = older
+        self.assertEqual(self.bridge().do_agent_ask('Hi')['reply'], 'Done.')
+
     def test_unsafe_usage_file_is_not_replaced(self):
         self.run_once()
         self.usage.chmod(0o644)

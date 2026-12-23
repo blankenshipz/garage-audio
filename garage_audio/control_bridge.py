@@ -1190,6 +1190,11 @@ class ControlBridge:
         spent = [entry for entry in budget.values() if entry['remaining'] == 0]
         if not spent:
             return
+        hour, day = budget.get('runs_per_hour') or {}, budget.get('runs_per_day') or {}
+        if hour.get('remaining') == 0 and day.get('remaining') == day.get('limit'):
+            # The hour is used up although no run counts for the day: the usage record was unreadable. Only
+            # ``agent.run`` stores the end of that block; refusing here would move it forward on every call.
+            return
         resets = [entry['resets_at'] for entry in spent if entry['resets_at'] is not None]
         requirements = ['The other tools give the same control directly']
         if resets:  # every used-up limit must reset before a run is accepted
@@ -1215,7 +1220,7 @@ class ControlBridge:
                                   [*status.get('requirements', []), 'The other tools give the same control directly'])
         created_session = session_id is None
         if created_session:
-            self._check_agent_budget(status['budget'])
+            self._check_agent_budget(status.get('budget') or {})
             session = self._run('agent.session.create', {'name': 'Agent request'})
         else:
             session = self._run('agent.session.get', {'id': session_id})
