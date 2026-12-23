@@ -1,4 +1,5 @@
 """Ops MCP configuration: file + env overrides, strict keys, credential files. Synthetic, no network."""
+import copy
 import importlib.util
 import json
 import os
@@ -137,6 +138,74 @@ class ConfigLoading(unittest.TestCase):
         bad.write_text('{not json')
         with self.assertRaises(ConfigError):
             cfg.load_config(str(bad), environ={})
+
+    def refused(self, raw):
+        """Load a file with these exact bytes; it must be refused. Returns the ConfigError."""
+        path = self.dir / 'raw.json'
+        path.write_bytes(raw)
+        with self.assertRaises(ConfigError) as caught:
+            cfg.load_config(str(path), environ={})
+        self.assertEqual(caught.exception.details, {'path': str(path)})
+        self.assertEqual(len(caught.exception.message.splitlines()), 1)
+        return caught.exception
+
+    def test_repeated_keys_are_refused_by_name(self):
+        cases = [
+            (b'{"allow_write": false, "allow_write": true}', 'allow_write'),
+            (b'{"allow_write": false, "allow_write": false}', 'allow_write'),      # even with equal values
+            (b'{"allow_write": false, "allow_\\u0077rite": true}', 'allow_write'),  # compared after unescaping
+            (b'{"server": {"port": 9000, "port": 9001}}', 'port'),
+            (b'{"measurement": {"mic": {"kind": "secret-a", "kind": "secret-b"}}}', 'kind'),
+            (b'{"containers": {"names": [{"x": 1, "x": 2}]}}', 'x'),
+        ]
+        for raw, key in cases:
+            with self.subTest(raw=raw):
+                error = self.refused(raw)
+                self.assertEqual(error.message, f'configuration file repeats the key "{key}"')
+        # A hostile key name cannot break the one-line message.
+        message = self.refused(b'{"a\\n\\ud800' + b'k' * 5000 + b'": 1, "a\\n\\ud800' + b'k' * 5000 + b'": 2}').message
+        self.assertTrue(message.isascii() and len(message) < 200)
+
+    def test_repeated_comments_are_accepted(self):
+        path = self.dir / 'comments.json'
+        path.write_text('{"_comment": "a", "_comment": "b", "_comment_x": 1, "_comment_x": 2, "allow_write": false}')
+        self.assertFalse(cfg.load_config(str(path), environ={}).allow_write)
+
+    def test_malformed_file_bytes_are_config_errors(self):
+        deep = 3000   # parses, but is too deep to copy
+        cases = [
+            (b'{"state_dir": "/tmp/\xff"}', 'UTF-8'),
+            ('{"allow_write": false}'.encode('utf-16'), 'UTF-8'),
+            (b'[' * 100000, 'nested too deeply'),
+            (b'{"limits": ' + b'[' * deep + b']' * deep + b'}', 'nested too deeply'),
+            (b'{"limits": {"max_boost_db": NaN}}', 'NaN or Infinity'),
+            (b'{"limits": {"max_boost_db": Infinity}}', 'NaN or Infinity'),
+            (b'{"limits": {"max_boost_db": -Infinity}}', 'NaN or Infinity'),
+            (b'{"server": {"port": ' + b'9' * 5000 + b'}}', 'not valid JSON'),   # int() digit limit
+            (b'', 'not valid JSON'),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw[:40]):
+                self.assertIn(expected, self.refused(raw).message)
+        with self.assertRaises(ConfigError):
+            cfg.load_config('bad\0path', environ={})
+
+    def test_file_size_cap(self):
+        body = b'{"allow_write": false}'
+        path = self.dir / 'full.json'
+        path.write_bytes(body.ljust(1048576))
+        self.assertFalse(cfg.load_config(str(path), environ={}).allow_write)
+        self.assertIn('larger than 1048576 bytes', self.refused(body.ljust(1048577)).message)
+
+    def test_strict_parsing_does_not_change_valid_configurations(self):
+        plain = {k: v for k, v in json.loads(EXAMPLE.read_text(encoding='utf-8')).items()
+                 if not k.startswith('_comment')}
+        expected = cfg.Config(cfg._merge(cfg.DEFAULT, plain), source=str(EXAMPLE)).public()
+        self.assertEqual(cfg.load_config(str(EXAMPLE), environ={}).public(), expected)
+        defaults = cfg.Config(copy.deepcopy(cfg.DEFAULT)).public()
+        self.assertEqual(cfg.load_config(None, environ={}).public(), defaults)
+        empty = self.write({})
+        self.assertEqual(cfg.load_config(empty, environ={}).public(), {**defaults, 'source': empty})
 
     def test_public_projection_has_no_credentials(self):
         token_file = fakes.write_private(self.dir / 'token', fakes.TOKEN)

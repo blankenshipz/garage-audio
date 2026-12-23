@@ -24,6 +24,7 @@ UNIT_PATTERN = re.compile(r'^[A-Za-z0-9@._:-]{1,128}\.service$')
 CONTAINER_PATTERN = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 LABEL_PATTERN = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 CHANNELS = ('left', 'right', 'sub')
+MAX_CONFIG_BYTES = 1048576
 
 
 def default_state_dir():
@@ -665,6 +666,42 @@ class Config:
         }
 
 
+def _unique_keys(pairs):
+    """json object hook: a repeated key is refused, because the last one would silently win."""
+    value = {}
+    for key, item in pairs:
+        if key in value and not key.startswith('_comment'):
+            # Escaped and shortened: the message stays one printable line whatever the file holds.
+            raise ConfigError(f'configuration file repeats the key {json.dumps(key[:64])}')
+        value[key] = item
+    return value
+
+
+def _refuse_constant(_name):
+    raise ConfigError('configuration file must not contain NaN or Infinity')
+
+
+def _read_config_file(path):
+    """The parsed JSON value of a configuration file. Messages never include file values."""
+    try:
+        with open(path, 'rb') as handle:
+            raw = handle.read(MAX_CONFIG_BYTES + 1)
+    except (OSError, ValueError):  # ValueError: a NUL byte in the path
+        raise ConfigError('configuration file cannot be read', path=str(path)) from None
+    if len(raw) > MAX_CONFIG_BYTES:
+        raise ConfigError(f'configuration file is larger than {MAX_CONFIG_BYTES} bytes', path=str(path))
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        raise ConfigError('configuration file is not UTF-8 text', path=str(path)) from None
+    try:
+        return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_refuse_constant)
+    except ConfigError as error:
+        raise ConfigError(error.message, path=str(path)) from None
+    except ValueError:
+        raise ConfigError('configuration file is not valid JSON', path=str(path)) from None
+
+
 def load_config(path=None, environ=None):
     """Load configuration from ``path`` (or GARAGE_OPS_MCP_CONFIG) and apply env overrides."""
     environ = os.environ if environ is None else environ
@@ -672,16 +709,12 @@ def load_config(path=None, environ=None):
     data = copy.deepcopy(DEFAULT)
     if path:
         try:
-            raw = Path(path).read_text(encoding='utf-8')
-        except OSError:
-            raise ConfigError('configuration file cannot be read', path=str(path)) from None
-        try:
-            value = json.loads(raw)
-        except ValueError:
-            raise ConfigError('configuration file is not valid JSON', path=str(path)) from None
-        if isinstance(value, dict):
-            value = {k: v for k, v in value.items() if not k.startswith('_comment')}
-        data = _merge(data, value)
+            value = _read_config_file(path)
+            if isinstance(value, dict):
+                value = {k: v for k, v in value.items() if not k.startswith('_comment')}
+            data = _merge(data, value)
+        except RecursionError:  # the parser allows deeper nesting than the copy in _merge does
+            raise ConfigError('configuration file is nested too deeply', path=str(path)) from None
     data = _apply_env(data, environ)
     return Config(data, source=path)
 
