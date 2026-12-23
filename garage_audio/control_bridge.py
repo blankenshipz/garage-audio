@@ -27,6 +27,7 @@ from . import audio_config, dsp_model, listening_presets, ma_enrollment, measure
 from .audio_recovery import collect_status
 from .capability_registry import (ACCESS_LEVELS, BOUNDS, BRIDGE, CATEGORIES, CHANNELS, OPERATION, PLAY_CAP_SECONDS,
                                   READ, REGISTRY, CapabilityError)
+from .dsp_snapshots import SnapshotStore
 from .ops_mcp import health, music, recovery
 from .ops_mcp.clients import MAClient
 from .ops_mcp.errors import ConfigError, OpsError
@@ -109,6 +110,8 @@ class ControlBridge:
         self.audit_path = None if audit_path is None else Path(audit_path)
         self.opener, self.sound_cards = opener, sound_cards
         self.dsp_lock, self.audit_lock = threading.Lock(), threading.Lock()
+        self.snapshots = None if audit_path is None else SnapshotStore(
+            self.audit_path.with_name('dsp-snapshots.json'), clock)
 
     # ---- entry point -------------------------------------------------------------------
     def call(self, name, arguments=None):
@@ -369,12 +372,16 @@ class ControlBridge:
             spec = mutate(spec, state.get('protection')) or spec  # edits in place, or returns a new one
             return self._apply(state, spec)
 
-    def _apply(self, state, spec):
+    @staticmethod
+    def _allowed(spec):
         try:
-            spec = audio_config.validate_spec(spec, audio_config.MAX_CHANNELS)
+            return audio_config.validate_spec(spec, audio_config.MAX_CHANNELS)
         except ValueError as error:
             raise CapabilityError('outside_safe_limits', f'The resulting configuration is not allowed: {error}',
                                   ['Keep every value inside the limits in system_capabilities']) from None
+
+    def _apply(self, state, spec):
+        spec = self._allowed(spec)
         if self._bare(spec) == self._bare(state['configuration']):
             return {'changed': False, 'revision': state['revision'], 'diff': {}}
         proposal = self._run('audio.config.propose', {'configuration': spec})
@@ -415,6 +422,40 @@ class ControlBridge:
                 else:
                     spec['sub_alignment'] = value
         return self._change(mutate)
+
+    def do_audio_speaker_align_set(self, speakers):
+        effective = {}
+
+        def mutate(spec, protection):
+            current = dsp_model.alignment_of(spec)
+            unrouted = [name for name in speakers if not dsp_model.speakers(spec, name)]
+            if unrouted:
+                raise CapabilityError('channel_not_routed', 'The active layout drives no such speaker: '
+                                      + ', '.join(unrouted), ['Use left, right, sub or a routed role'],
+                                      routed=list(current))
+            wanted = {}
+            for field, pick in (('delay_ms', min), ('trim_db', max)):
+                values = {role: value[field] for role, value in current.items()}
+                given = set()
+                for name, change in speakers.items():
+                    if field not in change:
+                        continue
+                    roles = dsp_model.speakers(spec, name)
+                    if given & set(roles):
+                        raise CapabilityError('invalid_arguments', f'{name}: this speaker is given two {field} values',
+                                              ['Name each speaker once, by channel or by role'])
+                    given.update(roles)
+                    # Speakers of one channel move together: a difference between them is kept.
+                    reference = pick(current[role][field] for role in roles)
+                    values.update({role: change[field] + current[role][field] - reference for role in roles})
+                wanted[field] = values
+            # Every routed speaker has a value here, so the conversion shifts no other speaker.
+            result = dsp_model.alignment_to_worker_spec(wanted['delay_ms'], wanted['trim_db'], spec, protection)
+            spec = self._convert(result, 'outside_safe_limits', 'The resulting configuration is not allowed: ',
+                                 'Keep every value inside the limits in system_capabilities')
+            effective.update(notes=result['notes'], alignment=dsp_model.alignment_of(spec))
+            return spec
+        return {**self._change(mutate), **effective}
 
     def do_audio_crossover_set(self, frequency_hz=None, **corners):
         if frequency_hz is not None and corners:
@@ -506,6 +547,60 @@ class ControlBridge:
                 raise CapabilityError('nothing_to_compare', 'There is no earlier configuration to compare with',
                                       ['Make one DSP change first'])
             return {**self._apply(state, other), 'loudness_matched': False}
+
+    # ---- snapshots ---------------------------------------------------------------------
+    def _snapshots(self):
+        if self.snapshots is None:
+            raise CapabilityError('snapshots_unavailable', 'DSP snapshots are not available here',
+                                  ['Use the dashboard, which keeps them in its state directory'])
+        return self.snapshots
+
+    @staticmethod
+    def _snapshot_summary(record):
+        return {**{k: record[k] for k in ('id', 'name', 'note', 'created', 'revision')},
+                'layout': record['configuration'].get('layout')}
+
+    @staticmethod
+    def _fixed(spec):
+        """What a snapshot may never change, in the same terms for both configuration forms."""
+        crossover = spec.get('crossover', {})
+        return {'layout': audio_config.LAYOUT_ALIASES.get(spec['layout'], spec['layout']),
+                'outputs': audio_config.output_roles(spec),
+                'polarity': {role: value.get('invert', False) for role, value in dsp_model.alignment_of(spec).items()},
+                'tweeter_highpass': ((crossover['tweeter_highpass_hz'], crossover.get('type', 'LR4'))
+                                     if 'tweeter_highpass_hz' in crossover else None)}
+
+    def do_dsp_snapshot_list(self):
+        records = self._snapshots().list()
+        state, error = self._try(self._dsp_state)
+        active = None if state is None else self._bare(state['configuration'])
+        return {'snapshots': [{**self._snapshot_summary(r), 'matches_active':
+                               None if active is None else self._bare(r['configuration']) == active} for r in records],
+                'active_error': error}
+
+    def do_dsp_snapshot_save(self, name, note=''):
+        store = self._snapshots()
+        with self.dsp_lock:
+            state = self._dsp_state()
+            record = store.save(name, self._editable(state), state['revision'], note)
+        return {'saved': True, **self._snapshot_summary(record)}
+
+    def do_dsp_snapshot_restore(self, id):
+        record = self._snapshots().get(id)
+
+        def mutate(spec, _protection):
+            stored = self._allowed(record['configuration'])
+            before, after = self._fixed(spec), self._fixed(stored)
+            differs = [key for key in before if before[key] != after[key]]
+            if differs:
+                raise CapabilityError('snapshot_not_compatible', 'This snapshot was saved with another '
+                                      + ', '.join(d.replace('_', ' ') for d in differs) + '; a restore never changes that',
+                                      ['Restore a snapshot of the present speaker setup'], differs=differs)
+            return stored
+        return {'physically_verified': False, **self._change(mutate), 'snapshot': self._snapshot_summary(record)}
+
+    def do_dsp_snapshot_delete(self, id):
+        return {'deleted': True, **self._snapshot_summary(self._snapshots().delete(id))}
 
     # ---- presets -----------------------------------------------------------------------
     @staticmethod

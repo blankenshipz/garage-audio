@@ -14,7 +14,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 
-from .audio_config import ALIGNMENT_LIMITS, CROSSOVER_LIMITS, EQ_LIMITS, SPEC
+from .audio_config import ALIGNMENT_LIMITS, CROSSOVER_LIMITS, EQ_LIMITS, LAYOUTS, SPEC
 from .audio_container import MAX_PLAY
 from .audio_tuning import MEASUREMENT_HARD_CAP_DBFS, MEASUREMENT_MIN_DBFS
 from .ops_mcp.errors import OpsError
@@ -28,6 +28,8 @@ BOUNDS = {
     'volume': (0, 100),
     # The worker graph is cut-only, so the sub cannot be trimmed above 0 dB.
     'sub_trim_db': (max(-12, ALIGNMENT_LIMITS['trim_db'][0]), ALIGNMENT_LIMITS['trim_db'][1]),
+    'speaker_trim_db': ALIGNMENT_LIMITS['trim_db'],
+    'speaker_delay_ms': ALIGNMENT_LIMITS['delay_ms'],
     'crossover_hz': (_CROSSOVER['minimum'], _CROSSOVER['maximum']),
     'mains_highpass_hz': CROSSOVER_LIMITS['mains_highpass_hz'],
     'sub_lowpass_hz': CROSSOVER_LIMITS['sub_lowpass_hz'],
@@ -225,6 +227,8 @@ CHANNELS = ('left', 'right', 'sub')
 MEDIA_URI = _text(2048, description='Media URI from playback_search or playback_browse, or an HTTP(S) stream URL.')
 EQ_FILTERS = {'type': 'array', 'maxItems': EQ_LIMITS['max_filters'], 'items': obj({
     'freq': _number('eq_freq_hz'), 'q': _number('eq_q'), 'gain': _number('eq_gain_db')}, ('freq', 'q', 'gain'))}
+# Channel names, then every speaker role of every layout. Which of them exist depends on the active layout.
+SPEAKERS = tuple(dict.fromkeys((*CHANNELS, *(role for roles in LAYOUTS.values() for role in roles))))
 ANNOTATIONS = {'type': 'array', 'maxItems': 32, 'items': obj({
     'id': ID, 'kind': {'type': 'string', 'enum': ['speaker', 'listening-area', 'fit', 'verify']},
     'label': _text(80), 'x': _range(0, 1), 'y': _range(0, 1), 'mic_height_m': _range(.1, 3),
@@ -326,6 +330,16 @@ def _build():
              'move together.',
              obj({'trim_db': _number('sub_trim_db')}, ('trim_db',)),
              safety=f"{_span('sub_trim_db', 'dB')}, cut-only. {APPLY_NOTE}"),
+        live(TUNE, 'audio_speaker_align_set', 'Set the delay and/or level trim of single speakers, for example '
+             '{"speakers": {"left": {"delay_ms": 0.4}}}. Values are absolute; everything not given stays as it is. '
+             'Name a channel (left, right, sub) or one speaker role of the active layout from dsp_status. A channel '
+             'that drives several speakers (two subwoofers, a bi-amp side) moves them together and keeps the '
+             'differences between them: the least delayed or loudest one gets the value.',
+             obj({'speakers': obj({name: obj({'delay_ms': _number('speaker_delay_ms'),
+                                              'trim_db': _number('speaker_trim_db')}, minProperties=1)
+                                   for name in SPEAKERS}, minProperties=1)}, ('speakers',)),
+             safety=f"Cut-only trim {_span('speaker_trim_db', 'dB')}, delay {_span('speaker_delay_ms', 'ms')}. Polarity, "
+             f'outputs, layout and a bi-amp tweeter high-pass are never changed. {APPLY_NOTE}'),
         live(TUNE, 'audio_crossover_set', 'Set the crossover between main speakers and subwoofer. Give '
              'frequency_hz for one shared corner, or mains_highpass_hz and/or sub_lowpass_hz for a split crossover.',
              obj({'frequency_hz': _number('crossover_hz'), 'mains_highpass_hz': _number('mains_highpass_hz'),
@@ -358,6 +372,17 @@ def _build():
              obj({c: EQ_FILTERS for c in CHANNELS}, minProperties=1), safety=EQ_NOTE + APPLY_NOTE),
         live(TUNE, 'dsp_revert', 'Undo the last DSP change and return to the configuration before it (one step).',
              safety='Stops current playback; the earlier configuration loads at the next Play.'),
+        live(READ, 'dsp_snapshot_list', 'The saved DSP snapshots: id, name, note, time, layout and whether each one '
+             'matches the active configuration.'),
+        live(CONTROL, 'dsp_snapshot_save', 'Save the active DSP configuration under a name, to return to it later '
+             'with dsp_snapshot_restore. Changes no sound. A name that exists is refused.',
+             obj({'name': _text(60), 'note': _text(200, 0)}, ('name',))),
+        live(TUNE, 'dsp_snapshot_restore', 'Make a saved DSP snapshot the active configuration again, however many '
+             'changes ago it was saved.', obj({'id': ID}, ('id',)),
+             safety='Refused when it would change the layout, outputs, polarity or a bi-amp tweeter high-pass. '
+             + EQ_NOTE + APPLY_NOTE),
+        live(CONTROL, 'dsp_snapshot_delete', 'Delete one saved DSP snapshot for good. Changes no sound.',
+             obj({'id': ID}, ('id',))),
         # ---- rooms and listening profiles ----
         room_op(READ, 'room_list', 'rooms.list', 'List rooms, including archived ones.'),
         room_op(READ, 'room_get', 'rooms.get', 'Read one room with its map and version.', session, ('room_read',)),
