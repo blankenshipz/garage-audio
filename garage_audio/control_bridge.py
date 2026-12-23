@@ -27,7 +27,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from . import (audio_config, control_schema, dsp_model, listening_presets, listening_scenes, ma_enrollment,
-               measurement_stimulus, private_records, smart_diagnostics)
+               measurement_stimulus, playback_schedules, private_records, smart_diagnostics)
 from .audio_recovery import collect_status
 from .capability_registry import (ACCESS_LEVELS, BOUNDS, BRIDGE, CATEGORIES, CHANNELS, OPERATION, PLAY_CAP_SECONDS,
                                   READ, REGISTRY, CapabilityError)
@@ -339,17 +339,133 @@ class _Scenes:
                 'active': self._scene_active(found['active'], found['configuration'])}
 
 
-class ControlBridge(_Diagnostics, _Scenes):
+class _Schedules:
+    """The handlers of ``control_schema.SCHEDULE_TOOLS``; the decisions are made in ``playback_schedules``.
+
+    Every action goes through ``call``, so it has the checks and the audit line of the tool that does it.
+    """
+
+    def _schedule_store(self):
+        if self.schedules is None:
+            raise CapabilityError('schedules_unavailable', 'Quiet hours and the stored sleep timer are not available here',
+                                  ['Use the dashboard, which keeps them in its state directory'])
+        return self.schedules
+
+    def do_schedule_list(self):
+        data, error = self._try(lambda: self._schedule_store().read())
+        data = data or playback_schedules.EMPTY
+        return {'rules': list(data['rules']), 'timezone': self.timezone or 'host_local', 'schedules_error': error,
+                'sleep_timer': playback_schedules.public_timer(data['sleep_timer'], self.clock())}
+
+    def do_schedule_save(self, **fields):
+        rule, store = playback_schedules.create_rule(**fields), self._schedule_store()
+        scene, notes = rule['scene_id'], []
+        if scene is not None:
+            custom = () if scene in listening_scenes.BUILTIN_IDS else self._scene_store().read()['scenes']
+            listening_scenes.find(scene, custom)
+            if rule['action'] == 'stop_playback':
+                notes.append('the scene is not used: this rule stops playback')
+        elif rule['max_volume_pct'] is None and rule['action'] == 'cap_and_scene':
+            notes.append('the rule has no effect: it has no max_volume_pct, no scene_id and does not stop playback')
+        return {'saved': True, 'created': store.save(rule), 'rule': rule, 'notes': notes}
+
+    def do_schedule_delete(self, id):
+        return {'deleted': True, 'rule': self._schedule_store().delete(id)}
+
+    def do_sleep_timer_set(self, **fields):
+        timer = playback_schedules.create_timer(self.clock(), **fields)
+        previous = self._schedule_store().set_timer(timer)
+        return {'replaced': previous is not None,
+                'sleep_timer': playback_schedules.public_timer(timer, timer['started_at'])}
+
+    def do_sleep_timer_cancel(self):
+        removed = playback_schedules.public_timer(self._schedule_store().set_timer(None), self.clock())
+        return {'was_active': removed is not None and removed['active'], 'removed': removed}
+
+    def _schedule_silent(self, action):
+        """Why there is nothing to stop or pause, or None. If that is not certain, the action goes ahead."""
+        status = self.do_playback_status()
+        ma, quiet = status['music_assistant'], ('off',) if action == 'stop' else ('off', 'paused')
+        player = not ma['configured'] or (ma['player'] or {}).get('state') in ('idle', *quiet)
+        silent = player and (status['worker'] or {}).get('state') in quiet
+        return 'nothing is playing' if silent else None
+
+    def _schedule_volume(self, ceiling):
+        level = self.do_audio_volume_get()['level']
+        if level is None:
+            raise CapabilityError('volume_unknown', 'The player does not report its volume', ['Read playback_status'])
+        return f'the volume is {level} %, not above {ceiling} %' if level <= ceiling else None
+
+    def _schedule_scene(self, scene, notes):
+        preview = self.do_scene_preview(scene)
+        blocked = preview['blocked_by']
+        if blocked:
+            raise CapabilityError(blocked['code'], blocked['message'], blocked['requirements'],
+                                  **blocked.get('details', {}))
+        if preview['would_change']:
+            notes.append('the scene changes the sound configuration: that stops current playback and takes effect at '
+                         'the next Play')
+        elif preview['before']['scene'] == scene:
+            return 'the scene is already active'
+        return None
+
+    def _schedule_act(self, action, sources, check, tool, arguments, apply):
+        """One entry of ``actions``. ``check`` returns why nothing has to be done, or None."""
+        reason, error = self._try(check)
+        status = 'unchanged' if reason else 'planned'
+        if apply and error is None and reason is None:
+            status, error = 'done', self.call(tool, arguments)['error']
+        if error is not None:
+            status, reason = 'skipped', error['message']
+        return {'action': action, 'status': status, 'sources': sources, 'reason': reason, 'error': error}
+
+    def do_schedule_evaluate(self, now=None, apply=False, timezone=None):
+        zone = timezone or self.timezone
+        moment = playback_schedules.local_time(self.clock() if now is None else now, zone)
+        with self.schedule_lock:  # two callers at once must not carry out the same outcome twice
+            return self._schedule_evaluate(self._schedule_store().read(), moment, zone, apply)
+
+    def _schedule_evaluate(self, data, moment, zone, apply):
+        found, actions, notes, cleared = playback_schedules.evaluate(data, moment), [], [], False
+        playback, scene, ceiling = found['playback_action'], found['scene_id'], found['volume_ceiling_pct']
+        if found['scenes_not_used']:
+            notes.append('several active rules have a scene; not used: ' + ', '.join(found['scenes_not_used']))
+        if playback is not None:  # silence first, whatever happens to the rest
+            actions.append(self._schedule_act('playback_' + playback, found['playback_sources'],
+                                              lambda: self._schedule_silent(playback), 'playback_' + playback, {}, apply))
+            if apply and data['sleep_timer'] and found['sleep_timer']['expired'] and actions[0]['status'] != 'skipped':
+                # A timer that could not act stays, so that the next call tries again.
+                _, error = self._try(self.schedules.finish_timer, data['sleep_timer'])
+                cleared = error is None
+                if error is not None:
+                    notes.append('the expired sleep timer could not be removed and will act again: ' + error['message'])
+        if ceiling is not None:
+            actions.append(self._schedule_act('volume_cap', found['volume_sources'], lambda: self._schedule_volume(ceiling),
+                                              'audio_volume_set', {'level': ceiling}, apply))
+        if scene is not None and playback == 'stop':
+            actions.append({'action': 'scene_apply', 'status': 'skipped', 'sources': found['scene_sources'],
+                            'reason': 'a stop wins over a scene', 'error': None})
+        elif scene is not None:  # it also lowers the volume to its own ceiling, and never raises it
+            actions.append(self._schedule_act('scene_apply', found['scene_sources'],
+                                              lambda: self._schedule_scene(scene, notes), 'scene_apply', {'id': scene}, apply))
+        return {'evaluated_at': moment.isoformat(), 'timezone': zone or 'host_local', 'applied': apply,
+                **{k: found[k] for k in ('active_rules', 'sleep_timer', 'volume_ceiling_pct', 'scene_id',
+                                         'playback_action')},
+                'sleep_timer_cleared': cleared, 'actions': actions, 'notes': notes, 'playback_started': False}
+
+
+class ControlBridge(_Diagnostics, _Scenes, _Schedules):
     """``call(name, arguments)`` runs one tool and always returns an ``{ok, result, error}`` envelope.
 
     ``execute``: ``Application.execute`` (or a stand-in): the only route to the device worker.
     ``host``: an ``ops_mcp.context.Context`` where this runs on the audio host; without it the
     host-only tools answer with a structured ``host_service_required``.
+    ``timezone``: the IANA time zone of the quiet-hours rules; None is the zone of this host.
     """
 
     def __init__(self, execute, *, environ=None, audit_path=None, host=None, registry=REGISTRY, opener=None,
                  clock=time.time, sound_cards=Path('/proc/asound/cards'), timer_factory=threading.Timer,
-                 monotonic=time.monotonic):
+                 monotonic=time.monotonic, timezone=None):
         self.execute, self.host, self.clock = execute, host, clock
         self.registry = control_schema.extend(registry)  # a copy; the shared REGISTRY is not changed
         self.monotonic = monotonic
@@ -362,6 +478,9 @@ class ControlBridge(_Diagnostics, _Scenes):
         self.scenes = None if audit_path is None else listening_scenes.SceneStore(
             self.audit_path.with_name('listening-scenes.json'))
         self.scene_lock = threading.Lock()
+        self.schedules = None if audit_path is None else playback_schedules.ScheduleStore(
+            self.audit_path.with_name('playback-schedules.json'))
+        self.schedule_lock, self.timezone = threading.Lock(), timezone
         # The sleep timer: one (timer, minutes, monotonic end) at most, and how the last one ended.
         # Reentrant, so that a timer that fires inside its own start() cannot deadlock.
         self.timer_factory, self.sleep_lock = timer_factory, threading.RLock()

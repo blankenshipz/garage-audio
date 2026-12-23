@@ -36,6 +36,7 @@ How to read the classes:
 | [guides/measure-improve-verify.md](guides/measure-improve-verify.md) | The intended measurement and correction workflow, with its limits |
 | [agent-tools.md](agent-tools.md) | The shared agent tools: limits, listening presets and A/B compare, speaker alignment, snapshots, other rooms, sleep timer, activity log, speaker layouts |
 | [listening-scenes.md](listening-scenes.md) | Listening scenes: the built-in ones, your own, preview, one-call revert, and the limits |
+| [playback-schedules.md](playback-schedules.md) | Quiet hours and the stored sleep timer: rules, the six tools, what applies when, and the limits |
 | [smart-diagnostics.md](smart-diagnostics.md) | Finding the cause of "no sound" in one call, and the fixes that may run by themselves |
 | [guided-room-tuning.md](guided-room-tuning.md) | Guided room tuning: a session that can be resumed, from measurement to a saved cut-only correction, for people and agents |
 | [guides/mcp.md](guides/mcp.md) | The canonical MCP server and its endpoints, client entries, tokens, every tool, and the two special-case servers |

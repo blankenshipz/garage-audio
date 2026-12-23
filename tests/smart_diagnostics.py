@@ -217,7 +217,8 @@ class Remediation(Case):
 
 class Schema(unittest.TestCase):
     def test_extend_copies(self):
-        before, names = REGISTRY.fingerprint(), [t.name for t in (*control_schema.DIAGNOSTIC_TOOLS, *control_schema.SCENE_TOOLS)]
+        before, names = REGISTRY.fingerprint(), [t.name for t in (
+            *control_schema.DIAGNOSTIC_TOOLS, *control_schema.SCENE_TOOLS, *control_schema.SCHEDULE_TOOLS)]
         self.assertEqual(EXTENDED.names(), [n for n in REGISTRY.names() if n not in names] + names)
         self.assertEqual(REGISTRY.fingerprint(), before)
         self.assertEqual(control_schema.extend(EXTENDED).names(), EXTENDED.names())
@@ -352,7 +353,7 @@ class Bridge(shared.MusicAssistant):
         self.assertEqual(names, EXTENDED.names())
         self.assertEqual(self.ok(self.live, 'audio_volume_get')['level'], 20)
         custom = self.bridge(registry=CapabilityRegistry([REGISTRY.get('audio_volume_get')]))
-        self.assertEqual(len(custom.registry), 3 + len(control_schema.SCENE_TOOLS))
+        self.assertEqual(len(custom.registry), 3 + len(control_schema.SCENE_TOOLS) + len(control_schema.SCHEDULE_TOOLS))
         self.assertEqual(self.bridge(registry=EXTENDED).registry.names(), EXTENDED.names())
 
 
