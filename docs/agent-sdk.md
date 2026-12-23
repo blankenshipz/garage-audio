@@ -95,13 +95,14 @@ client calls directly are not limited.
 
 Every tool result passes two steps before it is saved in the conversation or sent to the provider.
 
-- **Credentials** become `[redacted]`: provider keys (`sk-...`), `Bearer ...`, JSON web tokens, and the
-  values of keys whose name ends in token, secret, password, api_key or authorization. Ids, player ids
-  and IP addresses stay, because the tools need them back. This matches known shapes only, so another
+- **Credentials** become `[redacted]`: provider keys (`sk-...`), `Bearer ...`, JSON web tokens, the
+  password in a URL such as `http://user:password@host/`, and the values of keys whose name ends in
+  token, secret, password, api_key or authorization. Ids, player ids and IP addresses stay, because the tools need them back. This matches known shapes only, so another
   kind of secret is not found, and ordinary text such as `Secret: Name` loses a word. Your own messages
-  and results saved by an earlier version are not changed.
+  and results saved by an earlier version are not changed. A result that cannot be checked, for example
+  because it is nested too deeply, is withheld and the model receives `service_unavailable`.
 - **Outside text** (titles, player and room names, notes, imported data, log lines) loses control and
-  invisible characters, and the result carries a fixed `untrusted_text` note. The tools concerned are
+  invisible characters (also the joiners in some emoji and scripts), and the result carries a fixed `untrusted_text` note. The tools concerned are
   listed in `UNTRUSTED_TOOLS` in `garage_audio/agent_guard.py`.
 
 The note and the prompt only inform the model. Text in a result cannot add a tool, change a bound or

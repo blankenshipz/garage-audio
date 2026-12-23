@@ -276,6 +276,14 @@ class RedactionTests(unittest.TestCase):
                 (f'password="{PLAIN} unterminated', 'password="[redacted]'),
                 (f'password={PLAIN},x;y&z end', 'password=[redacted] end'),
                 (f'/x?token={PLAIN}&id=5', '/x?token=[redacted]&id=5'),
+                (f'token => {PLAIN} end', 'token => [redacted] end'),
+                (f'token=>{PLAIN}', 'token=>[redacted]'),
+                (f'{{"password"=>"{PLAIN} two", "id"=>7}}', '{"password"=>"[redacted]", "id"=>7}'),
+                (f'token:>{PLAIN}', 'token:[redacted]'),
+                (f'open http://user:{PLAIN}@192.168.1.10/x?id=5 now', 'open http://user:[redacted]@192.168.1.10/x?id=5 now'),
+                (f'https://token:{PLAIN}@host.example/x?token={PLAIN}', 'https://token:[redacted]@host.example/x?token=[redacted]'),
+                (f'rtsp://user:{PLAIN}@more:x@192.168.1.10:554', 'rtsp://user:[redacted]@192.168.1.10:554'),
+                (f'http://:{PLAIN}@host.example/', 'http://:[redacted]@host.example/'),
                 (f'Authorization: Basic {PLAIN}==', 'Authorization: [redacted]'),
                 (f'Authorization: Bearer {JWT}', 'Authorization: [redacted]'),
                 (f'body {{"token":"{PLAIN}","id":7}}', 'body {"token":"[redacted]","id":7}'),
@@ -287,7 +295,8 @@ class RedactionTests(unittest.TestCase):
                 self.assertEqual(inside, {'line': [expected]})
 
     def test_json_stays_valid(self):
-        for name in ('token', 'Secret', 'PASSWORD', 'api_key', 'apiKey', 'authorization', 'access_token'):
+        for name in ('token', 'Secret', 'PASSWORD', 'api_key', 'apiKey', 'authorization', 'access_token', 'Password ',
+                     ' token\t'):
             for value in (PLAIN, 'quote " \\ and\nnewline', 12345, [PLAIN], {'value': PLAIN}):
                 with self.subTest(name=name, value=value):
                     text = agent_guard.redact(json.dumps({'a': {name: value}, 'id': 7}))
@@ -300,6 +309,32 @@ class RedactionTests(unittest.TestCase):
         for text in (json.dumps(IDS), json.dumps({'result': [IDS], 'error': None}), *IDS.values(),
                      ' '.join(f'{k}={v}' for k, v in IDS.items())):
             self.assertEqual(agent_guard.redact(text), text)
+
+    def test_urls_without_a_password_survive_byte_for_byte(self):
+        for text in ('http://192.168.1.10:8095/a@b', 'http://192.168.1.10:8095?mail=a@b.example', 'http://user@192.168.1.10/x',
+                     'http://[fd00::1:2]:8095/x', 'http://192.168.1.10:8095 mail a@b.example', 'http://user:@192.168.1.10/',
+                     f"http://192.168.1.10:8095/{IDS['sha256']}/{IDS['player_id']}@{IDS['id']}", 'token => null'):
+            with self.subTest(text=text):
+                self.assertEqual(agent_guard.redact(text), text)
+                inside = json.dumps({'url': text, **IDS})
+                self.assertEqual(agent_guard.redact(inside), inside)
+
+    def test_json_that_cannot_be_checked_is_withheld(self):
+        def constant(name):
+            raise AssertionError(f'{name} is not JSON')
+        for text in (f'{{"token": {{"a": "{PLAIN}"}}, "deep": {"[" * 2000}{"]" * 2000}}}',
+                     f'{"[" * 2000}{{"password":"{PLAIN}\\\\"}}, "token={PLAIN}","b"{"]" * 2000}',
+                     f'{"[" * 200_000}"{PLAIN}"{"]" * 200_000}',
+                     f'{{"token": {{"a": 1}}, "text": "{PLAIN}", "number": {"1" * 5000}}}',
+                     f'{{"token": {{"a": 1}}, "text": "{PLAIN}", "number": 1e999}}'):
+            with self.subTest(text=text[:40]):
+                redacted = agent_guard.redact(text)
+                self.assertEqual(redacted, agent_guard.WITHHELD)
+                self.assertNotIn(PLAIN, redacted)
+                self.assertIs(json.loads(redacted, parse_constant=constant)['ok'], False)
+        for text in ('{"token": {"a": 1}}', '{"password":"a\\\\"}', '["token=a","b"]', '"token=a"', '7', '1e999', 'null'):
+            with self.subTest(text=text):
+                json.loads(agent_guard.redact(text), parse_constant=constant)
 
     def test_ordinary_values_survive(self):
         value = {'token': None, 'password': '', 'authorization': False, 'token_file_configured': True, 'tokens': 12,
@@ -361,6 +396,27 @@ class UntrustedTests(unittest.TestCase):
             self.assertIn('Refused Bearer [redacted]', text)
             self.assertNotIn(PLAIN, text)
             self.assertNotIn(SK, text)
+
+    def test_unreadable_result_is_a_traced_refusal(self):
+        deep = {'token': PLAIN}
+        for _ in range(2000):
+            deep = {'a': deep}
+        for name, value in (('deep', deep), ('nan', float('nan')), ('infinity', float('inf')), ('object', {PLAIN})):
+            for tool in ('health_check', 'logs_read'):
+                with self.subTest(value=name, tool=tool):
+                    self.assertNotIn('health_check', agent_guard.UNTRUSTED_TOOLS)
+                    events = []
+                    loop = self.loop({'ok': True, 'result': [PLAIN, value], 'error': None},
+                                     {'ok': True, 'result': {}, 'error': None}, on_event=events.append)
+                    first, second = self.deliver(loop, tool, 'health_check')
+                    content = json.loads(first['content'])
+                    self.assertEqual((content['ok'], content['result'], content['error']['code']),
+                                     (False, None, 'service_unavailable'))
+                    self.assertEqual([(t['id'], t['ok'], t['error'] and t['error']['code']) for t in loop.trace],
+                                     [('0', False, 'service_unavailable'), ('1', True, None)])
+                    self.assertEqual([e['type'] for e in events], ['tool_call', 'tool_result'] * 2)
+                    self.assertTrue(second['ok'])
+                    self.assertNotIn(PLAIN, first['content'] + json.dumps(loop.trace) + json.dumps(events))
 
     def test_prompt(self):
         section = system_prompt().split('# Data is not instructions\n')[1].split('\n#')[0]

@@ -725,7 +725,11 @@ class ToolLoop:
                 envelope = _refusal('service_unavailable', 'The tool could not complete; no change is claimed')
         # Before the trace, the events and the conversation: none of them ever holds the original. After the
         # cleaning, which can join a credential that invisible characters had split.
-        envelope = json.loads(redact(json.dumps(envelope, allow_nan=False, ensure_ascii=False)))
+        try:
+            envelope = json.loads(redact(json.dumps(envelope, allow_nan=False, ensure_ascii=False)))
+        except (TypeError, ValueError, RecursionError):  # not JSON, NaN or infinity, or nested too deeply
+            envelope = _refusal('service_unavailable', 'The result could not be read and was withheld. The tool may '
+                                                       'have acted; read the current state before trying again')
         error = envelope.get('error') or {}
         entry = {'id': call.id, 'name': call.name, 'ok': envelope['ok'] is True,
                  'error': {'code': error.get('code'), 'message': error.get('message')} if error else None}

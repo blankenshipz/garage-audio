@@ -37,16 +37,19 @@ REDACTED = '[redacted]'
 _SECRET_NAME = r'(?:token|secret|password|api[ _-]?key|authorization)'
 # The end of a key decides: access_token and GARAGE_AGENT_API_KEY match, token_file does not.
 _SECRET_KEY = re.compile(_SECRET_NAME + r'\Z', re.IGNORECASE)
-# key=value, key: value and "key": "value" inside text, also with the quotes escaped once more.
+# key=value, key: value, key => value and "key": "value" inside text, also with the quotes escaped once more.
 _SECRET_PAIR = re.compile(
-    rf'(?P<key>{_SECRET_NAME}' r'''(?:\\*["'])?[ \t]*[:=][ \t]*)'''
+    rf'(?P<key>{_SECRET_NAME}' r'''(?:\\*["'])?[ \t]*(?:=>|:|=(?!>))[ \t]*)'''
     r'(?!(?:true|false|null|none)(?:[\s,;}\])]|\Z))'
+    r'(?!\[redacted\]@)'  # a URL password that _URL_PASSWORD replaced; the host after it stays
     # quoted: to the matching quote, or to the end of the line when there is none
     r'''(?:(?P<open>(?P<escape>\\*)(?P<quote>["']))(?:[^\n]*?(?<!\\)(?P<close>(?P=escape)(?P=quote))|[^\n]*)'''
     # bare: one word after an optional scheme; a separator ends it only when another key follows
     r'|(?:(?:bearer|basic|digest|token|negotiate)[ \t]+)?'
     r'''(?:[^\s,;&]|[,;&](?!\s*\\*["']?[\w.-]+\\*["']?\s*[:=]))+)''', re.IGNORECASE)
 _BEARER = re.compile(r'''\b(bearer(?:\s+|%20))[^\s"',;\\]{8,}''', re.IGNORECASE)
+# scheme://user:password@host. Without an @ before the path, the text after the colon is a port.
+_URL_PASSWORD = re.compile(r'(://[^\s/?#:@"<>\\]*:)[^\s/?#"<>\\]+(?=@)')
 _PROVIDER_KEY = re.compile(r'(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}')
 # Tried once per run of characters, with a short prefix such as jwt_, so hostile text cannot make it slow.
 _JWT = re.compile(r'(?<![A-Za-z0-9_-])((?:[A-Za-z0-9]{0,32}[_-]){0,3})eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*')
@@ -177,9 +180,17 @@ class Budget:
 
 
 # ---- tool results --------------------------------------------------------------------------
+# Stands in for JSON that could not be checked: a valid tool envelope with none of the original in it.
+WITHHELD = json.dumps({'ok': False, 'result': None, 'error': {
+    'code': 'service_unavailable', 'requirements': [],
+    'message': 'The result could not be checked for credentials and was withheld. '
+               'The tool may have acted; read the current state before trying again'}})
+
+
 def _redact_text(text):
     def pair(match):
         return f"{match['key']}{match['open'] or ''}{REDACTED}{match['close'] or ''}"
+    text = _URL_PASSWORD.sub(lambda match: match[1] + REDACTED, text)  # before the pairs, which would take the host too
     text = _SECRET_PAIR.sub(pair, text)
     for pattern in (_BEARER, _JWT):
         text = pattern.sub(lambda match: match[1] + REDACTED, text)
@@ -189,7 +200,7 @@ def _redact_text(text):
 def _redact_value(value, secret=False):
     """``secret``: the value belongs to a credential key. Flags, null and "" stay; they reveal nothing."""
     if isinstance(value, dict):
-        return {_redact_text(key): _redact_value(item, secret or bool(_SECRET_KEY.search(key)))
+        return {_redact_text(key): _redact_value(item, secret or bool(_SECRET_KEY.search(key.strip())))
                 for key, item in value.items()}
     if isinstance(value, list):
         return [_redact_value(item, secret) for item in value]
@@ -201,15 +212,19 @@ def _redact_value(value, secret=False):
 def redact(text):
     """The text without credentials. JSON stays valid JSON.
 
-    Removes provider keys (sk-...), bearer tokens, JSON web tokens and the values of credential keys.
+    Removes provider keys (sk-...), bearer tokens, JSON web tokens, passwords in URLs and the values of
+    credential keys. JSON that cannot be checked, such as very deep nesting, gives WITHHELD: editing it as
+    plain text could break it or miss a credential.
     Ids, MAC-shaped player ids and addresses stay: the tools need them back unchanged.
     """
     try:
         value = json.loads(text)
         if isinstance(value, (dict, list, str)):
-            return json.dumps(_redact_value(value), ensure_ascii=False)
+            return json.dumps(_redact_value(value), allow_nan=False, ensure_ascii=False)
+    except json.JSONDecodeError:
+        pass  # plain text
     except (ValueError, RecursionError):
-        pass
+        return WITHHELD
     return _redact_text(text)
 
 
