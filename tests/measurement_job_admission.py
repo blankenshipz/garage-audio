@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from garage_audio import measurement_hardware
+from garage_audio import measurement_hardware, measurement_route
 from garage_audio.human_authority import HumanIdentity
 from garage_audio.measurement_jobs import MAX_JOB_BYTES, MAX_JOBS, JobFailure, Jobs, digest
 
@@ -207,6 +207,70 @@ class UnreadableRecordTests(StoreCase):
         self.assertTrue(lease.closed)
         self.assertEqual(self.jobs.children, {})
         self.assertEqual(damaged.read_bytes(), b'{')
+
+
+class StoreBehaviourTests(StoreCase):
+    def test_restart_invalidates_a_waiting_job_and_clears_its_grant(self):
+        path = self.write(JOB, encoded(record(JOB, epoch=self.jobs.epoch)))
+        restarted = Jobs(self.app, StandInVerifier())
+        self.assertNotEqual(restarted.epoch, self.jobs.epoch)
+        stored = json.loads(path.read_text())
+        self.assertEqual(stored['state'], 'invalidated')
+        self.assertIsNone(stored['_grant'])
+        self.assertFalse(stored['approval']['approved'])
+        self.assertEqual([entry['state'] for entry in stored['history']], ['awaiting_human', 'invalidated'])
+        self.assert_refused('job_state', restarted.approve, JOB, 'd'*64, self.identity())
+
+    def test_full_store_refuses_a_request_and_deletes_nothing(self):
+        for index in range(MAX_JOBS):
+            self.write(f'{index:032x}', encoded(record(f'{index:032x}', 'completed')))
+        before = self.snapshot()
+        for adapter in ('file-null', 'hardware'):
+            with self.subTest(adapter):
+                self.assert_refused('storage_limit', self.jobs.request, SESSION, 'seat', 'left', adapter)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_symlink_in_place_of_a_job_directory_is_refused(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as elsewhere:
+            target = Path(elsewhere)/'job.json'
+            data = encoded(record(JOB)); target.write_bytes(data)
+            (self.jobs.root/JOB).symlink_to(elsewhere, target_is_directory=True)
+            for call, arguments in ((self.jobs.get, (JOB,)), (self.jobs.approve, (JOB, 'd'*64, self.identity())),
+                                    (self.jobs.execute, (JOB,)), (self.jobs.cancel, (JOB,)), (self.jobs.list, ())):
+                with self.subTest(call.__name__), self.assertRaisesRegex(ValueError, 'isolated job directory required'):
+                    call(*arguments)
+            self.assertEqual(target.read_bytes(), data)
+            self.assertEqual([p.name for p in Path(elsewhere).iterdir()], ['job.json'])
+
+    def test_oversized_record_is_a_limit_not_an_unreadable_record(self):
+        data = encoded(record(JOB)); exact = data+b' '*(MAX_JOB_BYTES-len(data))
+        self.write(JOB, exact)
+        self.assertEqual(self.jobs.get(JOB)['id'], JOB)
+        for name, oversized in (('valid JSON', exact+b' '), ('not JSON', b'['*(MAX_JOB_BYTES+1))):
+            with self.subTest(name):
+                path = self.write(JOB, oversized)
+                self.assert_refused('storage_limit', self.jobs.get, JOB)
+                self.assert_refused('storage_limit', self.jobs.list)
+                self.assertEqual(path.read_bytes(), oversized)
+
+    def test_approval_needs_the_human_channel(self):
+        path = self.write(JOB, encoded(record(JOB))); before = path.read_bytes()
+        self.app.human_approval_available = False
+        self.assert_refused('human_channel_unavailable', self.jobs.approve, JOB, 'd'*64, self.identity())
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_execute_needs_an_approved_job(self):
+        for state in ('awaiting_human', 'running', 'completed'):
+            with self.subTest(state):
+                path = self.write(JOB, encoded(record(JOB, state))); before = path.read_bytes()
+                self.assert_refused('human_approval_required', self.jobs.execute, JOB)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(self.jobs.children, {})
+
+    def test_missing_camilladsp_binary_refuses_a_file_job_and_leaves_nothing(self):
+        with patch.object(measurement_route, 'BINARY', self.app.root/'no-camilladsp'):
+            self.assert_refused('camilla_file_unavailable', self.jobs.request, SESSION, 'seat', 'left')
+        self.assert_no_job()
 
 
 if __name__ == '__main__':

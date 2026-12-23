@@ -85,6 +85,19 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   update the pin when you deploy this release.
 - Tested with fakes only; not run on real hardware.
 
+### Fixed: measurement job admission and an unreadable job record
+
+- If the microphone or audio device is missing, or a check fails or times out, while a hardware
+  measurement job is prepared, the request is refused with `hardware_prerequisites_required` and leaves
+  nothing behind. An approved job that fails the same check expires. Before, some of these failures
+  came out as an internal error.
+- One damaged job record no longer stops the service from starting or hides the other jobs. Reading,
+  approving, running or cancelling the damaged job answers `storage_invalid`, and the job list leaves it
+  out. Nothing is deleted or changed: inspect or archive the job directory yourself. Until then it
+  still counts toward the limit of 24 jobs.
+- Human approval of hardware measurement jobs is unchanged.
+- This is tested with fakes only, never on a real microphone or device.
+
 ### Added: measured room correction on every speaker layout
 
 - `room_correction_apply`, `calibration_apply` and `listening_profile_activate` now work on role-based
