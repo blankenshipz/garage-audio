@@ -195,6 +195,11 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - One run can call each of volume, mute, next, previous, play and measurement start 6 times. A
   further call answers `tool_repeat_limit` and does not run.
 - There is still no approval step, and tools that an MCP client calls directly are not limited.
+- Credentials in tool results (provider keys, bearer tokens, JSON web tokens, values of keys such as
+  `password`) are replaced with `[redacted]` before the result is saved or sent to the provider. Ids,
+  player ids and IP addresses stay. Conversations saved earlier are not changed.
+- Results with outside text, such as titles, room names and log lines, lose control and invisible
+  characters and are marked as untrusted for the model.
 
 ### Added: a working on-platform agent
 

@@ -34,6 +34,7 @@ environment file that `audio-boot.json` names; a new hash there needs an owner r
   a context window of 32K tokens or more.
 
 Messages, tool results and room data go to the provider you choose, and it may bill you.
+Credentials are [removed from tool results](#tool-results) first.
 Room photos are never sent.
 
 ## Limits of one run
@@ -74,6 +75,22 @@ does not run, and the model receives `tool_repeat_limit`.
 
 These limits bound inference and repetition only. They add no approval step, and tools that an MCP
 client calls directly are not limited.
+
+## Tool results
+
+Every tool result passes two steps before it is saved in the conversation or sent to the provider.
+
+- **Credentials** become `[redacted]`: provider keys (`sk-...`), `Bearer ...`, JSON web tokens, and the
+  values of keys whose name ends in token, secret, password, api_key or authorization. Ids, player ids
+  and IP addresses stay, because the tools need them back. This matches known shapes only, so another
+  kind of secret is not found, and ordinary text such as `Secret: Name` loses a word. Your own messages
+  and results saved by an earlier version are not changed.
+- **Outside text** (titles, player and room names, notes, imported data, log lines) loses control and
+  invisible characters, and the result carries a fixed `untrusted_text` note. The tools concerned are
+  listed in `UNTRUSTED_TOOLS` in `garage_audio/agent_guard.py`.
+
+The note and the prompt only inform the model. Text in a result cannot add a tool, change a bound or
+raise a limit, because the code that decides those never reads results.
 
 ## Operations
 

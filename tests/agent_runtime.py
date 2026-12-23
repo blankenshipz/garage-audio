@@ -48,7 +48,7 @@ except ImportError:
     module.exceptions, exceptions.ValidationError = exceptions, ValidationError
     sys.modules.update({'jsonschema': module, 'jsonschema.exceptions': exceptions})
 
-from garage_audio import agent_runtime as runtime, audio_public
+from garage_audio import agent_guard, agent_runtime as runtime, audio_public
 from garage_audio.agent_harness import FULL_ITEMS
 from garage_audio.application import Application
 from garage_audio.audio_config import DEFAULT
@@ -342,7 +342,8 @@ class Wire(Case):
         self.assertEqual(assistant['content'][0], {'type': 'thinking', 'thinking': '', 'signature': 'sig-1'})
         self.assertEqual([(b['type'], b['tool_use_id'], b['is_error']) for b in results['content']],
                          [('tool_result', 'toolu_1', False), ('tool_result', 'toolu_2', False)])
-        self.assertEqual(json.loads(results['content'][0]['content']), {'ok': True, 'result': [], 'error': None})
+        self.assertEqual(json.loads(results['content'][0]['content']),
+                         {'untrusted_text': agent_guard.UNTRUSTED_NOTE, 'ok': True, 'result': [], 'error': None})
         self.assertEqual(record['state'], 'completed')
         self.assertEqual([i['role'] for i in record['items']], ['user', 'assistant', 'tool', 'tool', 'assistant'])
         self.assertEqual(record['items'][-1]['content'], 'You have no rooms.')
