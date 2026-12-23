@@ -66,6 +66,7 @@ TESTS = (
     'cli_mcp_config.py',
     'cli_backup.py',
     'cli_support_bundle.py',
+    'host_status.py',
     'packaging_hygiene.py',
     'agent_guard.py',
     'agent_scenarios.py',
