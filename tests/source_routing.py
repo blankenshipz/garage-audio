@@ -24,8 +24,8 @@ PRIVATE = {
     'tailnet name': 'box.tail99.ts.net',
     'Linux home': '/home/someone',
     'Linux home file': '/home/someone/music',
-    'macOS home': '/Users/someone',
-    'macOS home file': '/Users/someone/Music',
+    'macOS home': '/' + 'Users/someone',
+    'macOS home file': '/' + 'Users/someone/Music',
     # Joined here, so that no secret scanner takes this file for a leak.
     'API key': 'sk-' + 'planted0' * 3,
     'GitHub token': 'ghp_' + 'Planted0' * 5,
