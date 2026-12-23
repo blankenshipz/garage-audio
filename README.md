@@ -113,6 +113,7 @@ prepares the dashboard alone. The [`garage-audio` command](docs/guides/cli.md) b
 | Command | What it does |
 |---|---|
 | `doctor`, `status` | Check the host and say how to fix what is missing; show the setup mode and last recorded state |
+| `status-page` | Serve a read-only page with the last recorded state, which works while the dashboard is down |
 | `init` | Write configuration candidates for review |
 | `mcp-config` | Print an MCP client entry |
 | `backup`, `backup verify`, `restore` | Save rooms, measurements, profiles and policies to one file, check it, and unpack it for review. Credentials and Music Assistant's own data are not included ([guide](docs/operations/backup-restore.md)) |

@@ -15,13 +15,14 @@ import time
 import unittest
 from unittest.mock import patch
 
-from garage_audio import host_status
+from garage_audio import cli, host_status
 from garage_audio.audio_recovery import STATE_HELP
 
 GENERATION = 'synthetic-generation-0123456789'
 INVOCATION = 'synthetic-invocation-0123456789'
 RECEIPT = 'generation-1700000000000000001'
 DASHBOARD = 'http://192.168.1.10:8080/'
+UNIT = Path(__file__).resolve().parents[1] / 'config/system/garage-audio-status.service.example'
 HOSTILE = '<script>alert(1)</script>'
 KEYS = {'state', 'explanation', 'restart_guidance', 'retries', 'retries_remaining',
         'dhcp_outage_attempts', 'device_outage_attempts', 'state_age_seconds',
@@ -243,6 +244,76 @@ class ServerTests(Fixture):
             for method, path in (('GET', '/'), ('HEAD', '/'), ('GET', '/status.json'), ('POST', '/'), ('GET', '/x')):
                 self.request(method, path)
         self.assertEqual((snapshot(), output.getvalue()), (before, ''))
+
+
+class CommandTests(Fixture):
+    def run_cli(self, *arguments):
+        output, errors = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            try:
+                code = cli.main(['status-page', *arguments])
+            except SystemExit as stop:
+                code = stop.code
+        return code, output.getvalue(), errors.getvalue()
+
+    def test_once_prints_the_page(self):
+        with patch.object(host_status, 'serve') as serve:
+            for state, (explanation, _) in STATE_HELP.items():
+                self.write(state)
+                code, output, errors = self.run_cli('--once', '--root', str(self.root), '--dashboard-url', DASHBOARD)
+                self.assertEqual((code, errors), (0, ''))
+                self.assertTrue(output.startswith('<!doctype html>') and output.endswith('</html>\n'))
+                self.assertIn(html.escape(explanation), output)
+                self.assertEqual(DASHBOARD in output, state == 'ready')
+                self.assertNotIn(GENERATION, output)
+        serve.assert_not_called()
+
+    def test_invalid_values_are_usage_errors(self):
+        with patch.object(host_status, 'serve') as serve:
+            for option, value in (('--bind', '0.0.0.0'), ('--bind', 'localhost'), ('--bind', ''), ('--port', '80'),
+                                  ('--port', '0'), ('--port', 'http'), ('--dashboard-url', 'javascript:alert(1)'),
+                                  ('--dashboard-url', '')):
+                for once in ((), ('--once',)):
+                    with self.subTest(option=option, value=value, once=once):
+                        code, output, errors = self.run_cli(option, value, '--root', str(self.root), *once)
+                        self.assertEqual((code, output), (2, ''))
+                        self.assertIn('garage-audio status-page: error: ', errors)
+        serve.assert_not_called()
+
+    def test_help(self):
+        code, output, _ = self.run_cli('--help')
+        self.assertEqual(code, 0)
+        # The help names the defaults without importing them; keep both in step.
+        for text in ('--once', host_status.DEFAULT_BIND, str(host_status.DEFAULT_PORT), str(host_status.DEFAULT_ROOT)):
+            self.assertIn(text, output)
+
+    def test_serves_with_the_given_or_default_values(self):
+        with patch.object(host_status, 'serve') as serve:
+            self.assertEqual(self.run_cli()[0], 0)
+            serve.assert_called_once_with('127.0.0.1', 8099, host_status.DEFAULT_ROOT, None)
+            self.run_cli('--bind', '192.168.1.10', '--port', '8100', '--root', '/absent', '--dashboard-url', DASHBOARD)
+            serve.assert_called_with('192.168.1.10', 8100, '/absent', DASHBOARD)
+
+    def test_an_address_in_use_exits_1(self):
+        with socket.create_server(('127.0.0.1', 0)) as taken:
+            code, output, errors = self.run_cli('--port', str(taken.getsockname()[1]), '--root', str(self.root))
+        self.assertEqual((code, output), (1, ''))
+        self.assertIn('cannot listen on 127.0.0.1:', errors)
+        self.assertNotIn('Traceback', errors)
+
+
+class ExampleUnitTests(unittest.TestCase):
+    def test_unit_is_confined_and_independent_of_the_audio_service(self):
+        lines = [line for line in UNIT.read_text().splitlines() if line and not line.startswith('#')]
+        for line in ('User=root', 'CapabilityBoundingSet=', 'NoNewPrivileges=yes', 'ProtectSystem=strict',
+                     'ProtectHome=yes', 'PrivateTmp=yes', 'PrivateDevices=yes', 'RestrictAddressFamilies=AF_INET',
+                     'MemoryMax=64M', 'Restart=on-failure'):
+            self.assertIn(line, lines)
+        self.assertNotIn('garage-audio-network', '\n'.join(lines))
+        command = next(line for line in lines if line.startswith('ExecStart='))
+        arguments = command.partition(' -m garage_audio.cli ')[2].split()
+        args = cli.build_parser().parse_args(arguments)
+        self.assertEqual((args.command, args.bind, args.port), ('status-page', '127.0.0.1', '8099'))
 
 
 if __name__ == '__main__':

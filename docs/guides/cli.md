@@ -10,6 +10,7 @@ install, start or stop the audio stack: that is the
 | `garage-audio version` | Prints the package version | Nothing |
 | `garage-audio doctor` | Checks the host and says how to fix what is missing | Nothing |
 | `garage-audio status` | Shows the setup mode, the next steps and the audio service's last recorded state | Nothing |
+| `garage-audio status-page` | Serves a read-only page with the last recorded state and what to do | Nothing |
 | `garage-audio init` | Writes configuration candidates | One directory, `./garage-audio-setup` by default |
 | `garage-audio backup` | Saves dashboard records and host policies | One new file in the current directory by default |
 | `garage-audio backup verify` | Checks a backup against its own manifest | Nothing |
@@ -85,6 +86,49 @@ running.
 | `configured` | Both are there, but something is missing or could not be checked, for example without root | Follow the printed steps |
 | `ready` | Boot configuration, device policy and supported DAC are in place. Not proof that the service runs or that you hear anything | [First start](../operations/install.md#9-first-start), which can make sound |
 | `unknown` | A check could not finish | `garage-audio doctor` |
+
+## `status-page`
+
+```sh
+sudo "$(command -v garage-audio)" status-page          # http://127.0.0.1:8099/ until Ctrl-C
+sudo "$(command -v garage-audio)" status-page --once   # print the HTML and exit
+```
+
+While the audio service waits for the network or the DAC, or has given up, the dashboard is
+down too. This page still answers, because it needs neither Docker nor the dashboard. It
+normally needs root, because the state directory is readable by root only; without access the
+page says `unknown` and that the state could not be read.
+
+| | |
+|---|---|
+| **Shows** | The last recorded state, what it means and what to do; retries used and remaining; network and device outage attempts; the time in this state and since the last heartbeat; notes on what the record cannot tell |
+| **Never shows** | The state directory's path, generation and invocation identifiers, receipt names, details of recorded failures, logs, configuration or credentials |
+
+The page is **read-only**: no request can start, stop or change anything. It shows what the
+audio service last recorded, which **does not prove that the service is running** or that you
+hear anything. Check that with `systemctl status garage-audio-network.service`.
+
+| Option | Effect |
+|---|---|
+| `--bind IP` | Address to listen on. Default `127.0.0.1`, this host only. Must be a literal loopback or private (RFC 1918) IPv4 address; `0.0.0.0`, public addresses and host names are refused |
+| `--port PORT` | 1024 to 65535. Default 8099 |
+| `--root DIR` | State directory. Default `/var/lib/garage-audio-network` |
+| `--dashboard-url URL` | Links the dashboard while the recorded state is `ready`. An `http` or `https` address without credentials |
+| `--once` | Prints the page once and exits. Listens on nothing |
+
+The page reloads itself every 10 seconds. `/status.json` has the same values as JSON, and
+`/healthz` answers `ok` while the page itself runs, whatever the audio service does.
+
+### Keeping it running
+
+[`garage-audio-status.service.example`](../../config/system/garage-audio-status.service.example)
+is an optional systemd unit. Nothing installs or enables it: copy it by hand, replace its
+placeholders and read its comments first. It is independent of the audio service, so
+starting, stopping or losing one does not affect the other.
+
+It listens on loopback only. To open the page from other devices, set `--bind` to the audio
+host's LAN address, such as 192.0.2.10. The page has **no login and no encryption**: anyone
+who can reach that address can read it. Do not forward the port to the internet.
 
 ## `init`
 
@@ -220,11 +264,11 @@ candidates written.
 
 ## Exit status
 
-| Status | `doctor` | `status`, `version` | `init` | `mcp-config` |
-|---|---|---|---|---|
-| 0 | No check failed; warnings do not count | Success, in every setup mode | Written, unchanged or dry run | Printed |
-| 1 | At least one check failed | | Existing files differ and were left alone | |
-| 2 | Usage error | Usage error | Usage error, invalid value or a directory it cannot use | Usage error or invalid value |
+| Status | `doctor` | `status`, `version` | `status-page` | `init` | `mcp-config` |
+|---|---|---|---|---|---|
+| 0 | No check failed; warnings do not count | Success, in every setup mode | Printed with `--once`, in every state | Written, unchanged or dry run | Printed |
+| 1 | At least one check failed | | Cannot listen on the address | Existing files differ and were left alone | |
+| 2 | Usage error | Usage error | Usage error or invalid value | Usage error, invalid value or a directory it cannot use | Usage error or invalid value |
 
 | Status | `backup` | `backup verify` | `restore` | `support-bundle` |
 |---|---|---|---|---|
