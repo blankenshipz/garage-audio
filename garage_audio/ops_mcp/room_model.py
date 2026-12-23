@@ -240,11 +240,33 @@ def _coupling(order, position, size):
     return abs(math.cos(order * math.pi * position / size))
 
 
+def _seat(profile, listening):
+    """The stored listening position; ``main`` may still be missing ({}), any other must be stored."""
+    stored = profile.get('listening_positions') or {}
+    if listening != 'main' and listening not in stored:
+        names = sorted(stored)
+        raise OpsError('invalid_argument', f'listening position {listening!r} is not in the room profile (stored: '
+                       f'{", ".join(names) or "none"}); add it with room_profile_update or use a stored one',
+                       stored_listening_positions=names)
+    return stored.get(listening) or {}
+
+
+def _check_ear_height(ear, dims):
+    height = dims.get('height')
+    if height is not None and ear >= height:
+        raise OpsError('invalid_argument', f'ear height {ear:.2f} m is not below the ceiling (room height '
+                       f'{height:.2f} m); correct the ear height or the room height (room_profile_update)',
+                       ear_height_m=ear, room_height_m=height)
+
+
 def analyse(profile, max_hz=300.0, listening='main'):
+    seat = _seat(profile, listening)
     dims = profile.get('dimensions_m') or {}
     if not all(k in dims for k in ('length', 'width', 'height')):
         raise OpsError('room_incomplete', 'room length, width and height are needed (room_profile_update)',
                        missing=missing_fields(profile))
+    if seat.get('ear_height') is not None:
+        _check_ear_height(seat['ear_height'], dims)
     modes = axial_modes(dims, max_hz)
     volume = dims['length'] * dims['width'] * dims['height']
     problems, advice = [], []
@@ -266,9 +288,8 @@ def analyse(profile, max_hz=300.0, listening='main'):
             advice.append(f'Two room dimensions are (near) integer multiples ({ratios[j]:.2f} / {ratios[i]:.2f} m): '
                           'their modes stack, so expect fewer but stronger resonances.')
             break
-    seat = (profile.get('listening_positions') or {}).get(listening)
     seat_modes = []
-    if seat and 'x' in seat and 'y' in seat:
+    if 'x' in seat and 'y' in seat:
         rel_y, rel_x = seat['y'] / dims['length'], seat['x'] / dims['width']
         if abs(rel_y - 0.5) < 0.05:
             advice.append('The seat is near the middle of the room length: the first length mode '
@@ -367,14 +388,33 @@ def orientation_text(orientation):
     return 'mic pointing straight up at the ceiling (90-degree calibration)'
 
 
+def _walls_beyond(x, y, dims):
+    """Names of the walls a point lies behind; a micrometre of rounding noise does not count."""
+    past = (('left', -x), ('right', x - dims['width']), ('front', -y), ('back', y - dims['length']))
+    return [f'{name} wall' for name, distance in past if distance > 1e-6]
+
+
+def _placement_warning(ident, x, y, dims, walls):
+    """What to tell the user about a position outside the room or close to a wall, or None."""
+    if walls:
+        return f'{ident} would be outside the room ({" and ".join(walls)}); skip it'
+    if min(x, dims['width'] - x, y, dims['length'] - y) >= WALL_CLEARANCE_M:
+        return None
+    near = f'{ident} is within {metric(WALL_CLEARANCE_M)} of a wall; '
+    if ident == 'P0':  # the session needs the main position
+        return near + "keep it where the listener's head is and expect strong bass there"
+    return near + 'move it inward or skip it'
+
+
 def plan(profile, *, count, radius, listening='main', ear_height=None, orientation='90'):
     """Main seat + ``count`` nearby positions on a circle of ``radius`` around it, at ear height."""
-    seat = (profile.get('listening_positions') or {}).get(listening) or {}
+    seat = _seat(profile, listening)
     seating = profile.get('seating') or {}
     if seating.get('width'):
         radius = min(radius, max(0.1, seating['width'] / 2))
     ear = ear_height or seat.get('ear_height') or 1.1
     dims = profile.get('dimensions_m') or {}
+    _check_ear_height(ear, dims)
     positions = [{'id': 'P0', 'role': 'main', 'offset_m': {'right': 0.0, 'forward': 0.0},
                   'description': 'at the centre of the main seat where the listener\'s head is, same height as '
                                  f'the ears ({metric(ear)} / {imperial(ear)} from the floor)',
@@ -393,10 +433,12 @@ def plan(profile, *, count, radius, listening='main', ear_height=None, orientati
             x, y = seat['x'] + p['offset_m']['right'], seat['y'] - p['offset_m']['forward']
             p['room_m'] = {'x': round(x, 3), 'y': round(y, 3), 'z': round(ear, 3)}
             if dims.get('width') and dims.get('length'):
-                gap = min(x, dims['width'] - x, y, dims['length'] - y)
-                if gap < WALL_CLEARANCE_M:
-                    warnings.append(f"{p['id']} is within {metric(WALL_CLEARANCE_M)} of a wall; move it inward or "
-                                    'skip it')
+                # P0 is where the listener sits, so it is never reported as outside.
+                walls = [] if p['id'] == 'P0' else _walls_beyond(x, y, dims)
+                p['outside_room'] = bool(walls)
+                warning = _placement_warning(p['id'], x, y, dims, walls)
+                if warning:
+                    warnings.append(warning)
     return {'listening_position': listening, 'radius_m': radius, 'ear_height_m': ear,
             'mic_orientation': orientation_text(orientation), 'positions': positions, 'warnings': warnings,
             'why': 'Several positions around the seat average out position-specific dips, so the EQ fixes what '

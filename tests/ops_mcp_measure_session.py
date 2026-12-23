@@ -285,6 +285,125 @@ class Plan(unittest.TestCase):
         self.assertEqual(out['radius_m'], 0.3)
         self.assertTrue(out['warnings'])
 
+    def room(self, seat=None, dims=True, **positions):
+        """A harness whose stored profile has the 5 x 3.7 x 2.6 m room and these seats."""
+        h = fakes.Harness(self)
+        if seat:
+            positions['main'] = seat
+        profile = {'listening_positions': positions} if positions else {}
+        if dims:
+            profile['dimensions_m'] = PROFILE['dimensions_m']
+        call(h, 'room_profile_update', set=profile)
+        return h
+
+    def refused(self, h, tool, **args):
+        with self.assertRaises(OpsError) as caught:
+            call(h, tool, **args)
+        self.assertEqual(caught.exception.code, 'invalid_argument')
+        return caught.exception
+
+    def outside(self, out):
+        return [p['id'] for p in out['positions'] if p['outside_room']]
+
+    def test_position_behind_the_back_wall_is_outside(self):
+        out = call(self.room({'x': 1.85, 'y': 4.9}), 'measure_plan')
+        self.assertEqual([p['id'] for p in out['positions']], [f'P{i}' for i in range(len(out['positions']))])
+        self.assertEqual(out['positions'][4]['room_m']['y'], 5.2)
+        for p in out['positions']:
+            self.assertIs(p['outside_room'], p['id'] == 'P4', p['id'])
+        self.assertEqual([w for w in out['warnings'] if w.startswith('P4 ')],
+                         ['P4 would be outside the room (back wall); skip it'])
+        self.assertIn('P1 is within 20 cm of a wall; move it inward or skip it', out['warnings'])
+
+    def test_corner_seat_keeps_every_position(self):
+        out = call(self.room({'x': 0.3, 'y': 4.8}), 'measure_plan', positions=8, radius_m=1.5)
+        self.assertEqual([p['id'] for p in out['positions']], [f'P{i}' for i in range(9)])
+        for p in out['positions'][1:]:  # not moved
+            self.assertAlmostEqual(math.hypot(p['offset_m']['right'], p['offset_m']['forward']), 1.5, places=2)
+        self.assertEqual(self.outside(out), ['P1', 'P4', 'P5', 'P7', 'P8'])
+        self.assertIn('P1 would be outside the room (left wall); skip it', out['warnings'])
+        self.assertIn('P4 would be outside the room (back wall); skip it', out['warnings'])
+        self.assertIn('P7 would be outside the room (left wall and back wall); skip it', out['warnings'])
+        warned = [w.split()[0] for w in out['warnings']]
+        self.assertEqual(len(set(warned)), len(warned))  # one warning per position
+
+    def test_each_wall_is_named(self):
+        for seat, ident, wall in (({'x': 0.25, 'y': 2.5}, 'P1', 'left'), ({'x': 3.45, 'y': 2.5}, 'P2', 'right'),
+                                  ({'x': 1.85, 'y': 0.25}, 'P3', 'front'), ({'x': 1.85, 'y': 4.75}, 'P4', 'back')):
+            with self.subTest(wall=wall):
+                out = call(self.room(seat), 'measure_plan', positions=4, radius_m=0.3)
+                self.assertEqual(self.outside(out), [ident])
+                self.assertEqual(out['warnings'], [f'{ident} would be outside the room ({wall} wall); skip it'])
+
+    def test_position_exactly_on_a_wall_is_not_outside(self):
+        out = call(self.room({'x': 0.3, 'y': 4.7}), 'measure_plan', positions=4, radius_m=0.3)
+        self.assertEqual(self.outside(out), [])
+        self.assertEqual(out['warnings'], [f'{p} is within 20 cm of a wall; move it inward or skip it'
+                                           for p in ('P1', 'P4')])
+
+    def test_unknown_room_or_seat_is_not_judged(self):
+        for h, located in ((self.room({'x': 0.1, 'y': 0.1}, dims=False), True), (self.room(), False)):
+            with self.subTest(located=located):
+                out = call(h, 'measure_plan')
+                self.assertEqual(out['warnings'], [])
+                for p in out['positions']:
+                    self.assertNotIn('outside_room', p)
+                    self.assertEqual('room_m' in p, located)
+
+    def test_main_seat_near_a_wall_is_kept(self):
+        for seat in ({'x': 1.85, 'y': 4.9}, {'x': 1.85, 'y': 5.0}, {'x': 0.0, 'y': 0.0}):
+            with self.subTest(seat=seat):
+                out = call(self.room(seat), 'measure_plan')
+                self.assertIs(out['positions'][0]['outside_room'], False)
+                (warning,) = [w for w in out['warnings'] if w.startswith('P0 ')]
+                self.assertIn("keep it where the listener's head is", warning)
+                self.assertIn('strong bass', warning)
+                self.assertNotIn('skip', warning)
+                self.assertNotIn('outside', warning)
+
+    def test_listening_position_must_be_stored(self):
+        h = self.room({'x': 1.85, 'y': 3.1}, seat2={'x': 1.0, 'y': 3.1})
+        for tool in ('measure_plan', 'room_modes', 'measure_session_start'):
+            with self.subTest(tool=tool):
+                error = self.refused(h, tool, listening_position='seat5')
+                self.assertEqual(error.details['stored_listening_positions'], ['main', 'seat2'])
+                self.assertIn('seat5', error.message)
+                self.assertIn('room_profile_update', error.message)
+        self.assertEqual(call(h, 'measure_plan', listening_position='seat2')['positions'][0]['room_m']['x'], 1.0)
+        self.assertTrue(call(h, 'room_modes', listening_position='seat2')['seat_coupling'])
+        h = self.room()  # no stored seat at all
+        self.assertEqual(self.refused(h, 'measure_plan', listening_position='seat5')
+                         .details['stored_listening_positions'], [])
+        self.assertTrue(call(h, 'measure_plan')['positions'])
+        self.assertEqual(call(h, 'room_modes')['seat_coupling'], [])
+        self.assertEqual(call(h, 'measure_session_start')['phase'], 'await_placement')
+
+    def test_ear_height_must_be_below_the_ceiling(self):
+        low = {'length': 5.0, 'width': 3.7, 'height': 1.9}
+        h = fakes.Harness(self)
+        call(h, 'room_profile_update', set={'dimensions_m': low})
+        for tool in ('measure_plan', 'measure_session_start'):
+            for ear in (1.9, 2.5):
+                with self.subTest(tool=tool, ear=ear):
+                    self.assertIn('ear height', self.refused(h, tool, ear_height_m=ear).message)
+        self.assertEqual(call(h, 'measure_plan', ear_height_m=1.8)['ear_height_m'], 1.8)
+        # Stored at the ceiling: every tool that uses the stored value refuses, an argument overrides it.
+        call(h, 'room_profile_update', set={'listening_positions': {'main': {'x': 1.85, 'y': 3.1, 'ear_height': 1.9}}})
+        for tool in ('measure_plan', 'measure_session_start', 'room_modes'):
+            with self.subTest(tool=tool, ear='stored'):
+                self.refused(h, tool)
+        self.assertEqual(call(h, 'measure_plan', ear_height_m=1.1)['ear_height_m'], 1.1)
+        # The default (1.1 m) fits every room the profile accepts, so only the function can be given a lower one.
+        with self.assertRaises(OpsError) as caught:
+            room_model.plan({'dimensions_m': {**low, 'height': 1.1}}, count=4, radius=0.3)
+        self.assertEqual(caught.exception.code, 'invalid_argument')
+
+    def test_refused_start_keeps_the_active_session(self):
+        h = self.room({'x': 1.85, 'y': 3.1})
+        sid = call(h, 'measure_session_start')['session_id']
+        self.refused(h, 'measure_session_start', replace=True, listening_position='seat5')
+        self.assertEqual(call(h, 'measure_session_status')['session_id'], sid)
+
 
 class Averaging(unittest.TestCase):
     LOOPBACK = {'timing_source': 'loopback', 'timing_confidence': 'high'}
