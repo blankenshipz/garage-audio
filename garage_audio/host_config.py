@@ -11,7 +11,8 @@ Where each value lives (see docs/operations/host-config-migration.md):
 * ``/etc/garage-audio/audio-boot.json`` (root-owned, mode 0600, exact schema):
   ``install_root``, ``parent_interface``, ``carrier_mac``, ``carrier_image``; ``ma_settings``
   must equal ``install_root + '/state/ma/settings.json'``. Optional: ``ma_enrollment``
-  (``disabled``, the default, or ``enabled``).
+  (``disabled``, the default, or ``enabled``), ``carrier_network`` (DHCP with a stable client
+  hostname, the default) and ``notify_hook`` (``disabled``, the default, or a pinned file).
 * ``/etc/garage-audio/docker-device.json`` (root-owned device policy):
   ``identity`` (validated by :func:`validate_device_identity`): the USB serial, or an
   explicit opt-in USB port for devices that have no usable serial.
@@ -32,7 +33,7 @@ MIGRATION_DOC = 'docs/operations/host-config-migration.md'
 BOOT_KEYS = frozenset({'project', 'compose', 'environment', 'images', 'hook', 'ma_settings',
                        'receiver_binary_sha256', 'install_root', 'parent_interface', 'carrier_mac',
                        'carrier_image'})
-OPTIONAL_BOOT_KEYS = frozenset({'ma_enrollment'})
+OPTIONAL_BOOT_KEYS = frozenset({'ma_enrollment', 'carrier_network', 'notify_hook'})
 PROJECT = 'garage-audio-next'
 
 # Obvious template values. Comparison is case-insensitive. Anything containing <, >, a
@@ -60,6 +61,9 @@ IMAGE_DIGEST = re.compile(r'((?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?
                           r'@sha256:([0-9a-f]{64})')
 MAX_IMAGE_LENGTH = 255 + len('@sha256:') + 64
 MA_ENROLLMENT_MODES = ('disabled', 'enabled')
+DEFAULT_CARRIER_HOSTNAME = 'garage-audio'
+HOSTNAME_LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')  # one RFC 1123 label, lower case
+SHA256 = re.compile(r'[0-9a-f]{64}')
 PATH_COMPONENT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9._-]{0,63}')
 # Carrier-internal names created inside the private namespace and loopback.
 RESERVED_INTERFACES = frozenset({'lo'})
@@ -226,6 +230,35 @@ def validate_absolute_path(value, key):
     return value
 
 
+def validate_carrier_network(value, key='carrier_network'):
+    """How the carrier gets its LAN address: ``{"mode": "dhcp"}`` with an optional ``hostname``."""
+    if not isinstance(value, dict):
+        raise ValueError(f'{key}: JSON object required (see {MIGRATION_DOC})')
+    if value.get('mode') == 'static':
+        raise ValueError(f"{key}: mode 'static' is not supported yet")
+    if value.get('mode') != 'dhcp':
+        raise ValueError(f"{key}: mode 'dhcp' required")
+    if not set(value) <= {'mode', 'hostname'}:
+        raise ValueError(f'{key}: only mode and hostname are allowed with DHCP')
+    if 'hostname' in value and (type(value['hostname']) is not str
+                                or not HOSTNAME_LABEL.fullmatch(value['hostname'])):
+        raise ValueError(f'{key}: hostname must be one label of 1-63 characters a-z 0-9 -, '
+                         "without a leading or trailing '-'")
+    return value
+
+
+def validate_notify_hook(value, key='notify_hook'):
+    """Either 'disabled' or the pinned file ``{"path": <absolute path>, "sha256": <hex digest>}``."""
+    if type(value) is str and value == 'disabled':
+        return value
+    if not isinstance(value, dict) or set(value) != {'path', 'sha256'}:
+        raise ValueError(f"{key}: 'disabled' or an object with exactly path and sha256 required")
+    validate_absolute_path(value['path'], f'{key}.path')
+    if type(value['sha256']) is not str or not SHA256.fullmatch(value['sha256']):
+        raise ValueError(f'{key}.sha256: 64 lowercase hex characters required')
+    return value
+
+
 def validate_install_root(value, key='install_root'):
     validate_absolute_path(value, key)
     if len(value) > MAX_ROOT_LENGTH or value in RESERVED_ROOTS \
@@ -350,6 +383,10 @@ def boot_pins(config):
     validate_carrier_image(config['carrier_image'])
     if 'ma_enrollment' in config:
         validate_ma_enrollment(config['ma_enrollment'])
+    if 'carrier_network' in config:
+        validate_carrier_network(config['carrier_network'])
+    if 'notify_hook' in config:
+        validate_notify_hook(config['notify_hook'])
     if type(config['ma_settings']) is not str or config['ma_settings'] != paths['ma_settings']:
         raise PermissionError('existing retained MA data only: ma_settings must equal '
                               'install_root + /state/ma/settings.json')
@@ -366,6 +403,18 @@ def carrier_link(config):
 def carrier_image(config):
     """Pinned carrier image reference for audio_network.Carrier.start."""
     return validate_carrier_image(config['carrier_image'])
+
+
+def carrier_network(config):
+    """Carrier network settings for audio_network.Carrier.start; an absent key means DHCP."""
+    value = validate_carrier_network(config.get('carrier_network', {'mode': 'dhcp'}))
+    return {'hostname': DEFAULT_CARRIER_HOSTNAME, **value}
+
+
+def notify_hook(config):
+    """The validated {'path', 'sha256'} of the notification hook, or None when disabled or absent."""
+    value = validate_notify_hook(config.get('notify_hook', 'disabled'))
+    return None if value == 'disabled' else value
 
 
 def ma_enrollment_enabled(config):

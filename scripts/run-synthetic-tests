@@ -28,6 +28,8 @@ TESTS = (
     'audio_capture_failure.py',
     'worker_guard_faults.py',
     'audio_guard_heartbeat.py',
+    'carrier_network.py',
+    'recovery_notify.py',
     'audio_config_protection.py',
     'audio_config_hardware_apply.py',
     'dsp_model.py',

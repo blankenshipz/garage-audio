@@ -5,7 +5,7 @@ deployed external-normal-r20 sequencing, with bounded classified recovery added.
 """
 import json,pathlib,subprocess,time,signal,os,threading
 from garage_audio.audio_boot import Boot,load_config
-from garage_audio.host_config import carrier_image,carrier_link,ma_enrollment_enabled
+from garage_audio.host_config import carrier_image,carrier_link,carrier_network,ma_enrollment_enabled
 from garage_audio.audio_network import Carrier,atomic,docker,run
 from garage_audio.audio_receiver import ReceiverEndpoint,ReceiverOwnershipError,PairingAdvertisements,pairing_instances,verify_pairing_instances
 from garage_audio.audio_recovery import EX_TEMPFAIL,Supervisor,TransientNetworkError,policy_failure_transient,classify_failure,guard_classification,owner_lock,prune_artifacts,verify_closed
@@ -31,7 +31,7 @@ def generation(config,stop,root,ready=None,failed=None):
   # Best effort, never raises. The owner and carrier locks are held and this generation has created
   # no container or network yet, so every stopped one belongs to an earlier generation.
   prune_artifacts(root,current_generation=receipt.name,docker_fn=docker)
-  c.start(config['hook'],carrier_link(config),image=carrier_image(config));b=Boot(c,config);network=b.create()
+  c.start(config['hook'],carrier_link(config),image=carrier_image(config),network=carrier_network(config));b=Boot(c,config);network=b.create()
   worker=json.loads(docker('inspect',b.roles['audio-device']))[0]
   host=worker['HostConfig'];mounts=worker['Mounts']
   standby=worker['Config']['Cmd']==['--mode','standby']

@@ -159,7 +159,8 @@ def main():
     receipt=root/('generation-'+str(time.time_ns()))
     c=Carrier(receipt)
     try:
-        c.start(config['hook'],host_config.carrier_link(config),image=host_config.carrier_image(config));transaction=Boot(c,config)
+        c.start(config['hook'],host_config.carrier_link(config),image=host_config.carrier_image(config),
+                network=host_config.carrier_network(config));transaction=Boot(c,config)
         network=transaction.create();transaction.start(network)
         from .audio_receiver import ReceiverEndpoint,advertised_pairing,pairing_instances,verify_pairing_instances
         receiver=ReceiverEndpoint(config['receiver_binary_sha256']);observed=None;deadline=time.monotonic()+60

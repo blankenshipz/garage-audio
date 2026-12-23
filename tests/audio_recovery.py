@@ -105,9 +105,10 @@ class Lifecycle(unittest.TestCase):
    def __init__(self,receipt):
     receipt.mkdir();(receipt/'authority').mkdir();self.receipt=receipt;self.registry=receipt/'registry.json';self.generation='g';self.inode=1;self.address='192.0.2.1';self.dependents=[];self.id='carrier';self.worker_ack=None;self.guard=SimpleNamespace(poll=lambda:None);self.health=0
    def await_guard_verdict(self,*_):return True
-   def start(self,hook,link,image=None):
+   def start(self,hook,link,image=None,network=None):
     events.append('carrier-start')
     if (link,image)!=(LINK,IMAGE):raise AssertionError('configured link and image required')
+    if network!={'mode':'dhcp','hostname':'garage-audio'}:raise AssertionError('configured carrier network required')
     if start_error:raise start_error
    def healthy(self):
     self.health+=1
@@ -260,7 +261,7 @@ class DriverTimeoutLifecycle(unittest.TestCase):
     receipt.mkdir();(receipt/'authority').mkdir();self.receipt=receipt;self.registry=receipt/'registry.json';self.generation='g';self.inode=1;self.address='192.0.2.1';self.dependents=[];self.id='carrier';self.worker_ack=None
     self.guard=Guard();self.closed=False;self.stall_pending=threading.Event();self.watcher_failed=threading.Event();seen['carrier']=self
    def await_guard_verdict(self,*_):return True
-   def start(self,hook,link,image=None):events.append('carrier-start')
+   def start(self,hook,link,image=None,network=None):events.append('carrier-start')
    def healthy(self):pass
    def start_registered(self,role,**_):events.append('start:'+role);self.dependents.append(role)
    def management(self,*_):pass
@@ -696,7 +697,7 @@ class DhcpLeaseLifecycle(unittest.TestCase):
     receipt.mkdir();(receipt/'authority').mkdir();self.receipt=receipt;self.registry=receipt/'registry.json';self.generation='g';self.inode=1;self.address='192.0.2.1';self.dependents=[];self.id='carrier';self.worker_ack=None
     self.guard=None;self.closed=False;self.watcher_failed=threading.Event();self.step=plan.pop(0);seen['carriers'].append(self)
    def await_guard_verdict(self,*_):return True
-   def start(self,hook,link,image=None):
+   def start(self,hook,link,image=None,**_):
     events.append('carrier-start')
     if isinstance(self.step,Exception):raise self.step
     if self.step=='dhcp':raise network.DhcpUnavailable('DHCP helper exited')

@@ -16,7 +16,7 @@ import uuid
 import threading
 import fcntl
 import stat
-from .host_config import validate_carrier_image, validate_interface, validate_mac
+from .host_config import carrier_network, validate_carrier_image, validate_interface, validate_mac
 
 
 def docker(*args, timeout=4):
@@ -380,13 +380,15 @@ class Carrier:
             '--entrypoint', entry[0], *volumes, *extra, image, *entry[1:]).strip()
         return identity
 
-    def start(self, hook, link, image=None):
-        """link: (parent_interface, carrier_mac), image: carrier_image; both from the root boot
-        configuration."""
-        # Validated before any container, namespace or link exists; no default, no discovery.
+    def start(self, hook, link, image=None, network=None):
+        """link: (parent_interface, carrier_mac), image: carrier_image, network: carrier_network
+        (None: DHCP with the default hostname); all from the root boot configuration."""
+        # Validated before any container, namespace or link exists; no discovery, and no default
+        # except for network.
         parent, mac = link
         self.parent, self.mac = validate_interface(parent), validate_mac(mac)
         self.image = validate_carrier_image(self.resolve_image(image))
+        network = carrier_network({} if network is None else {'carrier_network': network})
         hook=Path(hook).resolve()
         if not hook.is_file() or not os.access(hook,os.X_OK):
             raise PermissionError('executable immutable DHCP hook required before namespace creation')
@@ -457,7 +459,7 @@ class Carrier:
         env = dict(os.environ, GARAGE_LEASE_RECEIPT=str(self.receipt))
         self.client = subprocess.Popen(['nsenter', '-t', str(self.pid), '-n', 'busybox',
             'udhcpc', '-f', '-n', '-R', '-a', '-i', 'ga-lan', '-t', '3', '-T', '4',
-            '-s', str(Path(hook).resolve()), '-x', 'hostname:'+self.name], env=env,
+            '-s', str(Path(hook).resolve()), '-x', 'hostname:'+network['hostname']], env=env,
             stdout=(self.receipt/'dhcp.stdout').open('w'), stderr=(self.receipt/'dhcp.stderr').open('w'))
         for _ in range(80):
             if self.client.poll() is not None:
@@ -475,7 +477,8 @@ class Carrier:
         self.address = str(ipaddress.IPv4Address(lease['ip']))
         subnet = ipaddress.IPv4Network('0.0.0.0/'+lease['mask']).prefixlen
         self.ns('ip', 'addr', 'add', self.address+'/'+str(subnet), 'dev', 'ga-lan')
-        self.ns('ip', 'route', 'add', 'default', 'via', str(ipaddress.IPv4Address(lease['gateway'])), 'dev', 'ga-lan')
+        if lease['gateway'] is not None:  # a LAN without a router is served on its own subnet only
+            self.ns('ip', 'route', 'add', 'default', 'via', str(ipaddress.IPv4Address(lease['gateway'])), 'dev', 'ga-lan')
         # MA's supported stream URL uses the sole LAN address even for its own transport.
         # Admit ONLY that fixed MA stream service on local input, not receiver WS aliases.
         self.ns('nft', 'add', 'element', 'inet', 'garage_audio', 'local_address', '{', self.address, '}')
