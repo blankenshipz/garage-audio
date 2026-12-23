@@ -28,6 +28,10 @@ recovery. Changes apply directly, with no approval or confirmation step. Then re
 
 - A DSP change stops playback and takes effect at the next Play. Tell the user. `dsp_revert`
   undoes it.
+- Before a series of DSP changes, save the present one with `dsp_snapshot_save`; `dsp_snapshot_restore`
+  returns to it, while `dsp_revert` goes back one step. `audio_speaker_align_set` moves single speakers.
+- Other rooms: `playback_players_list`, then `playback_group_set` (an empty list ungroups). The garage leads.
+- "Stop in 30 minutes" is `playback_sleep_timer_set`. "What was changed?" is `activity_list`.
 - Measurement signals are audible. Say so before you start one.
 - `agent_ask` hands a request in plain words to the on-platform agent, which has the same tools.
   It needs an AI provider (`docs/agent-sdk.md`); on `agent_not_configured` use the tools yourself.

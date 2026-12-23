@@ -54,6 +54,39 @@ peak and nothing else. The 4-hour play cap is unchanged by tuning. Reference:
 [ops MCP](../ops-mcp.md#human-approval),
 [room correction](../ops-mcp-room-correction.md).
 
+## Save and restore a tuning
+
+Example: "Save this as Movie night", and days later "go back to Movie night".
+
+1. **Agent:** `dsp_snapshot_save` with the name. The sound does not change.
+2. **You:** ask for changes as usual, for example "delay the left speaker 0.4 ms"
+   (`audio_speaker_align_set`) or another EQ. Each one applies directly.
+3. **Agent:** `dsp_snapshot_list` to find the snapshot, then `dsp_snapshot_restore` with its id.
+   Playback stops; **press Play again**.
+4. If you preferred the sound before the restore, `dsp_revert` undoes it.
+
+A snapshot holds the whole DSP configuration: EQ, trims, delays, crossover and headroom. It is not
+restored onto another speaker layout, other outputs, another polarity or another tweeter
+high-pass. It says nothing about how the room sounds now: measure again if speakers or
+furniture moved.
+
+To see what was changed, ask "what did the agent change today?" (`activity_list`). The log has
+tools, numbers and flags, such as the new delay of a speaker, but no names, media or EQ filter values.
+
+## Play in two rooms
+
+Example: "Play in the kitchen too, and stop in 30 minutes."
+
+1. **Agent:** `playback_players_list` to find the kitchen player and check that it is available.
+2. **Agent:** `playback_group_set` with that id. The kitchen joins the garage player and follows
+   what it plays. This does not start playback.
+3. **Agent:** `playback_players_list` again, to confirm that the kitchen joined.
+4. **You:** set the kitchen volume in Music Assistant; `audio_volume_set` is for the garage only.
+5. **Agent:** `playback_sleep_timer_set` with 30. A restart of the dashboard drops the timer.
+6. To play in the garage only, the agent calls `playback_group_set` with an empty list.
+
+The 4-hour play cap of the garage speakers stays as it is.
+
 ## What stays with you
 
 The agent coordinates the workflow; **you wire the system, place and calibrate the
