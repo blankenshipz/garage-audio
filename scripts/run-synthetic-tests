@@ -84,6 +84,7 @@ TESTS = (
     'ops_mcp_worker.py',
     'ops_mcp_diagnostics_discovery.py',
     'ops_mcp_scenes_tuning.py',
+    'ops_mcp_bundles.py',
     'test_inventory.py',
     'measurement_signal.py',
     'trusted_lan.py',

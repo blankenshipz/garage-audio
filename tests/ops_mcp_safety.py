@@ -51,6 +51,8 @@ WRITE_CALLS = {
     'guided_tuning_commit': {'profile_name': 'evening'},
     'guided_tuning_rollback': {},
     'guided_tuning_cancel': {},
+    'bundle_import': {'bundle': {}},
+    'bundle_rollback': {'backup_id': '20261122T100000Z-0123abcd'},
     'room_confirm_correction': {'proposal_id': 'a' * 64},
     'room_revert_correction': {'proposal_id': 'a' * 64},
     'room_apply_correction': {'proposal_id': ID},
