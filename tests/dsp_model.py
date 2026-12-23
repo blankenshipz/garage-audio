@@ -209,6 +209,76 @@ class Alignment(Base):
                      ('malformed', None, 'base_spec', None, None, None))
 
 
+class Shelves(Base):
+    LOW = {'type': 'Lowshelf', 'freq': 100, 'q': .7, 'gain': -3}
+    HIGH = {'type': 'Highshelf', 'freq': 4000, 'q': .7, 'gain': -3}
+
+    def convert(self, channel, *filters, base=SUB):
+        return dsp_model.peq_to_worker_spec(channel, list(filters), base)
+
+    def test_shelves_reach_the_worker_configuration(self):
+        filters = [self.LOW, self.HIGH, CUT]
+        self.assertEqual(self.good(self.convert('left', *filters))['correction']['left'], filters)
+        self.assertEqual(self.good(self.convert('sub', self.LOW))['correction']['sub'], [self.LOW])
+        spec = self.good(self.convert('sub', self.LOW, base=TWO_SUBS))
+        self.assertEqual(spec['correction'], {'sub_1': [self.LOW], 'sub_2': [self.LOW]})
+        spec = self.good(self.convert('left', self.HIGH, base=BIAMP))
+        self.assertEqual(spec['correction'], {'high_left': [self.HIGH], 'low_left': [self.HIGH]})
+        self.good(self.convert('left', *[CUT] * 4, self.LOW, self.HIGH))  # six filters in all
+
+    def test_the_limits_themselves_are_accepted(self):
+        limits = audio_config.SHELF_LIMITS
+        for shelf, freqs in ((self.LOW, limits['low_freq']), (self.HIGH, limits['high_freq'])):
+            for freq in freqs:
+                for q in limits['q']:
+                    for gain in limits['gain']:
+                        self.good(self.convert('left', dict(shelf, freq=freq, q=q, gain=gain)))
+        self.good(self.convert('sub', dict(self.LOW, freq=300)))
+
+    def test_type_is_passed_through_only_when_given(self):
+        given = [CUT, dict(CUT, type='Peaking'), self.HIGH]
+        before = copy.deepcopy(given)
+        self.assertEqual(dsp_model.check_filters('left', given), (before, []))
+        self.assertEqual(given, before)
+        self.assertNotIn('type', dsp_model.check_filters('left', [CUT])[0][0])
+
+    def test_values_outside_the_shelf_limits(self):
+        for shelf, freq, limit in ((self.LOW, 501, [20, 500]), (self.LOW, 19, [20, 500]),
+                                   (self.HIGH, 999, [1000, 16000]), (self.HIGH, 16001, [1000, 16000])):
+            self.bad(self.convert('left', dict(shelf, freq=freq)), ('limit', 'left', 'freq', 0, freq, limit))
+        for shelf in (self.LOW, self.HIGH):
+            with self.subTest(type=shelf['type']):
+                for q in (.39, .71):
+                    self.bad(self.convert('left', dict(shelf, q=q)), ('limit', 'left', 'q', 0, q, [.4, .7071]))
+                for gain in (.1, -12.1):
+                    self.bad(self.convert('left', dict(shelf, gain=gain)),
+                             ('limit', 'left', 'gain', 0, gain, [-12, 0]))
+        # A peaking filter, named or not, keeps its own limits.
+        for eq in (CUT, dict(CUT, type='Peaking')):
+            self.bad(self.convert('left', dict(eq, freq=4000)), ('limit', 'left', 'freq', 0, 4000, [20, 1000]))
+
+    def test_one_shelf_of_each_type_per_speaker(self):
+        for shelf in (self.LOW, self.HIGH):
+            self.bad(self.convert('left', shelf, CUT, shelf), ('limit', 'left', 'type', 2, shelf['type'], 1))
+
+    def test_shelves_count_as_filters(self):
+        self.bad(self.convert('left', *[CUT] * 5, self.LOW, self.HIGH), ('limit', 'left', 'filters', None, 7, 6))
+
+    def test_a_sub_takes_a_low_shelf_inside_its_band_only(self):
+        kinds = ['Peaking', 'Lowshelf']
+        for base, channel in ((SUB, 'sub'), (TWO_SUBS, 'sub'), (TWO_SUBS, 'sub_2')):
+            self.bad(self.convert(channel, self.HIGH, base=base),
+                     ('unsupported', channel, 'type', 0, 'Highshelf', kinds))
+            self.bad(self.convert(channel, dict(self.LOW, freq=301), base=base),
+                     ('limit', channel, 'freq', 0, 301, [20, 300]))
+
+    def test_unknown_types(self):
+        kinds = list(audio_config.FILTER_TYPES)
+        for kind in ('Notch', 'highshelf', '', None, 1, ['Peaking'], {}):
+            with self.subTest(type=kind):
+                self.bad(self.convert('left', dict(CUT, type=kind)), ('malformed', 'left', 'type', 0, kind, kinds))
+
+
 class RoomAndProfileAgree(Base):
     """The dashboard and the ops MCP server must end at the same configuration."""
 

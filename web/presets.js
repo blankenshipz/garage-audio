@@ -16,9 +16,10 @@ export function groupPresets(presets){
   const list=(Array.isArray(presets)?presets:[]).filter(preset=>preset&&typeof preset.id==='string'&&typeof preset.name==='string');
   return {builtin:list.filter(preset=>preset.kind==='builtin'),saved:list.filter(preset=>preset.kind==='saved')};
 }
-// One row per filter, as text: speakers, frequency, Q, gain.
+const SHELVES=new Map([['Highshelf','High shelf '],['Lowshelf','Low shelf ']]);
+// One row per filter, as text: speakers, frequency (after the kind of shelf, if it is one), Q, gain.
 export function filterRows(preset){
-  const rows=(label,filters)=>(Array.isArray(filters)?filters:[]).map(eq=>[label,`${eq.freq} Hz`,String(eq.q),`${String(eq.gain).replace('-','−')} dB`]);
+  const rows=(label,filters)=>(Array.isArray(filters)?filters:[]).map(eq=>[label,`${SHELVES.get(eq.type)||''}${eq.freq} Hz`,String(eq.q),`${String(eq.gain).replace('-','−')} dB`]);
   return [...rows('Mains',preset?.filters?.mains),...rows('Subwoofer',preset?.filters?.sub)];
 }
 // For a view-only session, which may read audio.config.get but not dsp_status.

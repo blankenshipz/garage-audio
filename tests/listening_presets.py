@@ -6,6 +6,7 @@ no device, sound or network. Synthetic results are not acoustic proof.
 import copy
 import json
 import unittest
+from unittest import mock
 
 from garage_audio import audio_config, listening_presets as presets
 from garage_audio.control_bridge import ControlBridge
@@ -28,6 +29,7 @@ LAYOUTS = {'2.0': STEREO, '2.1': SUB, '2.0 roles': ROLES_20, '2.1 roles': ROLES_
 WITH_SUB = ('2.1', '2.1 roles', '2.2')
 CUT = {'freq': 80, 'q': 2, 'gain': -4}
 WARM, NIGHT, VOCAL = 'builtin:warm-garage', 'builtin:late-night', 'builtin:vocal-clarity'
+SOFT = 'builtin:soft-treble'
 
 
 def rest(spec):
@@ -43,12 +45,18 @@ def measured(spec):
 
 class Data(unittest.TestCase):
     def test_every_filter_is_a_cut_inside_the_worker_limits(self):
-        limits = audio_config.EQ_LIMITS
+        limits, shelf = audio_config.EQ_LIMITS, audio_config.SHELF_LIMITS
         for preset in presets.PRESETS:
             for name, top in (('mains', limits['freq'][1]), ('sub', limits['sub_freq_max'])):
                 with self.subTest(preset=preset['id'], channel=name):
                     self.assertLessEqual(len(preset[name]), limits['max_filters'])
                     for eq in preset[name]:
+                        if 'type' in eq:
+                            self.assertEqual((name, eq['type']), ('mains', 'Highshelf'))
+                            self.assertTrue(shelf['high_freq'][0] <= eq['freq'] <= shelf['high_freq'][1], eq)
+                            self.assertTrue(shelf['q'][0] <= eq['q'] <= shelf['q'][1], eq)
+                            self.assertTrue(shelf['gain'][0] <= eq['gain'] <= 0, eq)
+                            continue
                         self.assertEqual(set(eq), {'freq', 'q', 'gain'})
                         self.assertTrue(limits['freq'][0] <= eq['freq'] <= top, eq)
                         self.assertTrue(limits['q'][0] <= eq['q'] <= limits['q'][1], eq)
@@ -57,12 +65,36 @@ class Data(unittest.TestCase):
 
     def test_ids_are_unique_and_never_look_like_a_saved_profile(self):
         ids = [preset['id'] for preset in presets.PRESETS]
-        self.assertEqual(ids, ['flat', WARM, NIGHT, VOCAL])
+        self.assertEqual(ids, ['flat', WARM, NIGHT, VOCAL, SOFT])
         self.assertEqual(len(set(ids)), len(ids))
         for identifier in ids:
             self.assertLessEqual(len(identifier), 32)  # the audio_preset_apply schema
             self.assertNotRegex(identifier, r'\A[a-f0-9]{32}\Z')
             self.assertNotEqual(identifier, presets.CUSTOM)
+
+    def test_earlier_presets_are_unchanged(self):
+        """Saved configurations are recognised by these exact filters."""
+        self.assertEqual({p['id']: (p['mains'], p['sub']) for p in presets.PRESETS if p['id'] != SOFT}, {
+            'flat': ([], []),
+            WARM: ([{'freq': 1000, 'q': .5, 'gain': -3}], []),
+            NIGHT: ([{'freq': 60, 'q': .7, 'gain': -6}, {'freq': 120, 'q': .7, 'gain': -3}],
+                    [{'freq': 35, 'q': .7, 'gain': -9}, {'freq': 70, 'q': .7, 'gain': -6}]),
+            VOCAL: ([{'freq': 250, 'q': .9, 'gain': -3}, {'freq': 120, 'q': .7, 'gain': -2}],
+                    [{'freq': 80, 'q': .7, 'gain': -3}])})
+
+    def test_the_self_check_covers_every_layout_and_the_round_trip(self):
+        self.assertEqual([spec['layout'] for spec in presets.CHECK_SPECS], ['stereo', 'powered-sub-2.1', '2.2', 'bi-amp'])
+        kept = presets.PRESETS
+        self.addCleanup(setattr, presets, 'PRESETS', kept)
+        presets.PRESETS = (*kept, {**presets.get(SOFT), 'id': 'twin'})  # the same filters under a second id
+        with self.assertRaisesRegex(ValueError, '^twin: stereo: identified as ' + SOFT):
+            presets._self_check()
+        presets.PRESETS = kept
+        for base in presets.CHECK_SPECS:
+            with self.subTest(layout=base['layout']), \
+                    mock.patch.object(presets, 'CHECK_SPECS', ({**base, 'headroom_db': 0},)), \
+                    self.assertRaisesRegex(ValueError, f"^flat: {base['layout']}: "):
+                presets._self_check()
 
     def test_the_self_check_names_a_bad_preset(self):
         kept = presets.PRESETS
@@ -110,6 +142,20 @@ class Conversion(unittest.TestCase):
                 'bi-amp': dict.fromkeys(BIAMP['outputs'], mains)}.items():
             with self.subTest(layout=layout):
                 self.assertEqual(presets.apply(night, LAYOUTS[layout])[0]['correction'], expected)
+
+    def test_soft_treble_is_one_high_shelf_on_every_main_speaker(self):
+        soft, shelf = presets.get(SOFT), {'type': 'Highshelf', 'freq': 4000, 'q': .7, 'gain': -3}
+        self.assertEqual((soft['mains'], soft['sub']), ([shelf], []))
+        for layout, base in LAYOUTS.items():
+            with self.subTest(layout=layout):
+                spec, notes = presets.apply(soft, base)
+                self.assertEqual((notes, presets.identify(spec)), ([], SOFT))
+                self.assertEqual({name for name, filters in spec['correction'].items() if filters},
+                                 {'left', 'right'} if 'outputs' not in base else
+                                 {role for role in base['outputs'] if not role.startswith('sub_')})
+                compiled = [f['parameters'] for name, f in audio_config.compile_graph(spec, '/dev/null')['filters'].items()
+                            if '_correction_' in name]
+                self.assertEqual(compiled, [shelf] * (4 if layout == 'bi-amp' else 2))
 
     def test_an_incompatible_configuration_is_refused(self):
         with self.assertRaises(presets.PresetIncompatible) as caught:
