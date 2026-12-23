@@ -117,6 +117,10 @@ def instruction(session):
     if status != 'active':
         return f'Session is {status}.'
     pos = _current(session)
+    if phase == 'await_placement' and pos.get('outside_room'):  # absent in sessions stored by older versions
+        return (f"Position {pos['id']} ({session['current'] + 1} of {len(session['plan']['positions'])}) is outside the "
+                'room: do not ask the user to place the mic there. Call measure_session_advance with '
+                'action=skip_position.')
     if phase == 'await_placement':
         return (f"Position {pos['id']} ({session['current'] + 1} of {len(session['plan']['positions'])}): ask the user to "
                 f"put the mic {pos['description']} [{pos['description_imperial']}], "
@@ -223,6 +227,7 @@ def start(ctx, args):
                         'Check measure_calibration_status; measure_mic_detect + measure_calibration_fetch '
                         '(needs allow_write) or measure_import_calibration install one, then start again with '
                         'replace=true')
+    warnings += the_plan['warnings']
     if warnings:
         view['warning'] = '; '.join(warnings)
     return view

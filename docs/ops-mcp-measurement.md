@@ -33,7 +33,10 @@ real run needs a person in the room.
    plain words in metric and imperial ("about 30 cm to the left of the centre of the
    seat, same height"). The active calibration for the session's mic orientation (default
    90°, mic pointing up) is pinned automatically; without one the session still starts, with
-   a warning.
+   a warning. A position that would fall outside the room is marked `outside_room` and named
+   in the warning; when the session reaches it, the agent is told to skip it instead of
+   asking the person to place the mic there. A listening position other than `main` that is
+   not in the room profile is refused, and the error lists the stored names.
 5. **Per position:** the agent tells the person where to put the mic and **waits for their
    confirmation** → `measure_session_confirm_placement` → `measure_noise_check` (silent) →
    first position only: `measure_level_check` per channel (audible) →
@@ -714,6 +717,13 @@ z up from the floor, all in metres after conversion.
 an estimated Schroeder frequency and simple advice (do not sit at half or quarter room
 length/width or at half the ceiling height; corner subs excite every mode; try sub positions
 with a crawl). It also accepts what-if dimensions without storing them.
+
+When the room size and the seat are known, `measure_plan` marks each position with
+`outside_room` (true or false) and warns about those that are outside; the guided session tells
+the agent to skip them. A requested listening position other than `main` must be stored: otherwise the
+tools refuse it and list the stored names. `room_profile_get` and `room_profile_update`
+return `ignored` when parts of the stored file are malformed and were left out, and
+`room_profile_update` returns `not_removed` for `remove` paths that do not exist.
 
 ## REW backend (optional, default off)
 

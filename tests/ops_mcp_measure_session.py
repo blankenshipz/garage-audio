@@ -786,6 +786,84 @@ class Session(unittest.TestCase):
         self.assertEqual(caught.exception.code, 'invalid_argument')
 
 
+class OutsidePositions(unittest.TestCase):
+    """The guided session with a position behind the back wall; needs no numpy."""
+
+    def setUp(self):
+        self.h = fakes.Harness(self)
+        call(self.h, 'room_profile_update', set={'dimensions_m': PROFILE['dimensions_m'],
+                                                 'listening_positions': {'main': {'x': 1.85, 'y': 4.9}}})
+
+    def edit(self, sid, change):
+        """Apply ``change`` to the stored session file."""
+        path = Path(self.h.config.state_dir) / measure_session.SESSION_DIR / f'{sid}.json'
+        session = json.loads(path.read_text())
+        change(session)
+        path.write_text(json.dumps(session))
+
+    def at_p4(self):
+        """Start a session, store P0 as done (a sweep needs numpy) and skip to P4: (start response, P4 view)."""
+        started = call(self.h, 'measure_session_start')
+        sid = started['session_id']
+
+        def finish_main(session):
+            session['positions']['P0']['state'] = 'done'
+            session['current'] = 1
+        self.edit(sid, finish_main)
+        for _ in range(3):
+            view = call(self.h, 'measure_session_advance', session_id=sid, action='skip_position')
+            if view['current_position'] != 'P4':
+                self.assertIn('ask the user to put the mic', view['next_step'])
+        self.assertEqual((view['current_position'], view['phase']), ('P4', 'await_placement'))
+        return started, view
+
+    def test_start_reports_the_plan_warnings(self):
+        started = call(self.h, 'measure_session_start')
+        self.assertIn('P4 would be outside the room (back wall); skip it', started['plan']['warnings'])
+        for warning in started['plan']['warnings']:
+            self.assertIn(warning, started['warning'])
+        self.assertIn('no active 90-degree microphone calibration', started['warning'])  # still there
+        self.assertIn('ask the user to put the mic', started['next_step'])  # P0 is always placed
+
+    def test_agent_is_told_to_skip_an_outside_position(self):
+        started, view = self.at_p4()
+        self.assertIn('P4', view['next_step'])
+        self.assertIn('outside the room', view['next_step'])
+        self.assertIn('do not ask the user to place the mic there', view['next_step'])
+        self.assertIn('measure_session_advance with action=skip_position', view['next_step'])
+        self.assertNotIn('measure_session_confirm_placement', view['next_step'])
+        after = call(self.h, 'measure_session_advance', session_id=started['session_id'], action='skip_position')
+        self.assertEqual(after['current_position'], 'P5')
+        self.assertEqual({p['id']: p['state'] for p in after['positions']}['P4'], 'skipped')
+        self.assertIn('ask the user to put the mic', after['next_step'])
+
+    def test_session_stored_by_an_older_version(self):
+        sid = self.at_p4()[0]['session_id']
+
+        def make_legacy(session):
+            for position in session['plan']['positions']:
+                del position['outside_room']
+        self.edit(sid, make_legacy)
+        text = call(self.h, 'measure_session_status', session_id=sid)['next_step']
+        self.assertIn('Position P4', text)
+        self.assertIn('ask the user to put the mic', text)
+        self.assertIn('measure_session_confirm_placement', text)
+        self.assertNotIn('outside the room', text)
+
+    def test_refused_start_keeps_the_active_session(self):
+        sid = call(self.h, 'measure_session_start')['session_id']
+        before = call(self.h, 'measure_session_status')
+        low = {**PROFILE['dimensions_m'], 'height': 1.9}
+        call(self.h, 'room_profile_update', set={'dimensions_m': low})
+        for args in ({'listening_position': 'seat5'}, {'ear_height_m': 1.9}):
+            with self.subTest(args=args):
+                with self.assertRaises(OpsError) as caught:
+                    call(self.h, 'measure_session_start', replace=True, **args)
+                self.assertEqual(caught.exception.code, 'invalid_argument')
+                self.assertEqual(call(self.h, 'measure_session_status'), before)
+        self.assertEqual((before['session_id'], before['status']), (sid, 'active'))
+
+
 class ResourcesAndPrompt(unittest.TestCase):
     def test_measurement_resources(self):
         h = fakes.Harness(self)
