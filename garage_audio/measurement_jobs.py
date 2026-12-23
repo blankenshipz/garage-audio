@@ -35,6 +35,13 @@ def canonical(value): return json.dumps(value,sort_keys=True,separators=(',',':'
 def digest(value): return hashlib.sha256(canonical(value)).hexdigest()
 def not_json(token): raise ValueError('not a JSON value: '+token)  # Python accepts NaN and Infinity; JSON does not.
 
+def well_formed(job, identifier):
+    """The shape every reader of a stored record relies on."""
+    return (isinstance(job,dict) and RECORD_KEYS <= job.keys() and job['id'] == identifier and
+            all(isinstance(job[key],str) for key in ('state','session_id','epoch')) and isinstance(job['manifest'],dict) and
+            isinstance(job['history'],list) and all(isinstance(entry,dict) for entry in job['history']) and
+            (job.get('_grant') is None or isinstance(job.get('_grant'),dict)))
+
 class JobFailure(Exception):
     def __init__(self,code,message,requirements=()):
         self.code,self.message,self.requirements = code,message,list(requirements)
@@ -73,9 +80,11 @@ class Jobs:
         if path.is_symlink() or not path.is_file(): raise JobFailure('not_found','Job not found')
         if path.stat().st_size > MAX_JOB_BYTES: raise JobFailure('storage_limit','Job record exceeds bounded limit')
         raw = path.read_bytes()
-        try: job = json.loads(raw.decode('utf-8'),parse_constant=not_json)
-        except (ValueError,RecursionError): job = None
-        if not isinstance(job,dict) or not RECORD_KEYS <= job.keys() or job['id'] != identifier or not isinstance(job['history'],list):
+        try:
+            job = json.loads(raw.decode('utf-8'),parse_constant=not_json)
+            canonical(job)  # A record that cannot be written back (1e999 reads as infinity) is unreadable too.
+        except (ValueError,TypeError,RecursionError): job = None
+        if not well_formed(job,identifier):
             raise JobFailure('storage_invalid','Job record unreadable',['Operator must inspect or archive the job directory; nothing was deleted'])
         return job
 
@@ -216,7 +225,9 @@ class Jobs:
                     correction = measurement_correction.prepare(directory,measurement_correction.snapshot(),channel,bound['policy']['outputs'][channel],
                                                                 measurement_correction.playback(bound)['channels'])
                 except ADMISSION_FAILURES:
-                    raise JobFailure('hardware_prerequisites_required','Calibrated microphone/commissioned route admission failed',measurement_hardware.readiness().get('requirements',[])) from None
+                    try: requirements = measurement_hardware.readiness().get('requirements',[])
+                    except ADMISSION_FAILURES: requirements = []  # Readiness repeats the admission that just failed.
+                    raise JobFailure('hardware_prerequisites_required','Calibrated microphone/commissioned route admission failed',requirements) from None
                 try: realm = self.verifier.load()[0]['realm']
                 except (OSError,ValueError,TypeError): realm = 'unprovisioned-human-realm'
                 manifest = {'version':4,'realm':realm,'server_epoch':self.epoch,'adapter':'hardware','correction_render':correction,

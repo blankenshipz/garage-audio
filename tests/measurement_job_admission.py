@@ -77,6 +77,14 @@ UNREADABLE = {
     **{'no '+key: without(key) for key in ('id', 'state', 'session_id', 'epoch', 'manifest', 'history')},
     'id differs from directory': encoded(record(JOB)),
     'history is not a list': encoded(record(DAMAGED, history={})),
+    'history entry is not an object': encoded(record(DAMAGED, history=[{'state': 'awaiting_human'}, 'stand-in'])),
+    **{f'state is {value!r}': encoded(record(DAMAGED, state=value)) for value in ([], {}, 1, None)},
+    'session_id is not a string': encoded(record(DAMAGED, session_id=1)),
+    'epoch is not a string': encoded(record(DAMAGED, epoch=1)),
+    'manifest is a list': encoded(record(DAMAGED, manifest=[])),
+    'number overflows to infinity': encoded(record(DAMAGED, updated_at='x')).replace(b'"x"', b'1e999'),
+    'grant is a list': encoded(record(DAMAGED, 'approved', _grant=['stand-in'])),
+    'grant is an empty list': encoded(record(DAMAGED, 'approved', _grant=[])),
 }
 
 
@@ -143,6 +151,18 @@ class AdmissionTests(StoreCase):
                 self.assertEqual(raised.exception.requirements, requirements)
                 self.assert_no_job()
 
+    def test_readiness_failing_too_is_still_a_refusal(self):
+        # Both the preparation and the readiness report call admission, so one fault can hit both.
+        for name in ('admission', 'readiness'):
+            for error in (IndexError('stand-in'), subprocess.TimeoutExpired(['stand-in'], 1)):
+                with self.subTest(name, error=type(error).__name__), \
+                        patch.object(measurement_hardware, name, side_effect=error) as failing:
+                    raised = self.assert_refused('hardware_prerequisites_required', self.jobs.request,
+                                                 SESSION, 'seat', 'left', 'hardware')
+                    self.assertEqual(failing.call_count, 2 if name == 'admission' else 1)
+                    self.assertEqual(raised.requirements, [])
+                    self.assert_no_job()
+
     def test_failed_admission_expires_an_approved_job(self):
         for error in FAILURES:
             with self.subTest(type(error).__name__), \
@@ -188,12 +208,24 @@ class UnreadableRecordTests(StoreCase):
     def test_unreadable_record_keeps_its_slot(self):
         for index in range(MAX_JOBS-1):
             self.write(f'{index:032x}', encoded(record(f'{index:032x}', 'completed')))
-        self.write(DAMAGED, b'{')
-        before = self.snapshot()
-        for adapter in ('file-null', 'hardware'):
-            with self.subTest(adapter):
-                self.assert_refused('storage_limit', self.jobs.request, SESSION, 'seat', 'left', adapter)
-                self.assertEqual(self.snapshot(), before)
+        for name, data in UNREADABLE.items():
+            self.write(DAMAGED, data)
+            before = self.snapshot()
+            for adapter in ('file-null', 'hardware'):
+                with self.subTest(name, adapter=adapter):
+                    self.assert_refused('storage_limit', self.jobs.request, SESSION, 'seat', 'left', adapter)
+                    self.assertEqual(self.snapshot(), before)
+
+    def test_approved_record_of_this_epoch_with_a_list_as_grant_is_unreadable(self):
+        for grant in (['stand-in'], []):
+            with self.subTest(grant=grant):
+                data = encoded(record(DAMAGED, 'approved', epoch=self.jobs.epoch, _grant=grant))
+                path = self.write(DAMAGED, data)
+                for call, arguments in ((self.jobs.get, ()), (self.jobs.approve, ('d'*64, self.identity())),
+                                        (self.jobs.execute, ()), (self.jobs.cancel, ())):
+                    self.assert_refused('storage_invalid', call, DAMAGED, *arguments)
+                self.assertEqual(self.jobs.list(), [])
+                self.assertEqual(path.read_bytes(), data)
 
     def test_record_damaged_while_running_still_stops_the_child(self):
         damaged = self.write(DAMAGED, b'{')
