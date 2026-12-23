@@ -58,6 +58,7 @@ TESTS = (
     'profile_bundles.py',
     'playback_schedules.py',
     'source_routing.py',
+    'audit_report.py',
     'unified_mcp.py',
     'dsp_snapshot_names.py',
     'agent_harness.py',
