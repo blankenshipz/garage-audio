@@ -13,6 +13,7 @@ Q_RANGE = (0.1, 20)
 MIN_GAIN = -20
 
 HEADER = re.compile(r'Filter\s+(\d+)\s*:', re.ASCII)
+SWITCH = re.compile(r'\b(?:ON|OFF)\b')
 # At most six digits on each side of the point; '100.' and '.5' have always been accepted.
 NUMBER = re.compile(r'(?:\d{1,6}(?:\.\d{0,6})?|\.\d{1,6})', re.ASCII)
 THOUSANDS = re.compile(r'[1-9]\d?,\d{3}(?:\.\d{1,6})?', re.ASCII)
@@ -82,17 +83,30 @@ def _slot(body):
     return _peak(tokens)
 
 
+def _near_miss(content):
+    """Whether a line that does not match HEADER still looks like a filter slot.
+
+    Such a line must refuse the file: ignoring it would silently drop a filter. str.isdigit is
+    deliberately not limited to ASCII."""
+    return content.startswith('Filter') and (
+        any(char.isdigit() for char in content) or SWITCH.search(content) is not None)
+
+
 def _walk(text, skipped):
     """The filters in ``text``; appends each skipped slot to ``skipped``. Raises RewError."""
     if not isinstance(text, str):
         raise RewError('REW filter text must be a string')
     if len(text) > MAX_BYTES or len(text.encode('utf-8', 'surrogatepass')) > MAX_BYTES:
         raise RewError(f'REW filter text is larger than {MAX_BYTES} bytes')
+    # A byte order mark would otherwise hide a filter on the first line.
+    text = text.removeprefix('\ufeff')
     result = []
     for line, content in enumerate(text.splitlines(), 1):
         content = content.strip()
         header = HEADER.match(content)
         if not header:
+            if _near_miss(content):
+                raise RewError('looks like a filter but does not start with "Filter <n>:"', line=line)
             continue
         # The slot number is only a label, so an absurdly long one is not converted.
         slot = int(header[1]) if len(header[1]) <= 6 else None

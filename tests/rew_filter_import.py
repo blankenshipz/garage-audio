@@ -144,6 +144,35 @@ class RewFilterImport(unittest.TestCase):
             with self.subTest(body=body):
                 self.refuse_slot('Filter 7:' + body, 'un')
 
+    def test_near_miss_slots_are_refused(self):
+        reason = 'looks like a filter but does not start with "Filter <n>:"'
+        for bad in ('Filter 5 ON LS Fc 100 Hz Gain 5 dB Q 1', 'Filter 5 ON PK Fc 100 Hz Gain 5 dB Q 1',
+                    'Filter \u0663: ON PK Fc 100 Hz Gain 5 dB Q 1', 'Filter 2\uff1a ON PK Fc 100 Hz Gain 5 dB Q 1',
+                    'Filter #2: ON HS Fc 100 Hz Gain 5 dB Q 1', 'Filter 5 ON PK Fc 100 Hz Gain -5 dB Q 1',
+                    'Filter 5 OFF PK', 'Filter 5 PK Fc 100 Hz Gain 5 dB Q 1', 'Filter 5', 'Filter5: ON None',
+                    'Filter: ON PK', 'Filter two: OFF', '  Filter \uff12 : ON None'):
+            for text, line in ((f'{bad}\n{GOOD}', 1), (f'header\n{GOOD}\n{bad}\n', 3)):
+                with self.subTest(bad=bad, line=line):
+                    self.refuse(text, reason, None, line)
+                    self.assertEqual(rew.describe(text), {
+                        'ok': False, 'filters': [], 'skipped': [],
+                        'error': {'filter': None, 'line': line, 'message': f'Line {line}: {reason}'}})
+
+    def test_ordinary_lines_are_ignored(self):
+        for other in ('Filter Settings file', 'Filter', 'Filter type: Generic', 'Filter notes based on a sweep',
+                      'Filter OFFSET CONFIG', 'Notes: Filter 99: ON PK Fc 100 Hz Gain 9 dB Q 1',
+                      'Room EQ V5.20', 'Dated: 1 Jan 2026 ON', ''):
+            for text in (f'{other}\n{GOOD}', f'{GOOD}\n{other}'):
+                with self.subTest(text=text):
+                    self.assertEqual(self.accept(text), self.accept(GOOD))
+                    self.assertEqual(rew.describe(text)['skipped'], [])
+
+    def test_byte_order_mark(self):
+        self.assertEqual(self.accept('\ufeff' + GOOD), self.accept(GOOD))
+        self.assertEqual(self.accept('\ufeff' + EXPORT), self.accept(EXPORT))
+        self.refuse('\ufeff' + pk(gain='2') + '\n' + GOOD, 'is a boost', 1, 1)
+        self.refuse('\ufeffFilter 5 ON PK\n' + GOOD, 'looks like a filter', None, 1)
+
     def test_at_most_ten_filters(self):
         ten = [pk(slot=n) for n in range(1, 11)]
         self.assertEqual(len(self.accept('\n'.join(ten + ['Filter 11: ON None', pk(gain='0', slot=12)]))), 10)
@@ -223,6 +252,10 @@ class RewFilterImport(unittest.TestCase):
             (EXPORT.encode(), 0, ['Import: PK 1250.0 Hz, gain -2.5 dB, Q 1.41',
                                   'Skipped: Filter 2: the filter is switched off',
                                   'OK: 3 filter(s) can be imported']),
+            (b'\xef\xbb\xbf' + GOOD.encode(), 0, ['Import: PK 100.0 Hz, gain -3.0 dB, Q 2.0',
+                                                 'OK: 1 filter(s) can be imported']),
+            (f'{GOOD}\nFilter 5 ON LS Fc 100 Hz Gain 5 dB Q 1'.encode(), 1,
+             ['Refused: Line 2: looks like a filter but does not start with "Filter <n>:"']),
             (GOOD.encode().ljust(262144), 0, ['OK: 1 filter(s) can be imported']),
             (GOOD.encode().ljust(262145), 1, ['Refused: REW filter text is larger than 262144 bytes']),
             (f'{GOOD}\n{pk(gain="2", slot=2)}'.encode(), 1,

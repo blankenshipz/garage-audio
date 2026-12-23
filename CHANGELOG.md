@@ -155,8 +155,16 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 
 - The import of REW filter text (a text file of `Filter N: ...` lines) now accepts a full export with
   unused slots. It skips filters that are switched off, empty slots (`ON None`) and filters with a gain
-  of exactly 0 dB. Lines that do not start with `Filter N:` are ignored. A frequency such as `1,250` is
-  read as 1250 Hz when the same line shows a decimal point in the gain or Q.
+  of exactly 0 dB. Header and comment lines are ignored. A frequency such as `1,250` is read as 1250 Hz
+  when the same line shows a decimal point in the gain or Q.
+- A line that starts with `Filter` but not with `Filter N:` refuses the whole file if it contains a digit
+  or the word `ON` or `OFF`, for example `Filter 5 ON PK ...` without the colon. This way no filter is
+  dropped silently. A header such as `Filter Settings file` is ignored.
+- A file whose slots are all 0 dB, switched off or empty is refused with "no enabled filters".
+- Numbers may have at most six digits before and six after the decimal point and must use the plain
+  digits 0 to 9. Only spaces or tabs may separate the parts of a filter line. A few unusual forms that
+  were accepted before are therefore refused now.
+- A byte order mark at the start of the file no longer hides a filter on the first line.
 - The whole file is refused if an enabled filter is a boost, is not a peaking (PK) filter, cuts by more
   than 20 dB, or has a frequency outside 20 to 20000 Hz or a Q outside 0.1 to 20. It is also refused for
   an unclear comma, an unknown layout, more than ten filters to import, no filters to import, or a size
