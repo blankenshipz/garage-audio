@@ -1,8 +1,11 @@
 """The `garage-audio` command. Standard library only.
 
-Every subcommand is read-only except `init`, which writes candidates into one directory.
-Exit status: 0 on success, 1 when `doctor` finds a failed check or `init` refuses to
-replace a file, 2 on a usage error or an invalid value, 130 when interrupted.
+Every subcommand is read-only except `init`, which writes candidates into one directory,
+`backup` and `support-bundle`, which write one new file and read the rest (`backup verify`
+writes nothing), and `restore`, which writes only inside a directory it creates.
+Exit status: 0 on success, 1 when `doctor` finds a failed check, `init` refuses to replace a
+file, `backup verify` or `restore` finds a mismatch or `support-bundle` finds something it could
+not redact, 2 on a usage error or an invalid value, 130 when interrupted.
 """
 import argparse
 import importlib.metadata  # noqa: F401 - callers patch it through this module
@@ -62,6 +65,63 @@ def run_mcp_config(args, host):
     return 0
 
 
+def run_backup(args, host):
+    from . import backup
+    try:
+        plan = backup.plan(args.state or os.environ.get('GARAGE_DASHBOARD_DATA_DIR'), args.config_dir,
+                           args.worker_evidence)
+        report = backup.create(plan, args.output or '.')
+    except (backup.BackupError, OSError) as error:
+        print(f'garage-audio backup: {error}', file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2) if args.json else backup.format_created(report))
+    return 0
+
+
+def run_backup_verify(args, host):
+    from . import backup
+    if any(value is not None for value in (args.state, args.config_dir, args.worker_evidence, args.output)):
+        print('garage-audio backup verify: takes only ARCHIVE and --json', file=sys.stderr)
+        return 2
+    try:
+        report = backup.verify(args.archive)
+    except (backup.BackupError, OSError) as error:
+        print(f'garage-audio backup verify: {error}', file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2) if args.json else backup.format_verified(report),
+          file=sys.stdout if report['ok'] or args.json else sys.stderr)
+    return 0 if report['ok'] else 1
+
+
+def run_restore(args, host):
+    from . import backup
+    try:
+        report = backup.restore(args.archive, args.output)
+    except (backup.BackupError, OSError) as error:
+        for text in (error, *getattr(error, '__notes__', ())):
+            print(f'garage-audio restore: {text}', file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2) if args.json else backup.format_restored(report),
+          file=sys.stdout if report['ok'] or args.json else sys.stderr)
+    return 0 if report['ok'] else 1
+
+
+def run_support_bundle(args, host):
+    from . import doctor, support_bundle
+    host = host or doctor.Host()
+    try:
+        report = support_bundle.write(host, support_bundle.collect(host, logs=args.logs), args.output)
+    except support_bundle.Unsafe as error:
+        print(f'garage-audio support-bundle: nothing was written, because the redacted text still matches: {error}',
+              file=sys.stderr)
+        return 1
+    except (support_bundle.BundleError, OSError) as error:
+        print(f'garage-audio support-bundle: {error}', file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2) if args.json else support_bundle.format_written(report))
+    return 0
+
+
 class RefuseToken(argparse.Action):
     """Stops at once: argparse would otherwise repeat the token in its "unrecognized arguments" message."""
 
@@ -92,6 +152,61 @@ def add_mcp_config(commands, name):
     command.add_argument('--url', metavar='URL', help='http: endpoint, such as https://HOST:PORT/mcp')
     command.add_argument('--token', nargs='?', action=RefuseToken, help=argparse.SUPPRESS)
     command.set_defaults(run=run_mcp_config)
+
+
+def add_backup(commands):
+    command = commands.add_parser(
+        'backup', help='save rooms, measurements, profiles and policies to one file', allow_abbrev=False,
+        description='Write one new private archive (mode 0600) with the dashboard records and the host policies. '
+                    'Changes nothing else and stops no service. Files that may hold a credential, links and special '
+                    'files are left out and listed. `garage-audio backup verify ARCHIVE` checks an archive.',
+        epilog='Exit status: 0 on success, 2 on a usage error or when something cannot be backed up.')
+    command.add_argument('--state', metavar='DIR',
+                         help='dashboard state directory (default: GARAGE_DASHBOARD_DATA_DIR)')
+    command.add_argument('--config-dir', metavar='DIR',
+                         help='host policies (default: /etc/garage-audio, when readable)')
+    command.add_argument('--worker-evidence', metavar='DIR',
+                         help='also save the accepted DSP configuration and its audit log from this directory')
+    command.add_argument('--output', metavar='DIR', help='existing directory for the archive (default: .)')
+    command.add_argument('--json', action='store_true', help='print JSON')
+    command.set_defaults(run=run_backup)
+    verify = command.add_subparsers(dest='backup_command', metavar='verify').add_parser(
+        'verify', help='check an archive against its own manifest', allow_abbrev=False,
+        description='Check names, sizes and SHA-256 of everything in a backup. Writes nothing.',
+        epilog='Exit status: 0 if the archive is intact, 1 if it is not, 2 on a usage error or a missing file.')
+    verify.add_argument('archive', metavar='ARCHIVE', help='file written by `garage-audio backup`')
+    # SUPPRESS: a plain default would overwrite a --json given before `verify`.
+    verify.add_argument('--json', action='store_true', default=argparse.SUPPRESS, help='print JSON')
+    verify.set_defaults(run=run_backup_verify)
+
+
+def add_restore(commands):
+    command = commands.add_parser(
+        'restore', help='unpack a backup into a new directory for review', allow_abbrev=False,
+        description='Check a backup and unpack it into a new private directory. Never writes into a live system: it '
+                    'prints the steps that put the files into place, and runs none of them.',
+        epilog='Exit status: 0 on success, 1 if the archive is not intact, 2 on a usage error or a directory it '
+               'cannot use. After a failure the new directory is removed.')
+    command.add_argument('archive', metavar='ARCHIVE', help='file written by `garage-audio backup`')
+    command.add_argument('--output', metavar='DIR', required=True, help='directory to create; it must not exist')
+    command.add_argument('--json', action='store_true', help='print JSON')
+    command.set_defaults(run=run_restore)
+
+
+def add_support_bundle(commands):
+    command = commands.add_parser(
+        'support-bundle', help='write redacted diagnostics to attach to an issue', allow_abbrev=False,
+        description='Write the results of `doctor` and `status` to one new private file (mode 0600), with addresses, '
+                    'serials, credentials, e-mail addresses, host and user names masked. Contacts '
+                    'neither Docker nor the network. Review the file before attaching it to an issue.',
+        epilog='Exit status: 0 on success, 1 if something could not be redacted (nothing is written), 2 on a usage '
+               'error or a file it cannot create.')
+    command.add_argument('--output', metavar='FILE',
+                         help='file to create (default: ./garage-audio-support-<UTC>.json)')
+    command.add_argument('--logs', action='store_true',
+                         help='also include the last 300 journal lines of the audio service')
+    command.add_argument('--json', action='store_true', help='print JSON about the written file')
+    command.set_defaults(run=run_support_bundle)
 
 
 def build_parser():
@@ -142,6 +257,10 @@ def build_parser():
     command.add_argument('--json', action='store_true', help='print JSON and ask nothing')
     command.add_argument('--source', metavar='DIR', help='checkout with the example files (default: found by itself)')
     command.set_defaults(run=run_init)
+
+    add_backup(commands)
+    add_restore(commands)
+    add_support_bundle(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')

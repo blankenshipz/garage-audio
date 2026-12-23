@@ -68,6 +68,14 @@ body:
     validations:
       required: false
   - type: textarea
+    id: support-bundle
+    attributes:
+      label: Support bundle
+      description: |
+        Optional. On the audio host, run `garage-audio support-bundle` (add `--logs` for the audio service's journal) and attach the file it writes. It masks network and e-mail addresses, serial numbers, tokens, and this machine's host and user names. Review the file before attaching it.
+    validations:
+      required: false
+  - type: textarea
     id: recovery-status
     attributes:
       label: Recovery status (full stack only)
