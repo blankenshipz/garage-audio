@@ -29,6 +29,7 @@ MAX_RUN_HISTORY = 50
 MAX_ACTIVE_RUNS = 4
 SCHEMAS = {
     'agent.status': ([], []),
+    'agent.context': ([], []),
     'agent.session.list': ([], []),
     'agent.config.get': ([], []),
     'agent.config.set': (['provider', 'model', 'credential_ref', 'max_turns', 'timeout_seconds'], []),
@@ -38,7 +39,7 @@ SCHEMAS = {
     'agent.session.clear': (['id', 'expected_version'], []),
     'agent.session.delete': (['id', 'expected_version'], []),
     'agent.session.export': (['id'], []),
-    'agent.run': (['id', 'expected_version', 'message'], []),
+    'agent.run': (['id', 'expected_version', 'message'], ['timeline']),
     'agent.cancel': (['id', 'expected_version'], []),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
@@ -47,6 +48,7 @@ _TYPES = {'id': _ID, 'room_id': _ID,
           'name': {'type': 'string', 'minLength': 1, 'maxLength': 120},
           'title': {'type': 'string', 'minLength': 1, 'maxLength': 120},
           'message': {'type': 'string', 'minLength': 1, 'maxLength': 8000},
+          'timeline': {'type': 'boolean'},
           'provider': {'type': 'string', 'enum': list(PROVIDERS)},
           'model': {'type': 'string', 'pattern': f'^{agent_runtime.MODEL_PATTERN}$'},
           'credential_ref': {'type': 'string', 'enum': ['application-agent']},
@@ -281,7 +283,9 @@ class Store:
 
     # ---- configuration and status ----------------------------------------------------------
     def saved_config(self):
-        """The saved provider choice, or None. Never a credential."""
+        """The saved provider choice, or None. Never a credential. Reading does not create the directory."""
+        if not os.path.lexists(self.root / 'agent-config'):
+            return None
         with private_records.directory(self.root, 'agent-config') as fd:
             try:
                 config = private_records.read(fd, 'config.json', 4096)
@@ -311,6 +315,21 @@ class Store:
                 'provider': settings.provider, 'model': settings.model, 'local': settings.local, 'credential_source': settings.credential_source,
                 'reason': None, 'requirements': []}
 
+    def context(self):
+        """What the dashboard shows around a conversation. Reads the configuration only: no write, no
+        hardware, no provider request, and nothing about this host."""
+        agent = {'state': 'unavailable', 'inference_enabled': False}
+        try:
+            self.settings()
+            agent = {'state': 'ready', 'inference_enabled': True}
+        except AgentFailure as error:
+            agent['state'] = error.code
+        except (OSError, ValueError):
+            agent['state'] = 'storage_invalid'
+        return {'direct_apply_enabled': True, 'safety_guardrails': agent_runtime.safety_guardrails(),
+                'quick_actions': [dict(action) for action in agent_runtime.QUICK_ACTIONS],
+                **agent_runtime.tool_inventory(), 'agent': {**agent, 'active_runs': len(self.runs)}}
+
     def _config(self, operation, args):
         if operation == 'agent.config.set':
             with private_records.directory(self.root, 'agent-config') as fd:
@@ -329,13 +348,23 @@ class Store:
 
     # ---- conversations ---------------------------------------------------------------------
     def view(self, record):
-        """What clients see: no provider-specific reasoning blocks, and the live run state."""
-        out = {**record, 'items': [{k: v for k, v in item.items() if k != 'native'} for item in record['items']]}
+        """What clients see: no provider-specific reasoning blocks, no credential in the arguments of a
+        tool call, and the live run state."""
+        out = {**record, 'items': [self._item(item) for item in record['items']]}
         run = self.runs.get(record['id'])
         if run is not None:
             out['state'] = 'cancelling' if run.cancel.is_set() else 'running'
         elif out['state'] == 'running':  # the dashboard stopped in the middle of a run
             out['state'] = 'interrupted'
+        return out
+
+    @staticmethod
+    def _item(item):
+        out = {k: v for k, v in item.items() if k != 'native'}
+        if isinstance(out.get('tool_calls'), list):
+            out['tool_calls'] = [{**call, 'arguments': agent_runtime.redacted_arguments(call['arguments'])}
+                                 if isinstance(call, dict) and isinstance(call.get('arguments'), dict) else call
+                                 for call in out['tool_calls']]
         return out
 
     def execute(self, operation, args, application):
@@ -344,14 +373,17 @@ class Store:
             raise ValueError('Invalid agent operation arguments')
         if operation == 'agent.status':
             return self.status()
+        if operation == 'agent.context':
+            return self.context()
         if operation in ('agent.config.get', 'agent.config.set'):
             return self._config(operation, args)
         if operation == 'agent.session.list':
             names = [name for name in os.listdir(self.fd) if re.fullmatch(r'[a-f0-9]{32}\.json', name)]
             if len(names) > MAX_SESSIONS:
                 raise AgentFailure('storage_limit', 'Agent session limit reached')
-            records = [self.view(self.read(name[:-5])) for name in names]
-            return sorted([{**{k: v for k, v in r.items() if k not in ('items', 'runs')}, 'item_count': len(r['items']),
+            records = [self.read(name[:-5]) for name in names]
+            return sorted([{**{k: v for k, v in self.view({**r, 'items': []}).items() if k not in ('items', 'runs')},
+                            'item_count': len(r['items']),
                             **_statistics(r)} for r in records],
                           key=lambda r: (r['last_activity'], r['updated_at']), reverse=True)
         if operation == 'agent.session.create':
@@ -463,12 +495,15 @@ class Store:
     def run(self, application, args, on_event=None):
         """One user message: the updated conversation, or AgentFailure. Call it without a lock.
 
-        ``on_event`` receives run_start, delta, tool_call, tool_result, ping and then exactly one
-        done or error. A failure before run_start changes nothing and sends no event.
+        ``timeline`` in the arguments adds the timeline fields to the tool events; without it they keep
+        the exact form that older clients know. ``on_event`` receives run_start, delta, tool_call,
+        tool_result, ping and then exactly one done or error. A failure before run_start changes nothing
+        and sends no event.
         """
         if not _valid('agent.run', args) or not args['message'].strip():
             raise ValueError('Invalid agent operation arguments')
-        settings, run = self.settings(), agent_runtime.Run(args['id'], on_event)
+        settings, run = self.settings(), agent_runtime.Run(
+            args['id'], on_event, timeline=args.get('timeline') is True)
         state, failure, loop, saved = 'failed', AgentFailure('service_unavailable', 'The agent run could not complete'), None, None
         try:
             with application.locked():
