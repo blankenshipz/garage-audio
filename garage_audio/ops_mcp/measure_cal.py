@@ -60,8 +60,10 @@ MAX_DOWNLOADS = 4
 ZIP_MAX_MEMBERS = 16
 ZIP_MAX_TOTAL = 4 * 1024 * 1024
 ZIP_MEMBER_EXT = ('.txt', '.cal', '.frd')
+ZIP_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 FILE_EXT = ZIP_MEMBER_EXT + ('.zip',)
 FETCH_DEADLINE_FACTOR = 4  # whole fetch: at most 4 x timeout_seconds of wall-clock time
+NAME_MAX = 100
 MIN_POINTS = 10
 FREQ_RANGE = (5.0, 48000.0)
 MAX_ABS_DB = 30.0
@@ -73,6 +75,7 @@ SERIAL_PATTERN = r'^[0-9]{3}-?[0-9]{4}$'
 SERNO = re.compile(r'(?i)SERNO\s*:?\s*([0-9]{3})-?([0-9]{4})(?![0-9])')
 HTML = re.compile(r'(?is)^\s*(?:<!doctype|<html|<\?xml|<head|<body)|<(?:html|body|head|script|form|div|table|p)[\s>]')
 NOT_FOUND = re.compile(r'(?is)Calibration data for UMIK[^<]{0,40}?not found\.[^<]{0,120}')
+DISPOSITION_PARAM = re.compile(r'(?:^|[;\s])([\w*]+)\s*=\s*("[^"]*"|[^;]*)')
 JS_LOCATION = re.compile(r'''(?i)(?:location(?:\.href)?\s*=|location\.(?:assign|replace)\(|window\.open\()\s*['"]([^'"]{1,2048})['"]''')
 META_URL = re.compile(r'(?i)url\s*=\s*[\'"]?([^\'";]+)')
 # Characters kept as they are when a page link is percent-encoded. '%' stays, so nothing is encoded twice.
@@ -315,6 +318,29 @@ def validate(data, name, *, orientation=None, serial=None, strict=True):
     return parsed, summary
 
 
+# ---- file names --------------------------------------------------------------------------
+def _last_component(text):
+    return re.split(r'[/\\]', text)[-1]
+
+
+def _printable(text):
+    return ''.join(c for c in text if c.isprintable())
+
+
+def clean_name(text):
+    """The stored name for a file named by a server, a URL or a zip member: last component for '/' and '\\',
+    printable characters only, at most NAME_MAX of them. None when nothing usable is left."""
+    name = _printable(_last_component(text)).strip()[:NAME_MAX].strip()
+    return None if name in ('', '.', '..') else name
+
+
+def _named(*candidates):
+    """{'name', 'full_name'} from the first usable candidate. ``full_name`` is the component as it was given:
+    dropping or cutting characters can create a digit run or lose a marker, so matching never uses ``name``."""
+    chosen = next((c for c in candidates if clean_name(c)), 'calibration.txt')
+    return {'name': clean_name(chosen), 'full_name': _last_component(chosen)}
+
+
 # ---- network -----------------------------------------------------------------------------
 class Response:
     def __init__(self, status, headers, body, url):
@@ -329,10 +355,18 @@ class Response:
         return self.headers.get('content-type', '').split(';')[0].strip().lower()
 
     @property
-    def filename(self):
-        disposition = self.headers.get('content-disposition', '')
-        match = re.search(r'''(?i)filename\*?\s*=\s*(?:UTF-8'')?["']?([^"';]+)''', disposition)
-        return os.path.basename(match.group(1).strip()) if match else None
+    def filenames(self):
+        """The names in Content-Disposition as given, the decoded filename* (RFC 5987) first."""
+        params = {}
+        for key, value in DISPOSITION_PARAM.findall(self.headers.get('content-disposition', '')):
+            params.setdefault(key.lower(), value.strip())
+        names = []
+        if 'filename*' in params:
+            value = params['filename*'].strip('"')
+            names.append(unquote(value.split("'", 2)[2] if value.count("'") >= 2 else value))
+        if 'filename' in params:
+            names.append(params['filename'].strip('"\''))
+        return names
 
     @property
     def is_attachment(self):
@@ -579,9 +613,10 @@ class SafeFetcher:
 
 
 def extract_zip(data, limit):
+    """([(member name as given, content)], [skipped names]). Every limit is checked before a member is read."""
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
-    except (zipfile.BadZipFile, ValueError):
+    except Exception:  # noqa: BLE001 - zipfile raises many types on damaged input
         raise OpsError('calibration_invalid', 'the zip archive is damaged') from None
     infos = archive.infolist()
     if len(infos) > ZIP_MAX_MEMBERS:
@@ -592,21 +627,28 @@ def extract_zip(data, limit):
         parts = PurePosixPath(name.replace('\\', '/')).parts
         if name.startswith(('/', '\\')) or '..' in parts or ':' in name or '\x00' in name:
             raise OpsError('calibration_invalid', 'the zip contains an unsafe path; refused')
-        if info.is_dir():
+        if name.endswith('/'):
             continue
         if info.flag_bits & 0x1:
             raise OpsError('calibration_invalid', 'the zip is encrypted')
         if not name.lower().endswith(ZIP_MEMBER_EXT):
-            skipped.append(os.path.basename(name)[:100])
+            skipped.append(clean_name(name) or '(unnamed)')
             continue
         if info.file_size > limit or total + info.file_size > ZIP_MAX_TOTAL:
             raise OpsError('calibration_invalid', 'the zip expands beyond the size limit; refused')
-        with archive.open(info) as handle:
-            content = handle.read(limit + 1)
+        if info.compress_type not in ZIP_METHODS:
+            raise OpsError('calibration_invalid', 'the zip uses an unsupported compression method')
+        try:
+            with archive.open(info) as handle:
+                content = handle.read(limit + 1)
+        except OpsError:
+            raise
+        except Exception:  # noqa: BLE001 - BadZipFile, zlib.error, NotImplementedError, ValueError, EOFError, ...
+            raise OpsError('calibration_invalid', 'the zip archive is damaged') from None
         total += len(content)
         if len(content) > limit or total > ZIP_MAX_TOTAL:
             raise OpsError('calibration_invalid', 'the zip expands beyond the size limit; refused')
-        out.append((os.path.basename(name), content))
+        out.append((name, content))
     if not out:
         raise OpsError('calibration_invalid', 'the zip contains no .txt/.cal/.frd calibration file')
     return out, skipped
@@ -727,7 +769,7 @@ MINIDSP_PAGES = {
 
 
 class Provider:
-    """A calibration source. ``fetch`` returns [{'name', 'data', 'url', 'via'}] or raises OpsError."""
+    """A calibration source. ``fetch`` returns [{'name', 'full_name', 'data', 'url', 'via'}] or raises OpsError."""
     name = ''
     models = ()
     verified = ''
@@ -762,13 +804,13 @@ def _files_from(resp, fetcher, serial, limit, allow_links):
     """Direct file / zip / link-bearing HTML -> list of files. Raises not_found / unparseable."""
     ctype = resp.content_type
     looks_zip = resp.body[:4] == b'PK\x03\x04'
-    filename = resp.filename or os.path.basename(unquote(urlsplit(resp.url).path)) or 'calibration.txt'
     if looks_zip or ctype in ('application/zip', 'application/x-zip-compressed'):
         members, skipped = extract_zip(resp.body, limit)
-        return [{'name': n, 'data': d, 'url': resp.url, 'via': 'zip', 'skipped': skipped} for n, d in members]
+        return [{**_named(n), 'data': d, 'url': resp.url, 'via': 'zip', 'skipped': skipped} for n, d in members]
     if resp.is_attachment or ctype in ('text/plain', 'application/octet-stream', 'text/csv', 'application/download',
                                        'application/force-download', 'application/x-download'):
-        return [{'name': filename, 'data': resp.body, 'url': resp.url, 'via': 'direct'}]
+        return [{**_named(*resp.filenames, unquote(urlsplit(resp.url).path)), 'data': resp.body, 'url': resp.url,
+                 'via': 'direct'}]
     if ctype not in ('text/html', 'application/xhtml+xml', ''):
         raise OpsError('calibration_unparseable', f'unexpected content type {ctype!r}')
     text = resp.body.decode('utf-8', errors='replace')
@@ -886,7 +928,7 @@ def _marker(name, headers, serial):
 def _assign(entries, serial):
     """Pick 0 / 90 per file from name and header markers. Returns entries with 'orientation' and 'basis'."""
     for entry in entries:
-        entry['orientation'] = _marker(entry['name'], entry['summary']['headers'], serial)
+        entry['orientation'] = _marker(_printable(entry['full_name']), entry['summary']['headers'], serial)
         entry['basis'] = 'file name / header marker' if entry['orientation'] else None
     if len(entries) == 2:
         marks = [e['orientation'] for e in entries]
@@ -940,14 +982,15 @@ def _ingest(ctx, files, *, model, serial, provider, wanted, activate, require_se
         if digest in seen:
             continue
         seen.add(digest)
+        full_name = item.get('full_name') or item['name']
         parsed, summary = validate(raw, item['name'], orientation='unknown', serial=serial, strict=True)
         if require_serial_evidence:
-            in_name = serial_in(item['name'], serial) or serial_in(
+            in_name = serial_in(full_name, serial) or serial_in(
                 unquote(urlsplit(item.get('url') or '').path), serial)
             if summary['header_serial'] != serial and not in_name:
                 raise OpsError('serial_unverified', 'a downloaded file could not be tied to the requested serial '
                                '(no matching SERNO header or serial in its name); nothing stored')
-        entries.append({'name': item['name'], 'raw': raw, 'parsed': parsed, 'summary': summary,
+        entries.append({'name': item['name'], 'full_name': full_name, 'raw': raw, 'parsed': parsed, 'summary': summary,
                         'url': item.get('url'), 'via': item.get('via')})
     _assign(entries, serial)
     explicit = wanted if len(wanted) == 1 else None
@@ -1030,7 +1073,12 @@ def _open_in_import_dir(cfg, relpath):
     if real == base_real or os.path.commonpath([real, base_real]) != base_real:
         raise OpsError('path_refused', 'the path is outside the configured import directory')
     rel = os.path.relpath(real, base_real).split(os.sep)
-    fd = os.open(base_real, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        fd = os.open(base_real, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        raise OpsError('import_dir_unavailable', 'the directory set in measurement.calibration.import_dir is missing '
+                       'or not readable; ask the operator to check it, or paste the file contents as text instead') \
+            from None
     try:
         for part in rel[:-1]:
             nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
@@ -1113,7 +1161,7 @@ def import_calibration(ctx, args):
     filename, data = _open_in_import_dir(cfg, args['path'])
     if data[:4] == b'PK\x03\x04':
         members, _skipped = extract_zip(data, cfg['max_import_bytes'])
-        files = [{'name': n, 'data': d} for n, d in members]
+        files = [{**_named(n), 'data': d} for n, d in members]
     else:
         files = [{'name': args.get('name') or filename, 'data': data}]
     wanted = [args['orientation']] if args.get('orientation') else list(ORIENTATIONS)

@@ -8,12 +8,14 @@ import importlib.util
 import io
 import json
 import os
+import random
 import socket
 import stat
 import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -1082,6 +1084,179 @@ class SerialEvidence(NoSockets):
         h = self.harness(site=site)
         self.refused('serial_unverified', self.fetch, h)
         self.assertEqual(tools.call(h.ctx, 'measure_list_calibrations', {})['calibrations'], [])
+
+
+# ---- damaged zips, odd file names, missing import directory ----------------------------------------
+class DamagedZips(NoSockets):
+    LIMIT = 65536
+    MEMBERS = [('cal/0000000.txt', cal_text(count=12)), ('cal/0000000_90deg.txt', cal_text(count=12, offset=1.0)),
+               ('readme.pdf', b'%PDF-1.4')]
+
+    def through_both_tools(self, body, code='calibration_invalid'):
+        """The same archive as a download and as an import: refused with ``code`` and nothing stored."""
+        site = FakeSite().minidsp((200, [('Content-Type', 'application/zip')], body))
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / 'cal.zip').write_bytes(body)
+            h = self.harness(cal_config(import_dir=temp), site=site)
+            fetched = self.refused(code, self.fetch, h)
+            self.assertTrue(fetched.details['manual_steps'])
+            imported = self.refused(code, tools.call, h.ctx, 'measure_import_calibration', {'path': 'cal.zip'})
+        self.assertEqual(tools.call(h.ctx, 'measure_list_calibrations', {})['calibrations'], [])
+        self.assertIsNone(measure_cal.active_id(h.ctx, '90'))
+        return fetched, imported
+
+    @staticmethod
+    def first_data_offset(body):
+        """Start of the first member's data: the 30-byte local header, then the name and extra fields."""
+        return 30 + int.from_bytes(body[26:28], 'little') + int.from_bytes(body[28:30], 'little')
+
+    def test_seeded_fuzz_gives_a_result_or_calibration_invalid(self):
+        rng = random.Random(11)
+        outcomes = {'result': 0, 'refused': 0}
+        for compression in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED):
+            original = site_mod.zip_bytes(self.MEMBERS, compression)
+            directory = original.index(b'PK\x01\x02')
+            for i in range(400):
+                body = bytearray(original)
+                start = directory if i % 2 else 0  # half of the cases hit the small central directory
+                changes = [(rng.randrange(start, len(body)), rng.randrange(256)) for _ in range(rng.randint(1, 3))]
+                for offset, value in changes:
+                    body[offset] = value
+                try:
+                    members, _skipped = measure_cal.extract_zip(bytes(body), self.LIMIT)
+                except OpsError as error:
+                    self.assertEqual(error.code, 'calibration_invalid', (compression, changes))
+                    outcomes['refused'] += 1
+                except Exception as error:  # noqa: BLE001 - name the case that escaped
+                    self.fail(f'{type(error).__name__} for {compression} {changes}')
+                else:
+                    self.assertTrue(members)
+                    outcomes['result'] += 1
+        self.assertGreater(outcomes['result'], 50)
+        self.assertGreater(outcomes['refused'], 50)
+
+    def test_damaged_archives_through_both_tools(self):
+        good = site_mod.zip_bytes(self.MEMBERS)
+        data = self.first_data_offset(good)
+        directory = good.index(b'PK\x01\x02')
+        cases = {'truncated': good[:-40],
+                 'deflate stream': good[:data] + b'\xff' * 8 + good[data + 8:],
+                 'checksum': good[:directory + 16] + b'\x00\x00\x00\x00' + good[directory + 20:],
+                 'local header': good[:1] + b'X' + good[2:],
+                 'version needed': good[:directory + 6] + b'\xff' + good[directory + 7:],
+                 'patched data flag': good[:directory + 8] + b'\x20' + good[directory + 9:]}
+        for label, body in cases.items():
+            with self.subTest(label):
+                if label != 'local header':
+                    self.through_both_tools(body)
+                else:  # no longer recognised as a zip by its first bytes when imported
+                    self.refused('calibration_invalid', measure_cal.extract_zip, body, self.LIMIT)
+
+    def test_other_compression_methods_are_refused_before_reading(self):
+        for method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+            with self.subTest(method=method):
+                body = site_mod.zip_bytes(self.MEMBERS, method)
+                with mock.patch.object(zipfile.ZipFile, 'open', side_effect=AssertionError('member was read')):
+                    for error in self.through_both_tools(body):
+                        self.assertIn('compression method', error.message)
+
+    def test_limits_are_checked_before_reading(self):
+        cases = ([('a.txt', b'0' * (self.LIMIT + 1))],
+                 [(f'f{i}.txt', b'0') for i in range(measure_cal.ZIP_MAX_MEMBERS + 1)],
+                 [('../a.txt', b'0')], [('..\\a.txt', b'0')])
+        for members in cases:
+            with self.subTest(first=members[0][0], count=len(members)):
+                body = site_mod.zip_bytes(members)
+                with mock.patch.object(zipfile.ZipFile, 'open', side_effect=AssertionError('member was read')):
+                    error = self.refused('calibration_invalid', measure_cal.extract_zip, body, self.LIMIT)
+                self.assertNotIn('damaged', error.message)
+
+
+class FileNames(NoSockets):
+    def fetched(self, disposition, path='/dl/fallback_90deg.txt', body=None, ctype='text/plain'):
+        site = FakeSite().minidsp((302, [('Location', path)], b''))
+        headers = [('Content-Type', ctype)] + ([('Content-Disposition', disposition)] if disposition else [])
+        site.route('GET', site_mod.HOST, path, (200, headers, body or cal_text().encode()))
+        return self.fetch(self.harness(site=site))
+
+    def test_clean_name(self):
+        cases = {'0000000_90deg.txt': '0000000_90deg.txt', 'a/b/c.txt': 'c.txt', 'C:\\cal\\c.txt': 'c.txt',
+                 'a\\b/c.txt': 'c.txt', 'a/b\\c.txt': 'c.txt', 'c\x00\x1b\r\n\u202e.txt': 'c.txt',
+                 '  c d.txt ': 'c d.txt', 'm\u00e9t.txt': 'm\u00e9t.txt', 'x' * 150: 'x' * 100,
+                 '': None, '.': None, '..': None, 'a/': None, 'a\\': None, 'a/..': None, '\x00': None,
+                 '.\x00.': None, ' . ': None}
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(measure_cal.clean_name(text), expected)
+
+    def test_content_disposition(self):
+        cases = {"attachment; filename*=UTF-8''0000000%5F90deg.txt": '0000000_90deg.txt',
+                 "attachment; filename*=utf-8'en'0000000%2090deg.txt": '0000000 90deg.txt',
+                 "attachment; filename=\"plain.txt\"; filename*=UTF-8''0000000_90deg.txt": '0000000_90deg.txt',
+                 "attachment; filename*=UTF-8''m%C3%A9t_90deg.txt; filename=plain.txt": 'm\u00e9t_90deg.txt',
+                 "attachment; filename*=UTF-8''m%FF_90deg.txt": 'm\ufffd_90deg.txt',
+                 "attachment; filename*=UTF-8''..%2F..%5C0000000_90deg.txt": '0000000_90deg.txt',
+                 "attachment; filename*=UTF-8''0000000%00%0A_90deg.txt": '0000000_90deg.txt',
+                 "attachment; filename*=UTF-8''..; filename=plain_90deg.txt": 'plain_90deg.txt',
+                 'attachment; filename="C:\\cal\\0000000_90deg.txt"': '0000000_90deg.txt',
+                 'attachment; filename="a;b_90deg.txt"': 'a;b_90deg.txt',
+                 'attachment; filename=0000000_90deg.txt; size=5': '0000000_90deg.txt',
+                 'attachment; filename="."': 'fallback_90deg.txt', 'attachment; filename=".."': 'fallback_90deg.txt',
+                 'attachment; filename=""': 'fallback_90deg.txt', 'attachment': 'fallback_90deg.txt',
+                 None: 'fallback_90deg.txt'}
+        for disposition, expected in cases.items():
+            with self.subTest(disposition=disposition):
+                out = self.fetched(disposition)
+                self.assertEqual(out['stored'][0]['name'], expected)
+                self.assertEqual(list(out['activated']), ['90'])
+
+    def test_url_names(self):
+        for path, expected in (('/dl/0000000%00%1B_90deg.txt', '0000000_90deg.txt'),
+                               ('/dl/x%5C0000000_90deg.txt', '0000000_90deg.txt'),
+                               ('/dl/', 'calibration.txt'), ('/dl/%2E%2E', 'calibration.txt')):
+            with self.subTest(path=path):
+                self.assertEqual(self.fetched(None, path)['stored'][0]['name'], expected)
+
+    def test_zip_member_names(self):
+        body = site_mod.zip_bytes([('cal\\0000000\x1b_90deg.txt', cal_text()),
+                                   ('x' * 150 + '.txt', cal_text(offset=1))])
+        out = self.fetched(None, body=body, ctype='application/zip')
+        self.assertEqual([s['name'] for s in out['stored']], ['0000000_90deg.txt', 'x' * 100])
+
+    def test_cleaning_never_creates_serial_evidence(self):
+        text = cal_text(header=False).encode()
+        cut = 'x' * 93 + '0000000' + '1_90deg.txt'  # cut to 100 characters it would end in the serial
+        for name in ('000%000000_90deg.txt', '000%0A0000_90deg.txt', '000%2F0000_90deg.txt', cut):
+            with self.subTest(name=name):
+                self.refused('serial_unverified', self.fetched, f"attachment; filename*=UTF-8''{name}", body=text)
+        body = site_mod.zip_bytes([('000\x1b0000_90deg.txt', text)])
+        self.refused('serial_unverified', self.fetched, None, body=body, ctype='application/zip')
+
+    def test_marker_after_the_cut_still_counts(self):
+        out = self.fetched('attachment; filename="0000000' + 'x' * 100 + '_90deg.txt"')
+        self.assertEqual(len(out['stored'][0]['name']), 100)
+        self.assertEqual(list(out['activated']), ['90'])
+
+
+class ImportDirUnavailable(NoSockets):
+    def test_missing_or_unreadable_import_dir(self):
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / 'file').write_text('')
+            real_open = os.open
+
+            def denied(path, *args, **kwargs):
+                if path == os.path.realpath(temp):
+                    raise PermissionError(13, 'Permission denied', path)
+                return real_open(path, *args, **kwargs)
+
+            for label, base in (('missing', f'{temp}/missing'), ('not a directory', f'{temp}/file'), ('denied', temp)):
+                with self.subTest(label):
+                    h = self.harness(cal_config(import_dir=base))
+                    with mock.patch('os.open', denied):
+                        error = self.refused('import_dir_unavailable', tools.call, h.ctx, 'measure_import_calibration',
+                                             {'path': 'a.txt'})
+                    self.assertIn('measurement.calibration.import_dir', error.message)
+                    self.assertNotIn(temp, error.message + json.dumps(error.details))
 
 
 # ---- form parsing: textarea and select ---------------------------------------------------------------

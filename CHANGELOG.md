@@ -290,6 +290,16 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   that recovers by itself.
 - The converter accepts output numbers above 12, for the wider devices a version 2 policy allows.
 
+### Fixed: microphone calibration download and import with damaged input
+
+- A damaged zip archive is refused with `calibration_invalid`, for downloads and for imports. Only
+  stored and deflated zip members are accepted.
+- Malformed links, redirects and form addresses from the vendor's site give a reason and the manual
+  steps. One bad link no longer discards the good ones.
+- A refused address or model no longer uses up the interval between two downloads.
+- File names from a server, a link or a zip are decoded and cleaned before they are stored.
+- A missing or unreadable import directory is reported as `import_dir_unavailable`.
+
 ### Speaker topologies
 
 - Role-based configurations (`2.0`, `2.1`, `2.2`, `bi-amp`) next to the existing form, which
