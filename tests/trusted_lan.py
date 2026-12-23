@@ -3,42 +3,32 @@
 127.0.0.2 stands in for the LAN address: it is a second real local address, so the
 server sees a true socket address and nothing has to be patched or reachable.
 """
-import http.client,json,os,socket,sys,time,threading,unittest
+import http.client,importlib.util,json,os,socket,sys,time,threading,unittest
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+
+# agent_runtime.py installs the stand-in for jsonschema when that package is missing.
+_spec = importlib.util.spec_from_file_location('trusted_lan_agent_fixtures', Path(__file__).with_name('agent_runtime.py'))
+_spec.loader.exec_module(importlib.util.module_from_spec(_spec))
+
 from garage_audio import webserver
-from garage_audio.application import SCHEMAS,VIEWER_OPERATIONS
+from garage_audio.application import CONTROL_OPERATIONS,SCHEMAS,VIEWER_OPERATIONS
 from garage_audio.speaker_controller import Controller
 from tests.speaker_browser_fixture import AppFixture,NativeFixture
 
-# Together with VIEWER_OPERATIONS this must name every operation, so that adding one
-# forces a decision about who may call it.
-OPERATOR_OPERATIONS=frozenset('''
-agent.cancel agent.config.set agent.run agent.session.create
-audio.config.apply audio.config.confirm audio.config.propose audio.config.revert audio.config.rollback audio.config.validate
-audio.measure.abort audio.measure.start
-calibration.analyze calibration.cancel calibration.capture.import calibration.correction.apply calibration.correction.prepare
-calibration.correction.rollback calibration.correction.verify calibration.plan calibration.propose candidates.save
-commissioning.start commissioning_proof.analyze commissioning_proof.freeze
-dsp.mute dsp.sub_trim dsp.unmute dsp.volume jobs.cancel jobs.execute jobs.request
-listening_profiles.archive listening_profiles.bind listening_profiles.clone listening_profiles.create listening_profiles.update
-measurements.import playback.clear playback.next playback.pause playback.play playback.play_url playback.stop
-profiles.apply profiles.edit profiles.import_rew profiles.save
-rooms.annotate rooms.archive rooms.confirm rooms.create rooms.photo_upload rooms.update sessions.create
-setup.config.set setup.spotify.begin setup.spotify.configure setup.spotify.flow.abort setup.spotify.flow.get
-setup.spotify.flow.submit setup.spotify.reconfigure
-audio.config.apply_direct audio.measure.start_direct calibration.correction.apply_direct agent_ask alsa_status
-audio_ab_compare audio_crossover_set audio_mute_set audio_preset_apply audio_preset_list audio_sub_trim_set
-audio_volume_get audio_volume_set calibration_apply calibration_start calibration_status dsp_eq_set
-dsp_filters_apply dsp_revert dsp_status hardware_inspect health_check listening_profile_activate
-listening_profile_create listening_profile_get listening_profile_guide listening_profile_list
-listening_profile_update logs_read ma_enrollment_status measurement_abort measurement_import measurement_read
-measurement_start measurement_status pipewire_status playback_browse playback_next playback_pause
-playback_play playback_previous playback_queue_add playback_queue_clear playback_queue_get playback_search
-playback_source_switch playback_status playback_stop recovery_run recovery_status room_annotate room_archive
-room_confirm room_correction_apply room_correction_propose room_create room_get room_list room_update
-setup_configure setup_status spotify_setup_status system_capabilities system_status'''.split())
+# Everything an unauthenticated trusted-LAN phone may call, pinned by hand: widening
+# application.VIEWER_OPERATIONS must also be a deliberate edit here. Every other operation,
+# including one added later, is operator-only and is checked as such without being listed.
+EXPECTED_VIEWER=frozenset('''
+agent.config.get agent.session.get agent.session.list agent.status
+audio.config.get audio.measure.status audio.pause audio.status audio.stop
+calibration.correction.get calibration.get calibration.guide capabilities
+commissioning_proof.get commissioning_proof.list jobs.get jobs.list
+listening_profiles.get listening_profiles.guide listening_profiles.list
+measurement.hardware.status measurements.compare playback.queue playback.status
+profiles.get profiles.list profiles.preview rooms.get rooms.list rooms.photo_get
+sessions.get sessions.list setup.config.get setup.spotify.status setup.status status'''.split())
 
 class RecordingApp(AppFixture):
     def __init__(self):
@@ -80,10 +70,14 @@ class TrustedLanTests(unittest.TestCase):
     def operation(self,name,session,body=None):
         return self.call('/api/operations',body or {'operation':name,'args':{}},session[0],{'X-CSRF-Token':session[1]})
     def test_every_operation_is_classified_and_enforced(self):
-        self.assertEqual(VIEWER_OPERATIONS|OPERATOR_OPERATIONS,set(SCHEMAS))
-        self.assertFalse(VIEWER_OPERATIONS&OPERATOR_OPERATIONS)
+        self.assertEqual(VIEWER_OPERATIONS,EXPECTED_VIEWER)
+        self.assertLessEqual(VIEWER_OPERATIONS,set(SCHEMAS))
+        self.assertTrue(CONTROL_OPERATIONS)
+        self.assertTrue(CONTROL_OPERATIONS.isdisjoint(VIEWER_OPERATIONS))
+        operator_operations=set(SCHEMAS)-VIEWER_OPERATIONS
+        self.assertLessEqual(CONTROL_OPERATIONS,operator_operations)
         session=self.session();app=self.server.app
-        for name in sorted(OPERATOR_OPERATIONS)+['unknown.operation','',None,['status'],{'status':1}]:
+        for name in sorted(operator_operations)+['unknown.operation','',None,['status'],{'status':1}]:
             with self.subTest(operation=name):
                 status,v,_=self.operation(name,session)
                 self.assertEqual((status,v['ok'],v['result'],v['error']['code']),(403,False,None,'operator_session_required'))

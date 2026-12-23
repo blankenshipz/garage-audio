@@ -1,4 +1,5 @@
 """Local persistence proof, no provider, sound or deployed state."""
+import importlib.util
 import json
 import os
 import sys
@@ -7,13 +8,19 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+# agent_runtime.py installs the stand-in for jsonschema when that package is missing.
+_spec = importlib.util.spec_from_file_location('private_records_agent_fixtures', Path(__file__).with_name('agent_runtime.py'))
+_spec.loader.exec_module(importlib.util.module_from_spec(_spec))
+
 from garage_audio.application import Application
 from garage_audio import private_records
 
 
 class Durability(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir='/private/tmp/opencode')
+        # Resolved, because the application refuses a symlinked ancestor (macOS: /var).
+        self.temp = tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir()))
         self.root = Path(self.temp.name)
         self.app = Application(self.root, broker=lambda _: {'mute': True})
         self.record = self.app.execute('sessions.create', {'name': 'retained'})['result']

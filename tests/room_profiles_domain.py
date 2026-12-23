@@ -22,8 +22,8 @@ from garage_audio.room_profiles import Store, DomainFailure, OPERATION_SCHEMAS
 
 class RoomProfileTests(unittest.TestCase):
     def setUp(self):
-        # macOS /var is a symlink; test the real approved directory instead.
-        self.tmp = tempfile.TemporaryDirectory(dir='/private/tmp/opencode')
+        # Resolved, because the application refuses a symlinked ancestor (macOS: /var).
+        self.tmp = tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir()))
         self.root = Path(self.tmp.name)
         self.calls = []
         self.app = Application(self.root, broker=lambda payload: self.calls.append(payload))

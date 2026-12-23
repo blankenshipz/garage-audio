@@ -2,6 +2,7 @@
 
 No provider, MA, credentials or sound. Target container journey supplies live proof.
 """
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,11 @@ import tempfile
 import time
 import unittest
 from types import SimpleNamespace
+
+AGENT_RUNTIME = Path(__file__).resolve().with_name('agent_runtime.py')
+# agent_runtime.py installs the stand-in for jsonschema when that package is missing.
+_spec = importlib.util.spec_from_file_location('lifecycle_agent_fixtures', AGENT_RUNTIME)
+_spec.loader.exec_module(importlib.util.module_from_spec(_spec))
 
 from garage_audio.webserver import Server
 
@@ -42,8 +48,10 @@ class Lifecycle(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
             child=subprocess.Popen([sys.executable,'-c',r'''
-import json,sys
+import importlib.util,sys
 from pathlib import Path
+spec=importlib.util.spec_from_file_location('lifecycle_child_fixtures',sys.argv[2])
+spec.loader.exec_module(importlib.util.module_from_spec(spec))
 from garage_audio.webserver import serve_until_signal
 root=Path(sys.argv[1])
 class Probe:
@@ -56,7 +64,7 @@ class Probe:
   assert (root/'loop-ended').exists()
   (root/'closed').touch()
 serve_until_signal(Probe())
-''',directory],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+''',directory,str(AGENT_RUNTIME)],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
             try:
                 deadline=time.monotonic()+5
                 while not (root/'ready').exists():
