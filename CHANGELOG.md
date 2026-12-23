@@ -775,6 +775,13 @@ server with direct control" above.
   `operator_stop`. Every other timeout and every permission, identity, lease, device and
   policy failure stays terminal; pre-admission handling is unchanged; exhaustion still exits
   1 and needs an explicit owner start (systemd restarts only exit 75).
+- **The gap between recovery actions survives a damaged record.** The minimum gap
+  (`min_action_interval_seconds`) of the ops MCP recovery tools now also holds when
+  `recovery-actions.json` is damaged, unreadable or dated in the future. The first request then
+  replaces the record and is refused, so the wait is one interval; `force` does not bypass it.
+  Plan and result also say when `start` changes nothing because the unit is already active, and
+  the plan says when the unit state could not be read. Tested with fakes only, not on an audio
+  host.
 - **OOM protection for containers.** Every long-running container of a generation is now
   created with `oom_score_adj` -800: the Compose key in `compose.audio-network.yaml` (Music
   Assistant, transport, device worker, dashboard) and `compose.audio-boot.yaml` (observer),
