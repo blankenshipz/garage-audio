@@ -251,6 +251,40 @@ class CreateTests(Case):
             backup.create(plan, self.output, lambda: NOW)
         self.assertEqual(sorted(opened), sorted(Path(name).name for name in STATE))
 
+    def test_credential_file_names_are_left_out(self):
+        kept = ('monkey.json', 'keyboard.json', 'author.json', 'authorities.json', 'environment.json', '.write-notes')
+        left_out = (*SAVED_EARLIER, 'auth', 'auth.json', 'passwd')
+        write(self.state, {**dict.fromkeys(left_out, MARKER.encode()), **dict.fromkeys(kept, b'x')})
+        archive, report = self.create()
+        self.assertEqual(self.skipped(report), {'state/' + name: 'may hold a credential' for name in left_out})
+        members = self.members(archive)
+        self.assertEqual({info.name for info, _ in members[1:] if info.name.startswith('state/')},
+                         {'state/' + name for name in (*STATE, *kept)})
+        self.assertNotIn(MARKER.encode(), b''.join(data for _, data in members))
+
+    def test_the_archive_and_then_its_directory_are_synced(self):
+        synced, real = [], os.fsync
+
+        def spy(fd):
+            info = os.fstat(fd)
+            synced.append((stat.S_IFMT(info.st_mode), info.st_ino))
+            real(fd)
+
+        with patch('garage_audio.backup.os.fsync', spy):
+            archive, _ = self.create()
+        self.assertEqual(synced, [(stat.S_IFREG, archive.stat().st_ino), (stat.S_IFDIR, self.output.stat().st_ino)])
+        archive.unlink()
+
+        def fail(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(5, 'Input/output error')
+            real(fd)
+
+        with patch('garage_audio.backup.os.fsync', fail), \
+                self.assertRaisesRegex(backup.BackupError, 'Input/output error'):
+            self.create()
+        self.assertEqual(self.leftovers(), [])
+
 
 class VerifyTests(Case):
     def build(self, *extra, manifest=None, files=None, first=True):

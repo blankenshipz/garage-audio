@@ -52,7 +52,7 @@ CHUNK = 1024 * 1024
 NOTE = 'Contains your host configuration (device serial, interface name). Keep it private.'
 
 # Matched against every component of a path below the state directory, not only the file name.
-SECRET = re.compile(r'(?i)token|secret|password|credential|\.key$|human')
+SECRET = re.compile(r'(?i)token|secret|passw(?:or)?d|passphrase|credential|human|api[_.-]?key|private[_.-]?key|\.(?:key|pem|p12|pfx)(?:\.[^.]*|~)?$|^id_(?:rsa|dsa|ecdsa|ed25519)|^[._]?netrc$|^\.env(?:\.|$)|^(?:auth\.[^.]*|(?:oauth|authorization|bearer|cookies?)(?:\.[^.]*)?)$')
 PRIVATE_DIRECTORIES = ('auth', 'approvals')
 TRANSIENT = re.compile(r'(?i)(?:.*\.(?:lock|tmp|next)|\.write-[0-9a-f]{32})\Z')
 # What `verify` and `restore` refuse: deliberately frozen copies of the three rules above. Those may grow, and an
@@ -143,7 +143,8 @@ def skip_reason(error):
 
 
 def name_reason(name, directory):
-    if SECRET.search(name):
+    # A directory called `auth` is left to PRIVATE_DIRECTORIES.
+    if SECRET.search(name) or (not directory and name.lower() == 'auth'):
         return 'may hold a credential'
     if directory and name.lower() in PRIVATE_DIRECTORIES:
         return 'credential or approval directory'
@@ -194,7 +195,8 @@ def plan_state(plan, root, total):
                 continue
             is_directory = stat.S_ISDIR(info.st_mode)
             label = f'state/{relative}' + ('/' if is_directory else '')
-            reason = name_reason(name, is_directory)
+            # A link is always left out, by `admit`, whatever it is called.
+            reason = None if stat.S_ISLNK(info.st_mode) else name_reason(name, is_directory)
             if reason is None and (not name.isprintable() or len(os.fsencode(relative)) > MAX_NAME):
                 reason = 'unsupported name'
             if reason:
@@ -370,6 +372,7 @@ def write_archive(filename, directory_fd, path, manifest, entries, times, spool,
                     tar.addfile(member(entry['name'], entry['bytes'], mtime), spool)
             raw.flush()
             os.fsync(raw.fileno())
+        os.fsync(directory_fd)  # without this, a power cut can lose the name
     except BaseException:  # also on Ctrl-C: half an archive must not look like a backup
         os.unlink(filename, dir_fd=directory_fd)
         raise
@@ -421,7 +424,7 @@ def name_problem(name):
         return f'name has a component longer than {MAX_COMPONENT} bytes'
     if len(os.fsencode(name.partition('/')[2])) > MAX_NAME:
         return f'name is longer than {MAX_NAME} bytes'
-    # As in `name_reason`, a file may be called `auth` and a directory `x.tmp`.
+    # Earlier releases saved a file called `auth`, and a directory may be called `x.tmp`.
     *directories, filename = parts[1:]
     if any(ARCHIVED_SECRET.search(part) for part in parts[1:]):
         return 'name may hold a credential'
