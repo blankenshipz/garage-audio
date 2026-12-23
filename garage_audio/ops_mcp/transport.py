@@ -23,6 +23,7 @@ from .safety import MEASURE_HARD
 LOG = logging.getLogger('garage_audio.ops_mcp')
 MCP_PATH = '/mcp'
 MAX_REQUEST_BODY = 1024 * 1024
+MAX_LOG_TEXT = 200
 
 INSTRUCTIONS = (
     'Operator tools for the garage audio stack (Music Assistant -> PipeWire -> CamillaDSP -> amps -> two mains '
@@ -135,6 +136,13 @@ def run_stdio(ctx):
     anyio.run(main)
 
 
+def _log_text(value, limit=MAX_LOG_TEXT):
+    """Client-supplied text as one printable ASCII line of at most ``limit`` characters (plus ``...``)."""
+    text = str(value)
+    line = text[:limit].encode('unicode_escape').decode('ascii')
+    return line if len(text) <= limit and len(line) <= limit else line[:limit] + '...'
+
+
 class BearerAuth:
     """ASGI middleware: every HTTP request needs ``Authorization: Bearer <token>``.
 
@@ -167,7 +175,8 @@ class BearerAuth:
                 await send({'type': 'websocket.close', 'code': 1008})
             return
         if not self.authorized(scope.get('headers') or []):
-            LOG.warning('rejected unauthenticated %s request to %s', scope.get('method'), scope.get('path'))
+            LOG.warning('rejected unauthenticated %s request to %s', _log_text(scope.get('method')),
+                        _log_text(scope.get('path')))
             body = b'{"error":"unauthorized","message":"missing or invalid bearer token"}'
             await send({'type': 'http.response.start', 'status': 401, 'headers': [
                 (b'content-type', b'application/json'), (b'content-length', str(len(body)).encode()),

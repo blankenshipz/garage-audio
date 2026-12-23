@@ -1,4 +1,5 @@
 """Ops MCP registry, schemas, resources, prompts, SDK isolation and CLI startup refusals. Synthetic only."""
+import asyncio
 import importlib.util
 import json
 import os
@@ -7,9 +8,10 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from garage_audio.capability_registry import REGISTRY
-from garage_audio.ops_mcp import content, schema, tools
+from garage_audio.ops_mcp import content, schema, tools, transport
 from garage_audio.ops_mcp.errors import OpsError
 
 _spec = importlib.util.spec_from_file_location('ops_mcp_fakes', Path(__file__).parent / 'fixtures/ops_mcp/fakes.py')
@@ -129,6 +131,22 @@ class Content(unittest.TestCase):
         with self.assertRaises(OpsError):
             content.read_resource(h.ctx, 'file:///etc/passwd')
 
+    def test_unexpected_resource_errors_are_masked(self):
+        h = fakes.Harness(self)
+
+        def explode(_ctx):
+            raise RuntimeError('secret detail /home/someone/token=abc')
+        for uri, (name, text, _fn) in list(content.RESOURCES.items()):
+            with self.subTest(uri=uri), mock.patch.dict(content.RESOURCES, {uri: (name, text, explode)}), \
+                    self.assertLogs('garage_audio.ops_mcp', 'ERROR') as logs:
+                result = content.read_resource(h.ctx, uri)
+                self.assertEqual(result['error']['code'], 'internal')
+                self.assertIn('RuntimeError', result['error']['message'])
+                self.assertIn(uri, result['error']['message'])
+                self.assertNotIn('secret detail', json.dumps(result))
+                self.assertNotIn('/home/someone', json.dumps(result))
+                self.assertEqual([r.levelname for r in logs.records], ['ERROR'])
+
     def test_prompts(self):
         names = [p['name'] for p in content.list_prompts()]
         self.assertEqual(names, ['diagnose-garage-audio', 'room-correction-walkthrough', 'listening-session',
@@ -146,6 +164,49 @@ class Content(unittest.TestCase):
         for prompt in content.PROMPTS.values():
             for word in re.findall(r'\b(?:ma|dsp|room|get|recover|plan|measure)_[a-z_]+\b', prompt['text']):
                 self.assertIn(word, known)
+
+
+class BearerLog(unittest.TestCase):
+    """The 401 warning of transport.BearerAuth, without the MCP SDK."""
+
+    def request(self, method, path, presented):
+        """Send one hand-made request; returns (messages sent, paths that reached the app)."""
+        sent, reached = [], []
+
+        async def app(scope, receive, send):
+            reached.append(scope['path'])
+
+        async def send(message):
+            sent.append(message)
+        scope = {'type': 'http', 'method': method, 'path': path,
+                 'headers': [(b'authorization', b'Bearer ' + presented.encode())]}
+        asyncio.run(transport.BearerAuth(app, fakes.TOKEN)(scope, None, send))
+        return sent, reached
+
+    def test_rejected_request_logs_one_bounded_printable_line(self):
+        forged = '\nERROR garage_audio.ops_mcp forged\r\x1b[31m\x7f\u2028\udcff'
+        for filler in ('a', '\n', '\U0001f50a'):
+            with self.subTest(filler=filler), self.assertLogs('garage_audio.ops_mcp', 'WARNING') as logs:
+                sent, reached = self.request('GET\nFORGED', '/mcp' + forged + filler * 9000, 'wrong-token-value')
+                self.assertEqual([r.levelname for r in logs.records], ['WARNING'])
+                message = logs.records[0].getMessage()
+                self.assertTrue(message.isascii() and message.isprintable(), message)
+                self.assertLess(len(message), 3000)
+                self.assertIn('/mcp\\nERROR', message)
+                self.assertNotIn('wrong-token-value', message)
+                self.assertEqual(sent[0]['status'], 401)
+                self.assertEqual(reached, [])
+
+    def test_normal_path_is_logged_unchanged(self):
+        with self.assertLogs('garage_audio.ops_mcp', 'WARNING') as logs:
+            self.request('POST', '/mcp', 'wrong-token-value')
+        self.assertEqual([r.getMessage() for r in logs.records],
+                         ['rejected unauthenticated POST request to /mcp'])
+
+    def test_correct_token_reaches_the_app(self):
+        with self.assertNoLogs('garage_audio.ops_mcp', 'WARNING'):
+            sent, reached = self.request('POST', '/mcp', fakes.TOKEN)
+        self.assertEqual((sent, reached), ([], ['/mcp']))
 
 
 def run_python(code_or_args, env_extra=None, module=False):
