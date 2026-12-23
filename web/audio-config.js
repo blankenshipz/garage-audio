@@ -197,7 +197,12 @@ export const REFUSALS={
   measurement_running:'Another measurement is already running. Wait until it ends, or stop it, then try again.',
   network_unavailable:'The audio worker has no valid network state, so it refuses to start sound. Wait a moment and try again. If it stays, check the audio service on the audio host.',
   no_sub_routed:'The measurement asks for the sub, but the current configuration has no sub output. Measure left or right, or apply a layout with a sub in Tune first.',
-  role_not_routed:'The chosen speaker is not part of the current configuration. Choose one that the current layout has, or apply the matching layout in Tune first.'};
+  role_not_routed:'The chosen speaker is not part of the current configuration. Choose one that the current layout has, or apply the matching layout in Tune first.',
+  interrupted:'Stop ended this request before it finished, so nothing was changed or started. Start it again when you are ready.',
+  measurement_start_failed:'The measurement could not start because its recording process stopped right away. Check the audio interface and microphone, then try again.',
+  measurement_unavailable:'Measurements are not available in the mode the audio worker is running in. Check the audio service setup on the audio host.',
+  device_unavailable:'The audio interface named in the device policy is not connected or not switched on. Connect it and switch it on, then try again.',
+  device_changed:'The connected audio interface is not the one the device policy describes, so nothing was changed. Check that the right interface is connected to the same USB port, then try again.'};
 export const refusalText=error=>(Object.hasOwn(REFUSALS,error?.reason??'')?REFUSALS[error.reason]:null)||error?.message||'The request failed.';
 export class TuningPanel {
   // perform(action) runs one request under the owner's busy lock and reports failures there.

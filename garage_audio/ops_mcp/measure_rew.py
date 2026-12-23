@@ -21,6 +21,7 @@ afterwards. The blocking measure call runs in a worker thread; an abort or the d
 the cancel command and returns without waiting for REW. Measurement indices are 1-based.
 """
 import base64
+import http.client
 import json
 import math
 import re
@@ -67,9 +68,13 @@ CALLS = {
 _PATH = re.compile(r'^/[A-Za-z0-9_./-]{0,120}(\{id\}[A-Za-z0-9_./-]{0,60})?$')
 _NAME = re.compile(r'^[A-Za-z][A-Za-z0-9_]{0,40}$')
 MAX_RESPONSE = 32 * 1024 * 1024
+MAX_PHASE_DEG = 1000000
 POLL_S = 0.1
 RESULT_WAIT_S = 5.0     # after the blocking call returns: how long to look for the new measurement
 CANCEL_JOIN_S = 2.0     # after cancel: how long to wait for the worker before returning anyway
+
+UNREADABLE = 'REW returned an unreadable response'
+IMPULSE_NOTE = "REW's impulse response was unusable, so no arrival time or impulse file is stored."
 
 
 def validate_protocol(overrides):
@@ -138,6 +143,8 @@ class RewClient:
         except (OSError, ValueError):
             raise OpsError('rew_unreachable', 'the REW API is not reachable at measurement.rew.url (is REW running '
                            'with the API enabled?)') from None
+        except (http.client.HTTPException, RecursionError):  # truncated or malformed HTTP, absurdly nested JSON
+            raise OpsError('rew_error', UNREADABLE) from None
         if not 200 <= int(status) < 300:
             raise OpsError('rew_error', f'REW API {method} {path} answered HTTP {status}', http_status=status)
         return value
@@ -159,6 +166,91 @@ def decode_floats(text):
     if not all(math.isfinite(v) for v in values):
         raise OpsError('rew_error', 'REW array has non-finite values')
     return values
+
+
+def _number(value, field, low, high, above=False):
+    """One finite number from a REW reply within low..high (``above``: low itself is refused too)."""
+    if not isinstance(value, (int, float, str)) or isinstance(value, bool):
+        raise OpsError('rew_error', f'REW reply field {field} is not a number')
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        raise OpsError('rew_error', f'REW reply field {field} is not a number') from None
+    if not math.isfinite(number):
+        raise OpsError('rew_error', f'REW reply field {field} is not a finite number')
+    if not low <= number <= high or (above and number == low):
+        raise OpsError('rew_error', f'REW reply field {field} is outside the accepted range')
+    return number
+
+
+def _frequency_axis(fr, count):
+    """The ``count`` frequencies of a REW response: log axis with ppo, else linear with freqStep."""
+    start = _number(fr['startFreq'], 'startFreq', 0, 100000, above=True)
+    if fr.get('ppo'):
+        ppo, step = _number(fr['ppo'], 'ppo', 0, 10000, above=True), None
+    elif fr.get('freqStep'):
+        ppo, step = None, _number(fr['freqStep'], 'freqStep', 0, 10000, above=True)
+    else:
+        raise OpsError('rew_error', 'REW frequency response has neither ppo nor freqStep')
+    try:
+        if ppo is not None:
+            freqs = [start * 2 ** (i / ppo) for i in range(count)]
+        else:
+            freqs = [start + i * step for i in range(count)]
+    except (OverflowError, ValueError, TypeError):
+        raise OpsError('rew_error', 'REW frequency response has an unusable frequency axis') from None
+    if not all(math.isfinite(f) for f in freqs) or any(b <= a for a, b in zip(freqs, freqs[1:])):
+        raise OpsError('rew_error', 'REW frequency response has an unusable frequency axis')
+    return freqs
+
+
+def _phases(text, count):
+    """The ``count`` phase values (degrees) of a REW response, one per magnitude value."""
+    phases = decode_floats(text)
+    if len(phases) != count:
+        raise OpsError('rew_error', 'REW phase and magnitude have different lengths')
+    if any(abs(p) > MAX_PHASE_DEG for p in phases):
+        raise OpsError('rew_error', 'REW phase is outside the accepted range')
+    return phases
+
+
+def _unwrap(phases):
+    """Remove whole turns so that no step exceeds 180 degrees; a step of exactly +-180 is kept.
+
+    Expects phases within +-MAX_PHASE_DEG (see _phases)."""
+    out, offset, prev = [], 0.0, None
+    for p in phases:
+        if prev is not None:
+            step = p + offset - prev
+            if abs(step) > 540:
+                # Take off all whole turns but one, which leaves 360..720 degrees: too few to pass the answer.
+                offset -= math.copysign(360 * (int(abs(step) / 360) - 1), step)
+            # At most a few rounds. The rounded sum decides, so steps next to half a turn depend on its rounding.
+            while p + offset - prev > 180:
+                offset -= 360
+            while p + offset - prev < -180:
+                offset += 360
+        prev = p + offset
+        out.append(prev)
+    return out
+
+
+def _or_default(value, default):
+    """``default`` for a missing, null or zero field; anything else (false too) is left for _number to judge."""
+    return default if value is None or (value == 0 and not isinstance(value, bool)) else value
+
+
+def _impulse(ir):
+    """(arrival_ms, impulse fields) of a REW impulse response; OpsError when a field is unusable."""
+    samples = decode_floats(ir['data'])
+    if not samples:
+        raise OpsError('rew_error', 'REW impulse response is empty')
+    rate = int(_number(_or_default(ir.get('sampleRate'), 48000), 'sampleRate', 8000, 768000))
+    start = _number(_or_default(ir.get('startTime'), 0.0), 'startTime', -3600, 3600)
+    peak = max(range(len(samples)), key=lambda i: abs(samples[i]))
+    first = max(0, peak - int(0.05 * rate))
+    return round((start + peak / rate) * 1000.0, 3), {
+        'impulse': samples[first:peak + rate], 'impulse_peak_offset': peak - first, 'impulse_rate': rate}
 
 
 def _log_resample(freqs, values, grid):
@@ -190,10 +282,13 @@ class RewBackend:
         return 1
 
     def _blocking(self):
-        """REW's current blocking mode (None if it cannot be read)."""
+        """REW's current blocking mode (None if it cannot be read). A broken reply is raised: nothing has
+        changed in REW yet, and the mode could not be restored after a sweep."""
         try:
             value = self.client.call('blocking_get')
-        except OpsError:
+        except OpsError as error:
+            if error.code == 'rew_error' and error.message == UNREADABLE:
+                raise
             return None
         if isinstance(value, dict):  # tolerate {"blocking": bool} as well as a bare bool
             value = value.get('blocking', value.get('value'))
@@ -205,8 +300,8 @@ class RewBackend:
         previous = self._blocking()
         if previous is None:
             self.notes.append("REW's blocking mode could not be read; it is left enabled after the measurement.")
-        self.client.call('blocking_set', True)
         try:
+            self.client.call('blocking_set', True)  # inside: it may take effect even when its reply is lost
             self.client.call('level', {'value': round(level_dbfs, 2), 'unit': 'dBFS'})
             length = 1 << max(16, min(22, int(math.log2(max(1.0, seconds * rate)))))
             self.client.call('sweep_config', {p['field.sweep_start']: f1, p['field.sweep_end']: f2,
@@ -286,41 +381,24 @@ class RewBackend:
         if not isinstance(fr, dict) or 'magnitude' not in fr or 'startFreq' not in fr:
             raise OpsError('rew_error', 'REW frequency response has an unexpected shape')
         mags = decode_floats(fr['magnitude'])
-        phases = decode_floats(fr['phase']) if fr.get('phase') else [0.0] * len(mags)
-        start = float(fr['startFreq'])
-        if fr.get('ppo'):
-            freqs = [start * 2 ** (i / float(fr['ppo'])) for i in range(len(mags))]
-        else:
-            step = float(fr.get('freqStep') or 0)
-            if step <= 0:
-                raise OpsError('rew_error', 'REW frequency response has neither ppo nor freqStep')
-            freqs = [start + i * step for i in range(len(mags))]
-        if len(freqs) < 2 or freqs[0] <= 0:
+        phases = _phases(fr['phase'], len(mags)) if fr.get('phase') else [0.0] * len(mags)
+        freqs = _frequency_axis(fr, len(mags))
+        if len(freqs) < 2:
             raise OpsError('rew_error', 'REW frequency response is too short')
         lo, hi = max(f1, freqs[0]), min(f2, freqs[-1])
         if hi <= lo * 2:
             raise OpsError('rew_error', 'REW frequency response does not cover the requested range')
         grid = log_grid(lo, hi)
-        unwrapped, offset, prev = [], 0.0, None
-        for p in phases:
-            if prev is not None:
-                while p + offset - prev > 180:
-                    offset -= 360
-                while p + offset - prev < -180:
-                    offset += 360
-            prev = p + offset
-            unwrapped.append(prev)
         out = {'grid': grid, 'magnitude_db': _log_resample(freqs, mags, grid),
-               'phase_rad': [math.radians(p) for p in _log_resample(freqs, unwrapped, grid)],
+               'phase_rad': [math.radians(p) for p in _log_resample(freqs, _unwrap(phases), grid)],
                'timing': {'timing_source': 'rew', 'timing_confidence': 'low', 'arrival_ms': None,
                           'note': 'timing depends on the REW timing reference setup; not verified here'}}
         ir = self.client.call('impulse_response', id=ident)
         if isinstance(ir, dict) and ir.get('data'):
-            samples = decode_floats(ir['data'])
-            rate = int(ir.get('sampleRate') or 48000)
-            peak = max(range(len(samples)), key=lambda i: abs(samples[i])) if samples else 0
-            start_t = float(ir.get('startTime') or 0.0)
-            out['timing']['arrival_ms'] = round((start_t + peak / rate) * 1000.0, 3)
-            lo_i = max(0, peak - int(0.05 * rate))
-            out.update({'impulse': samples[lo_i:peak + rate], 'impulse_peak_offset': peak - lo_i, 'impulse_rate': rate})
+            try:
+                out['timing']['arrival_ms'], fields = _impulse(ir)
+            except OpsError:  # optional: the frequency response is still good
+                self.notes.append(IMPULSE_NOTE)
+            else:
+                out.update(fields)
         return out

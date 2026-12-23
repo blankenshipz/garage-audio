@@ -62,6 +62,10 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   2 seconds. The dashboard shows the peak level. A failed level reading never affects playback.
 - An unexpected error in the thread that enforces the play cap and the watchdog now stops the audio
   and ends the worker (`guardian_fault`). `audio.status` reports `guardian_alive`.
+- A refused audio request now says when it was `interrupted` (for example by Stop), when the audio
+  device is missing (`device_unavailable`) or different (`device_changed`), and when a measurement
+  could not start (`measurement_start_failed`, `measurement_unavailable`). A malformed worker reply
+  is reported as `audio_unavailable`.
 - An audio process that does not exit when killed is reported as `child_unreaped` and stays in
   `owned_children`. Play and measurements are refused until it exits.
 - Changing the device policy under a running worker stops playback and refuses Play and
@@ -166,8 +170,23 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - After `dsp_revert`, the calibration transaction reads `rolled_back` and the correction can be applied
   again. Before, it stayed active and blocked the next one. If another configuration was applied, it
   reads `superseded`.
+- A room correction no longer gets stuck when the device worker refuses it, an answer is lost or the worker
+  is reset to its default configuration. The calibration transaction returns to `prepared`, `rolled_back` or
+  `superseded`, and a new correction can be applied. A rollback with nothing to undo says so
+  (`correction_not_applied`), and one is no longer reported as done after `dsp_revert` brought the
+  correction back. Tested with fakes only; not run on real hardware.
 - The attended microphone job refuses a channel that drives two speakers, with a clear message.
 - Tested with fakes only; not run on real hardware.
+
+### Fixed: `diagnose` no longer reports faults as healthy
+
+- `diagnose` returns two new lists: `faults` (evidence of a problem) and `unverified` (what could not be
+  checked). `healthy` is true only when the owner is `ready` and both lists are empty.
+- Unit, heartbeat, container and Music Assistant problems now count as faults, each with a next step.
+- In worker mode the readiness of the device worker is judged. File mode is reported as silent, not as a fault.
+- Without a worker the CamillaDSP state is judged: `Inactive` is a fault, `Stalled` is unverified, and `Paused`
+  is normal when nothing plays.
+- One failing probe no longer stops `get_status` or `diagnose`; it is reported in its own place.
 
 ### Added: bi-amp and 2.2 bring-up tools and per-driver speaker identification
 
@@ -231,10 +250,17 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   Bass) and Vocal Clarity. They replace the correction EQ only; layout, levels, delays, crossover
   and headroom stay. Use the **Sound** card on the Listen page, or `audio_preset_list` and
   `audio_preset_apply`, which also cover saved profiles.
+- The Sound card reads the active sound again after a failed read. Before, one failure left every preset
+  disabled until the configuration changed or the page was reloaded. On the Listen page an older status answer
+  can no longer replace the result of Stop, and a state that has had no answer for 10 seconds is shown as
+  not answering. Tested with fakes only.
 - One-click A/B compare: **Switch** on the same card, or `audio_ab_compare`, goes back to the previous
   sound, and again to return. Levels are not loudness-matched. The dashboard asks before a preset
   replaces your own correction.
 - As with every DSP change, applying a preset or switching stops playback until the next Play.
+- The measurement job form keeps the chosen position, channel and adapter when the page is redrawn. Before, any
+  other dashboard action reset it to the first position and channel, and the job was requested for those.
+  Tested with fakes only.
 - A measurement report viewer on the Measure page: frequency response with the target curve, decay
   times and distortion, from a `measure_get` or `room_compare_to_target` result or a
   `measurement.json` file. The file stays in the browser.
@@ -323,6 +349,10 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - **A trusted-LAN session without the token is now view-only.** It can read, stop, pause and
   connect Music Assistant; any other change needs the token. See
   [view-only and operator sessions](docs/dashboard.md#view-only-and-operator-sessions).
+- The comparison panel no longer shows a comparison of the previous listening profile when the profile is changed
+  during a read, and a new comparison no longer reuses sessions made for another profile. The Setup page ignores
+  answers that arrive after locking, clears its forms, reads again after a quick unlock, and keeps what you
+  are typing when it rereads. Tested with fakes only.
 - Repeated wrong tokens are slowed down (`429 login_throttled`), and the number of sessions is
   limited.
 - `/healthz` answers without a session. Tailscale addresses, DNS names and HTTPS origins behind a
@@ -385,11 +415,18 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - The earlier dashboard tool names still work and are listed as "Legacy" after the registry
   tools. A failed call now also sets the MCP `isError` flag. `playback_play` without `player_id`
   now plays; it used to be locked.
+- The ops MCP server writes one bounded line for a rejected request whatever its path holds, hides
+  raw error text when a resource fails, replaces undecodable characters in results, and passes on
+  the real refusal of `agent_ask`.
 - **Breaking: the ops MCP server applies changes directly by default.** `allow_write`,
   `allow_playback` and `allow_measure` now default to `true`, and no approval record is needed.
   **A configuration file that leaves these keys out becomes writable on upgrade**: set them to
   `false` for a read-only server. `require_approval: true` brings back the approval records and
   the automatic revert.
+- Ops MCP measurements: a recording that ends before the sweep does is graded `redo`. Playback stops
+  when the recorder dies, and a worker start with a lost or unusable reply is aborted once. A level
+  check that never heard the tone confirms nothing (`no_signal`, or `max_duration` when the time budget
+  ran out first). Tested with fakes only.
 - Ops MCP limits: without `require_approval`, EQ and channel gain are cut-only. A write that would
   remove or weaken the limiter is refused. The hard cap for measurement signals is now −12 dBFS
   (was −6); a configuration with a higher `sweep_level_max_dbfs` no longer starts. The 4-hour
@@ -526,6 +563,9 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   archive with a SHA-256 manifest, and `garage-audio backup verify` checks it. Credentials are
   left out by name. Music Assistant's own data is not included. See
   [backup and restore](docs/operations/backup-restore.md).
+- `garage-audio backup verify` and `restore` refuse names that `backup` leaves out (credentials,
+  approvals, lock and temporary files) and archives without files; `restore` warns about unknown
+  host files; `backup` also leaves out `.env`, private key, `netrc` and cookie files.
 - `garage-audio restore` verifies an archive, unpacks it into a new directory and prints the
   remaining steps. It never writes into a live system, which it also recognises without
   `GARAGE_DASHBOARD_DATA_DIR`, and does not copy a DSP configuration into the worker.
@@ -560,6 +600,16 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   that recovers by itself.
 - The converter accepts output numbers above 12, for the wider devices a version 2 policy allows.
 
+### Fixed: microphone calibration download and import with damaged input
+
+- A damaged zip archive is refused with `calibration_invalid`, for downloads and for imports. Only
+  stored and deflated zip members are accepted.
+- Malformed links, redirects and form addresses from the vendor's site give a reason and the manual
+  steps. One malformed link no longer discards the good ones.
+- A refused address or model no longer uses up the interval between two downloads.
+- File names from a server, a link or a zip are decoded and cleaned before they are stored.
+- A missing or unreadable import directory is reported as `import_dir_unavailable`.
+
 ### Speaker topologies
 
 - Role-based configurations (`2.0`, `2.1`, `2.2`, `bi-amp`) next to the existing form, which
@@ -569,6 +619,12 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - Room alignment in worker mode sets every speaker on its own instead of averaging the mains,
   works without a sub, and cuts the mains when the sub is the quietest speaker. PEQ and alignment
   proposals accept speaker roles.
+- Room proposals show the quality of the measurement they rest on (`basis_quality`, `warnings`), and
+  the apply result repeats the warnings. The next step in worker mode matches `require_approval`. If
+  the reply to an apply is lost, the worker configuration is read back once: the result says applied,
+  or that the outcome is unknown, with the id to revert. In legacy mode the apply result names the
+  `ops_rc_*` filters it replaced. Damaged measurement and proposal records are refused by name
+  instead of as `internal`. Tested with fakes only.
 - `profile.to_worker_spec` converts a saved profile to a worker configuration with a diff. What the
   worker cannot express is listed by field, never clamped or dropped. Shared with the ops MCP
   server through `garage_audio/dsp_model.py`.
@@ -608,6 +664,15 @@ server with direct control" above.
 - In legacy mode (no `worker.url`) every CamillaDSP configuration write, unmute and
   volume increase now needs a `dsp` approval record, and each write is a trial that is
   restored unless `dsp_confirm_change` arrives within `limits.confirm_seconds`.
+- **Fixed:** in legacy mode an unconfirmed DSP change is now always rolled back. Volume and mute
+  writes no longer prune the backup it returns to, a failed restore is retried without using up
+  the other backups, a server restart inside the window resumes the countdown, and a clock step
+  or a damaged deadline cannot extend it beyond one more window. The trial is recorded before the
+  change is sent. Tested with fakes only, not on a live CamillaDSP.
+- **Fixed:** in legacy mode a server-owned (`ops_*`) filter that sat in a bypassed pipeline step
+  or in a step for another channel was reported as applied but did nothing on the requested
+  channel. It is now moved to an active step for exactly that channel. `dsp_list_backups` shows a
+  damaged backup as one error row instead of failing. Tested with fakes only.
 - No boost on the worker path: correction gain is −12 to 0 dB, at most six filters per
   channel.
 - Every compiled graph now ends in a protection limiter (default −1 dBFS) on every routed
@@ -660,6 +725,9 @@ server with direct control" above.
 
 - `garage-audio` command with `doctor` (read-only host checks with a fix for each finding,
   `--json`, `--phase`), `status`, `version` and `init`.
+- `garage-audio init` hides credentials in every common spelling when it shows how an
+  existing file differs (inline JSON, `*_AUTH`, `*_KEY`, `Bearer`, URL passwords, private
+  key blocks), and reports deeply nested JSON as bad input.
 - `garage-audio init` writes configuration candidates from the examples into a directory
   for review. It needs no root and no DAC, installs nothing, and never replaces a file
   without `--force`. `--dashboard-only` writes a dashboard environment file and prints the
@@ -736,6 +804,13 @@ server with direct control" above.
   `operator_stop`. Every other timeout and every permission, identity, lease, device and
   policy failure stays terminal; pre-admission handling is unchanged; exhaustion still exits
   1 and needs an explicit owner start (systemd restarts only exit 75).
+- **The gap between recovery actions survives a damaged record.** The minimum gap
+  (`min_action_interval_seconds`) of the ops MCP recovery tools now also holds when
+  `recovery-actions.json` is damaged, unreadable or dated in the future. The first request then
+  replaces the record and is refused, so the wait is one interval; `force` does not bypass it.
+  Plan and result also say when `start` changes nothing because the unit is already active, and
+  the plan says when the unit state could not be read. Tested with fakes only, not on an audio
+  host.
 - **OOM protection for containers.** Every long-running container of a generation is now
   created with `oom_score_adj` -800: the Compose key in `compose.audio-network.yaml` (Music
   Assistant, transport, device worker, dashboard) and `compose.audio-boot.yaml` (observer),
@@ -878,6 +953,10 @@ server with direct control" above.
 - `scripts/check-no-host-values.py` also matches the author's serial, interface and MAC
   prefix, and the LAN prefix in regex-escaped form. Its allowlist covers only the
   copyright holder's name on the lines that state it.
+- **REW replies are checked.** Non-finite or out-of-range numbers, unusable frequency axes
+  and phase data of the wrong length or range are refused with `rew_error` instead of
+  stored, and the phase unwrap is bounded. An unusable impulse response keeps the
+  frequency response, with a note.
 - **Docker is the supported stack.** The native generation A (systemd user units,
   `config/system/garage-audio-dsp.service`, `config/system/garage-speakers.service`,
   `ma_provider/`, `scripts/provision.py`, `scripts/install-native` and their helpers) is
@@ -919,6 +998,19 @@ Documented in the [install procedure](docs/operations/install.md#known-gaps):
   garage_audio.audio_network`) and for `audio-lifecycle.py` in a release directory is
   not settled: neither unit sets `WorkingDirectory` or `PYTHONPATH`.
 - No images are published. CI builds all three images but never opens an audio device.
+
+### Fixed: the measurement plan stays inside the room
+
+- `measure_plan` marks positions that would be outside the room (`outside_room`) and names
+  the wall. `measure_session_start` repeats the plan warnings, and the guided session tells
+  the agent to skip such a position instead of asking for the mic to be placed there.
+- A listening position other than `main` that is not stored is refused with the stored
+  names, and an ear height at or above the ceiling is refused. A refused start leaves the
+  active session as it was.
+- A damaged room profile no longer breaks the tools: malformed parts are left out and listed
+  in `ignored`.
+- `room_profile_update` lists `remove` paths that do not exist in `not_removed`, and seating
+  width and depth must be 0.3-10 m.
 
 ## [0.1.0] - 2026-11-25
 

@@ -18,6 +18,7 @@ docs/ops-mcp-measurement.md); it refuses with ``not_implemented``.
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -190,6 +191,20 @@ class ProcessCapture(CaptureBackend):
                 return 'elapsed'
             time.sleep(min(POLL_S, max(0.0, end - now)))
 
+    def _recorder_failed(self, recorder, rec_err, when, should_stop):
+        """Raise for a recorder that exited by itself (an abort signals the children too: that is no failure)."""
+        if should_stop():
+            raise Stopped('aborted')
+        raise OpsError('capture_failed', f'the recorder exited {when}: '
+                       + (self._tail(rec_err) or f'exit status {recorder.returncode}'))
+
+    def _finish_recording(self, recorder, rec_err, tail, should_stop, deadline):
+        """Record the tail, then stop the recorder. It may end by itself here ({seconds}), but only cleanly;
+        its status after our own SIGINT says nothing about the recording."""
+        if self._wait(tail, should_stop, deadline, watch=recorder) == 'watch_exited' and recorder.returncode != 0:
+            self._recorder_failed(recorder, rec_err, 'before the end of the recording', should_stop)
+        self._terminate(recorder, graceful=True)
+
     # -- runs ----------------------------------------------------------------------------
     def play_and_record(self, *, play_file, record_file, rate, out_channels, capture_channels, play_seconds,
                         preroll, tail, should_stop, deadline):
@@ -204,12 +219,13 @@ class ProcessCapture(CaptureBackend):
                                + (self._tail(rec_err) or f'exit status {recorder.returncode}'))
             player = self._spawn(self.play_argv, 'player', {'file': play_file, 'rate': rate,
                                  'channels': out_channels, 'seconds': int(play_seconds + 1.999)}, play_err)
-            self._wait(play_seconds + 30.0, should_stop, deadline, until_exit=player)
+            if self._wait(play_seconds + 30.0, should_stop, deadline, watch=recorder,
+                          until_exit=player) == 'watch_exited':
+                self._recorder_failed(recorder, rec_err, 'during playback', should_stop)  # finally stops the player
             if player.returncode != 0:
                 raise OpsError('playback_failed', 'the player failed (is the stack sink available?): '
                                + (self._tail(play_err) or f'exit status {player.returncode}'))
-            self._wait(tail, should_stop, deadline)
-            self._terminate(recorder, graceful=True)
+            self._finish_recording(recorder, rec_err, tail, should_stop, deadline)
             return {'status': 'ok', 'recorder_exit': recorder.returncode}
         except Stopped as stopped:
             self._reap_all()
@@ -275,7 +291,9 @@ class WorkerCapture(ProcessCapture):
     Sequence: start the recorder, wait the pre-roll, start the run (``start_operation``), poll
     ``audio.measure.status`` until the run ends, wait the tail, stop the recorder. Any outcome
     other than ``complete`` (aborted, failed, clipped, a Play that pre-empted the run) discards
-    the recording. ``stop()`` asks the worker to abort and stops the recorder.
+    the recording. ``stop()`` asks the worker to abort and stops the recorder. A start whose reply was
+    lost or unusable may still be playing, so it is aborted once; a refused start never is (the
+    running measurement then belongs to someone else).
     """
 
     name = 'worker'
@@ -290,10 +308,13 @@ class WorkerCapture(ProcessCapture):
         self.not_before = not_before   # monotonic time before which the worker would refuse a new run
         self.sleep = sleep
         self.run_id = None
+        self.start_unknown = False     # a start was sent, but not whether it started a run
         self.finished_at = None
 
     def _abort_worker(self):
-        if self.run_id is None:
+        with self._lock:
+            unknown, self.start_unknown = self.start_unknown, False
+        if self.run_id is None and not unknown:
             return False
         try:
             self.call('audio.measure.abort', {})
@@ -307,20 +328,37 @@ class WorkerCapture(ProcessCapture):
 
     def _start(self, should_stop, deadline):
         for _ in range(WORKER_INTERVAL_RETRIES):
+            refused = False
             try:
-                return self.call(self.start_operation, {'program': self.program,
-                                                        'bypass_correction': self.bypass_correction})
+                return self._started(self.call(self.start_operation, {'program': self.program,
+                                                                      'bypass_correction': self.bypass_correction}))
             except OpsError as error:
-                if error.code != 'worker_rejected' or error.details.get('reason') != 'measurement_interval':
+                refused = error.code == 'worker_rejected'
+                if not refused or error.details.get('reason') != 'measurement_interval':
                     raise worker_refusal(error) from None
+            finally:
+                self.start_unknown = not refused and self.run_id is None
             self._wait(WORKER_INTERVAL_WAIT_S, should_stop, deadline)
         raise OpsError('busy', 'the device worker kept refusing a new measurement run (interval); retry shortly')
+
+    def _started(self, reply):
+        """The checked start reply. Keeps a valid run_id even if the rest is unusable, so the run is aborted."""
+        reply = reply if isinstance(reply, dict) else {}
+        run_id, seconds = reply.get('run_id'), reply.get('seconds')
+        if isinstance(run_id, str) and run_id:
+            self.run_id = run_id
+        if self.run_id is None or isinstance(seconds, bool) or not isinstance(seconds, (int, float)) \
+                or not 0 < seconds <= sys.float_info.max \
+                or not {'config_revision', 'correction', 'program_sha256'} <= set(reply):
+            raise OpsError('measurement_failed', 'the device worker sent an unusable reply to the measurement start; '
+                           'the worker was asked to abort and the recording was discarded')
+        return reply
 
     def play_and_record(self, *, play_file, record_file, rate, out_channels, capture_channels, play_seconds,
                         preroll, tail, should_stop, deadline):
         base = os.path.dirname(record_file)
         rec_err = os.path.join(base, 'recorder.err')
-        self.run_id, done = None, False
+        self.run_id, self.start_unknown, done = None, False, False
         try:
             if self.not_before is not None:
                 self._wait(max(0.0, self.not_before - time.monotonic()), should_stop, deadline)
@@ -331,7 +369,6 @@ class WorkerCapture(ProcessCapture):
                 raise OpsError('capture_failed', 'the recorder exited before the measurement started: '
                                + (self._tail(rec_err) or f'exit status {recorder.returncode}'))
             started = self._start(should_stop, deadline)
-            self.run_id = started['run_id']
             limit = time.monotonic() + float(started['seconds']) + WORKER_STATUS_GRACE_S
             while True:
                 if self._wait(WORKER_POLL_S, should_stop, deadline, watch=recorder) == 'watch_exited':
@@ -352,8 +389,7 @@ class WorkerCapture(ProcessCapture):
                                + (' with clipped output samples' if status.get('clipped') else '')
                                + '; the recording was discarded', reason=status.get('reason'),
                                clipped=bool(status.get('clipped')))
-            self._wait(tail, should_stop, deadline)
-            self._terminate(recorder, graceful=True)
+            self._finish_recording(recorder, rec_err, tail, should_stop, deadline)
             return {'status': 'ok', 'recorder_exit': recorder.returncode,
                     'worker': {'run_id': started['run_id'], 'config_revision': started['config_revision'],
                                'correction': started['correction'], 'program_sha256': started['program_sha256']}}

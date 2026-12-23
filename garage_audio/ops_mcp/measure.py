@@ -96,6 +96,7 @@ HIGH_THD_PERCENT = 5.0   # median H2+H3 over 100-1000 Hz; hi-fi speakers at a sa
 MIN_THD_BANDS = 3        # and at least half of the evaluated bands above the noise, or there is no verdict
 GRID_PER_OCTAVE = 48     # stored curves; the same as measure_math and room
 MAX_LEVEL_STEPS = 8
+MIN_TONE_SNR_DB = 6.0    # a level-check tone less than this above the noise was not heard: it confirms nothing
 STALE_TMP_S = 600.0
 MAX_RECORDING_BYTES = 64 * 1024 * 1024
 SPL_BASIS = 'nominal_unverified'   # the only SPL basis there is: nominal numbers, no calibrator
@@ -829,6 +830,9 @@ def level_check(ctx, args, session=None):
             steps.append({'level_dbfs': round(level, 2), 'capture_peak_dbfs': stats['peak_dbfs'],
                           'clipped_samples': clipped, **tone,
                           **({} if spl is None else {'spl_estimate_db': spl, 'spl_basis': SPL_BASIS})})
+            if len(steps) == 1 and stats['rms_dbfs'] < SILENT_DBFS:
+                reason = 'no_signal'   # digital silence: a louder tone would not be heard either
+                break
             peak = stats['peak_dbfs']
             if clipped or peak >= safety.CAPTURE_CLIP_DBFS:
                 chosen, reason = max(safety.MEASURE_LEVEL_FLOOR_DBFS, level - 12.0), 'capture_clipped'
@@ -854,7 +858,14 @@ def level_check(ctx, args, session=None):
                 chosen, reason = level, 'capture_headroom'
                 break
             level = min(policy.sweep_level_max_dbfs, round(level + increase, 2))
-    if chosen is None:
+    unheard = reason == 'no_signal' or (reason in ('max_steps', 'level_cap', 'max_duration') and bool(steps)
+                                        and steps[-1]['snr_db'] < MIN_TONE_SNR_DB)
+    if unheard:
+        if reason != 'max_duration':   # out of time: louder steps were still possible, so keep that reason
+            reason = 'no_signal'
+        chosen = None
+        runtime(ctx).levels.pop(channel, None)   # an earlier confirmation is not trusted either
+    elif chosen is None:
         chosen = steps[-1]['level_dbfs'] if steps else None
     confirmation = None
     if chosen is not None:
@@ -887,9 +898,22 @@ def level_check(ctx, args, session=None):
         'max_spl': f'Stopped at the configured sound level (measurement.mic.max_spl_db = {max_spl:g} dB SPL, '
                    'estimated): this is loud enough. If the SNR is still low the room is noisy; reduce the '
                    'background noise rather than raising the level.',
-        'max_duration': 'Stopped at the time budget; run the check again to continue stepping up.',
-        'max_steps': 'Stopped after the maximum number of steps; run the check again to continue stepping up.',
+        'max_duration': 'Stopped at the time budget before the target SNR. A new check starts from the beginning and '
+                        'repeats the same steps: reduce the background noise or raise the mic/interface gain first, '
+                        'or accept a lower SNR.',
+        'max_steps': 'Stopped after the maximum number of steps before the target SNR. A new check starts from the '
+                     'beginning and repeats the same steps: reduce the background noise or raise the mic/interface '
+                     'gain first, or accept a lower SNR.',
+        'no_signal': 'The microphone did not hear the test tone, so no level was confirmed. Check that the microphone '
+                     'is connected and its gain is up, that it is on input channel '
+                     f'{m["mic_channel"]} (measurement.mic_channel, counted from 0) of the recording device, and that '
+                     f'the {channel} speaker is connected, switched on and playing. Then run the check again.',
     }[reason]
+    if unheard and reason == 'max_duration':
+        advice = ('The test tone was not clearly heard before the time budget ran out, so no level was confirmed. '
+                  'A new check starts from the beginning and repeats the same steps: first check the microphone '
+                  f'(connection, gain, input channel {m["mic_channel"]}) and the {channel} speaker, and reduce the '
+                  'background noise.')
     return {'channel': channel, 'tone_hz': freq, 'chosen_level_dbfs': chosen, 'stop_reason': reason, 'ok': ok,
             'advice': advice, 'steps': steps, 'target_snr_db': target, 'level_cap_dbfs': policy.sweep_level_max_dbfs,
             'confirmation': confirmation, 'stack': stack, 'notes': notes, 'mic_kind': mic_cfg['kind'], **spl_info,
@@ -1051,7 +1075,8 @@ def sweep(ctx, args, session=None):
                   quality=quality, cal=cal, decay=result['decay'], distortion=result['distortion'], metrics={
                       'raw_arrival_ms': result['raw_arrival_ms'], 'snr_by_octave_db': result['snr_by_octave_db'],
                       'capture': result['capture'], 'clipped_samples': result['clipped_samples'],
-                      'noise': result['noise'], 'ir_peak_to_tail_db': result['ir_peak_to_tail_db']})
+                      'noise': result['noise'], 'ir_peak_to_tail_db': result['ir_peak_to_tail_db'],
+                      'capture_missing_s': result['capture_missing_s']})
 
 
 def sweep_spl(mic, cal, level_dbfs, mags):
@@ -1087,6 +1112,12 @@ def assess(result, m):
     if cap['rms_dbfs'] < SILENT_DBFS or cap['peak_dbfs'] < -80.0:
         issues.append({'code': 'no_signal', 'message': 'the microphone recorded (almost) nothing: is the mic '
                        'connected, the capture device/channel right, and is the speaker playing?'})
+    missing = result.get('capture_missing_s') or 0.0
+    if missing > stimulus.FADE_OUT_S:   # less than that only cuts the fade-out
+        issues.append({'code': 'capture_truncated', 'message': f'the recording ends {missing:.2f} s before the end of '
+                       'the sweep: the recorder probably stopped too early (a fixed duration in '
+                       'measurement.record_argv, or the capture device dropped out) or playback started very late; '
+                       'check the recorder and measure again'})
     snr = result.get('snr_by_octave_db') or {}
     if snr:
         median, low = statistics.median(snr.values()), min(snr.values())

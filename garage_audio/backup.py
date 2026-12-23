@@ -47,13 +47,20 @@ MAX_HEADER = 4 * MAX_NAME  # bytes in one extended or long-name header; `create`
 HEADER_TYPES = (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE, tarfile.GNUTYPE_LONGNAME,
                 tarfile.GNUTYPE_LONGLINK)
 MAX_COMPONENT = 255  # bytes, on every Linux filesystem
+MAX_UNKNOWN = 10  # unknown files that `restore` names one by one
 CHUNK = 1024 * 1024
 NOTE = 'Contains your host configuration (device serial, interface name). Keep it private.'
 
 # Matched against every component of a path below the state directory, not only the file name.
-SECRET = re.compile(r'(?i)token|secret|password|credential|\.key$|human')
+SECRET = re.compile(r'(?i)token|secret|passw(?:or)?d|passphrase|credential|human|api[_.-]?key|private[_.-]?key|\.(?:key|pem|p12|pfx)(?:\.[^.]*|~)?$|^id_(?:rsa|dsa|ecdsa|ed25519)|^[._]?netrc$|^\.env(?:\.|$)|^(?:auth\.[^.]*|(?:oauth|authorization|bearer|cookies?)(?:\.[^.]*)?)$')
 PRIVATE_DIRECTORIES = ('auth', 'approvals')
 TRANSIENT = re.compile(r'(?i)(?:.*\.(?:lock|tmp|next)|\.write-[0-9a-f]{32})\Z')
+# What `verify` and `restore` refuse: deliberately frozen copies of the three rules above. Those may grow, and an
+# archive that an earlier release wrote must stay restorable. So never widen these copies, and keep the rules above
+# at least as wide, or `create` writes what `restore` refuses.
+ARCHIVED_SECRET = re.compile(r'(?i)token|secret|password|credential|\.key$|human')
+ARCHIVED_PRIVATE = ('auth', 'approvals')
+ARCHIVED_TRANSIENT = re.compile(r'(?i)(?:.*\.(?:lock|tmp|next)|\.write-[0-9a-f]{32})\Z')
 # Files the dashboard keeps at the top of its state directory, whatever that directory is called.
 STATE_MARKERS = ('application.lock', 'control-audit.jsonl')
 
@@ -136,7 +143,8 @@ def skip_reason(error):
 
 
 def name_reason(name, directory):
-    if SECRET.search(name):
+    # A directory called `auth` is left to PRIVATE_DIRECTORIES.
+    if SECRET.search(name) or (not directory and name.lower() == 'auth'):
         return 'may hold a credential'
     if directory and name.lower() in PRIVATE_DIRECTORIES:
         return 'credential or approval directory'
@@ -187,7 +195,8 @@ def plan_state(plan, root, total):
                 continue
             is_directory = stat.S_ISDIR(info.st_mode)
             label = f'state/{relative}' + ('/' if is_directory else '')
-            reason = name_reason(name, is_directory)
+            # A link is always left out, by `admit`, whatever it is called.
+            reason = None if stat.S_ISLNK(info.st_mode) else name_reason(name, is_directory)
             if reason is None and (not name.isprintable() or len(os.fsencode(relative)) > MAX_NAME):
                 reason = 'unsupported name'
             if reason:
@@ -363,6 +372,7 @@ def write_archive(filename, directory_fd, path, manifest, entries, times, spool,
                     tar.addfile(member(entry['name'], entry['bytes'], mtime), spool)
             raw.flush()
             os.fsync(raw.fileno())
+        os.fsync(directory_fd)  # without this, a power cut can lose the name
     except BaseException:  # also on Ctrl-C: half an archive must not look like a backup
         os.unlink(filename, dir_fd=directory_fd)
         raise
@@ -414,6 +424,14 @@ def name_problem(name):
         return f'name has a component longer than {MAX_COMPONENT} bytes'
     if len(os.fsencode(name.partition('/')[2])) > MAX_NAME:
         return f'name is longer than {MAX_NAME} bytes'
+    # Earlier releases saved a file called `auth`, and a directory may be called `x.tmp`.
+    *directories, filename = parts[1:]
+    if any(ARCHIVED_SECRET.search(part) for part in parts[1:]):
+        return 'name may hold a credential'
+    if any(part.lower() in ARCHIVED_PRIVATE for part in directories):
+        return 'name is in a credential or approval directory'
+    if ARCHIVED_TRANSIENT.match(filename):
+        return 'name of a lock or temporary file'
     return None
 
 
@@ -491,6 +509,8 @@ def check_members(tar, report, find, save=None):
             manifest, expected = read_manifest(bytes(data))
             report.update(schema=manifest['schema'], created=manifest['created'],
                           garage_audio_version=manifest['garage_audio_version'])
+            if not expected:  # `create` refuses to write such an archive
+                raise Damaged(f'{MANIFEST} lists no files')
         elif digest.hexdigest() != expected[name]['sha256']:
             find(name, 'SHA-256 does not match the manifest')
         else:
@@ -623,6 +643,17 @@ def version_warnings(made_by):
     return []
 
 
+def unknown_warnings(names):
+    """Host files that this version never backs up: from a newer version, or added by someone."""
+    known = {MANIFEST, *(f'config/{name}' for name in CONFIG_FILES), *(f'worker/{name}' for name in WORKER_FILES)}
+    unknown = [name for name in names if name not in known and not name.startswith('state/')]
+    warnings = [f'{shown(name)}: this version does not know this file. Check it before you use it.'
+                for name in unknown[:MAX_UNKNOWN]]
+    if len(unknown) > MAX_UNKNOWN:
+        warnings.append(f'and {len(unknown) - MAX_UNKNOWN} more that this version does not know.')
+    return warnings
+
+
 def next_steps(directory, sections):
     """What the operator does by hand. Nothing here is ever executed."""
     def source(name):
@@ -672,12 +703,12 @@ def restore(archive, output):
                           'directory') from None
     except OSError as error:
         raise BackupError(f'--output {shown(directory)}: {error.strerror}') from None
-    sections = set()
+    names = []
     try:
         root_fd = open_directory(directory)
         try:
             def save(name):
-                sections.add(name.partition('/')[0])
+                names.append(name)
                 return new_file(root_fd, name)
 
             # The file may have changed since `verify`, so the bytes written go through every check again.
@@ -697,8 +728,9 @@ def restore(archive, output):
     if not checked['ok']:
         discard(directory)
         return report
-    report.update(output=directory, warnings=version_warnings(checked['garage_audio_version']),
-                  next_steps=next_steps(directory, sections))
+    report.update(output=directory,
+                  warnings=version_warnings(checked['garage_audio_version']) + unknown_warnings(names),
+                  next_steps=next_steps(directory, {name.partition('/')[0] for name in names}))
     return report
 
 

@@ -85,6 +85,15 @@ WORKER_HINTS = {
                                       'tuning policy.',
     'level_above_cap': 'The owner policy sets a lower measurement level. Use a lower level_dbfs.',
     'nothing_to_revert': 'There is no earlier configuration to return to.',
+    'interrupted': 'Stop ended this request before it finished; nothing was changed or started. Try again when ready.',
+    'measurement_start_failed': 'The measurement could not start because its recording process stopped right away. '
+                                'Check the audio interface and microphone, then try again.',
+    'measurement_unavailable': 'Measurements are not available in the mode the audio worker is running in. '
+                               'Check the audio service setup on the audio host.',
+    'device_unavailable': 'The audio interface named in the owner device policy is not connected or not switched on. '
+                          'Connect it and switch it on, then try again.',
+    'device_changed': 'The connected audio interface is not the one the owner device policy describes, so nothing was '
+                      'changed. Check that the right interface is connected to the same USB port.',
 }
 
 

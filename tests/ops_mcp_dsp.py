@@ -2,10 +2,14 @@
 import copy
 import importlib.util
 import json
+import random
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from garage_audio.ops_mcp import __main__ as server
 from garage_audio.ops_mcp import clients, dsp, tools
+from garage_audio.ops_mcp.context import Context
 from garage_audio.ops_mcp.errors import OpsError
 
 _spec = importlib.util.spec_from_file_location('ops_mcp_fakes', Path(__file__).parent / 'fixtures/ops_mcp/fakes.py')
@@ -60,6 +64,56 @@ class Pipeline(unittest.TestCase):
         legacy = {'pipeline': [{'type': 'Filter', 'channel': 0, 'names': ['x']}]}
         dsp.ensure_in_pipeline(legacy, 'ops_left_gain', 0)
         self.assertEqual(legacy['pipeline'][-1], {'type': 'Filter', 'names': ['ops_left_gain'], 'channel': 0})
+
+    def test_inert_steps_are_repaired(self):
+        def step(names, **extra):
+            return {'type': 'Filter', 'names': list(names), **extra}
+
+        fresh = step(['ops_left_gain'], channels=[0])
+        for label, steps, expected in (
+                ('wrong channel', [step(['ops_left_gain'], channels=[1])], [fresh]),
+                ('several channels', [step(['ops_left_gain'], channels=[0, 1])], [fresh]),
+                ('bypassed', [step(['ops_left_gain'], channels=[0], bypassed=True)], [fresh]),
+                ('no channels', [step(['ops_left_gain'])], [fresh]),
+                ('null channels', [step(['ops_left_gain'], channels=None)], [fresh]),
+                ('legacy channel key', [step(['ops_left_gain'], channel=1)], [step(['ops_left_gain'], channel=0)]),
+                ('others in the step stay', [step(['x', 'ops_left_gain', 'ops_y'], channels=[1])],
+                 [step(['x', 'ops_y'], channels=[1]), fresh]),
+                ('never joins a bypassed step', [step(['ops_y'], channels=[0], bypassed=True)],
+                 [step(['ops_y'], channels=[0], bypassed=True), fresh]),
+                ('joins the active ops step', [step(['ops_left_gain'], channels=[1]), step(['ops_y'], channels=[0])],
+                 [step(['ops_y', 'ops_left_gain'], channels=[0])]),
+                ('right and wrong step', [step(['ops_left_gain'], channels=[1]), step(['x', 'ops_left_gain'], channels=[0])],
+                 [step(['x', 'ops_left_gain'], channels=[0])]),
+                ('already right', [step(['ops_left_gain', 'x'], channels=[0], bypassed=False)],
+                 [step(['ops_left_gain', 'x'], channels=[0], bypassed=False)]),
+                ('already right, legacy', [step(['ops_left_gain'], channel=0)], [step(['ops_left_gain'], channel=0)])):
+            with self.subTest(label):
+                config = {'pipeline': [{'type': 'Mixer', 'name': 'to4'}, *copy.deepcopy(steps)]}
+                dsp.ensure_in_pipeline(config, 'ops_left_gain', 0)
+                self.assertEqual(config['pipeline'], [{'type': 'Mixer', 'name': 'to4'}, *expected])
+
+        # A filter the server does not own stays in the active step it is in, but a bypassed one is no home.
+        for steps in ([step(['eq'], channels=[1])], [step(['eq'])], [step(['eq'], channels=[0], bypassed=True),
+                                                                     step(['eq'], channel=1)]):
+            with self.subTest(steps=steps):
+                config = {'pipeline': copy.deepcopy(steps)}
+                dsp.ensure_in_pipeline(config, 'eq', 0)
+                self.assertEqual(config['pipeline'], steps)
+        config = {'pipeline': [step(['eq'], channels=[0], bypassed=True)]}
+        dsp.ensure_in_pipeline(config, 'eq', 0)
+        self.assertEqual(config['pipeline'], [step(['eq'], channels=[0])])
+
+    def test_gain_and_delay_tools_repair_an_inert_step(self):
+        for extra in ({'channels': [1]}, {'channels': [0], 'bypassed': True}):
+            for tool, args, name in (('dsp_set_channel_gain', {'gain_db': -3}, 'ops_left_gain'),
+                                     ('dsp_set_channel_delay', {'delay_ms': 2}, 'ops_left_delay')):
+                with self.subTest(tool, extra=extra):
+                    h = fakes.Harness(self, WRITE)
+                    h.camilla.config['pipeline'].append({'type': 'Filter', 'names': [name], **extra})
+                    self.assertTrue(tools.call(h.ctx, tool, {'channel': 'left', **args})['ok'])
+                    self.assertEqual([s for s in h.camilla.config['pipeline'] if name in (s.get('names') or [])],
+                                     [{'type': 'Filter', 'names': [name], 'channels': [0]}])
 
     def test_remove_filters_drops_empty_steps(self):
         config = fakes.base_config()
@@ -173,6 +227,331 @@ class Edits(unittest.TestCase):
         self.assertEqual(h.camilla.volume, -20.0)
         self.assertEqual(restored['restored_from'], first['backup_id'])
         self.assertEqual(h.ctx.backups.get(restored['backup_id'])['volume_db'], -30.0)
+
+
+class BadBackups(unittest.TestCase):
+    def test_bad_records_do_not_hide_good_ones(self):
+        h = fakes.Harness(self, WRITE)
+        good = [tools.call(h.ctx, 'dsp_set_channel_gain', {'channel': 'left', 'gain_db': -3})['backup_id']]
+        bad = [h.ctx.backups.save({'tool': 't', 'config': config})['id']
+               for config in ([1], 'text', None, 7, {'filters': 5}, {'filters': ['x']})]
+        nested = h.ctx.backups.save({'tool': 't', 'config': {}})['id']
+        (h.ctx.backups.directory / f'{nested}.json').write_text('[' * 200_000 + ']' * 200_000)
+        bad.append(nested)
+        good.append(tools.call(h.ctx, 'dsp_set_channel_gain', {'channel': 'left', 'gain_db': -4})['backup_id'])
+        rows = {row['id']: row for row in tools.call(h.ctx, 'dsp_list_backups', {})['backups']}
+        self.assertEqual(set(rows), {*good, *bad})
+        for ident in bad:
+            with self.subTest(ident=ident):
+                self.assertEqual(set(rows[ident]), {'id', 'error'})
+                self.assertEqual(rows[ident]['error']['code'], 'unreadable')
+        self.assertEqual([rows[ident]['filters'] for ident in good], [3, 4])
+        self.assertEqual(rows[good[0]]['title'], 'synthetic')
+        with self.assertRaises(OpsError) as caught:
+            tools.call(h.ctx, 'dsp_restore_backup', {'backup_id': nested})
+        self.assertEqual(caught.exception.code, 'unreadable')
+
+
+class Trial(unittest.TestCase):
+    """With require_approval an unconfirmed change always ends in the configuration from before it."""
+    WINDOW = 300.0
+
+    def setUp(self):
+        self.contexts = []
+        self.addCleanup(self.cancel_timers)
+        quiet = mock.patch.object(dsp, 'LOG')
+        self.log = quiet.start()
+        self.addCleanup(quiet.stop)
+
+    def cancel_timers(self):
+        for ctx in self.contexts:
+            timer = getattr(ctx, '_dsp_revert_timer', None)
+            if timer is not None:
+                timer.cancel()
+
+    def harness(self, **overrides):
+        h = fakes.Harness(self, {**WRITE, **overrides}, approvals=('dsp',))
+        self.contexts.append(h.ctx)
+        self.original = copy.deepcopy(h.camilla.config)
+        self.path = h.state_dir / dsp.PENDING_FILE
+        return h
+
+    def restart(self, h):
+        """A new server process: same state directory, no timer."""
+        self.cancel_timers()
+        ctx = Context(h.config, h.ctx.clients, h.clock)
+        ctx.approvals_owner_uid = h.ctx.approvals_owner_uid
+        self.contexts.append(ctx)
+        return ctx
+
+    def gain(self, h, value=-3, channel='left'):
+        return tools.call(h.ctx, 'dsp_set_channel_gain', {'channel': channel, 'gain_db': value})
+
+    def armed(self, ctx):
+        timer = getattr(ctx, '_dsp_revert_timer', None)
+        return timer is not None and timer.is_alive() and not timer.finished.is_set()
+
+    def assert_restored(self, h, outcome):
+        self.assertTrue(outcome['reverted'], outcome)
+        self.assertEqual(h.camilla.config, self.original)
+        self.assertIsNone(dsp.pending(h.ctx))
+
+    def test_volume_writes_never_prune_the_trial_baseline(self):
+        h = self.harness(camilladsp={'backup_retention': 5})
+        baseline = self.gain(h)['backup_id']
+        for step in range(6):
+            tools.call(h.ctx, 'dsp_set_main_volume', {'volume_db': -21 - step})
+            tools.call(h.ctx, 'dsp_set_mute', {'muted': True})
+        kept = h.ctx.backups.list()
+        self.assertIn(baseline, kept)
+        self.assertLessEqual(len(kept), 6)                       # only the protected entry is extra
+        h.clock.advance(400)
+        self.assert_restored(h, dsp.revert_expired(h.ctx))
+        tools.call(h.ctx, 'dsp_set_mute', {'muted': True})
+        self.assertEqual(len(h.ctx.backups.list()), 5)           # bounded again once the trial is over
+
+    def test_failed_restore_keeps_baseline_and_other_backups(self):
+        h = self.harness(camilladsp={'backup_retention': 5})
+        for step in range(3):
+            tools.call(h.ctx, 'dsp_set_main_volume', {'volume_db': -21 - step})
+        baseline = self.gain(h)['backup_id']
+        before = set(h.ctx.backups.list())
+        h.clock.advance(400)
+        h.camilla.fail_set = True
+        for _ in range(20):
+            with self.assertRaises(OpsError):
+                dsp.revert_expired(h.ctx)
+        self.assertEqual(h.ctx.backups.get(baseline)['config'], self.original)
+        kept = h.ctx.backups.list()
+        self.assertLessEqual(before, set(kept))
+        expired = [i for i in kept if h.ctx.backups.get(i)['tool'] == 'dsp_trial_expired']
+        self.assertEqual(len(expired), 1)
+        h.camilla.fail_set = False
+        outcome = dsp.revert_expired(h.ctx)
+        self.assert_restored(h, outcome)
+        self.assertEqual(outcome['backup_id'], expired[0])
+
+    def test_restart_inside_the_window_arms_the_timer(self):
+        h = self.harness()
+        self.gain(h)
+        h.clock.advance(100)
+        ctx = self.restart(h)
+        self.assertTrue(dsp.resume_trial(ctx)['pending'])
+        self.assertTrue(self.armed(ctx))
+        self.assertLessEqual(ctx._dsp_revert_timer.interval, 201)
+        h.clock.advance(300)
+        ctx = self.restart(h)
+        h.camilla.reachable = False
+        with self.assertRaises(OpsError):
+            dsp.resume_trial(ctx)
+        self.assertTrue(self.armed(ctx))                         # a retry, not "the next write"
+        h.camilla.reachable = True
+        ctx = self.restart(h)
+        self.assert_restored(h, dsp.resume_trial(ctx))
+        self.assertFalse(self.armed(ctx))
+        self.assertEqual(dsp.resume_trial(ctx), {'reverted': False, 'pending': False})
+        self.assertFalse(self.armed(ctx))
+
+    def test_server_start_resumes_the_trial(self):
+        h = self.harness()
+        for problem in (None, OpsError('camilladsp_unreachable', 'down'), OSError(28, 'full')):
+            with self.subTest(problem=problem), mock.patch.object(server, 'load_config', return_value=h.config), \
+                    mock.patch('garage_audio.ops_mcp.transport.run_stdio') as run, \
+                    mock.patch.object(server.logging, 'basicConfig'), \
+                    mock.patch.object(server.logging, 'getLogger'), \
+                    mock.patch.object(dsp, 'resume_trial', side_effect=problem, return_value={}) as resume:
+                self.assertEqual(server.main([]), 0)
+                resume.assert_called_once()
+                run.assert_called_once()
+
+    def test_trial_is_recorded_before_the_change_is_sent(self):
+        h = self.harness()
+        with mock.patch.object(dsp, 'atomic_write_json', side_effect=OSError(28, 'No space left on device')):
+            with self.assertRaises(OpsError):
+                self.gain(h)
+        self.assertNotIn('set_config', h.camilla.events)
+        self.assertEqual(h.camilla.config, self.original)
+        self.assertIsNone(dsp.pending(h.ctx))
+        seen = []
+        real = h.camilla.set_config
+
+        def spy(config):
+            seen.append((dsp.pending(h.ctx), self.armed(h.ctx)))
+            real(config)
+        h.camilla.set_config = spy
+        result = self.gain(h)
+        self.assertEqual(seen[0][0]['backup_id'], result['backup_id'])
+        self.assertTrue(seen[0][1])
+
+    def test_rejected_apply_restores_the_previous_trial_state(self):
+        h = self.harness()
+        h.camilla.fail_set = True
+        with self.assertRaises(OpsError) as caught:
+            self.gain(h)
+        self.assertEqual(caught.exception.code, 'camilladsp_rejected')
+        self.assertIn('nothing applied', caught.exception.message)
+        self.assertFalse(self.path.exists())
+        self.assertFalse(self.armed(h.ctx))
+
+        h.camilla.fail_set = False
+        baseline = self.gain(h)['backup_id']
+        record = self.path.read_bytes()
+        h.clock.advance(100)
+        h.camilla.fail_set = True
+        with self.assertRaises(OpsError):
+            self.gain(h, -6)
+        self.assertEqual(self.path.read_bytes(), record)
+        self.assertTrue(self.armed(h.ctx))
+        self.assertLessEqual(h.ctx._dsp_revert_timer.interval, 201)
+
+        # No answer: CamillaDSP may have applied it, so the trial must go on.
+        h.camilla.fail_set = False
+        real = h.camilla.set_config
+
+        def lost_reply(config):
+            real(config)
+            raise OpsError('camilladsp_unreachable', 'CamillaDSP websocket connection failed')
+        h.camilla.set_config = lost_reply
+        with self.assertRaises(OpsError) as caught:
+            self.gain(h, -6)
+        self.assertNotIn('nothing applied', caught.exception.message)
+        self.assertIn('unknown', caught.exception.message)
+        pending = dsp.pending(h.ctx)
+        self.assertEqual((pending['backup_id'], pending['changes']), (baseline, 2))
+        self.assertTrue(self.armed(h.ctx))
+        h.camilla.set_config = real
+        h.clock.advance(400)
+        self.assert_restored(h, dsp.revert_expired(h.ctx))
+
+    def test_timer_rearms_after_unexpected_errors(self):
+        h = self.harness()
+        self.gain(h)
+        h.clock.advance(400)
+        self.cancel_timers()
+        with mock.patch.object(dsp, '_backup', side_effect=OSError(28, 'No space left on device')):
+            dsp._timer_fired(h.ctx)
+        self.assertIsNotNone(dsp.pending(h.ctx))
+        self.assertTrue(self.armed(h.ctx))
+        self.cancel_timers()
+        dsp._timer_fired(h.ctx)
+        self.assertEqual(h.camilla.config, self.original)
+        self.assertFalse(self.armed(h.ctx))
+
+    def test_transient_read_errors_do_not_end_the_trial(self):
+        h = self.harness()
+        self.gain(h)
+        h.clock.advance(400)
+        for target in ('garage_audio.ops_mcp.dsp.read_json', 'garage_audio.ops_mcp.backups.read_json'):
+            self.cancel_timers()
+            with self.subTest(target), mock.patch(target, side_effect=OSError(24, 'Too many open files')):
+                dsp._timer_fired(h.ctx)
+                self.assertTrue(self.armed(h.ctx))
+            self.assertTrue(self.path.exists())
+        self.assert_restored(h, dsp.revert_expired(h.ctx))
+
+    def test_clock_step_and_odd_deadlines(self):
+        h = self.harness()
+        self.gain(h)
+        h.clock.advance(-86400)
+        self.assertLessEqual(dsp.trial_view(h.ctx)['seconds_remaining'], self.WINDOW)
+        self.assertLessEqual(dsp.revert_expired(h.ctx)['seconds_remaining'], self.WINDOW)
+        h.clock.advance(200)
+        self.assertLessEqual(dsp.revert_expired(h.ctx)['seconds_remaining'], 101)   # it does not slide again
+        h.clock.advance(101)
+        self.assert_restored(h, dsp.revert_expired(h.ctx))
+        for text in ('Infinity', '-Infinity', 'NaN', '1e400', '1' + '0' * 400, 'true', '"soon"', 'null', '[]'):
+            with self.subTest(deadline=text[:20]):
+                baseline = self.gain(h)['backup_id']
+                self.path.write_text(f'{{"backup_id": "{baseline}", "changes": "x", "deadline": {text}}}')
+                self.assertLessEqual(dsp.trial_view(h.ctx)['seconds_remaining'], self.WINDOW)
+                outcome = dsp.revert_expired(h.ctx)
+                self.assertTrue(outcome['pending'])
+                self.assertLessEqual(outcome['seconds_remaining'], self.WINDOW)
+                h.clock.advance(self.WINDOW + 1)
+                self.assert_restored(h, dsp.revert_expired(h.ctx))
+
+    def test_record_without_a_baseline_is_set_aside_and_logged(self):
+        h = self.harness()
+        self.gain(h)
+        self.path.write_text('{"backup_id": "2026')
+        self.assertIsNone(dsp.trial_view(h.ctx))
+        self.assertEqual(dsp.revert_expired(h.ctx), {'reverted': False, 'pending': False})
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.path.with_name('pending-dsp.json.invalid').read_text(), '{"backup_id": "2026')
+        self.log.error.assert_called_once()
+
+    def test_damaged_baseline_ends_the_trial(self):
+        """Nothing can be restored, but later writes must not be blocked for ever."""
+        for label, data in (('nested', b'[' * 200_000), ('too large', b' ' * (4 * 1024 * 1024 + 1))):
+            with self.subTest(label):
+                h = self.harness()
+                baseline = self.gain(h)['backup_id']
+                (h.ctx.backups.directory / f'{baseline}.json').write_bytes(data)
+                h.clock.advance(400)
+                self.assertEqual(dsp.revert_expired(h.ctx), {'reverted': False, 'pending': False,
+                                                             'error': 'the backup to restore is missing'})
+                self.assertTrue(self.gain(h, -4)['ok'])
+
+    def test_fuzz_pending_record(self):
+        rng = random.Random(1212)
+        h = self.harness(camilladsp={'backup_retention': 5})
+        baseline = self.gain(h)['backup_id']
+        changed = copy.deepcopy(h.camilla.config)
+        self.cancel_timers()
+        baseline_file = h.ctx.backups.directory / f'{baseline}.json'
+        baseline_bytes = baseline_file.read_bytes()
+        good = self.path.read_bytes()
+
+        def value(depth=0):
+            kind = rng.randrange(9 if depth < 3 else 7)
+            if kind == 7:
+                return [value(depth + 1) for _ in range(rng.randrange(4))]
+            if kind == 8:
+                return {rng.choice(('backup_id', 'deadline', 'changes', 'x')): value(depth + 1) for _ in range(3)}
+            return (None, rng.random() < 0.5, rng.randint(-10 ** 30, 10 ** 30), rng.uniform(-1e12, 1e12),
+                    rng.choice((float('inf'), float('-inf'), float('nan'))), rng.choice(('', 'x', '../../x', '\ud800')),
+                    h.clock.now + rng.uniform(-1000, 1000))[kind]
+
+        restored = 0
+        for case in range(300):
+            h.camilla.config = copy.deepcopy(changed)
+            valid = False
+            if case % 4 == 0:
+                data = rng.randbytes(rng.randrange(200))
+            elif case % 4 == 1:
+                data = good[:rng.randrange(len(good) - 1)]
+            elif case % 4 == 2:
+                data = json.dumps(value()).encode()
+            else:
+                valid = True
+                data = json.dumps({'backup_id': baseline, **{key: value() for key in (
+                    'deadline', 'changes', 'tool', 'expired_backup_id') if rng.random() < 0.8}}).encode()
+            self.path.write_bytes(data)
+            with self.subTest(case=case, data=data[:200]):
+                reverted = False
+                for _ in range(3):
+                    try:
+                        dsp.trial_view(h.ctx)
+                        tools.call(h.ctx, 'dsp_list_backups', {})
+                        reverted = dsp.revert_expired(h.ctx)['reverted'] or reverted
+                    except OpsError:
+                        pass
+                    h.clock.advance(self.WINDOW + 1)
+                self.assertEqual(reverted, valid)
+                self.assertEqual(h.camilla.config, self.original if valid else changed)
+                self.assertFalse(self.path.exists())
+            # Between trials nothing protects this baseline, so the test puts it back.
+            baseline_file.write_bytes(baseline_bytes)
+            restored += reverted
+        self.assertEqual(restored, 75)
+
+    def test_without_approval_there_is_no_trial(self):
+        h = fakes.Harness(self, WRITE)
+        self.contexts.append(h.ctx)
+        result = self.gain(h)
+        self.assertIsNone(result['trial'])
+        self.assertFalse((h.state_dir / dsp.PENDING_FILE).exists())
+        self.assertFalse(self.armed(h.ctx))
 
 
 class FakeSocket:

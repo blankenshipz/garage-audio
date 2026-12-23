@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {El} from './dom.js';
 import {JobsPanel,jobPermissions,jobSummary,jobStatus,confidentialOrigin,humanAccessAllowed,humanAccessHelp,humanReadiness,fileBackendReadiness,fileBackendHelp,nativeFileSummary} from '../jobs.js';
 import {GarageAPI} from '../api.js';
 const hash='a'.repeat(64),job={state:'awaiting_human',manifest_sha256:hash,manifest:{realm:'test',signal:{peak_dbfs:-40,band_hz:[20,20000],signal_seconds:4,sweep_seconds:2},budgets:{total_seconds:20}},adapter:'file-null',hardware_enabled:false,sound_disabled:true};
@@ -82,4 +83,42 @@ test('separate human API client never reuses automation CSRF',async()=>{
   const automation=new GarageAPI(fetcher),humanAPI=new GarageAPI(fetcher);automation.csrf='synthetic-automation';humanAPI.csrf='synthetic-human';
   await automation.operation('jobs.cancel',{id:'test'});await humanAPI.request('/api/human/revoke',{id:'test'});
   assert.equal(calls[0].options.headers['X-CSRF-Token'],'synthetic-automation');assert.equal(calls[1].options.headers['X-CSRF-Token'],'synthetic-human');assert.equal(calls[1].options.credentials,'same-origin');
+});
+class Choice extends El {
+  constructor(tag){super(tag);this.dataset={};if(tag==='select'){let chosen;Object.defineProperty(this,'value',{get:()=>chosen??this.children[0]?.value,set:value=>{chosen=value;}});}}
+}
+function requestForm(){
+  const nodes=new Map(),sent=[],saved=globalThis.FormData;
+  const document={createElement:tag=>new Choice(tag),getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Choice('div'));return nodes.get(id);}};
+  const operations={'jobs.request':{},'jobs.list':{}},api={async status(){return {};},async operation(op,args){if(op==='jobs.request')sent.push(args);return op==='jobs.list'?[]:{id:'j',state:'awaiting_human'};}};
+  const panel=new JobsPanel(api,{document,hostname:'audio.example'}),plan=(id,positions=['P1','P2'])=>({id,state:'planned',plan:{positions,channels:['left','right']}});
+  const show=(session,extra={})=>panel.setContext({authenticated:true,capabilities:{operations},session,busy:false,status:{},...extra});
+  const field=name=>nodes.get('job-request').all().find(el=>el.name===name);
+  const choose=(name,value)=>{field(name).value=value;field(name).onchange();};
+  const submit=async()=>{globalThis.FormData=class{constructor(form){this.form=form;}get(name){return this.form.all().find(el=>el.name===name).value;}};
+    try{nodes.get('job-request').children[0].onsubmit({preventDefault(){}});await new Promise(resolve=>setImmediate(resolve));}finally{globalThis.FormData=saved;}return sent.at(-1);};
+  return {panel,plan,show,field,choose,submit,button:()=>nodes.get('job-request').find('button')[0].textContent};
+}
+test('the chosen position, channel and adapter survive every redraw and are what is sent',async()=>{
+  const f=requestForm(),a=f.plan('a');f.panel.hardwareReadiness={hardware_capture_available:true};f.show(a);
+  f.choose('position','P2');f.choose('channel','right');f.choose('adapter','hardware');
+  // Reloading the same session passes through null.
+  f.show(a,{busy:true});f.show(null);f.show(f.plan('a'));f.panel.render();
+  assert.match(f.button(),/attended hardware/);assert.deepEqual(await f.submit(),{session_id:'a',position:'P2',channel:'right',adapter:'hardware'});
+});
+test('a choice never reaches another session, a changed plan or the next unlock',async()=>{
+  const f=requestForm(),a=f.plan('a');f.show(a);f.choose('position','P2');
+  f.show(f.plan('b'));assert.equal(f.field('position').value,'P1');
+  f.show(a);assert.equal(f.field('position').value,'P1');f.choose('position','P2');
+  f.show({id:'c',state:'open'});f.show(a);assert.equal(f.field('position').value,'P1');f.choose('position','P2');
+  f.show(f.plan('a',['P1','P3']));assert.equal(f.field('position').value,'P1');
+  f.show(a);assert.equal(f.field('position').value,'P1');f.choose('position','P2');
+  f.panel.setContext({authenticated:false});f.show(a);assert.equal(f.field('position').value,'P1');
+});
+test('hardware is not kept when capture is no longer available',async()=>{
+  const f=requestForm(),a=f.plan('a');f.panel.hardwareReadiness={hardware_capture_available:true};f.show(a);f.choose('adapter','hardware');
+  f.panel.hardwareReadiness={hardware_capture_available:false};f.show(a);
+  assert.match(f.button(),/synthetic/);assert.equal((await f.submit()).adapter,'file-null');
+  f.panel.hardwareReadiness={hardware_capture_available:true};f.show(a);
+  assert.match(f.button(),/synthetic/);assert.equal(f.field('adapter').value,'file-null');
 });

@@ -63,6 +63,17 @@ REJECTION_REASONS = {
     'proposed layout differs from the root-owned device policy': 'layout_differs_from_policy',
     'tweeter high-pass is below the protection policy floor': 'tweeter_below_protection_floor',
     'bi-amp requires an explicit tweeter high-pass': 'tweeter_highpass_required',
+    'validation cancelled by Stop': 'interrupted',
+    'configuration commit cancelled by Stop': 'interrupted',
+    'measurement launch revoked': 'interrupted',
+    'device launch revoked': 'interrupted',
+    'child launch revoked': 'interrupted',
+    'measurement_child_exited': 'measurement_start_failed',
+    'measurement needs file or hardware mode': 'measurement_unavailable',
+    'configured audio device not present': 'device_unavailable',
+    'configured USB device has a different ALSA card id than the policy; no remap or fallback': 'device_changed',
+    'configured USB device is attached to a different USB port; no remap or fallback': 'device_changed',
+    'USB identity/capabilities changed; no remap or fallback': 'device_changed',
 }
 REJECTION_PATTERNS = (
     (re.compile(r'wait [0-9.]+ s between measurement runs'), 'measurement_interval'),
@@ -99,6 +110,13 @@ def _object(pairs):
         if key in result: raise ValueError('Duplicate reply field')
         result[key] = value
     return result
+
+
+def _finite(text):
+    """A reply number. 1e999 is valid JSON but overflows to infinity; refuse it like NaN."""
+    value = float(text)
+    if not math.isfinite(value): raise ValueError('Nonfinite reply')
+    return value
 
 
 def _signal(value):
@@ -213,7 +231,7 @@ def request(operation, arguments=None):
             client.settimeout(remaining)
             frame = {'operation':operation}
             if operation in ARGUMENT_SCHEMAS: frame['arguments'] = arguments or {}
-            client.sendall(json.dumps(frame,separators=(',',':')).encode()+b'\n')
+            client.sendall(json.dumps(frame,separators=(',',':'),allow_nan=False).encode()+b'\n')
             data = bytearray()
             while b'\n' not in data:
                 remaining = deadline-time.monotonic()
@@ -225,7 +243,7 @@ def request(operation, arguments=None):
                 if len(data)>MAX_REPLY: raise ValueError('Oversized frame')
             if data.count(b'\n') != 1 or data[-1:] != b'\n':
                 raise ValueError('Exact single frame required')
-            reply = json.loads(data,object_pairs_hook=_object,
+            reply = json.loads(data,object_pairs_hook=_object,parse_float=_finite,
                 parse_constant=lambda _: (_ for _ in ()).throw(ValueError('Nonfinite reply')))
             if not isinstance(reply,dict) or type(reply.get('ok')) is not bool:
                 raise ValueError('Invalid envelope')
@@ -240,5 +258,5 @@ def request(operation, arguments=None):
             return result if operation in CONFIG_OPERATIONS else _status(result)
     except AudioFailure:
         raise
-    except (OSError,ValueError,TypeError,OverflowError,UnicodeError):
+    except (OSError,ValueError,TypeError,OverflowError,UnicodeError,RecursionError):
         raise AudioFailure('audio_unavailable','Docker audio worker unavailable or reply invalid') from None

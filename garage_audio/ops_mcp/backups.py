@@ -77,7 +77,10 @@ def read_json(path):
         data = handle.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES:
         raise OpsError('state_too_large', 'record exceeds the state file size limit')
-    return json.loads(data.decode('utf-8'))
+    try:
+        return json.loads(data.decode('utf-8'))
+    except RecursionError:
+        raise ValueError('record is nested too deeply') from None
 
 
 def new_id(clock=time.time):
@@ -105,21 +108,25 @@ class Journal:
         _ensure_private_dir(self.root)
         return _ensure_private_dir(self.directory)
 
-    def save(self, record):
+    def save(self, record, protect=()):
+        """Write a new entry, then prune. Ids in ``protect`` are kept even beyond the retention."""
         with self.lock:
             directory = self._dir()
             ident = new_id(self.clock)
             record = dict(record, id=ident, saved_at=round(self.clock(), 6))
             atomic_write_json(directory / f'{ident}.json', record)
-            self._prune(directory, keep=ident)
+            if protect:
+                self._prune(directory, keep=ident, protect=protect)
+            else:  # subclasses may override _prune(directory, keep)
+                self._prune(directory, keep=ident)
             return record
 
-    def _prune(self, directory, keep):
+    def _prune(self, directory, keep, protect=()):
         # Ids sort by timestamp; if the clock stepped back, the entry just written may sort
         # oldest. It is never pruned: it is the rollback point for the write in progress.
         ids = [i for i in self._ids(directory) if i != keep]
         excess = len(ids) + 1 - self.retention
-        for ident in ids[:excess] if excess > 0 else []:
+        for ident in [i for i in ids if i not in protect][:max(0, excess)]:
             try:
                 (directory / f'{ident}.json').unlink()
             except OSError:

@@ -108,12 +108,23 @@ def _reconcile(transaction, runtime):
     The worker can undo or replace an accepted correction by itself (dsp_revert, an expired
     trial, another apply). A later revision is never still this transaction's own apply.
     """
-    if not transaction or transaction['state'] != 'accepted_for_next_play': return transaction
+    if not transaction or transaction['state'] not in ('apply_requested','accepted_for_next_play','rollback_requested','rolled_back'): return transaction
     revision = runtime.get('revision')
-    if type(revision) is not int or revision <= transaction['accepted_revision']: return transaction
-    if runtime['configuration'] == transaction['previous_configuration']:
-        return {**transaction,'state':'rolled_back','rollback_revision':revision,'rolled_back_by':'worker_revert'}
-    return {**transaction,'state':'superseded'}
+    if type(revision) is not int: return transaction  # no configuration readback: nothing is known
+    state = transaction['state']; base = transaction['base_revision']
+    ours = runtime['configuration'] == transaction['configuration']
+    previous = runtime['configuration'] == transaction['previous_configuration']
+    # A worker revert after the rollback brings the correction back.
+    if state == 'rolled_back': return {**transaction,'state':'superseded'} if ours else transaction
+    # Never committed. A commit that is still on its way fails or lands at base+1, where rollback finds it.
+    if state == 'apply_requested' and revision == base and previous: return {**transaction,'state':'prepared'}
+    accepted = transaction.get('accepted_revision',base+1)
+    if revision == accepted and ours: return transaction
+    if revision > accepted and previous:
+        if state == 'accepted_for_next_play':
+            return {**transaction,'state':'rolled_back','rollback_revision':revision,'rolled_back_by':'worker_revert'}
+        if state == 'rollback_requested': return {**transaction,'state':'rolled_back','rollback_revision':revision}
+    return {**transaction,'state':'superseded'}  # another configuration, or the worker's state was reset
 
 
 def _save_reconciled(app, session, runtime):
@@ -178,6 +189,7 @@ def execute(operation, args, app):
         transaction['verification'] = report; app.save('sessions',session)
         return report
     if direct or operation == 'calibration.correction.apply':
+        transaction = _save_reconciled(app,session,runtime)
         if transaction['state'] != 'prepared' or runtime['revision'] != transaction['base_revision']:
             fail('correction_stale','Apply requires current prepared proposal/base revision; reconcile uncertain prior attempts')
         exact = {'proposal_id':transaction['proposal_id']}
@@ -189,6 +201,9 @@ def execute(operation, args, app):
         transaction = _save_reconciled(app,session,runtime)
         if transaction['state'] == 'rolled_back':  # nothing left to undo
             return {'transaction':transaction,'runtime':runtime,'acoustic_improvement_verified':False}
+        if (transaction['state'] == 'prepared' and runtime['revision'] == transaction['base_revision']
+                and runtime['configuration'] == transaction['previous_configuration']):
+            fail('correction_not_applied','This correction was never applied; there is nothing to roll back')
         # Also recover an interrupted post-commit journal write, but never stomp a
         # different revision/configuration accepted by another operator.
         expected_revision = transaction.get('accepted_revision',transaction['base_revision']+1)
