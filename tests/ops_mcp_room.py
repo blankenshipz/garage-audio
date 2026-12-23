@@ -7,7 +7,7 @@ import json
 import unittest
 from pathlib import Path
 
-from garage_audio.ops_mcp import backups, room, safety, tools
+from garage_audio.ops_mcp import backups, measure, room, safety, tools
 from garage_audio.ops_mcp.errors import OpsError, SafetyError
 
 _spec = importlib.util.spec_from_file_location('ops_mcp_fakes', Path(__file__).parent / 'fixtures/ops_mcp/fakes.py')
@@ -492,6 +492,198 @@ class PreviewAndApply(unittest.TestCase):
         with self.assertRaises(OpsError) as caught:
             tools.call(h.ctx, 'room_apply_correction', {'proposal_id': '20261122T100000.000000Z-0123abcd'})
         self.assertEqual(caught.exception.code, 'not_found')
+
+
+def stored(h, channel='left', points=None, **extra):
+    """A history record as measure_sweep stores it (with the ``worker`` info in worker mode)."""
+    info = None
+    if h.worker is not None:
+        info = {'run_id': '0' * 32, 'config_revision': h.worker.revision, 'correction': 'none',
+                'program_sha256': '0' * 64, 'basis_sha256': measure.worker_basis(h.worker.configuration)}
+    points = [{'frequency_hz': f, 'db': d} for f, d in points or fakes.synthetic_response(peaks=[(63.0, 9.0, 0.15)])]
+    return h.ctx.history.save({'kind': 'measurement', 'channel': channel, 'label': 'synthetic', 'worker': info,
+                               'points': points, **extra})['id']
+
+
+class LossyWorker(fakes.FakeWorker):
+    """Loses the reply to an apply (before or after the worker acted on it), and optionally the read-back."""
+
+    def __init__(self, applies, readback=True, **kwargs):
+        super().__init__(**kwargs)
+        self.applies, self.readback, self.lost = applies, readback, False
+
+    def call(self, operation, args=None):
+        if operation in ('audio.config.apply', 'audio.config.apply_direct'):
+            if self.applies:
+                super().call(operation, args)
+            else:
+                self.calls.append(operation)
+            self.lost = True
+        elif not (self.lost and operation == 'audio.config.get' and not self.readback):
+            return super().call(operation, args)
+        else:
+            self.calls.append(operation)
+        raise OpsError('worker_unavailable', 'the device worker could not be reached', cause='no_reply',
+                       operation=operation)
+
+
+class BasisAndOutcome(unittest.TestCase):
+    """Proposals say what they rest on; an apply says what really happened."""
+
+    def harness(self, worker=None, approvals=None):
+        return fakes.Harness(self, {'allow_write': True}, worker=worker, approvals=approvals)
+
+    def propose(self, h, ident, **args):
+        return tools.call(h.ctx, 'room_propose_peq', {'measurement_id': ident, 'channel': 'left', **args})
+
+    def apply(self, h, proposed):
+        return tools.call(h.ctx, 'room_apply_correction', {'proposal_id': proposed['proposal_id']})
+
+    def test_next_step_matches_the_approval_setting(self):
+        direct = self.harness(fakes.FakeWorker())
+        proposed = self.propose(direct, stored(direct))
+        self.assertTrue(proposed['fitting_basis']['ok'])
+        for word in ('human', 'approved'):
+            self.assertNotIn(word, proposed['next'])
+        for text in ('at once', 'stays', 'room_revert_correction', 'stops playback', 'press Play again'):
+            self.assertIn(text, proposed['next'])
+        self.assertNotIn('human', json.dumps(self.apply(direct, proposed)))
+        reviewed = self.harness(fakes.FakeWorker(), approvals=())
+        proposed = self.propose(reviewed, stored(reviewed))
+        self.assertIn('only after a human approved the exact proposal', proposed['next'])
+        self.assertEqual(self.apply(reviewed, proposed)['status'], 'awaiting_human_approval')
+
+    def test_redo_measurement_warns_but_can_be_applied(self):
+        for mode, worker in (('legacy', None), ('worker', fakes.FakeWorker)):
+            for basis in ('direct', 'average', 'nested average'):
+                with self.subTest(mode=mode, basis=basis):
+                    h = self.harness(worker and worker())
+                    ident = bad = stored(h, quality='redo')
+                    if basis != 'direct':
+                        ident = stored(h, worker=None, inputs=[stored(h, quality='ok'), bad])
+                    if basis == 'nested average':
+                        ident = stored(h, worker=None, inputs=[ident, stored(h, quality='ok')])
+                    proposed = self.propose(h, ident)
+                    self.assertTrue(proposed['filters'])
+                    self.assertEqual(proposed['basis_quality'], 'redo')
+                    self.assertEqual([(w['code'], w['measurement_id']) for w in proposed['warnings']],
+                                     [('measurement_failed_quality', bad)])
+                    self.assertTrue(proposed['next'].startswith(proposed['warnings'][0]['message']))
+                    self.assertIn('failed its quality check', proposed['next'])
+                    self.assertIn('easure again first', proposed['next'])
+                    applied = self.apply(h, proposed)
+                    self.assertTrue(applied['ok'])
+                    self.assertEqual(applied['warnings'], proposed['warnings'])
+                    if worker:
+                        self.assertEqual(applied['status'], 'applied')
+                        self.assertTrue(h.worker.configuration['correction']['left'])
+                    else:
+                        self.assertIn('ops_rc_left_0', h.camilla.config['filters'])
+
+    def test_other_grades_and_missing_inputs(self):
+        for mode, worker in (('legacy', None), ('worker', fakes.FakeWorker)):
+            with self.subTest(mode=mode):
+                h = self.harness(worker and worker())
+                good = self.propose(h, stored(h, quality='ok'))
+                self.assertEqual((good['basis_quality'], good['warnings']), ('ok', []))
+                warned = self.propose(h, stored(h, quality='warn'))
+                self.assertEqual((warned['basis_quality'], [w['code'] for w in warned['warnings']]),
+                                 ('warn', ['measurement_quality_warning']))
+                self.assertEqual(warned['next'], good['next'])
+                self.assertEqual(self.apply(h, warned)['warnings'], warned['warnings'])
+                rew = self.propose(h, imported(h)['measurement_id'])
+                self.assertEqual((rew['basis_quality'], rew['warnings']), (None, []))
+                gone = '20261122T100000.000000Z-0123abcd'
+                partial = self.propose(h, stored(h, worker=None, inputs=[stored(h, quality='ok'), gone]))
+                self.assertEqual((partial['basis_quality'], [(w['code'], w['measurement_id'])
+                                                             for w in partial['warnings']]),
+                                 (None, [('measurement_input_missing', gone)]))
+
+    def test_alignment_on_failed_sweeps_has_low_confidence(self):
+        def sweep(h, channel, arrival, quality):
+            return stored(h, channel, quality=quality, ops_delays_ms={'left': 0.0, 'right': 0.0, 'sub': 0.0},
+                          timing={'timing_source': 'loopback', 'timing_confidence': 'high', 'arrival_ms': arrival})
+        for mode, worker in (('legacy', None), ('worker', fakes.FakeWorker)):
+            for quality, confidence in (('redo', 'low'), ('warn', 'high'), ('ok', 'high')):
+                with self.subTest(mode=mode, quality=quality):
+                    h = self.harness(worker and worker())
+                    ids = [sweep(h, 'left', 9.0, 'ok'), sweep(h, 'sub', 3.0, quality)]
+                    proposed = tools.call(h.ctx, 'room_propose_alignment', {'measurement_ids': ids})
+                    self.assertEqual(proposed['delay_ms'], {'left': 0.0, 'sub': 6.0})
+                    self.assertEqual(proposed['timing']['timing_confidence'], confidence)
+                    self.assertEqual(proposed['basis_quality'], quality)
+                    self.assertEqual([w['measurement_id'] for w in proposed['warnings']],
+                                     [] if quality == 'ok' else ids[1:])
+                    self.assertNotIn('acoustic reference', proposed['note'])
+                    self.assertEqual(proposed['note'].startswith(f'measurement {ids[1]} failed its quality check'),
+                                     quality == 'redo')
+                    applied = self.apply(h, proposed)
+                    self.assertTrue(applied['ok'])
+                    self.assertEqual(applied['warnings'], proposed['warnings'])
+
+    def test_lost_apply_reply_is_read_back(self):
+        for approvals, operation in ((None, 'audio.config.apply_direct'), ((), 'audio.config.apply')):
+            with self.subTest(operation=operation):
+                worker = LossyWorker(applies=True)
+                h = self.harness(worker, approvals)
+                before = json.loads(json.dumps(worker.configuration))
+                proposed = self.propose(h, stored(h))
+                if approvals is not None:       # the approval names the worker's id of exactly this change
+                    spec, _notes = room._worker_spec(h.ctx, room.proposals(h.ctx).get(proposed['proposal_id']),
+                                                     worker._get())
+                    worker.approve(worker.call('audio.config.propose', {'configuration': spec})['proposal_id'])
+                applied = self.apply(h, proposed)
+                self.assertEqual((applied['ok'], applied['status'], applied['config_revision']), (True, 'applied', 2))
+                self.assertIn('reply', applied['notes'][-1])
+                self.assertIn('lost', applied['notes'][-1])
+                self.assertEqual(applied['trial_expires_in_seconds'], None if approvals is None else 600.0)
+                self.assertEqual(worker.calls.count(operation), 1)
+                self.assertEqual(worker.calls[-2:], [operation, 'audio.config.get'])
+                tools.call(h.ctx, 'room_revert_correction', {'proposal_id': applied['worker_proposal_id']})
+                self.assertEqual(worker.configuration, before)
+        for label, applies, readback in (('not applied', False, True), ('read-back fails', False, False),
+                                         ('applied, read-back fails', True, False)):
+            with self.subTest(case=label):
+                worker = LossyWorker(applies=applies, readback=readback)
+                h = self.harness(worker)
+                proposed = self.propose(h, stored(h))
+                with self.assertRaises(OpsError) as caught:
+                    self.apply(h, proposed)
+                error = caught.exception
+                self.assertEqual((error.code, error.details['outcome']), ('worker_unavailable', 'unknown'))
+                self.assertIn('unknown', error.message)
+                self.assertIn('tuning_status', error.message)
+                self.assertIn(error.details['worker_proposal_id'], worker.proposals)
+                self.assertEqual(error.details['config_revision_before'], 1)
+                self.assertEqual(worker.calls[-2:], ['audio.config.apply_direct', 'audio.config.get'])
+                self.assertEqual(worker.calls.count('audio.config.apply_direct'), 1)
+                if applies:
+                    tools.call(h.ctx, 'room_revert_correction', {'proposal_id': error.details['worker_proposal_id']})
+                    self.assertFalse((worker.configuration.get('correction') or {}).get('left'))
+        worker = fakes.FakeWorker()
+        worker.hardware_apply = False
+        h = self.harness(worker)
+        proposed = self.propose(h, stored(h))
+        with self.assertRaises(OpsError) as caught:
+            self.apply(h, proposed)
+        self.assertEqual(caught.exception.code, 'hardware_apply_disabled')
+        self.assertEqual(worker.calls[-1], 'audio.config.apply_direct')      # a refusal is an answer: no extra read
+
+    def test_legacy_apply_names_replaced_filters(self):
+        h = self.harness()
+        first = self.apply(h, self.propose(h, stored(h)))
+        self.assertEqual(first['replaced_filters'], [])
+        self.assertNotIn('note', first)
+        active = {n: f['parameters'] for n, f in h.camilla.config['filters'].items() if n.startswith('ops_rc_left_')}
+        self.assertTrue(active)
+        empty = self.propose(h, stored(h, points=fakes.synthetic_response()))   # swept through the correction
+        self.assertEqual(empty['filters'], [])
+        second = self.apply(h, empty)
+        self.assertTrue(second['ok'])
+        self.assertEqual({f['name']: f['parameters'] for f in second['replaced_filters']}, active)
+        self.assertIn('only what they left over', second['note'])
+        self.assertIn(second['backup_id'], second['note'])
+        self.assertFalse([n for n in h.camilla.config['filters'] if n.startswith('ops_rc_left_')])
 
 
 if __name__ == '__main__':

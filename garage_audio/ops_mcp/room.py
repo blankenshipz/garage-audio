@@ -28,6 +28,7 @@ from .errors import OpsError, SafetyError
 GRID_PER_OCTAVE = 48
 RC_PREFIX = 'ops_rc_'
 PROPOSAL_DIR = 'room-proposals'
+MAX_AVERAGE_DEPTH = 3   # averages of averages followed back to their sweeps
 # Speaker roles of the worker's role-based layouts, accepted next to CHANNELS in worker mode.
 ROLES = tuple(dict.fromkeys(role for roles in audio_config.LAYOUTS.values() for role in roles))
 
@@ -408,6 +409,57 @@ def compare_to_target(ctx, args):
                     "range; range_clipped marks an edge moved inward to stay out of the speaker's roll-off."}
 
 
+def basis_quality(ctx, idents):
+    """What the quality checks said about the sweeps behind a proposal: (grade, warnings).
+
+    The grade is the worst one: 'redo', 'warn', 'ok' (every sweep passed) or None (not known, e.g. a
+    REW import). Averages are followed through their inputs. This only informs; it refuses nothing.
+    """
+    grades, warnings, seen = [], [], []
+
+    def warn(code, ident, message):
+        warnings.append({'code': code, 'measurement_id': ident, 'message': message})
+
+    def visit(ident, depth):
+        try:
+            record = ctx.history.get(ident)
+        except OpsError:
+            grades.append(None)
+            warn('measurement_input_missing', ident, f'measurement {ident} behind this proposal can no longer be '
+                 'read, so its quality is not known')
+            return
+        if record['id'] in seen:
+            return
+        seen.append(record['id'])
+        inputs = record.get('inputs')
+        if isinstance(inputs, list) and inputs:
+            if depth >= MAX_AVERAGE_DEPTH:
+                grades.append(None)
+                warn('measurement_nested_too_deeply', ident, f'average {ident} is nested too deeply to check the '
+                     'quality of its inputs')
+                return
+            for item in inputs:
+                visit(item, depth + 1)
+            return
+        grade = record.get('quality')
+        grades.append(grade)
+        if grade == 'redo':
+            warn('measurement_failed_quality', ident, f'measurement {ident} failed its quality check (redo), so this '
+                 'proposal may correct a measurement fault instead of the room. Recommended: measure again first.')
+        elif grade == 'warn':
+            warn('measurement_quality_warning', ident, f'measurement {ident} passed its quality check with warnings')
+
+    for ident in idents:
+        visit(ident, 0)
+    worst = next((g for g in ('redo', 'warn') if g in grades), None)
+    return worst or ('ok' if grades and all(g == 'ok' for g in grades) else None), warnings
+
+
+def _failed_first(warnings, text):
+    """``text`` for the agent, with the failed measurements said first."""
+    return ' '.join([w['message'] for w in warnings if w['code'] == 'measurement_failed_quality'] + [text])
+
+
 def propose_peq(ctx, args):
     record = ctx.history.get(args['measurement_id'])
     channel = args.get('channel') or record.get('channel')
@@ -433,7 +485,9 @@ def propose_peq(ctx, args):
                      min_gain=min_gain, q_min=q_min, q_max=q_max,
                      fs=ctx.config.room['sample_rate'], offset=reference['level_db'],
                      edge_guard=s['range_clipped'])
-    result.update(reference_method=reference['method'], reference_band_hz=reference['band_hz'])
+    quality, warnings = basis_quality(ctx, [args['measurement_id']])
+    result.update(reference_method=reference['method'], reference_band_hz=reference['band_hz'],
+                  basis_quality=quality, warnings=warnings)
     for item in result['filters']:
         _check_filter(ctx, item, s['max_boost'])
     if ctx.config.worker_mode:
@@ -445,10 +499,15 @@ def propose_peq(ctx, args):
     if ctx.config.worker_mode:
         basis = fitting_basis(ctx, record)
         out['fitting_basis'] = basis
-        out['next'] = ('room_apply_correction: the device worker applies it only after a human approved the '
-                       'exact proposal, as a trial that reverts unless room_confirm_correction is called.'
-                       if basis['ok'] else
-                       'This proposal cannot be applied: ' + basis['why'])
+        if not basis['ok']:
+            out['next'] = 'This proposal cannot be applied: ' + basis['why']
+        elif ctx.config.require_approval:
+            out['next'] = ('room_apply_correction: the device worker applies it only after a human approved the '
+                           'exact proposal, as a trial that reverts unless room_confirm_correction is called.')
+        else:
+            out['next'] = ('room_apply_correction: the device worker applies it at once and it stays until '
+                           'room_revert_correction undoes it. Applying stops playback; press Play again.')
+    out['next'] = _failed_first(warnings, out['next'])
     return out
 
 
@@ -515,6 +574,11 @@ def propose_alignment(ctx, args):
     if timing is not None:
         result['timing'] = timing
         result['delay_method'] = f"measured_{timing['timing_source']}"
+        low_timing = timing['timing_confidence'] == 'low'      # by the timing itself, whatever the quality
+        quality, warnings = basis_quality(ctx, args['measurement_ids'])
+        if quality == 'redo':
+            timing['timing_confidence'] = 'low'
+        result.update(basis_quality=quality, warnings=warnings)
     policy = ctx.config.policy
     for channel, value in result['delay_ms'].items():
         safety.check_delay_ms(policy, value, f'{channel} delay_ms')
@@ -528,9 +592,12 @@ def propose_alignment(ctx, args):
     if timing is not None:
         note = ('Delays come from measure_sweep arrival times with the DSP delays that were active while measuring '
                 'removed, so they are absolute values for room_apply_correction. ')
-        if timing['timing_confidence'] == 'low':
+        if low_timing:
             note += ('Timing confidence is LOW (acoustic reference, no loopback): electronic latency differences '
                      'between channels (e.g. a sub with its own DSP) are not seen; verify by ear or with a loopback. ')
+        elif quality == 'redo':
+            note += 'Timing confidence is LOW because of the failed quality check. '
+        note = _failed_first(warnings, note)
     return {'proposal_id': saved['id'], **result, 'note': note}
 
 
@@ -638,7 +705,7 @@ def _source_records(ctx, record, depth=0):
     inputs = record.get('inputs')
     if not isinstance(inputs, list) or not inputs:
         return [record]
-    if depth >= 3:
+    if depth >= MAX_AVERAGE_DEPTH:
         raise OpsError('unreadable', 'measurement average is nested too deeply')
     out = []
     for ident in inputs:
@@ -663,7 +730,12 @@ def fitting_basis(ctx, record, current=None):
     if not isinstance(spec, dict):
         return {'ok': False, 'why': 'the device worker did not report its accepted configuration'}
     basis = measure.worker_basis(spec)
-    for source in _source_records(ctx, record):
+    try:
+        sources = _source_records(ctx, record)
+    except OpsError as error:
+        return {'ok': False, 'why': f"the measurements behind {record.get('id')} cannot all be read ({error.message}), "
+                'so it is unknown whether the correction was active. Measure again'}
+    for source in sources:
         info = source.get('worker')
         ident = source.get('id')
         if not isinstance(info, dict):
@@ -708,6 +780,7 @@ def _apply_worker(ctx, args):
     proposal = proposals(ctx).get(args['proposal_id'])
     if proposal.get('kind') == 'peq':
         worker_filters(proposal['channel'], proposal['filters'])   # 1. cut-only, inside the worker limits
+    warnings = proposal.get('warnings') or []
     with ctx.exclusive():
         current = approval.call(ctx, 'audio.config.get')
         if not isinstance(current.get('configuration'), dict):
@@ -725,6 +798,7 @@ def _apply_worker(ctx, args):
         spec, notes = _worker_spec(ctx, proposal, current)          # 3. accepted configuration + this change
         if spec == current['configuration']:
             return {'ok': True, 'status': 'unchanged', 'proposal_id': args['proposal_id'], 'notes': notes,
+                    'warnings': warnings,
                     'note': 'the accepted worker configuration already equals this proposal'}
         try:                                                        # 4. propose, validate, apply
             proposed = approval.call(ctx, 'audio.config.propose', {'configuration': spec})
@@ -733,7 +807,7 @@ def _apply_worker(ctx, args):
         except OpsError as error:
             raise _worker_refusal(error) from None
         common = {'proposal_id': args['proposal_id'], 'worker_proposal_id': identity,
-                  'diff': proposed.get('diff'), 'notes': notes}
+                  'diff': proposed.get('diff'), 'notes': notes, 'warnings': warnings}
         try:
             result = approval.call(ctx, 'audio.config.apply' if ctx.config.require_approval
                                    else 'audio.config.apply_direct', {'proposal_id': identity})
@@ -745,7 +819,11 @@ def _apply_worker(ctx, args):
                         'next': 'Show the user the diff and the command. After they ran it, call '
                                 'room_apply_correction again with the same proposal_id. The dashboard Tuning panel '
                                 'shows the same proposal id and diff.'}
-            raise _worker_refusal(error) from None
+            if error.code == 'worker_rejected':
+                raise _worker_refusal(error) from None
+            result = _read_back(ctx, error, identity, spec, current.get('revision'))
+            notes.append('The reply to the apply was lost; the worker configuration was read back and it is this '
+                         'change.')
     seconds = _trial_reply(result)                                  # 6. applied: a trial only when reviewed
     out = {'ok': True, 'status': 'applied', **common, 'config_revision': result.get('revision'),
            'takes_effect': 'at the next Play (the worker halts playback on apply and compiles the new graph then)',
@@ -759,6 +837,24 @@ def _apply_worker(ctx, args):
                        'worker_proposal_id to keep it or room_revert_correction to undo it. Without a confirm '
                        'the worker reverts by itself.')
     return out
+
+
+def _read_back(ctx, error, identity, spec, before):
+    """The worker state after an apply whose reply was lost, or the error that says the outcome is unknown.
+
+    Reads once and never repeats the apply: the worker may still be working on it.
+    """
+    try:
+        state = approval.call(ctx, 'audio.config.get')
+    except OpsError:
+        state = {}
+    if state.get('proposal_id') == identity and state.get('configuration') == spec:
+        return state
+    raise OpsError(error.code, f'the reply to the apply was lost and its outcome is unknown ({error.message}). '
+                   f'tuning_status shows it: a config_revision above {before} means the configuration changed. '
+                   'room_revert_correction with worker_proposal_id undoes the change if it was applied',
+                   **{**error.details, 'outcome': 'unknown', 'worker_proposal_id': identity,
+                      'config_revision_before': before}) from None
 
 
 def _worker_refusal(error):
@@ -881,7 +977,7 @@ def apply(ctx, args):
     if ctx.config.worker_mode:
         return _apply_worker(ctx, args)
     proposal = proposals(ctx).get(args['proposal_id'])
-    policy = ctx.config.policy
+    policy, replaced = ctx.config.policy, []
     if proposal.get('kind') == 'peq':
         channel = proposal['channel']
         boost = min(proposal.get('settings', {}).get('max_boost', 0.0), policy.max_boost_db,
@@ -893,6 +989,7 @@ def apply(ctx, args):
         def mutate(config):
             index = dsp.channel_index(ctx, channel, config)
             old = [n for n in (config.get('filters') or {}) if n.startswith(f'{RC_PREFIX}{channel}_')]
+            replaced[:] = [{'name': n, 'parameters': (config['filters'][n] or {}).get('parameters')} for n in old]
             dsp.remove_filters(config, old)
             names = []
             for i, item in enumerate(items):
@@ -922,7 +1019,12 @@ def apply(ctx, args):
     else:
         raise OpsError('unreadable', 'unknown proposal kind')
     result = dsp.apply_config(ctx, 'room_apply_correction', f"room correction {args['proposal_id']}", mutate)
-    result['proposal_id'] = args['proposal_id']
+    result.update(proposal_id=args['proposal_id'], warnings=proposal.get('warnings') or [], replaced_filters=replaced)
+    if replaced:
+        result['note'] = ('This removed the earlier correction filters in replaced_filters. A sweep taken through them '
+                          'shows only what they left over; if this proposal came from such a sweep, the earlier '
+                          f"correction is now missing: dsp_restore_backup with backup_id={result['backup_id']} "
+                          'brings it back.')
     result['next'] = ('Re-measure the same positions; if worse, dsp_restore_backup with backup_id.'
                       + (' dsp_confirm_change keeps it; otherwise the trial expires.' if result['trial'] else ''))
     return result
