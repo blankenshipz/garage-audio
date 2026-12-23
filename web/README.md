@@ -16,7 +16,7 @@ arrow keys, Home and End. Navigation changes no server state.
   halt reason needs an entry in `REASON_HINTS`; `tests/listen.test.js` enforces it.
 - `now-playing.js` is the Now playing card: view model, transport, source volume, mute and Up next.
   It uses only `textContent`, because titles are untrusted. `volumeRequest` limits a raise to 5
-  points per action; the number shown is always the readback. "Playing" needs
+  points per action, and a whole drag is one action; the number shown is always the readback. "Playing" needs
   `worker.state === 'playing'`. Never route Stop through this card, and never call its tools from
   a viewer session.
 - `access.js` maps the session to locked, viewer or operator. Mark a control that a

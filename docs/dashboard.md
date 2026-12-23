@@ -239,7 +239,9 @@ that the speakers play only when the audio worker reports it. In an unlocked ses
   take Pause, the server pauses the speaker output directly and the card says so.
 - **Source volume (Music Assistant)** and **Mute.** The number is always the value read back from
   the server. You can lower the volume in one move, but one action raises it by at most 5 points;
-  press again to go higher. The amplifier gain is separate.
+  press again to go higher. A whole drag is one action. Before a raise, a reading older than 5 s is
+  read again. The amplifier gain is separate.
+- **Source**, the input that Music Assistant reports. It does not mean that the speakers play.
 - **Up next**, up to five items. The list is hidden when the queue is empty or cannot be read.
 
 The buttons are disabled while a command runs and while Music Assistant or the audio worker reports

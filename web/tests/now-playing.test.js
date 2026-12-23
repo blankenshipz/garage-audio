@@ -13,7 +13,9 @@ class El {
   shown(){return this.hidden?[]:[this,...this.children.flatMap(child=>child.shown())];}
   text(){return this.shown().map(el=>el.textContent).filter(Boolean).join('\n');}
 }
-globalThis.document={createElement:tag=>new El(tag)};
+const listeners=[];  // [type, listener] on the document
+const fire=(type,event)=>listeners.filter(([name])=>name===type).forEach(([,listener])=>listener(event));
+globalThis.document={createElement:tag=>new El(tag),addEventListener:(type,listener)=>listeners.push([type,listener])};
 const {NowPlayingPanel,nowPlaying,setupHint,signalRow,volumeRequest,upNext,transportText,REFRESH_MS,VOLUME_DELAY_MS}=await import('../now-playing.js');
 const read=name=>readFileSync(new URL('../'+name,import.meta.url),'utf8');
 
@@ -79,7 +81,7 @@ test('the card shows the state in a live region and the facts below it',async()=
   const {view,host,calls}=await panel(()=>reply({worker:{signal:{clipped_samples:0,peak_dbfs:[-9]}}}));
   assert.deepEqual(calls,[['playback_status'],['playback_queue_get',{limit:5}]]);assert.deepEqual([view.status.attributes.role,view.status.attributes['aria-live']],['status','polite']);
   assert.match(host.text(),/^Now playing\nSong\nOne, Two · Record\nPlaying\nPrevious\nPlay\nPause\nNext\n/);assert.match(host.text(),/Source volume \(Music Assistant\)\n−\n\+\n20\nMute\n/);
-  assert.match(host.text(),/Playing from\nSpotify\nStops automatically in\n1:02:05\nOutput level\npeak −9\.0 dBFS$/);
+  assert.match(host.text(),/\nSource\nSpotify\nStops automatically in\n1:02:05\nOutput level\npeak −9\.0 dBFS$/);
 });
 test('the unconfigured card links to Setup and keeps the link between reads',async()=>{
   const {view,host}=await panel(()=>reply({error:NOT_CONFIGURED,worker:{state:'off'}})),link=()=>host.shown().find(el=>el.tag==='a');
@@ -116,8 +118,19 @@ test('polling reads at most once per 5 s, only while shown, and never twice at o
   view.poll(true,start+REFRESH_MS-1);view.poll(false,start+REFRESH_MS);assert.equal(calls.length,0);
   let answer;server.answer=()=>new Promise(resolve=>{answer=resolve;});
   view.poll(true,start+REFRESH_MS);view.poll(true,start+3*REFRESH_MS);assert.equal(calls.length,1);
-  answer(reply());await settle();calls.length=1;view.lock();view.setAccess({authenticated:true,canMutate:true});
-  view.poll(true,start+REFRESH_MS+1);assert.equal(calls.length,1);  // a new session does not reset the limit
+  answer(reply());await settle();
+});
+test('unlocking reads at once, but a session that keeps expiring does not loop',async()=>{
+  const {view,calls,server}=await panel(()=>reply()),unlock=()=>view.setAccess({authenticated:true,canMutate:true}),reads=()=>calls.filter(([name])=>name==='playback_status').length;
+  calls.length=0;view.lock();unlock();await view.poll(true);assert.equal(reads(),1);
+  server.answer=()=>{throw new ApiError({code:'unauthorized',message:'x'},401);};await view.refresh();assert.equal(reads(),2);
+  unlock();await view.poll(true);assert.equal(reads(),2);
+  server.answer=()=>reply();await view.poll(true,view.last+REFRESH_MS);assert.equal(reads(),3);
+  view.lock();unlock();await view.poll(true);assert.equal(reads(),4);
+});
+test('the source row does not claim sound while the speakers are silent',async()=>{
+  const {host}=await panel(()=>reply({worker:{state:'off',reason:'receiver_paused'}}));
+  assert.match(host.text(),/speakers are silent/);assert.match(host.text(),/\nSource\nSpotify/);assert.doesNotMatch(host.text(),/Playing from/);
 });
 test('a viewer sees no card and sends nothing',async()=>{
   const {view,host,calls}=await panel(()=>reply(),{canMutate:false});view.poll(true,1e12);
@@ -211,6 +224,41 @@ test('one long drag raises by at most 5 in total; the next one may go on',async 
   slide(60);await wait();slide(80);await wait();slide(90);view.range.onchange();await wait();assert.deepEqual(sent(calls),[['audio_volume_set',{level:45}]]);
   slide(90);view.range.onchange();await wait();assert.deepEqual(sent(calls)[1],['audio_volume_set',{level:50}]);
 });
+test('pointerup, pointercancel and blur end a drag that fires no change',async t=>{
+  const {view,calls,player,wait,slide}=await mixer(t);
+  const ends={pointerup:()=>fire('pointerup',{pointerId:7}),pointercancel:()=>fire('pointercancel',{pointerId:7}),blur:()=>view.range.onblur()};
+  for(const [name,end] of Object.entries(ends)){
+    player.volume_level=40;await view.refresh();calls.length=0;
+    view.range.onpointerdown({pointerId:7});slide(60);await wait();assert.equal(view.level.textContent,'45',name);
+    fire('pointerup',{pointerId:8});await wait();assert.equal(view.dragging,true,'another finger does not end it');
+    end();await wait();assert.deepEqual([view.dragging,view.base,view.range.value],[false,null,'45'],name);
+    player.volume_level=60;await view.refresh();view.raise.onclick();await wait();
+    assert.deepEqual(sent(calls),[['audio_volume_set',{level:45}],['audio_volume_set',{level:62}]],name);
+  }
+});
+test('an input right after the release still belongs to the same drag',async t=>{
+  const {view,calls,wait,slide}=await mixer(t);view.range.onpointerdown({pointerId:1});slide(60);await wait();
+  fire('pointerup',{pointerId:1});slide(90);await wait();await wait();
+  assert.deepEqual(sent(calls),[['audio_volume_set',{level:45}]]);assert.equal(view.base,null);
+});
+test('plus forgets the start of a drag that never ended',async t=>{
+  const {view,calls,player,wait,slide}=await mixer(t);slide(60);await wait();player.volume_level=60;await view.refresh();
+  view.raise.onclick();await wait();assert.deepEqual(sent(calls)[1],['audio_volume_set',{level:62}]);
+});
+test('a raise beyond a used-up limit sends nothing and says so',async t=>{
+  const {view,calls,player,wait,slide}=await mixer(t);slide(60);await wait();view.message='';slide(90);view.range.onchange();await wait();
+  assert.equal(sent(calls).length,1);assert.equal(view.feedback.textContent,'The source volume is 45. Press again to go higher.');assert.equal(view.range.value,'45');
+  slide(60);await wait();player.volume_level=70;await view.refresh();slide(90);await wait();  // raised elsewhere during the drag
+  assert.equal(sent(calls).length,2);assert.equal(view.feedback.textContent,'The source volume is 70. Press again to go higher.');
+});
+test('at 0 and 100 the buttons keep the focus but do nothing; the slider speaks the readback',async t=>{
+  const {view,calls,player,wait,slide}=await mixer(t,100);
+  assert.deepEqual([view.raise.disabled,view.raise.attributes['aria-disabled'],view.lower.attributes['aria-disabled']],[false,'true','false']);
+  view.raise.onclick();await wait();assert.deepEqual(calls,[]);
+  player.volume_level=0;await view.refresh();calls.length=0;assert.deepEqual([view.lower.disabled,view.lower.attributes['aria-disabled']],[false,'true']);
+  view.lower.onclick();await wait();assert.deepEqual(calls,[]);
+  slide(50);assert.equal(view.range.attributes['aria-valuetext'],'0');view.range.onchange();await wait();assert.equal(view.range.attributes['aria-valuetext'],'5');
+});
 test('minus and plus move by 2, and quick presses become one call',async t=>{
   const {view,calls,wait}=await mixer(t);view.raise.onclick();view.raise.onclick();await wait();view.lower.onclick();await wait();
   assert.deepEqual(sent(calls),[['audio_volume_set',{level:44}],['audio_volume_set',{level:42}]]);
@@ -228,8 +276,13 @@ test('the readback is shown, also when it differs from the request or is missing
   view.lower.onclick();await wait();assert.equal(view.level.textContent,'Not reported');assert.match(view.feedback.textContent,/could not be read back/);release(reply());await settle();
 });
 test('an old reading is read again before a raise',async t=>{
-  const {view,calls,player,wait,slide}=await mixer(t);player.volume_level=10;view.readAt=0;
+  const {view,calls,player,wait,slide}=await mixer(t);player.volume_level=10;view.readAt=Date.now()-REFRESH_MS-1;
   slide(45);view.range.onchange();await wait();assert.deepEqual(sent(calls),[]);await wait();assert.deepEqual(sent(calls),[['audio_volume_set',{level:15}]]);
+});
+test('a recent reading is not read again, and a slow queue does not hold up a raise',async t=>{
+  const {view,calls,server,wait}=await mixer(t);view.readAt=Date.now()-REFRESH_MS/2;view.raise.onclick();await wait();assert.equal(calls[0][0],'audio_volume_set');
+  server.playback_queue_get=()=>new Promise(()=>{});calls.length=0;view.readAt=0;view.raise.onclick();await wait();await wait();
+  assert.deepEqual(calls.slice(0,2),[['playback_status'],['audio_volume_set',{level:44}]]);
 });
 test('out_of_range shows the text of the server and sends nothing else',async t=>{
   const {view,calls,server,wait,slide}=await mixer(t);server.audio_volume_set=()=>{throw new ApiError({code:'out_of_range',message:'level must be 0 to 30',requirements:['Use a value in range']},400);};

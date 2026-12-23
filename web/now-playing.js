@@ -99,7 +99,16 @@ export class NowPlayingPanel {
     this.range=node('input');Object.assign(this.range,{type:'range',min:'0',max:'100',step:'1',id:'ma-source-volume'});label.htmlFor=this.range.id;
     // input fires during a drag, change at its end; a key press fires both.
     this.range.oninput=()=>{this.base??=this.sending??this.volume();this.dragging=true;this.want(Number(this.range.value));};
-    this.range.onchange=()=>{this.dragging=false;if(this.wanted===null)this.base=null;this.render();};
+    this.range.onchange=()=>this.endDrag();
+    // change is not fired after a release at the starting value or a cancelled touch. The pointer may be
+    // released outside the slider, so the document listens. Wait for the events that follow the release:
+    // an input among them still belongs to this drag, and must not start another one.
+    const endSoon=()=>setTimeout(()=>this.endDrag(),0);
+    this.range.onblur=endSoon;this.range.onpointerdown=event=>{this.pointer=event.pointerId;};
+    for(const type of ['pointerup','pointercancel'])document.addEventListener(type,event=>{
+      if(this.pointer===undefined||event.pointerId!==this.pointer)return;
+      this.pointer=undefined;endSoon();
+    },true);
     this.lower=button('−',()=>this.step(-STEP),'Lower the source volume');this.raise=button('+',()=>this.step(STEP),'Raise the source volume');
     this.level=node('output');this.level.setAttribute('for',this.range.id);
     this.mute=button('Mute',()=>this.act('audio_mute_set',{muted:this.muted()!==true},result=>{
@@ -124,28 +133,37 @@ export class NowPlayingPanel {
   // The playback tools are operator tools: a view-only session never calls them.
   setAccess({authenticated,canMutate}){
     const operator=authenticated===true&&canMutate===true;if(operator===this.operator)return;
-    this.lock();this.operator=operator;this.render();
+    this.lock();this.operator=operator;
+    // Read at once after unlocking, but not after an expiry: renewing the session could loop.
+    if(operator&&!this.expired)this.due();
+    this.render();
   }
   // Called with every status refresh of the page; reads at most once per REFRESH_MS while shown.
   poll(shown,now=performance.now()){if(shown&&!this.pending&&!this.busy&&now-this.last>=REFRESH_MS)return this.refresh(now,true);}
   // Something outside this card changed the playback, e.g. Stop: the next poll reads at once.
   due(){this.last=-Infinity;}
   async refresh(now=performance.now(),polled=false){
-    if(!this.operator)return;
+    if(!await this.readState(now,polled))return;
+    const generation=this.generation,upcoming=await this.readQueue();
+    if(generation===this.generation){this.upcoming=upcoming;this.render();}
+  }
+  // Reads the player state without the queue. True when the reply is current and usable.
+  async readState(now=performance.now(),polled=false){
+    if(!this.operator)return false;
     const generation=++this.generation;this.last=now;this.pending=true;
     let result=null,error=null;
     try{result=await this.api.operation('playback_status');}catch(e){error=e;}
-    if(generation!==this.generation)return;
-    if(error?.status===401){this.lock();await this.onUnauthorized();return;}
+    if(generation!==this.generation)return false;
+    if(error?.status===401){await this.expire();return false;}
+    this.expired=false;
     // A failed read replaces the old state, so a stale "Playing" never stays on the page.
     this.result=result;this.error=error;if(!error)this.readAt=Date.now();
     if(polled&&!this.failed)this.message='';  // its countdown is old by now; a refusal stays
     if(!this.ready())this.upcoming=[];
     this.pending=false;this.render();  // a slow queue must not hold up the next state read
-    if(!this.ready())return;
-    const upcoming=await this.readQueue();
-    if(generation===this.generation){this.upcoming=upcoming;this.render();}
+    return this.ready();
   }
+  async expire(){this.expired=true;this.lock();await this.onUnauthorized();}
   // The queue is an extra: any error only hides the list.
   async readQueue(){
     try{
@@ -174,7 +192,7 @@ export class NowPlayingPanel {
     try{result=await this.api.operation(operation,...(args?[args]:[]));}catch(e){error=e;}
     if(session!==this.session)return;
     this.busy=false;this.sending=null;
-    if(error?.status===401){this.lock();await this.onUnauthorized();return;}
+    if(error?.status===401){await this.expire();return;}
     this.failed=!!error||!!result?.fallback;
     this.message=error?[words(error.message)||'The command failed.',words(error.requirements?.[0])].filter(Boolean).join(' '):describe(result);
     this.render();
@@ -184,8 +202,10 @@ export class NowPlayingPanel {
   }
   step(by){
     const from=this.wanted??this.sending??this.volume();if(from===null)return;
-    this.dragging=false;this.want(Math.min(100,Math.max(0,Math.round(from)+by)));
+    const level=Math.min(100,Math.max(0,Math.round(from)+by));if(level===from)return;
+    this.dragging=false;this.base=null;this.want(level);
   }
+  endDrag(){if(!this.dragging)return;this.dragging=false;if(this.wanted===null)this.base=null;this.render();}
   want(level){
     if(!this.ready()||this.volume()===null)return;
     this.wanted=level;this.schedule();this.render();
@@ -195,14 +215,16 @@ export class NowPlayingPanel {
     this.timer=null;if(this.wanted===null)return;
     if(this.busy){this.schedule();return;}
     // The raise limit counts from the real level, so an old reading (a page just shown again) is read anew.
-    if(this.ready()&&this.wanted>this.volume()&&Date.now()-this.readAt>2*REFRESH_MS){
-      await this.refresh();if(this.wanted!==null&&this.timer===null)this.schedule();return;
+    if(this.ready()&&this.wanted>this.volume()&&Date.now()-this.readAt>REFRESH_MS){
+      await this.readState();if(this.wanted!==null&&this.timer===null)this.schedule();return;
     }
     const current=this.volume(),wanted=this.wanted;this.wanted=null;
     if(!this.ready()||current===null){this.base=null;this.render();return;}
     // A whole drag is one action: pausing halfway does not earn another raise.
     const base=this.base===null?current:Math.min(this.base,current);this.base=this.dragging?base:null;
     const {level,limited}=volumeRequest(wanted>current?base:current,wanted);
+    // The limit is used up: say so, and never let a raise from an old base lower the volume.
+    if(limited&&level<=current){this.failed=false;this.message=`The source volume is ${current}. Press again to go higher.`;this.render();return;}
     if(level===current){this.render();return;}
     this.sending=level;
     await this.act('audio_volume_set',{level},result=>{
@@ -215,7 +237,10 @@ export class NowPlayingPanel {
     if(this.operator!==this.attached){this.attached=this.operator;this.slot.replaceChildren(...(this.operator?[this.controls]:[]));}
     const ready=this.operator&&this.result!==null&&!problem,known=ready&&view.volume!==null,shown=this.wanted??this.sending??view.volume;
     for(const el of [this.previous,this.play,this.pause,this.next,this.mute])el.disabled=!ready||this.busy;
-    this.range.disabled=!known;this.lower.disabled=!known||shown<=0;this.raise.disabled=!known||shown>=100;
+    for(const el of [this.range,this.lower,this.raise])el.disabled=!known;
+    // At an end the button stays focusable, so a keyboard user does not lose their place; step() ignores it.
+    this.lower.setAttribute('aria-disabled',String(known&&shown<=0));this.raise.setAttribute('aria-disabled',String(known&&shown>=100));
+    this.range.setAttribute('aria-valuetext',view.volume===null?'Not reported':String(view.volume));
     if(!known){this.dragging=false;this.base=null;}  // a control disabled mid-drag may never report its end
     if(!this.dragging)this.range.value=String(shown??0);
     this.level.textContent=[view.volume===null?'Not reported':String(view.volume),view.muted?'muted':null].filter(Boolean).join(' · ');
@@ -241,7 +266,7 @@ export class NowPlayingPanel {
     }
     this.renderControls(view,problem);
     const rows=[];
-    if(view.source)rows.push(['Playing from',view.source]);
+    if(view.source)rows.push(['Source',view.source]);
     if(view.capRemaining!==null)rows.push(['Stops automatically in',formatDuration(view.capRemaining)]);
     const signal=signalRow(this.result?.worker);if(signal)rows.push(signal);
     this.facts.replaceChildren(...rows.flatMap(([label,value])=>[node('dt',label),node('dd',value)]));this.facts.hidden=!rows.length;
