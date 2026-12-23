@@ -115,6 +115,8 @@ def read_answers(path):
         raise SetupError(f'answers file {path}: {error.strerror}') from None
     except ValueError as error:
         raise SetupError(f'answers file {path}: {error}') from None
+    except RecursionError:
+        raise SetupError(f'answers file {path}: nested too deeply') from None
     return validate_answers(answers)
 
 
@@ -400,7 +402,7 @@ def read_manifest(output):
         if not all(type(value) is str for value in files.values()):
             raise ValueError
         return files
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         raise SetupError(f'{output / MANIFEST}: not written by this command; choose another --output') from None
 
 
@@ -408,7 +410,7 @@ def recorded_mac(output):
     """The MAC an earlier run recorded, so that repeating a run does not invent another."""
     try:
         return host_config.validate_mac(host_config.strict_json((output / ANSWERS).read_text())['carrier_mac'])
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
 
 

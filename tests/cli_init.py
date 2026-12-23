@@ -153,6 +153,29 @@ class FullTests(Case):
             self.assertEqual(self.answered()[0], 2, text)
         self.assertIsNone(self.snapshot())
 
+    def test_deeply_nested_json_is_bad_input(self):
+        nested = '[' * 100000
+        self.answers.write_text(nested)
+        self.assertEqual(self.answered(), (
+            2, '', f'garage-audio init: answers file {self.answers}: nested too deeply\n'))
+        self.assertIsNone(self.snapshot())
+        self.output.mkdir()
+        manifest = self.output / host_setup.MANIFEST
+        manifest.write_text(nested)
+        self.assertEqual(self.init('--force'), (
+            2, '', f'garage-audio init: {manifest}: not written by this command; choose another --output\n'))
+        self.assertEqual(self.snapshot(), {host_setup.MANIFEST: nested.encode()})
+
+    def test_a_deeply_nested_record_gets_a_new_mac(self):
+        self.answered()
+        recorded = self.output / host_setup.ANSWERS
+        recorded.write_text('[' * 100000)
+        code, _, err = self.init('--force')
+        self.assertEqual((code, err), (0, ''))
+        mac = host_config.validate_mac(json.loads(recorded.read_text())['carrier_mac'])
+        self.assertNotEqual(mac, ANSWERS['carrier_mac'])
+        self.assertEqual(json.loads((self.output / 'audio-boot.json').read_text())['carrier_mac'], mac)
+
     def test_unknown_home_and_foreign_examples_are_reported(self):
         code, _, err = self.init(output='~no-such-user-here/setup')
         self.assertEqual(code, 2)
