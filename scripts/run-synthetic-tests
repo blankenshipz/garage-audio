@@ -57,6 +57,7 @@ TESTS = (
     'guided_tuning.py',
     'profile_bundles.py',
     'source_routing.py',
+    'audit_report.py',
     'unified_mcp.py',
     'dsp_snapshot_names.py',
     'agent_harness.py',
