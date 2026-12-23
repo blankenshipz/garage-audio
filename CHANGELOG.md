@@ -14,17 +14,19 @@ installation. See the status table in the [README](README.md#status).
 
 ## [Unreleased]
 
-Documentation, examples, removal of host-specific values, and the move of the per-install
-pins from source into root-owned configuration. The audio path behaves as before once
-configured, but **the boot configuration schema changed**: an existing host must act
-before its next redeploy (see "Breaking" below). Some scripts and Compose files now
-require variables that used to have the author's values as defaults; see "Changed".
+**Agents now control the system directly.** One set of tools serves the MCP server, the
+on-platform agent and the dashboard: playback, volume, EQ, presets, measurement and room
+correction. Changes apply without an approval step, inside fixed speaker-safety limits; the
+owner can restrict this. Also new: the `garage-audio` command, hardware profiles for ordinary USB
+DACs, 2.2 and bi-amp layouts, a reworked dashboard with view-only LAN sessions, and backup and
+restore.
 
-Also in this release: **agent tuning on the Docker stack**. An agent can run measurement
-sweeps and apply a cut-only correction through the device worker, inside fixed
-speaker-safety limits. It applies changes directly; the owner can switch that off in a
-root-owned policy or require a human approval record. All of it is tested with fakes only
-and has not been run on real hardware.
+**Read the "Breaking" entries before you upgrade.** The boot configuration schema changed, so an
+existing host must act before its next redeploy, and an ops MCP configuration that leaves out the
+`allow_*` keys becomes writable. Host-specific values are no longer in the source: some scripts
+and Compose files now require variables that used to have the author's values as defaults.
+
+Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
 ### Added: specific stop reasons and a stricter worker guard
 
@@ -116,7 +118,9 @@ and has not been run on real hardware.
 ### Added: decay and distortion metrics
 
 - Built-in sweeps store decay times (EDT, T20, T30 per octave band) and second and third harmonic
-  distortion. `measure_get` returns them, and warns (`high_distortion`) above 5 % in the mid band.
+  distortion. `measure_get` returns them, and warns (`high_distortion`) when the median of the two
+  harmonics combined is above 5 % for fundamentals from 100 to 1000 Hz, if enough of that band could
+  be measured.
 - `room_compare_to_target` returns the target and measured curves with their smoothing and grid.
   See [measurement](docs/ops-mcp-measurement.md#decay-times-decay).
 
@@ -305,7 +309,9 @@ server with direct control" above.
   - A root-owned tuning policy, `/etc/garage-audio/tuning/tuning.json`
     (`config/audio-tuning.example.json`; `scripts/check-host-config --tuning`), with the
     switches `hardware_apply` and `measurement` (default `false`), `confirm_seconds`,
-    `measurement_max_dbfs` and `protection`.
+    `measurement_max_dbfs` and `protection`. The `false` defaults block only the approval-gated
+    operations: with no policy file, direct apply and direct measurement are allowed
+    ("shared agent tools with direct control" above). An explicit `false` blocks both kinds.
   - `scripts/approve-audio-change`: root-only CLI that writes one-use `apply` and
     time-limited `measure` and `dsp` approval records to
     `/var/lib/garage-audio/approvals`. It refuses to run from files a non-root user can

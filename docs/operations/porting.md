@@ -425,8 +425,8 @@ today.
 
 ## The input manifest
 
-`config/audio-boot-inputs.json` lists the files the network helper installer trusts
-(49 at the time of writing), each with a sha256. Its consumer is
+`config/audio-boot-inputs.json` lists the files the network helper installer trusts,
+each with a sha256 (`python3 scripts/gen-audio-boot-inputs.py --check` prints the count). Its consumer is
 `scripts/install-audio-network.py`, which takes the manifest's own sha256 as an argument
 and refuses to install (`frozen package input differs`) if the manifest or any listed
 file differs.

@@ -87,7 +87,11 @@ Do not forward this port publicly or use untrusted/guest Wi-Fi.
 `GARAGE_TRUSTED_LAN_AUTHORITY=192.0.2.10:8098` selects trusted-LAN mode. Only that
 one literal RFC1918 `host:port` opens a view-only session without a token, on GET
 `/api/session`. Anyone on that network can read ordinary room, photo and status
-data and can stop the speakers.
+data and can stop the speakers. The API also answers `playback.status` (Music Assistant
+player names and availability), `playback.queue` (item names in the garage player's queue) and
+`setup.config.get` for such a session. The two playback reads work only where the dashboard has
+`MA_TOKEN_FILE`, which `compose.dashboard-enrollment.yaml` sets; the queue also needs
+`GARAGE_MA_PLAYER_ID`. The full list is `VIEWER_READ_OPERATIONS` in `garage_audio/application.py`.
 
 To change something from the LAN page, press **Unlock for changes** and enter the
 token. **Lock changes** returns to view only. Connecting Music Assistant is accepted
@@ -256,8 +260,10 @@ and reason codes into one instruction.
 ### Now playing
 
 This card on Listen shows the Music Assistant track, artist and state. It says that the speakers
-play only when the audio worker reports it. **It needs an unlocked session**: a view-only session
-sees neither the track nor the controls. It has:
+play only when the audio worker reports it. **The card needs an unlocked session**: a
+view-only page shows neither the track nor the controls. That hides them, but does not keep the
+queue private: [the API still lets a view-only session read it](#view-only-and-operator-sessions).
+The card has:
 
 - **Previous, Play, Pause and Next.** They act on the configured Music Assistant player. After a
   press the card shows the play time left, when the server reports it. If Music Assistant does not

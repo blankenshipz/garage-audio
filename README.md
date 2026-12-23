@@ -425,7 +425,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 |---|---|
 | `garage_audio/` | The Python package. `audio_*.py`: the Docker stack's supervisor, worker and observer. `ops_mcp/`: the ops MCP server. `mcp_server.py`, `webserver.py`, `application.py`: the MCP server and the dashboard. `capability_registry.py`, `control_bridge.py`: the shared agent tools. `agent_*.py`: the on-platform agent. `cli.py`: the `garage-audio` command. `measurement*.py`, `room_profiles.py`, `calibration*.py`: measurement and room records. `remote_mcp.py`, `remote_oauth.py`: the undeployed remote connector |
 | `web/` | The dashboard frontend: plain ES modules, no build step, with tests in `web/tests/` |
-| `scripts/` | Owner entry points, installers, bootstrap and release tooling. Many are specific to the reference host. Checks: `check-host-config` (per-install configuration), `gen-audio-boot-inputs.py` (installer manifest), `check-no-host-values.py`, `run-synthetic-tests`. `provision.py`, `install-native` and the other native helpers are legacy generation A |
+| `scripts/` | Owner entry points, installers, bootstrap and release tooling. Many are specific to the reference host. Checks: `check-host-config` (per-install configuration), `gen-audio-boot-inputs.py` (installer manifest), `check-no-host-values.py`, `check-mcp-docs.py` (MCP tool tables), `run-synthetic-tests`. `provision.py`, `install-native` and the other native helpers are legacy generation A |
 | `compose*.yaml`, `Dockerfile.*` | The Docker stack. The two `*.cached` Dockerfiles depend on images that exist only on the author's host |
 | `config/` | PipeWire, WirePlumber and ALSA configuration; systemd units under `config/system/` (the `garage-*.service` user units, `garage-audio-dsp.service` and `garage-speakers.service` are legacy generation A); example files ending in `.example`; USB DAC profiles in `hardware-profiles/`; the generated installer manifest `audio-boot-inputs.json` |
 | `tests/` | Python tests, run one file at a time, and Playwright browser checks |
@@ -475,6 +475,8 @@ must not be run casually, is in the [quickstart](docs/guides/quickstart.md#do-no
   in tracked files;
 * `python scripts/gen-audio-boot-inputs.py --check`, which fails if the hash-pinned
   installer manifest `config/audio-boot-inputs.json` does not match the tree;
+* `python scripts/check-mcp-docs.py`, which fails if the tool tables in
+  [the MCP guide](docs/guides/mcp.md) do not match the tools in the code;
 * `python scripts/publication-check.py`, which builds the package twice from a source
   snapshot and compares the results;
 * an install of the lock file and the built wheel, `pip check`, and

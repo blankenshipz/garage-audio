@@ -125,9 +125,14 @@ filesystem (the Compose files).
 * The dashboard listens on port 8098 of the host's LAN address and on loopback. There is
   no TLS.
 * With `GARAGE_TRUSTED_LAN_AUTHORITY` set, **anyone who can reach that address gets a
-  view-only session without a token.** They can read room data, photos, measurements and
-  the on-platform agent's conversations, stop or pause the speakers, and connect Music
-  Assistant. They cannot change settings, start playback or use the agent
+  view-only session without a token.** They can read room data, photos, measurements,
+  system and playback status, the setup configuration and the on-platform agent's
+  conversations, stop or pause the speakers, and connect Music Assistant. Where the dashboard
+  has `MA_TOKEN_FILE` (set by `compose.dashboard-enrollment.yaml`), they can also read the
+  Music Assistant player names and, with `GARAGE_MA_PLAYER_ID` set, the titles in the garage
+  player's queue. The current track is among them, but not marked. The dashboard pages do not
+  show the track to a view-only session, but the API answers (`VIEWER_READ_OPERATIONS` in
+  `garage_audio/application.py`). They cannot change settings, start playback or use the agent
   ([view-only and operator sessions](docs/dashboard.md#view-only-and-operator-sessions)).
 * Entering the dashboard token gives an operator session, which can change settings, start
   playback and use the agent.

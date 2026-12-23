@@ -80,7 +80,7 @@ reference and is not supported; see
 | `scripts/check-host-config` | Read-only check of a boot configuration, device policy and `.env` with the same validators the runtime uses (`garage_audio/host_config.py`). Prints key names and verdicts, never values. `--installed` adds the root ownership and mode checks. See [porting](operations/porting.md#checking-the-configuration) |
 | `scripts/gen-audio-boot-inputs.py` | `--check` or `--write` the hash-pinned installer manifest `config/audio-boot-inputs.json`. Deterministic; CI runs `--check` |
 | `scripts/check-no-host-values.py` | Rejects the author's host-specific values in tracked files; run `git add -N .` first so new files are scanned |
-| `scripts/check-mcp-docs.py` | Checks that [guides/mcp.md](guides/mcp.md) lists every MCP tool and no unknown one; CI runs it |
+| `scripts/check-mcp-docs.py` | Checks that [guides/mcp.md](guides/mcp.md) lists every MCP tool in its tool tables and names no unknown one; CI runs it |
 | `scripts/run-synthetic-tests` | Runs the standard-library test files, each without network access where possible; `--web` adds the web tests |
 
 ## Design and contracts

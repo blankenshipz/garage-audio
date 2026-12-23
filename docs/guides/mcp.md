@@ -474,27 +474,16 @@ Do not run it as root.
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
 
-**Local state only (11)**: `room_import_measurement`, `room_propose_peq`,
-`room_propose_alignment`, `room_profile_update`, `measure_import_calibration`,
-`measure_average`, `measure_session_start`, `measure_session_confirm_placement`,
-`measure_session_advance`, `measure_session_finish`, `measure_session_cancel`.
+**All other tiers (35)**
 
-**Write, needs `allow_write` (13)**: `recover_audio_stack`, `ma_stop_playback`,
-`dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`,
-`dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_restore_backup`,
-`room_apply_correction`, `room_confirm_correction`, `room_revert_correction`,
-`measure_calibration_fetch`.
-
-**Playback, needs `allow_write` and `allow_playback` (6)**: `ma_play_media`,
-`ma_player_command`, `ma_set_volume`, `ma_set_mute`, `ma_group_players`,
-`ma_ungroup_player`.
-
-**Measure, needs `allow_write` and `allow_measure` (3)**: `measure_noise_check`,
-`measure_level_check`, `measure_sweep`.
-
-**Agent (1)**: `agent_ask`.
-
-**Stop, always available (1)**: `measure_abort`.
+| Tier | Needs | Tools |
+|---|---|---|
+| Local state only (11) | Nothing | `room_import_measurement`, `room_propose_peq`, `room_propose_alignment`, `room_profile_update`, `measure_import_calibration`, `measure_average`, `measure_session_start`, `measure_session_confirm_placement`, `measure_session_advance`, `measure_session_finish`, `measure_session_cancel` |
+| Write (13) | `allow_write` | `recover_audio_stack`, `ma_stop_playback`, `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_restore_backup`, `room_apply_correction`, `room_confirm_correction`, `room_revert_correction`, `measure_calibration_fetch` |
+| Playback (6) | `allow_write` and `allow_playback` | `ma_play_media`, `ma_player_command`, `ma_set_volume`, `ma_set_mute`, `ma_group_players`, `ma_ungroup_player` |
+| Measure (3) | `allow_write` and `allow_measure` | `measure_noise_check`, `measure_level_check`, `measure_sweep` |
+| Agent (1) | All three switches, not `require_approval`, and `worker.url` | `agent_ask` |
+| Stop (1) | Nothing | `measure_abort` |
 
 Which correction tools apply depends on the mode:
 
@@ -533,8 +522,8 @@ endpoint to exist.
 
 What the source contains (`garage_audio/remote_mcp.py`, `garage_audio/remote_oauth.py`):
 
-* Three sanitized status tools, each taking exactly `{}`: `garage_status`,
-  `garage_capabilities`, `garage_diagnostics`. One resource: `garage://remote/status`.
+* Three sanitized status tools, each taking exactly `{}` (table below). One resource:
+  `garage://remote/status`.
 * The registry tools of the Garage Audio MCP server, as far as the token's scopes allow:
   `garage:read` gives the reading tools; `garage:read` with `garage:control` gives all of them,
   applied directly. A token that has only `garage:read` never gains control.
@@ -545,6 +534,10 @@ What the source contains (`garage_audio/remote_mcp.py`, `garage_audio/remote_oau
 * Configuration only through environment variables, all required except the one above:
   `GARAGE_REMOTE_RESOURCE`, `GARAGE_REMOTE_ISSUER`, `GARAGE_REMOTE_JWKS_FILE`,
   `GARAGE_REMOTE_POLICY_FILE`, `GARAGE_REMOTE_SOURCE_REVISION`.
+
+| Group | Tools |
+|---|---|
+| Remote status | `garage_status`, `garage_capabilities`, `garage_diagnostics` |
 
 The design, the activation steps that were never executed, and the security review are in
 [remote-mcp.md](../remote-mcp.md) and [remote-oauth.md](../remote-oauth.md). The
@@ -574,10 +567,17 @@ Git, chat messages or MCP tool arguments.
 python3 scripts/check-mcp-docs.py
 ```
 
-Run it after adding, renaming or removing a tool. For each server's section of this page it collects
-every backticked, tool-shaped name and compares the set with the tools in the source. It fails, and
-names the tool, if one is missing from the page or if the page names one that the server does not
-have. It does not check the descriptions. It needs no installed packages, starts no server, and CI
-runs it.
+Run it after adding, renaming or removing a tool. It checks each server's section of this page and
+ignores fenced code blocks. It fails, and names the tool, in two cases:
+
+* **A tool in the source is not in a tool table.** Only backticked names in table columns headed
+  `Tools` or `Legacy name` count. A mention in prose, in a list, or in another column or table does
+  not. For the ops server, only the part below "Ops tools" is read.
+* **The section names a tool that the server does not have.** This covers every backticked name,
+  also in prose, that is a tool of another server or starts with the first word of any tool, such as
+  `playback_`. If the name is there on purpose and is not a tool, add it to `NOT_TOOLS` in the script.
+
+It does not check the descriptions, the counts in the text, or whether a tool is in the right row. It
+needs no installed packages, starts no server, and CI runs it.
 
 Expected: one line per server with the same number in the code and documented, and exit status 0.

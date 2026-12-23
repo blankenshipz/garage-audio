@@ -114,13 +114,17 @@ reviewed for this page; do not run them on a machine you care about without read
 
 `python3 -m unittest discover -s tests -p '*.py'` is therefore **not** recommended.
 
-CI runs only the `scripts/run-synthetic-tests` list, the web tests and, with the pinned
+Of the tests, CI runs only the `scripts/run-synthetic-tests` list, the web tests and, with the pinned
 dependencies, `numpy` and the vendored CamillaDSP, the five `ops_mcp_measure_*.py` files,
 `ops_mcp_http.py`, `unified_mcp.py`, `capability_registry.py`, `application.py`, `audio_public.py`,
 `room_integration.py`, `calibration_lifecycle.py`, `calibration_lifecycle_transport.py`,
 `measurement_hardware.py` and `version_consistency.py`. The `python-dependency-tests` job in
 `.github/workflows/ci.yml` has the current list.
 Everything else in `tests/` is not run in CI.
+
+CI also runs checks that are not tests, among them `python scripts/check-mcp-docs.py`, which
+compares the tool tables in [the MCP guide](mcp.md) with the code. The full list is in
+[CONTRIBUTING](../../CONTRIBUTING.md#what-ci-checks).
 
 ### Read the recovery status command
 
