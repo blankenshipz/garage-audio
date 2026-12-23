@@ -154,12 +154,32 @@ wiring can send bass to a tweeter and destroy it.
    and headroom are then no longer active.
 5. **Apply a configuration** for the new layout ([audio configuration](audio-configuration.md)).
    With `bi-amp`, Play is refused until you apply one with a tweeter high-pass that suits your
-   tweeters.
-6. Press Play at a low volume, check each output, and measure again before you use a correction.
+   tweeters. [Set the tweeter floor](#set-the-tweeter-floor) first.
+6. **Identify each driver**, then **press Play** at a low volume. Measure again before you use a correction.
+
+With an agent, steps 5 and 6 are: **apply a layout, then identify each driver, then Play.**
+
+1. `audio_layout_apply` applies the layout and outputs of the policy. With `bi-amp` it needs your
+   `tweeter_highpass_hz`.
+2. `speaker_identify` plays three short tones on one driver. Do this for every driver, with the
+   amplifier low. If the wrong one sounds, switch the amplifier off and correct the cables.
+3. Press Play only when every driver is right.
+
+The [walkthrough](guides/agent-workflows.md#set-up-bi-amped-speakers) has the details.
 
 If the policy file is changed in another way while the service is running, the worker stops playback
 (`device_changed`) and refuses Play and measurements (`device_policy_changed`) until the service is
 restarted. Do not rely on this instead of step 1: the speakers may already be wired differently.
+
+### Set the tweeter floor
+
+**The built-in floor of 800 Hz is low for many tweeters.** With `bi-amp`, set
+`protection.tweeter_highpass_hz` in the root-owned
+[tuning policy](operations/install.md#10b-tuning-policy) to the minimum crossover frequency your
+tweeter is rated for. A configuration below it is then refused, whoever asks for it. No tool can change this file.
+
+If you have no tuning policy yet, note that the shipped example sets `hardware_apply` and `measurement` to
+`false`. Set both to `true` if agents may apply a layout and play the test tones.
 
 ## Serial number or USB port?
 

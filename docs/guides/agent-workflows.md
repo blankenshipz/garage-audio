@@ -27,6 +27,7 @@ features of the dashboard's chat tab:
 | "Analyze these REW exports. Which peaks are candidates for conservative cuts? Keep the originals." | Import labeled responses, analyze them, prepare cut-only proposals and explain predictions and data-quality warnings. |
 | "Apply the correction, and tell me how to undo it." | `room_correction_apply`, then the readback and `dsp_revert`. Guide remeasurement, verification and rollback rather than claiming success from a saved setting. |
 | "Turn it down to 20 and cut 60 Hz a little on both mains." | `audio_volume_set` and `dsp_eq_set`, applied at once, with the readback. |
+| "Set up my bi-amped speakers, then play a tone on the left tweeter." | `audio_layout_apply` with the tweeter high-pass you give, then `speaker_identify`. See [below](#set-up-bi-amped-speakers). |
 | "Check what tuning is allowed right now." (ops MCP) | `tuning_status`: mode, owner switches, protection and any pending trial. |
 | "Measure left, right and sub at my seat and fix the worst peaks." (ops MCP) | Guided session, sweeps with the correction bypassed, a cut-only proposal, the apply, and a verification sweep. |
 
@@ -53,6 +54,34 @@ The protection limiter at the end of every output is a clipper: it bounds the di
 peak and nothing else. The 4-hour play cap is unchanged by tuning. Reference:
 [ops MCP](../ops-mcp.md#human-approval),
 [room correction](../ops-mcp-room-correction.md).
+
+## Set up bi-amped speakers
+
+Example: "Set up my bi-amped speakers with a 2.5 kHz crossover." This needs a device policy with the
+`bi-amp` layout ([hardware profiles](../hardware-profiles.md#changing-the-speaker-layout)); without one the
+tools answer `no_device_policy`. Play is refused until step 2 is done.
+
+1. **You:** look up the lowest crossover frequency that the maker allows for your tweeters, and
+   [set it as the floor](../hardware-profiles.md#set-the-tweeter-floor) in the tuning policy. Turn the
+   amplifier down.
+2. **Agent:** `audio_layout_apply` with `tweeter_highpass_hz` 2500. The agent must ask you for this number if you
+   did not give it. A value below the floor is refused.
+3. **Agent:** says what you will hear, then calls `speaker_identify` for `high_left`, `high_right`, `low_left`
+   and `low_right`, one at a time. After each one it asks which speaker you heard.
+4. **You:** name the driver. If it is not the right one, do **not** press Play: switch the amplifier off,
+   correct the cables and start again with step 3. Bass on a wrongly wired tweeter can destroy it.
+5. **You:** press **Play** at a low volume when all four are right.
+6. **Agent and you:** measure and tune as in [Tuning with an agent](#tuning-with-an-agent-ops-mcp).
+   `audio_biamp_crossover_set` changes the crossover later; press Play again after it.
+
+**If a woofer is hard to hear in step 3:** its test tone is never below 800 Hz or the tweeter floor, also when the
+woofer low-pass is far lower. With a low-pass of 400 Hz, for example, an 800 Hz tone is about 24 dB quieter.
+Raise the amplifier slightly, not the tone, and turn it down again before the next driver and before
+Play. Do not look for a way around the 800 Hz rule: it protects a tweeter that is connected to the
+wrong output.
+
+A 2.2 system goes the same way with `main_left`, `main_right`, `sub_1` and `sub_2`. It needs no tweeter
+high-pass; the agent can set `crossover_hz` and `sub_feed` in step 2. Tested with fakes only, not on real hardware.
 
 ## Save and restore a tuning
 

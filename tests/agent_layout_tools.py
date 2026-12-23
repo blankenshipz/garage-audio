@@ -1,4 +1,4 @@
-"""The speaker layout of the device policy and the bi-amp crossover, as agent tools.
+"""The speaker layout of the device policy, the bi-amp crossover and speaker identification, as agent tools.
 
 The tools run against the real worker configuration store and the real public status check, under
 device policies of every layout.
@@ -11,12 +11,12 @@ import unittest
 
 import agent_tuning_tools as shared  # by module, so that its own tests do not run here again
 from capability_registry import CUT
-from garage_audio import audio_config, audio_device, audio_public, audio_tuning
+from garage_audio import audio_config, audio_device, audio_measure, audio_public, audio_tuning
 from garage_audio.audio_config import BIAMP_CROSSOVER_LIMITS, CROSSOVER_TYPES, Configurations, compile_graph
-from garage_audio.capability_registry import BOUNDS, REGISTRY, TUNE
+from garage_audio.capability_registry import BOUNDS, MEASURE, REGISTRY, TUNE
 from garage_audio.control_bridge import ControlBridge
 
-APPLY, CROSSOVER = 'audio_layout_apply', 'audio_biamp_crossover_set'
+APPLY, CROSSOVER, IDENTIFY = 'audio_layout_apply', 'audio_biamp_crossover_set', 'speaker_identify'
 DIRECT = 'audio.config.apply_direct'
 QUAD = [3, 4, 5, 6]
 HIGH_LOW = {'high_left': 3, 'high_right': 4, 'low_left': 5, 'low_right': 6}
@@ -272,7 +272,77 @@ class BiampCrossover(LayoutCase):
         self.assertEqual(error['details']['differs'], ['tweeter_highpass'])
 
 
+class Identify(LayoutCase):
+    """The tool against a scripted worker; tests/speaker_identify.py runs the worker operation itself."""
+    RUN = {'run_id': 'a' * 32, 'seconds': 2.55, 'config_revision': 1, 'correction': 'active', 'program_sha256': 'b' * 64}
+
+    def setUp(self):
+        super().setUp()
+        self.sent, self.refusal = [], None
+
+    def execute(self, operation, args):
+        if not operation.startswith('audio.measure.'):
+            return super().execute(operation, args)
+        self.sent.append((operation, copy.deepcopy(args)))
+        if self.refusal:
+            return {'ok': False, 'result': None, 'error': {
+                'code': 'audio_operation_rejected', 'message': 'rejected', 'requirements': [],
+                'reason': audio_public.rejection_reason(self.refusal)}}
+        return {'ok': True, 'error': None, 'result': audio_public._measure(operation, dict(self.RUN))}
+
+    def test_the_worker_gets_exactly_a_role_and_a_level(self):
+        before, self.operations = copy.deepcopy(self.worker.configurations.state), []
+        for args, level in (({}, -30), ({'level_dbfs': -20}, -20), ({'level_dbfs': -60}, -60)):
+            with self.subTest(args=args):
+                self.sent.clear()
+                result = self.ok(self.tools, IDENTIFY, speaker='high_left', **args)
+                self.assertEqual(self.sent, [(audio_measure.IDENTIFY, {'role': 'high_left', 'level_dbfs': level})])
+                self.assertEqual(result, {**self.RUN, 'speaker': 'high_left', 'asked': 'Which speaker did you hear?',
+                                          'changes_routing': False})
+        self.assertEqual(self.operations, [])  # nothing but the tones: no configuration is read or written
+        self.assertEqual(self.worker.configurations.state, before)
+
+    def test_bad_arguments_never_reach_the_worker(self):
+        for level in (-19, -19.9, -12, 0, -61):
+            error = self.refuse('out_of_range', IDENTIFY, speaker='low_left', level_dbfs=level)
+            self.assertTrue({'minimum', 'maximum'} & set(error['details']))
+        for args in ({}, {'speaker': 'left'}, {'speaker': 'tweeter'}, {'speaker': None}, {'speaker': ['sub_1']},
+                     {'speaker': 'low_left', 'level_dbfs': None}, {'speaker': 'low_left', 'freq_hz': 60}):
+            with self.subTest(args=args):
+                self.refuse('invalid_arguments', IDENTIFY, **args)
+        self.assertEqual(self.sent, [])
+
+    def test_worker_refusals_have_a_stable_reason_and_a_hint(self):
+        for text, reason, hint in (
+                ('speaker role is not routed', 'role_not_routed', 'audio_layout_apply'),
+                ('level -20.0 dBFS is above the allowed -25.0 dBFS', 'level_above_cap', 'lower level_dbfs'),
+                ('pause playback first', 'playback_active', 'playback_stop'),
+                ('wait 2 s between measurement runs', 'measurement_interval', 'Wait'),
+                ('measurement disabled by root policy', 'measurement_disabled', 'owner')):
+            with self.subTest(reason=reason):
+                self.refusal = text
+                error = self.refuse('audio_operation_rejected', IDENTIFY, speaker='sub_2')
+                self.assertEqual(error['details'], {'reason': reason})
+                self.assertIn(hint, error['requirements'][0])
+
+
 class Surface(unittest.TestCase):
+    def test_the_identify_schema_matches_the_worker(self):
+        spec = REGISTRY.get(IDENTIFY)
+        worker = audio_measure.DIRECT_OPERATION_SCHEMAS[audio_measure.IDENTIFY]['properties']
+        properties = spec.input_schema['properties']
+        self.assertEqual((spec.access_level, spec.category, spec.input_schema['required']),
+                         (MEASURE, 'measurement', ['speaker']))
+        self.assertEqual(sorted(properties['speaker']['enum']), worker['role']['enum'])
+        self.assertEqual(properties['level_dbfs'], {'type': 'number', 'minimum': -60, 'maximum': -20})
+        self.assertEqual(properties['level_dbfs']['maximum'], worker['level_dbfs']['maximum'])
+        self.assertGreaterEqual(properties['level_dbfs']['minimum'], worker['level_dbfs']['minimum'])
+        self.assertTrue(spec.description.startswith('AUDIBLE: three short tones on one driver'))
+        for text in ('60 Hz', '800 Hz', '440 Hz', '-20 dBFS'):
+            self.assertIn(text, spec.safety_notes)
+        for audience in ('mcp', 'agent'):
+            self.assertIn(IDENTIFY, {s.name for s in REGISTRY.select(audience)})
+
     def test_schemas(self):
         for name in (APPLY, CROSSOVER):
             spec = REGISTRY.get(name)

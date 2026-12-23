@@ -48,7 +48,7 @@ REQUIRED = {
     'rooms': '''room_list room_get room_create room_update room_archive room_annotate room_confirm
         listening_profile_list listening_profile_get listening_profile_create listening_profile_update
         listening_profile_guide listening_profile_activate''',
-    'measurement': '''measurement_status measurement_start measurement_read measurement_import calibration_status
+    'measurement': '''measurement_status measurement_start speaker_identify measurement_read measurement_import calibration_status
         calibration_start calibration_apply room_correction_propose room_correction_apply''',
     'system': '''system_status system_capabilities hardware_inspect pipewire_status alsa_status health_check logs_read
         recovery_status recovery_run setup_status setup_configure spotify_setup_status ma_enrollment_status
@@ -150,6 +150,7 @@ class Registry(unittest.TestCase):
         self.assertEqual(BOUNDS['sub_trim_db'], (-12, 0))
         self.assertEqual((BOUNDS['speaker_trim_db'], BOUNDS['speaker_delay_ms']), ((-24, 0), (0, 20)))
         self.assertEqual(BOUNDS['measurement_dbfs'][1], -12)
+        self.assertEqual(BOUNDS['identify_level_dbfs'], (-60, -20))
         self.assertEqual(BOUNDS['sleep_minutes'], (0, 240))
         self.assertEqual(BOUNDS['eq_freq_hz'], EQ_LIMITS['freq'])
         self.assertEqual({k: BOUNDS[k] for k in BIAMP_CROSSOVER_LIMITS}, BIAMP_CROSSOVER_LIMITS)

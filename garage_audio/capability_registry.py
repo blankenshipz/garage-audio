@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from .audio_config import (ALIGNMENT_LIMITS, BIAMP_CROSSOVER_LIMITS, CROSSOVER_LIMITS, CROSSOVER_TYPES, EQ_LIMITS,
                            LAYOUTS, SPEC, SUB_FEEDS)
 from .audio_container import MAX_PLAY
+from .audio_measure import IDENTIFY_MAIN_HZ, IDENTIFY_MAX_DBFS, IDENTIFY_SUB_HZ
 from .audio_tuning import MEASUREMENT_HARD_CAP_DBFS, MEASUREMENT_MIN_DBFS
 from .ops_mcp.errors import OpsError
 from .ops_mcp.schema import validate
@@ -40,6 +41,7 @@ BOUNDS = {
     'eq_q': EQ_LIMITS['q'],
     'eq_freq_hz': EQ_LIMITS['freq'],
     'measurement_dbfs': (MEASUREMENT_MIN_DBFS, MEASUREMENT_HARD_CAP_DBFS),
+    'identify_level_dbfs': (MEASUREMENT_MIN_DBFS, IDENTIFY_MAX_DBFS),
     'sleep_minutes': (0, PLAY_CAP_SECONDS // 60),  # 0 cancels; a longer timer would never fire before the play cap
 }
 
@@ -231,8 +233,9 @@ CHANNELS = ('left', 'right', 'sub')
 MEDIA_URI = _text(2048, description='Media URI from playback_search or playback_browse, or an HTTP(S) stream URL.')
 EQ_FILTERS = {'type': 'array', 'maxItems': EQ_LIMITS['max_filters'], 'items': obj({
     'freq': _number('eq_freq_hz'), 'q': _number('eq_q'), 'gain': _number('eq_gain_db')}, ('freq', 'q', 'gain'))}
-# Channel names, then every speaker role of every layout. Which of them exist depends on the active layout.
-SPEAKERS = tuple(dict.fromkeys((*CHANNELS, *(role for roles in LAYOUTS.values() for role in roles))))
+# Every speaker role of every layout, then the channel names too. Which of them exist depends on the active layout.
+ROLES = tuple(dict.fromkeys(role for roles in LAYOUTS.values() for role in roles))
+SPEAKERS = (*CHANNELS, *ROLES)
 # Bi-amp corners. Numbers only, so that no argument can ask for a tweeter without a high-pass.
 BIAMP_CROSSOVER = {'tweeter_highpass_hz': _number('tweeter_highpass_hz'),
                    'woofer_lowpass_hz': _number('woofer_lowpass_hz'),
@@ -476,6 +479,17 @@ def _build():
                        'seconds': _range(1, 20), 'bypass_correction': BOOL}, ('channel',)),
                   safety=f"Peak level {_span('measurement_dbfs', 'dBFS')} (default -30); the owner's policy can only "
                   'lower that ceiling. Signals that reach the sub stay at or below 300 Hz.'),
+        measuring(MEASURE, 'speaker_identify', 'AUDIBLE: three short tones on one driver, to check the wiring, so tell '
+                  'the user first and ask afterwards which speaker they heard. speaker is a role of the active layout: '
+                  'main_* and sub_* or, for bi-amp, high_* (tweeters) and low_* (woofers). Refused while music plays. '
+                  'Changes no configuration. On a new bi-amp system call audio_layout_apply first.',
+                  obj({'speaker': {'type': 'string', 'enum': list(ROLES)},
+                       'level_dbfs': _number('identify_level_dbfs')}, ('speaker',)),
+                  safety='The device worker picks the frequency and it cannot be given: '
+                  f'{IDENTIFY_SUB_HZ:g} Hz for a sub; on every bi-amp role, woofers too, at least '
+                  f"{BOUNDS['tweeter_highpass_hz'][0]:g} Hz and never below the tweeter floor in the owner's protection "
+                  f'policy, so that a wrongly wired tweeter gets no bass; {IDENTIFY_MAIN_HZ:g} Hz for other mains. Level '
+                  f"{_span('identify_level_dbfs', 'dBFS')} (default -30); the owner's policy can only lower that ceiling."),
         measuring(SILENCE, 'measurement_abort', 'Stop a running measurement signal. Never stops music.',
                   aliases=('measure_abort',)),
         measuring(READ, 'measurement_read', 'Read a measurement session with its imported responses and analysis.',

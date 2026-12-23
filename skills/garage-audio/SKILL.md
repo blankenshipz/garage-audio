@@ -1,6 +1,6 @@
 ---
 name: garage-audio
-description: Control, inspect and diagnose a Garage Audio installation (playback, volume, EQ, crossover, rooms, listening profiles, measurement, room correction, recovery) through its MCP server. Use when asked to play, stop or adjust the sound, why the speakers are silent or missing from Spotify, about audio status, rooms, profiles, measurements, calibration or tuning.
+description: Control, inspect and diagnose a Garage Audio installation (playback, volume, EQ, crossover, speaker layout setup and identification, rooms, listening profiles, measurement, room correction, recovery) through its MCP server. Use when asked to play, stop or adjust the sound, why the speakers are silent or missing from Spotify, about audio status, rooms, profiles, measurements, calibration or tuning.
 ---
 
 # Garage Audio (MCP)
@@ -35,14 +35,20 @@ recovery. Changes apply directly, with no approval or confirmation step. Then re
 - Measurement signals are audible. Say so before you start one.
 - `agent_ask` hands a request in plain words to the on-platform agent, which has the same tools.
   It needs an AI provider (`docs/agent-sdk.md`); on `agent_not_configured` use the tools yourself.
-- No primary tool changes the speaker layout, the outputs or a tweeter high-pass.
+- New speaker layout (2.2, bi-amp): `audio_layout_apply`, then `speaker_identify` for each driver, then the user
+  presses Play. Layout and outputs come from the owner's device policy; no tool chooses them.
+- Bi-amp needs `tweeter_highpass_hz`. Ask the user for it, from the tweeter's data sheet; never guess it.
+  `audio_biamp_crossover_set` changes it later.
+- `speaker_identify` is audible: say so first, then ask which speaker was heard. If it was the wrong one, no Play:
+  the user switches the amplifier off and corrects the cables. If a woofer is hard to hear, the user raises the
+  amplifier slightly; the worker picks the tone (800 Hz or higher on bi-amp), so do not work around it.
 - `playback_stop` always works, also without Music Assistant.
 
 ## Hard boundaries (do not work around)
 
 - Speaker-safety limits are fixed: cut-only EQ, the limiter always on, measurement at -12 dBFS or
-  lower, playback stops after 4 hours. A value outside them is refused. Do not look for another
-  way to reach it.
+  lower (speaker identification -20), the tweeter high-pass floor, playback stops after 4 hours. A value
+  outside them is refused. Do not look for another way to reach it.
 - If the owner's tuning policy switches changes or measurements off, say so and stop. Only the
   owner can change that file.
 - Software state is not evidence about the room. Never claim that it is silent or audible;

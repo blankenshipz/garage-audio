@@ -70,6 +70,8 @@ WORKER_HINTS = {
     'measurement_running': 'Wait for the measurement to end or call measurement_abort.',
     'measurement_interval': 'Wait a few seconds between measurements.',
     'no_sub_routed': 'No subwoofer output is routed in the active layout.',
+    'role_not_routed': 'The active layout has no such speaker. Use a role of the layout in dsp_status; if that is not '
+                       'yet its policy_layout, call audio_layout_apply first.',
     'trial_pending': 'An earlier change is still on trial. Call dsp_revert, or wait for it to expire.',
     'stale_proposal': 'Another change happened at the same time. Read dsp_status and try again.',
     'layout_differs_from_policy': 'The owner device policy declares another speaker layout for these outputs. '
@@ -913,6 +915,10 @@ class ControlBridge:
         run = self._run('audio.measure.start_direct', {'program': program, 'bypass_correction': bypass_correction})
         return {**run, 'program': program, 'capture': 'not included: record with a microphone on the host or in REW, '
                                                      'then call measurement_import'}
+
+    def do_speaker_identify(self, speaker, level_dbfs=DEFAULT_LEVEL_DBFS):
+        run = self._run('audio.measure.identify_direct', {'role': speaker, 'level_dbfs': level_dbfs})
+        return {**run, 'speaker': speaker, 'asked': 'Which speaker did you hear?', 'changes_routing': False}
 
     @staticmethod
     def _session_summary(session):
