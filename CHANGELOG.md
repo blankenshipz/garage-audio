@@ -96,6 +96,11 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - After `dsp_revert`, the calibration transaction reads `rolled_back` and the correction can be applied
   again. Before, it stayed active and blocked the next one. If another configuration was applied, it
   reads `superseded`.
+- A room correction no longer gets stuck when the device worker refuses it, an answer is lost or the worker
+  is reset to its default configuration. The calibration transaction returns to `prepared`, `rolled_back` or
+  `superseded`, and a new correction can be applied. A rollback with nothing to undo says so
+  (`correction_not_applied`), and one is no longer reported as done after `dsp_revert` brought the
+  correction back. Tested with fakes only; not run on real hardware.
 - The attended microphone job refuses a channel that drives two speakers, with a clear message.
 - Tested with fakes only; not run on real hardware.
 
