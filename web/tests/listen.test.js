@@ -78,7 +78,12 @@ test('waiting_for_play explains why the last output ended',()=>{
 test('every reason the worker can report has a hint',()=>{
   const sources=['audio_container','audio_config','audio_measure'].map(name=>readFileSync(new URL(`../../garage_audio/${name}.py`,import.meta.url),'utf8')).join('\n');
   const found=new Set();
-  for(const pattern of [/\b(?:halt|release)\(\s*'([a-z_]+)'/g,/_revert_locked\('[a-z]+', '([a-z_]+)'/g,/halt\('[a-z_]+' if \w+ else '([a-z_]+)'/g])for(const match of sources.matchAll(pattern))found.add(match[1]);
+  // fault_reason() hands its codes to halt() in a variable: take them from its return lines.
+  const faults=[...sources.match(/\ndef fault_reason\([\s\S]*?\n(?=\S)/)[0].matchAll(/return '([a-z_]+)'/g)].map(match=>match[1]);
+  assert.ok(faults.length>=5,String(faults));faults.forEach(reason=>found.add(reason));
+  const violations=[...sources.matchAll(/GuardViolation\('([a-z_]+)'\)/g)].map(match=>match[1]);
+  assert.ok(violations.length>=2,String(violations));violations.forEach(reason=>found.add(reason));
+  for(const pattern of [/\b(?:halt|release|refuse)\(\s*'([a-z_]+)'/g,/_revert_locked\('[a-z]+', '([a-z_]+)'/g,/halt\('[a-z_]+' if \w+ else '([a-z_]+)'/g])for(const match of sources.matchAll(pattern))found.add(match[1]);
   assert.ok(found.size>25,String(found.size));
   assert.deepEqual([...found].filter(reason=>!REASON_HINTS[reason]),[]);
 });
@@ -100,7 +105,6 @@ test('output level and clipped samples appear only with a fresh signal, in dBFS'
 test('each specific fault says what to do, and older workers keep their hint',()=>{
   const hint=reason=>soundHint({...STEREO.status,reason});
   assert.equal(hint('playback_cap_reached').text,'Playback reached the 4-hour limit. Press Play in Spotify to start again.');
-  // fault_reason() passes these to halt() in a variable, so the source scan above cannot see them.
   for(const reason of ['device_missing','device_changed','device_permission','dsp_unreachable','output_clipped','dsp_volume_violation'])assert.equal(hint(reason).text,REASON_HINTS[reason],reason);
   for(const reason of ['device_permission','dsp_volume_violation'])assert.equal(hint(reason).sound,false,reason);
   for(const reason of ['device_missing','dsp_unreachable'])assert.equal(hint(reason).link.href,'#diagnostics',reason);

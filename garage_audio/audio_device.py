@@ -98,10 +98,11 @@ def _replaced(path):
         return False  # callers load the policy first, which already refuses a missing file
 
 
-def policy_stale(path, loaded):
-    """Whether the policy file is no longer the policy a worker loaded. Unreadable counts as stale."""
+def policy_stale(path, loaded, load=None):
+    """Whether the policy file is no longer the policy a worker loaded. Unreadable counts as stale.
+    ``load`` is the loader the worker read it with (default: load_policy)."""
     try:
-        return routing_changed(load_policy(path), loaded) or _replaced(path)
+        return routing_changed((load or load_policy)(path), loaded) or _replaced(path)
     except (OSError, ValueError):  # PermissionError is an OSError
         return True
 

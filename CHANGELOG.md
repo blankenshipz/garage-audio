@@ -41,7 +41,7 @@ and has not been run on real hardware.
 - An unexpected error in the thread that enforces the play cap and the watchdog now stops the audio
   and ends the worker (`guardian_fault`). `audio.status` reports `guardian_alive`.
 - An audio process that does not exit when killed is reported as `child_unreaped` and stays in
-  `owned_children`. The device lock it holds keeps new playback from starting.
+  `owned_children`. Play and measurements are refused until it exits.
 - Changing the device policy under a running worker stops playback and refuses Play and
   measurements (`device_policy_changed`) until the service restarts. The device bootstrap refuses to
   change the outputs, layout, format or device while the service is, or may be, active. See

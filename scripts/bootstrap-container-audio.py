@@ -305,6 +305,7 @@ def main():
             if pwd.getpwuid(1002).pw_gid != 1002:
                 raise RuntimeError('UID 1002 must resolve for the udev OWNER rule')
             durable(paths[0], rule(expected, uid, gid).encode(), 0o644)
+            refuse_live_routing_change(HOST_POLICY, policy)  # again: the steps above can take seconds
             durable(paths[1], json.dumps(policy).encode(), 0o444)
             if legacy is not None:
                 durable(paths[2], legacy.encode(), 0o644)

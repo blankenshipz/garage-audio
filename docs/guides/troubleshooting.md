@@ -246,7 +246,7 @@ always needs a new Play in Spotify. Turn the amplifier down before you try again
 
 | Code | Meaning | Safe next step |
 |---|---|---|
-| `playback_cap_reached` | Playback reached the fixed 4-hour limit, counted from the first Play and including pauses | Nothing is broken. Press Play |
+| `playback_cap_reached` | Playback reached the fixed 4-hour limit, counted from the first Play after the last stop and including pauses | Nothing is broken. Press Play |
 | `pause_expired` | Playback stayed paused for more than 10 minutes | Press Play |
 | `observation_watchdog` | The Spotify receiver did not report for more than 3 seconds | Press Play. If it repeats, check the `audio-observer` and `music-assistant` containers |
 | `device_missing` | The audio interface is unplugged or switched off | Connect it, switch it on, restart the owner unit, then press Play |
@@ -257,7 +257,7 @@ always needs a new Play in Spotify. Turn the amplifier down before you try again
 | `dsp_volume_violation` | CamillaDSP's main volume was above the fixed 0 dB ceiling. Nothing in this stack sets it that high | Restart the owner unit, and find out what else can reach the DSP before you play |
 | `device_policy_changed` | The device policy file changed after the worker loaded it. Play and measurements are refused before the device is opened | Check the wiring, then follow [changing the speaker layout](../hardware-profiles.md#changing-the-speaker-layout) |
 | `guardian_fault` | The thread that enforces these limits failed. The worker stops the audio and exits, which ends the generation | Read the journal and the worker's logs, then restart the owner unit |
-| `child_unreaped` | An audio process was killed but has not exited, for example because it is stuck in the USB driver. It may still hold the device, so no new playback can open it | Keep the amplifier down and restart the owner unit. If the process stays, reboot the host |
+| `child_unreaped` | An audio process was killed but has not exited, for example because it is stuck in the USB driver. It may still hold the device, so Play and measurements are refused until it exits | Keep the amplifier down and restart the owner unit. If the process stays, reboot the host |
 | `device_monitor_lost` | The device check did not complete for more than 1 second | Check the load on the host, then press Play |
 | `device_identity_or_dsp_guard_lost` | The device check failed in a way that none of the codes above describes | Check the interface, then press Play. If it repeats, read the worker's private logs |
 | `watchdog_or_deadline` | Older workers only: any one of the first three codes | Press Play |

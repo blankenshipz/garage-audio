@@ -106,7 +106,8 @@ class Base(unittest.TestCase):
             worker = Worker(self.root, self.root/'evidence', mode='hardware',
                             network_lease=self.root/'lease.json', network_generation='g')
         worker._exit = lambda code: None
-        worker.device_policy_path = path
+        self.assertEqual(worker.device_policy_path, Path('/device-policy.json'))
+        worker.device_policy_path, worker.load_policy = path, read_policy
         self.addCleanup(self.close, worker)
         for patcher in (patch.object(audio_device, 'load_policy', read_policy),
                         patch.object(worker, 'network_valid', return_value=True)):
@@ -133,6 +134,64 @@ class HaltTests(Base):
         self.assertEqual((worker.reason, worker.owned_pids()), ('child_unreaped', [4242]))
         child.exited = True
         self.assertEqual(worker.status()['owned_children'], [])
+
+    def test_unreaped_reason_survives_routine_halts_until_the_child_exits(self):
+        worker, child = self.worker(), StuckChild()
+        worker.children = [child]
+        worker.halt('public_silence_only')
+        for reason in ('receiver_stopped_or_unknown', 'capture_connect_failed', 'child_start_failed'):
+            worker.halt(reason)
+            self.assertEqual((worker.reason, worker.owned_pids()), ('child_unreaped', [4242]))
+        child.exited = True
+        worker.halt('receiver_stopped_or_unknown')
+        self.assertEqual((worker.reason, worker.stuck, worker.unreaped), ('receiver_stopped_or_unknown', [], []))
+
+    def test_play_and_measurement_are_refused_beside_an_unreaped_child(self):
+        import socket
+        worker, child = self.worker(), StuckChild()
+        worker.children = [child]
+        worker.halt('public_silence_only')
+        with patch.object(audio_container.subprocess, 'Popen') as popen:
+            with self.assertRaisesRegex(PermissionError, '^child_unreaped$'):
+                worker.start_owned(None)
+            child.exited = True  # exits just before the caller's generic halt: still the specific reason
+            worker.halt('output_start_failed')
+            self.assertEqual((worker.state, worker.reason), ('off', 'child_unreaped'))
+            child.exited, worker.stuck = False, [child]
+            client, server = socket.socketpair()
+            with client, patch.object(worker.measurements, 'execute') as execute:
+                client.sendall(b'{"operation": "audio.measure.start", "arguments": {}}\n')
+                worker.handle_client(server, 'public', os.getuid())
+                self.assertEqual(json.loads(client.recv(4096)), {'ok': False, 'error': 'child_unreaped'})
+            execute.assert_not_called()
+            popen.assert_not_called()
+
+    def test_a_child_that_is_only_just_exiting_is_not_called_stuck(self):
+        """Another thread's halt is still in its wait: no start, but no alarming reason either."""
+        worker, child = self.worker(), StuckChild()
+        worker.unreaped = [child]
+        worker.halt('receiver_stopped_or_unknown')
+        self.assertEqual(worker.reason, 'receiver_stopped_or_unknown')
+        with patch.object(audio_container.subprocess, 'Popen') as popen, \
+                self.assertRaisesRegex(RuntimeError, 'still exiting'):
+            worker.start_owned(None)
+        popen.assert_not_called()
+
+    def test_a_revoked_launch_child_is_contained(self):
+        worker, child, seen = self.worker(), StuckChild(), []
+        child.stdout = io.BytesIO()
+        child.kill = lambda: seen.append(worker.owned_pids())
+
+        def popen(*_, **__):
+            worker.halt('public_silence_only')  # a Stop lands during the launch
+            return child
+        with patch.object(audio_container.subprocess, 'Popen', popen), \
+                self.assertRaisesRegex(RuntimeError, '^child launch revoked$'):
+            worker.start_owned(None)
+        self.assertEqual(seen, [[4242]])  # listed before the kill
+        self.assertTrue(child.stdout.closed)
+        worker.halt('output_start_failed')
+        self.assertEqual((worker.state, worker.reason, worker.owned_pids()), ('off', 'child_unreaped', [4242]))
 
     def test_truncated_child_list_is_never_empty(self):
         worker = self.worker()
@@ -176,19 +235,55 @@ class GuardianTests(Base):
         self.assertIs(worker.status()['guardian_alive'], False)
 
     def test_a_failing_halt_still_exits(self):
-        worker = self.worker()
+        # SystemExit would otherwise end only the guardian thread, without a word.
+        for error in (OSError('unexpected'), SystemExit(1)):
+            with self.subTest(error=error):
+                worker = self.worker()
+                codes = self.faulting(worker)
+                with patch.object(worker, 'halt', side_effect=error), \
+                        patch.object(worker, '_guard_once', side_effect=error):
+                    self.assertTrue(until(lambda: codes))
+                    worker.guardian.join(5)
+                self.assertEqual(codes, [70])
+
+    def test_a_hanging_halt_still_exits(self):
+        self.assertEqual(audio_container.GUARDIAN_EXIT_SECONDS, 5)
+        worker, release = self.worker(), threading.Event()
         codes = self.faulting(worker)
-        with patch.object(worker, 'halt', side_effect=OSError('unexpected')), \
+        with patch.object(audio_container, 'GUARDIAN_EXIT_SECONDS', .1), \
+                patch.object(worker, 'halt', side_effect=lambda reason: release.wait(10)), \
                 patch.object(worker, '_guard_once', side_effect=RuntimeError('unexpected')):
             self.assertTrue(until(lambda: codes))
+            self.assertTrue(worker.guardian.is_alive())  # still inside the halt: the timer did it
+            release.set()
             worker.guardian.join(5)
-        self.assertEqual(codes, [70])
+
+    def test_without_a_timer_thread_the_halt_is_still_tried(self):
+        worker = self.worker()
+        codes = self.faulting(worker)
+        with patch.object(audio_container.threading, 'Timer', side_effect=RuntimeError('no thread')):
+            worker._guardian_fault()
+        self.assertEqual((codes, worker.reason), ([70], 'guardian_fault'))
+
+    def test_play_is_refused_without_a_guardian(self):
+        for worker in (self.worker(), self.hardware(policy())):
+            with self.subTest(worker.mode):
+                worker.closed.set()
+                worker.guardian.join(5)
+                with patch.object(audio_container.subprocess, 'Popen') as popen, \
+                        patch.object(audio_device, 'DeviceLease') as lease, \
+                        self.assertRaisesRegex(PermissionError, '^guardian_fault$'):
+                    worker.start_owned(None)
+                popen.assert_not_called()
+                lease.assert_not_called()
+                worker.halt('output_start_failed')
+                self.assertEqual((worker.state, worker.reason), ('off', 'guardian_fault'))
 
     def test_terminal_standby_loop_is_contained_too(self):
         worker = self.worker()
         codes = self.faulting(worker)
         with patch.object(worker, '_guard_once', return_value=True), \
-                patch.object(worker, 'network_valid', side_effect=RuntimeError('unexpected')):
+                patch.object(worker, 'network_valid', side_effect=SystemExit(1)):
             self.assertTrue(until(lambda: codes))
             worker.guardian.join(5)
         self.assertEqual((codes, worker.reason), ([70], 'guardian_fault'))
@@ -231,6 +326,7 @@ class HaltReasonTests(Base):
         worker, clock = self.worker(), Clock()
         worker.closed.set()
         worker.guardian.join(5)
+        worker.guardian = types.SimpleNamespace(is_alive=lambda: True, join=lambda timeout: None)
         real = subprocess.Popen
 
         def popen(argv, **options):
@@ -259,6 +355,13 @@ class HaltReasonTests(Base):
         clock.now = worker.deadline
         worker._guard_once(clock.now)
         self.halted(worker, 'playback_cap_reached')
+
+    def test_a_stop_clears_the_levels(self):
+        worker, clock = self.playing()
+        worker.signal = {'observed': clock.now, 'clipped_samples': 0, 'peak_dbfs': [-3.0], 'rms_dbfs': [-9.0]}
+        self.assertEqual(worker.status()['signal']['peak_dbfs'], [-3.0])
+        worker.halt('public_silence_only')
+        self.assertIsNone(worker.status()['signal'])
 
     def test_pause_expiry(self):
         worker, clock = self.playing()
@@ -403,6 +506,7 @@ class MonitorTests(Base):
         self.assertTrue(until(lambda: worker.measurements.active is None))
         self.assertEqual(worker.measurements.status(), {'state': 'failed', 'run_id': run.id,
                                                         'reason': 'output_clipped', 'clipped': True})
+        self.assertTrue(until(lambda: worker.signal))  # set after the halt, which clears the levels
         signal = audio_public._status(worker.status())['signal']
         self.assertEqual((signal['clipped_samples'], signal['peak_dbfs'], signal['rms_dbfs']), (7, [], []))
 
@@ -417,7 +521,7 @@ class MonitorTests(Base):
         # Out of range is clamped: digital silence reads as -1000, a peak may be above full scale.
         self.assertEqual(signal, {'clipped_samples': 0, 'peak_dbfs': [-12.3, -14.0, 0.0],
                                   'rms_dbfs': [-20.0, -200.0, -30.0]})
-        self.assertEqual(set(dsp.timeouts), {audio_container.SIGNAL_INTERVAL})
+        self.assertEqual(set(dsp.timeouts), {audio_container.SIGNAL_TIMEOUT})
         worker.closed.set()
         time.sleep(.15)  # let a last iteration finish
         worker.signal = dict(worker.signal, observed=time.monotonic() - audio_container.SIGNAL_FRESH)
@@ -541,8 +645,48 @@ class PolicyTests(Base):
         self.write(policy(layout='bi-amp'))
         client = types.ModuleType('camilladsp')
         client.CamillaClient = lambda *_: self.fail('the DSP must stay muted')
-        with patch.dict(sys.modules, camilladsp=client), self.assertRaisesRegex(RuntimeError, 'device_policy_changed'):
-            worker.open_muted_device(Lease(), worker.stop_generation)
+        lease = Lease()
+        worker.device_lease = lease
+        with patch.dict(sys.modules, camilladsp=client), self.assertRaisesRegex(PermissionError, 'device_policy_changed'):
+            worker.open_muted_device(lease, worker.stop_generation)
+        self.assertTrue(lease.closed)
+
+    def test_change_during_preparation_keeps_its_reason(self):
+        def child(*_, **__):
+            real = subprocess.Popen([sys.executable, '-c', 'import time;time.sleep(60)'],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            self.addCleanup(real.stdin.close)
+            self.addCleanup(real.stdout.close)
+            return real
+        worker = self.hardware(policy())
+        lease = Lease()
+        # The file changes once the lease is open, before the pre-unmute check.
+        lease.verify, lease.fd = lambda: self.write(policy(layout='bi-amp')), 0
+        spawned = types.SimpleNamespace(Popen=child, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL,
+                                        TimeoutExpired=subprocess.TimeoutExpired)
+        with patch.object(audio_container, 'subprocess', spawned), \
+                patch.object(audio_device, 'DeviceLease', return_value=lease), \
+                self.assertRaisesRegex(PermissionError, '^device_policy_changed$'):
+            worker.start_owned(None)
+        self.assertEqual((worker.reason, worker.owned_pids(), lease.closed), ('device_policy_changed', [], True))
+        worker.halt('output_start_failed')  # as Worker.event does
+        self.assertEqual((worker.state, worker.reason), ('off', 'device_policy_changed'))
+        worker.halt('output_start_failed')  # consumed: a later failure is not blamed on it
+        self.assertEqual(worker.reason, 'output_start_failed')
+
+    def test_change_during_measurement_preparation_keeps_its_reason(self):
+        worker = self.hardware(policy())
+        self.write(policy(layout='bi-amp'))
+        with self.assertRaises(PermissionError):
+            worker.open_muted_device(Lease(), worker.stop_generation, observed=False)
+        worker.halt('measurement_start_failed')  # as Measurements.start does
+        self.assertEqual((worker.state, worker.reason), ('off', 'device_policy_changed'))
+
+    def test_a_missing_policy_file_is_stale(self):
+        """Hardware mode has no way to switch the check off, not even a policy file that is gone."""
+        worker = self.hardware(policy())
+        worker.device_policy_path.unlink()
+        self.refused(worker, lambda: worker.start_owned(None))
 
     def test_lease_revokes_on_routing_change_or_replacement(self):
         path, lock = self.write(policy()), self.root/'owner.lock'
@@ -621,6 +765,55 @@ class BootstrapTests(Base):
             self.assertFalse(written)
         for installed, active in ((policy(), False), (biamp, True), (None, True)):
             self.assertEqual(self.apply(installed, biamp, active), ('past the check', True))
+
+    def install(self, refuse):
+        """main() --apply through the writes, with every host path below the test directory."""
+        wanted, order, frozen = policy(), [], self.root/'frozen'
+        frozen.write_bytes(b'inventory')
+        host = self.root/'docker-device.json'
+        (self.root/'dev/snd').mkdir(parents=True, exist_ok=True)
+        for name in ('pcmC1D0p', 'controlC1'):
+            (self.root/'dev/snd'/name).touch()
+
+        def path(name):
+            return Path(name) if str(name).startswith(str(self.root)) else self.root/str(name).lstrip('/')
+        node = {'inode': 0, 'uid': 0, 'gid': 0, 'mode': 0o600}
+        found = {'identity': wanted['identity'], 'capabilities': wanted['capabilities'], 'connection': 'x',
+                 'nodes': {'pcmC1D0p': node, 'controlC1': node}}
+
+        def check(where, value):
+            order.append('check')
+            refuse(order)
+        argv = ['bootstrap', '--apply', '--policy', '/unused', '--frozen-inventory', str(frozen),
+                '--candidate-sha256', self.script['hashlib'].sha256(b'inventory').hexdigest(),
+                '--receipt', str(self.root/'receipt')]
+        with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(io.StringIO()), \
+                patch.object(os, 'geteuid', return_value=0), patch.object(os, 'chown'), \
+                patch.object(self.script['pwd'], 'getpwuid', return_value=types.SimpleNamespace(pw_gid=1002)), \
+                patch.object(subprocess, 'run', side_effect=lambda argv, **_: order.append(argv[0])), \
+                patch.dict(self.script['main'].__globals__, HOST_POLICY=host, Path=path,
+                           expected_policy=lambda args: wanted, inventory=lambda **_: found,
+                           exclusive=lambda nodes: None, refuse_live_routing_change=check,
+                           durable=lambda target, data, mode: order.append(
+                               'policy' if target == host else 'write')):
+            self.script['main']()
+        return order
+
+    def test_the_owner_is_checked_again_right_before_the_policy_is_written(self):
+        order = self.install(lambda order: None)
+        self.assertEqual(order[order.index('policy') - 1], 'check')
+        self.assertLess(order.index('systemd-sysusers'), order.index('policy') - 1)
+
+    def test_a_service_started_during_the_bootstrap_keeps_its_policy(self):
+        seen = []
+
+        def refuse(order):
+            seen[:] = order
+            if 'systemd-sysusers' in order:
+                raise RuntimeError('service is active')
+        with self.assertRaisesRegex(RuntimeError, 'service is active'):
+            self.install(refuse)
+        self.assertNotIn('policy', seen)
 
 
 if __name__ == '__main__':
