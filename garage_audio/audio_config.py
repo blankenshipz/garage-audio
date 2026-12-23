@@ -10,7 +10,7 @@ the record nor the confirmation. It passes every other gate: a validated, curren
 inside the cut-only limits, the device policy's outputs and the protection limiter. A policy
 file that is unusable, or that explicitly says ``hardware_apply: false``, still refuses it.
 
-Every compiled graph is cut-only (EQ_LIMITS, no positive gain anywhere) and ends in the
+Every compiled graph is cut-only (EQ_LIMITS and SHELF_LIMITS, no positive gain anywhere) and ends in the
 protection limiter on every routed output; audio_device.hardware_graph refuses one that
 does not.
 """
@@ -25,12 +25,19 @@ import threading
 import time
 from pathlib import Path
 
-COMPILER = 'layout-cut-peq-v3'
+COMPILER = 'layout-cut-peq-v4'
 DEFAULT = {'layout': 'stereo', 'left': 3, 'right': 4, 'sub': None,
            'crossover_hz': 80, 'headroom_db': -6}
-# The single source of the correction limits: EQ_SPEC (schema) and validate_spec are both
-# derived from it. The gain maximum is exactly 0, so no boost can be expressed.
+# The single source of the peaking limits: EQ_SPEC (schema) and validate_spec are both
+# derived from it (and from SHELF_LIMITS for shelves). The gain maximum is exactly 0, so no
+# boost can be expressed.
 EQ_LIMITS = {'max_filters': 6, 'gain': (-12, 0), 'q': (.5, 10), 'freq': (20, 1000), 'sub_freq_max': 300}
+# An optional ``type`` per correction filter; absent means Peaking, and it is never added. Shelves
+# have their own limits. Q stays at or below 1/sqrt(2): a second-order shelf is then monotonic, so
+# with a gain of at most 0 it never rises above 0 dB. At most one of each shelf per speaker, counted
+# in max_filters; a sub takes only a low shelf, at or below sub_freq_max.
+FILTER_TYPES = ('Peaking', 'Lowshelf', 'Highshelf')
+SHELF_LIMITS = {'gain': (-12, 0), 'q': (.4, .7071), 'low_freq': (20, 500), 'high_freq': (1000, 16000)}
 CROSSOVER_LIMITS = {'mains_highpass_hz': (40, 160), 'sub_lowpass_hz': (40, 200)}
 ALIGNMENT_LIMITS = {'trim_db': (-24, 0), 'delay_ms': (0, 20)}
 # Used when no root-owned tuning policy applies (FILE mode, offline compiles): the same
@@ -85,6 +92,23 @@ def _range(limits):
     return {'type': 'number', 'minimum': limits[0], 'maximum': limits[1]}
 
 
+def _filter_limits(kind, sub):
+    """{'freq', 'q', 'gain'} limits of one filter type on a sub or on any other speaker."""
+    if kind == 'Peaking': limits, freq = EQ_LIMITS, EQ_LIMITS['freq']
+    else: limits, freq = SHELF_LIMITS, SHELF_LIMITS['low_freq' if kind == 'Lowshelf' else 'high_freq']
+    if sub: freq = (freq[0], min(freq[1], EQ_LIMITS['sub_freq_max']))
+    return {'freq': freq, 'q': limits['q'], 'gain': limits['gain']}
+
+
+def _filter_schema(sub):
+    """One alternative per filter type, because each has its own ranges. ``type`` is optional for Peaking only."""
+    return {'anyOf': [{'type': 'object', 'additionalProperties': False,
+                       'required': ['freq', 'q', 'gain'] + ([] if kind == 'Peaking' else ['type']),
+                       'properties': {**{key: _range(limits) for key, limits in _filter_limits(kind, sub).items()},
+                                      'type': {'enum': [kind]}}}
+                      for kind in FILTER_TYPES if not (sub and kind == 'Highshelf')]}
+
+
 def _alignment_schema(invert=False):
     return {'type': 'object', 'additionalProperties': False, 'required': list(ALIGNMENT_LIMITS), 'properties': {
         **{k: _range(v) for k, v in ALIGNMENT_LIMITS.items()}, **({'invert': {'type': 'boolean'}} if invert else {})}}
@@ -96,15 +120,13 @@ SPEC = {'type': 'object', 'additionalProperties': False, 'required': list(DEFAUL
                        'sub': {'anyOf': [{'type': 'null'}, {'type': 'integer', 'minimum': 1, 'maximum': MAX_CHANNELS}]},
                        'crossover_hz': {'type': 'number', 'minimum': 40, 'maximum': 160},
                         'headroom_db': {'type': 'number', 'minimum': -60, 'maximum': -6}}}
-EQ_SPEC = {'type': 'object', 'additionalProperties': False, 'required': ['freq', 'q', 'gain'],
-           'properties': {key: _range(EQ_LIMITS[key]) for key in ('freq', 'q', 'gain')}}
+EQ_SPEC, SUB_EQ_SPEC = _filter_schema(False), _filter_schema(True)
 # Optional for compatibility with existing routing clients and accepted v1 state.
 # This is an electrical filter declaration, never measured-source provenance.
 SPEC['properties']['correction'] = {'type': 'object', 'additionalProperties': False,
     'required': ['left', 'right', 'sub'], 'properties': {
-        channel: {'type': 'array', 'maxItems': EQ_LIMITS['max_filters'], 'items': copy.deepcopy(EQ_SPEC)}
+        channel: {'type': 'array', 'maxItems': EQ_LIMITS['max_filters'], 'items': copy.deepcopy(SUB_EQ_SPEC if channel == 'sub' else EQ_SPEC)}
         for channel in ('left', 'right', 'sub')}}
-SPEC['properties']['correction']['properties']['sub']['items']['properties']['freq']['maximum'] = EQ_LIMITS['sub_freq_max']
 # Split crossover (LR4 each side). Absent: both corners equal crossover_hz.
 SPEC['properties']['crossover'] = {'type': 'object', 'additionalProperties': False,
     'required': list(CROSSOVER_LIMITS), 'properties': {k: _range(v) for k, v in CROSSOVER_LIMITS.items()}}
@@ -168,11 +190,16 @@ def _check_output(value, message='invalid output', channels=CHANNELS):
 def _check_filters(filters, sub):
     if not isinstance(filters, list) or len(filters) > EQ_LIMITS['max_filters']:
         raise ValueError(f'maximum {EQ_LIMITS["max_filters"]} cut filters per channel')
-    limits = dict(EQ_LIMITS, freq=(EQ_LIMITS['freq'][0], EQ_LIMITS['sub_freq_max'])) if sub else EQ_LIMITS
+    shelves = set()
     for eq in filters:
-        if not isinstance(eq, dict) or set(eq) != {'freq', 'q', 'gain'}: raise ValueError('exact PEQ fields required')
-        if not all(_finite(eq[key], limits[key]) for key in ('freq', 'q', 'gain')):
+        if not isinstance(eq, dict) or set(eq) - {'type'} != {'freq', 'q', 'gain'}: raise ValueError('exact PEQ fields required')
+        kind = eq.get('type', 'Peaking')
+        if kind not in FILTER_TYPES: raise ValueError('unknown filter type')
+        if sub and kind == 'Highshelf': raise ValueError('a sub does not take a Highshelf')
+        if not all(_finite(eq[key], limits) for key, limits in _filter_limits(kind, sub).items()):
             raise ValueError('invalid cut-only correction')
+        if kind in shelves: raise ValueError('at most one Lowshelf and one Highshelf per speaker')
+        if kind != 'Peaking': shelves.add(kind)
 
 
 def _check_alignment(alignment, message):
@@ -404,7 +431,7 @@ def compile_graph(spec, output, protection=DEFAULT_PROTECTION, channels=CHANNELS
         names = []
         for index, eq in enumerate(corrections):
             name = f'{channel}_correction_{index}'
-            filters[name] = {'type': 'Biquad', 'parameters': {'type': 'Peaking', **eq}}
+            filters[name] = {'type': 'Biquad', 'parameters': {'type': 'Peaking', **eq}}  # eq's own type wins
             names.append(name)
         if names: step([spec[channel] - 1 if legacy else channels[channel]], names)
     return with_limiter(graph, protection['limiter_db'], protection['soft_clip'])

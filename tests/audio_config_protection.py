@@ -53,14 +53,15 @@ class LimitsTests(unittest.TestCase):
                                      'sub_freq_max': 300})
         self.assertEqual(EQ_LIMITS['gain'][1], 0)  # no boost can be expressed
         for key in ('freq', 'q', 'gain'):
-            self.assertEqual((EQ_SPEC['properties'][key]['minimum'], EQ_SPEC['properties'][key]['maximum']),
+            peaking = EQ_SPEC['anyOf'][0]['properties']
+            self.assertEqual((peaking[key]['minimum'], peaking[key]['maximum']),
                              EQ_LIMITS[key])
         correction = SPEC['properties']['correction']['properties']
         for channel in ('left', 'right', 'sub'):
             self.assertEqual(correction[channel]['maxItems'], 6)
-        self.assertEqual(correction['sub']['items']['properties']['freq']['maximum'], 300)
-        self.assertEqual(correction['left']['items']['properties']['freq']['maximum'], 1000)
-        self.assertEqual(COMPILER, 'layout-cut-peq-v3')
+        self.assertEqual(correction['sub']['items']['anyOf'][0]['properties']['freq']['maximum'], 300)
+        self.assertEqual(correction['left']['items']['anyOf'][0]['properties']['freq']['maximum'], 1000)
+        self.assertEqual(COMPILER, 'layout-cut-peq-v4')
         self.assertEqual(MAX_PLAY, 4 * 3600)
 
     def test_limits_edges(self):
@@ -488,7 +489,7 @@ class StateAndStatusTests(unittest.TestCase):
                     (worker.evidence / 'accepted-configuration.json').write_text(json.dumps(saved))
                     loaded = Configurations(worker)
                     self.assertEqual(loaded.state, saved)
-                    self.assertEqual(loaded.get()['compiler_revision'], 'layout-cut-peq-v3')
+                    self.assertEqual(loaded.get()['compiler_revision'], 'layout-cut-peq-v4')
                     self.assertEqual(compile_graph(loaded.state['configuration'], '/unused')['pipeline'][-1]['names'], [LIMITER])
             finally:
                 worker.closed.set(); worker.halt('test_exit')
