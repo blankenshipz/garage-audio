@@ -48,7 +48,7 @@ except ImportError:
     module.exceptions, exceptions.ValidationError = exceptions, ValidationError
     sys.modules.update({'jsonschema': module, 'jsonschema.exceptions': exceptions})
 
-from garage_audio import agent_runtime as runtime, audio_public
+from garage_audio import agent_guard, agent_runtime as runtime, audio_public
 from garage_audio.agent_harness import FULL_ITEMS
 from garage_audio.application import Application
 from garage_audio.audio_config import DEFAULT
@@ -59,7 +59,8 @@ KEY = 'synthetic-key-0123456789'
 MA_TOKEN = 'synthetic-ma-token-0123456789'
 WEB_TOKEN = 'synthetic-web-token-0123456789'
 VARIABLES = ('GARAGE_AGENT_PROVIDER', 'GARAGE_AGENT_MODEL', 'GARAGE_AGENT_BASE_URL', 'GARAGE_AGENT_API_KEY',
-             'GARAGE_AGENT_TOKEN_FILE', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY')
+             'GARAGE_AGENT_TOKEN_FILE', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY',
+             'GARAGE_AGENT_RUNS_PER_HOUR', 'GARAGE_AGENT_RUNS_PER_DAY', 'GARAGE_AGENT_TOKENS_PER_DAY')
 
 
 # ---- scripted servers ----------------------------------------------------------------------
@@ -341,7 +342,8 @@ class Wire(Case):
         self.assertEqual(assistant['content'][0], {'type': 'thinking', 'thinking': '', 'signature': 'sig-1'})
         self.assertEqual([(b['type'], b['tool_use_id'], b['is_error']) for b in results['content']],
                          [('tool_result', 'toolu_1', False), ('tool_result', 'toolu_2', False)])
-        self.assertEqual(json.loads(results['content'][0]['content']), {'ok': True, 'result': [], 'error': None})
+        self.assertEqual(json.loads(results['content'][0]['content']),
+                         {'untrusted_text': agent_guard.UNTRUSTED_NOTE, 'ok': True, 'result': [], 'error': None})
         self.assertEqual(record['state'], 'completed')
         self.assertEqual([i['role'] for i in record['items']], ['user', 'assistant', 'tool', 'tool', 'assistant'])
         self.assertEqual(record['items'][-1]['content'], 'You have no rooms.')
@@ -648,6 +650,7 @@ class Control(Case):
                          ('agent_not_configured', False, runtime.NOT_CONFIGURED))
         session = self.ok('agent.session.create')
         error = self.failed('agent.run', {'id': session['id'], 'expected_version': 1, 'message': 'Hi'}, 'agent_not_configured')
+        self.assertEqual(self.ok('agent.status')['budget'], status['budget'])  # nothing ran, nothing counted
         self.assertTrue(error['requirements'])
         self.assertEqual(self.ok('agent.session.get', {'id': session['id']}), session)
         self.failed('agent_ask', {'message': 'Hi'}, 'agent_not_configured')

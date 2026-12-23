@@ -201,6 +201,28 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - The card needs an unlocked session. The Stop buttons are unchanged and do not depend on it.
 - Tested with fakes only; not run on real hardware.
 
+### Added: limits on how much the on-platform agent runs
+
+- The agent accepts 30 runs per hour, 200 runs per day and 2,000,000 provider tokens per day. A
+  message over a limit is refused with `agent_budget_exhausted`, which names the limit and when it
+  resets, and is not saved. A model server on a private address has no token limit.
+- `GARAGE_AGENT_RUNS_PER_HOUR`, `GARAGE_AGENT_RUNS_PER_DAY` and `GARAGE_AGENT_TOKENS_PER_DAY` change
+  the limits. `compose.dashboard.yaml` does not pass them to the container yet. `agent.status`
+  shows what is left under `budget`.
+- One run can call each of volume, mute, next, previous, play and measurement start 6 times. A
+  further call answers `tool_repeat_limit` and does not run.
+- There is still no approval step, and tools that an MCP client calls directly are not limited.
+- Credentials in tool results (provider keys, bearer tokens, JSON web tokens, passwords in URLs, values
+  of keys such as `password`) are replaced with `[redacted]` before the result is saved or sent to the
+  provider. Ids, player ids and IP addresses stay. A result that cannot be checked is withheld.
+  Conversations saved earlier are not changed.
+- Results with outside text, such as titles, room names and log lines, lose control and invisible
+  characters and are marked as untrusted for the model.
+- New end-to-end tests (`tests/agent_scenarios.py`) run whole conversations with a scripted model,
+  including refusals, cancel, a hostile track title and a used-up budget.
+- See [the on-platform agent](docs/agent-sdk.md). Tested with scripted models and fakes only, not with a
+  real model or real hardware.
+
 ### Added: a working on-platform agent
 
 - The Chat page now runs an agent that controls the system with the shared tools and applies
