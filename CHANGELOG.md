@@ -593,6 +593,12 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - Room alignment in worker mode sets every speaker on its own instead of averaging the mains,
   works without a sub, and cuts the mains when the sub is the quietest speaker. PEQ and alignment
   proposals accept speaker roles.
+- Room proposals show the quality of the measurement they rest on (`basis_quality`, `warnings`), and
+  the apply result repeats the warnings. The next step in worker mode matches `require_approval`. If
+  the reply to an apply is lost, the worker configuration is read back once: the result says applied,
+  or that the outcome is unknown, with the id to revert. In legacy mode the apply result names the
+  `ops_rc_*` filters it replaced. Damaged measurement and proposal records are refused by name
+  instead of as `internal`. Tested with fakes only.
 - `profile.to_worker_spec` converts a saved profile to a worker configuration with a diff. What the
   worker cannot express is listed by field, never clamped or dropped. Shared with the ops MCP
   server through `garage_audio/dsp_model.py`.
