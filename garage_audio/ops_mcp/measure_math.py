@@ -146,7 +146,8 @@ def read_wav(data):
     tag, channels, rate, _byte_rate, block, bits = struct.unpack('<HHIIHH', fmt[:16])
     if tag == 0xFFFE and len(fmt) >= 26:
         tag = struct.unpack('<H', fmt[24:26])[0]
-    if channels < 1 or channels > 32 or block != channels * (bits // 8) or rate < 1000:
+    if channels < 1 or channels > 32 or bits < 8 or bits % 8 or block == 0 \
+            or block != channels * (bits // 8) or rate < 1000:
         raise WavError('unsupported WAV layout')
     usable = len(payload) - len(payload) % block
     raw = payload[:usable]
@@ -524,7 +525,9 @@ def analyze_sweep(recording, *, rate, mic_channel, layout, sweep, inverse, f1, f
     hi = lo + int((MAX_LATENCY_S if max_latency_s is None else max_latency_s) * rate)
     peak_i, peak_f = find_peak(ir, lo, hi)
     t_main = peak_f - (n_sweep - 1) - main_start
-    result = {'raw_arrival_ms': round(t_main / rate * 1000.0, 3)}
+    result = {'raw_arrival_ms': round(t_main / rate * 1000.0, 3),
+              # How much of the end of the sweep the recording does not contain (0 = complete).
+              'capture_missing_s': round(max(0.0, (main_start + t_main + n_sweep - len(mic)) / rate), 4)}
     short_noise = False
     if noise_slice is None:
         # The generated file starts (at the mic) at recording index ~t_main and begins with

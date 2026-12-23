@@ -400,6 +400,10 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   **A configuration file that leaves these keys out becomes writable on upgrade**: set them to
   `false` for a read-only server. `require_approval: true` brings back the approval records and
   the automatic revert.
+- Ops MCP measurements: a recording that ends before the sweep does is graded `redo`. Playback stops
+  when the recorder dies, and a worker start with a lost or unusable reply is aborted once. A level
+  check that never heard the tone confirms nothing (`no_signal`, or `max_duration` when the time budget
+  ran out first). Tested with fakes only.
 - Ops MCP limits: without `require_approval`, EQ and channel gain are cut-only. A write that would
   remove or weaken the limiter is refused. The hard cap for measurement signals is now −12 dBFS
   (was −6); a configuration with a higher `sweep_level_max_dbfs` no longer starts. The 4-hour
