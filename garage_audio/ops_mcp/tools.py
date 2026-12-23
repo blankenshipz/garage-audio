@@ -31,8 +31,8 @@ from typing import Callable
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
-from . import (approval, diagnostics, discovery, dsp, health, measure, measure_cal, measure_session, music, recovery,
-               room, room_model, worker_dsp)
+from . import (approval, diagnostics, discovery, dsp, guided_tuning, health, measure, measure_cal, measure_session, music,
+               recovery, room, room_model, scenes, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -145,6 +145,17 @@ def agent_ask(ctx, args):
     raise refusal
 
 
+def _scene(name, access, handler, note=''):
+    """A scene tool with the schema and the text of the registry, in the tool names of this server."""
+    spec = REGISTRY.get(name)
+    prefix = WORKER_ONLY if name in scenes.WORKER_ONLY else ''
+    return Tool(name, access, prefix + worker_dsp.advice(spec.full_description) + note, spec.input_schema, handler)
+
+
+TUNING_PROFILE = {'type': 'string', 'pattern': '^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$',
+                  'description': 'Name for the saved profile: letters, digits, "-" and "_".'}
+TUNING_NOTE = (' Offline: plays nothing, contacts nothing and does not change the live sound; writes only the private '
+               'state of this server.')
 ASK, ANALYZE, REMEDIATE = (REGISTRY.get(name) for name in ('agent_ask', 'diagnostics_analyze', 'diagnostics_remediate'))
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
@@ -502,7 +513,50 @@ TOOLS = [
          measure_session.finish),
     Tool('measure_session_cancel', LOCAL, 'Cancel a session (aborts its running measurement; keeps stored '
          'measurements).', obj({'session_id': ID}, ['session_id']), measure_session.cancel),
-    # 9 Delegation -------------------------------------------------------------------
+    # 9 Listening scenes -------------------------------------------------------------
+    _scene('scene_list', READ, scenes.scene_list, ' Local mode lists the built-in scenes and those saved on this server; '
+           'none can be active there.'),
+    _scene('scene_preview', READ, scenes.preview),
+    _scene('scene_save', WRITE, scenes.save, ' Worker mode saves on the dashboard, local mode on this server.'),
+    _scene('scene_delete', WRITE, scenes.delete),
+    _scene('scene_apply', WRITE, scenes.apply, ' Refused with require_approval.'),
+    _scene('scene_revert', WRITE, scenes.revert, ' Refused with require_approval.'),
+    # 10 Guided room tuning ----------------------------------------------------------
+    Tool('guided_tuning_start', WRITE, 'Start a guided room-tuning session: records the baseline configuration and runs '
+         'the preflight checks. Phases: preflight, baseline_measure, analyze_room, propose_correction, ab_audition. One '
+         'session can be open at a time.' + TUNING_NOTE,
+         obj({'target_curve': obj({'low_hz': NUM, 'high_hz': NUM, 'tilt_db': NUM}, ['low_hz', 'high_hz', 'tilt_db']),
+              'profile_name': TUNING_PROFILE,
+              'measurement_level_dbfs': _bound('measurement_dbfs', 'dBFS (default -30)'),
+              'identify_level_dbfs': _bound('identify_level_dbfs', 'dBFS (default -30)'),
+              'baseline': {'type': 'object', 'description': 'The configuration in use (worker form), or {"configuration", '
+                           '"protection"}, for example from dsp_get_config in worker mode. Without it the session uses a '
+                           'neutral stereo stand-in.'}}), guided_tuning.start),
+    Tool('guided_tuning_status', READ, 'The guided room-tuning session: phase, checks, findings, candidate, active slot, '
+         'guardrails and the next step. Without a session the phase is none. Writes nothing.', obj(),
+         guided_tuning.status),
+    Tool('guided_tuning_next', WRITE, 'Run the current step of the guided room-tuning session and move on. input holds '
+         'only what the phase takes: measurement in baseline_measure (required), analysis in analyze_room and candidate '
+         'in propose_correction (both optional). The correction is cut-only and keeps the limiter, routing and tweeter '
+         'floor; a refused step leaves the session where it was.' + TUNING_NOTE,
+         obj({'input': obj({
+             'measurement': {'type': 'object', 'description': '{"channels": {"left": [[hz, db], ...], ...}}; optional '
+                             'level_dbfs, identify_level_dbfs, source, sample_rate, calibration_applied, arrival_ms.'},
+             'analysis': {'type': 'object', 'description': '{"filters": {"left": [{"freq", "q", "gain"}], ...}} replaces '
+                          'the fitted cuts.'},
+             'candidate': {'type': 'object', 'description': 'A complete configuration, or {"configuration", '
+                           '"protection"}.'}}, maxProperties=1)}), guided_tuning.advance),
+    Tool('guided_tuning_ab', WRITE, 'Select the baseline or the candidate during the audition of the guided room-tuning '
+         'session.' + TUNING_NOTE,
+         obj({'slot': {'type': 'string', 'enum': list(guided_tuning.SLOTS)}}, ['slot']), guided_tuning.select),
+    Tool('guided_tuning_commit', WRITE, 'Save the candidate of the guided room-tuning session as a profile on this '
+         'server and end the session. A profile name that exists is refused.' + TUNING_NOTE,
+         obj({'profile_name': TUNING_PROFILE}), guided_tuning.commit),
+    Tool('guided_tuning_rollback', WRITE, 'End the guided room-tuning session with its baseline selected; nothing is saved '
+         'as a profile.' + TUNING_NOTE, obj(), guided_tuning.rollback),
+    Tool('guided_tuning_cancel', WRITE, 'Cancel the guided room-tuning session in any phase, with its baseline '
+         'selected.' + TUNING_NOTE, obj(), guided_tuning.cancel),
+    # 11 Delegation -------------------------------------------------------------------
     Tool(ASK.name, DELEGATE, ASK.full_description, ASK.input_schema, agent_ask),
 ]
 BY_NAME = {tool.name: tool for tool in TOOLS}
@@ -590,6 +644,8 @@ def call(ctx, name, arguments):
     if not enabled(ctx.config, tool):
         LOG.info('refused disabled tool %s', name)
         raise OpsError('write_disabled', f'{name} is {gate_message(tool)}', tool=name, access=tool.access)
+    if name in scenes.WORKER_ONLY:  # like the switches: a tool this mode does not have is refused before its arguments
+        scenes.require_worker(ctx, name)
     validate(tool.schema, args)
     try:
         result = tool.handler(ctx, args)

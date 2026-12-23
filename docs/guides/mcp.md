@@ -248,7 +248,7 @@ Use these. The list, the descriptions and the schemas come from the registry.
 | Group | Tools |
 |---|---|
 | playback | `playback_status`, `playback_play`, `playback_pause`, `playback_stop`, `playback_next`, `playback_previous`, `playback_queue_get`, `playback_queue_add`, `playback_queue_clear`, `playback_search`, `playback_browse`, `playback_source_switch`, `playback_players_list`, `playback_group_set`, `playback_sleep_timer_set`, `playback_sleep_timer_get` |
-| live_audio | `audio_volume_get`, `audio_volume_set`, `audio_mute_set`, `audio_sub_trim_set`, `audio_speaker_align_set`, `audio_crossover_set`, `audio_layout_apply`, `audio_biamp_crossover_set`, `audio_preset_list`, `audio_preset_apply`, `audio_ab_compare`, `dsp_status`, `dsp_eq_set`, `dsp_filters_apply`, `dsp_revert`, `dsp_snapshot_save`, `dsp_snapshot_list`, `dsp_snapshot_restore`, `dsp_snapshot_delete` |
+| live_audio | `audio_volume_get`, `audio_volume_set`, `audio_mute_set`, `audio_sub_trim_set`, `audio_speaker_align_set`, `audio_crossover_set`, `audio_layout_apply`, `audio_biamp_crossover_set`, `audio_preset_list`, `audio_preset_apply`, `audio_ab_compare`, `dsp_status`, `dsp_eq_set`, `dsp_filters_apply`, `dsp_revert`, `dsp_snapshot_save`, `dsp_snapshot_list`, `dsp_snapshot_restore`, `dsp_snapshot_delete`, `scene_list`, `scene_preview`, `scene_save`, `scene_delete`, `scene_apply`, `scene_revert` |
 | rooms | `room_list`, `room_get`, `room_create`, `room_update`, `room_archive`, `room_annotate`, `room_confirm`, `listening_profile_list`, `listening_profile_get`, `listening_profile_create`, `listening_profile_update`, `listening_profile_guide`, `listening_profile_activate` |
 | measurement | `measurement_status`, `measurement_start`, `speaker_identify`, `measurement_abort`, `measurement_read`, `measurement_import`, `calibration_status`, `calibration_start`, `calibration_apply`, `room_correction_propose`, `room_correction_apply` |
 | system | `system_status`, `system_capabilities`, `hardware_inspect`, `pipewire_status`, `alsa_status`, `health_check`, `activity_list`, `logs_read`, `recovery_status`, `recovery_run`, `setup_status`, `setup_configure`, `spotify_setup_status`, `ma_enrollment_status`, `diagnostics_analyze`, `diagnostics_remediate` |
@@ -261,7 +261,7 @@ server has both tools too ([details](#diagnostics-and-discovery)). Every answer 
 `dsp_revert` undoes the last DSP change. A DSP change stops playback and takes effect at the
 next Play.
 
-Tools for the speaker layout, EQ, presets, alignment, snapshots, other rooms, the sleep timer and the activity log. None of
+Tools for the speaker layout, EQ, presets, alignment, snapshots, listening scenes, other rooms, the sleep timer and the activity log. None of
 them starts playback; only `speaker_identify` makes a sound of its own:
 
 | Tool | Key arguments | What it does | Changes |
@@ -279,6 +279,12 @@ them starts playback; only `speaker_identify` makes a sound of its own:
 | `dsp_snapshot_list` | none | Lists the snapshots, which one matches the active configuration, and which fit the present speaker setup | Nothing |
 | `dsp_snapshot_restore` | `id` | Makes a snapshot active again. Refused if it would change the layout, outputs, polarity or a bi-amp tweeter high-pass | DSP |
 | `dsp_snapshot_delete` | `id` | Deletes one snapshot for good | The snapshot file |
+| `scene_list` | none | Lists the built-in and custom listening scenes, the active one, and whether `scene_revert` can go back | Nothing |
+| `scene_preview` | `id` | Shows what `scene_apply` would change, limit or refuse | Nothing |
+| `scene_save` | `id`, `name`; optional `description`, `filters` (`mains` and `sub`, cut-only as for `dsp_eq_set`), `sub_trim_db` (−12 to 0), `max_volume_pct` (1 to 100), `duration_minutes` (1 to 240) | Creates a custom scene or replaces it as a whole. The id of a built-in scene is refused | The scene file |
+| `scene_delete` | `id` | Deletes a custom scene for good | The scene file |
+| `scene_apply` | `id` | Replaces the correction EQ, sets the subwoofer trim and lowers a volume above the ceiling of the scene. Never raises the volume or your own trim | DSP, and the volume if it is above the ceiling. Undo with `scene_revert` |
+| `scene_revert` | none | Returns to the configuration from before the last `scene_apply`, once. Does not raise the volume again | DSP |
 | `playback_players_list` | none | Lists up to 50 Music Assistant players with state, volume and group, the garage player first | Nothing |
 | `playback_group_set` | `member_player_ids`: up to 8 ids | Joins other players to the garage player, which always leads. An empty list takes them all out | The Music Assistant group: while the garage plays, the joined rooms play too, at their own volume |
 | `playback_sleep_timer_set` | `minutes`: 0 to 240, whole | Stops playback after that time. 0 cancels. A dashboard restart drops the timer | The timer. It cannot extend the 4-hour cap |
@@ -441,7 +447,7 @@ server-side with `write_disabled` before its arguments are parsed.
 |---|---|---|
 | `[read-only]` | Always | Reads state. No changes |
 | `[local state only]` | Always | Writes only under `state_dir` |
-| `[WRITE]` | `allow_write` | Restart the owner unit, pause or stop players, apply or revert a correction, DSP changes within limits, save or delete DSP snapshots, download a calibration file |
+| `[WRITE]` | `allow_write` | Restart the owner unit, pause or stop players, apply or revert a correction, DSP changes within limits, save or delete DSP snapshots, save, delete, apply or revert listening scenes, guided room tuning, download a calibration file |
 | `[PLAYBACK]` | `allow_write` **and** `allow_playback` | Start or resume playback, player volume, mute and grouping |
 | `[MEASURE]` | `allow_write` **and** `allow_measure` | Play measurement signals and speaker-identify tones |
 | `[DELEGATE]` | All three, and not `require_approval`; needs `worker.url` | Hand a request to the on-platform agent, which can do all of the above |
@@ -471,7 +477,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (34)**
+**Read-only (37)**
 
 | Area | Tools |
 |---|---|
@@ -479,16 +485,17 @@ Do not run it as root.
 | Diagnostics and discovery | `diagnostics_analyze`, `system_capabilities` |
 | Music Assistant | `check_music_assistant`, `ma_list_players`, `ma_get_queue`, `ma_search` |
 | CamillaDSP | `dsp_get_config`, `dsp_get_filters`, `dsp_get_levels`, `dsp_list_backups` |
-| Snapshots and presets | `dsp_snapshot_list`, `dsp_preset_list` |
+| Snapshots, presets and scenes | `dsp_snapshot_list`, `dsp_preset_list`, `scene_list`, `scene_preview` |
+| Guided room tuning | `guided_tuning_status` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
 
-**All other tiers (43)**
+**All other tiers (53)**
 
 | Tier | Needs | Tools |
 |---|---|---|
 | Local state only (11) | Nothing | `room_import_measurement`, `room_propose_peq`, `room_propose_alignment`, `room_profile_update`, `measure_import_calibration`, `measure_average`, `measure_session_start`, `measure_session_confirm_placement`, `measure_session_advance`, `measure_session_finish`, `measure_session_cancel` |
-| Write (20) | `allow_write` | `recover_audio_stack`, `diagnostics_remediate`, `ma_stop_playback`, `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_set_crossover`, `dsp_snapshot_save`, `dsp_snapshot_restore`, `dsp_snapshot_delete`, `dsp_preset_apply`, `dsp_ab_compare`, `dsp_restore_backup`, `room_apply_correction`, `room_confirm_correction`, `room_revert_correction`, `measure_calibration_fetch` |
+| Write (30) | `allow_write` | `recover_audio_stack`, `diagnostics_remediate`, `ma_stop_playback`, `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_set_crossover`, `dsp_snapshot_save`, `dsp_snapshot_restore`, `dsp_snapshot_delete`, `dsp_preset_apply`, `dsp_ab_compare`, `dsp_restore_backup`, `room_apply_correction`, `room_confirm_correction`, `room_revert_correction`, `measure_calibration_fetch`, `scene_save`, `scene_delete`, `scene_apply`, `scene_revert`, `guided_tuning_start`, `guided_tuning_next`, `guided_tuning_ab`, `guided_tuning_commit`, `guided_tuning_rollback`, `guided_tuning_cancel` |
 | Playback (6) | `allow_write` and `allow_playback` | `ma_play_media`, `ma_player_command`, `ma_set_volume`, `ma_set_mute`, `ma_group_players`, `ma_ungroup_player` |
 | Measure (4) | `allow_write` and `allow_measure` | `measure_noise_check`, `measure_level_check`, `measure_sweep`, `dsp_identify_speaker` |
 | Agent (1) | All three switches, not `require_approval`, and `worker.url` | `agent_ask` |
@@ -520,6 +527,8 @@ Which DSP tools apply depends on the mode:
 | Apply a correction | `room_apply_correction` | `room_apply_correction` |
 | Change EQ, delay or level | `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain` | The same three tools, on CamillaDSP's websocket |
 | Crossover, snapshots, presets, A/B, speaker identify | The nine tools under [DSP tools in worker mode](#dsp-tools-in-worker-mode) | Refused (`worker_not_configured`) |
+| Listening scenes | All six [scene tools](#listening-scenes) | `scene_list`, `scene_save` and `scene_delete`; the other three are refused (`worker_not_configured`) |
+| Guided room tuning | The seven [guided tools](#guided-room-tuning), offline | The same |
 | Keep (only with `require_approval`; otherwise a change just stays) | `room_confirm_correction` | `dsp_confirm_change` |
 | Undo | `room_revert_correction` | `dsp_restore_backup` |
 | Refused in this mode | `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_restore_backup` (`not_available_worker_mode`) | `room_confirm_correction`, `room_revert_correction` |
@@ -565,8 +574,48 @@ owner policy on the device, can only tighten them. A value outside a limit is re
 With `require_approval`, a DSP change first returns `awaiting_human_approval` with the command
 for the human; call the tool again with the same arguments after they ran it. The change is then
 a trial: `room_confirm_correction` keeps it, otherwise the worker reverts it. Every A/B switch
-needs its own approval. `dsp_snapshot_restore` and `dsp_identify_speaker` have no reviewed form
-and are refused with `not_available_with_approval`.
+needs its own approval. `dsp_snapshot_restore`, `dsp_identify_speaker`, `scene_apply` and
+`scene_revert` have no reviewed form and are refused with `not_available_with_approval`.
+
+#### Listening scenes
+
+A scene is a named, cut-only setting: correction EQ, subwoofer trim, volume ceiling and duration. The
+arguments are those of the [Garage Audio MCP tools](#tools) with the same names.
+
+| Tools | Needs | Worker mode | Legacy mode |
+|---|---|---|---|
+| `scene_list` | Nothing | Scenes kept by the dashboard, the active one, and whether a revert is possible | Built-in scenes and those saved on this server. None can be active. Creates no file |
+| `scene_save`, `scene_delete` | `allow_write` | Change the dashboard's scenes. No sound changes | Change this server's own scenes in `state_dir`. No sound changes |
+| `scene_preview` | Nothing | Dry run of `scene_apply` | Refused |
+| `scene_apply`, `scene_revert` | `allow_write`, and not `require_approval` | Applied at once by the dashboard. A configuration change stops playback and takes effect at the next Play | Refused |
+
+Legacy mode refuses three of them because a scene is planned on a device worker configuration. A native
+CamillaDSP configuration is not one, and translating it would mean guessing at its crossover and limiter.
+The two modes keep separate scenes; nothing is copied when you switch.
+
+No scene can boost, raise the volume, change the limiter or start playback, and its duration stays within the
+4-hour play cap. As with presets, the fixed device limits apply to a scene, not the operator's tighter `limits`. If the
+reply to a change is lost, the error says `outcome: unknown`: read `scene_list` and `dsp_get_config` before
+trying again.
+
+#### Guided room tuning
+
+These tools run the [guided room-tuning workflow](../guided-room-tuning.md), the same in both modes. They
+are **offline**: they play nothing, contact nothing and do not change the live sound. The session and its
+profiles are in `guided-tuning` below `state_dir`, apart from the sessions of `garage-audio tune`.
+
+| Tools | Needs | Key arguments | Effect |
+|---|---|---|---|
+| `guided_tuning_start` | `allow_write` | All optional: `target_curve` (`low_hz`, `high_hz`, `tilt_db`), `profile_name`, the levels `measurement_level_dbfs, identify_level_dbfs`, and `baseline`, a worker configuration | Records the baseline and opens the session. Without `baseline` it is a neutral stereo stand-in, not your configuration |
+| `guided_tuning_status` | Nothing | none | Shows the phase, findings, candidate, active slot and next step. Writes nothing |
+| `guided_tuning_next` | `allow_write` | `input` with `measurement` (required in the measuring phase), `analysis` or `candidate` | Runs the current step and moves on. A refused step leaves the session where it was |
+| `guided_tuning_ab` | `allow_write` | `slot`: `baseline` or `candidate` | Selects a slot in the session |
+| `guided_tuning_commit` | `allow_write` | optional `profile_name` | Saves the candidate as a profile and ends the session |
+| `guided_tuning_rollback`, `guided_tuning_cancel` | `allow_write` | none | End the session with the baseline selected. Rollback and cancel save no profile |
+
+A measurement level above −12 dBFS, an identify level above −20 dBFS, a boost, a tweeter high-pass below
+the floor, or a candidate without the limiter is refused, and nothing is recorded. The Garage Audio MCP
+server and the on-platform agent do not have these tools.
 
 Things worth knowing before you rely on a tool:
 
