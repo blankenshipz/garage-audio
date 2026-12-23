@@ -401,6 +401,30 @@ class ConfigurationTests(Case):
         self.write(POLICY, device_policy(outputs=[1, 2]))
         self.assertStatus('device-policy', 'fail')
 
+    def bound_policy(self, binding):
+        identity = {key: value for key, value in device_policy()['identity'].items() if key != 'serial'}
+        return device_policy(version=2, identity={**identity, 'binding': binding})
+
+    def test_version_2_binding_identities(self):
+        for binding in ({'kind': 'serial', 'value': 'SYNTHETIC0002'}, {'kind': 'usb-port', 'path': '1-2'}):
+            with self.subTest(kind=binding['kind']):
+                self.write(POLICY, self.bound_policy(binding))
+                self.assertStatus('device-policy', 'pass')
+
+    def test_bound_serial_is_never_printed(self):
+        # The card name is the only place this serial can leak from: its own USB serial differs.
+        self.add_card(name='SYNTHETIC0002', usb_id='1234:5678')
+        self.assertIn('SYNTHETIC0002', self.cli('doctor', '--json')[1])
+        self.write(POLICY, self.bound_policy({'kind': 'serial', 'value': 'SYNTHETIC0002'}))
+        self.assertNotIn('SYNTHETIC0002', self.cli('doctor', '--json')[1])
+
+    def test_port_paths_and_short_serials_are_not_masked(self):
+        for binding, value in (({'kind': 'usb-port', 'path': '1-2'}, '1-2'), ({'kind': 'serial', 'value': 'A12'}, 'A12')):
+            with self.subTest(kind=binding['kind']):
+                self.write(POLICY, self.bound_policy(binding))
+                self.assertStatus('device-policy', 'pass')
+                self.assertEqual(self.host.redact(f'outputs {value} of 4'), f'outputs {value} of 4')
+
     def test_disk_space(self):
         self.install()
         self.assertStatus('disk-space', 'pass')
@@ -428,6 +452,14 @@ class ServiceTests(Case):
         for url in (f'http://user:{SECRET}@{ADDRESS}', 'nonsense', 'http://[', 'http://host:99999'):
             self.host.environ['MA_URL'] = url
             self.assertStatus('music-assistant', 'fail')
+
+    def test_music_assistant_from_the_ops_configuration(self):
+        self.host.environ['GARAGE_OPS_MCP_PORT'] = '8766'
+        self.assertIn('the ops MCP configuration', self.assertStatus('music-assistant', 'pass')['summary'])
+        self.host.http = TimeoutError()
+        for phase, status in (('installed', 'warn'), ('running', 'fail')):
+            item = self.assertStatus('music-assistant', status, phase=phase)
+            self.assertIn('not reachable', item['summary'])  # and not "this check could not finish"
 
     def test_mcp_endpoint(self):
         self.host.environ['GARAGE_OPS_MCP_CONFIG'] = str(ROOT / 'config/ops-mcp.example.json')

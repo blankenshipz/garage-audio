@@ -425,6 +425,14 @@ def check_boot_config(host, options):
     return result('boot-config', PASS, f'valid, carrier_image pinned by {form}{note}', docs=docs, state=state)
 
 
+def _hide_serial(host, policy):
+    """Keep the serial a validated policy names out of all output. A USB port path is not private,
+    and masking a value that short would damage unrelated text."""
+    kind, value = host_config.identity_binding(policy['identity'])
+    if kind == 'serial' and len(value) >= 4:
+        host.sensitive.add(value)
+
+
 def check_device_policy(host, options):
     name = audio_device.HOST_POLICY
     try:
@@ -444,7 +452,7 @@ def check_device_policy(host, options):
         return result('device-policy', FAIL, 'the device policy is invalid', describe(error),
                       'Compare it with config/audio-device-policy.example.json, or repeat the device bootstrap '
                       '(step 5 of the install guide).')
-    host.sensitive.add(policy['identity']['serial'])
+    _hide_serial(host, policy)
     if _ownership_problem(host, info, 0o022):
         return result('device-policy', FAIL, 'valid contents, wrong owner or mode',
                       'The service refuses a policy that anyone but root can change.',
@@ -482,7 +490,7 @@ def check_music_assistant(host, options):
         except Exception:  # noqa: BLE001 - mcp-endpoint reports the ops configuration itself
             ops = None
         if ops is not None:
-            url, source = ops.music_assistant['url'], 'the ops MCP configuration'
+            url, source = ops.ma_url, 'the ops MCP configuration'
     if not url:
         return result(identifier, SKIP, 'not configured here', 'No MA_URL and no ops MCP configuration in this environment.',
                       'To check it: MA_URL=http://<address>:8095 garage-audio doctor', docs)
