@@ -25,6 +25,7 @@ from . import measurement_artifacts as artifacts
 MAX_JOBS = 24
 MAX_JOB_BYTES = 262144
 MAX_FILES_BYTES = 32*1024*1024
+RECORD_KEYS = {'id','state','session_id','epoch','manifest','history'}
 TERMINAL = {'completed','failed','cancelled','revoked','expired','invalidated'}
 # Expected ways hardware admission/preparation can fail: always a refusal, never a crash.
 ADMISSION_FAILURES = (OSError,ValueError,KeyError,TypeError,LookupError,RecursionError,subprocess.SubprocessError,
@@ -32,6 +33,7 @@ ADMISSION_FAILURES = (OSError,ValueError,KeyError,TypeError,LookupError,Recursio
 
 def canonical(value): return json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
 def digest(value): return hashlib.sha256(canonical(value)).hexdigest()
+def not_json(token): raise ValueError('not a JSON value: '+token)  # Python accepts NaN and Infinity; JSON does not.
 
 class JobFailure(Exception):
     def __init__(self,code,message,requirements=()):
@@ -70,12 +72,28 @@ class Jobs:
         path = self.directory(identifier)/'job.json'
         if path.is_symlink() or not path.is_file(): raise JobFailure('not_found','Job not found')
         if path.stat().st_size > MAX_JOB_BYTES: raise JobFailure('storage_limit','Job record exceeds bounded limit')
-        return json.loads(path.read_text())
+        raw = path.read_bytes()
+        try: job = json.loads(raw.decode('utf-8'),parse_constant=not_json)
+        except (ValueError,RecursionError): job = None
+        if not isinstance(job,dict) or not RECORD_KEYS <= job.keys() or job['id'] != identifier or not isinstance(job['history'],list):
+            raise JobFailure('storage_invalid','Job record unreadable',['Operator must inspect or archive the job directory; nothing was deleted'])
+        return job
+
+    def _paths(self): return sorted(self.root.glob('*/job.json'))
 
     def _records(self):
-        paths = sorted(self.root.glob('*/job.json'))
+        paths = self._paths()
         if len(paths) > MAX_JOBS: raise JobFailure('storage_limit','Job history limit exceeded',['Operator archive required'])
-        return [self._read(p.parent.name) for p in paths]
+        jobs = []
+        for path in paths:
+            try: jobs.append(self._read(path.parent.name))
+            except JobFailure as error:
+                if error.code != 'storage_invalid': raise  # An unreadable record is left out here but keeps its slot.
+        return jobs
+
+    def _full(self):
+        self._records()  # Same refusals as every other enumeration.
+        return len(self._paths()) >= MAX_JOBS  # Counts unreadable records too; none is ever evicted.
 
     def _save(self, job):
         data = canonical(job)
@@ -146,7 +164,7 @@ class Jobs:
         if adapter == 'hardware': return self.request_hardware(session_id, position, channel)
         if adapter != 'file-null': raise JobFailure('adapter_invalid','Unknown measurement adapter')
         with self.transaction():
-            if len(self._records()) >= MAX_JOBS: raise JobFailure('storage_limit','Job limit reached',['Operator archive required'])
+            if self._full(): raise JobFailure('storage_limit','Job limit reached',['Operator archive required'])
             session = self.app.read('sessions',session_id)
             plan = session.get('plan',{})
             if session.get('state') == 'cancelled' or position not in plan.get('positions',[]) or channel not in plan.get('channels',[]):
@@ -186,7 +204,7 @@ class Jobs:
     def request_hardware(self, session_id, position, channel):
         # Readiness/preparation never opens devices and cannot authorize execution.
         with self.transaction():
-            if len(self._records()) >= MAX_JOBS: raise JobFailure('storage_limit','Job history full')
+            if self._full(): raise JobFailure('storage_limit','Job history full')
             session = self.app.read('sessions',session_id); plan = session.get('plan',{})
             if session.get('state') == 'cancelled' or plan.get('target') != 'server-umik-umc' or position not in plan.get('positions',[]) or channel not in plan.get('channels',[]):
                 raise JobFailure('plan_required','Active server measurement plan required')
@@ -412,13 +430,13 @@ class Jobs:
             try:
                 artifacts.write(self.directory(identifier),'parent-reap.json',canonical({'guardian_pid':child.pid,'guardian_exit_status':code,
                     'owned_pgid':child.pid,'reaped_descendants':reaped,'owned_group_children_reaped':True}))
-            except (OSError,ValueError): pass
+            except (OSError,ValueError,JobFailure): pass
             try:
                 with self.transaction():
                     job = self._read(identifier)
                     job['owned_child_exit_verified'] = True
                     if job['state'] not in TERMINAL: self._transition(job,'failed','guardian control lost; owned descendants reaped')
-            except (OSError,ValueError): pass
+            except (OSError,ValueError,JobFailure): pass
         finally:
             stop_and_reap()  # No journal failure may bypass authoritative reap.
             lease.close(); self.children.pop(identifier,None)

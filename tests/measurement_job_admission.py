@@ -1,10 +1,11 @@
-"""Hardware admission failures are refusals, never crashes. Stand-ins only: no device, no sound.
+"""Admission failures and unreadable records are refusals, never crashes. Stand-ins only: no device, no sound.
 
 Standard library only. Drives the real Jobs store with a small stand-in app and verifier.
 """
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -13,10 +14,12 @@ import unittest
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from garage_audio import measurement_hardware
-from garage_audio.measurement_jobs import JobFailure, Jobs, digest
+from garage_audio.human_authority import HumanIdentity
+from garage_audio.measurement_jobs import MAX_JOB_BYTES, MAX_JOBS, JobFailure, Jobs, digest
 
 SESSION = 'a'*32
 JOB = 'b'*32
+DAMAGED = 'e'*32
 FAILURES = (
     subprocess.TimeoutExpired(['stand-in'], 1),
     subprocess.CalledProcessError(1, ['stand-in']),
@@ -45,7 +48,39 @@ class StandInApp:
         return self.session
 
 
-class AdmissionTests(unittest.TestCase):
+def record(identifier, state='awaiting_human', **changes):
+    """The smallest record the store reads, with a grant so that clearing it can be seen."""
+    now = time.time()
+    return {'id': identifier, 'session_id': SESSION, 'epoch': 'stand-in-earlier-epoch', 'state': state,
+            'manifest': {'version': 2, 'adapter': 'file-null'}, 'manifest_sha256': 'd'*64, 'updated_at': now,
+            'approval': {'approved': False}, '_grant': {'stand-in': True},
+            'history': [{'state': state, 'at': now, 'reason': 'stand-in'}], **changes}
+
+
+def encoded(value): return json.dumps(value).encode()
+
+
+def without(key):
+    value = record(DAMAGED); del value[key]
+    return encoded(value)
+
+
+UNREADABLE = {
+    'empty': b'',
+    'invalid JSON': encoded(record(DAMAGED))[:-20],
+    'NaN is not JSON': encoded(record(DAMAGED, updated_at=float('nan'))),
+    'invalid UTF-8': encoded(record(DAMAGED, note='x')).replace(b'"x"', b'"\xff"'),
+    'UTF-16': json.dumps(record(DAMAGED)).encode('utf-16'),
+    'deep nesting': b'['*(MAX_JOB_BYTES//2),
+    'list': encoded([record(DAMAGED)]),
+    'null': b'null',
+    **{'no '+key: without(key) for key in ('id', 'state', 'session_id', 'epoch', 'manifest', 'history')},
+    'id differs from directory': encoded(record(JOB)),
+    'history is not a list': encoded(record(DAMAGED, history={})),
+}
+
+
+class StoreCase(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR'))
         self.addCleanup(temporary.cleanup)
@@ -60,6 +95,27 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual([p for p in self.jobs.root.iterdir() if p.is_dir()], [])
         self.assertEqual(list(self.jobs.root.rglob('job.json')), [])
 
+    def write(self, identifier, data):
+        directory = self.jobs.root/identifier; directory.mkdir(mode=0o700, exist_ok=True)
+        path = directory/'job.json'; path.write_bytes(data); path.chmod(0o600)
+        return path
+
+    def identity(self):
+        now = time.time()
+        return HumanIdentity('operator', 'stand-in', 1, 'c'*64, 'stand-in', now, now+300, time.monotonic())
+
+    def snapshot(self):
+        """Every entry below the store with its bytes, except the lock file."""
+        return {str(p.relative_to(self.jobs.root)): p.read_bytes() if p.is_file() else None
+                for p in self.jobs.root.rglob('*') if p.name != 'jobs.lock'}
+
+    def assert_refused(self, code, call, *arguments):
+        with self.assertRaises(JobFailure) as raised: call(*arguments)
+        self.assertEqual(raised.exception.code, code)
+        return raised.exception
+
+
+class AdmissionTests(StoreCase):
     def write_approved_job(self):
         """A record that is current in every respect checked before hardware admission."""
         now = time.time()
@@ -72,9 +128,7 @@ class AdmissionTests(unittest.TestCase):
                '_grant': {'identity': identity, 'manifest_sha256': digest(manifest), 'expires_at': now+60,
                           'expires_monotonic': time.monotonic()+60, 'consumed': False},
                'history': [{'state': 'approved', 'at': now, 'reason': 'stand-in'}]}
-        directory = self.jobs.root/JOB; directory.mkdir(mode=0o700, exist_ok=True)
-        path = directory/'job.json'; path.write_text(json.dumps(job)); path.chmod(0o600)
-        return path
+        return self.write(JOB, encoded(job))
 
     def test_failed_preparation_is_refused_and_leaves_nothing(self):
         requirements = measurement_hardware.readiness()['requirements']
@@ -109,6 +163,50 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 'plan_required')
         prepare.assert_not_called()
         self.assert_no_job()
+
+
+class UnreadableRecordTests(StoreCase):
+    def test_unreadable_record_is_reported_kept_and_does_not_block_the_store(self):
+        for name, data in UNREADABLE.items():
+            with self.subTest(name):
+                readable = self.write(JOB, encoded(record(JOB)))
+                damaged = self.write(DAMAGED, data)
+                jobs = Jobs(self.app, StandInVerifier())
+                stored = json.loads(readable.read_text())
+                self.assertEqual(stored['state'], 'invalidated')
+                self.assertIsNone(stored['_grant'])
+                for call, arguments in ((jobs.get, ()), (jobs.approve, ('d'*64, self.identity())),
+                                        (jobs.execute, ()), (jobs.cancel, ())):
+                    error = self.assert_refused('storage_invalid', call, DAMAGED, *arguments)
+                    self.assertEqual(error.message, 'Job record unreadable')
+                    self.assertEqual(len(error.requirements), 1)
+                self.assertIn(DAMAGED, jobs.revoked)  # cancel withdraws authority before it reads.
+                self.assertEqual([job['id'] for job in jobs.list()], [JOB])
+                self.assertEqual(damaged.read_bytes(), data)
+                self.assertEqual([p.name for p in damaged.parent.iterdir()], ['job.json'])
+
+    def test_unreadable_record_keeps_its_slot(self):
+        for index in range(MAX_JOBS-1):
+            self.write(f'{index:032x}', encoded(record(f'{index:032x}', 'completed')))
+        self.write(DAMAGED, b'{')
+        before = self.snapshot()
+        for adapter in ('file-null', 'hardware'):
+            with self.subTest(adapter):
+                self.assert_refused('storage_limit', self.jobs.request, SESSION, 'seat', 'left', adapter)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_record_damaged_while_running_still_stops_the_child(self):
+        damaged = self.write(DAMAGED, b'{')
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(child.wait); self.addCleanup(child.kill)
+        self.jobs.children[DAMAGED] = child
+        lease = (self.jobs.root/'execution.lock').open('a'); self.addCleanup(lease.close)
+        self.jobs._monitor(DAMAGED, child, lease, time.monotonic()+30)  # Raises nothing.
+        self.assertEqual(child.returncode, -signal.SIGKILL)
+        self.assertTrue(lease.closed)
+        self.assertEqual(self.jobs.children, {})
+        self.assertEqual(damaged.read_bytes(), b'{')
 
 
 if __name__ == '__main__':
