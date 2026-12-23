@@ -45,6 +45,7 @@ WRITE_CALLS = {
     'room_revert_correction': {'proposal_id': 'a' * 64},
     'room_apply_correction': {'proposal_id': ID},
     'measure_calibration_fetch': {'model': 'UMIK-1', 'serial': '000-0000'},
+    'diagnostics_remediate': {},
 }
 
 

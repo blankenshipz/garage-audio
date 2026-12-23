@@ -251,10 +251,12 @@ Use these. The list, the descriptions and the schemas come from the registry.
 | live_audio | `audio_volume_get`, `audio_volume_set`, `audio_mute_set`, `audio_sub_trim_set`, `audio_speaker_align_set`, `audio_crossover_set`, `audio_layout_apply`, `audio_biamp_crossover_set`, `audio_preset_list`, `audio_preset_apply`, `audio_ab_compare`, `dsp_status`, `dsp_eq_set`, `dsp_filters_apply`, `dsp_revert`, `dsp_snapshot_save`, `dsp_snapshot_list`, `dsp_snapshot_restore`, `dsp_snapshot_delete` |
 | rooms | `room_list`, `room_get`, `room_create`, `room_update`, `room_archive`, `room_annotate`, `room_confirm`, `listening_profile_list`, `listening_profile_get`, `listening_profile_create`, `listening_profile_update`, `listening_profile_guide`, `listening_profile_activate` |
 | measurement | `measurement_status`, `measurement_start`, `speaker_identify`, `measurement_abort`, `measurement_read`, `measurement_import`, `calibration_status`, `calibration_start`, `calibration_apply`, `room_correction_propose`, `room_correction_apply` |
-| system | `system_status`, `system_capabilities`, `hardware_inspect`, `pipewire_status`, `alsa_status`, `health_check`, `activity_list`, `logs_read`, `recovery_status`, `recovery_run`, `setup_status`, `setup_configure`, `spotify_setup_status`, `ma_enrollment_status` |
+| system | `system_status`, `system_capabilities`, `hardware_inspect`, `pipewire_status`, `alsa_status`, `health_check`, `activity_list`, `logs_read`, `recovery_status`, `recovery_run`, `setup_status`, `setup_configure`, `spotify_setup_status`, `ma_enrollment_status`, `diagnostics_analyze`, `diagnostics_remediate` |
 | agent | `agent_ask` |
 
-Start with `system_status` or `health_check`. Every answer is
+Start with `system_status` or `health_check`. For "no sound", call `diagnostics_analyze`: it names the
+failing layer and what to do. `diagnostics_remediate` applies only the known-safe fixes. The Ops MCP
+server has both tools too ([details](#diagnostics-and-discovery)). Every answer is
 `{"ok", "result", "error"}`; a failed call also sets the MCP `isError` flag.
 `dsp_revert` undoes the last DSP change. A DSP change stops playback and takes effect at the
 next Play.
@@ -469,27 +471,47 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (32)**
+**Read-only (34)**
 
 | Area | Tools |
 |---|---|
 | Health and supervisor | `get_status`, `diagnose`, `get_supervisor_state`, `get_heartbeat`, `get_containers`, `get_recent_logs`, `plan_recovery`, `get_ops_config` |
+| Diagnostics and discovery | `diagnostics_analyze`, `system_capabilities` |
 | Music Assistant | `check_music_assistant`, `ma_list_players`, `ma_get_queue`, `ma_search` |
 | CamillaDSP | `dsp_get_config`, `dsp_get_filters`, `dsp_get_levels`, `dsp_list_backups` |
 | Snapshots and presets | `dsp_snapshot_list`, `dsp_preset_list` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
 
-**All other tiers (42)**
+**All other tiers (43)**
 
 | Tier | Needs | Tools |
 |---|---|---|
 | Local state only (11) | Nothing | `room_import_measurement`, `room_propose_peq`, `room_propose_alignment`, `room_profile_update`, `measure_import_calibration`, `measure_average`, `measure_session_start`, `measure_session_confirm_placement`, `measure_session_advance`, `measure_session_finish`, `measure_session_cancel` |
-| Write (19) | `allow_write` | `recover_audio_stack`, `ma_stop_playback`, `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_set_crossover`, `dsp_snapshot_save`, `dsp_snapshot_restore`, `dsp_snapshot_delete`, `dsp_preset_apply`, `dsp_ab_compare`, `dsp_restore_backup`, `room_apply_correction`, `room_confirm_correction`, `room_revert_correction`, `measure_calibration_fetch` |
+| Write (20) | `allow_write` | `recover_audio_stack`, `diagnostics_remediate`, `ma_stop_playback`, `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_set_crossover`, `dsp_snapshot_save`, `dsp_snapshot_restore`, `dsp_snapshot_delete`, `dsp_preset_apply`, `dsp_ab_compare`, `dsp_restore_backup`, `room_apply_correction`, `room_confirm_correction`, `room_revert_correction`, `measure_calibration_fetch` |
 | Playback (6) | `allow_write` and `allow_playback` | `ma_play_media`, `ma_player_command`, `ma_set_volume`, `ma_set_mute`, `ma_group_players`, `ma_ungroup_player` |
 | Measure (4) | `allow_write` and `allow_measure` | `measure_noise_check`, `measure_level_check`, `measure_sweep`, `dsp_identify_speaker` |
 | Agent (1) | All three switches, not `require_approval`, and `worker.url` | `agent_ask` |
 | Stop (1) | Nothing | `measure_abort` |
+
+#### Diagnostics and discovery
+
+`system_capabilities` calls legacy mode `local`.
+
+| Tools | Key arguments | Worker mode | Legacy (local) mode |
+|---|---|---|---|
+| `diagnostics_analyze` | optional `include_logs` (default true) | The dashboard makes the diagnosis. If it does not answer, the report has only this server's own readings: `source` is `ops_server` and `dashboard_error` says why | Uses this server's readings: CamillaDSP, Music Assistant, recovery, its own measurement and the owner log |
+| `diagnostics_remediate` | optional `dry_run` (default false) | The dashboard applies the safe fixes. If it does not answer, the call fails with `worker_unavailable` and nothing is tried here | Can unmute the player, abort a measurement and request one recovery. Other fixes are listed in `actions_skipped` with the reason |
+| `system_capabilities` | optional `domain`: `playback`, `dsp`, `snapshots_presets`, `measurement`, `calibration`, `rooms`, `diagnostics`, `system` or `agent` | Lists every tool by domain with access, parameters, `enabled` and `available_in_current_mode`, plus the safety limits in force. Contacts nothing | The same |
+
+`diagnostics_remediate` never sets a volume, starts playback, edits EQ, or changes a limit, the
+protection or the play cap. It needs `allow_write`. Unmuting also needs `allow_playback`: without it,
+worker mode accepts only `dry_run`, and legacy mode skips that fix. In legacy mode the player is the only
+one in `music_assistant.players`, or the only one Music Assistant has; with several, mute and volume
+are not checked. In the replies, `tool` is the name on the Garage Audio MCP server and `ops_tool` the
+name here, or null if this server has none.
+
+#### Tools by mode
 
 Which DSP tools apply depends on the mode:
 

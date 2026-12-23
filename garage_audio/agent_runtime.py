@@ -725,7 +725,7 @@ LABELS = {
     'measurement_import': 'Imported a measurement', 'calibration_start': 'Started a calibration session',
     'calibration_apply': 'Applied room correction', 'room_correction_propose': 'Computed a room correction',
     'room_correction_apply': 'Applied room correction', 'recovery_run': 'Restarted the audio stack',
-    'setup_configure': 'Changed the setup names',
+    'setup_configure': 'Changed the setup names', 'diagnostics_remediate': 'Applied safe diagnostic fixes',
 }
 MAX_TARGET_CHARS, MAX_CHANGE_ERROR_CHARS = 80, 200
 
