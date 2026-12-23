@@ -37,6 +37,7 @@ BOUNDS = {
     'eq_q': EQ_LIMITS['q'],
     'eq_freq_hz': EQ_LIMITS['freq'],
     'measurement_dbfs': (MEASUREMENT_MIN_DBFS, MEASUREMENT_HARD_CAP_DBFS),
+    'sleep_minutes': (0, PLAY_CAP_SECONDS // 60),  # 0 cancels; a longer timer would never fire before the play cap
 }
 
 CATEGORIES = {
@@ -318,6 +319,22 @@ def _build():
         playback(PLAYBACK, 'playback_source_switch', 'Switch the player to another input source (id or name). An '
                  'unknown source is refused with the list of available ones.',
                  obj({'source': _text(200)}, ('source',)), safety=CAP_NOTE),
+        playback(READ, 'playback_players_list', 'Every Music Assistant player (room) with its id, name, availability, '
+                 'state, volume and group. is_garage_player marks the one that feeds the garage speakers.'),
+        playback(PLAYBACK, 'playback_group_set', 'Play in other rooms too: join these players (ids from '
+                 'playback_players_list) to the garage player, so they play what the garage plays. Rooms that are '
+                 'already in the group stay in it. An empty list takes every other room out. Does not start '
+                 'playback; read playback_players_list afterwards to see which rooms joined.',
+                 obj({'member_player_ids': {'type': 'array', 'maxItems': 8, 'uniqueItems': True,
+                                            'items': _text(128)}}, ('member_player_ids',)),
+                 safety=CAP_NOTE + ' Other rooms play at their own volume; set it per player in Music Assistant.'),
+        playback(SILENCE, 'playback_sleep_timer_set', 'Stop playback after this many whole minutes, as playback_stop '
+                 'does. 0 cancels the timer; a new value replaces it. The timer is kept in memory: a restart of the '
+                 'dashboard drops it.',
+                 obj({'minutes': _number('sleep_minutes', 'integer')}, ('minutes',)),
+                 safety=f"{_span('sleep_minutes', 'minutes')}. It can only stop playback sooner. {CAP_NOTE}"),
+        playback(READ, 'playback_sleep_timer_get', 'The sleep timer: whether it is running, the time left, and how '
+                 'the last one ended.'),
         # ---- live audio ----
         live(READ, 'audio_volume_get', 'Current listening volume (0-100) and mute state.'),
         live(CONTROL, 'audio_volume_set', 'Set the listening volume and read it back.',
@@ -487,6 +504,11 @@ def _build():
         system(READ, 'spotify_setup_status', 'State of the Spotify Connect setup.', None,
                OPERATION + 'setup.spotify.status'),
         system(READ, 'ma_enrollment_status', 'Whether Music Assistant is connected and what is missing.'),
+        system(READ, 'activity_list', 'What was changed through these tools, newest first: time, tool, whether it '
+               'worked, and its numbers and flags. Names, notes and media are never recorded. Reads and refused '
+               'arguments are not listed.',
+               obj({'limit': _range(1, 200, 'integer', description='Default 50.'),
+                    'since_seconds': _range(60, 604800, 'integer', description='Only the last so many seconds.')})),
         # ---- delegation ----
         _spec('agent', DELEGATE, 'agent_ask', 'Ask the on-platform Garage Audio agent to handle a request in plain '
               'words. Pass session_id to continue a conversation.',

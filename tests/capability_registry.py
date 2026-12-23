@@ -39,7 +39,8 @@ CUT = {'freq': 80, 'q': 2, 'gain': -4}
 REQUIRED = {
     'playback': '''playback_status playback_play playback_pause playback_stop playback_next playback_previous
         playback_queue_get playback_queue_add playback_queue_clear playback_search playback_browse
-        playback_source_switch''',
+        playback_source_switch playback_players_list playback_group_set playback_sleep_timer_set
+        playback_sleep_timer_get''',
     'live_audio': '''audio_volume_get audio_volume_set audio_mute_set audio_sub_trim_set audio_crossover_set
         audio_preset_apply audio_ab_compare dsp_status dsp_eq_set dsp_filters_apply dsp_revert audio_speaker_align_set
         dsp_snapshot_list dsp_snapshot_save dsp_snapshot_restore dsp_snapshot_delete''',
@@ -49,7 +50,8 @@ REQUIRED = {
     'measurement': '''measurement_status measurement_start measurement_read measurement_import calibration_status
         calibration_start calibration_apply room_correction_propose room_correction_apply''',
     'system': '''system_status system_capabilities hardware_inspect pipewire_status alsa_status health_check logs_read
-        recovery_status recovery_run setup_status setup_configure spotify_setup_status ma_enrollment_status''',
+        recovery_status recovery_run setup_status setup_configure spotify_setup_status ma_enrollment_status
+        activity_list''',
     'agent': 'agent_ask',
 }
 
@@ -147,6 +149,7 @@ class Registry(unittest.TestCase):
         self.assertEqual(BOUNDS['sub_trim_db'], (-12, 0))
         self.assertEqual((BOUNDS['speaker_trim_db'], BOUNDS['speaker_delay_ms']), ((-24, 0), (0, 20)))
         self.assertEqual(BOUNDS['measurement_dbfs'][1], -12)
+        self.assertEqual(BOUNDS['sleep_minutes'], (0, 240))
         self.assertEqual(BOUNDS['eq_freq_hz'], EQ_LIMITS['freq'])
         for spec in REGISTRY:  # no tool takes a play time, a limiter setting or an MA player
             self.assertFalse({'max_play', 'hours', 'deadline', 'limiter_db', 'player_id'} & set(spec.input_schema['properties']))
@@ -343,6 +346,7 @@ class Unconfigured(BridgeCase):
     MA_TOOLS = {'playback_play': {}, 'playback_next': {}, 'playback_previous': {}, 'playback_queue_get': {},
                 'playback_queue_add': {'uri': 'library://track/1'}, 'playback_queue_clear': {},
                 'playback_search': {'query': 'x'}, 'playback_browse': {}, 'playback_source_switch': {'source': 'x'},
+                'playback_players_list': {}, 'playback_group_set': {'member_player_ids': []},
                 'audio_volume_get': {}, 'audio_volume_set': {'level': 10}, 'audio_mute_set': {'muted': True}}
 
     def test_every_ma_tool_says_what_to_set_up(self):
