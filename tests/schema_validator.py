@@ -226,6 +226,24 @@ class NewKeywords(Case):
         for value in (3, 'a'):
             self.refuse(schema, value, 'must match exactly one of the allowed forms')
 
+    def test_one_of_does_not_count_a_stricter_refusal_as_no_match(self):
+        """JSON Schema matches each of these values twice, so oneOf must refuse them here as well."""
+        text = {'type': 'string'}
+        for strict, loose, value in (
+                ({'type': 'integer'}, {'type': 'number'}, 1.0),
+                ({'type': ['integer', 'null']}, {'type': 'number'}, 1.0),
+                ({'type': 'string', 'pattern': 'a'}, text, 'xa'),
+                ({'type': 'object', 'properties': {'a': {'type': 'integer'}}}, {'type': 'object'}, {'a': HUGE}),
+                ({'type': 'object', 'properties': {'a': {'type': 'number'}}}, {'type': 'object'}, {'a': float('inf')}),
+                ({'type': 'object', 'properties': {'a': text}}, {'type': 'object'}, {'a': '\x00'}),
+                ({'type': 'object', 'properties': {'a': text}}, {'type': 'object'}, {'a': '\ud800'})):
+            for nested_strict in (strict, *({name: [strict]} for name in ('anyOf', 'oneOf', 'allOf'))):
+                for branches in ([nested_strict, loose], [loose, nested_strict]):
+                    self.refuse({'oneOf': branches}, value, 'must match exactly one of the allowed forms')
+            self.accept({'anyOf': [strict, loose]}, value)
+        self.accept({'oneOf': [{'type': 'integer'}, {'type': 'number'}]}, 1.5)
+        self.accept({'oneOf': [{'type': 'string', 'pattern': 'a'}, text]}, 'x')
+
     def test_all_of(self):
         schema = {'allOf': [{'type': 'integer', 'minimum': 1}, {'type': 'integer', 'maximum': 5}]}
         self.accept(schema, 1, 5)

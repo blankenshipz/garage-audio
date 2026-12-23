@@ -195,6 +195,23 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   are unchanged. The older approval-gated operations are unchanged too.
 - Tested with fakes only; not run on real hardware.
 
+### Fixed: stricter checking of tool arguments
+
+- A huge integer (such as `10**400`) is now refused as `invalid_argument`; it used to crash the check.
+  Every integer outside ±2**53 is refused, because a JSON reader may round it. So is text with a lone
+  surrogate, which cannot be encoded as UTF-8.
+- `enum` and `uniqueItems` compare values as JSON does: `true` is not `1`, `1` equals `1.0`, and the
+  order of an object's keys does not matter.
+- Tool schemas may use `const`, `anyOf`, `oneOf`, `allOf`, `maxProperties`, `exclusiveMinimum`,
+  `exclusiveMaximum`, `null` and a list of types. A schema with any other keyword now refuses every
+  value; the keyword used to be ignored.
+- The new `check_schema` finds a tool schema that could not be fully enforced. The tests run it on
+  every schema of the tool registry, the ops MCP tools and the agent operations.
+- CI compares the validator with the `jsonschema` package: a value accepted here must also be valid
+  under JSON Schema Draft 2020-12. The few rules that are stricter on purpose are listed in
+  `tests/schema_validator_reference.py`.
+- The checks ran with synthetic values only; nothing was run on real hardware.
+
 ### Changed: one MCP server with direct control
 
 - **`python -m garage_audio.mcp_server` is the single MCP server.** It offers every registry

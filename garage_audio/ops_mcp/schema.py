@@ -1,8 +1,9 @@
 """Strict validator for the JSON Schema subset used by the tool input schemas (stdlib only).
 
 ``validate`` checks a value. ``check_schema`` checks a schema: it refuses anything ``validate``
-would not enforce. Two rules are stricter than JSON Schema: 1.0 is not an integer, and an integer
-beyond 2**53 is refused.
+would not enforce. Some rules are stricter than JSON Schema (Draft 2020-12): 1.0 is not an integer,
+an integer beyond 2**53, a number that is not finite, NUL and a lone surrogate are refused, a pattern
+must match the whole string, and lengths and nesting are limited. ``StricterThanSchema`` marks those.
 """
 import math
 import re
@@ -37,8 +38,13 @@ class UnsupportedSchema(OpsError):
         super().__init__('invalid_argument', f"{path or 'arguments'}: {message}")
 
 
-def _fail(path, message, **details):
-    raise OpsError('invalid_argument', f"{path or 'arguments'}: {message}", **details)
+class StricterThanSchema(OpsError):
+    """Refused by a rule of this module; JSON Schema might accept the value. oneOf must not read that as
+    "this branch does not match", or it would accept a value that JSON Schema matches twice."""
+
+
+def _fail(path, message, refusal=OpsError, **details):
+    raise refusal('invalid_argument', f"{path or 'arguments'}: {message}", **details)
 
 
 def _key(value):
@@ -70,7 +76,7 @@ def _unique(value, path):
     try:
         return len(set(map(_key, value))) == len(value)
     except RecursionError:
-        _fail(path, 'is nested too deeply')
+        _fail(path, 'is nested too deeply', StricterThanSchema)
 
 
 def _kind(schema, value, path):
@@ -84,17 +90,25 @@ def _kind(schema, value, path):
     for kind in kinds:
         if TYPES[kind][0](value):
             return kind
-    _fail(path, f'must be one of the types {kinds}' if listed else TYPES[kinds[0]][1])
+    whole = 'integer' in kinds and isinstance(value, float) and value.is_integer()
+    _fail(path, f'must be one of the types {kinds}' if listed else TYPES[kinds[0]][1],
+          StricterThanSchema if whole else OpsError)
 
 
-def _matches(schema, value, path):
-    try:
-        validate(schema, value, path)
-    except UnsupportedSchema:
-        raise
-    except OpsError:
-        return False
-    return True
+def _matches(branches, value, path):
+    """How many branches accept the value, and the refusal to raise when that number is wrong."""
+    count, refusal = 0, OpsError
+    for branch in branches:
+        try:
+            validate(branch, value, path)
+            count += 1
+        except UnsupportedSchema:
+            raise
+        except StricterThanSchema:
+            refusal = StricterThanSchema
+        except OpsError:
+            pass
+    return count, refusal
 
 
 def validate(schema, value, path=''):
@@ -130,28 +144,30 @@ def validate(schema, value, path=''):
         if len(value) < low and 'maxItems' not in schema:
             _fail(path, f'must have at least {low} items')
         if not low <= len(value) <= high:
-            _fail(path, f'must have {low}-{high} items')
+            _fail(path, f'must have {low}-{high} items', OpsError if 'maxItems' in schema else StricterThanSchema)
         if schema.get('uniqueItems') and not _unique(value, path):
             _fail(path, 'items must be unique')
         for i, item in enumerate(value):
             validate(schema.get('items', {}), item, f'{path}[{i}]')
     elif kind == 'string':
         if len(value) < schema.get('minLength', 0) or len(value) > schema.get('maxLength', 10 ** 7):
-            _fail(path, f"length must be {schema.get('minLength', 0)}-{schema.get('maxLength')}")
+            _fail(path, f"length must be {schema.get('minLength', 0)}-{schema.get('maxLength')}",
+                  StricterThanSchema if 'maxLength' not in schema and len(value) > 10 ** 7 else OpsError)
         if 'pattern' in schema and not re.fullmatch(schema['pattern'], value):
-            _fail(path, 'has an invalid format')
+            _fail(path, 'has an invalid format',
+                  StricterThanSchema if re.search(schema['pattern'], value) else OpsError)
         if '\x00' in value:
-            _fail(path, 'must not contain NUL')
+            _fail(path, 'must not contain NUL', StricterThanSchema)
         try:
             value.encode()
         except UnicodeEncodeError:
-            _fail(path, 'must not contain a lone surrogate')
+            _fail(path, 'must not contain a lone surrogate', StricterThanSchema)
     elif kind in ('number', 'integer'):
         if isinstance(value, int):  # never math.isfinite: it overflows on a large integer
             if not -SAFE_INTEGER <= value <= SAFE_INTEGER:
-                _fail(path, 'must be a safe integer')
+                _fail(path, 'must be a safe integer', StricterThanSchema)
         elif not math.isfinite(value):
-            _fail(path, 'must be finite')
+            _fail(path, 'must be finite', StricterThanSchema)
         if 'minimum' in schema and value < schema['minimum']:
             _fail(path, f"must be >= {schema['minimum']}", minimum=schema['minimum'])
         if 'maximum' in schema and value > schema['maximum']:
@@ -162,10 +178,14 @@ def validate(schema, value, path=''):
             _fail(path, f"must be < {schema['exclusiveMaximum']}", exclusiveMaximum=schema['exclusiveMaximum'])
     for branch in schema.get('allOf', ()):
         validate(branch, value, path)
-    if 'anyOf' in schema and not any(_matches(branch, value, path) for branch in schema['anyOf']):
-        _fail(path, 'must match at least one of the allowed forms')
-    if 'oneOf' in schema and sum(_matches(branch, value, path) for branch in schema['oneOf']) != 1:
-        _fail(path, 'must match exactly one of the allowed forms')
+    if 'anyOf' in schema:
+        count, refusal = _matches(schema['anyOf'], value, path)
+        if not count:
+            _fail(path, 'must match at least one of the allowed forms', refusal)
+    if 'oneOf' in schema:
+        count, refusal = _matches(schema['oneOf'], value, path)
+        if count != 1 or refusal is StricterThanSchema:
+            _fail(path, 'must match exactly one of the allowed forms', refusal)
     return value
 
 
