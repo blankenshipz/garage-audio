@@ -933,7 +933,7 @@ class FetchDeadline(NoSockets):
         self.assertGreater(budget, 0)
 
 
-# ---- serial evidence: one component, one contiguous run ------------------------------------------
+# ---- malformed URLs, links and form addresses -------------------------------------------------------
 class MalformedLinks(NoSockets):
     """Malformed URLs from the site or the caller are refused with the manual steps, never an internal error."""
     MALFORMED = ('https://[', 'https://[name]/x', 'https://[::1/0000000.txt')
@@ -1037,6 +1037,16 @@ class MalformedLinks(NoSockets):
                 out = self.fetch(h, model='ECM8000', url=self.GOOD_URL)  # at once: the clock did not move
                 self.assertEqual(list(out['activated']), ['90'])
 
+    def test_url_that_cannot_be_sent_does_not_use_up_the_rate_limit(self):
+        for url in ('https://cal.example.com/m\u00e9t.txt', 'https://cal.example.com/a\x01.txt',
+                    'https://cal.example.com/a\x7f.txt', 'https://cal.example.com/a\u200b.txt'):
+            with self.subTest(url=url):
+                h, site = self.url_harness()
+                self.failed('url_refused', h, 0, model='ECM8000', url=url)
+                self.assertEqual((site.calls, site.resolved), ([], []))
+                out = self.fetch(h, model='ECM8000', url=self.GOOD_URL)  # at once: the clock did not move
+                self.assertEqual(list(out['activated']), ['90'])
+
     def test_unsupported_model_does_not_use_up_the_rate_limit(self):
         site = self.page_site(self.GOOD)
         h = self.harness(site=site)
@@ -1060,6 +1070,7 @@ class MalformedLinks(NoSockets):
                 self.assertEqual(error.message, 'invalid URL')
 
 
+# ---- serial evidence: one component, one contiguous run ------------------------------------------
 class SerialEvidence(NoSockets):
     def test_serial_in_matches_one_contiguous_run_per_component(self):
         for text in ('0000000_90deg.txt', '000-0000.txt', 'UMIK 000-0000 90.txt', '/files/cal/0000000.txt'):
@@ -1230,6 +1241,30 @@ class FileNames(NoSockets):
             with self.subTest(name=name):
                 self.refused('serial_unverified', self.fetched, f"attachment; filename*=UTF-8''{name}", body=text)
         body = site_mod.zip_bytes([('000\x1b0000_90deg.txt', text)])
+        self.refused('serial_unverified', self.fetched, None, body=body, ctype='application/zip')
+
+    def test_orientation_uses_the_name_as_given(self):
+        """The orientations main (55ae02e) gave: dropping a character must not join or separate digits."""
+        cases = {'v9\u00a00deg.txt': '0', 'mic 9\u30000deg.txt': '0', 'x9\u200b0.txt': None,
+                 'UMIK-1\u00a090deg.txt': '90', '0000000\u00a090deg.txt': '90', '0000000\u200b_90deg.txt': '90',
+                 'cal\\90deg\\mic.txt': '90', 'cal_90\\mic_0deg.txt': '90'}
+        text = cal_text(header=False)
+        for name, orientation in cases.items():
+            for via_zip in (False, True):
+                with self.subTest(name=name, via_zip=via_zip), tempfile.TemporaryDirectory() as temp:
+                    path = 'cal.zip' if via_zip else name
+                    (Path(temp) / path).write_bytes(site_mod.zip_bytes([(name, text)]) if via_zip else text.encode())
+                    h = self.harness(cal_config(import_dir=temp))
+                    out = tools.call(h.ctx, 'measure_import_calibration', {'path': path})
+                    [stored] = out['stored']
+                    self.assertEqual(stored['orientation'], orientation or 'unknown')
+                    self.assertEqual(stored['active'], orientation is not None)
+                    self.assertEqual(list(out['activated']), [orientation] if orientation else [])
+                    if via_zip:
+                        self.assertEqual(stored['name'], measure_cal.clean_name(name))
+
+    def test_folder_in_a_backslash_name_is_not_serial_evidence(self):
+        body = site_mod.zip_bytes([('0000000\\mic_90deg.txt', cal_text(header=False))])
         self.refused('serial_unverified', self.fetched, None, body=body, ctype='application/zip')
 
     def test_marker_after_the_cut_still_counts(self):

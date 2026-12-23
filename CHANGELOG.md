@@ -295,7 +295,7 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - A damaged zip archive is refused with `calibration_invalid`, for downloads and for imports. Only
   stored and deflated zip members are accepted.
 - Malformed links, redirects and form addresses from the vendor's site give a reason and the manual
-  steps. One bad link no longer discards the good ones.
+  steps. One malformed link no longer discards the good ones.
 - A refused address or model no longer uses up the interval between two downloads.
 - File names from a server, a link or a zip are decoded and cleaned before they are stored.
 - A missing or unreadable import directory is reported as `import_dir_unavailable`.

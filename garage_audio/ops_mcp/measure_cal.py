@@ -335,10 +335,11 @@ def clean_name(text):
 
 
 def _named(*candidates):
-    """{'name', 'full_name'} from the first usable candidate. ``full_name`` is the component as it was given:
-    dropping or cutting characters can create a digit run or lose a marker, so matching never uses ``name``."""
+    """{'name', 'full_name', 'marker_name'} from the first usable candidate. Dropping or cutting characters can
+    create a digit run or lose a marker, so matching never uses ``name``: ``full_name`` (serial evidence) is the last
+    component as given, ``marker_name`` (orientation) is the same but split at '/' only."""
     chosen = next((c for c in candidates if clean_name(c)), 'calibration.txt')
-    return {'name': clean_name(chosen), 'full_name': _last_component(chosen)}
+    return {'name': clean_name(chosen), 'full_name': _last_component(chosen), 'marker_name': os.path.basename(chosen)}
 
 
 # ---- network -----------------------------------------------------------------------------
@@ -769,7 +770,7 @@ MINIDSP_PAGES = {
 
 
 class Provider:
-    """A calibration source. ``fetch`` returns [{'name', 'full_name', 'data', 'url', 'via'}] or raises OpsError."""
+    """A calibration source. ``fetch`` returns [{**_named(...), 'data', 'url', 'via'}] or raises OpsError."""
     name = ''
     models = ()
     verified = ''
@@ -903,6 +904,8 @@ class UrlProvider(Provider):
         if not args.get('url'):
             raise OpsError('invalid_argument', 'the url provider needs url (an https download link on an allowed host)')
         check_url(args['url'], hosts, allow_query=False)
+        if not (args['url'].isascii() and args['url'].isprintable()):  # http.client would refuse it before connecting
+            raise OpsError('url_refused', 'the URL contains characters that must be percent-encoded')
 
     def fetch(self, fetcher, model, serial, args):
         resp = fetcher.request('GET', args['url'], allow_query=False)
@@ -928,7 +931,7 @@ def _marker(name, headers, serial):
 def _assign(entries, serial):
     """Pick 0 / 90 per file from name and header markers. Returns entries with 'orientation' and 'basis'."""
     for entry in entries:
-        entry['orientation'] = _marker(_printable(entry['full_name']), entry['summary']['headers'], serial)
+        entry['orientation'] = _marker(entry['marker_name'], entry['summary']['headers'], serial)
         entry['basis'] = 'file name / header marker' if entry['orientation'] else None
     if len(entries) == 2:
         marks = [e['orientation'] for e in entries]
@@ -990,8 +993,8 @@ def _ingest(ctx, files, *, model, serial, provider, wanted, activate, require_se
             if summary['header_serial'] != serial and not in_name:
                 raise OpsError('serial_unverified', 'a downloaded file could not be tied to the requested serial '
                                '(no matching SERNO header or serial in its name); nothing stored')
-        entries.append({'name': item['name'], 'full_name': full_name, 'raw': raw, 'parsed': parsed, 'summary': summary,
-                        'url': item.get('url'), 'via': item.get('via')})
+        entries.append({'name': item['name'], 'marker_name': item.get('marker_name') or item['name'], 'raw': raw,
+                        'parsed': parsed, 'summary': summary, 'url': item.get('url'), 'via': item.get('via')})
     _assign(entries, serial)
     explicit = wanted if len(wanted) == 1 else None
     if explicit and len(entries) == 1 and entries[0]['orientation'] == 'unknown' and source_kind == 'import':
