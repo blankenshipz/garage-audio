@@ -15,7 +15,7 @@ import json
 from dataclasses import dataclass, field
 
 from .audio_config import (ALIGNMENT_LIMITS, BIAMP_CROSSOVER_LIMITS, CROSSOVER_LIMITS, CROSSOVER_TYPES, EQ_LIMITS,
-                           LAYOUTS, SPEC, SUB_FEEDS)
+                           FILTER_TYPES, LAYOUTS, SHELF_LIMITS, SPEC, SUB_FEEDS)
 from .audio_container import MAX_PLAY
 from .audio_measure import IDENTIFY_MAIN_HZ, IDENTIFY_MAX_DBFS, IDENTIFY_SUB_HZ
 from .audio_tuning import MEASUREMENT_HARD_CAP_DBFS, MEASUREMENT_MIN_DBFS
@@ -231,8 +231,23 @@ NOTES = _text(2000, 0)
 BOOL = {'type': 'boolean'}
 CHANNELS = ('left', 'right', 'sub')
 MEDIA_URI = _text(2048, description='Media URI from playback_search or playback_browse, or an HTTP(S) stream URL.')
+
+
+def _to(limits):
+    return f'{limits[0]:g} to {limits[1]:g}'
+
+
+# One flat item for all filter types, so freq and q span the peaking and the shelf ranges. dsp_model
+# refuses what is outside the range of the filter's own type. The gain maximum stays 0: cut-only.
 EQ_FILTERS = {'type': 'array', 'maxItems': EQ_LIMITS['max_filters'], 'items': obj({
-    'freq': _number('eq_freq_hz'), 'q': _number('eq_q'), 'gain': _number('eq_gain_db')}, ('freq', 'q', 'gain'))}
+    'type': {'type': 'string', 'enum': list(FILTER_TYPES), 'description': 'Peaking when left out.'},
+    'freq': _range(EQ_LIMITS['freq'][0], max(EQ_LIMITS['freq'][1], SHELF_LIMITS['high_freq'][1]),
+                   description=f"Hz. Peaking {_to(EQ_LIMITS['freq'])}, Lowshelf {_to(SHELF_LIMITS['low_freq'])}, "
+                               f"Highshelf {_to(SHELF_LIMITS['high_freq'])}; on a sub at most "
+                               f"{EQ_LIMITS['sub_freq_max']}."),
+    'q': _range(min(EQ_LIMITS['q'][0], SHELF_LIMITS['q'][0]), EQ_LIMITS['q'][1],
+                description=f"Peaking {_to(EQ_LIMITS['q'])}, shelves {_to(SHELF_LIMITS['q'])}."),
+    'gain': _number('eq_gain_db', description='dB, cut-only for every type.')}, ('freq', 'q', 'gain'))}
 # Every speaker role of every layout, then the channel names too. Which of them exist depends on the active layout.
 ROLES = tuple(dict.fromkeys(role for roles in LAYOUTS.values() for role in roles))
 SPEAKERS = (*CHANNELS, *ROLES)
@@ -279,6 +294,9 @@ def _span(bound, unit):
 
 EQ_NOTE = (f"Cut-only: gain {_span('eq_gain_db', 'dB')}, Q {_span('eq_q', '').strip()}, {_span('eq_freq_hz', 'Hz')} "
            f"(sub up to {EQ_LIMITS['sub_freq_max']} Hz), at most {EQ_LIMITS['max_filters']} filters per channel. "
+           f"One Lowshelf ({_to(SHELF_LIMITS['low_freq'])} Hz) and one Highshelf ({_to(SHELF_LIMITS['high_freq'])} Hz) "
+           f"per speaker are allowed among them, with gain {_to(SHELF_LIMITS['gain'])} dB and Q "
+           f"{_to(SHELF_LIMITS['q'])}; a sub takes only a Lowshelf. "
            'The protection limiter always stays on. ')
 
 
@@ -415,12 +433,12 @@ def _build():
              safety='A swap stops current playback and takes effect at the next Play.'),
         live(READ, 'dsp_status', 'The accepted DSP configuration (layout, crossover, trim, EQ, headroom), the '
              'protection settings and any pending trial.', aliases=('dsp_get_config', 'dsp_get_filters')),
-        live(TUNE, 'dsp_eq_set', 'Replace the parametric EQ of one channel ("mains" = left and right). An empty '
-             'list removes it.',
+        live(TUNE, 'dsp_eq_set', 'Replace the parametric EQ of one channel ("mains" = left and right): peaking '
+             'filters and shelves. An empty list removes it.',
              obj({'channel': {'type': 'string', 'enum': [*CHANNELS, 'mains']}, 'filters': EQ_FILTERS},
                  ('channel', 'filters')), safety=EQ_NOTE + APPLY_NOTE),
-        live(TUNE, 'dsp_filters_apply', 'Replace the parametric EQ of several channels in one change. Channels that '
-             'are not given keep their filters.',
+        live(TUNE, 'dsp_filters_apply', 'Replace the parametric EQ (peaking filters and shelves) of several channels in '
+             'one change. Channels that are not given keep their filters.',
              obj({c: EQ_FILTERS for c in CHANNELS}, minProperties=1), safety=EQ_NOTE + APPLY_NOTE),
         live(TUNE, 'dsp_revert', 'Undo the last DSP change and return to the configuration before it (one step).',
              safety='Stops current playback; the earlier configuration loads at the next Play.'),

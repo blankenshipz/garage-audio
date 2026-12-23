@@ -38,7 +38,8 @@ is refused, not clamped:
 | Speaker trim and delay | -24 to 0 dB (cut-only) and 0 to 20 ms, per speaker |
 | Crossover | 40 to 160 Hz; split sub low-pass up to 200 Hz |
 | Bi-amp crossover | Tweeter high-pass 800 to 8000 Hz, never below the owner's protection floor; woofer low-pass 400 to 8000 Hz |
-| EQ | Gain -12 to 0 dB, Q 0.5 to 10, 20 to 1000 Hz (sub to 300 Hz), 6 filters per channel |
+| EQ, peaking filters | Gain -12 to 0 dB, Q 0.5 to 10, 20 to 1000 Hz (sub to 300 Hz), 6 filters per channel, shelves included |
+| EQ, shelves | Gain -12 to 0 dB, Q 0.4 to 0.7071; low shelf 20 to 500 Hz (sub to 300 Hz), high shelf 1000 to 16000 Hz |
 | Measurement level | -60 to -12 dBFS; an owner policy can lower it |
 | Speaker identification | -60 to -20 dBFS, at a frequency that the device worker picks |
 | Playback | Stops after 4 hours; no tool can extend it |
@@ -52,6 +53,15 @@ protection limiter on. The owner can switch direct changes off with `hardware_ap
 A DSP change stops playback and takes effect at the next Play. `dsp_revert` undoes the last
 one. Actions are logged to `control-audit.jsonl` in the dashboard state directory, without
 any text arguments.
+
+## Shelves
+
+A filter of `dsp_eq_set` or `dsp_filters_apply` has `freq`, `q`, `gain` and an optional `type`: `Peaking`
+(when left out), `Lowshelf` or `Highshelf`. For example, less treble on both mains:
+`{"channel": "mains", "filters": [{"type": "Highshelf", "freq": 8000, "q": 0.7, "gain": -3}]}`.
+Each speaker takes at most one of each shelf, and a sub takes only a low shelf. Shelves are cut-only too.
+The schema has one range for all types, so a value that is wrong only for its type, such as a peaking
+filter at 8000 Hz, passes the schema and is then refused with `outside_safe_limits`. Nothing changes.
 
 ## First-time layout setup
 
@@ -100,6 +110,7 @@ returns `asked`, the question for the user. It is refused while music plays, and
 | Warm Garage | `builtin:warm-garage` | A gentle, wide cut around 1 kHz |
 | Late Night (Reduced Bass) | `builtin:late-night` | Cuts bass on the mains and the sub |
 | Vocal Clarity | `builtin:vocal-clarity` | Cuts some low mids and bass, so voices stand out |
+| Soft Treble | `builtin:soft-treble` | Gently lowers the treble on the mains: a high shelf at 4 kHz, -3 dB |
 
 A built-in preset is cut-only and replaces the correction EQ, **also a measured one**. Layout, levels,
 delays, crossover and headroom stay. It is a matter of taste, not a measured correction. Without a

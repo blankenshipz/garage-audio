@@ -259,13 +259,15 @@ Start with `system_status` or `health_check`. Every answer is
 `dsp_revert` undoes the last DSP change. A DSP change stops playback and takes effect at the
 next Play.
 
-Tools for the speaker layout, presets, alignment, snapshots, other rooms, the sleep timer and the activity log. None of
+Tools for the speaker layout, EQ, presets, alignment, snapshots, other rooms, the sleep timer and the activity log. None of
 them starts playback; only `speaker_identify` makes a sound of its own:
 
 | Tool | Key arguments | What it does | Changes |
 |---|---|---|---|
 | `audio_preset_list` | none | Lists the built-in listening presets with their filters, and the saved profiles | Nothing |
 | `audio_preset_apply` | `preset`: an id from the list | A built-in preset replaces only the correction EQ, also a measured one. A saved profile also sets levels, delays and crossover. What the device cannot reproduce is refused | DSP |
+| `dsp_eq_set` | `channel`: `left`, `right`, `sub` or `mains`; `filters`: up to 6, each with `freq`, `q`, `gain` (−12 to 0) and optional `type`: `Peaking` (default; 20 to 1000 Hz, Q 0.5 to 10), `Lowshelf` (20 to 500 Hz) or `Highshelf` (1000 to 16000 Hz), shelves with Q 0.4 to 0.7071 | Replaces the correction EQ of one channel; an empty list removes it. At most one of each shelf per speaker. A sub takes no `Highshelf`, and nothing above 300 Hz | DSP |
+| `dsp_filters_apply` | one or more of `left`, `right`, `sub`: a list of filters as for `dsp_eq_set` | Replaces the correction EQ of several channels in one change; the others keep theirs | DSP |
 | `audio_ab_compare` | `action`: `status` or `swap` | Shows the active and the previous configuration, or makes the previous one active. Levels are not loudness-matched | DSP with `swap`; nothing with `status` |
 | `audio_speaker_align_set` | `speakers`: per speaker `delay_ms` (0 to 20) and/or `trim_db` (−24 to 0) | Sets the delay and cut-only trim of single speakers. Never changes polarity, outputs, layout or a bi-amp tweeter high-pass | DSP |
 | `audio_layout_apply` | bi-amp: `tweeter_highpass_hz` (800 to 8000, required), `woofer_lowpass_hz` (400 to 8000), `crossover_type` (`LR4`, `BW2`, `BW4`). 2.1 and 2.2: `crossover_hz` (40 to 160, default 80); 2.2 also `sub_feed`: `mono` or `stereo`. All: `headroom_db` (−60 to −6) | Applies the speaker layout and outputs of the owner device policy, which cannot be given as arguments. Refused without such a policy, and for bi-amp without a tweeter high-pass or with one below the protection floor. Keeps alignment, EQ and, when not given, the subwoofer crossover and `sub_feed` only when layout and outputs stay the same | DSP |
