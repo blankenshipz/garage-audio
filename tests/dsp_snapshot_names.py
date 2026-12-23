@@ -20,11 +20,12 @@ REFUSED = [0x00, 0x07, 0x09, 0x0D, 0x1B, 0x7F, 0x85, 0x9B,            # control
            0x200B, 0x2060, 0xFEFF, 0x00AD,                            # zero width, soft hyphen
            *range(0x202A, 0x202F), *range(0x2066, 0x206A),            # direction overrides and isolates
            0x200E, 0x200F, 0x061C, 0x180E, 0x2061, 0xFFF9, 0x1D173,   # other format characters
+           0x2028, 0x2029,                                            # line and paragraph separators
            0xE0000, 0xE0001, 0xE0002, 0xE0041, 0xE007F,               # tags, two of them unassigned
            0xD800, 0xDFFF]                                            # lone surrogates
 # Allowed next to visible text, but not a name on their own.
 INVISIBLE = [0x200C, 0x200D, 0x034F, 0x115F, 0x1160, 0x17B4, 0x180B, 0x2065, 0x2800, 0x3164,
-             0xFE00, 0xFE0F, 0xFFA0, 0xFFF0, 0xE0100, 0xE01EF]
+             0xFE00, 0xFE0F, 0xFFA0, 0xFFF0, 0x16FE4, 0x1D159, 0xE0100, 0xE01EF]
 
 
 class StoreCase(unittest.TestCase):
@@ -91,6 +92,28 @@ class Names(StoreCase):
         self.save('Caf\u00e9')
         self.refused('snapshot_name_taken', 'Cafe\u0301')
         self.save('Movienight')
+        self.save('\u1fe2')  # case folding takes this letter apart
+        self.refused('snapshot_name_taken', '\u03a5\u0308\u0300')
+
+    def test_invisible_characters_do_not_make_a_name_different(self):
+        self.save('good')
+        self.save('Caf\u00e9 one')
+        for point in INVISIBLE:
+            char = chr(point)
+            for name in (f'good{char}', f'{char}good', f'go{char}od', f'GO{char}OD {char}',
+                         f'Cafe{char}\u0301 {char} one'):
+                with self.subTest(name=ascii(name)):
+                    self.refused('snapshot_name_taken', name)
+        name = 'go\u200cod two\ufe0f'  # the other way round; the stored name keeps its characters
+        self.save(name)
+        self.refused('snapshot_name_taken', 'good two')
+        self.assertEqual([r['name'] for r in self.store.list()], ['good', 'Caf\u00e9 one', name])
+
+    def test_a_name_or_note_that_is_not_text_is_refused(self):
+        for name, note in ((None, ''), (7, ''), (['a'], ''), (b'a', ''), ('a', None), ('a', 7), ('a', ['b']), ('a', [])):
+            with self.subTest(name=name, note=note):
+                self.refused('invalid_arguments', name, note)
+        self.assertFalse(self.path.exists())
 
     def test_stored_records_with_odd_names_stay_usable(self):
         self.save('good')

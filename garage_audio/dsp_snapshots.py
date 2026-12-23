@@ -29,20 +29,23 @@ FIELDS = {'id', 'name', 'note', 'created', 'revision', 'configuration'}
 
 # Text rule for a new name or note. A bad one is refused, never cleaned; stored records are not checked.
 #  - Refused anywhere: control characters (Cc; a note may hold newlines), lone surrogates (Cs; not valid
-#    UTF-8), format characters (Cf: zero-width space, soft hyphen, direction marks and overrides, ...) and the
-#    whole tag block, whose unassigned code points are not Cf.
+#    UTF-8), format characters (Cf: zero-width space, soft hyphen, direction marks and overrides, ...), line and
+#    paragraph separators (Zl, Zp) and the whole tag block, whose unassigned code points are not Cf.
 #  - Allowed: U+200C and U+200D, which emoji and some scripts need.
 #  - INVISIBLE holds characters that draw nothing but are not Cf. Next to visible text they are allowed (an
 #    emoji is often followed by a variation selector); a name of only these, joiners and spaces is refused.
+#  - The duplicate check ignores joiners and INVISIBLE, so names that differ only in these count as the same.
 JOINERS = '\u200c\u200d'
 TAGS = range(0xE0000, 0xE0080)
 INVISIBLE = frozenset(map(chr, (
     0x034F,                                    # combining grapheme joiner
     0x115F, 0x1160, 0x3164, 0xFFA0,            # Hangul fillers
     0x17B4, 0x17B5,                            # Khmer inherent vowels
-    *range(0x180B, 0x1810),                    # Mongolian variation selectors and vowel separator
+    *range(0x180B, 0x1810),                    # Mongolian variation selectors; U+180E is Cf, so refused anyway
     0x2065, *range(0xFFF0, 0xFFF9),            # unassigned, reserved as invisible
     0x2800,                                    # blank braille pattern
+    0x16FE4,                                   # Khitan small script filler
+    0x1D159,                                   # musical symbol null notehead
     *range(0xFE00, 0xFE10),                    # variation selectors
     *range(0xE0080, 0xE1000),                  # variation selectors supplement; the rest is reserved
 )))
@@ -55,7 +58,7 @@ def _number(value):
 def _refused_character(text, allowed=''):
     """The first character that may not be in a new name or note, or None."""
     return next((c for c in text if c not in JOINERS and c not in allowed
-                 and (unicodedata.category(c) in ('Cc', 'Cf', 'Cs') or ord(c) in TAGS)), None)
+                 and (unicodedata.category(c) in ('Cc', 'Cf', 'Cs', 'Zl', 'Zp') or ord(c) in TAGS)), None)
 
 
 def _check_text(name, note):
@@ -69,8 +72,11 @@ def _check_text(name, note):
 
 
 def _name_key(name):
-    """Names with the same key count as the same name."""
-    return ' '.join(unicodedata.normalize('NFKC', name).casefold().split())
+    """Names with the same key count as the same name. The key is only compared, never stored."""
+    # Drop first: an invisible character between a letter and its accent would stop NFKC from joining them.
+    visible = ''.join(c for c in name if c not in JOINERS and c not in INVISIBLE)
+    folded = unicodedata.normalize('NFKC', visible).casefold()  # which can undo the normal form, so repeat it
+    return ' '.join(unicodedata.normalize('NFKC', folded).split())
 
 
 def _usable(record):
@@ -151,6 +157,9 @@ class SnapshotStore:
             return self._find(self._read(), identifier)
 
     def save(self, name, configuration, revision, note=''):
+        if not isinstance(name, str) or not isinstance(note, str):
+            raise CapabilityError('invalid_arguments', 'The name and the note must be text',
+                                  ['Send the name and the note as strings'])
         given, name = name, name.strip()
         if not 1 <= len(name) <= MAX_NAME or len(note) > MAX_NOTE:
             raise CapabilityError('invalid_arguments', f'A name has 1-{MAX_NAME} characters and is not blank; a note '
