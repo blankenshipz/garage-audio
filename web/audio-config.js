@@ -19,6 +19,90 @@ export function buildConfiguration(values,current){
   }
   return configuration;
 }
+// ---- Role-based configuration ("schema": 2): 2.2 and bi-amp ----
+// Mirrors LAYOUTS, BIAMP_CROSSOVER_LIMITS and CROSSOVER_TYPES in garage_audio/audio_config.py
+// (web/tests/audio-config.test.js keeps them equal). Role order is routing order. The worker re-checks everything.
+export const LAYOUT_ROLES={
+  '2.0':['main_left','main_right'],
+  '2.1':['main_left','main_right','sub_1'],
+  '2.2':['main_left','main_right','sub_1','sub_2'],
+  'bi-amp':['high_left','high_right','low_left','low_right']};
+export const BIAMP_LIMITS={tweeter_highpass_hz:[800,8000],woofer_lowpass_hz:[400,8000]};
+export const CROSSOVER_TYPES=['LR4','BW2','BW4'];
+const LAYOUT_ALIASES={stereo:'2.0','powered-sub-2.1':'2.1'};
+// `value` is what the form submits: the two older layouts keep their names, so buildConfiguration still serves them.
+const LAYOUT_OPTIONS=[['stereo','Stereo fullrange'],['powered-sub-2.1','Stereo + powered sub (2.1)'],['2.2','Stereo + two powered subs (2.2)'],['bi-amp','Bi-amp: separate tweeter and woofer outputs']];
+const canonicalLayout=layout=>Object.hasOwn(LAYOUT_ALIASES,layout)?LAYOUT_ALIASES[layout]:layout;
+// The same outputs can be wired as 2.2 or bi-amp, so a layout the device policy declares cannot be changed here.
+export function layoutChoices(state){
+  const declared=state?.policy_layout??null;
+  return LAYOUT_OPTIONS.map(([value,label])=>{
+    const layout=canonicalLayout(value),disabled=declared!==null&&layout!==declared;
+    return {value,layout,label,disabled,reason:disabled?`the device policy declares ${declared}`:null};
+  });
+}
+// Input refused before any request is sent. `field` names the form value, `code` the kind of problem.
+export class ConfigurationInputError extends Error {
+  constructor(code,field,message){super(message);this.name='ConfigurationInputError';this.code=code;this.field=field;}
+}
+const blank=value=>value===undefined||value===null||typeof value==='string'&&!value.trim();
+const DECIMAL=/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
+// Number('') is 0 and Number(true) is 1: only a finite number or a decimal string counts as one here.
+function numberIn(value,[low,high],field,title){
+  if(blank(value))throw new ConfigurationInputError('required',field,`${title} is required.`);
+  const number=typeof value==='number'?value:typeof value==='string'&&DECIMAL.test(value.trim())?Number(value):NaN;
+  if(!Number.isFinite(number))throw new ConfigurationInputError('not_a_number',field,`${title} must be a number.`);
+  // Negated on purpose: an unusable limit (NaN) refuses instead of accepting everything.
+  if(!(number>=low&&number<=high))throw new ConfigurationInputError('out_of_range',field,`${title} must be ${low} to ${high}.`);
+  return number;
+}
+// The lowest tweeter corner the form accepts: the built-in floor, raised (never lowered) by the root policy.
+export const tweeterFloor=protection=>Math.max(BIAMP_LIMITS.tweeter_highpass_hz[0],protection?.tweeter_highpass_hz??BIAMP_LIMITS.tweeter_highpass_hz[0]);
+const copyOf=value=>JSON.parse(JSON.stringify(value));
+// values: {layout, outputs:{role: number}, headroom_db, crossover_hz, sub_feed} plus, for bi-amp,
+// {tweeter_highpass_hz, woofer_lowpass_hz, crossover_type}. The tweeter corner is required and never
+// filled in from a default, the current configuration or the policy: a wrong one can destroy a tweeter.
+// Other blank optional values are left out, so the worker's own documented default applies.
+export function buildRoleConfiguration(values,current,protection){
+  const layout=canonicalLayout(values.layout);
+  if(!Object.hasOwn(LAYOUT_ROLES,layout))throw new ConfigurationInputError('unknown_layout','layout','Choose a speaker layout.');
+  const outputs={};
+  for(const role of LAYOUT_ROLES[layout]){
+    const title=`Output for ${role.replaceAll('_',' ')}`,output=numberIn(values.outputs?.[role],[1,32],role,title);
+    if(!Number.isInteger(output))throw new ConfigurationInputError('not_an_integer',role,`${title} must be a whole number.`);
+    if(Object.values(outputs).includes(output))throw new ConfigurationInputError('duplicate_output',role,`${title} is already used by another speaker.`);
+    outputs[role]=output;
+  }
+  const configuration={schema:2,layout,outputs,headroom_db:numberIn(values.headroom_db,[-60,-6],'headroom_db','Headroom (dB)')};
+  const sameRouting=current?.layout===layout&&!!current.outputs&&LAYOUT_ROLES[layout].every(role=>current.outputs[role]===outputs[role]);
+  if(layout==='bi-amp'){
+    const crossover={tweeter_highpass_hz:numberIn(values.tweeter_highpass_hz,[tweeterFloor(protection),BIAMP_LIMITS.tweeter_highpass_hz[1]],'tweeter_highpass_hz','Tweeter high-pass (Hz)')};
+    if(!blank(values.woofer_lowpass_hz))crossover.woofer_lowpass_hz=numberIn(values.woofer_lowpass_hz,BIAMP_LIMITS.woofer_lowpass_hz,'woofer_lowpass_hz','Woofer low-pass (Hz)');
+    if(!blank(values.crossover_type)){
+      if(!CROSSOVER_TYPES.includes(values.crossover_type))throw new ConfigurationInputError('unknown_choice','crossover_type',`Crossover type must be one of ${CROSSOVER_TYPES.join(', ')}.`);
+      crossover.type=values.crossover_type;
+    }
+    configuration.crossover=crossover;
+  } else if(layout!=='2.0'){
+    if(!blank(values.crossover_hz))configuration.crossover_hz=numberIn(values.crossover_hz,[40,160],'crossover_hz','Crossover (Hz)');
+    if(!blank(values.sub_feed)){
+      if(!(layout==='2.2'?['mono','stereo']:['mono']).includes(values.sub_feed))throw new ConfigurationInputError('unknown_choice','sub_feed','This sub feed is not available for this layout.');
+      configuration.sub_feed=values.sub_feed;
+    }
+    // An accepted split crossover overrides crossover_hz in the worker. Keep it while that field is
+    // untouched; drop it when the user edits the corner, or the edit would have no effect.
+    if(sameRouting&&current.crossover&&configuration.crossover_hz===current.crossover_hz)configuration.crossover=copyOf(current.crossover);
+  }
+  // Alignment and correction were measured for one speaker on one output; they do not survive a reroute.
+  if(sameRouting)for(const key of ['alignment','correction'])if(current[key]!==undefined)configuration[key]=copyOf(current[key]);
+  return configuration;
+}
+// Whether the worker takes audio.config.apply_direct now. Same policy rule as do_dsp_status in
+// garage_audio/control_bridge.py, plus the pending trial that makes the worker refuse every apply.
+export function directApplyAvailable(state){
+  if(state?.binding?.kind!=='hardware'||state.trial||state.tuning_policy_status==='invalid')return false;
+  return state.tuning_policy_status==='absent'||state.hardware_apply_available===true;
+}
 export function formatValue(value){return value===null||value===undefined?'none':typeof value==='object'?JSON.stringify(value):String(value);}
 export const limitsText=()=>`Correction is cut-only: at most ${EQ_LIMITS.max_filters} filters per channel, gain ${EQ_LIMITS.gain[0]} to ${EQ_LIMITS.gain[1]} dB, Q ${EQ_LIMITS.q[0]} to ${EQ_LIMITS.q[1]}, ${EQ_LIMITS.freq[0]} to ${EQ_LIMITS.freq[1]} Hz (sub up to ${EQ_LIMITS.sub_freq_max} Hz). A protection limiter is always the last stage on every routed output.`;
 // ---- Tuning: what the device worker will accept, what waits for a human, what is on trial ----
