@@ -12,6 +12,7 @@ enter the token to do more ([view-only and operator sessions](#view-only-and-ope
 - [Speaker layout and crossover](#speaker-layout-and-crossover): stereo, one or two subs, bi-amp
 - [Measurement report viewer](#measurement-report-viewer): response and target, decay, distortion
 - [Acoustic history and drift](#acoustic-history-and-drift): saved measurements, before/after and room drift
+- [Target curves and audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report): reference curves, cut-only filter preview and a report you can share
 - [Chat](#chat): ask the on-platform agent, once a provider is configured
 
 The rest of this page is for the person who runs the server: [releases](#release-preparation),
@@ -246,7 +247,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift) and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -425,6 +426,50 @@ DSP. Snapshots are recorded by an agent with `acoustic.record`, not by this pane
 Reading the history needs an operator session, so a view-only session sees a note instead of data. Press
 **Refresh history** after an agent has recorded something new. A server without the `acoustic.*` operations
 shows "Not available"; the rest of the page works as before.
+
+### Target curves, cut-only auto-PEQ and share-safe audit report
+
+**Target curves, cut-only EQ & audit report** on **Measure** · Measurements (`#tuning-audit`) shows how the speakers
+should sound, previews filters that only cut, and checks what is stored against the speaker-safety limits. It never
+plays sound and has no control that applies a filter.
+
+**Target curves.** The five built-in [reference curves](target-curves.md) are always there, also in a view-only
+session. Choose one to see its chart from 20 Hz to 20 kHz, its description and its breakpoints; a second curve can be
+drawn beside it. A level above 0 dB in a curve is a target, not a boost. Where the server supports it, **Custom
+curves** saves and deletes your own; replacing and deleting need a second press.
+
+**Preview cut-only PEQ** makes a plan from a saved measurement of the
+[acoustic history](#acoustic-history-and-drift). The page checks every plan again, whatever the server says of it:
+
+| Check | Limit |
+|---|---|
+| Gain of every band | -12 to 0 dB; a boost is a safety violation |
+| Q of every band | 0.5 to 10 |
+| Tweeter high-pass, when the plan names one | 800 Hz or higher |
+| Number of bands | At most 16 |
+
+The badges say which limits hold, and the table marks each band. A plan with a violation is shown with a warning and
+must not be used. The predicted errors are calculated, not measured.
+
+**Share-safe audit report.** **Generate audit report** reads the stored state and shows the
+[audit report](audit-report.md): status and score, cards for the limiter, cut-only EQ, the 4-hour play cap (240 min)
+and the tweeter high-pass floor (800 Hz), the findings, and each section. *Nothing stored to check* and
+*Not verified* on a card do not mean that a limit holds.
+
+**Copy Markdown** and **Download .md** work only while the report is *Verified share-safe*: the server must say
+`share_safe`, and this page must find no secret in the report or its Markdown. It looks for bearer tokens, API keys,
+private keys, `Authorization` headers, passwords, private addresses, local host names, home directories and e-mail
+addresses. Otherwise both are off, the reasons are listed, and what was recognized is masked on the page. The check
+knows common patterns only, so read a report before you publish it. Over plain HTTP the browser may refuse the
+clipboard; then select the Markdown on the page or download it.
+
+**Ask agent to synthesize target PEQ** and **Ask agent for a share-safe audit report** open Chat and send a ready-made
+message at once. It holds the curve ID and the limits, never names or descriptions. Both need a configured AI provider.
+
+The panel uses `target.list`, `target.synthesize`, `target.upsert`, `target.delete`, `audit.generate` and
+`audit.export`, each only if the server lists it. The dashboard server does not have them yet. Until then the panel
+says so and offers the built-in curves and the agent; the `garage-audio target` command and the Python API of the audit
+report do the same work. Plans, custom curves and reports need an operator session.
 
 ### Listening scenes and source routing
 
