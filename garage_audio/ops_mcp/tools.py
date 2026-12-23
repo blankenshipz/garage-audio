@@ -649,7 +649,6 @@ TOOLS = [
          'one day. Never starts playback and changes nothing.',
          obj({'source': {**SOURCE, 'description': 'Required without matrix.'},
               'now': {'type': 'string', 'maxLength': 40,
-                      'pattern': r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}:\d{2})?$',
                       'description': 'ISO 8601 date and time instead of time and day. With a UTC offset it is converted '
                                      'to timezone; without one it is wall-clock time there.'},
               'timezone': {'type': 'string', 'minLength': 1, 'maxLength': 64,

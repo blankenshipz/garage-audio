@@ -100,6 +100,8 @@ def _moment(ctx, args):
         if now is None:
             return present.replace(tzinfo=None)
         try:
+            if 'T' not in now:  # a date alone is not a moment
+                raise ValueError('no time')
             wall_clock = datetime.fromisoformat(now)
         except ValueError:
             raise _invalid('now: must be an ISO 8601 date and time, such as 2026-01-05T22:30:00+01:00') from None
