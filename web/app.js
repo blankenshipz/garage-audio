@@ -17,6 +17,7 @@ import {NowPlayingPanel} from './now-playing.js';
 import {CalibrationRunPanel} from './calibration-run.js';
 import {ReportPanel} from './measure-report.js';
 import {AcousticPanel} from './acoustic.js';
+import {ScenesRoutingPanel} from './scenes_routing.js';
 import {sessionAccess,operatorOnly,chatAvailable,deploymentMode,loginErrorText,VIEWER_NOTE} from './access.js';
 const $=id=>document.getElementById(id), api=new GarageAPI();
 const speakersPanel=new SpeakersPanel(api,{onUnauthorized:()=>renewSession()});
@@ -30,6 +31,7 @@ let nowPlayingPanel=null;
 let calibrationRunPanel=null;
 let reportPanel=null;
 let acousticPanel=null;
+let scenesRoutingPanel=null;
 let proofPanel=null,roomContext={room:null,profile:null};
 const jobsPanel=new JobsPanel(api,{onState:updateJourney});
 function updateJourney(){if(!journey)return;const fresh=jobsPanel.stale?null:{...status,human_approval_available:jobsPanel.readiness?.human_approval_available,camilla_file_available:jobsPanel.fileReadiness?.available};journey.update({authenticated,status:fresh,session,...roomContext,proof:proofPanel?.proof,job:jobsPanel.job,cancelPending:jobsPanel.pending.has('cancel')});}
@@ -67,7 +69,8 @@ function setControls(){
   nowPlayingPanel?.setAccess({authenticated,canMutate:access.canMutate});pollNowPlaying();
   audioConfigPanel?.setAuthenticated(authenticated);
   reportPanel?.setAuthenticated(authenticated);
-  acousticPanel?.setAccess({authenticated,canMutate:access.canMutate,chat:{ready:chat&&status?.agent?.inference_enabled===true,hint:chat?'Set up an AI provider for the agent to use these. Chat says what is missing.':'This server reports no agent, so these are off.'}});
+  const agentAccess={authenticated,canMutate:access.canMutate,chat:{ready:chat&&status?.agent?.inference_enabled===true,hint:chat?'Set up an AI provider for the agent to use these. Chat says what is missing.':'This server reports no agent, so these are off.'}};
+  acousticPanel?.setAccess(agentAccess);scenesRoutingPanel?.setAccess(agentAccess);
   calibrationRunPanel?.setContext({authenticated,capabilities,bindingKind:audioBinding});
   if(!authenticated){sessionStorage.removeItem('garage-fit-session');roomContext={room:null,profile:null};}
   roomPanel.setContext({authenticated,capabilities,busy});
@@ -125,7 +128,7 @@ async function readback(){
 async function refreshAll(){
   await readback();
   try{capabilities=await api.operation('capabilities');capabilitiesError=null;}catch(e){capabilities=null;capabilitiesError=e;}
-  acousticPanel?.refresh(capabilities); // not awaited: it reports its own failures
+  acousticPanel?.refresh(capabilities);scenesRoutingPanel?.refresh(capabilities); // not awaited: they report their own failures
   [profiles,sessions]=await Promise.all([api.operation('profiles.list'),api.operation('sessions.list')]);
   try{players=await api.operation('playback.status');maAuthenticated=true;playbackError=null;}catch(e){players=[];maAuthenticated=false;playbackError=e;}
   renderProfiles();renderSessions();renderPlayers();renderStatus();
@@ -292,7 +295,7 @@ const roomPanel=new RoomPanel(api,{host:roomHost,onUnauthorized:()=>renewSession
 roomPanel.onChange=context=>{roomContext=context;proofPanel?.setContext({authenticated,session,...roomContext});updateJourney();};
 roomPanel.onPlan=({name,positions,orientation})=>run('Create profile measurement plan',async()=>{const created=await api.operation('calibration.plan',{name:name.slice(0,120),positions,orientation,channels:['left','right','sub'],target:'laptop-rew',sample_rate:48000});sessions=await api.operation('sessions.list');renderSessions();await loadSession(created.id);journey.activate('calibration',{focus:'heading'});});
 const quickCopies=make('div','agent-quick-actions');quickCopies.append($('copy-mcp'),$('copy-task-brief'));document.querySelector('#connect .section-heading').after(quickCopies);
-const openedAtAcoustic=location.hash==='#acoustic-history'; // the journey replaces a hash it does not know
+const openedAtScenes=location.hash==='#scenes-routing',openedAtAcoustic=location.hash==='#acoustic-history'; // the journey replaces a hash it does not know
 journey=new Journey({onCancel:job=>{if(job)jobsPanel.action('cancel',()=>api.operation('jobs.cancel',{id:job.id}));}});
 const lifecycleHost=make('section');$('stage-verify').prepend(lifecycleHost);calibrationRunPanel=new CalibrationRunPanel(api,{host:lifecycleHost});
 document.querySelector('.authority-card>p.hint:last-child').textContent='Hardware capture needs calibrated-mic admission, commissioned routing and separate exact-manifest attended authority. Hardware correction is applied from Tune with Apply now, or by a connected agent, and always stays cut-only inside the protection limits.';
@@ -322,19 +325,26 @@ const chatHost=make('section');chatHost.id='chat-home';$('stage-connect').prepen
 const configHost=make('section');configHost.dataset.docker='';$('stage-tune').append(configHost);
 const toneHost=make('section');toneHost.dataset.docker='';$('listen-facts').after(toneHost);
 // After a change the configuration form rereads too, so it never proposes from the replaced configuration.
-tonePanel=new TonePanel(api,{host:toneHost,onUnauthorized:()=>renewSession(),onChanged:()=>audioConfigPanel.run(()=>audioConfigPanel.refresh())});
+function configurationChanged(){scenesRoutingPanel?.refresh();return audioConfigPanel.run(()=>audioConfigPanel.refresh());}
+tonePanel=new TonePanel(api,{host:toneHost,onUnauthorized:()=>renewSession(),onChanged:configurationChanged});
 audioConfigPanel=new AudioConfigPanel(api,{host:configHost,onState:state=>{speakersPanel.setConfiguration(state);tonePanel.setState(state);const kind=state?.binding?.kind||null;if(kind!==audioBinding){audioBinding=kind;setControls();}}});
 nowPlayingPanel=new NowPlayingPanel(api,{host:$('now-playing'),onUnauthorized:()=>renewSession()});setInterval(pollNowPlaying,1000);
 // Stop does not go through the card. The card only rereads soon after a press, once the worker had time to act.
 document.addEventListener('click',event=>{if(event.target.closest?.('#speakers-stop,#listen-stop'))setTimeout(()=>{nowPlayingPanel.due();pollNowPlaying();},1000);});
 const nativeTune=make('p','card','This server runs in native mode. Its output controls are in Advanced.');nativeTune.dataset.legacy='';$('stage-tune').append(nativeTune);
-chatPanel=new ChatPanel(api,{host:chatHost,onUnauthorized:()=>renewSession(),onChanged:()=>audioConfigPanel.run(()=>audioConfigPanel.refresh())});
+chatPanel=new ChatPanel(api,{host:chatHost,onUnauthorized:()=>renewSession(),onChanged:configurationChanged});
 $('stage-advanced').append($('connect'));const reportHost=make('section');$('stage-calibration').append(reportHost,fileOnly);reportPanel=new ReportPanel({host:reportHost});
 $('measurement-workspace').after($('acoustic-history'));
-acousticPanel=new AcousticPanel(api,{host:$('acoustic-history'),onUnauthorized:()=>renewSession(),onHandoff:prompt=>{if(!chatPanel?.canSend)return false;journey.activate('connect',{focus:'heading'});chatPanel.quickAction({prompt});return true;}});
-// The journey knows pages, not this anchor inside one of them.
+function handToChat(prompt){if(!chatPanel?.canSend)return false;journey.activate('connect',{focus:'heading'});chatPanel.quickAction({prompt});return true;}
+acousticPanel=new AcousticPanel(api,{host:$('acoustic-history'),onUnauthorized:()=>renewSession(),onHandoff:handToChat});
+// A scene changes the configuration, so the form rereads; a change made elsewhere shows on the active scene.
+$('listen').after($('scenes-routing'));
+scenesRoutingPanel=new ScenesRoutingPanel(api,{host:$('scenes-routing'),onUnauthorized:()=>renewSession(),onHandoff:handToChat,onChanged:()=>audioConfigPanel.run(()=>audioConfigPanel.refresh())});
+// The journey knows pages, not these anchors inside them.
 function openAcousticHistory(){journey.activate('calibration',{target:'acoustic-history'});$('acoustic-history').scrollIntoView({block:'start'});}
 window.addEventListener('hashchange',()=>{if(location.hash==='#acoustic-history')openAcousticHistory();});if(openedAtAcoustic)openAcousticHistory();
+function openScenes(){journey.activate('listen',{target:'scenes-routing'});$('scenes-routing').scrollIntoView({block:'start'});}
+window.addEventListener('hashchange',()=>{if(location.hash==='#scenes-routing')openScenes();});if(openedAtScenes)openScenes();
 $('journey-summary').hidden=true;
 const stopBar=document.querySelector('.speaker-stop-bar');
 new ResizeObserver(()=>document.documentElement.style.setProperty('--speaker-bar-height',`${stopBar.getBoundingClientRect().height}px`)).observe(stopBar);
