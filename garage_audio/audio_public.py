@@ -32,7 +32,7 @@ STATUS_FIELDS = frozenset(('state','reason','generation','device_mode','device_o
     'owned_children','segment','receiver_volume','headroom_db','outputs','unused_outputs_zero',
     'watchdog_seconds','deadline_remaining','authority_persisted','physical_verified',
     'device_verified','observer_available','receiver_available','standby','qualification_terminal','readiness',
-    'guardian_alive','signal'))
+    'guardian_alive','signal','policy_outputs'))
 SIGNAL_FIELDS = {'age_seconds','clipped_samples','peak_dbfs','rms_dbfs'}
 
 
@@ -50,6 +50,7 @@ REJECTION_REASONS = {
     'measurement already running': 'measurement_running',
     'network generation unavailable': 'network_unavailable',
     'no sub is routed; channel 2 is unavailable': 'no_sub_routed',
+    'speaker role is not routed': 'role_not_routed',
     'configuration trial pending; confirm or revert it first': 'trial_pending',
     'no trial pending for this proposal': 'no_trial_pending',
     'configuration trial expired; reverted': 'trial_expired',
@@ -60,10 +61,15 @@ REJECTION_REASONS = {
     'Camilla validation failed; retained private diagnostics': 'validation_failed',
     'proposed outputs differ from the root-owned device policy': 'outputs_differ_from_policy',
     'proposed layout differs from the root-owned device policy': 'layout_differs_from_policy',
+    'tweeter high-pass is below the protection policy floor': 'tweeter_below_protection_floor',
+    'bi-amp requires an explicit tweeter high-pass': 'tweeter_highpass_required',
 }
 REJECTION_PATTERNS = (
     (re.compile(r'wait [0-9.]+ s between measurement runs'), 'measurement_interval'),
     (re.compile(r'level -?[0-9.e+-]+ dBFS is above the allowed -?[0-9.e+-]+ dBFS'), 'level_above_cap'),
+    # audio_device.hardware_graph: the active configuration is not the policy's, as before the first bi-amp setup.
+    (re.compile(r'output map differs from reviewed OUT[0-9]+(?:/[0-9]+)* policy; sub wiring authority required'),
+     'layout_unconfigured'),
 )
 
 
@@ -105,6 +111,12 @@ def _signal(value):
                     and all(number(level,-200,0) for level in value[field]) for field in ('peak_dbfs','rms_dbfs')))
 
 
+def _output_map(value,channels):
+    """Whether this is a list of 2 to 4 different outputs of a device with that many channels."""
+    return (isinstance(value,list) and 2 <= len(value) <= 4
+            and all(type(v) is int and 1 <= v <= channels for v in value) and len(set(value)) == len(value))
+
+
 def _status(result):
     if (result.get('state') not in ('off','paused','playing','measuring')
             or result.get('device_mode') not in ('file','hardware','standby')
@@ -131,20 +143,20 @@ def _status(result):
     if 'owned_children' in result and (not isinstance(result['owned_children'],list)
             or len(result['owned_children'])>4 or any(type(pid) is not int or not 1<=pid<2**31 for pid in result['owned_children'])):
         raise ValueError('Invalid child readback')
+    # The worker reports its root-owned policy's channel count and outputs. Without them (FILE
+    # and standby, or an older worker) only the general shape can be checked here, and
+    # policy_outputs stays absent: it is never derived from the active outputs.
+    channels = result.get('policy_channels')
+    if channels is None: channels = 12 if result['device_mode'] == 'file' else audio_config.MAX_CHANNELS
+    if type(channels) is not int or not 2 <= channels <= audio_config.MAX_CHANNELS: raise ValueError('Invalid channel count')
+    for field in ('outputs','policy_outputs'):
+        if field in result and not _output_map(result[field],channels): raise ValueError('Invalid output map')
     if 'outputs' in result:
-        outputs = result['outputs']
-        # The worker reports its root-owned policy's channel count and outputs. Without them (FILE
-        # and standby, or an older worker) only the general shape can be checked here.
-        channels,policy = result.get('policy_channels'),result.get('policy_outputs')
-        if channels is None: channels = 12 if result['device_mode'] == 'file' else audio_config.MAX_CHANNELS
-        if type(channels) is not int or not 2 <= channels <= audio_config.MAX_CHANNELS: raise ValueError('Invalid channel count')
-        if (not isinstance(outputs,list) or not 2 <= len(outputs) <= 4 or
-                any(type(v) is not int or not 1 <= v <= channels for v in outputs) or len(set(outputs)) != len(outputs)):
-            raise ValueError('Invalid output map')
+        outputs,policy = result['outputs'],result.get('policy_outputs')
         # A stereo configuration on a larger policy is reportable (Play refuses it), and so is the
         # woofer-pair placeholder of an unconfigured bi-amp policy; any other route is not.
-        if policy is not None and (not isinstance(policy,list) or not (
-                outputs in (policy,policy[:2]) or (len(policy) == 4 and outputs == policy[2:]))):
+        if policy is not None and not (
+                outputs in (policy,policy[:2]) or (len(policy) == 4 and outputs == policy[2:])):
             raise ValueError('Unexpected hardware output map')
     if 'headroom_db' in result and (type(result['headroom_db']) not in (int,float) or
             not math.isfinite(result['headroom_db']) or not -60 <= result['headroom_db'] <= -6):
@@ -161,7 +173,7 @@ def _status(result):
 
 def _measure(operation, result):
     """Shape check of a worker measurement reply (the worker is the authority, not this)."""
-    if operation in ('audio.measure.start', audio_measure.DIRECT_START):
+    if operation in ('audio.measure.start', audio_measure.DIRECT_START, audio_measure.IDENTIFY):
         if (set(result) != {'run_id','seconds','config_revision','correction','program_sha256'}
                 or not isinstance(result['run_id'],str) or not re.fullmatch(r'[a-f0-9]{32}',result['run_id'])
                 or type(result['seconds']) not in (int,float) or not math.isfinite(result['seconds']) or not 0<result['seconds']<=60

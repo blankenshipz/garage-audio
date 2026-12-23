@@ -94,7 +94,7 @@ class AdapterUnits(unittest.TestCase):
             frame=json.dumps({'ok':True,'result':{**STATUS,**policy,'outputs':outputs}}).encode()+b'\n'
             result=self.invoke([frame])[0]
             self.assertEqual(result['outputs'],outputs)
-            self.assertNotIn('policy_channels',result);self.assertNotIn('policy_outputs',result)
+            self.assertNotIn('policy_channels',result);self.assertEqual(result['policy_outputs'],[3,4,5])
         for outputs in ([3,5],[4,3,5],[3,4,6]):
             frame=json.dumps({'ok':True,'result':{**STATUS,**policy,'outputs':outputs}}).encode()+b'\n'
             with self.subTest(outputs=outputs), self.assertRaises(audio_public.AudioFailure): self.invoke([frame])

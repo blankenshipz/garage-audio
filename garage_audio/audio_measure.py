@@ -11,6 +11,9 @@ cap, the policy cap and the record's cap. FILE mode is software-only and needs n
 ``audio.measure.start_direct`` (owner decision: the agent may just measure) needs no record;
 the worker hard cap and the policy cap still apply, and a policy file that is unusable or
 explicitly says ``measurement: false`` still refuses it.
+``audio.measure.identify_direct`` is admitted the same way and plays three short tones on one
+speaker role. The client names the role and a level; the worker chooses the frequency, so a
+tweeter (or a woofer output that is really wired to one) never gets a low tone.
 
 The stimulus enters a three-input copy of the production graph (logical left, right, sub)
 ahead of the same crossover, protection, alignment and limiter, so a measurement sees the
@@ -30,6 +33,7 @@ import time
 import uuid
 
 from . import measurement_stimulus as stimulus
+from .audio_config import LAYOUTS, TWEETER_HIGHPASS_MIN_HZ, output_roles
 from .audio_device import alsa_device, capabilities
 
 SCHEMAS = {'audio.measure.start': (['program', 'bypass_correction'], []),
@@ -39,10 +43,19 @@ OPERATION_SCHEMAS = {op: {'type': 'object', 'additionalProperties': False, 'requ
                                          for key in fields[0]}}
                      for op, fields in SCHEMAS.items()}
 DIRECT_START = 'audio.measure.start_direct'
-# Separate from SCHEMAS: that table is the approval-gated surface other modules enumerate.
-DIRECT_SCHEMAS = {DIRECT_START: SCHEMAS['audio.measure.start']}
-DIRECT_OPERATION_SCHEMAS = {DIRECT_START: OPERATION_SCHEMAS['audio.measure.start']}
+IDENTIFY = 'audio.measure.identify_direct'
 HARD_CAP_DBFS = -12.0  # equals audio_tuning.MEASUREMENT_HARD_CAP_DBFS; no policy or approval raises it
+IDENTIFY_MAX_DBFS = -20.0  # tighter than HARD_CAP_DBFS; no policy raises it
+# Separate from SCHEMAS: that table is the approval-gated surface other modules enumerate.
+DIRECT_SCHEMAS = {DIRECT_START: SCHEMAS['audio.measure.start'], IDENTIFY: (['role', 'level_dbfs'], [])}
+DIRECT_OPERATION_SCHEMAS = {
+    DIRECT_START: OPERATION_SCHEMAS['audio.measure.start'],
+    IDENTIFY: {'type': 'object', 'additionalProperties': False, 'required': ['role', 'level_dbfs'], 'properties': {
+        'role': {'enum': sorted({role for roles in LAYOUTS.values() for role in roles})},
+        'level_dbfs': {'type': 'number', 'minimum': stimulus.MIN_LEVEL_DBFS, 'maximum': IDENTIFY_MAX_DBFS}}}}
+IDENTIFY_SUB_HZ = 60.0
+IDENTIFY_MAIN_HZ = 440.0
+IDENTIFY_CHANNEL, IDENTIFY_UNUSED_CHANNEL = 0, 1  # logical inputs; a sub role is identified on SUB_CHANNEL
 LEAD_IN_SECONDS = 0.5  # silence first: the hardware start ramps up from mute over 400 ms
 TAIL_SECONDS = 0.25  # silence last, so buffered stimulus is played out before the stream ends
 DEADLINE_GRACE = 3.0
@@ -63,14 +76,31 @@ def correction_state(spec, bypass_correction):
     return 'bypassed' if bypass_correction else 'active'
 
 
-def measurement_graph(spec, output, protection=None, bypass_correction=False, channels=None):
+def identify_frequency(spec, role, protection):
+    """Tone frequency for identifying one role. In a bi-amp layout no output gets a tone below
+    the tweeter floor, whatever its role: the wiring is what is being checked."""
+    if role.startswith('sub_'):
+        return IDENTIFY_SUB_HZ
+    if spec['layout'] != 'bi-amp':
+        return IDENTIFY_MAIN_HZ
+    corner = spec['crossover']['tweeter_highpass_hz']
+    wanted = corner if role.startswith('high_') else min(spec['crossover'].get('woofer_lowpass_hz', corner), corner)
+    return max(TWEETER_HIGHPASS_MIN_HZ, protection.get('tweeter_highpass_hz', TWEETER_HIGHPASS_MIN_HZ), wanted)
+
+
+def measurement_graph(spec, output, protection=None, bypass_correction=False, channels=None, only_role=None):
     """The production graph with a 3-channel stimulus input (logical left, right, sub).
 
     Each routed output is fed only from its own logical input at 0 dB; everything after the
     route mixer is exactly what ``audio_config.compile_graph`` emits, limiter last. The same
     mono signal on all three inputs equals what production derives from a mono source.
+
+    ``only_role`` isolates one role: it reads input 2 (sub roles) or 0 (others), and every other
+    routed output reads input 1, which an identification program leaves silent.
     """
-    from .audio_config import CHANNELS, DEFAULT_PROTECTION, compile_graph, output_roles
+    from .audio_config import CHANNELS, DEFAULT_PROTECTION, compile_graph
+    if only_role is not None and only_role not in output_roles(spec):
+        raise ValueError('speaker role is not routed')
     graph = compile_graph(spec, output, DEFAULT_PROTECTION if protection is None else protection,
                           CHANNELS if channels is None else channels)
     pipeline = graph['pipeline']
@@ -81,9 +111,16 @@ def measurement_graph(spec, output, protection=None, bypass_correction=False, ch
     pipeline[0]['channels'] = list(range(stimulus.CHANNELS))
     route = graph['mixers']['route']
     route['channels'] = {'in': stimulus.CHANNELS, 'out': route['channels']['out']}
+
+    def source(role):
+        if only_role not in (None, role):
+            return IDENTIFY_UNUSED_CHANNEL
+        if role.startswith('sub_'):
+            return stimulus.SUB_CHANNEL
+        return IDENTIFY_CHANNEL if only_role is not None or role.endswith('_left') else 1
+
     # Both subs of a 2.2 share the logical sub input; both ways of a bi-amped speaker share its side.
-    route['mapping'] = [{'dest': number - 1, 'sources': [
-                            {'channel': 2 if role.startswith('sub_') else 0 if role.endswith('_left') else 1, 'gain': 0}]}
+    route['mapping'] = [{'dest': number - 1, 'sources': [{'channel': source(role), 'gain': 0}]}
                         for role, number in output_roles(spec).items()]
     if bypass_correction:
         dropped = {name for name in graph['filters'] if CORRECTION_FILTER.fullmatch(name)}
@@ -140,7 +177,7 @@ class Measurements:
         self.runs = 0
 
     def execute(self, operation, args):
-        direct = operation == DIRECT_START
+        direct = operation in DIRECT_SCHEMAS
         fields = DIRECT_SCHEMAS if direct else SCHEMAS
         if operation not in fields or not isinstance(args, dict) or set(args) != set(fields[operation][0]):
             raise ValueError('exact operation arguments required')
@@ -150,6 +187,8 @@ class Measurements:
             return self.abort()
         # Serialised with receiver events: a Play can never start underneath a launch.
         with self.worker.command_lock:
+            if operation == IDENTIFY:
+                return self.identify(args['role'], args['level_dbfs'])
             return self.start(args['program'], args['bypass_correction'], direct)
 
     def status(self):
@@ -203,7 +242,21 @@ class Measurements:
 
     def start(self, program, bypass_correction, direct=False):
         """Caller holds worker.command_lock."""
-        from .audio_config import DEFAULT_PROTECTION, output_roles
+        return self._start(lambda spec, protection: program, bypass_correction, direct)
+
+    def identify(self, role, level):
+        """Three tones on one speaker role. Caller holds worker.command_lock."""
+        def program(spec, protection):
+            if not isinstance(role, str) or role not in output_roles(spec):
+                raise ValueError('speaker role is not routed')
+            channel = stimulus.SUB_CHANNEL if role.startswith('sub_') else IDENTIFY_CHANNEL
+            return stimulus.identify_program(identify_frequency(spec, role, protection), level, channel)
+        return self._start(program, False, True, only_role=role)
+
+    def _start(self, build_program, bypass_correction, direct, only_role=None):
+        """``build_program(spec, protection)`` returns the program, so a tone that depends on the
+        configuration is chosen from the same copy of it that the graph is compiled from."""
+        from .audio_config import DEFAULT_PROTECTION
         worker = self.worker
         if type(bypass_correction) is not bool:
             raise ValueError('bypass_correction must be true or false')
@@ -212,9 +265,16 @@ class Measurements:
         cap, approvals, record, protection = HARD_CAP_DBFS, None, None, DEFAULT_PROTECTION
         if worker.mode == 'hardware':
             cap, approvals, record, protection = self._admit(direct)
-        program = stimulus.validate_program(program, cap)
+        if only_role is not None:
+            cap = min(cap, IDENTIFY_MAX_DBFS)
+        # Generation before configuration: an expiring trial reverts without command_lock, but it
+        # bumps the generation first, so a run built from the configuration it replaced is revoked.
         with worker.children_lock:
             state, pending, generation = worker.state, worker.pending_ticket, worker.stop_generation
+        with worker.configurations.lock:
+            spec = copy.deepcopy(worker.configurations.state['configuration'])
+            revision = worker.configurations.state['revision']
+        program = stimulus.validate_program(build_program(spec, protection), cap)
         if self.active is not None or state == 'measuring':
             raise PermissionError('measurement already running')
         if state == 'playing':
@@ -227,16 +287,13 @@ class Measurements:
             raise RuntimeError('network generation unavailable')
         if self.last_end is not None and time.monotonic() - self.last_end < MIN_INTERVAL:
             raise PermissionError(f'wait {MIN_INTERVAL:g} s between measurement runs')
-        with worker.configurations.lock:
-            spec = copy.deepcopy(worker.configurations.state['configuration'])
-            revision = worker.configurations.state['revision']
         if not any(role.startswith('sub_') for role in output_roles(spec)) and stimulus.uses_sub(program):
             raise ValueError('no sub is routed; channel 2 is unavailable')
         index = self.runs + 1
         name = f'{worker.generation}-measure-{index}'
         # FILE renders overwrite one file per worker generation (a render is about 2 MB/s).
         output = worker.evidence / f'{worker.generation}-measure.f32'
-        graph = measurement_graph(spec, output, protection, bypass_correction, worker.channels)
+        graph = measurement_graph(spec, output, protection, bypass_correction, worker.channels, only_role)
         if worker.mode == 'hardware':
             # Reject an uncommissioned route before any approval is spent or device opened.
             graph = hardware_measurement_graph(graph, worker.outputs, worker.device_policy)
@@ -252,7 +309,10 @@ class Measurements:
             with self.lock:
                 self.active = run
                 self.runs = index
-        self._audit('measure_start', run)
+        if only_role is None:
+            self._audit('measure_start', run)
+        else:
+            self._audit('identify_start', run, role=only_role)
         try:
             self._launch(run, graph, name)
         except BaseException:

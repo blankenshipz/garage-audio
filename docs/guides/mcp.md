@@ -248,9 +248,9 @@ Use these. The list, the descriptions and the schemas come from the registry.
 | Group | Tools |
 |---|---|
 | playback | `playback_status`, `playback_play`, `playback_pause`, `playback_stop`, `playback_next`, `playback_previous`, `playback_queue_get`, `playback_queue_add`, `playback_queue_clear`, `playback_search`, `playback_browse`, `playback_source_switch`, `playback_players_list`, `playback_group_set`, `playback_sleep_timer_set`, `playback_sleep_timer_get` |
-| live_audio | `audio_volume_get`, `audio_volume_set`, `audio_mute_set`, `audio_sub_trim_set`, `audio_speaker_align_set`, `audio_crossover_set`, `audio_preset_list`, `audio_preset_apply`, `audio_ab_compare`, `dsp_status`, `dsp_eq_set`, `dsp_filters_apply`, `dsp_revert`, `dsp_snapshot_save`, `dsp_snapshot_list`, `dsp_snapshot_restore`, `dsp_snapshot_delete` |
+| live_audio | `audio_volume_get`, `audio_volume_set`, `audio_mute_set`, `audio_sub_trim_set`, `audio_speaker_align_set`, `audio_crossover_set`, `audio_layout_apply`, `audio_biamp_crossover_set`, `audio_preset_list`, `audio_preset_apply`, `audio_ab_compare`, `dsp_status`, `dsp_eq_set`, `dsp_filters_apply`, `dsp_revert`, `dsp_snapshot_save`, `dsp_snapshot_list`, `dsp_snapshot_restore`, `dsp_snapshot_delete` |
 | rooms | `room_list`, `room_get`, `room_create`, `room_update`, `room_archive`, `room_annotate`, `room_confirm`, `listening_profile_list`, `listening_profile_get`, `listening_profile_create`, `listening_profile_update`, `listening_profile_guide`, `listening_profile_activate` |
-| measurement | `measurement_status`, `measurement_start`, `measurement_abort`, `measurement_read`, `measurement_import`, `calibration_status`, `calibration_start`, `calibration_apply`, `room_correction_propose`, `room_correction_apply` |
+| measurement | `measurement_status`, `measurement_start`, `speaker_identify`, `measurement_abort`, `measurement_read`, `measurement_import`, `calibration_status`, `calibration_start`, `calibration_apply`, `room_correction_propose`, `room_correction_apply` |
 | system | `system_status`, `system_capabilities`, `hardware_inspect`, `pipewire_status`, `alsa_status`, `health_check`, `activity_list`, `logs_read`, `recovery_status`, `recovery_run`, `setup_status`, `setup_configure`, `spotify_setup_status`, `ma_enrollment_status` |
 | agent | `agent_ask` |
 
@@ -259,8 +259,8 @@ Start with `system_status` or `health_check`. Every answer is
 `dsp_revert` undoes the last DSP change. A DSP change stops playback and takes effect at the
 next Play.
 
-Tools for presets, alignment, snapshots, other rooms, the sleep timer and the activity log. None of
-them starts playback:
+Tools for the speaker layout, presets, alignment, snapshots, other rooms, the sleep timer and the activity log. None of
+them starts playback; only `speaker_identify` makes a sound of its own:
 
 | Tool | Key arguments | What it does | Changes |
 |---|---|---|---|
@@ -268,6 +268,9 @@ them starts playback:
 | `audio_preset_apply` | `preset`: an id from the list | A built-in preset replaces only the correction EQ, also a measured one. A saved profile also sets levels, delays and crossover. What the device cannot reproduce is refused | DSP |
 | `audio_ab_compare` | `action`: `status` or `swap` | Shows the active and the previous configuration, or makes the previous one active. Levels are not loudness-matched | DSP with `swap`; nothing with `status` |
 | `audio_speaker_align_set` | `speakers`: per speaker `delay_ms` (0 to 20) and/or `trim_db` (−24 to 0) | Sets the delay and cut-only trim of single speakers. Never changes polarity, outputs, layout or a bi-amp tweeter high-pass | DSP |
+| `audio_layout_apply` | bi-amp: `tweeter_highpass_hz` (800 to 8000, required), `woofer_lowpass_hz` (400 to 8000), `crossover_type` (`LR4`, `BW2`, `BW4`). 2.1 and 2.2: `crossover_hz` (40 to 160, default 80); 2.2 also `sub_feed`: `mono` or `stereo`. All: `headroom_db` (−60 to −6) | Applies the speaker layout and outputs of the owner device policy, which cannot be given as arguments. Refused without such a policy, and for bi-amp without a tweeter high-pass or with one below the protection floor. Keeps alignment, EQ and, when not given, the subwoofer crossover and `sub_feed` only when layout and outputs stay the same | DSP |
+| `audio_biamp_crossover_set` | one or more of `tweeter_highpass_hz` (800 to 8000), `woofer_lowpass_hz` (400 to 8000), `crossover_type` (`LR4`, `BW2`, `BW4`) | Changes the crossover of an active bi-amp layout; the rest stays. Refused below the protection floor. Reports `floor_hz` and whether the tweeter high-pass was lowered | DSP |
+| `speaker_identify` | `speaker`: one role, such as `main_left`, `sub_2` or `high_left`; optional `level_dbfs` (−60 to −20, default −30) | **Audible:** three short tones on one driver, to check the wiring. The worker picks the frequency: 60 Hz for a sub, 440 Hz for a main, and on every bi-amp driver at least 800 Hz and the tweeter floor of the owner policy. Refused while music plays | Nothing |
 | `dsp_snapshot_save` | `name` (up to 60 characters), optional `note` (up to 200) | Saves the active DSP configuration under a name. A name that exists is refused, and so is a 33rd snapshot | The snapshot file |
 | `dsp_snapshot_list` | none | Lists the snapshots, which one matches the active configuration, and which fit the present speaker setup | Nothing |
 | `dsp_snapshot_restore` | `id` | Makes a snapshot active again. Refused if it would change the layout, outputs, polarity or a bi-amp tweeter high-pass | DSP |

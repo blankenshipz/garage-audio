@@ -37,8 +37,10 @@ is refused, not clamped:
 | Sub trim | -12 to 0 dB (the device graph is cut-only) |
 | Speaker trim and delay | -24 to 0 dB (cut-only) and 0 to 20 ms, per speaker |
 | Crossover | 40 to 160 Hz; split sub low-pass up to 200 Hz |
+| Bi-amp crossover | Tweeter high-pass 800 to 8000 Hz, never below the owner's protection floor; woofer low-pass 400 to 8000 Hz |
 | EQ | Gain -12 to 0 dB, Q 0.5 to 10, 20 to 1000 Hz (sub to 300 Hz), 6 filters per channel |
 | Measurement level | -60 to -12 dBFS; an owner policy can lower it |
+| Speaker identification | -60 to -20 dBFS, at a frequency that the device worker picks |
 | Playback | Stops after 4 hours; no tool can extend it |
 | Sleep timer | 0 to 240 whole minutes; it can only stop playback sooner |
 
@@ -50,6 +52,39 @@ protection limiter on. The owner can switch direct changes off with `hardware_ap
 A DSP change stops playback and takes effect at the next Play. `dsp_revert` undoes the last
 one. Actions are logged to `control-audit.jsonl` in the dashboard state directory, without
 any text arguments.
+
+## First-time layout setup
+
+| Tool | What it does |
+| --- | --- |
+| `audio_layout_apply` | Makes the speaker layout of the owner's [device policy](hardware-profiles.md) the active configuration. Layout and outputs come from that policy; they are not arguments. |
+| `audio_biamp_crossover_set` | Changes the crossover of an active bi-amp layout. What is not given stays. The result has `floor_hz` and `lowered`. |
+| `speaker_identify` | **Audible.** Plays three short tones on one driver, so that you can check the wiring. Changes no configuration. |
+
+Use them in this order: apply the layout, identify each driver, then Play. The
+[walkthrough](guides/agent-workflows.md#set-up-bi-amped-speakers) has every step.
+
+**Tweeter protection.** On `bi-amp`, `audio_layout_apply` needs `tweeter_highpass_hz`. It has no default:
+without it the call is refused with `tweeter_highpass_required`. A value below the protection floor is refused
+with `tweeter_below_protection_floor`. The floor is 800 Hz, or `protection.tweeter_highpass_hz` in the owner's
+tuning policy if that is set. 800 Hz is low for many tweeters, so the owner should
+[set it to the rated minimum](hardware-profiles.md#set-the-tweeter-floor). No tool can change the floor or remove
+the high-pass.
+
+**Identification.** `speaker_identify` takes one role as `speaker` (`main_left`, `sub_1`, `high_right`, `low_left`
+and so on) and an optional `level_dbfs` from -60 to -20 (default -30). The device worker picks the frequency; it is
+not an argument:
+
+| Speaker | Tone |
+| --- | --- |
+| `sub_1`, `sub_2` | 60 Hz |
+| Every bi-amp driver, woofers too | At least 800 Hz, and never below the protection floor |
+| Other mains | 440 Hz |
+
+So a tweeter that is wired to a woofer output by mistake gets no bass from this test. The tones pass
+through the same crossover, protection and limiter as music. The tool cannot hear which speaker played: it
+returns `asked`, the question for the user. It is refused while music plays, and with the reason
+`role_not_routed` for a speaker that the active layout does not have.
 
 ## Listening presets and A/B compare
 
@@ -146,14 +181,14 @@ The DSP tools edit whatever layout is active, in both forms of
 side, and two subs move together. A preset goes through `garage_audio/dsp_model.py`: what the
 device cannot reproduce is refused by field, and headroom, outputs and layout stay as they are.
 
-No tool changes the layout, the outputs or a bi-amp tweeter high-pass. `dsp_status` gives a
-`reset_reason` when the worker had to set a saved configuration aside.
+`dsp_status` gives a `reset_reason` when the worker had to set a saved configuration aside.
 
 `2.0`, `2.1`, `2.2` and `bi-amp` all run on hardware when the root-owned
 [device policy](hardware-profiles.md) describes them; `2.2` and `bi-amp` need four outputs and a
 matching `layout` in it. **A bi-amp system stays silent at first:** Play is refused with
 `speaker_layout_unconfigured` until a configuration with an explicit tweeter high-pass is applied.
-`dsp_status` then shows `configuration_required`. The tools on this page cannot supply that high-pass; see
+`dsp_status` then shows `configuration_required`. `audio_layout_apply` applies one; see
+[first-time layout setup](#first-time-layout-setup) and
 [audio configuration](audio-configuration.md#role-based-topologies).
 
 Measured corrections (`room_correction_apply`, `calibration_apply`, `listening_profile_activate`) work

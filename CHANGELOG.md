@@ -83,6 +83,17 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - The attended microphone job refuses a channel that drives two speakers, with a clear message.
 - Tested with fakes only; not run on real hardware.
 
+### Added: bi-amp and 2.2 bring-up tools and per-driver speaker identification
+
+- `audio_layout_apply` makes the speaker layout of the owner's device policy active. Layout and outputs
+  cannot be given. `bi-amp` needs an explicit tweeter high-pass; there is no default.
+- `audio_biamp_crossover_set` changes the crossover of an active bi-amp layout. Neither tool goes below the
+  tweeter floor of the tuning policy (800 Hz if not set).
+- `speaker_identify` plays three short tones on one driver, at -20 dBFS or lower. The device worker picks the
+  frequency: no bi-amp driver gets a tone below 800 Hz or the tweeter floor.
+- See [first-time layout setup](docs/agent-tools.md#first-time-layout-setup). Tested with fakes only; not run
+  on real hardware.
+
 ### Added: tuning, multi-room and activity tools for agents
 
 - `audio_speaker_align_set` sets the delay (0 to 20 ms) and cut-only trim (-24 to 0 dB) of single

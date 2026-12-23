@@ -70,10 +70,19 @@ WORKER_HINTS = {
     'measurement_running': 'Wait for the measurement to end or call measurement_abort.',
     'measurement_interval': 'Wait a few seconds between measurements.',
     'no_sub_routed': 'No subwoofer output is routed in the active layout.',
+    'role_not_routed': 'The active layout has no such speaker. Use a role of the layout in dsp_status; if that is not '
+                       'yet its policy_layout, call audio_layout_apply first.',
+    'layout_unconfigured': 'The active configuration does not use the outputs of the owner device policy, as before the '
+                           'first speaker setup. Call audio_layout_apply first.',
     'trial_pending': 'An earlier change is still on trial. Call dsp_revert, or wait for it to expire.',
     'stale_proposal': 'Another change happened at the same time. Read dsp_status and try again.',
     'layout_differs_from_policy': 'The owner device policy declares another speaker layout for these outputs. '
-                                  'Use the policy_layout in dsp_status.',
+                                  'Use the policy_layout in dsp_status; audio_layout_apply sets it.',
+    'outputs_differ_from_policy': 'The owner device policy names other outputs. audio_layout_apply uses the right ones.',
+    'tweeter_highpass_required': 'Ask the user for the crossover frequency of the tweeters, from the speaker or driver '
+                                 'data sheet, and give it as tweeter_highpass_hz. Never guess it.',
+    'tweeter_below_protection_floor': 'Use a higher tweeter_highpass_hz. Only the owner can change the floor in the '
+                                      'tuning policy.',
     'level_above_cap': 'The owner policy sets a lower measurement level. Use a lower level_dbfs.',
     'nothing_to_revert': 'There is no earlier configuration to return to.',
 }
@@ -605,6 +614,96 @@ class ControlBridge:
                 spec['crossover'] = {**shared, **spec.get('crossover', {}), **corners}
         return self._change(mutate)
 
+    @staticmethod
+    def _tweeter_floor(protection, corner):
+        """The protection floor (Hz) for tweeters; refuses a corner below it. The worker checks it again."""
+        if not isinstance(protection, dict):  # an unusable policy file: the floor is not known
+            raise CapabilityError('tuning_policy_invalid', 'The tweeter protection floor cannot be read',
+                                  [WORKER_HINTS['tuning_policy_invalid']])
+        floor = protection.get('tweeter_highpass_hz', audio_config.TWEETER_HIGHPASS_MIN_HZ)
+        if corner < floor:
+            raise CapabilityError('tweeter_below_protection_floor', 'The tweeter high-pass is below the protection '
+                                  f'floor of {floor:g} Hz', [WORKER_HINTS['tweeter_below_protection_floor']],
+                                  minimum=floor)
+        return floor
+
+    @staticmethod
+    def _biamp_corners(given):
+        return {'type' if name == 'crossover_type' else name: value for name, value in given.items()}
+
+    def _policy_routing(self, status, state):
+        """(layout, {role: output}) of the owner device policy. Never derived from the active configuration."""
+        layout, outputs = state.get('policy_layout'), status.get('policy_outputs')
+        roles = audio_config.LAYOUTS.get(layout) if isinstance(layout, str) else None
+        if not roles or not isinstance(outputs, list) or len(outputs) != len(roles):
+            raise CapabilityError('no_device_policy', 'The device worker reports no device policy with a speaker layout '
+                                  'and its outputs', ['The owner must install a device policy and run the audio worker '
+                                                      'in hardware mode; if both are done, update the audio worker '
+                                                      'image'])
+        return layout, dict(zip(roles, outputs))
+
+    @staticmethod
+    def _tuning_by_role(spec):
+        """The alignment and correction of a valid configuration of either form, as role-based keys."""
+        if 'outputs' in spec:
+            return {key: spec[key] for key in ('alignment', 'correction') if key in spec}
+        alignment, correction = dsp_model.alignment_of(spec), spec.get('correction', {})
+        found = {'alignment': {role: value for role, value in alignment.items() if any(value.values())},
+                 'correction': {role: correction[name] for role, name in audio_config.LEGACY_ROLES.items()
+                                if correction.get(name)}}
+        return {key: value for key, value in found.items() if value}
+
+    def do_audio_layout_apply(self, headroom_db=None, **given):
+        with self.dsp_lock:
+            status, state = self._run('audio.status'), self._dsp_state()
+            layout, outputs = self._policy_routing(status, state)
+            active = self._editable(state)
+            allowed = {'bi-amp': {'tweeter_highpass_hz', 'woofer_lowpass_hz', 'crossover_type'},
+                       '2.1': {'crossover_hz'}, '2.2': {'crossover_hz', 'sub_feed'}}.get(layout, set())
+            foreign = sorted(set(given) - allowed)
+            if foreign:
+                raise CapabilityError('invalid_arguments', f'The {layout} layout does not use: ' + ', '.join(foreign),
+                                      ['Omit these arguments; the owner device policy sets the layout'],
+                                      layout=layout, not_used=foreign)
+            same = (audio_config.LAYOUT_ALIASES.get(active['layout'], active['layout']) == layout
+                    and audio_config.output_roles(active) == outputs)
+            # Not given: the active headroom stays, so that applying a layout never makes the system louder.
+            spec = {'schema': 2, 'layout': layout, 'outputs': outputs,
+                    'headroom_db': active['headroom_db'] if headroom_db is None else headroom_db}
+            if layout == 'bi-amp':
+                if 'tweeter_highpass_hz' not in given:
+                    raise CapabilityError('tweeter_highpass_required', 'A bi-amp layout needs an explicit '
+                                          'tweeter_highpass_hz; there is no default',
+                                          [WORKER_HINTS['tweeter_highpass_required']])
+                self._tweeter_floor(state.get('protection'), given['tweeter_highpass_hz'])
+                spec['crossover'] = self._biamp_corners(given)
+            elif layout != '2.0':
+                # The same speakers keep their sub settings; a given shared corner replaces split corners.
+                kept = {key: active[key] for key in ('crossover_hz', 'crossover', 'sub_feed') if same and key in active}
+                if 'crossover_hz' in given:
+                    kept.pop('crossover', None)
+                spec.update({**kept, **given})
+                if 'crossover' not in spec:
+                    spec.setdefault('crossover_hz', audio_config.DEFAULT['crossover_hz'])
+            if same:
+                spec.update(self._tuning_by_role(active))  # else it was made for other speakers
+            return {**self._apply(state, spec), 'layout': layout, 'outputs': outputs, 'next': 'speaker_identify'}
+
+    def do_audio_biamp_crossover_set(self, **given):
+        effective = {}
+
+        def mutate(spec, protection):
+            if spec['layout'] != 'bi-amp':
+                raise CapabilityError('not_biamp', 'The active layout is not bi-amp',
+                                      ['Use audio_crossover_set for a subwoofer crossover. If policy_layout in dsp_status '
+                                       'is bi-amp, call audio_layout_apply first'], layout=spec['layout'])
+            current = spec['crossover']
+            spec['crossover'] = {**current, **self._biamp_corners(given)}  # the high-pass can only be replaced
+            corner = spec['crossover']['tweeter_highpass_hz']
+            effective.update(floor_hz=self._tweeter_floor(protection, corner),
+                             lowered=corner < current['tweeter_highpass_hz'], crossover=spec['crossover'])
+        return {**self._change(mutate), **effective}
+
     def _set_filters(self, channels):
         for index, eq in enumerate(channels.get('sub', [])):
             if eq['freq'] > SUB_MAX_HZ:
@@ -825,6 +924,10 @@ class ControlBridge:
         run = self._run('audio.measure.start_direct', {'program': program, 'bypass_correction': bypass_correction})
         return {**run, 'program': program, 'capture': 'not included: record with a microphone on the host or in REW, '
                                                      'then call measurement_import'}
+
+    def do_speaker_identify(self, speaker, level_dbfs=DEFAULT_LEVEL_DBFS):
+        run = self._run('audio.measure.identify_direct', {'role': speaker, 'level_dbfs': level_dbfs})
+        return {**run, 'speaker': speaker, 'asked': 'Which speaker did you hear?', 'changes_routing': False}
 
     @staticmethod
     def _session_summary(session):
