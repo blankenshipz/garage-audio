@@ -77,7 +77,10 @@ def read_json(path):
         data = handle.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES:
         raise OpsError('state_too_large', 'record exceeds the state file size limit')
-    return json.loads(data.decode('utf-8'))
+    try:
+        return json.loads(data.decode('utf-8'))
+    except RecursionError:
+        raise ValueError('record is nested too deeply') from None
 
 
 def new_id(clock=time.time):

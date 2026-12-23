@@ -65,6 +65,56 @@ class Pipeline(unittest.TestCase):
         dsp.ensure_in_pipeline(legacy, 'ops_left_gain', 0)
         self.assertEqual(legacy['pipeline'][-1], {'type': 'Filter', 'names': ['ops_left_gain'], 'channel': 0})
 
+    def test_inert_steps_are_repaired(self):
+        def step(names, **extra):
+            return {'type': 'Filter', 'names': list(names), **extra}
+
+        fresh = step(['ops_left_gain'], channels=[0])
+        for label, steps, expected in (
+                ('wrong channel', [step(['ops_left_gain'], channels=[1])], [fresh]),
+                ('several channels', [step(['ops_left_gain'], channels=[0, 1])], [fresh]),
+                ('bypassed', [step(['ops_left_gain'], channels=[0], bypassed=True)], [fresh]),
+                ('no channels', [step(['ops_left_gain'])], [fresh]),
+                ('null channels', [step(['ops_left_gain'], channels=None)], [fresh]),
+                ('legacy channel key', [step(['ops_left_gain'], channel=1)], [step(['ops_left_gain'], channel=0)]),
+                ('others in the step stay', [step(['x', 'ops_left_gain', 'ops_y'], channels=[1])],
+                 [step(['x', 'ops_y'], channels=[1]), fresh]),
+                ('never joins a bypassed step', [step(['ops_y'], channels=[0], bypassed=True)],
+                 [step(['ops_y'], channels=[0], bypassed=True), fresh]),
+                ('joins the active ops step', [step(['ops_left_gain'], channels=[1]), step(['ops_y'], channels=[0])],
+                 [step(['ops_y', 'ops_left_gain'], channels=[0])]),
+                ('right and wrong step', [step(['ops_left_gain'], channels=[1]), step(['x', 'ops_left_gain'], channels=[0])],
+                 [step(['x', 'ops_left_gain'], channels=[0])]),
+                ('already right', [step(['ops_left_gain', 'x'], channels=[0], bypassed=False)],
+                 [step(['ops_left_gain', 'x'], channels=[0], bypassed=False)]),
+                ('already right, legacy', [step(['ops_left_gain'], channel=0)], [step(['ops_left_gain'], channel=0)])):
+            with self.subTest(label):
+                config = {'pipeline': [{'type': 'Mixer', 'name': 'to4'}, *copy.deepcopy(steps)]}
+                dsp.ensure_in_pipeline(config, 'ops_left_gain', 0)
+                self.assertEqual(config['pipeline'], [{'type': 'Mixer', 'name': 'to4'}, *expected])
+
+        # A filter the server does not own stays in the active step it is in, but a bypassed one is no home.
+        for steps in ([step(['eq'], channels=[1])], [step(['eq'])], [step(['eq'], channels=[0], bypassed=True),
+                                                                     step(['eq'], channel=1)]):
+            with self.subTest(steps=steps):
+                config = {'pipeline': copy.deepcopy(steps)}
+                dsp.ensure_in_pipeline(config, 'eq', 0)
+                self.assertEqual(config['pipeline'], steps)
+        config = {'pipeline': [step(['eq'], channels=[0], bypassed=True)]}
+        dsp.ensure_in_pipeline(config, 'eq', 0)
+        self.assertEqual(config['pipeline'], [step(['eq'], channels=[0])])
+
+    def test_gain_and_delay_tools_repair_an_inert_step(self):
+        for extra in ({'channels': [1]}, {'channels': [0], 'bypassed': True}):
+            for tool, args, name in (('dsp_set_channel_gain', {'gain_db': -3}, 'ops_left_gain'),
+                                     ('dsp_set_channel_delay', {'delay_ms': 2}, 'ops_left_delay')):
+                with self.subTest(tool, extra=extra):
+                    h = fakes.Harness(self, WRITE)
+                    h.camilla.config['pipeline'].append({'type': 'Filter', 'names': [name], **extra})
+                    self.assertTrue(tools.call(h.ctx, tool, {'channel': 'left', **args})['ok'])
+                    self.assertEqual([s for s in h.camilla.config['pipeline'] if name in (s.get('names') or [])],
+                                     [{'type': 'Filter', 'names': [name], 'channels': [0]}])
+
     def test_remove_filters_drops_empty_steps(self):
         config = fakes.base_config()
         dsp.remove_filters(config, ['sub_lowpass'])
@@ -177,6 +227,29 @@ class Edits(unittest.TestCase):
         self.assertEqual(h.camilla.volume, -20.0)
         self.assertEqual(restored['restored_from'], first['backup_id'])
         self.assertEqual(h.ctx.backups.get(restored['backup_id'])['volume_db'], -30.0)
+
+
+class BadBackups(unittest.TestCase):
+    def test_bad_records_do_not_hide_good_ones(self):
+        h = fakes.Harness(self, WRITE)
+        good = [tools.call(h.ctx, 'dsp_set_channel_gain', {'channel': 'left', 'gain_db': -3})['backup_id']]
+        bad = [h.ctx.backups.save({'tool': 't', 'config': config})['id']
+               for config in ([1], 'text', None, 7, {'filters': 5}, {'filters': ['x']})]
+        nested = h.ctx.backups.save({'tool': 't', 'config': {}})['id']
+        (h.ctx.backups.directory / f'{nested}.json').write_text('[' * 200_000 + ']' * 200_000)
+        bad.append(nested)
+        good.append(tools.call(h.ctx, 'dsp_set_channel_gain', {'channel': 'left', 'gain_db': -4})['backup_id'])
+        rows = {row['id']: row for row in tools.call(h.ctx, 'dsp_list_backups', {})['backups']}
+        self.assertEqual(set(rows), {*good, *bad})
+        for ident in bad:
+            with self.subTest(ident=ident):
+                self.assertEqual(set(rows[ident]), {'id', 'error'})
+                self.assertEqual(rows[ident]['error']['code'], 'unreadable')
+        self.assertEqual([rows[ident]['filters'] for ident in good], [3, 4])
+        self.assertEqual(rows[good[0]]['title'], 'synthetic')
+        with self.assertRaises(OpsError) as caught:
+            tools.call(h.ctx, 'dsp_restore_backup', {'backup_id': nested})
+        self.assertEqual(caught.exception.code, 'unreadable')
 
 
 class Trial(unittest.TestCase):
@@ -406,6 +479,18 @@ class Trial(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertEqual(self.path.with_name('pending-dsp.json.invalid').read_text(), '{"backup_id": "2026')
         self.log.error.assert_called_once()
+
+    def test_damaged_baseline_ends_the_trial(self):
+        """Nothing can be restored, but later writes must not be blocked for ever."""
+        for label, data in (('nested', b'[' * 200_000), ('too large', b' ' * (4 * 1024 * 1024 + 1))):
+            with self.subTest(label):
+                h = self.harness()
+                baseline = self.gain(h)['backup_id']
+                (h.ctx.backups.directory / f'{baseline}.json').write_bytes(data)
+                h.clock.advance(400)
+                self.assertEqual(dsp.revert_expired(h.ctx), {'reverted': False, 'pending': False,
+                                                             'error': 'the backup to restore is missing'})
+                self.assertTrue(self.gain(h, -4)['ok'])
 
     def test_fuzz_pending_record(self):
         rng = random.Random(1212)

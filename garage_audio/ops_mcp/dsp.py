@@ -175,7 +175,7 @@ def _load_pending(ctx):
         # It may well be there: never treat a read problem as "no trial".
         raise OpsError('trial_unreadable', 'the record of the unconfirmed DSP change cannot be read; retry',
                        reason=type(error).__name__) from None
-    except (OpsError, ValueError, RecursionError):
+    except (OpsError, ValueError):
         return None, True
     if not isinstance(value, dict) or not _is_backup_id(value.get('backup_id')):
         return None, True
@@ -311,7 +311,7 @@ def _baseline(ctx, record):
     try:
         config = ctx.backups.get(record['backup_id']).get('config')
     except OpsError as error:
-        if (error.code not in ('not_found', 'unreadable', 'invalid_id')
+        if (error.code not in ('not_found', 'unreadable', 'invalid_id', 'state_too_large')
                 or getattr(error.__context__, 'errno', None) in TRANSIENT_ERRNOS):
             raise
         return None
@@ -493,15 +493,31 @@ def apply_config(ctx, tool, reason, mutate, whole_config=False):
 
 
 def ensure_in_pipeline(config, name, index):
-    """Make sure filter ``name`` runs on output channel ``index`` (adds an ops step when needed)."""
+    """Make sure filter ``name`` runs on output channel ``index`` (adds an ops step when needed).
+
+    A server-owned (``ops_``) filter ends up in an active step for exactly that channel: it is taken
+    out of bypassed steps and steps for other channels, where it would do nothing or the wrong thing.
+    Any other filter stays in the active step the operator put it in.
+    """
     pipeline = config.setdefault('pipeline', [])
-    for step in pipeline:
-        if step.get('type') == 'Filter' and name in (step.get('names') or []):
-            return
+    # Before any step is dropped: it may be the only one that shows the CamillaDSP v2 ``channel`` form.
     legacy = any('channel' in step and 'channels' not in step for step in pipeline if isinstance(step, dict))
+
+    def runs_here(step):
+        return not step.get('bypassed') and _step_channels(step) == [index]
+
+    holders = [step for step in pipeline if step.get('type') == 'Filter' and name in (step.get('names') or [])]
+    if not name.startswith(OPS_PREFIX) and any(not step.get('bypassed') for step in holders):
+        return
+    for step in holders:
+        if not runs_here(step):
+            step['names'] = [n for n in step['names'] if n != name]
+    pipeline[:] = [step for step in pipeline if step.get('names') or not any(step is held for held in holders)]
+    if any(runs_here(step) for step in holders):
+        return
     for step in pipeline:
         names = step.get('names') or []
-        if (step.get('type') == 'Filter' and _step_channels(step) == [index] and names
+        if (step.get('type') == 'Filter' and runs_here(step) and names
                 and all(n.startswith(OPS_PREFIX) for n in names)):
             names.append(name)
             return
@@ -638,13 +654,16 @@ def list_backups(ctx, args):
     for ident in ctx.backups.list(args.get('limit', 20)):
         try:
             record = ctx.backups.get(ident)
+            config = record.get('config')
+            if not isinstance(config, dict) or not isinstance(config.get('filters') or {}, dict):
+                raise OpsError('unreadable', 'backup has no usable configuration', id=ident)
         except OpsError as error:
             entries.append({'id': ident, 'error': error.payload()})
             continue
         entries.append({'id': ident, 'tool': record.get('tool'), 'reason': record.get('reason'),
                         'saved_at': record.get('saved_at'), 'volume_db': record.get('volume_db'),
-                        'mute': record.get('mute'), 'title': (record.get('config') or {}).get('title'),
-                        'filters': len((record.get('config') or {}).get('filters') or {})})
+                        'mute': record.get('mute'), 'title': config.get('title'),
+                        'filters': len(config.get('filters') or {})})
     return {'backups': entries, 'directory': str(ctx.backups.directory), 'retention': ctx.config.backup_retention}
 
 
