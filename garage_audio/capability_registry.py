@@ -386,8 +386,9 @@ def _build():
              'from that policy and cannot be given. bi-amp: tweeter_highpass_hz is required and has no default, so ask '
              'the user for it; woofer_lowpass_hz (default: the same corner) and crossover_type (default LR4) are '
              'optional. 2.1 and 2.2: crossover_hz (default 80); 2.2 also sub_feed: mono (default) or stereo, one side '
-             'per subwoofer. headroom_db stays as it is when not given. Delays, trims and EQ are kept only when layout '
-             'and outputs stay the same.',
+             'per subwoofer. headroom_db stays as it is when not given. Delays, trims, EQ and, when not given, the '
+             'subwoofer crossover and sub_feed are kept only when layout and outputs stay the same. Applying stops '
+             'playback, also when it only rewrites an older configuration of the same layout as schema 2.',
              obj({**BIAMP_CROSSOVER, 'crossover_hz': _number('crossover_hz'),
                   'sub_feed': {'type': 'string', 'enum': list(SUB_FEEDS)},
                   'headroom_db': _range(_HEADROOM['minimum'], _HEADROOM['maximum'])}),

@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -156,6 +157,14 @@ class Identify:
             self.identify(*args, **extra)
         self.assertEqual((self.children.calls, self.audit(), self.status()), ([], [], before))
 
+    def audited(self, count, seconds=2):
+        """The audit lines, once there are ``count``: a run is reported as ended just before its last line is written."""
+        end = time.monotonic() + seconds
+        while len(lines := self.audit()) < count and time.monotonic() < end:
+            time.sleep(.01)
+        self.assertGreaterEqual(len(lines), count, 'audit lines missing')
+        return lines
+
 
 class WorkerTests(Identify, fixtures.Base):
     def test_a_run_plays_the_program_and_is_audited_with_its_role(self):
@@ -169,7 +178,7 @@ class WorkerTests(Identify, fixtures.Base):
         self.assertEqual(self.children.received.read_bytes(), edge + b''.join(stimulus.render(expected)) + edge)
         written = json.loads(Path(self.children.calls[0][0][-1]).read_text())
         self.assertEqual([row['sources'][0]['channel'] for row in written['mixers']['route']['mapping']], [1, 1, 2])
-        start, end = self.audit()
+        start, end = self.audited(2)
         self.assertEqual((start['op'], start['role'], start['cap_dbfs'], end['op']),
                          ('identify_start', 'sub_1', -20.0, 'measure_end'))
         self.assertEqual(start['run_id'], end['run_id'])

@@ -12,7 +12,8 @@ import unittest
 import agent_tuning_tools as shared  # by module, so that its own tests do not run here again
 from capability_registry import CUT
 from garage_audio import audio_config, audio_device, audio_measure, audio_public, audio_tuning
-from garage_audio.audio_config import BIAMP_CROSSOVER_LIMITS, CROSSOVER_TYPES, Configurations, compile_graph
+from garage_audio.audio_config import (BIAMP_CROSSOVER_LIMITS, CROSSOVER_TYPES, LAYOUTS, Configurations,
+                                       compile_graph)
 from garage_audio.capability_registry import BOUNDS, MEASURE, REGISTRY, TUNE
 from garage_audio.control_bridge import ControlBridge
 
@@ -41,6 +42,13 @@ class LayoutCase(shared.ToolCase):
         w.device_policy = {'outputs': w.outputs, 'capabilities': {'channels': 12}, 'layout': layout}
         w.configurations.path.unlink(missing_ok=True)
         w.configurations = Configurations(w)
+
+    def replace_policy(self, layout, outputs):
+        """The policy changed under an active configuration, without a restart of the store."""
+        self.worker.outputs = outputs
+        self.worker.device_policy = {**self.worker.device_policy, 'layout': layout, 'outputs': outputs}
+        self.tools.execute = lambda op, args: ({'ok': True, 'error': None, 'result': {'policy_outputs': outputs}}
+                                               if op == 'audio.status' else self.execute(op, args))
 
     def floor(self, hertz):
         self.policy(hardware_apply=True, protection={**audio_tuning.default_tuning()['protection'],
@@ -161,6 +169,60 @@ class Layout(LayoutCase):
         self.apply(tweeter_highpass_hz=3000)
         self.assertEqual(self.spec(), {**before, 'crossover': {'tweeter_highpass_hz': 3000}})  # headroom stays too
 
+    def test_a_second_call_keeps_the_sub_settings(self):
+        for layout, outputs, feed in (('2.1', [3, 4, 5], {}), ('2.2', QUAD, {'sub_feed': 'stereo'})):
+            with self.subTest(layout=layout):
+                self.device(layout, outputs)
+                self.apply(crossover_hz=100, **feed)
+                before = copy.deepcopy(self.spec())
+                self.assertIs(self.apply()['changed'], False)
+                self.apply(headroom_db=-12)
+                self.assertEqual(self.spec(), {**before, 'headroom_db': -12})
+                self.ok(self.tools, 'audio_crossover_set', mains_highpass_hz=90, sub_lowpass_hz=70)
+                split = copy.deepcopy(self.spec())
+                self.assertEqual(split['crossover'], {'mains_highpass_hz': 90, 'sub_lowpass_hz': 70})
+                self.apply(headroom_db=-15)
+                self.assertEqual(self.spec(), {**split, 'headroom_db': -15})
+        self.apply(sub_feed='mono')  # one given setting leaves the other alone
+        self.assertEqual(self.spec(), {**split, 'headroom_db': -15, 'sub_feed': 'mono'})
+
+    def test_the_sub_settings_of_the_older_form_are_kept(self):
+        self.device('2.1', [3, 4, 5])
+        self.ok(self.tools, 'audio_crossover_set', frequency_hz=110)
+        self.assertNotIn('outputs', self.spec())
+        self.apply(headroom_db=-12)
+        self.assertEqual((self.spec()['schema'], self.spec()['crossover_hz']), (2, 110))
+
+    def test_split_corners_alone_get_no_shared_corner(self):
+        split = {'mains_highpass_hz': 90, 'sub_lowpass_hz': 70}
+        spec = {'schema': 2, 'layout': '2.2', 'headroom_db': -6, 'crossover': split,
+                'outputs': dict(zip(LAYOUTS['2.2'], QUAD))}
+        self.on_hardware(spec)
+        self.assertIs(self.apply()['changed'], False)
+        self.apply(headroom_db=-12)
+        self.assertEqual(self.spec(), {**spec, 'headroom_db': -12})
+
+    def test_a_given_crossover_replaces_the_active_one(self):
+        self.device('2.2')
+        self.apply(crossover_hz=100, sub_feed='stereo')
+        self.apply(crossover_hz=90)
+        self.assertEqual((self.spec()['crossover_hz'], self.spec()['sub_feed']), (90, 'stereo'))
+        self.ok(self.tools, 'audio_crossover_set', mains_highpass_hz=95, sub_lowpass_hz=70)
+        self.apply(crossover_hz=85)
+        self.assertEqual((self.spec()['crossover_hz'], self.spec()['sub_feed']), (85, 'stereo'))
+        self.assertNotIn('crossover', self.spec())
+
+    def test_the_sub_settings_of_other_speakers_are_dropped(self):
+        for layout, outputs in (('2.1', [3, 4, 5]), ('2.2', [4, 3, 5, 6])):  # another layout, then other outputs
+            with self.subTest(layout=layout, outputs=outputs):
+                self.on_hardware({'schema': 2, 'layout': '2.2', 'outputs': dict(zip(LAYOUTS['2.2'], QUAD)),
+                                  'headroom_db': -6, 'crossover_hz': 100, 'sub_feed': 'stereo',
+                                  'crossover': {'mains_highpass_hz': 90, 'sub_lowpass_hz': 70}})
+                self.replace_policy(layout, outputs)
+                self.apply()
+                self.assertEqual(self.spec(), {'schema': 2, 'layout': layout, 'headroom_db': -6, 'crossover_hz': 80,
+                                               'outputs': dict(zip(LAYOUTS[layout], outputs))})
+
     def test_the_tuning_of_the_older_form_is_kept_by_role(self):
         self.device('2.1', [3, 4, 5])
         self.assertNotIn('outputs', self.spec())
@@ -176,12 +238,7 @@ class Layout(LayoutCase):
             with self.subTest(layout=layout, outputs=outputs):
                 self.on_hardware({**self.BIAMP, 'alignment': {'low_left': {'trim_db': -1, 'delay_ms': 1}},
                                   'correction': {'low_left': [CUT]}})
-                # The policy changed under an active configuration, without a restart of the store.
-                self.worker.outputs = outputs
-                self.worker.device_policy = {**self.worker.device_policy, 'layout': layout, 'outputs': outputs}
-                status = self.execute
-                self.tools.execute = lambda op, args: ({'ok': True, 'error': None, 'result': {'policy_outputs': outputs}}
-                                                       if op == 'audio.status' else status(op, args))
+                self.replace_policy(layout, outputs)
                 self.apply(**({'tweeter_highpass_hz': 2500} if layout == 'bi-amp' else {}))
                 self.assertEqual((self.spec()['layout'], list(self.spec()['outputs'].values())), (layout, outputs))
                 self.assertFalse({'alignment', 'correction'} & set(self.spec()))
@@ -324,6 +381,21 @@ class Identify(LayoutCase):
                 error = self.refuse('audio_operation_rejected', IDENTIFY, speaker='sub_2')
                 self.assertEqual(error['details'], {'reason': reason})
                 self.assertIn(hint, error['requirements'][0])
+
+    def test_the_unconfigured_placeholder_points_to_the_layout_tool(self):
+        self.device('bi-amp')
+        self.assertIs(self.required(), True)
+        # The refusal the worker makes for the stereo placeholder's own roles, from the real check.
+        policy = {**self.worker.device_policy, 'identity': {'alsa_card': 'Fake', 'pcm': 0}}
+        with self.assertRaises(PermissionError) as caught:
+            audio_device.hardware_graph(compile_graph(self.spec(), self.root / 'graph.f32'),
+                                        audio_device.alsa_device(policy), policy['outputs'], policy)
+        self.refusal = str(caught.exception)
+        error = self.refuse('audio_operation_rejected', IDENTIFY, speaker='main_left')
+        self.assertEqual(error['details'], {'reason': 'layout_unconfigured'})
+        self.assertIn('audio_layout_apply', error['requirements'][0])
+        for text in (self.refusal + ' ', self.refusal.replace('OUT', '/dev/')):
+            self.assertIsNone(audio_public.rejection_reason(text))
 
 
 class Surface(unittest.TestCase):

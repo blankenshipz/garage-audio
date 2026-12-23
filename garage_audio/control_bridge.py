@@ -72,6 +72,8 @@ WORKER_HINTS = {
     'no_sub_routed': 'No subwoofer output is routed in the active layout.',
     'role_not_routed': 'The active layout has no such speaker. Use a role of the layout in dsp_status; if that is not '
                        'yet its policy_layout, call audio_layout_apply first.',
+    'layout_unconfigured': 'The active configuration does not use the outputs of the owner device policy, as before the '
+                           'first speaker setup. Call audio_layout_apply first.',
     'trial_pending': 'An earlier change is still on trial. Call dsp_revert, or wait for it to expire.',
     'stale_proposal': 'Another change happened at the same time. Read dsp_status and try again.',
     'layout_differs_from_policy': 'The owner device policy declares another speaker layout for these outputs. '
@@ -663,6 +665,8 @@ class ControlBridge:
                 raise CapabilityError('invalid_arguments', f'The {layout} layout does not use: ' + ', '.join(foreign),
                                       ['Omit these arguments; the owner device policy sets the layout'],
                                       layout=layout, not_used=foreign)
+            same = (audio_config.LAYOUT_ALIASES.get(active['layout'], active['layout']) == layout
+                    and audio_config.output_roles(active) == outputs)
             # Not given: the active headroom stays, so that applying a layout never makes the system louder.
             spec = {'schema': 2, 'layout': layout, 'outputs': outputs,
                     'headroom_db': active['headroom_db'] if headroom_db is None else headroom_db}
@@ -674,9 +678,14 @@ class ControlBridge:
                 self._tweeter_floor(state.get('protection'), given['tweeter_highpass_hz'])
                 spec['crossover'] = self._biamp_corners(given)
             elif layout != '2.0':
-                spec.update({'crossover_hz': audio_config.DEFAULT['crossover_hz'], **given})
-            if (audio_config.LAYOUT_ALIASES.get(active['layout'], active['layout']) == layout
-                    and audio_config.output_roles(active) == outputs):
+                # The same speakers keep their sub settings; a given shared corner replaces split corners.
+                kept = {key: active[key] for key in ('crossover_hz', 'crossover', 'sub_feed') if same and key in active}
+                if 'crossover_hz' in given:
+                    kept.pop('crossover', None)
+                spec.update({**kept, **given})
+                if 'crossover' not in spec:
+                    spec.setdefault('crossover_hz', audio_config.DEFAULT['crossover_hz'])
+            if same:
                 spec.update(self._tuning_by_role(active))  # else it was made for other speakers
             return {**self._apply(state, spec), 'layout': layout, 'outputs': outputs, 'next': 'speaker_identify'}
 

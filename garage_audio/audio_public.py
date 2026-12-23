@@ -67,6 +67,9 @@ REJECTION_REASONS = {
 REJECTION_PATTERNS = (
     (re.compile(r'wait [0-9.]+ s between measurement runs'), 'measurement_interval'),
     (re.compile(r'level -?[0-9.e+-]+ dBFS is above the allowed -?[0-9.e+-]+ dBFS'), 'level_above_cap'),
+    # audio_device.hardware_graph: the active configuration is not the policy's, as before the first bi-amp setup.
+    (re.compile(r'output map differs from reviewed OUT[0-9]+(?:/[0-9]+)* policy; sub wiring authority required'),
+     'layout_unconfigured'),
 )
 
 
