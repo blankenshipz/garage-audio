@@ -609,6 +609,17 @@ server with direct control" above.
   `config/audio-boot-inputs.json` digest all change on redeploy. See
   [host configuration migration](docs/operations/host-config-migration.md#agent-tuning-what-an-existing-host-needs).
 
+### Fixed: doctor and status with interfaces other than the UMC1820
+
+- `garage-audio doctor` and `status` compare the attached USB DAC with the installed device
+  policy. Any interface that a valid version 2 policy names is accepted, and `status` can
+  report `ready` for it. An attached interface that the policy does not name is now a warning.
+- Without a usable policy, a DAC that matches a shipped hardware profile passes, and the
+  result names the profile. Other DACs get a pointer to the generic profiles.
+- The device policy check accepts identities with a `binding` (serial or USB port), and the
+  Music Assistant check uses the address in the ops MCP configuration. Both ended as "this
+  check could not finish" before.
+
 ### Breaking: redeploying an existing host
 
 - `/etc/garage-audio/audio-boot.json` now has eleven required keys. Four are new:
