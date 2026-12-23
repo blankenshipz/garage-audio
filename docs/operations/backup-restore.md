@@ -29,8 +29,17 @@ conversations. It is not encrypted; its mode is 0600.
 - **Your music files** (`GARAGE_MUSIC_DIR`).
 - **Credentials**: the dashboard token, Music Assistant tokens and agent keys. Everything in a
   directory named `auth` or `approvals` is left out, and so is every file or directory whose
-  name contains `token`, `secret`, `password`, `credential` or `human`, or ends in `.key`. Only
-  names are checked: a secret typed into a conversation is saved with it.
+  name:
+  - contains `token`, `secret`, `password`, `passwd`, `passphrase`, `credential`, `human`,
+    `api-key` or `private-key` (also written with `_`, `.` or nothing in place of the hyphen);
+  - ends in `.key`, `.pem`, `.p12` or `.pfx`, also with `~` or one more extension after it;
+  - starts with `id_rsa`, `id_dsa`, `id_ecdsa` or `id_ed25519`;
+  - is `.env` or starts with `.env.`, or is `netrc`, `.netrc` or `_netrc`;
+  - is `auth`, `oauth`, `authorization`, `bearer`, `cookie` or `cookies`, with or without one
+    extension.
+
+  Only names are checked: a credential in a file with another name, or a secret typed into a
+  conversation, is saved.
 - The environment file, Compose files, images and systemd units.
 - Links, sockets, devices, lock files and temporary files.
 
@@ -76,7 +85,15 @@ file again while writing it, and prints the next steps. It refuses:
 - a directory below `/etc`, `/var/lib/docker` or `GARAGE_DASHBOARD_DATA_DIR`;
 - a directory inside any dashboard state directory, recognised by its `application.lock` or
   `control-audit.jsonl`. This also works under `sudo`, which normally drops the variable;
-- an archive with any mismatch, or with a manifest schema it does not know.
+- an archive with any mismatch, without files, or with a manifest schema it does not know;
+- an archive with a name that no version of `backup` writes: a name containing `token`,
+  `secret`, `password`, `credential` or `human` or ending in `.key`, anything in a directory
+  named `auth` or `approvals`, and lock and temporary files. `backup verify` refuses these too.
+
+Again, only names are checked, not what the files contain. Names that only newer versions of
+`backup` leave out, such as `.env`, are still accepted, so that older archives can be restored.
+A file in `config/` or `worker/` that this version does not know gives a warning and is
+unpacked. Check it before you use it.
 
 `backup --output` refuses the same live locations. Docker's storage is recognised only at
 `/var/lib/docker`: a custom `data-root` or rootless Docker is not detected, so do not name a

@@ -540,6 +540,9 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   archive with a SHA-256 manifest, and `garage-audio backup verify` checks it. Credentials are
   left out by name. Music Assistant's own data is not included. See
   [backup and restore](docs/operations/backup-restore.md).
+- `garage-audio backup verify` and `restore` refuse names that `backup` leaves out (credentials,
+  approvals, lock and temporary files) and archives without files; `restore` warns about unknown
+  host files; `backup` also leaves out `.env`, private key, `netrc` and cookie files.
 - `garage-audio restore` verifies an archive, unpacks it into a new directory and prints the
   remaining steps. It never writes into a live system, which it also recognises without
   `GARAGE_DASHBOARD_DATA_DIR`, and does not copy a DSP configuration into the worker.

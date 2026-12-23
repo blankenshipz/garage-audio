@@ -9,6 +9,8 @@ import io
 import json
 import os
 from pathlib import Path
+import random
+import re
 import socket
 import stat
 import tarfile
@@ -29,6 +31,16 @@ STATE = {'rooms/' + 'a' * 32 + '.json': b'{"name": "garage"}',
 CONFIG = {'audio-boot.json': b'{"lan": "192.168.1.10"}', 'docker-device.json': b'{"serial": "<SERIAL>"}',
           'tuning/tuning.json': b'{"version": 1}'}
 WORKER = {'accepted-configuration.json': b'{"accepted": true}', 'tuning-audit.jsonl': b'{}\n{}\n'}
+# Credential-like names that earlier releases did not recognise, and so saved.
+SAVED_EARLIER = ('.env', 'agent-apikey.txt', 'api-key', 'authorization.json', 'bearer.txt', 'cookie.txt', 'id_rsa',
+                 'netrc', 'private_keys.json', 'server.pem', 'x.key.bak', 'x.key~', 'x.p12', 'oauth.json')
+
+
+def manifest_of(files):
+    """A manifest that matches `files` exactly."""
+    return {'schema': 1, 'created': 'now', 'garage_audio_version': backup.version(), 'skipped': [], 'entries': [
+        {'name': name, 'section': name.split('/')[0], 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+        for name, data in files.items()]}
 
 
 def write(root, files):
@@ -239,6 +251,40 @@ class CreateTests(Case):
             backup.create(plan, self.output, lambda: NOW)
         self.assertEqual(sorted(opened), sorted(Path(name).name for name in STATE))
 
+    def test_credential_file_names_are_left_out(self):
+        kept = ('monkey.json', 'keyboard.json', 'author.json', 'authorities.json', 'environment.json', '.write-notes')
+        left_out = (*SAVED_EARLIER, 'auth', 'auth.json', 'passwd')
+        write(self.state, {**dict.fromkeys(left_out, MARKER.encode()), **dict.fromkeys(kept, b'x')})
+        archive, report = self.create()
+        self.assertEqual(self.skipped(report), {'state/' + name: 'may hold a credential' for name in left_out})
+        members = self.members(archive)
+        self.assertEqual({info.name for info, _ in members[1:] if info.name.startswith('state/')},
+                         {'state/' + name for name in (*STATE, *kept)})
+        self.assertNotIn(MARKER.encode(), b''.join(data for _, data in members))
+
+    def test_the_archive_and_then_its_directory_are_synced(self):
+        synced, real = [], os.fsync
+
+        def spy(fd):
+            info = os.fstat(fd)
+            synced.append((stat.S_IFMT(info.st_mode), info.st_ino))
+            real(fd)
+
+        with patch('garage_audio.backup.os.fsync', spy):
+            archive, _ = self.create()
+        self.assertEqual(synced, [(stat.S_IFREG, archive.stat().st_ino), (stat.S_IFDIR, self.output.stat().st_ino)])
+        archive.unlink()
+
+        def fail(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(5, 'Input/output error')
+            real(fd)
+
+        with patch('garage_audio.backup.os.fsync', fail), \
+                self.assertRaisesRegex(backup.BackupError, 'Input/output error'):
+            self.create()
+        self.assertEqual(self.leftovers(), [])
+
 
 class VerifyTests(Case):
     def build(self, *extra, manifest=None, files=None, first=True):
@@ -307,6 +353,32 @@ class VerifyTests(Case):
                 self.assertIn('invalid', self.problems(listed))
         for name in ('state/' + 'n' * 255, 'state/' + '\u00e9' * 127, 'state/a b'):
             self.assertIsNone(backup.name_problem(name))
+
+    def test_names_that_backup_leaves_out_are_refused(self):
+        for name, text in (('state/auth/dashboard-token', 'credential'), ('state/approvals/apply-x.json', 'approval'),
+                           ('state/human.json', 'credential'), ('state/tokens/a', 'credential'),
+                           ('state/application.lock', 'lock or temporary'), ('state/x.tmp', 'lock or temporary'),
+                           ('state/AUTH/x', 'approval'), ('config/tuning/secret.json', 'credential'),
+                           ('worker/a.key', 'credential')):
+            with self.subTest(name):
+                self.assertIn(text, backup.name_problem(name) or '')
+                self.assertIn(f'{name}: {backup.name_problem(name)}', self.problems(self.build((name, b'good'))))
+                files = {name: b'good'}
+                self.assertIn('invalid', self.problems(self.build(manifest=manifest_of(files), files=files)))
+
+    def test_names_that_earlier_releases_saved_stay_valid(self):
+        names = ['state/auth', 'state/approvals', 'state/rooms/auth', 'state/x.tmp/a.json', 'state/.write-notes',
+                 *('state/' + name for name in SAVED_EARLIER)]
+        files = dict.fromkeys(names, b'good')
+        path = self.build(manifest=manifest_of(files), files=files)
+        self.assertEqual(self.problems(path), '')
+        # What `create` leaves out may grow; what an archive may hold must not shrink with it.
+        with patch.multiple(backup, SECRET=re.compile(''), PRIVATE_DIRECTORIES=('x.tmp',), TRANSIENT=re.compile('')):
+            self.assertEqual(self.problems(path), '')
+
+    def test_an_archive_without_files_is_refused(self):
+        path = self.build(manifest=manifest_of({}), files={})
+        self.assertEqual(self.problems(path), 'None: manifest.json lists no files')
 
     def test_a_name_cannot_be_both_file_and_directory(self):
         for names, clash in ((('state/a', 'state/a/b'), True), (('state/a/b/c', 'state/a-b', 'state/a'), True),
@@ -414,6 +486,81 @@ class VerifyTests(Case):
             path.write_bytes(data)
             with self.subTest(data[:10]):
                 self.assertTrue(self.problems(path))
+
+
+class RestoreTests(Case):
+    def setUp(self):
+        super().setUp()
+        self.target = self.root / 'restored'
+
+    def build(self, files):
+        return VerifyTests.build(self, manifest=manifest_of(files), files=files)
+
+    def test_round_trip(self):
+        archive, created = self.create()
+        report = backup.restore(archive, self.target)
+        self.assertEqual((report['ok'], report['findings'], report['warnings']), (True, [], []))
+        self.assertEqual((report['output'], report['files']), (str(self.target), created['files']))
+        expected = {f'{section}/{name}': data for section, files in
+                    (('state', STATE), ('config', CONFIG), ('worker', WORKER)) for name, data in files.items()}
+        paths = list(self.target.rglob('*'))
+        restored = {str(path.relative_to(self.target)): path.read_bytes() for path in paths if path.is_file()}
+        self.assertEqual(json.loads(restored.pop('manifest.json'))['schema'], 1)
+        self.assertEqual(restored, expected)
+        for path in (self.target, *paths):
+            self.assertEqual(stat.S_IMODE(path.lstat().st_mode), 0o700 if path.is_dir() else 0o600, path)
+
+    def test_a_refused_archive_leaves_nothing(self):
+        for files in ({'state/a.json': b'good', 'state/auth/dashboard-token': b'x'}, {}):
+            path = self.build(files)
+            before = sorted(self.root.rglob('*'))
+            with self.subTest(files):
+                code, out, err = self.cli('restore', path, '--output', self.target, command=())
+                self.assertEqual((code, out), (1, ''))
+                self.assertIn('Nothing was restored', err)
+                self.assertEqual(sorted(self.root.rglob('*')), before)
+
+    def test_unknown_host_files_are_restored_with_a_warning(self):
+        known = {**{'config/' + name: data for name, data in CONFIG.items()},
+                 **{'worker/' + name: data for name, data in WORKER.items()}, 'state/anything': b'x'}
+        unknown = ['config/evil.sh', 'config/tuning/evil', 'worker/extra']
+        report = backup.restore(self.build({**known, **dict.fromkeys(unknown, b'x')}), self.target)
+        self.assertTrue(report['ok'], report)
+        self.assertEqual([warning.partition(':')[0] for warning in report['warnings']], unknown)
+        for name in unknown:
+            self.assertEqual((self.target / name).read_bytes(), b'x')
+
+        for count, more in ((10, None), (13, 'and 3 more')):
+            names = [f'config/new-{number:02}' for number in range(count)]
+            target = self.root / f'restored-{count}'
+            with self.subTest(count):
+                code, out, err = self.cli('restore', self.build(dict.fromkeys(names, b'x')), '--output', target,
+                                          '--json', command=())
+                self.assertEqual((code, err), (0, ''))
+                report = json.loads(out)
+                self.assertTrue(report['ok'])
+                self.assertEqual(report['files'], count)
+                self.assertEqual([warning.partition(':')[0] for warning in report['warnings'][:10]], names[:10])
+                self.assertEqual(len(report['warnings']), 11 if more else 10)
+                if more:
+                    self.assertIn(more, report['warnings'][10])
+
+    def test_everything_backup_writes_can_be_restored(self):
+        words = ('room', 'garage', 'take 2', 'notes', 'sweep.wav', 'rooms', 'a-b_c', 'caf\u00e9.json',
+                 '\u97f3\u697d', '\u00dcbung', *SAVED_EARLIER,
+                 # By the kind of the entry, or always, these are left out.
+                 'auth', 'Approvals', 'x.tmp', 'jobs.LOCK', 'agent-token')
+        rng = random.Random(13)
+        for number in range(300):
+            tree = self.root / 'trees' / str(number)
+            write(tree, {'ordinary.json': b'{}'})
+            for _ in range(rng.randrange(5)):
+                name = '/'.join(rng.choice(words) for _ in range(rng.randint(1, 3)))
+                with contextlib.suppress(FileExistsError, NotADirectoryError, IsADirectoryError):
+                    write(tree, {name: rng.randbytes(rng.randrange(20))})
+            created = backup.create(backup.plan(tree), self.output, lambda now=NOW + number: now)
+            checked = backup.verify(created['archive'])
+            self.assertEqual((checked['findings'], checked['files']), ([], created['files']), number)
 
 
 class CommandTests(Case):
