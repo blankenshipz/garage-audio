@@ -129,6 +129,21 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - See [first-time layout setup](docs/agent-tools.md#first-time-layout-setup). Tested with fakes only; not run
   on real hardware.
 
+### Added: shelves for agents, conversation delete and budget settings in Docker
+
+- `dsp_eq_set` and `dsp_filters_apply` now also take cut-only shelves: a filter may have the `type`
+  `Lowshelf` or `Highshelf`, and is `Peaking` without one. Each speaker takes at most one of each shelf,
+  and a sub only a low shelf. See [shelves](docs/agent-tools.md#shelves).
+- New operation `agent.session.delete` removes one conversation for good. It needs an operator session
+  and is refused while a run is active in that conversation.
+- `agent_ask` no longer leaves an empty conversation behind when it is refused, for example with
+  `agent_budget_exhausted` or `agent_busy`.
+- `compose.dashboard.yaml` now passes `GARAGE_AGENT_RUNS_PER_HOUR`, `GARAGE_AGENT_RUNS_PER_DAY` and
+  `GARAGE_AGENT_TOKENS_PER_DAY` to the container, so you can set these limits in `.env`. An empty value
+  gives the default. **If a Compose override file sets them, it still wins.** See
+  [Budget](docs/agent-sdk.md#budget).
+- Tested with synthetic data only; not run on real hardware or with a real model.
+
 ### Added: tuning, multi-room and activity tools for agents
 
 - `audio_speaker_align_set` sets the delay (0 to 20 ms) and cut-only trim (-24 to 0 dB) of single

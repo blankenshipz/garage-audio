@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from garage_audio.agent_harness import MAX_ITEMS, MAX_SESSIONS, AgentFailure, Store
+from garage_audio.agent_runtime import Run
 
 
 class HarnessTests(unittest.TestCase):
@@ -32,6 +33,28 @@ class HarnessTests(unittest.TestCase):
         with self.assertRaises(AgentFailure) as error:
             self.store.execute('agent.cancel', {'id': self.record['id'], 'expected_version': 1}, None)
         self.assertEqual(error.exception.code, 'version_conflict')
+
+    def refused_delete(self, code, version=1):
+        with self.assertRaises(AgentFailure) as error:
+            self.store.execute('agent.session.delete', {'id': self.record['id'], 'expected_version': version}, None)
+        self.assertEqual(error.exception.code, code)
+
+    def test_delete_removes_exactly_one_conversation(self):
+        other = self.store.execute('agent.session.create', {}, None)
+        args = {'id': self.record['id'], 'expected_version': 1}
+        self.assertEqual(self.store.execute('agent.session.delete', args, None), {'deleted': True, 'id': self.record['id']})
+        self.assertEqual(os.listdir(Path(self.temp.name) / 'agent-sessions'), [other['id'] + '.json'])
+        self.assertEqual([r['id'] for r in self.store.execute('agent.session.list', {}, None)], [other['id']])
+        self.refused_delete('not_found')
+
+    def test_delete_is_refused_during_a_run_and_for_a_stale_version(self):
+        self.refused_delete('version_conflict', 2)
+        run = Run(self.record['id'])
+        self.store.runs[self.record['id']] = run
+        self.refused_delete('agent_busy')
+        self.assertEqual(self.store.read(self.record['id']), self.record)
+        self.store._release(run)
+        self.store.execute('agent.session.delete', {'id': self.record['id'], 'expected_version': 1}, None)
 
     def test_a_run_never_starts_under_the_application_lock(self):
         with self.assertRaises(ValueError):

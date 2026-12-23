@@ -22,6 +22,8 @@ from garage_audio.audio_config import DEFAULT, routed_outputs, validate_spec
 from garage_audio.capability_registry import BOUNDS, PLAY_CAP_SECONDS, READ, REGISTRY, SILENCE, obj
 from garage_audio.control_bridge import ControlBridge
 
+HIGH = {'type': 'Highshelf', 'freq': 8000, 'q': .7, 'gain': -3}
+LOW = {'type': 'Lowshelf', 'freq': 80, 'q': .7, 'gain': -3}
 NEUTRAL = {'trim_db': 0, 'delay_ms': 0}
 FIXED = ('layout', 'outputs', 'crossover')
 
@@ -140,6 +142,56 @@ class Alignment(ToolCase):
         self.unchanged()
         error = self.align_refused('audio_operation_rejected', left={'delay_ms': 1})
         self.assertEqual(error['details']['reason'], 'hardware_apply_disabled')
+
+
+class Shelves(ToolCase):
+    """The tool schema has one flat filter, wider than each type; dsp_model refuses the rest."""
+
+    def correction(self):
+        return self.ok(self.tools, 'dsp_status')['configuration']['correction']
+
+    def test_shelves_are_applied_and_shown(self):
+        self.ok(self.tools, 'dsp_eq_set', channel='left', filters=[HIGH])
+        self.assertEqual(self.correction(), {'left': [HIGH], 'right': [], 'sub': []})
+        self.ok(self.tools, 'dsp_eq_set', channel='mains', filters=[CUT, HIGH])
+        self.ok(self.tools, 'dsp_eq_set', channel='sub', filters=[LOW])
+        self.assertEqual(self.correction(), {'left': [CUT, HIGH], 'right': [CUT, HIGH], 'sub': [LOW]})
+        self.ok(self.tools, 'dsp_filters_apply', left=[LOW, HIGH], sub=[])
+        self.assertEqual(self.correction(), {'left': [LOW, HIGH], 'right': [CUT, HIGH], 'sub': []})
+
+    def test_what_the_schema_refuses(self):
+        self.eq(-2)
+        self.unchanged()
+        self.operations.clear()
+        for code, change in (('out_of_range', {'gain': 1}), ('out_of_range', {'freq': 16001}),
+                             ('out_of_range', {'q': .39}), ('invalid_arguments', {'type': 'Notch'}),
+                             ('invalid_arguments', {'type': None})):
+            with self.subTest(change=change):
+                filters = [dict(HIGH, **change)]
+                self.refused(self.tools, 'dsp_eq_set', code, channel='left', filters=filters)
+                self.refused(self.tools, 'dsp_filters_apply', code, right=filters)
+        self.assertEqual(self.operations, [])
+
+    def test_what_only_dsp_model_refuses(self):
+        self.eq(-2)
+        self.unchanged()
+        self.operations.clear()
+        untyped = {'freq': 8000, 'q': 1.0, 'gain': -2}
+        for channel, filters, reason in (
+                ('left', [dict(untyped, type='Peaking')], 'freq'), ('left', [untyped], 'freq'),
+                ('left', [dict(CUT, q=.4)], 'q '), ('left', [HIGH, dict(HIGH, freq=4000)], 'a second Highshelf'),
+                ('left', [LOW, LOW], 'a second Lowshelf'), ('left', [dict(HIGH, q=.9)], 'q '),
+                ('left', [dict(LOW, freq=501)], 'freq'), ('left', [dict(HIGH, freq=999)], 'freq'),
+                ('sub', [dict(HIGH, freq=300)], 'a sub does not take a Highshelf')):
+            with self.subTest(channel=channel, filters=filters):
+                for tool, args in (('dsp_eq_set', {'channel': channel, 'filters': filters}),
+                                   ('dsp_filters_apply', {'right': [CUT], channel: filters})):
+                    error = self.refused(self.tools, tool, 'outside_safe_limits', **args)
+                    self.assertIn(reason, ' '.join(error['details']['problems']))
+        # Above 300 Hz a sub filter of any type is refused before that.
+        for filters in ([HIGH], [dict(LOW, freq=301)]):
+            self.refused(self.tools, 'dsp_eq_set', 'out_of_range', channel='sub', filters=filters)
+        self.assertEqual(set(self.operations), {'audio.config.get'})  # read, never proposed
 
 
 class Snapshots(ToolCase):

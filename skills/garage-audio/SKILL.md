@@ -30,6 +30,9 @@ recovery. Changes apply directly, with no approval or confirmation step. Then re
   undoes it.
 - Before a series of DSP changes, save the present one with `dsp_snapshot_save`; `dsp_snapshot_restore`
   returns to it, while `dsp_revert` goes back one step. `audio_speaker_align_set` moves single speakers.
+- EQ (`dsp_eq_set`, `dsp_filters_apply`) is cut-only: gain -12 to 0 dB. A filter is `Peaking` unless `type` says
+  `Lowshelf` or `Highshelf`. For less treble use a `Highshelf` (1000 to 16000 Hz, Q 0.4 to 0.7071); peaking filters end
+  at 1000 Hz. At most one of each shelf per speaker; a sub takes only a `Lowshelf`.
 - Other rooms: `playback_players_list`, then `playback_group_set` (an empty list ungroups). The garage leads.
 - "Stop in 30 minutes" is `playback_sleep_timer_set`. "What was changed?" is `activity_list`.
 - Measurement signals are audible. Say so before you start one.
