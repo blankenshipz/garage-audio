@@ -142,6 +142,15 @@ class MAReplies(unittest.TestCase):
                 with self.subTest(key=key, value=value):
                     self.assertEqual(self.info({**good, key: value}), rest)
 
+    def test_info_bounds_schema_versions(self):
+        for key in ('schema_version', 'min_supported_schema_version'):
+            for value in (0, 2 ** 31 - 1):
+                with self.subTest(key=key, value=value):
+                    self.assertEqual(self.info({key: value}), {key: value})
+            for value in (-1, 2 ** 31, 10 ** 300):
+                with self.subTest(key=key, value=value):
+                    self.assertEqual(self.info({key: value}), {})
+
     def test_info_must_be_an_object(self):
         for value in ([], 'text', 1, None):
             with self.subTest(value=value), self.assertRaises(OpsError) as caught:
@@ -181,18 +190,18 @@ class MAProjections(unittest.TestCase):
         self.assert_clean(result)
         return result
 
-    def assert_clean(self, value):
-        """Every string, keys included, is short and has no control characters."""
+    def assert_clean(self, value, limit=200):
+        """Every string, keys included, is short (a uri may be longer) and has no control characters."""
         if isinstance(value, dict):
             for key, item in value.items():
                 self.assert_clean(key)
-                self.assert_clean(item)
+                self.assert_clean(item, 1024 if key == 'uri' else 200)
         elif isinstance(value, list):
             for item in value:
                 self.assert_clean(item)
         elif isinstance(value, str):
-            self.assertLessEqual(len(value), 200)
-            self.assertNotRegex(value, r'[\x00-\x1f\x7f-\x9f]')
+            self.assertLessEqual(len(value), limit)
+            self.assertNotRegex(value, r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]')
 
     def player(self, **fields):
         return self.call('ma_list_players', {}, {'players/all': [fields]})['players'][0]
@@ -209,6 +218,56 @@ class MAProjections(unittest.TestCase):
         self.assertIs(music.flag(False), False)
         for value in (None, 0, 1, 'yes'):
             self.assertIsNone(music.flag(value))
+
+    def test_text_strips_bidi_separators_and_surrogates(self):
+        for char in '\u2028\u2029\u202a\u202e\u2066\u2069\ud800\udfff':
+            with self.subTest(char=ascii(char)):
+                self.assertEqual(music.text(f'a{char}b'), 'ab')
+                self.assertIsNone(music.ident(f'a{char}b'))
+        kept = 'a\u2027\u202f\u2065\u206a\U0001f3b5\u05d0'
+        self.assertEqual(music.text(kept), kept)
+
+    def test_number_bounds(self):
+        for value in (2 ** 53 - 1, 1 - 2 ** 53):
+            self.assertEqual(music.number(value), value)
+        for value in (2 ** 53, -2 ** 53, 10 ** 300, 1e300):
+            self.assertIsNone(music.number(value))
+
+    def test_identifiers_are_kept_whole_or_dropped(self):
+        self.assertEqual(music.ident('i' * 200), 'i' * 200)
+        for value in ('i' * 201, 'i\n', 5, None, ['i']):
+            self.assertIsNone(music.ident(value))
+        keys = ('player_id', 'provider', 'synced_to', 'active_source', 'active_group')
+        for value, expected in (('i' * 200, 'i' * 200), ('i' * 201, None), ('i\x1b', None)):
+            player = self.player(**{key: value for key in keys}, group_childs=['ok', value])
+            self.assertEqual([player[key] for key in keys], [expected] * len(keys))
+            self.assertEqual(player['group_childs'], ['ok', expected] if expected else ['ok'])
+            hit = self.call('ma_search', {'query': 'song'},
+                            {'music/search': {'tracks': [{'item_id': value, 'provider': value}]}})
+            hit = hit['results']['tracks'][0]
+            self.assertEqual((hit['item_id'], hit['provider']), (expected, expected))
+            result = self.call('ma_get_queue', {'player_id': 'player-a'},
+                               {'player_queues/items': [{'queue_item_id': value}]})
+            self.assertEqual(result['items'][0]['queue_item_id'], expected)
+
+    def test_uri_is_kept_whole_or_dropped(self):
+        longest = 'library://track/' + 'u' * 1008
+        for uri, expected in ((longest, longest), (longest + 'u', None), ('library://track/1\n', None)):
+            media = self.player(player_id='player-a', current_media={'uri': uri})['current_media']
+            self.assertEqual(media, {'uri': expected})
+
+    def test_album_as_object_or_string(self):
+        for album, expected in (({'name': 'Blue', 'invented': MARKER}, 'Blue'), ('Blue', 'Blue'),
+                                ({'name': LONG}, music.text(LONG)), ({'name': 5}, None), ({}, None), (7, None)):
+            with self.subTest(album=album):
+                media = {'name': 'Song', 'album': album}
+                player = self.player(player_id='player-a', current_media=media)
+                self.assertEqual(player['current_media']['album'], expected)
+                hits = self.call('ma_search', {'query': 'song'}, {'music/search': {'tracks': [media]}})
+                self.assertEqual(hits['results']['tracks'][0]['album'], expected)
+                result = self.call('ma_get_queue', {'player_id': 'player-a'},
+                                   {'player_queues/items': [{'media_item': media}]})
+                self.assertEqual(result['items'][0]['media']['album'], expected)
 
     def test_hostile_player(self):
         player = self.player(player_id='player-a', display_name=LONG, volume_level='loud', volume_muted='yes',
@@ -268,6 +327,24 @@ class MAProjections(unittest.TestCase):
         self.assertEqual(result['queue']['queue_id'], 'queue-7')
         self.assertEqual(len(result['items']), 20)
         self.assertIsNone(result['items'][0]['media'])
+
+    def test_queue_cleans_the_callers_player_id_in_the_result(self):
+        player_id = 'p\x1b[31m' + 'x' * 245
+        for queues in ([], [{'player_id': player_id, 'queue_id': 7}]):
+            with self.subTest(queues=queues):
+                result = self.call('ma_get_queue', {'player_id': player_id},
+                                   {'player_queues/all': queues, 'player_queues/items': []})
+                self.assertEqual(self.ma.calls[-1][1]['queue_id'], player_id)
+                self.assertEqual(result['queue']['queue_id'], ('p[31m' + 'x' * 245)[:200])
+
+    def test_queue_ignores_an_unusable_reply_queue_id(self):
+        for queue_id in ('q' * 300, 'queue\x1b7', ''):
+            with self.subTest(queue_id=queue_id):
+                result = self.call('ma_get_queue', {'player_id': 'player-a'},
+                                   {'player_queues/all': [{'queue_id': queue_id, 'player_id': 'player-a'}],
+                                    'player_queues/items': []})
+                self.assertEqual(self.ma.calls[-1][1]['queue_id'], 'player-a')
+                self.assertEqual(result['queue']['queue_id'], 'player-a')
 
     def test_hostile_search(self):
         hit = {**HOSTILE_MEDIA, 'item_id': 12, 'provider': LONG}

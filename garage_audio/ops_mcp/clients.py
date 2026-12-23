@@ -202,14 +202,18 @@ def _ma_error_code(value):
     return None
 
 
+def _is_schema_version(value):
+    return _is_int(value) and 0 <= value < 2 ** 31
+
+
 def _is_version_text(value):
     return isinstance(value, str) and len(value) <= 64 and value.isascii() and value.isprintable()
 
 
 _MA_INFO_FIELDS = {
     'server_version': _is_version_text,
-    'schema_version': _is_int,
-    'min_supported_schema_version': _is_int,
+    'schema_version': _is_schema_version,
+    'min_supported_schema_version': _is_schema_version,
     'onboard_done': lambda value: isinstance(value, bool),
 }
 

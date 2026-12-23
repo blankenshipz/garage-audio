@@ -256,12 +256,15 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   nested too deeply, is refused as invalid JSON. A truncated or malformed HTTP response is refused
   with `ma_error`.
 - `error_code` is passed on only if it is a small whole number or a short identifier. The version
-  fields from `/info` are left out if their type is wrong.
+  fields from `/info` are left out if their type is wrong or a schema version is out of range.
 - Player, queue and search results are checked field by field. A value of the wrong type becomes
-  `null`, and so does a volume outside 0 to 100 or a negative duration. Non-text entries in group
-  member and artist lists are dropped.
-- Text loses control characters and is cut to 200 characters. This includes ids and URIs, so a media
-  URI longer than that cannot be played from a result.
+  `null`, and so does a volume outside 0 to 100, a negative duration or a number of 2^53 or more.
+  Invalid entries in group member and artist lists are dropped.
+- Display text loses control characters, text-direction overrides and line separators, and is cut to
+  200 characters. Ids and URIs are never altered: one that contains such characters, or is too long
+  (over 1024 characters for a media URI, 200 for other ids), becomes `null`.
+- `ma_get_queue` asks for a queue's items by the id in the reply only if that id is valid, and
+  otherwise by the player id it was given. An album sent as an object is reduced to its name.
 - Results are limited to 256 players, 64 group members, 5 artists per item, and the requested number
   of queue items and search results. Search returns only the known result lists: artists, albums,
   tracks, playlists, radio, audiobooks and podcasts.
