@@ -8,11 +8,13 @@ import io
 import json
 import os
 from pathlib import Path
+import random
 import re
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -151,6 +153,29 @@ class FullTests(Case):
             self.assertEqual(self.answered()[0], 2, text)
         self.assertIsNone(self.snapshot())
 
+    def test_deeply_nested_json_is_bad_input(self):
+        nested = '[' * 100000
+        self.answers.write_text(nested)
+        self.assertEqual(self.answered(), (
+            2, '', f'garage-audio init: answers file {self.answers}: nested too deeply\n'))
+        self.assertIsNone(self.snapshot())
+        self.output.mkdir()
+        manifest = self.output / host_setup.MANIFEST
+        manifest.write_text(nested)
+        self.assertEqual(self.init('--force'), (
+            2, '', f'garage-audio init: {manifest}: not written by this command; choose another --output\n'))
+        self.assertEqual(self.snapshot(), {host_setup.MANIFEST: nested.encode()})
+
+    def test_a_deeply_nested_record_gets_a_new_mac(self):
+        self.answered()
+        recorded = self.output / host_setup.ANSWERS
+        recorded.write_text('[' * 100000)
+        code, _, err = self.init('--force')
+        self.assertEqual((code, err), (0, ''))
+        mac = host_config.validate_mac(json.loads(recorded.read_text())['carrier_mac'])
+        self.assertNotEqual(mac, ANSWERS['carrier_mac'])
+        self.assertEqual(json.loads((self.output / 'audio-boot.json').read_text())['carrier_mac'], mac)
+
     def test_unknown_home_and_foreign_examples_are_reported(self):
         code, _, err = self.init(output='~no-such-user-here/setup')
         self.assertEqual(code, 2)
@@ -231,6 +256,77 @@ class OverwriteTests(Case):
             self.assertNotIn('synthetic-', out + err)
             self.assertIn('MY_TOKEN=<redacted>', out + err)
             self.assertIn('/kept/path', out + err)
+
+    def test_no_credential_spelling_is_printed(self):
+        lines = ('MA_PASSWORD={}', 'export FOO_TOKEN={}', 'GARAGE_AUTH={}', 'CREDENTIAL={}', 'AUTHORIZATION: Bearer {}',
+                 'TOKENS={}', 'MA_TOKEN_VALUE={}', 'OPENAI_KEY={}', 'PRIVATE_KEY={}', 'URL=https://user:{}@192.0.2.1/x',
+                 'URL=https://user:a@{}@192.0.2.1/x', 'URL=https://user:{}-token=b@192.0.2.1/x',
+                 'curl -H "X: Bearer {}"', 'X=Basic {}', 'A=1 DB_PASS="a {}"',
+                 'PEM="' + '-' * 5 + 'BEGIN PRIVATE' + ' KEY' + '-' * 5 + '\\n{}"')
+        objects = ('{{"a":1,"token":"{}"}}', "{{'password': '{}'}}", '  "passphrase": "{}",', '{{"a":{{"client.secret" : "{}"}}}}',
+                   '{{"a":"http://192.0.2.1","token":"b@{}"}}')
+        self.output.mkdir()
+        for name, spellings in (('deployment.env', lines), ('tuning.json', objects)):
+            for spelling in spellings:
+                (self.output / name).write_text(spelling.format('synthetic-marker') + '\n')
+                for extra in ([], ['--json']):
+                    with self.subTest(spelling=spelling, extra=extra):
+                        code, out, err = self.answered(*extra)
+                        self.assertEqual(code, 1)
+                        self.assertNotIn('synthetic-marker', out + err)
+                        self.assertIn('<redacted>', out + err)
+            (self.output / name).unlink()
+
+    def test_a_key_block_outside_the_context_is_redacted(self):
+        body = [f'synthetic+body/{number}' for number in range(9)]
+        block = '\n'.join(['-' * 5 + 'BEGIN PRIVATE' + ' KEY' + '-' * 5, *body, '-' * 5 + 'END PRIVATE' + ' KEY' + '-' * 5])
+        self.output.mkdir()
+        path = self.output / 'deployment.env'
+        for text in (f'A=1\n{block}\nB=1\n', block.rsplit('\n', 1)[0]):  # the second one has no END
+            path.write_text(text)
+            for extra in ([], ['--json']):
+                code, out, err = self.answered(*extra)
+                self.assertEqual(code, 1)
+                self.assertNotIn('synthetic+body', out + err)
+        # Only the line after the block differs: the diff starts in the middle of the block.
+        path.write_text(f'{block}\nB=1\n')
+        diff = host_setup.compare(self.output, {path.name: f'{block}\nB=2\n'}, {})[0]['diff']
+        self.assertNotIn('BEGIN', diff)
+        self.assertNotIn('synthetic+body', diff)
+        self.assertIn('\n <redacted>\n', diff)
+        self.assertIn('\n-B=1\n+B=2', diff)
+
+    def test_ordinary_settings_stay_readable(self):
+        lines = ('GARAGE_MA_TOKEN_FILE=/kept/path', 'GARAGE_APP_AUTHORITIES=192.0.2.1:8765', 'GARAGE_DASHBOARD_AUTH_DIR=/x',
+                 'GARAGE_AGENT_TOKENS_PER_DAY=5', '"receiver_binary_sha256": "ab"', 'GARAGE_LAN_IP=192.0.2.3', 'monkey=1',
+                 'author: x')
+        self.output.mkdir()
+        (self.output / 'deployment.env').write_text('\n'.join(lines) + '\n')
+        code, _, err = self.answered()
+        self.assertEqual(code, 1)
+        for line in lines:
+            self.assertIn(f'-{line}\n', err)
+
+    def test_random_credential_lines_are_redacted(self):
+        source = random.Random(13)
+        words = ('token', 'secret', 'password', 'passwd', 'passphrase', 'credential', 'api_key', 'apikey', 'api-key',
+                 'private_key', 'auth', 'authorization', 'bearer', 'cookie', 'key', 'pass', 'pwd')
+        for _ in range(5000):
+            word = ''.join(source.choice((letter, letter.upper())) for letter in source.choice(words))
+            quote, value = source.choice(('', '"', "'")), source.choice(('', '"', "'"))
+            line = ''.join((source.choice('-+ '), source.choice(('', ' ', '    ', '\t')),
+                            source.choice(('', 'export ', '# ', '{"a":1,', "{'b': ", 'a=b ', 'x: y, ', 'TOKEN_FILE=/x ')), quote,
+                            source.choice(('', 'MA_', 'client.', 'x-')), word, source.choice(('', '_VALUE', '.0', '-old')), quote,
+                            source.choice(('', ' ', '\t')), source.choice('=:'), source.choice(('', ' ', '  ')), value,
+                            source.choice(('', 'a ', 'a,b=')), 'synthetic-marker', value, source.choice(('', ',', '}', ' # c=d'))))
+            self.assertNotIn('synthetic-marker', host_setup.redact(line), line)
+
+    def test_redaction_takes_linear_time(self):
+        for part in ('a', 'token', '="', '://', 'a=b '):
+            text = (part * host_setup.MAX_FILE)[:host_setup.MAX_FILE]
+            started = time.monotonic()
+            host_setup.redact(text)
+            self.assertLess(time.monotonic() - started, 5, part)
 
     def test_both_modes_share_a_directory(self):
         self.answered()

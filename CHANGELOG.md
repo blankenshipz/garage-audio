@@ -702,6 +702,9 @@ server with direct control" above.
 
 - `garage-audio` command with `doctor` (read-only host checks with a fix for each finding,
   `--json`, `--phase`), `status`, `version` and `init`.
+- `garage-audio init` hides credentials in every common spelling when it shows how an
+  existing file differs (inline JSON, `*_AUTH`, `*_KEY`, `Bearer`, URL passwords, private
+  key blocks), and reports deeply nested JSON as bad input.
 - `garage-audio init` writes configuration candidates from the examples into a directory
   for review. It needs no root and no DAC, installs nothing, and never replaces a file
   without `--force`. `--dashboard-only` writes a dashboard environment file and prints the
