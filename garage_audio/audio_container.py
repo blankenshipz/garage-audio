@@ -117,7 +117,7 @@ class Worker:
         self.last_device_check = 0
         self.clipped_start = None
         self.signal = None  # last level snapshot, see read_signal; readback only
-        self.last_signal_read = 0
+        self.last_signal_read = float('-inf')  # not 0: monotonic time starts near 0 at boot
         if (qualification_policy or qualification_store) and mode not in ('scalar', 'standby'):
             raise PermissionError('qualification cannot be bypassed by changing audio mode')
         self.device_policy = None  # root-owned; hardware mode only

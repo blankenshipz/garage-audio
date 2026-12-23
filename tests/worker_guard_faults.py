@@ -536,6 +536,16 @@ class MonitorTests(Base):
             self.assertTrue(until(lambda: lease.checks > 4))
         self.assertEqual(dsp.reads, 1)
 
+    def test_first_read_is_immediate_after_boot(self):
+        worker, dsp, interval = self.worker(), FakeDsp(), audio_container.SIGNAL_INTERVAL
+        # Monotonic time counts from boot, so it can be smaller than the interval.
+        for now, reads in ((0.0, 1), (interval / 2, 1), (interval, 2), (interval * 1.5, 2)):
+            with self.subTest(now=now):
+                clock = types.SimpleNamespace(monotonic=lambda: now, sleep=time.sleep)
+                with patch.object(audio_container, 'time', clock):
+                    worker.read_signal(dsp, None, 0)
+                self.assertEqual(dsp.reads, reads)
+
     def test_a_failed_meter_never_halts(self):
         nan = {'playback_peak': [float('nan')] * 8, 'playback_rms': [-10] * 8}
         for levels in (OSError('private'), RuntimeError('private'), {'playback_peak': [], 'playback_rms': []},
