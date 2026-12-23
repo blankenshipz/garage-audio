@@ -25,7 +25,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from . import audio_config, dsp_model, listening_presets, ma_enrollment, measurement_stimulus, private_records
+from . import (audio_config, control_schema, dsp_model, listening_presets, ma_enrollment, measurement_stimulus,
+               private_records, smart_diagnostics)
 from .audio_recovery import collect_status
 from .capability_registry import (ACCESS_LEVELS, BOUNDS, BRIDGE, CATEGORIES, CHANNELS, OPERATION, PLAY_CAP_SECONDS,
                                   READ, REGISTRY, CapabilityError)
@@ -119,7 +120,52 @@ class _MusicAssistant(MAClient):
         return self._literal
 
 
-class ControlBridge:
+class _Diagnostics:
+    """The handlers of ``control_schema.DIAGNOSTIC_TOOLS``. Apart from ControlBridge, whose own handlers each
+    have a tool in ``capability_registry.REGISTRY``."""
+
+    def _readings(self, include_logs=True):
+        """A snapshot for smart_diagnostics.analyze. A failed reading is ``{'error': ...}``."""
+        def read(function, **arguments):
+            value, error = self._try(lambda: function(**arguments))
+            return value if error is None else {'error': error}
+        playback = read(self.do_playback_status)
+        ma = playback.get('music_assistant') or {}
+        snapshot = {'worker': playback.get('worker') or {'error': playback.get('worker_error') or playback.get('error')},
+                    'player': ma.get('player') or {'error': ma.get('error') or playback.get('error')},
+                    'config': read(self._dsp_state), 'alsa': read(self.do_alsa_status),
+                    'pipewire': read(self.do_pipewire_status), 'measurement': read(self.do_measurement_status),
+                    'recovery': read(self.do_recovery_status)}
+        if ma.get('player'):  # otherwise Music Assistant already failed; do not wait for it again
+            snapshot['queue'] = read(self.do_playback_queue_get, limit=1).get('queue')
+        if include_logs and self.host is not None:
+            snapshot['logs'] = read(self.do_logs_read, lines=100, errors_only=True).get('lines')
+        return snapshot
+
+    def do_diagnostics_analyze(self, include_logs=True):
+        snapshot = self._readings(include_logs)
+        missing = {k: v['error'] for k, v in snapshot.items() if isinstance(v, dict) and set(v) == {'error'}}
+        return {**smart_diagnostics.analyze(snapshot), 'unavailable_readings': missing}
+
+    def _remedy(self, tool, arguments):
+        if tool == 'dsp_revert' and not self._dsp_state().get('trial'):
+            # Without a trial, dsp_revert would undo an accepted change.
+            raise CapabilityError('no_trial_pending', 'The trial has already ended', ['Read dsp_status'])
+        return self.call(tool, arguments)  # so that each fix is validated and in the audit log
+
+    def do_diagnostics_remediate(self, dry_run=False):
+        def execute(tool, arguments):
+            reply, error = self._try(self._remedy, tool, arguments)
+            return reply if error is None else {'ok': False, 'result': None, 'error': error}
+        before = smart_diagnostics.analyze(self._readings())
+        outcome = smart_diagnostics.run_safe_remediation(before, execute, dry_run=dry_run)
+        after = smart_diagnostics.analyze(self._readings()) if outcome['actions_taken'] else before
+        return {'before': smart_diagnostics.compact(before), 'after': smart_diagnostics.compact(after), **outcome,
+                'resolved': after['healthy'] and not before['healthy'],
+                'remaining_actions': after['recommended_actions'], 'audible_playback_claimed': False}
+
+
+class ControlBridge(_Diagnostics):
     """``call(name, arguments)`` runs one tool and always returns an ``{ok, result, error}`` envelope.
 
     ``execute``: ``Application.execute`` (or a stand-in): the only route to the device worker.
@@ -130,7 +176,8 @@ class ControlBridge:
     def __init__(self, execute, *, environ=None, audit_path=None, host=None, registry=REGISTRY, opener=None,
                  clock=time.time, sound_cards=Path('/proc/asound/cards'), timer_factory=threading.Timer,
                  monotonic=time.monotonic):
-        self.execute, self.registry, self.host, self.clock = execute, registry, host, clock
+        self.execute, self.host, self.clock = execute, host, clock
+        self.registry = control_schema.extend(registry)  # a copy; the shared REGISTRY is not changed
         self.monotonic = monotonic
         self.environ = os.environ if environ is None else environ
         self.audit_path = None if audit_path is None else Path(audit_path)
