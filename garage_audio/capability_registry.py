@@ -278,6 +278,10 @@ METADATA = obj({**{k: _text(2000, 0) for k in ('room', 'position', 'profile', 't
                 'calibration_applied': BOOL, 'microphone_serial': _text(120),
                 'timing_quality': {'type': 'string', 'enum': ['unknown', 'unverified', 'verified']},
                 'clock_drift_ppm': _range(-1000, 1000)})
+# Listening scenes. listening_scenes imports this module, so its limits are repeated here; the parity test with
+# control_schema.SCENE_TOOLS keeps the two copies equal.
+SCENE_KEY = {'type': 'string', 'pattern': '^[a-z0-9][a-z0-9_-]{0,39}$', 'description': 'A scene id from scene_list.'}
+SCENE_VOLUME, SCENE_MINUTES = (1, BOUNDS['volume'][1]), (1, PLAY_CAP_SECONDS // 60)
 RECOVERY_ACTION = {'type': 'string', 'enum': ['auto', 'start', 'restart']}
 
 # ---- safety notes --------------------------------------------------------------------------
@@ -593,6 +597,39 @@ def _build():
                obj({'dry_run': {'type': 'boolean', 'description': 'Only report what would be done. Default false.'}}),
                safety='Never sets a volume, starts playback, edits EQ or changes a limit. A recovery may restart the '
                'stack, only while nothing plays.'),
+        # ---- listening scenes: the same specs as control_schema.SCENE_TOOLS (tested), here for the same reason.
+        live(READ, 'scene_list', 'The listening scenes: built-in and custom ones with their settings, the active scene, '
+             'and whether scene_revert has a snapshot to return to.'),
+        live(READ, 'scene_preview', 'Dry run of scene_apply: the exact configuration differences, the volume ceiling, '
+             'the safety checks, notes on what is limited or not used, and what would block it. Changes nothing.',
+             obj({'id': SCENE_KEY}, ('id',))),
+        live(CONTROL, 'scene_save', 'Create a custom listening scene, or replace the custom scene with this id as a '
+             'whole. Changes no sound. Everything except id and name is optional; without filters the scene has no '
+             'correction EQ.',
+             obj({'id': {**SCENE_KEY, 'description': 'Lower-case id. The id of a built-in scene is refused.'},
+                  'name': _text(60), 'description': _text(300, 0),
+                  'filters': obj({'mains': EQ_FILTERS, 'sub': EQ_FILTERS}),
+                  'sub_trim_db': _number('sub_trim_db', description='Highest subwoofer trim; a lower trim of the user '
+                                                                    'is kept.'),
+                  'max_volume_pct': _range(*SCENE_VOLUME, 'integer', description='scene_apply lowers a higher volume to '
+                                           'this; it never raises one.'),
+                  'duration_minutes': _range(*SCENE_MINUTES, 'integer', description='After this time scene_list reports '
+                                             'the scene as expired. Nothing is changed or stopped by it.')},
+                 ('id', 'name')),
+             safety=EQ_NOTE + f'Volume ceiling {SCENE_VOLUME[0]} to {SCENE_VOLUME[1]}, duration {SCENE_MINUTES[0]} to '
+             f'{SCENE_MINUTES[1]} minutes (the play cap).'),
+        live(CONTROL, 'scene_delete', 'Delete a custom listening scene for good. Changes no sound. A built-in scene is '
+             'refused.', obj({'id': SCENE_KEY}, ('id',))),
+        live(TUNE, 'scene_apply', 'Apply a listening scene. It replaces the correction EQ, also a measured one, sets the '
+             'subwoofer trim and lowers a volume above the ceiling of the scene. The state before it is kept for '
+             'scene_revert.', obj({'id': SCENE_KEY}, ('id',)),
+             safety='Never starts playback, raises a volume or changes a limit. Applied at once with no approval step. A '
+             'change of the configuration stops current playback and takes effect at the next Play; scene_revert undoes '
+             'it.'),
+        live(TUNE, 'scene_revert', 'Return to the DSP configuration from before the last scene_apply (one step). Later '
+             'DSP changes are undone too. The volume is not raised again.',
+             safety='Never starts playback. Refused when it would change the layout, outputs, polarity or a bi-amp '
+             'tweeter high-pass. ' + APPLY_NOTE),
     ]
 
 

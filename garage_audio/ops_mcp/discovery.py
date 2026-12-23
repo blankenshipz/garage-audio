@@ -7,7 +7,7 @@ and ``audio_config``, and contacts nothing: it also answers when the stack is do
 import re
 
 from ..capability_registry import BOUNDS, PLAY_CAP_SECONDS
-from . import approval
+from . import approval, scenes
 
 POLICY = 'agent applies changes directly within hard speaker-safety bounds'
 # domain: (title, tools). Every tool of ``tools.TOOLS`` is in exactly one domain (tested).
@@ -19,18 +19,21 @@ DOMAINS = {
         'dsp_get_config', 'dsp_get_filters', 'dsp_get_levels', 'dsp_set_main_volume', 'dsp_set_mute',
         'dsp_confirm_change', 'dsp_update_peq', 'dsp_set_channel_delay', 'dsp_set_channel_gain', 'dsp_set_crossover',
         'dsp_identify_speaker', 'tuning_status')),
-    'snapshots_presets': ('Snapshots, presets, A/B comparison and backups', (
+    'snapshots_presets': ('Snapshots, presets, listening scenes, A/B comparison and backups', (
         'dsp_snapshot_list', 'dsp_snapshot_save', 'dsp_snapshot_restore', 'dsp_snapshot_delete', 'dsp_preset_list',
-        'dsp_preset_apply', 'dsp_ab_compare', 'dsp_list_backups', 'dsp_restore_backup')),
+        'dsp_preset_apply', 'dsp_ab_compare', 'dsp_list_backups', 'dsp_restore_backup',
+        'scene_list', 'scene_preview', 'scene_save', 'scene_delete', 'scene_apply', 'scene_revert')),
     'measurement': ('Measurement and guided sessions', (
         'measure_plan', 'measure_status', 'measure_list_devices', 'measure_get', 'measure_noise_check',
         'measure_level_check', 'measure_sweep', 'measure_abort', 'measure_average', 'measure_session_start',
         'measure_session_status', 'measure_session_confirm_placement', 'measure_session_advance',
         'measure_session_finish', 'measure_session_cancel', 'room_import_measurement', 'room_list_measurements')),
-    'calibration': ('Microphone calibration and room correction', (
+    'calibration': ('Microphone calibration, room correction and guided tuning', (
         'measure_import_calibration', 'measure_list_calibrations', 'measure_calibration_status', 'measure_mic_detect',
         'measure_calibration_fetch', 'room_compare_to_target', 'room_propose_peq', 'room_propose_alignment',
-        'room_preview_yaml', 'room_apply_correction', 'room_confirm_correction', 'room_revert_correction')),
+        'room_preview_yaml', 'room_apply_correction', 'room_confirm_correction', 'room_revert_correction',
+        'guided_tuning_start', 'guided_tuning_status', 'guided_tuning_next', 'guided_tuning_ab', 'guided_tuning_commit',
+        'guided_tuning_rollback', 'guided_tuning_cancel')),
     'rooms': ('Room profile and room modes', ('room_profile_get', 'room_profile_update', 'room_modes')),
     'diagnostics': ('Finding and fixing faults', (
         'diagnostics_analyze', 'diagnostics_remediate', 'diagnose', 'get_recent_logs')),
@@ -44,9 +47,10 @@ DOMAIN_OF = {name: domain for domain, (_, names) in DOMAINS.items() for name in 
 WORKER_ONLY = frozenset({
     'dsp_set_crossover', 'dsp_snapshot_list', 'dsp_snapshot_save', 'dsp_snapshot_restore', 'dsp_snapshot_delete',
     'dsp_preset_list', 'dsp_preset_apply', 'dsp_ab_compare', 'dsp_identify_speaker', 'room_confirm_correction',
-    'room_revert_correction', 'agent_ask'})
+    'room_revert_correction', 'agent_ask', *scenes.WORKER_ONLY})
 LOCAL_ONLY = frozenset({'dsp_set_main_volume', 'dsp_set_mute', 'dsp_confirm_change', 'dsp_restore_backup'})
-NO_REVIEWED_FORM = frozenset({'dsp_snapshot_restore', 'dsp_identify_speaker'})  # worker_dsp._direct_only
+# worker_dsp._direct_only
+NO_REVIEWED_FORM = frozenset({'dsp_snapshot_restore', 'dsp_identify_speaker', 'scene_apply', 'scene_revert'})
 # What a description starts with that this report says in fields of its own.
 _MODE_PREFIX = re.compile(r'^(?:Worker mode only\. |Worker mode: |LEGACY websocket path(?: \(refused in worker mode\))?\. )')
 
