@@ -31,8 +31,8 @@ from typing import Callable
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
-from . import (approval, dsp, health, measure, measure_cal, measure_session, music, recovery, room, room_model,
-               worker_dsp)
+from . import (approval, diagnostics, discovery, dsp, health, measure, measure_cal, measure_session, music, recovery,
+               room, room_model, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -145,7 +145,7 @@ def agent_ask(ctx, args):
     raise refusal
 
 
-ASK = REGISTRY.get('agent_ask')
+ASK, ANALYZE, REMEDIATE = (REGISTRY.get(name) for name in ('agent_ask', 'diagnostics_analyze', 'diagnostics_remediate'))
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
     Tool('get_status', READ, 'Overall stack status: owner recovery state (audio_recovery status), service-manager unit '
@@ -171,6 +171,13 @@ TOOLS = [
          'probes.', obj(), lambda ctx, a: health.diagnose(ctx)),
     Tool('get_ops_config', READ, 'Effective ops-server configuration and safety limits (no credential values).',
          obj(), lambda ctx, a: ctx.config.public()),
+    Tool('system_capabilities', READ, 'What this server can do now: every tool by domain, with access, parameters, '
+         'whether the configuration enables it and whether it works in the current mode, plus the mode and the hard '
+         'speaker-safety limits. Contacts nothing. domain returns one domain only.',
+         obj({'domain': {'type': 'string', 'enum': list(discovery.DOMAINS)}}), discovery.capabilities),
+    Tool(ANALYZE.name, READ, ANALYZE.description + ' Works in both modes; without a device worker or dashboard it uses '
+         'the readings of this server. ops_tool names the tool here for each recommended action.',
+         ANALYZE.input_schema, diagnostics.analyze),
     # 2 Recovery ---------------------------------------------------------------------
     Tool('plan_recovery', READ, 'Dry run: what recover_audio_stack would do now and whether it would be refused.',
          obj({'action': {'type': 'string', 'enum': ['auto', 'start', 'restart']}, 'force': {'type': 'boolean'}}),
@@ -180,6 +187,8 @@ TOOLS = [
          'an in-progress job or terminal/exhausted (fix the cause first) unless force=true; rate-limited even with force.',
          obj({'action': {'type': 'string', 'enum': ['auto', 'start', 'restart']}, 'force': {'type': 'boolean'}}),
          recovery.recover),
+    Tool(REMEDIATE.name, WRITE, REMEDIATE.full_description + ' Unmuting also needs allow_playback: without it, worker '
+         'mode accepts only dry_run, and local mode skips that fix.', REMEDIATE.input_schema, diagnostics.remediate),
     # 3 Music Assistant --------------------------------------------------------------
     Tool('ma_list_players', READ, 'Music Assistant players with state, volume and current media.', obj(),
          music.players),
