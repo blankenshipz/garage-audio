@@ -46,6 +46,7 @@ TESTS = (
     'measurement_stimulus.py',
     'audio_measure.py',
     'agent_layout_tools.py',
+    'speaker_identify.py',
     'dashboard_packaging.py',
     'ops_mcp_tools.py',
     'ops_mcp_config.py',

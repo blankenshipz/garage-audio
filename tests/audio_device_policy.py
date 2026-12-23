@@ -596,7 +596,7 @@ class StatusTests(unittest.TestCase):
             self.assertEqual(self.status(outputs)['outputs'], outputs)
         reported = {'policy_channels': 4, 'policy_outputs': [1, 2, 3]}
         for outputs in ([1, 2], [1, 2, 3]):
-            self.assertNotIn('policy_outputs', self.status(outputs, **reported))
+            self.assertEqual(self.status(outputs, **reported)['policy_outputs'], [1, 2, 3])
         four = {'policy_channels': 8, 'policy_outputs': [3, 4, 5, 6]}
         for outputs in ([3, 4, 5, 6], [3, 4], [5, 6]):  # [5, 6]: a bi-amp policy before its first configuration
             self.assertEqual(self.status(outputs, **four)['outputs'], outputs)

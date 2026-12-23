@@ -32,7 +32,7 @@ SIGNAL_TIMEOUT = .2  # longest socket wait of a level read; well inside the 1 s 
 SIGNAL_FRESH = 2.0  # an older level snapshot is reported as none
 DBFS_FLOOR = -200.0  # CamillaDSP reports digital silence as -1000
 GUARDIAN_EXIT_SECONDS = 5  # a faulted guardian ends the process by then, even if its halt hangs
-MEASURE_STARTS = ('audio.measure.start', 'audio.measure.start_direct')
+MEASURE_STARTS = ('audio.measure.start', 'audio.measure.start_direct', 'audio.measure.identify_direct')
 
 
 class GuardViolation(Exception):

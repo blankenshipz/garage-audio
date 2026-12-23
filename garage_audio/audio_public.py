@@ -50,6 +50,7 @@ REJECTION_REASONS = {
     'measurement already running': 'measurement_running',
     'network generation unavailable': 'network_unavailable',
     'no sub is routed; channel 2 is unavailable': 'no_sub_routed',
+    'speaker role is not routed': 'role_not_routed',
     'configuration trial pending; confirm or revert it first': 'trial_pending',
     'no trial pending for this proposal': 'no_trial_pending',
     'configuration trial expired; reverted': 'trial_expired',
@@ -169,7 +170,7 @@ def _status(result):
 
 def _measure(operation, result):
     """Shape check of a worker measurement reply (the worker is the authority, not this)."""
-    if operation in ('audio.measure.start', audio_measure.DIRECT_START):
+    if operation in ('audio.measure.start', audio_measure.DIRECT_START, audio_measure.IDENTIFY):
         if (set(result) != {'run_id','seconds','config_revision','correction','program_sha256'}
                 or not isinstance(result['run_id'],str) or not re.fullmatch(r'[a-f0-9]{32}',result['run_id'])
                 or type(result['seconds']) not in (int,float) or not math.isfinite(result['seconds']) or not 0<result['seconds']<=60

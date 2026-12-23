@@ -32,6 +32,8 @@ SEGMENT_KEYS = frozenset({'kind', 'start_s', 'f1', 'f2', 'seconds', 'level_dbfs'
 FADE_IN_S = 0.05
 FADE_OUT_S = 0.01
 TONE_FADE_S = 0.02
+IDENTIFY_STARTS_S = (0.0, 0.7, 1.4)  # three bursts, easy to tell from any other sound
+IDENTIFY_SECONDS = 0.4
 CHUNK_FRAMES = 4096
 
 SEGMENT_SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': sorted(SEGMENT_KEYS), 'properties': {
@@ -99,6 +101,12 @@ def validate_program(program, cap_dbfs, rate=RATE):
     if previous_end > _frames(MAX_SECONDS, rate):
         raise ValueError(f'a program lasts at most {MAX_SECONDS:g} s')
     return result
+
+
+def identify_program(freq_hz, level_dbfs, channel):
+    """Three short tone bursts on one logical channel. Still goes through ``validate_program``."""
+    return [{'kind': 'tone', 'start_s': start, 'f1': freq_hz, 'f2': None, 'seconds': IDENTIFY_SECONDS,
+             'level_dbfs': level_dbfs, 'channels': [channel]} for start in IDENTIFY_STARTS_S]
 
 
 def program_seconds(program, rate=RATE):
