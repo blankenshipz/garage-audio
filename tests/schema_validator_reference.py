@@ -92,7 +92,7 @@ COMMON = (None, True, False, 0, 1, -1, 2, 0.0, -0.0, 1.0, 1.5, 1e300, SAFE, -SAF
 DUPLICATES = ([1, 1], [1, 1.0], [1, True], [0, False], ['a', 'a'], [None, None], [None, False, 0, ''],
               [[1], [1.0]], [[1], [True]], [{'a': 1, 'b': 2}, {'b': 2.0, 'a': 1}], [{'a': 1}, {'a': True}])
 # Strings for the patterns of the in-tree schemas. A schema with another pattern needs one more here.
-SAMPLES = ('0' * 32, 'a' * 64, 'main', 'main.gain', 'a b', 'P1', '555-0100', 'https://a.example/b',
+SAMPLES = ('0' * 32, 'a' * 64, '22:30', 'main', 'main.gain', 'a b', 'P1', '555-0100', 'https://a.example/b',
            '20260101T000000.000000Z-0123abcd', '20260102T000000.000000Z-0123abcd', 'model/name-1')
 
 
