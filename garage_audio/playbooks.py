@@ -209,6 +209,8 @@ def _broken_limit(rule, value):
         off = value is None or str(value).strip().lower() in OFF or value == 0
         if rule == 'protection_off': return None if off else 'the limiter and the protection cannot be bypassed'
         return 'the limiter and the protection cannot be switched off' if off else None
+    if rule == 'limiter_db' and (value is None or value is False or isinstance(value, str) and value.strip().lower() in OFF):
+        return 'the limiter and the protection cannot be switched off'
     if value is None or type(value) is bool: return None
     if isinstance(value, str):
         try:
