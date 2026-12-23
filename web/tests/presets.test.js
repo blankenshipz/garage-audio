@@ -51,6 +51,11 @@ test('filter rows name shelves and leave peaking filters as they were',()=>{
     ['Mains','High shelf 4000 Hz','0.7','−3 dB'],['Mains','Low shelf 200 Hz','0.7','−3 dB'],
     ['Mains','4000 Hz','0.7','−3 dB'],['Mains','4000 Hz','0.7','−3 dB'],['Subwoofer','Low shelf 80 Hz','0.7','−3 dB']]);
 });
+test('a filter of an unknown type gets a plain row without a made-up prefix',()=>{
+  const eq={freq:4000,q:.7,gain:-3};
+  for(const type of ['Notch','highshelf','constructor','__proto__','',null,7,{}])
+    assert.deepEqual(filterRows({filters:{mains:[{...eq,type}],sub:[]}}),[['Mains','4000 Hz','0.7','−3 dB']]);
+});
 test('viewer summary counts filters and claims nothing unread',()=>{
   const eq={freq:60,q:1,gain:-3},config=correction=>({configuration:{layout:'stereo',...(correction&&{correction})}});
   assert.equal(correctionSummary(config()),'Correction: none');assert.equal(correctionSummary(config({left:[],right:[],sub:[]})),'Correction: none');

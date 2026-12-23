@@ -2,6 +2,7 @@
 import copy
 import itertools
 import math
+import time
 import unittest
 from unittest import mock
 
@@ -168,14 +169,17 @@ class Refine(unittest.TestCase):
     def test_at_most_eight_passes(self):
         # The optimum is two octaves away: without the cap the search would go on.
         points = [{'frequency_hz': hz, 'db': bump(hz, 9, 400, 1)} for hz in GRID]
-        curve = {'points': points, 'position_curves': []}
+        curve = {'points': points, 'position_curves': [
+            {'file_id': str(i), 'position': str(i), 'points': points, 'import_points': points[i:]} for i in range(2)]}
         start = [{'freq': 100, 'q': 1, 'gain': -4}]
 
         def passes(limit=None):
-            """The result and the number of passes; each pass prepares the curve once per filter."""
-            with mock.patch.object(measurement, 'with_filters', wraps=measurement.with_filters) as prepared, \
+            """The result and the number of passes; each pass steps the three parameters of the one filter."""
+            with mock.patch.object(measurement, 'refine_steps', wraps=measurement.refine_steps) as steps, \
                     mock.patch.object(measurement, 'REFINE_PASSES', limit or measurement.REFINE_PASSES):
-                return measurement.refine(curve, start, RATE, 1000), prepared.call_count
+                result = measurement.refine(curve, start, RATE, 1000)
+            self.assertEqual(steps.call_count % 3, 0)
+            return result, steps.call_count//3
         capped, count = passes()
         self.assertEqual(count, 8)
         self.assertLessEqual(octaves(capped[0], start[0]), 8/24+1e-4)
@@ -184,6 +188,71 @@ class Refine(unittest.TestCase):
         # From a converged result, one pass without an improvement ends the search.
         start = free
         self.assertEqual(passes(), (free, 1))
+
+    def test_values_are_floats(self):
+        # The greedy fit may start from an integer, and every bound is one.
+        for eq in self.pulled([{'freq': 100, 'q': 3, 'gain': -6}], lambda f: bump(f, 20, 100, .3)):
+            self.assertEqual({type(value) for value in eq.values()}, {float})
+        for value, key in ((20, 'freq'), (1000, 'freq'), (.5, 'q'), (10, 'q'), (-6, 'gain'), (0, 'gain')):
+            for step in measurement.refine_steps(value, key, 1000):
+                self.assertIs(type(step), float, (key, value))
+
+    def test_prepared_series_match_fit_metrics(self):
+        # Two positions share their import frequencies; the third has its own.
+        curve = analysis(skewed, crowded, skewed)['channels']['left']
+        other = curve['position_curves'][2]
+        other['import_points'] = [{**p, 'frequency_hz': p['frequency_hz']*1.001} for p in other['import_points'][::2]]
+        filters = [{'freq': 20, 'q': 10, 'gain': -6}, {'freq': 100, 'q': 2.8, 'gain': -3.3},
+                   {'freq': 400, 'q': .5, 'gain': 0}, {'freq': 1000, 'q': 1.7, 'gain': -.25}]
+        for rate in (44100, 48000, 96000):
+            fit = measurement.FitSeries(curve, rate)
+            self.assertEqual(len(fit.grids), 3)
+            responses = [fit.responses(eq) for eq in filters]
+            for eq, response in zip(filters, responses):
+                # peq_db itself is only good to a few 1e-9 dB at 20 Hz and a high rate.
+                for hz, db in zip((p['frequency_hz'] for p in curve['points']), response(0)):
+                    self.assertAlmostEqual(db, measurement.peq_db([eq], hz, rate), delta=1e-8)
+            for count in range(1, len(filters)+1):
+                expected = measurement.fit_metrics(curve, filters[:count], rate)
+                expected = [expected['aggregate_rms_db']] + [
+                    p[key] for key in ('grid_rms_db', 'import_rms_db') for p in expected['positions']]
+                actual = list(measurement.series_rms(fit.residual(responses[:count-1]), responses[count-1]))
+                self.assertEqual(len(actual), len(expected))
+                for was, now in zip(expected, actual):
+                    self.assertAlmostEqual(was, now, delta=1e-9)
+
+    def test_series_rule_matches_fit_nonworsening(self):
+        def metrics(values):
+            return {'aggregate_rms_db': values[0], 'positions': [
+                {'grid_rms_db': values[1], 'import_rms_db': values[2]}]}
+        before = [2., 1., 1.5]
+        for change in itertools.product((-1e-3, -1e-7, 0, 5e-10, 1e-8), repeat=3):
+            after = [value+step for value, step in zip(before, change)]
+            result = measurement.series_nonworsening(before, iter(after))
+            self.assertEqual(result, after if measurement.fit_nonworsening(metrics(before), metrics(after)) else None)
+
+    def test_dense_multi_position_curve_is_fast(self):
+        # 8 positions x 4000 points, each on its own frequencies: nothing can be shared.
+        grid = analysis(crowded)['channels']['left']['points']
+        curve = {'points': grid, 'position_curves': [
+            {'file_id': str(i), 'position': str(i), 'points': grid, 'import_points': [
+                {'frequency_hz': hz, 'db': crowded(hz)-4} for hz in
+                (20*50**((k+i/8)/4000) for k in range(4000))]} for i in range(8)]}
+        start = [{'freq': 50, 'q': 3, 'gain': -2}, {'freq': 130, 'q': 3, 'gain': -2}]
+        begun = time.process_time()
+        before = measurement.fit_metrics(curve, start, RATE)
+        reference = time.process_time()-begun
+        begun = time.process_time()
+        result = measurement.refine(curve, start, RATE, 1000)
+        spent = time.process_time()-begun
+        # CPU time against one plain evaluation, so that a slow or busy machine does not matter.
+        self.assertLess(spent, 8*reference)
+        self.assertNotEqual(result, start)
+        after = measurement.fit_metrics(curve, result, RATE)
+        self.assertLess(after['aggregate_rms_db'], before['aggregate_rms_db'])
+        for was, now in zip(before['positions'], after['positions']):
+            for key in ('grid_rms_db', 'import_rms_db'):
+                self.assertLessEqual(now[key], was[key]+TOLERANCE)
 
 
 if __name__ == '__main__':

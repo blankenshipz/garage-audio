@@ -2,6 +2,7 @@
 import bisect
 import cmath
 import math
+import operator
 import statistics
 
 VERSION = 1
@@ -162,44 +163,91 @@ def peak_q(points, index):
     q = peak['frequency_hz']/width
     return max(.5,q) if q <= 10 else None
 
-def with_filters(curve, filters, rate):
-    """The curve as it would be with these filters applied, in the shape fit_metrics reads."""
-    def apply(points):
-        return [{'frequency_hz':p['frequency_hz'],'db':p['db']+peq_db(filters,p['frequency_hz'],rate)} for p in points]
-    return {'points':apply(curve['points']),
-            'position_curves':[{**p,'points':apply(p['points']),'import_points':apply(p['import_points'])}
-                               for p in curve['position_curves']]}
+def peaking_response(eq, centre, tangents):
+    """peq_db of one filter at many frequencies; its own and theirs are given as tan(pi*f/rate).
+
+    The same biquad, reduced to its squared magnitude: no complex arithmetic per point.
+    """
+    a = 10**(eq['gain']/40)
+    above, below = (centre*a/eq['q'])**2, (centre/(a*eq['q']))**2
+    square, log10 = centre*centre, math.log10
+    return [10*log10(((x := square/t-t)*x+above)/(x*x+below)) for t in tangents]
+
+class FitSeries:
+    """Every series fit_metrics evaluates, prepared once for many trials of one filter at a time.
+
+    Series that share their frequencies (the uniform grid, usually also the imports) share one
+    response. The order is cheapest first: aggregate, uniform grids, then native imports.
+    """
+    def __init__(self, curve, rate):
+        positions = curve['position_curves']
+        self.rate, self.grids, self.series = rate, [], []
+        known = {}
+        for points in [curve['points'],*(p['points'] for p in positions),*(p['import_points'] for p in positions)]:
+            frequencies = tuple(p['frequency_hz'] for p in points)
+            if frequencies not in known:
+                known[frequencies] = len(self.grids)
+                self.grids.append([math.tan(math.pi*hz/rate) for hz in frequencies])
+            self.series.append((known[frequencies],[p['db'] for p in points]))
+
+    def responses(self, eq):
+        """The dB response of one filter on each grid, computed when first asked for."""
+        centre, computed = math.tan(math.pi*eq['freq']/self.rate), {}
+        def on(grid):
+            if grid not in computed: computed[grid] = peaking_response(eq,centre,self.grids[grid])
+            return computed[grid]
+        return on
+
+    def residual(self, others):
+        """Every series with these responses applied; cascaded filters add in dB."""
+        return [(grid,[sum(values) for values in zip(db,*(on(grid) for on in others))] if others else db)
+                for grid,db in self.series]
+
+def series_rms(residual, on):
+    """The RMS of each series with one more response applied, lazily."""
+    for grid,db in residual:
+        values = list(map(operator.add,db,on(grid)))
+        yield math.sqrt(math.sumprod(values,values)/len(values))
+
+def series_nonworsening(before, after):
+    """fit_nonworsening on series_rms values; None at the first series that fails, else the values."""
+    accepted = []
+    for old,new in zip(before,after):
+        if not (new <= old+1e-9 if accepted else new < old-1e-6): return None
+        accepted.append(new)
+    return accepted
 
 def refine_steps(value, key, freq_max):
     """The two neighbouring values of one filter parameter, clamped to its bounds."""
     if key == 'freq': steps, low, high = (value*2**(1/24),value/2**(1/24)), 20, freq_max
     elif key == 'q': steps, low, high = (value*1.12,value/1.12), .5, 10
     else: steps, low, high = (value+.25,value-.25), -6, 0
-    return [min(high,max(low,round(step,3))) for step in steps]
+    return [float(min(high,max(low,round(step,3)))) for step in steps]
 
 def refine(curve, filters, rate, freq_max):
     """Tune the greedy filters jointly by coordinate descent; never add, remove or boost.
 
     A step is kept only if the aggregate improves and no position worsens.
     """
-    filters = [dict(eq) for eq in filters]
+    filters = [{key:float(value) for key,value in eq.items()} for eq in filters]
+    fit = FitSeries(curve,rate)
+    responses = [fit.responses(eq) for eq in filters]
     for _ in range(REFINE_PASSES):
         improved = False
         for index,eq in enumerate(filters):
             others = filters[:index]+filters[index+1:]
-            # Cascaded filters add in dB: apply the others once, then evaluate only this one.
-            # Same metrics as the full cascade, several times faster on dense imports.
-            residual = with_filters(curve,others,rate)
-            current = fit_metrics(residual,[eq],rate)
+            residual = fit.residual(responses[:index]+responses[index+1:])
+            current = list(series_rms(residual,responses[index]))
             for key in ('freq','q','gain'):
                 for value in refine_steps(eq[key],key,freq_max):
                     if key == 'freq' and any(abs(math.log2(value/e['freq'])) < .5 for e in others): continue
                     trial = {**eq,key:value}
-                    # Most steps fail here, before the costly check of every imported point.
-                    if rms(residual['points'],[trial],rate) >= current['aggregate_rms_db']: continue
-                    predicted = fit_metrics(residual,[trial],rate)
-                    if fit_nonworsening(current,predicted):
+                    response = fit.responses(trial)
+                    # Most steps fail on the aggregate, before the costly imported points.
+                    predicted = series_nonworsening(current,series_rms(residual,response))
+                    if predicted:
                         eq = filters[index] = trial
+                        responses[index] = response
                         current = predicted
                         improved = True
                         break

@@ -132,6 +132,9 @@ With a v4 dashboard and a v3 worker (or the reverse):
   `correction compiler superseded`; the job reports only `hardware_prerequisites_required`.
 - The v3 side refuses any configuration that has a `type` field.
 
+Correction bindings stored under v3, and before/after verification pairs that span the upgrade,
+are refused safely: run a fresh measurement and verification after upgrading.
+
 A v3 worker also sets aside a saved state that has a `type` field, in the accepted **or the
 previous** configuration, as invalid, and starts from the policy default. Check the amplifier
 level before the next Play after such a downgrade.
