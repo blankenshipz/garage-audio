@@ -1,0 +1,204 @@
+"""The JSON Schema subset validator behind every tool call (stdlib only, nothing is contacted)."""
+import unittest
+
+from garage_audio.capability_registry import REGISTRY, CapabilityError
+from garage_audio.ops_mcp.errors import OpsError
+from garage_audio.ops_mcp.schema import validate
+
+HUGE = 10 ** 400
+SAFE = 2 ** 53
+
+
+def nested(depth):
+    value = []
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+def short(value):
+    try:
+        return repr(value)[:80]
+    except (RecursionError, ValueError):  # nested too deeply, or an integer with too many digits
+        return type(value).__name__
+
+
+class Case(unittest.TestCase):
+    def accept(self, schema, *values):
+        for value in values:
+            with self.subTest(schema=schema, value=short(value)):
+                self.assertIs(validate(schema, value), value)
+
+    def refuse(self, schema, value, message, path='', **details):
+        """The exact message and details: other code and the web page depend on both."""
+        with self.subTest(schema=schema, value=short(value)):
+            with self.assertRaises(OpsError) as caught:
+                validate(schema, value, path)
+            self.assertEqual(caught.exception.code, 'invalid_argument')
+            self.assertEqual(caught.exception.message, f"{path or 'arguments'}: {message}")
+            self.assertEqual(caught.exception.details, details)
+
+
+class Numbers(Case):
+    def test_huge_integer_is_refused_not_a_crash(self):
+        for kind in ('integer', 'number'):
+            for value in (HUGE, -HUGE):
+                self.refuse({'type': kind}, value, 'must be a safe integer')
+                self.refuse({'type': kind, 'minimum': 0, 'maximum': 100}, value, 'must be a safe integer')
+
+    def test_safe_integer_boundary(self):
+        for kind in ('integer', 'number'):
+            self.accept({'type': kind}, SAFE, -SAFE, 0)
+            for value in (SAFE + 1, -SAFE - 1):
+                self.refuse({'type': kind}, value, 'must be a safe integer')
+        self.accept({'type': 'number'}, 1e300)  # the limit is for integers only
+
+    def test_registry_reports_a_huge_integer_as_invalid(self):
+        with self.assertRaises(CapabilityError) as caught:
+            REGISTRY.validate('audio_volume_set', {'level': HUGE})
+        self.assertEqual(caught.exception.code, 'invalid_arguments')
+        with self.assertRaises(CapabilityError) as caught:
+            REGISTRY.validate('audio_volume_set', {'level': 200})
+        self.assertEqual((caught.exception.code, caught.exception.message), ('out_of_range', 'level: must be <= 100'))
+
+    def test_type(self):
+        self.accept({'type': 'number'}, 1, 1.5, -0.0)
+        self.accept({'type': 'integer'}, 1, -1)
+        for value in (True, False, '1', None, [1]):
+            self.refuse({'type': 'number'}, value, 'must be a number')
+            self.refuse({'type': 'integer'}, value, 'must be an integer')
+        for value in (1.5, 1.0, float('nan')):
+            self.refuse({'type': 'integer'}, value, 'must be an integer')
+
+    def test_not_finite(self):
+        for value in (float('nan'), float('inf'), float('-inf')):
+            self.refuse({'type': 'number', 'minimum': 0, 'maximum': 1}, value, 'must be finite')
+
+    def test_bounds_keep_their_message_and_details(self):
+        for kind in ('integer', 'number'):
+            schema = {'type': kind, 'minimum': -5, 'maximum': 10}
+            self.accept(schema, -5, 10)
+            self.refuse(schema, -6, 'must be >= -5', minimum=-5)
+            self.refuse(schema, 11, 'must be <= 10', maximum=10)
+        self.refuse({'type': 'number', 'maximum': -12.0}, -11.5, 'must be <= -12.0', maximum=-12.0)
+
+
+class JsonEquality(Case):
+    def test_enum_does_not_mix_booleans_and_numbers(self):
+        self.refuse({'enum': [1]}, True, 'must be one of [1]')
+        self.refuse({'enum': [0]}, False, 'must be one of [0]')
+        self.refuse({'enum': [True]}, 1, 'must be one of [True]')
+        self.refuse({'enum': [False]}, 0.0, 'must be one of [False]')
+        self.refuse({'enum': [[1]]}, [True], 'must be one of [[1]]')
+        self.refuse({'enum': [{'a': 0}]}, {'a': False}, "must be one of [{'a': 0}]")
+        self.refuse({'enum': [None]}, False, 'must be one of [None]')
+
+    def test_enum_accepts_equal_json(self):
+        self.accept({'enum': [1]}, 1, 1.0)
+        self.accept({'enum': [2.0]}, 2)
+        self.accept({'enum': [True, None]}, True, None)
+        self.accept({'enum': [{'a': 1, 'b': [2, {'c': 3}]}]}, {'b': [2.0, {'c': 3}], 'a': 1.0})
+        self.refuse({'enum': [[1, 2]]}, [2, 1], 'must be one of [[1, 2]]')
+
+    def test_enum_message(self):
+        self.accept({'type': 'string', 'enum': ['a', 'b']}, 'a')
+        for value in ('c', 1, None, ['a'], HUGE, nested(100_000)):
+            self.refuse({'type': 'string', 'enum': ['a', 'b']}, value, "must be one of ['a', 'b']")
+
+    def test_unique_items(self):
+        schema = {'type': 'array', 'uniqueItems': True}
+        nan = float('nan')
+        self.accept(schema, [], [True, 1], [False, 0], [None, False, 0, '', [], {}], ['1', 1], [[1, 2], [2, 1]],
+                    [{'a': 1}, {'a': True}], [[1], [True]])
+        for value in ([1, 1.0], [0.0, -0.0], ['x', 'x'], [True, True], [None, None], [[1], [1.0]], [nan, nan],
+                      [{'a': 1, 'b': 2}, {'b': 2, 'a': 1}], [{'a': [{'b': 1, 'c': 2}]}, {'a': [{'c': 2.0, 'b': 1}]}]):
+            self.refuse(schema, value, 'items must be unique')
+        self.accept({'type': 'array', 'uniqueItems': False}, [1, 1])
+
+    def test_unique_items_nested_too_deeply(self):
+        self.refuse({'type': 'array', 'uniqueItems': True}, [nested(100_000)], 'is nested too deeply')
+
+
+class Strings(Case):
+    def test_lone_surrogate(self):
+        for value in ('\ud800', 'a\udfffb', '\udc00\ud800'):
+            self.refuse({'type': 'string'}, value, 'must not contain a lone surrogate')
+        self.accept({'type': 'string'}, '', '\ud7ff\ue000', '\U0001f50a')
+
+    def test_existing_checks(self):
+        self.accept({'type': 'string', 'minLength': 1, 'maxLength': 2}, 'a', 'ab')
+        for value in (1, None, True, ['a'], b'a'):
+            self.refuse({'type': 'string'}, value, 'must be a string')
+        for value in ('', 'abc'):
+            self.refuse({'type': 'string', 'minLength': 1, 'maxLength': 2}, value, 'length must be 1-2')
+        self.refuse({'type': 'string', 'minLength': 1}, '', 'length must be 1-None')
+        self.accept({'type': 'string', 'pattern': '[a-z]+'}, 'abc')
+        for value in ('ABC', 'abc1', 'abc\n', ''):
+            self.refuse({'type': 'string', 'pattern': '[a-z]+'}, value, 'has an invalid format')
+        self.refuse({'type': 'string'}, 'a\x00', 'must not contain NUL')
+
+
+class Arrays(Case):
+    def test_length(self):
+        both = {'type': 'array', 'minItems': 1, 'maxItems': 2}
+        self.accept(both, [1], [1, 2])
+        for value in ([], [1, 2, 3]):
+            self.refuse(both, value, 'must have 1-2 items')
+        self.refuse({'type': 'array', 'maxItems': 1}, [1, 2], 'must have 0-1 items')
+
+    def test_length_message_without_a_maximum(self):
+        self.accept({'type': 'array', 'minItems': 2}, [1, 2])
+        self.refuse({'type': 'array', 'minItems': 2}, [1], 'must have at least 2 items')
+        self.refuse({'type': 'array'}, [None] * (10 ** 6 + 1), 'must have 0-1000000 items')
+
+    def test_type_and_items(self):
+        for value in ('ab', {}, None, (1,)):
+            self.refuse({'type': 'array'}, value, 'must be an array')
+        schema = {'type': 'array', 'items': {'type': 'integer', 'maximum': 3}}
+        self.accept(schema, [], [1, 2])
+        self.accept({'type': 'array'}, [1, 'a', None, [], {}])
+        with self.assertRaises(OpsError) as caught:
+            validate(schema, [1, 9], 'list')
+        self.assertEqual(caught.exception.message, 'list[1]: must be <= 3')
+        self.assertEqual(caught.exception.details, {'maximum': 3})
+
+
+class Objects(Case):
+    CLOSED = {'type': 'object', 'properties': {'a': {'type': 'integer'}, 'b': {'type': 'object', 'properties': {
+        'c': {'type': 'string'}}, 'required': ['c']}}, 'required': ['a'], 'additionalProperties': False}
+
+    def test_type(self):
+        for value in ([], 'a', None, 1):
+            self.refuse({'type': 'object'}, value, 'must be an object')
+
+    def test_required_and_nested_paths(self):
+        self.accept(self.CLOSED, {'a': 1}, {'a': 1, 'b': {'c': 'x', 'other': 1}})
+        for value, message in (({}, 'a: is required'), ({'a': 1, 'b': {}}, 'b.c: is required'),
+                               ({'a': 'x'}, 'a: must be an integer'),
+                               ({'a': 1, 'b': {'c': 2}}, 'b.c: must be a string')):
+            with self.subTest(value=value), self.assertRaises(OpsError) as caught:
+                validate(self.CLOSED, value)
+            self.assertEqual(caught.exception.message, message)
+
+    def test_additional_properties(self):
+        self.refuse(self.CLOSED, {'a': 1, 'z': 1, 'y': 2}, "unknown field(s) ['y', 'z']")
+        self.refuse(self.CLOSED, {'a': 1, 'z': 1, 2: 2}, "unknown field(s) [2, 'z']")
+        self.accept({'type': 'object'}, {}, {'z': 1})
+        self.accept({'type': 'object', 'additionalProperties': True}, {'z': 1})
+
+    def test_min_properties(self):
+        self.accept({'type': 'object', 'minProperties': 1}, {'a': 1})
+        self.accept({'type': 'object', 'minProperties': 0}, {})
+        self.refuse({'type': 'object', 'minProperties': 1}, {}, 'needs at least 1 field(s)')
+        self.refuse({'type': 'object', 'minProperties': 2}, {'a': 1}, 'needs at least 2 field(s)', path='x')
+
+
+class Booleans(Case):
+    def test_type(self):
+        self.accept({'type': 'boolean'}, True, False)
+        for value in (0, 1, 'true', None):
+            self.refuse({'type': 'boolean'}, value, 'must be true or false')
+
+
+if __name__ == '__main__':
+    unittest.main()

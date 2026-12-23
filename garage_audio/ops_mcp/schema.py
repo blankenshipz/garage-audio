@@ -4,14 +4,49 @@ import re
 
 from .errors import OpsError
 
+SAFE_INTEGER = 2 ** 53  # a larger integer changes when a JSON reader stores it as a double
+MAX_ITEMS = 10 ** 6     # when the schema sets no maxItems
+
 
 def _fail(path, message, **details):
     raise OpsError('invalid_argument', f"{path or 'arguments'}: {message}", **details)
 
 
+def _key(value):
+    """A hashable key; two values have the same key exactly when they are equal as JSON."""
+    if value is None:
+        return ('null',)
+    if isinstance(value, bool):
+        return ('boolean', value)
+    if isinstance(value, (int, float)):
+        return ('number', 'nan' if value != value else value)
+    if isinstance(value, str):
+        return ('string', value)
+    if isinstance(value, list):
+        return ('array', tuple(map(_key, value)))
+    if isinstance(value, dict):
+        return ('object', frozenset((_key(k), _key(v)) for k, v in value.items()))
+    return (type(value), repr(value))
+
+
+def _is_one_of(value, options):
+    try:
+        key = _key(value)
+    except RecursionError:
+        return False  # nested far deeper than any schema value
+    return any(key == _key(option) for option in options)
+
+
+def _unique(value, path):
+    try:
+        return len(set(map(_key, value))) == len(value)
+    except RecursionError:
+        _fail(path, 'is nested too deeply')
+
+
 def validate(schema, value, path=''):
     kind = schema.get('type')
-    if 'enum' in schema and value not in schema['enum']:
+    if 'enum' in schema and not _is_one_of(value, schema['enum']):
         _fail(path, f"must be one of {schema['enum']}")
     if kind == 'object':
         if not isinstance(value, dict):
@@ -21,7 +56,7 @@ def validate(schema, value, path=''):
             if key not in value:
                 _fail(f'{path}.{key}'.lstrip('.'), 'is required')
         if schema.get('additionalProperties', True) is False:
-            extra = sorted(set(value) - set(props))
+            extra = sorted(set(value) - set(props), key=str)
             if extra:
                 _fail(path, f'unknown field(s) {extra}')
         if schema.get('minProperties') and len(value) < schema['minProperties']:
@@ -32,9 +67,12 @@ def validate(schema, value, path=''):
     elif kind == 'array':
         if not isinstance(value, list):
             _fail(path, 'must be an array')
-        if len(value) < schema.get('minItems', 0) or len(value) > schema.get('maxItems', 10 ** 6):
-            _fail(path, f"must have {schema.get('minItems', 0)}-{schema.get('maxItems')} items")
-        if schema.get('uniqueItems') and len(set(map(repr, value))) != len(value):
+        low, high = schema.get('minItems', 0), schema.get('maxItems', MAX_ITEMS)
+        if len(value) < low and 'maxItems' not in schema:
+            _fail(path, f'must have at least {low} items')
+        if not low <= len(value) <= high:
+            _fail(path, f'must have {low}-{high} items')
+        if schema.get('uniqueItems') and not _unique(value, path):
             _fail(path, 'items must be unique')
         for i, item in enumerate(value):
             validate(schema.get('items', {}), item, f'{path}[{i}]')
@@ -47,10 +85,17 @@ def validate(schema, value, path=''):
             _fail(path, 'has an invalid format')
         if '\x00' in value:
             _fail(path, 'must not contain NUL')
+        try:
+            value.encode()
+        except UnicodeEncodeError:
+            _fail(path, 'must not contain a lone surrogate')
     elif kind in ('number', 'integer'):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or (kind == 'integer' and not isinstance(value, int)):
             _fail(path, f'must be a{"n integer" if kind == "integer" else " number"}')
-        if not math.isfinite(value):
+        if isinstance(value, int):  # never math.isfinite: it overflows on a large integer
+            if not -SAFE_INTEGER <= value <= SAFE_INTEGER:
+                _fail(path, 'must be a safe integer')
+        elif not math.isfinite(value):
             _fail(path, 'must be finite')
         if 'minimum' in schema and value < schema['minimum']:
             _fail(path, f"must be >= {schema['minimum']}", minimum=schema['minimum'])
