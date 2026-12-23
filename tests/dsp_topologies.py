@@ -9,18 +9,20 @@ import cmath
 import copy
 import json
 import math
+import random
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from garage_audio import audio_config, dsp_model, profile
+from garage_audio import audio_config, audio_public, calibration_lifecycle, dsp_model, measurement, profile
 from garage_audio.audio_config import (ALIGNMENT_LIMITS, BIAMP_CROSSOVER_LIMITS, CROSSOVER_LIMITS, DEFAULT,
                                        DEFAULT_PROTECTION, EQ_LIMITS, Configurations, compile_graph, output_roles,
                                        routed_outputs, validate_spec)
 from garage_audio.audio_container import Worker, line_graph
 from garage_audio.audio_device import LIMITER, LIMITER_DB, hardware_graph, with_limiter
+from garage_audio.measurement_jobs import JobFailure
 
 RATE = 48000
 HUGE = 10 ** 400  # valid JSON, beyond the float range
@@ -535,6 +537,189 @@ class SavedState(unittest.TestCase):
                 self.assertIsNone(restarted.reset_reason)
                 self.assertEqual(restarted.state, store.state)
                 self.assertEqual(compile_graph(restarted.state['configuration'], '/unused'), compile_graph(spec, '/unused'))
+
+
+class Refused(Exception):
+    """The worker answered with a refusal; nothing changed."""
+
+
+class LostReply(Exception):
+    """The worker did the work, but its answer never arrived."""
+
+
+class CorrectionJournal(unittest.TestCase):
+    """The room-correction journal against the real configuration store, with refusals, lost replies and resets."""
+    SID = 'a' * 32
+    COMMITS = ('audio.config.apply', 'audio.config.apply_direct', 'audio.config.rollback')
+
+    def setUp(self):
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.root, self.count, self.fault, self.commits = Path(holder.name), 0, None, []
+        for target in (patch.object(audio_public, 'request', side_effect=self.request),
+                       patch.object(audio_config.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, b'', b''))):
+            target.start()
+            self.addCleanup(target.stop)
+        self.reset_worker()
+        self.session = {'id': self.SID, 'state': 'proposed', 'plan': {}, 'files': [], 'analysis': {}, 'proposal': {
+            'analysis_revision': measurement.ANALYSIS_REVISION, 'source': 'synthetic', 'channels': {'left': {'peq': [CUT]}}}}
+        self.saves = 0
+
+    # The parts of Application that the module uses.
+    def read(self, collection, identifier):
+        return copy.deepcopy(self.session)
+
+    def save(self, collection, session):
+        self.session, self.saves = copy.deepcopy(session), self.saves + 1
+
+    def session_view(self, session):
+        return session
+
+    def reset_worker(self):
+        """A worker whose saved state was set aside: the default configuration at revision 0."""
+        self.count += 1
+        worker = Worker(self.root / str(self.count), self.root / f'{self.count}-evidence')
+        worker.closed.set()
+        self.addCleanup(worker.halt, 'test_exit')
+        self.store = worker.configurations
+
+    def request(self, operation, args=None):
+        commit = operation in self.COMMITS
+        if commit and self.fault == 'refuse':
+            raise Refused(operation)
+        # FILE mode has no direct operation; the journal does not depend on the difference.
+        result = self.store.execute({'audio.config.apply_direct': 'audio.config.apply'}.get(operation, operation), args or {})
+        if commit:
+            self.commits.append((self.count, args['proposal_id']))
+            if self.fault == 'lose':
+                raise LostReply(operation)
+        return result
+
+    def op(self, name, fault=None):
+        self.fault = fault
+        try:
+            return calibration_lifecycle.execute('calibration.correction.' + name, {'id': self.SID}, self)
+        finally:
+            self.fault = None
+
+    def refused(self, name, code):
+        revision = self.store.state['revision']
+        with self.assertRaises(JobFailure) as caught:
+            self.op(name)
+        self.assertEqual((caught.exception.code, self.store.state['revision']), (code, revision))
+
+    def shown(self):
+        saves, state = self.saves, self.op('get')['transaction']['state']
+        self.assertEqual(self.saves, saves)  # a read never writes the journal
+        return state
+
+    def other(self, **change):
+        """Another client applies its own configuration, without a correction."""
+        spec = {k: v for k, v in self.store.state['configuration'].items() if k != 'correction'}
+        identity = {'proposal_id': self.store.propose(dict(spec, **change))['proposal_id']}
+        self.store.execute('audio.config.validate', identity)
+        self.store.execute('audio.config.apply', identity)
+
+    def test_a_refused_apply_can_be_repeated(self):
+        for steps in (('apply_direct',), ('prepare', 'apply')):
+            with self.subTest(steps):
+                self.session.pop('correction_transaction', None)
+                for step in steps[:-1]:
+                    self.op(step)
+                with self.assertRaises(Refused):
+                    self.op(steps[-1], 'refuse')
+                self.assertEqual(self.session['correction_transaction']['state'], 'apply_requested')
+                self.assertEqual(self.shown(), 'prepared')
+                self.refused('rollback', 'correction_not_applied')
+                self.assertEqual(self.op(steps[-1])['transaction']['state'], 'accepted_for_next_play')
+                self.op('rollback')
+
+    def test_an_apply_whose_reply_was_lost_is_rolled_back_not_repeated(self):
+        before = copy.deepcopy(self.store.state['configuration'])
+        with self.assertRaises(LostReply):
+            self.op('apply_direct', 'lose')
+        self.assertEqual(self.shown(), 'apply_requested')
+        self.refused('apply', 'correction_stale')
+        self.refused('apply_direct', 'transaction_active')
+        self.assertEqual(self.op('rollback')['transaction']['state'], 'rolled_back')
+        self.assertEqual((self.store.state['configuration'], len(self.commits)), (before, 2))
+
+    def test_a_rollback_whose_reply_was_lost_is_finished(self):
+        self.op('apply_direct')
+        with self.assertRaises(LostReply):
+            self.op('rollback', 'lose')
+        self.assertEqual(self.shown(), 'rolled_back')
+        revision = self.store.state['revision']
+        self.assertEqual(self.op('rollback')['transaction']['rollback_revision'], revision)
+        self.assertEqual(self.store.state['revision'], revision)  # nothing was applied twice
+        self.assertEqual(self.op('apply_direct')['transaction']['state'], 'accepted_for_next_play')
+
+    def test_a_revert_after_the_rollback_is_not_reported_as_rolled_back(self):
+        self.op('apply_direct')
+        self.op('rollback')
+        self.store.execute('audio.config.revert', {'proposal_id': self.store.state['proposal_id']})
+        self.assertTrue(self.store.state['configuration']['correction']['left'])
+        self.assertEqual(self.shown(), 'superseded')
+        self.refused('rollback', 'correction_stale')
+        self.other()
+        self.assertEqual(self.op('apply_direct')['transaction']['state'], 'accepted_for_next_play')
+
+    def test_a_refused_rollback_can_be_repeated(self):
+        self.op('apply_direct')
+        with self.assertRaises(Refused):
+            self.op('rollback', 'refuse')
+        self.assertEqual(self.shown(), 'rollback_requested')
+        self.refused('apply_direct', 'transaction_active')
+        self.assertEqual(self.op('rollback')['transaction']['state'], 'rolled_back')
+
+    def test_a_worker_reset_does_not_keep_the_journal_active(self):
+        for others in range(3):  # 1: the new worker reaches the same revision with another configuration
+            with self.subTest(others):
+                self.reset_worker()
+                self.op('apply_direct')
+                self.reset_worker()
+                for index in range(others):
+                    self.other(headroom_db=-7 - index)
+                self.assertEqual(self.shown(), 'superseded')
+                self.refused('rollback', 'correction_stale')
+                self.assertEqual(self.op('apply_direct')['transaction']['state'], 'accepted_for_next_play')
+
+    def test_without_a_configuration_readback_nothing_is_concluded(self):
+        self.op('apply_direct')
+        rejected = audio_public.AudioFailure('audio_operation_rejected', 'rejected')
+        with patch.object(audio_public, 'request', side_effect=[rejected, {'device_mode': 'file'}]):
+            self.assertEqual(self.op('get')['transaction']['state'], 'accepted_for_next_play')
+
+    def test_any_sequence_of_faults_can_be_recovered(self):
+        for seed in range(60):
+            rng, trace = random.Random(seed), []
+            self.reset_worker()
+            self.session.pop('correction_transaction', None)
+            for _ in range(12):
+                step = rng.choice(('prepare', 'apply', 'apply_direct', 'rollback', 'rollback', 'other', 'revert', 'reset'))
+                fault = rng.choice((None, None, 'refuse', 'lose'))
+                trace.append((step, fault))
+                try:
+                    if step == 'other':
+                        self.other(headroom_db=rng.choice((-7, -8, -9)))
+                    elif step == 'reset':
+                        self.reset_worker()
+                    elif step == 'revert':
+                        self.store.execute('audio.config.revert', {'proposal_id': self.store.state.get('proposal_id') or 'b' * 32})
+                    else:
+                        self.op(step, fault)
+                except (JobFailure, Refused, LostReply, ValueError, PermissionError):
+                    pass
+            # Afterwards: an active correction is undone by its journal, or by an operator who edits the filters.
+            with self.subTest(seed=seed, trace=trace):
+                try:
+                    self.op('rollback')
+                except (JobFailure, ValueError):  # ValueError: the worker has no previous configuration after a revert
+                    self.other()
+                self.assertFalse(any((self.store.state['configuration'].get('correction') or {}).values()))
+                self.assertEqual(self.op('apply_direct')['transaction']['state'], 'accepted_for_next_play')
+                self.assertEqual(self.op('rollback')['transaction']['state'], 'rolled_back')
+        self.assertEqual(len(self.commits), len(set(self.commits)))  # no proposal was ever applied twice
 
 
 if __name__ == '__main__':

@@ -304,8 +304,13 @@ The dashboard tools `room_correction_propose`, `room_correction_apply`, `calibra
   the message gives up to three reasons) and `layout_not_supported`.
 * `dsp_revert` also undoes this correction. `calibration_status` then shows the transaction as
   `rolled_back` with `rolled_back_by: "worker_revert"`, and the correction can be applied again.
-* If a different configuration was applied afterwards, the transaction shows `superseded`. It can
-  no longer be rolled back. A new correction can be prepared once no correction filters are active.
+* If the worker refuses the apply, the transaction returns to `prepared`: fix the cause and apply again.
+  `correction_not_applied` from a rollback means that there is nothing to undo.
+* `apply_requested` that stays after an interrupted call means the correction was accepted but the
+  answer was lost. Roll it back; it is never applied a second time.
+* If a different configuration was applied afterwards, or the worker was reset to its default
+  configuration, the transaction shows `superseded`. It can no longer be rolled back. A new
+  correction can be prepared once no correction filters are active.
 * The attended microphone job (hardware measurement jobs) records one output at a time. It refuses
   a channel that drives two speakers: `sub` in `2.2`, `left` and `right` in `bi-amp`. Use the
   worker's sweep (`measurement_start` or `measure_sweep`) for those.
