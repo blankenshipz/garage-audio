@@ -26,6 +26,7 @@ TESTS = (
     'audio_recovery.py',
     'audio_transport_socket.py',
     'audio_capture_failure.py',
+    'worker_guard_faults.py',
     'audio_guard_heartbeat.py',
     'audio_config_protection.py',
     'audio_config_hardware_apply.py',

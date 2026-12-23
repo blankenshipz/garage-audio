@@ -25,8 +25,9 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from garage_audio import hardware_profile
-from garage_audio.audio_device import (CAPABILITIES, DEVICE_GID, DEVICE_UID, MODEL, STEREO_OUTPUTS, SUB_OUTPUTS,
-                                       identity, inventory, load_policy, usb_cards, validate_policy)
+from garage_audio.audio_device import (CAPABILITIES, DEVICE_GID, DEVICE_UID, HOST_POLICY, MODEL, STEREO_OUTPUTS, SUB_OUTPUTS,
+                                       identity, inventory, load_policy, routing_changed, usb_cards,
+                                       validate_policy)
 from garage_audio.host_config import (escape_udev_value, identity_binding, validate_device_identity,
                                       validate_serial)
 
@@ -87,6 +88,33 @@ def exclusive(nodes):
     result = subprocess.run(['fuser', *map(str, nodes)], capture_output=True, timeout=3)
     if result.returncode != 1 or result.stdout.strip():
         raise RuntimeError('DAC/control owner exists or owner scan unavailable; no cutover')
+
+
+OWNER_UNIT = 'garage-audio-network.service'
+
+
+def owner_active(run=subprocess.run):
+    """Whether the audio service runs, or cannot be proven to be stopped."""
+    try:
+        result = run(['systemctl', 'is-active', OWNER_UNIT], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return result.stdout.strip() not in ('inactive', 'failed')
+
+
+def refuse_live_routing_change(path, policy):
+    """An idle worker keeps the policy it loaded and holds no device node, so exclusive() cannot
+    see it. Changing the wiring under it could play a graph for the old layout, e.g. bass into
+    outputs that now drive tweeters."""
+    if not os.path.lexists(path):
+        return  # first install
+    try:
+        changed = routing_changed(load_policy(path), policy)
+    except (OSError, ValueError):
+        changed = True  # unusable: cannot prove that the wiring stays the same
+    if changed and owner_active():
+        raise RuntimeError('speaker routing change requires the audio service to be stopped first: '
+                           'systemctl stop ' + OWNER_UNIT)
 
 
 def durable(path, data, mode):
@@ -222,11 +250,12 @@ def main():
     frozen = Path(args.frozen_inventory)
     if hashlib.sha256(frozen.read_bytes()).hexdigest() != args.candidate_sha256:
         raise RuntimeError('frozen inventory digest mismatch')
+    refuse_live_routing_change(HOST_POLICY, policy)  # before anything is written
     receipt = Path(args.receipt)
     receipt.mkdir(mode=0o700, parents=True, exist_ok=False)
     exclusive(nodes)
     paths = [Path('/etc/udev/rules.d/99-garage-audio-docker.rules'),
-             Path('/etc/garage-audio/docker-device.json'),
+             HOST_POLICY,
              Path('/etc/udev/rules.d/99-garage-audio-dac.rules')]
     # Retain previous host bytes/metadata for exact quiet rollback; no accounts/state access.
     previous = {}
@@ -270,11 +299,13 @@ def main():
             if after['connection'] != value['connection'] or any(
                     after['nodes'][name]['inode'] != meta['inode'] for name, meta in value['nodes'].items()):
                 raise RuntimeError('USB/node generation changed during bootstrap')
+            refuse_live_routing_change(HOST_POLICY, policy)  # the service may have started meanwhile
             durable(SYSUSERS, SYSUSER.encode(), 0o644)
             subprocess.run(['systemd-sysusers', str(SYSUSERS)], check=True, timeout=10)
             if pwd.getpwuid(1002).pw_gid != 1002:
                 raise RuntimeError('UID 1002 must resolve for the udev OWNER rule')
             durable(paths[0], rule(expected, uid, gid).encode(), 0o644)
+            refuse_live_routing_change(HOST_POLICY, policy)  # again: the steps above can take seconds
             durable(paths[1], json.dumps(policy).encode(), 0o444)
             if legacy is not None:
                 durable(paths[2], legacy.encode(), 0o644)

@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 import re
 import stat
-from .hardware_profile import alsa_to_camilla_format, validate_policy_v2
+from .hardware_profile import alsa_to_camilla_format, policy_layout, validate_policy_v2
 from .host_config import identity_binding, strict_json, validate_device_identity, validate_serial
 
 # Version 1 model pin: every key of the USB/ALSA identity except the per-install serial.
@@ -76,6 +76,35 @@ def load_policy(path):
     if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 4096:
         raise PermissionError('immutable root-owned device policy required')
     return validate_policy(strict_json(path.read_text()))
+
+
+def routing(policy):
+    """What a compiled graph depends on: which sockets exist and what is wired to them."""
+    return policy['outputs'], policy_layout(policy), policy['capabilities']
+
+
+def routing_changed(previous, policy):
+    """Whether two validated policies differ in wiring or device."""
+    return routing(previous) != routing(policy) or previous['identity'] != policy['identity']
+
+
+def _replaced(path):
+    """Whether a bind-mounted file was replaced on the host. Replacing by rename leaves the mount
+    on the old inode, so its content never changes here; the inode has no name left instead.
+    (A second hard link would hide that. The bootstrap's own refusal is the primary control.)"""
+    try:
+        return os.stat(path).st_nlink == 0
+    except FileNotFoundError:
+        return False  # callers load the policy first, which already refuses a missing file
+
+
+def policy_stale(path, loaded, load=None):
+    """Whether the policy file is no longer the policy a worker loaded. Unreadable counts as stale.
+    ``load`` is the loader the worker read it with (default: load_policy)."""
+    try:
+        return routing_changed((load or load_policy)(path), loaded) or _replaced(path)
+    except (OSError, ValueError):  # PermissionError is an OSError
+        return True
 
 
 # Every helper below takes a validated policy; None means the version 1 model.
@@ -325,6 +354,7 @@ class DeviceLease:
         self.policy = Path(policy)
         loaded = load_policy(self.policy)
         self.identity = loaded['identity']
+        self.routing = routing(loaded)
         self.binding = self._inspect(loaded)
         self.fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
         info = os.fstat(self.fd)
@@ -348,6 +378,8 @@ class DeviceLease:
             raise ValueError('device policy identity changed; revoke current generation')
         if self._inspect(loaded) != self.binding:
             raise ValueError('USB connection or node identity changed; revoke current generation')
+        if routing(loaded) != self.routing or _replaced(self.policy):
+            raise ValueError('device policy routing changed; revoke current generation')
         return alsa_device(loaded)
 
     def close(self):

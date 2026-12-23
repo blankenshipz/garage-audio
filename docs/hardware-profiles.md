@@ -127,6 +127,40 @@ The policy then has, for example, `"outputs": [1, 2, 3, 4], "layout": "bi-amp"`.
 wiring before you write it: a wrong layout can send bass to a tweeter and destroy it. What each
 layout plays is in [audio configuration](audio-configuration.md).
 
+## Changing the speaker layout
+
+Follow this order whenever you change which speaker is on which output, for example from two
+subwoofers (`2.2`) to separate tweeters and woofers (`bi-amp`). A filter set made for the old
+wiring can send bass to a tweeter and destroy it.
+
+1. **Stop the service** and switch the amplifier off:
+
+   ```sh
+   sudo systemctl stop garage-audio-network.service
+   ```
+
+2. **Rewire** the speakers and check every cable against the order in the table above.
+3. **Run the bootstrap** with the new `--outputs` and `--layout`, first without `--apply` to
+   check, then with it as in [step 3](#3-write-the-policy). Use a new `--receipt` directory. While
+   the service is running, or if that cannot be ruled out, the script refuses to change the outputs,
+   layout, format or device, and writes nothing.
+4. **Start the service** with the amplifier still off or at minimum:
+
+   ```sh
+   sudo systemctl start garage-audio-network.service
+   ```
+
+   A saved configuration that does not fit the new policy is set aside. The old correction, trims
+   and headroom are then no longer active.
+5. **Apply a configuration** for the new layout ([audio configuration](audio-configuration.md)).
+   With `bi-amp`, Play is refused until you apply one with a tweeter high-pass that suits your
+   tweeters.
+6. Press Play at a low volume, check each output, and measure again before you use a correction.
+
+If the policy file is changed in another way while the service is running, the worker stops playback
+(`device_changed`) and refuses Play and measurements (`device_policy_changed`) until the service is
+restarted. Do not rely on this instead of step 1: the speakers may already be wired differently.
+
 ## Serial number or USB port?
 
 The policy must identify one physical DAC. Choose one way:
