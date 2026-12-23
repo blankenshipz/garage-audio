@@ -525,6 +525,20 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - None of these commands controls a service, contacts Docker or the network, or makes sound.
   Tested with synthetic data only.
 
+### Fixed: agent conversations survive malformed tool calls
+
+- Every tool call of the on-platform agent now gets exactly one result, also when the model sends an
+  unusable tool name or id, when a tool returns something unreadable, or when the run fails midway.
+  Before, such a conversation could stay unusable: the provider refused each later message.
+- A tool call whose id the conversation already holds is stored with a new unique id. Some local
+  servers use the same ids in every reply.
+- Conversations that were already damaged work again. The request to the provider is repaired: an
+  interrupted call is reported as failed with an unknown outcome, a result without a call is left
+  out, and unusable names, ids and arguments are replaced. Ids that an older conversation repeats
+  are also replaced in the request. The stored conversation is not changed, and the request for a
+  conversation without such problems is the same as before.
+- Tested with scripted providers only.
+
 ### Agent tools and speaker topologies
 
 - `audio_preset_apply` and the EQ tools use the shared converter (`garage_audio/dsp_model.py`).
