@@ -53,6 +53,7 @@ TESTS = (
     'capability_registry.py',
     'agent_tuning_tools.py',
     'smart_diagnostics.py',
+    'listening_scenes.py',
     'unified_mcp.py',
     'dsp_snapshot_names.py',
     'agent_harness.py',
