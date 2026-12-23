@@ -776,6 +776,20 @@ server with direct control" above.
   a token. See [connecting MCP clients](docs/guides/mcp.md#generating-a-client-entry).
 - `system_status`, the ops MCP status and the MCP servers now report the Garage Audio version.
 
+### Fixed: Ops MCP configuration is refused, not guessed
+
+- **A configuration file with a repeated key or an impossible port no longer loads.** Before, the
+  last of two `allow_write` or `require_approval` keys silently won, and a URL such as
+  `http://host:99999` was accepted. Repeated `_comment` keys are still allowed.
+- Every malformed value now gives one configuration error that names the problem. Some wrong
+  types, broken URLs, files that are not UTF-8 and very deep nesting used to end in a traceback.
+- `NaN`, `Infinity`, numbers too large to represent and files over 1 MiB are refused.
+- The configuration file must be a regular file or a symlink to one. A named pipe, including shell
+  process substitution, is refused. A token file that is a named pipe is refused instead of
+  blocking the server forever.
+- `GARAGE_OPS_MCP_PORT` and `GARAGE_OPS_MCP_CAMILLA_PORT` accept only 1 to 5 ASCII digits.
+- This also applies to `garage-audio-mcp --host-config`. Defaults and safety limits are unchanged.
+
 ### Changed
 
 - **The owner's base unit has `Restart=no`** instead of `Restart=on-failure`, so systemd
