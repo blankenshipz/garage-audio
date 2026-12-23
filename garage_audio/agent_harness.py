@@ -15,7 +15,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import acoustic_history, agent_guard, agent_runtime, private_records
+from . import acoustic_history, agent_guard, agent_runtime, fleet_profiles, private_records
 from .agent_runtime import MAX_TIMEOUT, MAX_TURNS, PROVIDERS, AgentFailure, Cancelled
 from .ops_mcp.errors import OpsError
 from .ops_mcp.schema import validate
@@ -47,6 +47,12 @@ SCHEMAS = {
     'acoustic.compare': (['before_id', 'after_id'], []),
     'acoustic.pin_reference': (['snapshot_id'], []),
     'acoustic.drift': ([], ['snapshot_id', 'reference_id', 'thresholds']),
+    'fleet.targets': ([], ['tag']),
+    'fleet.upsert_target': (['target'], []),
+    'fleet.delete_target': (['target_id'], []),
+    'fleet.plan_sync': (['bundle'], ['target_ids']),
+    'fleet.history': ([], ['target_id', 'limit']),
+    'fleet.record_sync': (['target_id', 'bundle_digest', 'backup_id', 'status'], ['mode', 'bundle_name', 'notes']),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
@@ -98,11 +104,40 @@ _TYPES.update({
     'thresholds': _object({name: {'type': 'number', 'exclusiveMinimum': 0, 'maximum': acoustic_history.MAX_ABS_DB}
                            for name in acoustic_history.DEFAULT_THRESHOLDS}),
 })
+_TARGET_ID = {'type': 'string', 'pattern': f'^{fleet_profiles.TARGET_ID_PATTERN}$'}
+_DIGEST = {'type': 'string', 'pattern': f'^{fleet_profiles.DIGEST_PATTERN}$'}
+_TYPES.update({
+    'target_id': _TARGET_ID,
+    'target_ids': {'type': 'array', 'minItems': 1, 'maxItems': fleet_profiles.MAX_TARGETS, 'uniqueItems': True,
+                   'items': _TARGET_ID},
+    'target': _object({
+        'target_id': _TARGET_ID,
+        'name': _string(fleet_profiles.MAX_NAME_CHARS),
+        'topology': {'type': 'string', 'enum': list(fleet_profiles.TOPOLOGIES)},
+        'has_subwoofer': {'type': 'boolean'},
+        'tweeter_hpf_floor_hz': {'type': ['number', 'null'], 'minimum': fleet_profiles.TWEETER_FLOOR_HZ[0],
+                                 'maximum': fleet_profiles.TWEETER_FLOOR_HZ[1]},
+        'tags': {'type': 'array', 'maxItems': fleet_profiles.MAX_TAGS,
+                 'items': _string(fleet_profiles.MAX_TAG_CHARS)},
+        'notes': _string(fleet_profiles.MAX_NOTES_CHARS, 0),
+        'current_bundle_digest': {**_DIGEST, 'type': ['string', 'null']},
+        'last_drift_status': {'type': ['string', 'null'], 'enum': [*fleet_profiles.DRIFT_STATUSES, None]},
+    }, ['target_id']),
+    'bundle': {'type': 'object'},  # profile_bundles.validate_bundle reports what is wrong with it
+    'bundle_digest': _DIGEST,
+    'bundle_name': _string(fleet_profiles.profile_bundles.MAX_NAME),
+    'backup_id': {'type': ['string', 'null'], 'maxLength': 64},  # the format is checked by fleet_profiles
+    'status': {'type': 'string', 'enum': list(fleet_profiles.SYNC_STATUSES)},
+    'mode': {'type': 'string', 'enum': list(fleet_profiles.SYNC_MODES)},
+})
 OPERATION_SCHEMAS = {
     op: {'type': 'object', 'properties': {k: _TYPES[k] for k in required + optional},
          'required': required, 'additionalProperties': False}
     for op, (required, optional) in SCHEMAS.items()
 }
+# The rollout log is longer than the acoustic history, whose limit has the same name.
+OPERATION_SCHEMAS['fleet.history']['properties']['limit'] = {
+    'type': 'integer', 'minimum': 1, 'maximum': fleet_profiles.DEFAULT_MAX_EVENTS}
 
 
 # Names given by a program, not by a person. The first message makes a better title.
@@ -187,6 +222,7 @@ class Store:
         self.provider_factory = agent_runtime.Provider  # tests replace it with a scripted provider
         self.runs, self.runs_lock, self.stopping = {}, threading.Lock(), False
         self.acoustic = acoustic_history.AcousticHistoryStore(self.root / acoustic_history.DEFAULT_FILENAME)
+        self.fleet = fleet_profiles.FleetStore(self.root)
         try:
             root_fd = private_records.open_root(root)
         except (OSError, ValueError):
@@ -426,12 +462,29 @@ class Store:
         except OSError:
             raise AgentFailure('storage_invalid', 'Private acoustic history unavailable') from None
 
+    def _fleet(self, operation, args):
+        """Inventory, dry-run plans and the rollout log. No target is contacted and no bundle is imported."""
+        call = {'fleet.targets': self.fleet.list_targets, 'fleet.upsert_target': self.fleet.upsert_target,
+                'fleet.delete_target': self.fleet.delete_target, 'fleet.plan_sync': self.fleet.plan_bundle_sync,
+                'fleet.history': self.fleet.list_sync_history,
+                'fleet.record_sync': self.fleet.record_sync_event}[operation]
+        try:
+            return call(**args)
+        except fleet_profiles.TargetNotFound as error:
+            raise AgentFailure('not_found', str(error)) from None
+        except fleet_profiles.FleetProfileError as error:
+            raise AgentFailure('invalid_request', str(error)) from None
+        except OSError:
+            raise AgentFailure('storage_invalid', 'Private fleet registry unavailable') from None
+
     def execute(self, operation, args, application):
         """Every operation except ``agent.run``. The caller holds the application lock."""
         if operation not in SCHEMAS or not _valid(operation, args):
             raise ValueError('Invalid agent operation arguments')
         if operation.startswith('acoustic.'):
             return self._acoustic(operation, args)
+        if operation.startswith('fleet.'):
+            return self._fleet(operation, args)
         if operation == 'agent.status':
             return self.status()
         if operation == 'agent.context':
