@@ -1,8 +1,10 @@
 """The `garage-audio` command. Standard library only.
 
-Every subcommand is read-only except `init`, which writes candidates into one directory.
-Exit status: 0 on success, 1 when `doctor` finds a failed check or `init` refuses to
-replace a file, 2 on a usage error or an invalid value, 130 when interrupted.
+Every subcommand is read-only except `init`, which writes candidates into one directory, and
+`backup`, which writes one new file and reads the rest (`backup verify` writes nothing).
+Exit status: 0 on success, 1 when `doctor` finds a failed check, `init` refuses to replace a
+file or `backup verify` finds a mismatch, 2 on a usage error or an invalid value, 130 when
+interrupted.
 """
 import argparse
 import importlib.metadata  # noqa: F401 - callers patch it through this module
@@ -62,6 +64,34 @@ def run_mcp_config(args, host):
     return 0
 
 
+def run_backup(args, host):
+    from . import backup
+    try:
+        plan = backup.plan(args.state or os.environ.get('GARAGE_DASHBOARD_DATA_DIR'), args.config_dir,
+                           args.worker_evidence)
+        report = backup.create(plan, args.output or '.')
+    except (backup.BackupError, OSError) as error:
+        print(f'garage-audio backup: {error}', file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2) if args.json else backup.format_created(report))
+    return 0
+
+
+def run_backup_verify(args, host):
+    from . import backup
+    if any(value is not None for value in (args.state, args.config_dir, args.worker_evidence, args.output)):
+        print('garage-audio backup verify: takes only ARCHIVE and --json', file=sys.stderr)
+        return 2
+    try:
+        report = backup.verify(args.archive)
+    except (backup.BackupError, OSError) as error:
+        print(f'garage-audio backup verify: {error}', file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2) if args.json else backup.format_verified(report),
+          file=sys.stdout if report['ok'] or args.json else sys.stderr)
+    return 0 if report['ok'] else 1
+
+
 class RefuseToken(argparse.Action):
     """Stops at once: argparse would otherwise repeat the token in its "unrecognized arguments" message."""
 
@@ -92,6 +122,32 @@ def add_mcp_config(commands, name):
     command.add_argument('--url', metavar='URL', help='http: endpoint, such as https://HOST:PORT/mcp')
     command.add_argument('--token', nargs='?', action=RefuseToken, help=argparse.SUPPRESS)
     command.set_defaults(run=run_mcp_config)
+
+
+def add_backup(commands):
+    command = commands.add_parser(
+        'backup', help='save rooms, measurements, profiles and policies to one file', allow_abbrev=False,
+        description='Write one new private archive (mode 0600) with the dashboard records and the host policies. '
+                    'Changes nothing else and stops no service. Files that may hold a credential, links and special '
+                    'files are left out and listed. `garage-audio backup verify ARCHIVE` checks an archive.',
+        epilog='Exit status: 0 on success, 2 on a usage error or when something cannot be backed up.')
+    command.add_argument('--state', metavar='DIR',
+                         help='dashboard state directory (default: GARAGE_DASHBOARD_DATA_DIR)')
+    command.add_argument('--config-dir', metavar='DIR',
+                         help='host policies (default: /etc/garage-audio, when readable)')
+    command.add_argument('--worker-evidence', metavar='DIR',
+                         help='also save the accepted DSP configuration and its audit log from this directory')
+    command.add_argument('--output', metavar='DIR', help='existing directory for the archive (default: .)')
+    command.add_argument('--json', action='store_true', help='print JSON')
+    command.set_defaults(run=run_backup)
+    verify = command.add_subparsers(dest='backup_command', metavar='verify').add_parser(
+        'verify', help='check an archive against its own manifest', allow_abbrev=False,
+        description='Check names, sizes and SHA-256 of everything in a backup. Writes nothing.',
+        epilog='Exit status: 0 if the archive is intact, 1 if it is not, 2 on a usage error or a missing file.')
+    verify.add_argument('archive', metavar='ARCHIVE', help='file written by `garage-audio backup`')
+    # SUPPRESS: a plain default would overwrite a --json given before `verify`.
+    verify.add_argument('--json', action='store_true', default=argparse.SUPPRESS, help='print JSON')
+    verify.set_defaults(run=run_backup_verify)
 
 
 def build_parser():
@@ -142,6 +198,8 @@ def build_parser():
     command.add_argument('--json', action='store_true', help='print JSON and ask nothing')
     command.add_argument('--source', metavar='DIR', help='checkout with the example files (default: found by itself)')
     command.set_defaults(run=run_init)
+
+    add_backup(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')

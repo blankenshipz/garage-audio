@@ -1,0 +1,521 @@
+"""Back up a Garage Audio host's own records into one private archive, and check such an archive.
+
+Standard library only. No subprocess, service, Docker, network or sound device. `create` writes
+exactly one new file and only reads everything else; `verify` writes nothing.
+
+An archive is a gzip-compressed tar. Its first member, manifest.json, lists every other member with its
+size and SHA-256. Members live under state/ (dashboard records), config/ (root-owned policies) and
+worker/ (accepted DSP configuration and audit log).
+
+Credentials stay out by name: see SECRET and PRIVATE_DIRECTORIES. Links and special files are never
+followed. Everything left out is listed as skipped, in the report and in the manifest.
+"""
+import contextlib
+import datetime
+import errno
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import tarfile
+import tempfile
+import time
+from typing import NamedTuple
+import zlib
+
+from ._version import version
+
+SCHEMA = 1
+MANIFEST = 'manifest.json'
+SECTIONS = ('state', 'config', 'worker')
+DEFAULT_CONFIG = '/etc/garage-audio'
+CONFIG_FILES = ('audio-boot.json', 'docker-device.json', 'tuning/tuning.json')
+WORKER_FILES = ('accepted-configuration.json', 'tuning-audit.jsonl')
+MAX_FILE = 16 * 1024 * 1024
+MAX_TOTAL = 512 * 1024 * 1024
+MAX_FILES = 20_000
+MAX_NAME = 4096
+CHUNK = 1024 * 1024
+NOTE = 'Contains your host configuration (device serial, interface name). Keep it private.'
+
+# Matched against every component of a path below the state directory, not only the file name.
+SECRET = re.compile(r'(?i)token|secret|password|credential|\.key$|human')
+PRIVATE_DIRECTORIES = ('auth', 'approvals')
+TRANSIENT = re.compile(r'(?i)application\.lock$|.*\.(?:tmp|next)$')
+
+
+class BackupError(ValueError):
+    """Invalid input, or a source that cannot be backed up completely."""
+
+
+class Skip(Exception):
+    """One file is left out, for the reason given."""
+
+
+class Entry(NamedTuple):
+    section: str
+    source_path: str
+    archive_name: str
+
+
+class Plan(list):
+    """The entries to back up, plus what was left out and the directories they come from."""
+
+    def __init__(self):
+        super().__init__()
+        self.skipped = []
+        self.roots = {}
+
+    def skip(self, name, reason):
+        self.skipped.append({'name': name, 'reason': reason})
+
+
+def shown(value):
+    """A name that is safe to print: no control characters or undecodable bytes."""
+    text = str(value)
+    return text if text.isprintable() else ascii(text)
+
+
+def problem(path, error):
+    return BackupError(f'{shown(path)}: {error.strerror or error}')
+
+
+# ---- reading sources without following links ---------------------------------------------------
+def open_directory(root):
+    return os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
+@contextlib.contextmanager
+def parent(root, parts):
+    """A descriptor of the directory holding `parts`, reached one component at a time."""
+    fd = open_directory(root)
+    try:
+        for part in parts[:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def admit(info):
+    """Only a regular file with a single name can be backed up."""
+    mode = info.st_mode
+    for test, reason in ((stat.S_ISLNK, 'symbolic link'), (stat.S_ISFIFO, 'named pipe'), (stat.S_ISSOCK, 'socket'),
+                         (stat.S_ISBLK, 'device'), (stat.S_ISCHR, 'device')):
+        if test(mode):
+            raise Skip(reason)
+    if not stat.S_ISREG(mode):
+        raise Skip('not a regular file')
+    if info.st_nlink > 1:
+        raise Skip('hard link')
+
+
+def skip_reason(error):
+    """Why a missing or replaced path is skipped; None when the error must stop the backup."""
+    if error.errno == errno.ENOENT:
+        return 'not found'
+    if error.errno in (errno.ELOOP, errno.ENOTDIR):
+        return 'symbolic link or not a directory on the way'
+    return None
+
+
+def name_reason(name, directory):
+    if SECRET.search(name):
+        return 'may hold a credential'
+    if directory and name.lower() in PRIVATE_DIRECTORIES:
+        return 'credential or approval directory'
+    if not directory and TRANSIENT.match(name):
+        return 'lock or temporary file'
+    return None
+
+
+# ---- plan --------------------------------------------------------------------------------------
+def add(plan, section, root, relative, info, total):
+    name = f'{section}/{relative}'
+    if info.st_size > MAX_FILE:
+        raise BackupError(f'{shown(name)}: larger than the limit of {MAX_FILE} bytes per file')
+    if total + info.st_size > MAX_TOTAL:
+        raise BackupError(f'{shown(name)}: exceeds the limit of {MAX_TOTAL} bytes in total')
+    if len(plan) >= MAX_FILES:
+        raise BackupError(f'{shown(name)}: exceeds the limit of {MAX_FILES} files')
+    plan.append(Entry(section, os.path.join(root, relative), name))
+    return total + info.st_size
+
+
+def source_root(plan, section, value, option):
+    root = os.path.abspath(value)
+    try:
+        os.close(open_directory(root))
+    except OSError as error:
+        if os.path.islink(root):
+            raise BackupError(f'{option} {shown(root)}: is a symbolic link; pass the directory itself') from None
+        raise BackupError(f'{option} {shown(root)}: {error.strerror}') from None
+    plan.roots[section] = root
+    return root
+
+
+def plan_state(plan, root, total):
+    def failed(error):
+        if error.errno != errno.ENOENT:  # a directory that vanished meanwhile has nothing left to back up
+            raise error
+
+    for directory, directories, files, fd in os.fwalk(root, onerror=failed, follow_symlinks=False):
+        prefix = os.path.relpath(directory, root)
+        prefix = '' if prefix == '.' else prefix + '/'
+        descend = []
+        for name in sorted(directories + files):
+            relative = prefix + name
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            is_directory = stat.S_ISDIR(info.st_mode)
+            label = f'state/{relative}' + ('/' if is_directory else '')
+            reason = name_reason(name, is_directory)
+            if reason is None and (not name.isprintable() or len(os.fsencode(relative)) > MAX_NAME):
+                reason = 'unsupported name'
+            if reason:
+                plan.skip(label, reason)
+            elif is_directory:
+                descend.append(name)
+            else:
+                try:
+                    admit(info)
+                except Skip as skip:
+                    plan.skip(label, str(skip))
+                else:
+                    total = add(plan, 'state', root, relative, info, total)
+        directories[:] = descend
+    return total
+
+
+def plan_fixed(plan, section, root, names, total, lenient=False):
+    """Exactly the named files. `lenient` skips what this user may not read (the default config directory)."""
+    for relative in names:
+        parts = relative.split('/')
+        try:
+            with parent(root, parts) as fd:
+                info = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
+                admit(info)
+                if lenient and not os.access(parts[-1], os.R_OK, dir_fd=fd):
+                    raise Skip('not readable by this user')
+        except Skip as skip:
+            plan.skip(f'{section}/{relative}', str(skip))
+        except OSError as error:
+            reason = skip_reason(error)
+            if reason is None and lenient and error.errno == errno.EACCES:
+                reason = 'not readable by this user'
+            if reason is None:
+                raise problem(os.path.join(root, relative), error) from None
+            plan.skip(f'{section}/{relative}', reason)
+        else:
+            total = add(plan, section, root, relative, info, total)
+    return total
+
+
+def plan(state, config_dir=None, worker_evidence=None):
+    """List what to back up, as (section, source_path, archive_name) entries; what is left out is in `.skipped`.
+
+    Without `config_dir`, DEFAULT_CONFIG is used when this user can read it."""
+    if not state:
+        raise BackupError('the dashboard state directory is not known; pass --state DIR or set '
+                          'GARAGE_DASHBOARD_DATA_DIR')
+    result = Plan()
+    root = source_root(result, 'state', state, '--state')
+    try:
+        total = plan_state(result, root, 0)
+    except OSError as error:
+        raise problem(error.filename or root, error) from None
+    if config_dir:
+        root = source_root(result, 'config', config_dir, '--config-dir')
+        total = plan_fixed(result, 'config', root, CONFIG_FILES, total)
+    else:
+        try:
+            root = source_root(result, 'config', DEFAULT_CONFIG, 'default configuration directory')
+        except BackupError:
+            result.skip('config/', f'{DEFAULT_CONFIG} is missing or not readable by this user')
+        else:
+            total = plan_fixed(result, 'config', root, CONFIG_FILES, total, lenient=True)
+    if worker_evidence:
+        root = source_root(result, 'worker', worker_evidence, '--worker-evidence')
+        plan_fixed(result, 'worker', root, WORKER_FILES, total)
+    return result
+
+
+# ---- create ------------------------------------------------------------------------------------
+def copy_once(root, relative, spool):
+    """Read a source once, into both the hash and the spool. Returns its size, SHA-256 and mtime."""
+    parts = relative.split('/')
+    with parent(root, parts) as directory:
+        admit(os.stat(parts[-1], dir_fd=directory, follow_symlinks=False))  # never open a device or a pipe
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        admit(info)
+        size, digest = 0, hashlib.sha256()
+        while chunk := stream.read(CHUNK):
+            size += len(chunk)
+            if size > MAX_FILE:
+                raise BackupError(f'larger than the limit of {MAX_FILE} bytes per file')
+            digest.update(chunk)
+            spool.write(chunk)
+    return size, digest.hexdigest(), max(0, int(info.st_mtime))
+
+
+def member(name, size, mtime):
+    info = tarfile.TarInfo(name)  # uid and gid 0 and empty user names are its defaults
+    info.size, info.mtime, info.mode = size, mtime, 0o600
+    return info
+
+
+def output_directory(plan, output):
+    directory = os.path.abspath(output)
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as error:
+        raise BackupError(f'--output {shown(directory)}: {error.strerror}') from None
+    real = Path(os.path.realpath(directory))
+    if any(real.is_relative_to(os.path.realpath(root)) for root in plan.roots.values()):
+        os.close(fd)
+        raise BackupError(f'--output {shown(directory)}: is inside a directory being backed up; choose another one')
+    return directory, fd
+
+
+def create(plan, output='.', clock=time.time):
+    """Write one new archive into the existing directory `output` and report what went in."""
+    now = datetime.datetime.fromtimestamp(int(clock()), datetime.UTC)
+    skipped, entries, times, total = list(plan.skipped), [], [], 0
+    directory, directory_fd = output_directory(plan, output)
+    filename = f'garage-audio-backup-{now:%Y%m%dT%H%M%SZ}.tar.gz'
+    path = os.path.join(directory, filename)
+    try:
+        # The manifest comes first but needs every hash, and a source may be read only once. So the bytes
+        # wait in a nameless temporary file, on the disk that has to hold the archive anyway.
+        with tempfile.SpooledTemporaryFile(max_size=32 * CHUNK, dir=directory) as spool:
+            for section, source, name in plan:
+                start = spool.tell()
+                try:
+                    size, digest, mtime = copy_once(plan.roots[section], name.partition('/')[2], spool)
+                except (Skip, OSError, BackupError) as error:
+                    if isinstance(error, BackupError):
+                        raise BackupError(f'{shown(name)}: {error}') from None
+                    reason = str(error) if isinstance(error, Skip) else skip_reason(error)
+                    if reason is None:
+                        raise problem(source, error) from None
+                    spool.seek(start)
+                    spool.truncate()
+                    skipped.append({'name': name, 'reason': f'changed during the backup: {reason}'})
+                    continue
+                total += size
+                if total > MAX_TOTAL:
+                    raise BackupError(f'{shown(name)}: exceeds the limit of {MAX_TOTAL} bytes in total')
+                entries.append({'name': name, 'section': section, 'bytes': size, 'sha256': digest})
+                times.append(mtime)
+            if not entries:
+                raise BackupError('found no file to back up')
+            manifest = json.dumps({
+                'schema': SCHEMA, 'created': f'{now:%Y-%m-%dT%H:%M:%SZ}', 'garage_audio_version': version(),
+                'entries': entries, 'skipped': skipped, 'note': NOTE}, indent=1).encode()
+            if len(manifest) > MAX_FILE:
+                raise BackupError(f'{MANIFEST}: larger than the limit of {MAX_FILE} bytes per file')
+            spool.seek(0)
+            write_archive(filename, directory_fd, path, manifest, entries, times, spool, int(now.timestamp()))
+    except OSError as error:
+        raise problem(path, error) from None
+    finally:
+        os.close(directory_fd)
+    return {'ok': True, 'archive': path, 'created': f'{now:%Y-%m-%dT%H:%M:%SZ}', 'files': len(entries),
+            'bytes': total, 'sections': {name: sum(entry['section'] == name for entry in entries)
+                                         for name in SECTIONS},
+            'skipped': skipped, 'note': NOTE}
+
+
+def write_archive(filename, directory_fd, path, manifest, entries, times, spool, now):
+    try:
+        fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
+    except FileExistsError:
+        raise BackupError(f'{shown(path)}: already exists and was left alone') from None
+    try:
+        with os.fdopen(fd, 'wb') as raw:
+            with gzip.GzipFile(filename='', mode='wb', fileobj=raw, mtime=now) as packed, \
+                    tarfile.open(fileobj=packed, mode='w', format=tarfile.PAX_FORMAT) as tar:
+                tar.addfile(member(MANIFEST, len(manifest), now), io.BytesIO(manifest))
+                for entry, mtime in zip(entries, times, strict=True):
+                    tar.addfile(member(entry['name'], entry['bytes'], mtime), spool)
+            raw.flush()
+            os.fsync(raw.fileno())
+    except BaseException:  # also on Ctrl-C: half an archive must not look like a backup
+        os.unlink(filename, dir_fd=directory_fd)
+        raise
+
+
+# ---- verify ------------------------------------------------------------------------------------
+class Damaged(Exception):
+    """Reading cannot go on safely."""
+
+
+class BoundedGzip(gzip.GzipFile):
+    """Refuses to unpack more than a valid archive can hold, however small the file is."""
+
+    def read(self, size=-1):
+        if not 0 <= size <= MAX_FILE + tarfile.RECORDSIZE:
+            raise Damaged('a header asks for more data than any valid archive holds')
+        if self.tell() + size > MAX_TOTAL + 2 * MAX_FILE + MAX_FILES * 4 * MAX_NAME:
+            raise Damaged('unpacks to more than the size limit')
+        return super().read(size)
+
+
+def name_problem(name):
+    parts = name.split('/')
+    if name.startswith('/'):
+        return 'absolute name'
+    if '..' in parts:
+        return "name contains '..'"
+    if name == MANIFEST:
+        return None
+    if len(parts) < 2 or parts[0] not in SECTIONS:
+        return 'name is outside ' + ', '.join(f'{section}/' for section in SECTIONS)
+    if '' in parts or '.' in parts or '\0' in name:
+        return 'malformed name'
+    return None
+
+
+def read_manifest(data):
+    try:
+        manifest = json.loads(data)
+    except (ValueError, RecursionError):
+        raise Damaged(f'{MANIFEST} is not valid JSON') from None
+    if not isinstance(manifest, dict) or type(manifest.get('schema')) is not int:
+        raise Damaged(f'{MANIFEST} is not a backup manifest')
+    if manifest['schema'] != SCHEMA:
+        raise Damaged(f'{MANIFEST} has schema {manifest["schema"]}; this version reads schema {SCHEMA}')
+    entries = manifest.get('entries')
+    if (not isinstance(entries, list) or not isinstance(manifest.get('skipped'), list)
+            or not all(isinstance(manifest.get(key), str) for key in ('created', 'garage_audio_version'))):
+        raise Damaged(f'{MANIFEST} is not a backup manifest')
+    expected = {}
+    for entry in entries:
+        if (not isinstance(entry, dict) or set(entry) != {'name', 'section', 'bytes', 'sha256'}
+                or not isinstance(entry['name'], str) or type(entry['bytes']) is not int or entry['bytes'] < 0
+                or not isinstance(entry['sha256'], str) or not re.fullmatch('[0-9a-f]{64}', entry['sha256'])
+                or name_problem(entry['name']) or entry['section'] != entry['name'].partition('/')[0]
+                or entry['name'] in expected):
+            raise Damaged(f'{MANIFEST} has an invalid or repeated entry')
+        expected[entry['name']] = entry
+    return manifest, expected
+
+
+def check_members(tar, report, find):
+    expected, seen, total = {}, set(), 0
+    for index, info in enumerate(tar):
+        name = info.name
+        if index > MAX_FILES:
+            raise Damaged(f'more than {MAX_FILES} files')
+        # Before anything else: skipping over a member unpacks it too.
+        if not 0 <= info.size <= MAX_FILE:
+            raise Damaged(f'{shown(name)}: larger than the limit of {MAX_FILE} bytes per file')
+        if name != MANIFEST:
+            total += info.size
+        if total > MAX_TOTAL:
+            raise Damaged(f'{shown(name)}: exceeds the limit of {MAX_TOTAL} bytes in total')
+        if index == 0 and name != MANIFEST:
+            raise Damaged(f'the first member is not {MANIFEST}')
+        if info.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or info.issparse():
+            find(name, 'not a regular file')
+            seen.add(name)
+            continue
+        if bad := name_problem(name):
+            find(name, bad)
+            continue
+        if name in seen:
+            find(name, 'appears more than once')
+            continue
+        seen.add(name)
+        if index and name not in expected:
+            find(name, 'not listed in the manifest')
+            continue
+        if index and info.size != expected[name]['bytes']:
+            find(name, f'size is {info.size} bytes, the manifest says {expected[name]["bytes"]}')
+            continue
+        digest, data = hashlib.sha256(), bytearray()
+        with tar.extractfile(info) as stream:
+            while chunk := stream.read(CHUNK):
+                digest.update(chunk)
+                if index == 0:
+                    data += chunk
+        if index == 0:
+            manifest, expected = read_manifest(bytes(data))
+            report.update(schema=manifest['schema'], created=manifest['created'],
+                          garage_audio_version=manifest['garage_audio_version'])
+        elif digest.hexdigest() != expected[name]['sha256']:
+            find(name, 'SHA-256 does not match the manifest')
+        else:
+            report['files'] += 1
+            report['bytes'] += info.size
+    if not seen:
+        raise Damaged('the archive is empty')
+    for name in expected:
+        if name not in seen:
+            find(name, 'listed in the manifest but missing')
+
+
+def verify(archive):
+    """Check an archive against its own manifest without unpacking it anywhere.
+
+    Raises BackupError when there is no file to check; everything wrong with the file is a finding."""
+    path = os.path.abspath(archive)
+    report = {'ok': False, 'archive': path, 'schema': None, 'created': None, 'garage_audio_version': None,
+              'files': 0, 'bytes': 0, 'findings': []}
+
+    def find(name, text):
+        report['findings'].append({'name': name, 'problem': text})
+
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except (OSError, ValueError) as error:
+        raise BackupError(f'{shown(path)}: {getattr(error, "strerror", None) or error}') from None
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise BackupError(f'{shown(path)}: not a regular file')
+    with os.fdopen(fd, 'rb') as raw:
+        try:
+            # What tarfile's 'r:gz' does, with a bound on the unpacked size and access to what follows the tar.
+            with BoundedGzip(fileobj=raw, mode='rb') as packed:
+                with tarfile.open(fileobj=packed, mode='r:') as tar:
+                    check_members(tar, report, find)
+                # Reading to the end also makes gzip check its own checksum.
+                while chunk := packed.read(CHUNK):
+                    if chunk.strip(b'\0'):
+                        raise Damaged('data follows the last member')
+        except Damaged as error:
+            find(None, str(error))
+        except (tarfile.TarError, zlib.error, OSError, EOFError, ValueError, ArithmeticError, LookupError) as error:
+            find(None, f'damaged or not a backup archive ({type(error).__name__})')
+    report['ok'] = not report['findings']
+    return report
+
+
+# ---- text output -------------------------------------------------------------------------------
+def format_created(report):
+    counts = ', '.join(f'{name} {count}' for name, count in report['sections'].items())
+    lines = [f'Wrote {shown(report["archive"])}', f'{report["files"]} files ({counts}), {report["bytes"]} bytes.']
+    if report['skipped']:
+        lines += ['', f'Skipped {len(report["skipped"])}:']
+        lines += [f'  {shown(item["name"])}: {item["reason"]}' for item in report['skipped']]
+    return '\n'.join([*lines, '', report['note']])
+
+
+def format_verified(report):
+    if report['ok']:
+        return (f'{shown(report["archive"])}: OK\n{report["files"]} files, {report["bytes"]} bytes, created '
+                f'{shown(report["created"])} by version {shown(report["garage_audio_version"])}.')
+    lines = [f'{shown(report["archive"])}: FAILED']
+    lines += ['  ' + (f'{shown(item["name"])}: ' if item['name'] is not None else '') + item['problem']
+              for item in report['findings']]
+    return '\n'.join(lines)
