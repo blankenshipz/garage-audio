@@ -28,6 +28,16 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Changed: measurement-job and architecture docs match the code; links are tested
+
+- [Measurement jobs](docs/measurement-jobs.md) no longer says that hardware jobs are always
+  rejected. It describes the attended hardware adapter and its refusal codes, and points agents to
+  the direct measurement tools. Neither path has been verified acoustically.
+- [Architecture](docs/design/architecture.md) now covers USB-port binding for a DAC without a
+  serial, cut-only shelves, the `waiting_for_device` state, and who plays a sweep in worker mode.
+- A new test, `tests/docs_links.py`, fails on a broken relative link or heading anchor in any
+  Markdown file.
+
 ### Added: specific stop reasons and a stricter worker guard
 
 - `reason` in `audio.status` now says why playback stopped. `playback_cap_reached`,
