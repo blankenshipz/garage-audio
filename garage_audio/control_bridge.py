@@ -19,14 +19,15 @@ import json
 import math
 import os
 import re
+import secrets
 import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from . import (audio_config, control_schema, dsp_model, listening_presets, ma_enrollment, measurement_stimulus,
-               private_records, smart_diagnostics)
+from . import (audio_config, control_schema, dsp_model, listening_presets, listening_scenes, ma_enrollment,
+               measurement_stimulus, private_records, smart_diagnostics)
 from .audio_recovery import collect_status
 from .capability_registry import (ACCESS_LEVELS, BOUNDS, BRIDGE, CATEGORIES, CHANNELS, OPERATION, PLAY_CAP_SECONDS,
                                   READ, REGISTRY, CapabilityError)
@@ -165,7 +166,180 @@ class _Diagnostics:
                 'remaining_actions': after['recommended_actions'], 'audible_playback_claimed': False}
 
 
-class ControlBridge(_Diagnostics):
+class _Scenes:
+    """The handlers of ``control_schema.SCENE_TOOLS``; the scenes themselves are in ``listening_scenes``."""
+
+    def _scene_store(self):
+        if self.scenes is None:
+            raise CapabilityError('scenes_unavailable', 'Custom scenes and scene changes are not available here',
+                                  ['Use the dashboard, which keeps them in its state directory'])
+        return self.scenes
+
+    def _scene_plan(self, scene, spec, protection, active):
+        """(configuration, notes, sub trim record), after a check that only EQ and speaker trims differ."""
+        planned, notes, trim = listening_scenes.plan(scene, spec, protection, active)
+        planned = self._allowed(planned)
+        moved = set(self._difference(spec, planned)) - {'correction', 'alignment', 'sub_alignment'}
+        if moved or self._fixed_differences(spec, planned):
+            raise CapabilityError('outside_safe_limits', 'The scene would change more than EQ and trim',
+                                  ['Report this; nothing was changed'])
+        return planned, notes, trim
+
+    def _scene_volume(self, ceiling, notes, dry_run=False):
+        """Lower the volume to the ceiling of a scene. Never raises it, and a failure does not undo the scene."""
+        if ceiling is None:
+            return None
+        level, error = self._try(lambda: self.do_audio_volume_get()['level'])
+        lower = error is None and level is not None and level > ceiling
+        if lower and not dry_run:
+            _, error = self._try(self.do_audio_volume_set, ceiling)
+        if error is not None or level is None:
+            notes.append(f'the volume ceiling of {ceiling} % could not be applied; check the volume before Play')
+        return {'ceiling': ceiling, 'current': level, 'lowered_to': ceiling if lower and error is None else None,
+                'error': error}
+
+    @staticmethod
+    def _scene_summary(spec, active):
+        return {'scene': active and active['id'], 'correction': spec.get('correction') or {},
+                'sub_trim_db': listening_scenes.sub_trim(spec)}
+
+    def _scene_active(self, active, configuration):
+        """The public form of the active scene record. ``configuration``: the live one, or None if unknown."""
+        return active and {
+            **{k: active[k] for k in ('id', 'name', 'applied_at', 'expires_at', 'max_volume_pct')},
+            'expired': active['expires_at'] is not None and active['expires_at'] <= self.clock(),
+            'matches_configuration': None if configuration is None else
+            self._bare(configuration) == self._bare(active['configuration'])}
+
+    def do_scene_list(self):
+        data, error = (listening_scenes.EMPTY, None) if self.scenes is None else self._try(self.scenes.read)
+        data = data or listening_scenes.EMPTY
+        active, revert = data['active'], data['revert']
+        state = self._try(self._dsp_state)[0] if active else None
+        return {'scenes': [listening_scenes.public(s) for s in (*listening_scenes.BUILTINS, *data['scenes'])],
+                'active': self._scene_active(active, state and state['configuration']),
+                'revert_available': revert is not None,
+                'revert': revert and {'id': revert['id'], 'captured_at': revert['captured_at'],
+                                      'previous_scene': revert['active'] and revert['active']['id']},
+                'custom_scenes_error': error}
+
+    def do_scene_preview(self, id):
+        data, blocked = self._try(lambda: self._scene_store().read())
+        data = data or listening_scenes.EMPTY
+        if blocked and id not in listening_scenes.BUILTIN_IDS:
+            self._scene_store().read()  # the scene cannot be looked up: report why
+        scene = listening_scenes.find(id, data['scenes'])
+        state = self._dsp_state()
+        spec, notes, planned = state['configuration'], [], None
+
+        def plan():
+            return self._scene_plan(scene, self._editable(state), state.get('protection'), data['active'])
+        found, refused = self._try(plan)
+        if found:
+            planned, notes, _ = found
+        changes = planned is not None and self._bare(planned) != self._bare(spec)
+        try:
+            before = self._scene_summary(spec, data['active'])
+        except (ValueError, KeyError, TypeError):  # a layout this dashboard does not know
+            before = {'scene': None, 'correction': {}, 'sub_trim_db': None}
+        return {'scene': listening_scenes.public(scene), 'can_apply': not (blocked or refused),
+                'blocked_by': refused or blocked, 'would_change': changes,
+                'diff': self._difference(spec, planned) if changes else {}, 'before': before,
+                'after': planned and self._scene_summary(planned, scene),
+                'volume': self._scene_volume(scene['max_volume_pct'], notes, dry_run=True),
+                'safety': {'passed': planned is not None,
+                           'checks': [] if planned is None else [
+                               'cut-only EQ and sub trim, inside the worker limits',
+                               'headroom, crossover, outputs, polarity and a tweeter high-pass stay as they are',
+                               'no scene setting reaches the limiter, protection, measurement levels or the play cap'],
+                           'problems': [refused['message']] if refused else []},
+                'notes': notes, 'would_stop_playback': changes, 'would_start_playback': False}
+
+    def do_scene_save(self, **fields):
+        scene = listening_scenes.create(**fields)
+        created = self._scene_store().save(scene)
+        return {'saved': True, 'created': created, 'scene': listening_scenes.public(scene)}
+
+    def do_scene_delete(self, id):
+        if id in listening_scenes.BUILTIN_IDS:
+            raise listening_scenes.builtin_refusal(id)
+        return {'deleted': True, 'scene': listening_scenes.public(self._scene_store().delete(id))}
+
+    def _scene_change(self, build):
+        """Change the configuration and the scene state together: (change, before, after).
+
+        ``build(spec, protection, stored)`` returns (configuration, active, revert). That state is saved
+        first, so nothing is applied when it cannot be; it is taken back when the change then fails.
+        """
+        store, done = self._scene_store(), {}
+
+        def mutate(spec, protection):
+            stored = store.read()
+            planned, active, revert = build(spec, protection, stored)
+            store.set_state(active, revert)
+            done.update(stored=stored, planned=planned, revert=revert,
+                        before=self._scene_summary(spec, stored['active']), after=self._scene_summary(planned, active))
+            return planned
+        with self.scene_lock:
+            try:
+                change = self._change(mutate)
+            except Exception:
+                if done:
+                    self._scene_restore_state(store, **done)
+                raise
+        if change['changed']:
+            change['undo'] = 'scene_revert' if done['revert'] else 'dsp_revert'
+        return {'physically_verified': False, **change, 'before': done['before'], 'after': done['after'],
+                'playback_started': False}
+
+    def _scene_restore_state(self, store, stored, planned, revert, **_):
+        """After a failed change. The worker may have accepted it although its answer was lost."""
+        state, _ = self._try(self._dsp_state)
+        if state is None:
+            keep = revert is not None  # not known: keep whichever state has a snapshot to go back to
+        else:
+            keep = self._bare(state['configuration']) == self._bare(planned)
+        if not keep:
+            self._try(store.set_state, stored['active'], stored['revert'])
+
+    def do_scene_apply(self, id):
+        found = {}
+
+        def build(spec, protection, stored):
+            scene, active, now = listening_scenes.find(id, stored['scenes']), stored['active'], self.clock()
+            planned, notes, trim = self._scene_plan(scene, spec, protection, active)
+            revert = stored['revert']
+            # Applying the active scene again changes nothing, so it must not replace the way back.
+            if not (revert and active and active['id'] == id and self._bare(planned) == self._bare(spec)):
+                revert = {'id': secrets.token_hex(16), 'captured_at': now, 'configuration': spec, 'active': active}
+            minutes = scene['duration_minutes']
+            found.update(scene=scene, notes=notes, snapshot_id=revert['id'])
+            return planned, {'id': id, 'name': scene['name'], 'applied_at': now,
+                             'expires_at': None if minutes is None else now + minutes * 60,
+                             'max_volume_pct': scene['max_volume_pct'], 'configuration': planned,
+                             'sub_trim': trim}, revert
+        change = self._scene_change(build)
+        scene, notes = found['scene'], found['notes']
+        return {**change, 'scene': listening_scenes.public(scene), 'snapshot_id': found['snapshot_id'],
+                'volume': self._scene_volume(scene['max_volume_pct'], notes), 'notes': notes}
+
+    def do_scene_revert(self):
+        found = {}
+
+        def build(spec, _protection, stored):
+            revert = stored['revert']
+            if revert is None:
+                raise CapabilityError('no_scene_snapshot', 'There is no scene to revert',
+                                      ['scene_apply keeps one snapshot, and scene_revert uses it up. dsp_revert undoes '
+                                       'the last DSP change'])
+            found.update(revert)
+            return self._compatible(spec, revert['configuration']), revert['active'], None
+        change = self._scene_change(build)
+        return {**change, 'reverted': True, 'snapshot_id': found['id'],
+                'active': self._scene_active(found['active'], found['configuration'])}
+
+
+class ControlBridge(_Diagnostics, _Scenes):
     """``call(name, arguments)`` runs one tool and always returns an ``{ok, result, error}`` envelope.
 
     ``execute``: ``Application.execute`` (or a stand-in): the only route to the device worker.
@@ -185,6 +359,9 @@ class ControlBridge(_Diagnostics):
         self.dsp_lock, self.audit_lock = threading.Lock(), threading.Lock()
         self.snapshots = None if audit_path is None else SnapshotStore(
             self.audit_path.with_name('dsp-snapshots.json'), clock)
+        self.scenes = None if audit_path is None else listening_scenes.SceneStore(
+            self.audit_path.with_name('listening-scenes.json'))
+        self.scene_lock = threading.Lock()
         # The sleep timer: one (timer, minutes, monotonic end) at most, and how the last one ended.
         # Reentrant, so that a timer that fires inside its own start() cannot deadlock.
         self.timer_factory, self.sleep_lock = timer_factory, threading.RLock()
@@ -862,6 +1039,16 @@ class ControlBridge(_Diagnostics):
         before, after = self._fixed(spec), self._fixed(stored)
         return [key for key in before if before[key] != after[key]]
 
+    def _compatible(self, spec, configuration):
+        """A saved configuration, checked, or a refusal if it was made for another speaker setup than ``spec``."""
+        stored = self._allowed(configuration)
+        differs = self._fixed_differences(spec, stored)
+        if differs:
+            raise CapabilityError('snapshot_not_compatible', 'This snapshot was saved with another '
+                                  + ', '.join(d.replace('_', ' ') for d in differs) + '; a restore never changes that',
+                                  ['Restore a snapshot of the present speaker setup'], differs=differs)
+        return stored
+
     def _restorable(self, active, configuration):
         """Whether a restore would get past the checks made here; the device worker still makes its own."""
         stored, _ = self._try(self._allowed, configuration)
@@ -889,13 +1076,7 @@ class ControlBridge(_Diagnostics):
         record = self._snapshots().get(id)
 
         def mutate(spec, _protection):
-            stored = self._allowed(record['configuration'])
-            differs = self._fixed_differences(spec, stored)
-            if differs:
-                raise CapabilityError('snapshot_not_compatible', 'This snapshot was saved with another '
-                                      + ', '.join(d.replace('_', ' ') for d in differs) + '; a restore never changes that',
-                                      ['Restore a snapshot of the present speaker setup'], differs=differs)
-            return stored
+            return self._compatible(spec, record['configuration'])
         return {'physically_verified': False, **self._change(mutate), 'snapshot': self._snapshot_summary(record)}
 
     def do_dsp_snapshot_delete(self, id):
