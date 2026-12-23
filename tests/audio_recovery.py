@@ -575,7 +575,7 @@ class DhcpCarrierDiscard(unittest.TestCase):
     if isinstance(listed,Exception):raise listed
     return listed
    return ''
-  def revoke(record,reason):
+  def revoke(record,reason,**_):
    events.append('revoked:'+reason)
    return {'containers_stopped':{x:stopped for x in [*record['dependents'],record['carrier']]}}
   with patch.object(network,'docker',side_effect=docker),patch.object(network,'revoke',side_effect=revoke):
@@ -593,7 +593,7 @@ class DhcpCarrierDiscard(unittest.TestCase):
     self.assertEqual((events,error,c.id),(['revoked:operator_stop'],None,'carrier-id'))
  def test_kept_and_cleanup_fails_when_the_stop_is_unproved(self):
   c,events,error=self.close(stopped=False)
-  self.assertIn('cleanup incomplete',str(error));self.assertEqual((events,c.id),(['revoked:operator_stop'],'carrier-id'))
+  self.assertIn('cleanup incomplete',str(error));self.assertEqual((events,c.id),(['revoked:operator_stop']*len(network.CLOSE_TIMEOUTS),'carrier-id'))
  def test_failed_removal_keeps_the_id_unless_the_container_is_gone(self):
   timeout=subprocess.TimeoutExpired('docker',15)
   for listed,expected in (('carrier-id\n','carrier-id'),('',None),(timeout,'carrier-id')):

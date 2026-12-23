@@ -12,7 +12,7 @@ Where each value lives (see docs/operations/host-config-migration.md):
   ``install_root``, ``parent_interface``, ``carrier_mac``, ``carrier_image``; ``ma_settings``
   must equal ``install_root + '/state/ma/settings.json'``. Optional: ``ma_enrollment``
   (``disabled``, the default, or ``enabled``), ``carrier_network`` (DHCP with a stable client
-  hostname, the default) and ``notify_hook`` (``disabled``, the default, or a pinned file).
+  hostname, the default, or a static private address) and ``notify_hook`` (``disabled``, the default, or a pinned file).
 * ``/etc/garage-audio/docker-device.json`` (root-owned device policy):
   ``identity`` (validated by :func:`validate_device_identity`): the USB serial, or an
   explicit opt-in USB port for devices that have no usable serial.
@@ -62,6 +62,7 @@ IMAGE_DIGEST = re.compile(r'((?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?
 MAX_IMAGE_LENGTH = 255 + len('@sha256:') + 64
 MA_ENROLLMENT_MODES = ('disabled', 'enabled')
 DEFAULT_CARRIER_HOSTNAME = 'garage-audio'
+STATIC_PREFIX_MIN, STATIC_PREFIX_MAX = 16, 30
 HOSTNAME_LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')  # one RFC 1123 label, lower case
 SHA256 = re.compile(r'[0-9a-f]{64}')
 PATH_COMPONENT = re.compile(r'[A-Za-z0-9_][A-Za-z0-9._-]{0,63}')
@@ -230,14 +231,49 @@ def validate_absolute_path(value, key):
     return value
 
 
+def _canonical_ipv4(text):
+    """The IPv4Address of a dotted quad without leading zeros or whitespace, else None."""
+    octets = text.split('.')
+    if len(octets) != 4 or not all(OCTET.fullmatch(o) and int(o) <= 255 for o in octets):
+        return None
+    return ipaddress.IPv4Address(text)
+
+
+def _validate_static_network(value, key):
+    if not {'mode', 'address'} <= set(value) <= {'mode', 'address', 'gateway'}:
+        raise ValueError(f'{key}: static mode requires address and allows only gateway besides it')
+    if type(value['address']) is not str:
+        raise ValueError(f'{key}: address must be a string in the form a.b.c.d/nn')
+    host, _, prefix = value['address'].partition('/')
+    address = _canonical_ipv4(host)
+    if address is None or not OCTET.fullmatch(prefix):
+        raise ValueError(f'{key}: address must have the canonical form a.b.c.d/nn')
+    if not STATIC_PREFIX_MIN <= int(prefix) <= STATIC_PREFIX_MAX:
+        raise ValueError(f'{key}: address prefix length must be {STATIC_PREFIX_MIN} to {STATIC_PREFIX_MAX}')
+    if not any(address in network for network in PRIVATE_NETWORKS):
+        raise ValueError(f'{key}: address must be RFC1918 private (10/8, 172.16/12, 192.168/16)')
+    subnet = ipaddress.IPv4Network((address, int(prefix)), strict=False)
+    reserved = (subnet.network_address, subnet.broadcast_address)
+    if address in reserved:
+        raise ValueError(f'{key}: address must not be the network or broadcast address of its subnet')
+    if 'gateway' in value:
+        gateway = _canonical_ipv4(value['gateway']) if type(value['gateway']) is str else None
+        if gateway is None:
+            raise ValueError(f'{key}: gateway must be a canonical IPv4 address string (omit it for no router)')
+        if gateway not in subnet or gateway in (address, *reserved):
+            raise ValueError(f'{key}: gateway must be another host address in the subnet of address')
+    return value
+
+
 def validate_carrier_network(value, key='carrier_network'):
-    """How the carrier gets its LAN address: ``{"mode": "dhcp"}`` with an optional ``hostname``."""
+    """How the carrier gets its LAN address: ``{"mode": "dhcp"}`` with an optional ``hostname``,
+    or ``{"mode": "static", "address": "a.b.c.d/nn"}`` with an optional ``gateway``."""
     if not isinstance(value, dict):
         raise ValueError(f'{key}: JSON object required (see {MIGRATION_DOC})')
     if value.get('mode') == 'static':
-        raise ValueError(f"{key}: mode 'static' is not supported yet")
+        return _validate_static_network(value, key)
     if value.get('mode') != 'dhcp':
-        raise ValueError(f"{key}: mode 'dhcp' required")
+        raise ValueError(f"{key}: mode 'dhcp' or 'static' required")
     if not set(value) <= {'mode', 'hostname'}:
         raise ValueError(f'{key}: only mode and hostname are allowed with DHCP')
     if 'hostname' in value and (type(value['hostname']) is not str
@@ -408,7 +444,7 @@ def carrier_image(config):
 def carrier_network(config):
     """Carrier network settings for audio_network.Carrier.start; an absent key means DHCP."""
     value = validate_carrier_network(config.get('carrier_network', {'mode': 'dhcp'}))
-    return {'hostname': DEFAULT_CARRIER_HOSTNAME, **value}
+    return dict(value) if value['mode'] == 'static' else {'hostname': DEFAULT_CARRIER_HOSTNAME, **value}
 
 
 def notify_hook(config):

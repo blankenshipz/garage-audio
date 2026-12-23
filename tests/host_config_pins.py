@@ -198,12 +198,67 @@ class CarrierNetworkTests(unittest.TestCase):
                 if isinstance(item, str) and len(item) > 3 and item not in ('dhcp', 'DHCP', 'garage-audio'):
                     self.assertNotIn(item, str(caught.exception))
 
-    def test_static_is_refused_for_now(self):
-        for value in ({'mode': 'static'}, {'mode': 'static', 'address': '192.168.1.10/24'}):
-            with self.subTest(value=value), \
-                    self.assertRaisesRegex(ValueError, '^carrier_network: .*not supported yet') as caught:
-                audio_boot.validate_config(boot_config(carrier_network=value))
-            self.assertNotIn('192.168.1.10', str(caught.exception))
+    CHECKS = (audio_boot.validate_config, hc.boot_pins, hc.carrier_network)
+
+    def test_static_valid(self):
+        for address, gateway in (('10.0.0.10/24', '10.0.0.1'), ('172.16.0.10/24', '172.16.0.1'),
+                                 ('172.31.255.10/24', '172.31.255.1'), ('192.168.1.10/24', '192.168.1.1'),
+                                 # /16 and /30 are the limits; both host addresses of a /30 are usable.
+                                 ('10.0.0.10/16', '10.0.255.254'), ('192.168.1.10/16', '192.168.200.1'),
+                                 ('192.168.1.9/30', '192.168.1.10'), ('192.168.1.10/30', '192.168.1.9'),
+                                 # .0 and .255 are ordinary hosts inside a wider subnet
+                                 ('10.0.1.0/16', '10.0.0.255')):
+            for value in ({'mode': 'static', 'address': address},
+                          {'mode': 'static', 'address': address, 'gateway': gateway}):
+                config = boot_config(carrier_network=value)
+                with self.subTest(value=value):
+                    self.assertIs(audio_boot.validate_config(config), config)
+                    self.assertEqual(hc.carrier_network(config), value)  # no DHCP hostname added
+                    # Carrier.start validates what the boot owner already validated.
+                    self.assertEqual(hc.carrier_network({'carrier_network': hc.carrier_network(config)}), value)
+
+    def refused(self, value):
+        config = boot_config(carrier_network=value)
+        for check in self.CHECKS:
+            with self.subTest(value=value, check=check.__name__), \
+                    self.assertRaisesRegex(ValueError, '^carrier_network: ') as caught:
+                check(config)
+            for key, item in value.items():
+                for text in (item.strip(), item.strip().split('/')[0]) if isinstance(item, str) else ():
+                    if key != 'mode' and len(text) > 3:
+                        self.assertNotIn(text, str(caught.exception))
+
+    def test_static_address_invalid_without_echo(self):
+        self.refused({'mode': 'static'})
+        self.refused({'mode': 'static', 'gateway': '192.168.1.1'})
+        for address in NOT_STRINGS + [
+                '', '/', '/24', '192.168.1.10', '192.168.1.10/', '192.168.1.10/24/24', '192.168.1.10/255.255.255.0',
+                # not RFC 1918: just outside each range, loopback, link-local, CGNAT, multicast, documentation
+                '9.255.255.10/24', '11.0.0.10/24', '172.15.0.10/24', '172.32.0.10/24', '192.167.1.10/24',
+                '192.169.1.10/24', '127.0.0.10/24', '169.254.1.10/24', '100.64.0.10/24', '224.0.0.10/24',
+                '192.0.2.10/24', '0.0.0.0/24',
+                # prefix length
+                '10.0.0.10/0', '10.0.0.10/8', '10.0.0.10/15', '192.168.1.10/31', '192.168.1.10/32',
+                '192.168.1.10/33', '192.168.1.10/024', '192.168.1.10/+24', '192.168.1.10/-24',
+                # network and broadcast addresses
+                '192.168.1.0/24', '192.168.1.255/24', '10.0.0.0/16', '10.0.255.255/16', '192.168.1.8/30',
+                '192.168.1.11/30',
+                # not canonical
+                ' 192.168.1.10/24', '192.168.1.10/24 ', '192.168.1.10/24\n', '192.168.1.10 /24', '192.168.1.10/ 24',
+                '192.168.001.10/24', '192.168.1.010/24', '192.168.1/24', '192.168.1.10.1/24', '192.168.1.256/24',
+                '192.168.1.\u0661/24', '3232235786/24', '0xc0.168.1.10/24', 'fd00::10/24', 'host.lan/24']:
+            self.refused({'mode': 'static', 'address': address})
+
+    def test_static_gateway_invalid_without_echo(self):
+        for gateway in NOT_STRINGS + ['', ' ', '192.168.2.1', '10.0.0.1',  # outside the subnet
+                                      '192.168.1.10', '192.168.1.0', '192.168.1.255',  # itself, network, broadcast
+                                      '192.168.1.1/24', '192.168.1.01', ' 192.168.1.1', '192.168.1.1\n',
+                                      '192.168.1', '192.168.1.256', 'fe80::1', 'router.lan']:
+            self.refused({'mode': 'static', 'address': '192.168.1.10/24', 'gateway': gateway})
+
+    def test_static_unknown_keys(self):
+        for extra in ({'hostname': 'garage-audio'}, {'dns': '192.168.1.1'}, {'netmask': '255.255.255.0'}):
+            self.refused({'mode': 'static', 'address': '192.168.1.10/24', **extra})
 
 
 class NotifyHookTests(unittest.TestCase):
