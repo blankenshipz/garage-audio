@@ -4,13 +4,15 @@
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
+import {existsSync,mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {STEREO,SUB21,STANDBY} from './fixtures.js';
 const executable=process.env.GARAGE_BROWSER_EXECUTABLE,python=process.env.GARAGE_BROWSER_PYTHON||'python3',shots=process.env.GARAGE_BROWSER_SCREENSHOTS;
 const skip=executable?false:'set GARAGE_BROWSER_EXECUTABLE';
+// A bi-amp host before its first configuration: stereo on the woofer pair, Play refused.
+const BIAMP={...STEREO,config:{...STEREO.config,policy_layout:'bi-amp',configuration_required:true}};
 const TOKEN='synthetic-browser-token-0123456789',PAGES=['listen','setup','tune','improve','check','calibration','verify','advanced'];
 const here=path.dirname(fileURLToPath(import.meta.url)),directory=executable?mkdtempSync(path.join(tmpdir(),'garage-browser-')):null;
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -82,10 +84,9 @@ test('Docker mode shows no control that can never be used',{skip},async()=>{
     /^improve\/Save recommendation/,           // an analyzed proposal and a baseline
     /^(import-submit|before-select|after-select)$/, // a measurement session (created below)
     /^correction-(analyze|propose)$/,          // a selected session
-    /^tone-switch$/,                           // an earlier sound to switch back to
-    /^audio-config-sub$/];                     // the 2.1 layout to be chosen
+    /^tone-switch$/];                          // an earlier sound to switch back to
   const found={},defects={};
-  for(const [name,fixture] of Object.entries({STEREO,SUB21,STANDBY})){
+  for(const [name,fixture] of Object.entries({STEREO,SUB21,STANDBY,BIAMP})){
     worker(fixture);const page=await operator();await page.until(`!document.querySelector('#audio-config-layout').disabled&&!document.querySelector('#correction-refresh').disabled`);
     for(const stage of PAGES){
       await page.goto(stage);const disabled=await page.evaluate(controls('n=>n.disabled||n.matches(":disabled")'));
@@ -104,6 +105,32 @@ test('Docker mode shows no control that can never be used',{skip},async()=>{
   await page.goto('verify');await page.click('#correction-refresh');await page.until(`document.querySelector('#correction-before').options.length>1`);
   await page.evaluate(`(()=>{const s=document.querySelector('#correction-before');s.selectedIndex=1;s.onchange();})()`);await enabled('correction-analyze');
   await page.close();
+});
+test('Tune: an unconfigured bi-amp host needs an explicit tweeter corner before anything is sent',{skip},async()=>{
+  worker(BIAMP);const calls=path.join(directory,'calls.log'),log=()=>(existsSync(calls)?readFileSync(calls,'utf8'):'').split('\n').filter(line=>/^audio\.config\.(?!get)/.test(line)),before=log().length;
+  for(const width of [1280,390]){
+    const page=await operator({width});await page.goto('tune');await page.until(`!document.querySelector('#audio-config-layout').disabled`);
+    assert.match(await page.text('#audio-config-required'),/Play is refused until a configuration for this layout is applied/);
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('#audio-configuration form input,#audio-configuration form select')].filter(${visible}).map(n=>[n.name,n.value])`),
+      [['layout','bi-amp'],['high_left',''],['high_right',''],['low_left','3'],['low_right','4'],['tweeter_highpass_hz',''],['woofer_lowpass_hz',''],['crossover_type',''],['headroom_db','-6']]);
+    assert.deepEqual(await page.evaluate(`[...document.querySelector('#audio-config-layout').options].filter(o=>!o.disabled).map(o=>o.value)`),['bi-amp']);
+    await page.evaluate(`(()=>{document.querySelector('#audio-config-high_left').value='1';document.querySelector('#audio-config-high_right').value='2';})()`);
+    for(const button of ['#audio-config-apply-now','#audio-configuration form button[type=submit]']){
+      await page.evaluate(`document.querySelector('#audio-config-error').hidden=true`);await page.click(button);
+      await page.until(`${visible}(document.querySelector('#audio-config-error'))`);assert.match(await page.text('#audio-config-error'),/Tweeter high-pass \(Hz\) is required\. Nothing was applied/);
+      assert.equal(await page.evaluate('document.activeElement.id'),'audio-config-tweeter_highpass_hz');
+    }
+    assert.equal(await page.evaluate('document.documentElement.scrollWidth<=innerWidth'),true,`overflows at ${width}`);
+    assert.equal(log().length,before);await page.shot(`tune-bi-amp-${width}`);
+    // A poll later the typed values are still there.
+    if(width===1280)await sleep(6000);assert.equal(await page.evaluate(`document.querySelector('#audio-config-high_left').value`),'1');
+    await page.close();
+  }
+  // With a corner the request goes out; this synthetic worker refuses it, so nothing follows.
+  const page=await operator();await page.goto('tune');await page.until(`!document.querySelector('#audio-config-layout').disabled`);
+  await page.evaluate(`(()=>{for(const [id,value] of [['high_left','1'],['high_right','2'],['tweeter_highpass_hz','2500']])document.querySelector('#audio-config-'+id).value=value;})()`);
+  await page.click('#audio-config-apply-now');await page.until(`/No configuration success is inferred/.test(document.querySelector('#audio-configuration [role=status]').innerText)`);
+  assert.deepEqual(log().slice(before),['audio.config.propose']);await page.close();
 });
 test('Chat stays hidden while locked and old #connect links open Listen',{skip},async()=>{
   worker(STEREO);const page=await open('127.0.0.1',{hash:'#connect'});

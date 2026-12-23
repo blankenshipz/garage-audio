@@ -1,7 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {BIAMP_LIMITS,CROSSOVER_TYPES,ConfigurationInputError,EQ_LIMITS,LAYOUT_ROLES,buildConfiguration,buildRoleConfiguration,directApplyAvailable,formatValue,layoutChoices,limitsText,refusalText} from '../audio-config.js';
+import {El} from './dom.js';
+import {ApiError} from '../api.js';
+import {AudioConfigPanel,BIAMP_LIMITS,CONFIGURATION_REQUIRED,CROSSOVER_TYPES,ConfigurationInputError,EQ_LIMITS,LAYOUT_ROLES,buildConfiguration,buildRoleConfiguration,directApplyAvailable,formatValue,layoutChoices,limitsText,refusalText} from '../audio-config.js';
 const form={layout:'powered-sub-2.1',left:'3',right:'4',sub:'5',crossover_hz:'80',headroom_db:'-6'};
 const cut={freq:60,q:4,gain:-12};
 test('correction limits are six cut-only filters down to -12 dB',()=>{
@@ -117,4 +119,142 @@ test('role, crossover and type mirrors match the worker source',()=>{
 test('EQ_LIMITS keeps the literal shape the Python protection test reads',()=>{
   // Same expression as tests/audio_config_protection.py test_web_limits_match.
   assert.match(source('../audio-config.js'),/export const EQ_LIMITS=\{max_filters:(\d+),gain:\[(-?[\d.]+),(-?[\d.]+)\],q:\[([\d.]+),([\d.]+)\],freq:\[([\d.]+),([\d.]+)\],sub_freq_max:(\d+)\};/);
+});
+
+// ---- Panel ----
+Object.defineProperty(El.prototype,'elements',{get(){return this.all().filter(el=>['input','select','button'].includes(el.tag));}});
+const PROPOSAL='ab'.repeat(32),clone=value=>JSON.parse(JSON.stringify(value));
+const stereo={layout:'stereo',left:3,right:4,sub:null,crossover_hz:80,headroom_db:-6};
+const reported=(configuration,extra={})=>({revision:3,configuration,accepted_for_next_play:configuration,previous:null,loaded:null,load_verification:'not_running',proposal_id:null,
+  binding:{kind:'hardware',wiring:'unverified'},policy_layout:null,configuration_required:false,tuning_policy_status:'absent',hardware_apply_available:false,measurement_available:false,
+  approval_requirement:'root-held-record',trial:null,pending:[],protection:{limiter_db:-1,soft_clip:false,mains_highpass_hz:null,sub_highpass_hz:20},...extra});
+// What a bi-amp host reports before its first configuration: stereo on the woofer pair, Play refused.
+const placeholder=(extra={})=>reported(stereo,{policy_layout:'bi-amp',configuration_required:true,...extra});
+// A fake worker: remembers proposals and accepts them like audio_config.py does.
+async function panel(state,{status={},fail={}}={}){
+  const worker={state,calls:[]},proposals={};let tick;
+  const api={operation:async(operation,args)=>{
+    worker.calls.push([operation,args]);if(fail[operation])throw fail[operation];
+    if(operation==='audio.status')return status;
+    if(operation==='audio.config.get')return clone(worker.state);
+    if(operation==='audio.config.propose'){proposals[PROPOSAL]=clone(args.configuration);return {proposal_id:PROPOSAL,base_revision:worker.state.revision,diff:{},validated:false,approval_requirement:'root-held-record'};}
+    if(operation==='audio.config.apply_direct')worker.state={...worker.state,revision:worker.state.revision+1,configuration:proposals[args.proposal_id],accepted_for_next_play:proposals[args.proposal_id],configuration_required:false};
+    return {};
+  }};
+  const real=globalThis.setInterval;let view;
+  globalThis.setInterval=callback=>{tick=callback;return 0;};
+  try{view=new AudioConfigPanel(api,{host:new El('section')});}finally{globalThis.setInterval=real;}
+  view.setAuthenticated(true);await settle();
+  const sent=()=>worker.calls.filter(([operation])=>!['audio.config.get','audio.status'].includes(operation));
+  return {view,worker,sent,choose:layout=>{view.inputs.layout.value=layout;view.inputs.layout.onchange();},
+    type:values=>{for(const [key,value] of Object.entries(values))view.inputs[key].value=value;},
+    shown:()=>Object.keys(view.inputs).filter(key=>!view.labels[key].hidden),
+    submit:()=>view.form.onsubmit({preventDefault(){}}),
+    poll:async()=>{for(let i=0;i<5;i++)tick();await settle();}};
+}
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
+const BIAMP_OUTPUTS={high_left:'1',high_right:'2',low_left:'3',low_right:'4'};
+
+test('each layout shows one output per role and only its own fields',async()=>{
+  const {view,choose,shown}=await panel(reported(stereo));
+  assert.deepEqual(shown(),['layout','left','right','crossover_hz','headroom_db']);
+  choose('powered-sub-2.1');assert.deepEqual(shown(),['layout','left','right','sub','crossover_hz','headroom_db']);
+  choose('2.2');assert.deepEqual(shown(),['layout','left','right','sub','sub_2','crossover_hz','sub_feed','headroom_db']);
+  choose('bi-amp');assert.deepEqual(shown(),['layout','high_left','high_right','low_left','low_right','tweeter_highpass_hz','woofer_lowpass_hz','crossover_type','headroom_db']);
+  for(const [key,input] of Object.entries(view.inputs)){assert.equal(input.disabled,!shown().includes(key),key);assert.equal(input.id,'audio-config-'+key);}
+  assert.equal(view.warning.hidden,false);assert.match(view.warning.textContent,/Check the wiring[^]*can destroy a tweeter/);
+  choose('stereo');assert.equal(view.warning.hidden,true);
+});
+test('choosing bi-amp leaves every output and the required corner empty',async()=>{
+  const {view,choose}=await panel(reported(stereo,{protection:{limiter_db:-1,soft_clip:false,mains_highpass_hz:null,sub_highpass_hz:20,tweeter_highpass_hz:2000}}));
+  choose('bi-amp');
+  for(const key of [...LAYOUT_ROLES['bi-amp'],'tweeter_highpass_hz','woofer_lowpass_hz'])assert.equal(view.inputs[key].value,'',key);
+  assert.equal(view.inputs.tweeter_highpass_hz.required,true);assert.equal(view.inputs.tweeter_highpass_hz.min,2000);assert.match(view.warning.textContent,/2000 Hz or higher/);
+});
+test('without a usable tweeter corner neither button sends a request',async()=>{
+  const {view,sent,type,submit,worker}=await panel(placeholder());type(BIAMP_OUTPUTS);
+  for(const [corner,message] of [['',/Tweeter high-pass \(Hz\) is required\. Nothing was applied\./],['799',/must be 800 to 8000/]]){
+    type({tweeter_highpass_hz:corner});
+    for(const action of [submit,()=>view.applyNow.onclick()]){
+      view.formError.hidden=true;const before=worker.calls.length;await action();
+      assert.equal(worker.calls.length,before);assert.equal(view.formError.hidden,false);assert.match(view.formError.textContent,message);assert.equal(view.feedback.textContent,view.formError.textContent);
+    }
+  }
+  assert.deepEqual(sent(),[]);
+});
+test('Apply now proposes, validates and applies the exact bi-amp configuration, then rereads',async()=>{
+  const {view,sent,type,worker}=await panel(placeholder());
+  assert.equal(view.required.hidden,false);assert.equal(view.required.textContent,CONFIGURATION_REQUIRED);assert.equal(view.applyNow.hidden,false);
+  type({...BIAMP_OUTPUTS,tweeter_highpass_hz:'2500'});await view.applyNow.onclick();
+  const configuration={schema:2,layout:'bi-amp',outputs:{high_left:1,high_right:2,low_left:3,low_right:4},headroom_db:-6,crossover:{tweeter_highpass_hz:2500}};
+  assert.deepEqual(sent(),[['audio.config.propose',{configuration}],['audio.config.validate',{proposal_id:PROPOSAL}],['audio.config.apply_direct',{proposal_id:PROPOSAL}]]);
+  assert.ok(worker.calls.slice(-2).some(([operation])=>operation==='audio.config.get'));
+  assert.equal(view.state.revision,4);assert.equal(view.required.hidden,true);assert.equal(view.card.hidden,true);assert.match(view.feedback.textContent,/^Applied\. Playback is stopped/);
+  assert.equal(view.inputs.tweeter_highpass_hz.value,2500);
+});
+test('all four layouts can be applied from the form',async()=>{
+  for(const [layout,values,expected] of [
+    ['stereo',{left:'1',right:'2'},{...stereo,left:1,right:2}],
+    ['powered-sub-2.1',{left:'1',right:'2',sub:'3'},{...stereo,layout:'powered-sub-2.1',left:1,right:2,sub:3}],
+    ['2.2',{left:'1',right:'2',sub:'3',sub_2:'4',sub_feed:'stereo'},{schema:2,layout:'2.2',outputs:{main_left:1,main_right:2,sub_1:3,sub_2:4},headroom_db:-6,crossover_hz:80,sub_feed:'stereo'}],
+    ['bi-amp',{...BIAMP_OUTPUTS,tweeter_highpass_hz:'3000',crossover_type:'BW4'},{schema:2,layout:'bi-amp',outputs:{high_left:1,high_right:2,low_left:3,low_right:4},headroom_db:-6,crossover:{tweeter_highpass_hz:3000,type:'BW4'}}]]){
+    const {view,worker,choose,type}=await panel(reported(stereo));choose(layout);type(values);await view.applyNow.onclick();
+    assert.deepEqual(worker.state.configuration,expected,layout);assert.equal(view.inputs.layout.value,layout);
+  }
+});
+test('a refused step stops the sequence and shows the worker reason',async()=>{
+  const refused=reason=>new ApiError({code:'audio_operation_rejected',message:'Audio operation rejected',reason},409);
+  const {view,sent,type}=await panel(placeholder(),{fail:{'audio.config.validate':refused('outputs_differ_from_policy')}});
+  type({...BIAMP_OUTPUTS,tweeter_highpass_hz:'2500'});await view.applyNow.onclick();
+  assert.deepEqual(sent().map(([operation])=>operation),['audio.config.propose','audio.config.validate']);assert.match(view.feedback.textContent,/outputs differ from the root-owned device policy/);
+  assert.equal(view.inputs.tweeter_highpass_hz.value,'2500');
+});
+test('a form older than the accepted configuration is not applied over it',async()=>{
+  const {view,worker,sent,type}=await panel(placeholder());type({...BIAMP_OUTPUTS,tweeter_highpass_hz:'2500'});
+  worker.state={...worker.state,revision:9};await view.applyNow.onclick();
+  assert.deepEqual(sent().map(([operation])=>operation),['audio.config.propose']);assert.match(view.formError.textContent,/changed after this form was read[^]*Nothing was applied/);
+});
+test('Apply now follows the worker policy; the approval path stays without it',async()=>{
+  for(const extra of [{tuning_policy_status:'present'},{trial:{proposal_id:PROPOSAL,seconds_remaining:60}},{binding:{kind:'file',wiring:'virtual'},tuning_policy_status:'not_applicable'}]){
+    const {view,submit,sent,type}=await panel(reported(stereo,extra));assert.equal(view.applyNow.hidden,true,JSON.stringify(extra));
+    type({headroom_db:'-9'});await submit();assert.deepEqual(sent(),[['audio.config.propose',{configuration:{...stereo,headroom_db:-9}}]]);
+    assert.equal(view.card.hidden,false);assert.equal(view.apply.hidden,view.state.binding.kind!=='file');
+  }
+});
+test('the device policy locks the layout and prefills outputs, never the corner',async()=>{
+  const {view,shown}=await panel(placeholder());
+  assert.equal(view.inputs.layout.value,'bi-amp');assert.ok(shown().includes('tweeter_highpass_hz'));
+  assert.deepEqual(view.inputs.layout.children.map(option=>[option.value,option.disabled,option.title]),['stereo','powered-sub-2.1','2.2'].map(value=>[value,true,'the device policy declares bi-amp']).concat([['bi-amp',false,'']]));
+  assert.match(view.layoutReason.textContent,/the device policy declares bi-amp/);
+  const filled=current=>[...LAYOUT_ROLES['bi-amp'],'tweeter_highpass_hz'].map(key=>current.inputs[key].value);
+  assert.deepEqual(filled(view),['','',3,4,'']);
+  assert.deepEqual(filled((await panel(placeholder(),{status:{policy_outputs:[1,2,3,4]}})).view),[1,2,3,4,'']);
+  // A failed, short or malformed status read costs only the convenience.
+  for(const options of [{fail:{'audio.status':new Error('unsupported')}},{status:null},{status:{policy_outputs:[1,2]}},{status:{policy_outputs:'1234'}}]){
+    const {view:other}=await panel(placeholder(),options);assert.deepEqual(filled(other),['','',3,4,'']);assert.match(other.feedback.textContent,/readback current/);
+  }
+});
+test('an active role-based configuration fills the form and keeps what the form does not show',async()=>{
+  const active={...buildRoleConfiguration({...biamp,woofer_lowpass_hz:'2000',crossover_type:'BW4'}),correction:{low_left:[cut]}};
+  const first=await panel(reported(active,{policy_layout:'bi-amp'}));
+  assert.deepEqual(['high_left','low_right','tweeter_highpass_hz','woofer_lowpass_hz','crossover_type'].map(key=>first.view.inputs[key].value),[1,4,2500,2000,'BW4']);
+  first.type({headroom_db:'-9'});await first.view.applyNow.onclick();assert.deepEqual(first.worker.state.configuration,{...active,headroom_db:-9});
+  // 2.1 saved in role form by an agent stays in role form.
+  const sub={schema:2,layout:'2.1',outputs:{main_left:3,main_right:4,sub_1:5},headroom_db:-6,crossover_hz:80,sub_feed:'mono',correction:{main_left:[cut]}},second=await panel(reported(sub));
+  assert.equal(second.view.inputs.layout.value,'powered-sub-2.1');assert.equal(second.view.inputs.sub.value,5);
+  second.type({headroom_db:'-9'});await second.view.applyNow.onclick();assert.deepEqual(second.worker.state.configuration,{...sub,headroom_db:-9});
+});
+test('the poll updates the banner and never overwrites typed values',async()=>{
+  const {view,worker,type,poll}=await panel(placeholder()),typed={...BIAMP_OUTPUTS,tweeter_highpass_hz:'2750',headroom_db:'-12'};type(typed);
+  worker.state=reported(buildRoleConfiguration(biamp),{revision:4,policy_layout:'bi-amp',trial:{proposal_id:PROPOSAL,seconds_remaining:60}});
+  const before=worker.calls.length;await poll();assert.deepEqual(worker.calls.slice(before).map(([operation])=>operation),['audio.config.get']);
+  for(const [key,value] of Object.entries(typed))assert.equal(view.inputs[key].value,value,key);
+  assert.equal(view.inputs.layout.value,'bi-amp');assert.equal(view.required.hidden,true);assert.equal(view.applyNow.hidden,true);
+});
+test('a viewer session sees the banner but no form',async()=>{
+  const {view}=await panel(placeholder());
+  // style.css hides every [data-operator] element in a viewer session; browser.test.js proves it in a browser.
+  assert.match(source('../style.css'),/body\[data-access="viewer"\] \[data-operator\][^{]*\{display:none!important\}/);
+  for(const el of [view.form,view.card,view.rollback,view.applyNow])assert.equal(el.attributes['data-operator'],'');
+  assert.ok(view.form.all().includes(view.applyNow));assert.equal(view.required.attributes['data-operator'],undefined);
 });

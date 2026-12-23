@@ -232,24 +232,76 @@ export class TuningPanel {
     this.setDisabled(this.disabled);
   }
 }
+// One form field per configuration value. Roles the two older layouts also have keep their older field names.
+const ROLE_FIELDS={main_left:'left',main_right:'right',sub_1:'sub'};
+const fieldOf=name=>Object.hasOwn(ROLE_FIELDS,name)?ROLE_FIELDS[name]:name;
+const OUTPUT_FIELDS=[['left','Left output',12],['right','Right output',12],['sub','Powered sub output',12],['sub_2','Second powered sub output',32],
+  ['high_left','Left tweeter output',32],['high_right','Right tweeter output',32],['low_left','Left woofer output',32],['low_right','Right woofer output',32]];
+const FIELDS=[['layout','Layout'],...OUTPUT_FIELDS.map(([key,title,max])=>[key,title,{min:1,max,step:1}]),
+  ['crossover_hz','Crossover (Hz)',{min:40,max:160,step:1}],
+  ['sub_feed','Sub feed',[['','Default (mono)'],['mono','Mono: both subs play left + right'],['stereo','Stereo: each sub plays its own side']]],
+  ['tweeter_highpass_hz','Tweeter high-pass (Hz), required',{min:BIAMP_LIMITS.tweeter_highpass_hz[0],max:BIAMP_LIMITS.tweeter_highpass_hz[1],step:1}],
+  ['woofer_lowpass_hz','Woofer low-pass (Hz), optional',{min:BIAMP_LIMITS.woofer_lowpass_hz[0],max:BIAMP_LIMITS.woofer_lowpass_hz[1],step:1}],
+  ['crossover_type','Crossover type',[['','Default (LR4)'],...CROSSOVER_TYPES.map(type=>[type,type])]],
+  ['headroom_db','Headroom (dB)',{min:-60,max:-6,step:.5}]];
+const BIAMP_FIELDS=['tweeter_highpass_hz','woofer_lowpass_hz','crossover_type'];
+// Form values of an audio.config.get result. `outputs` is the device policy's output list from
+// audio.status, in role order; null when the worker does not report it. A value nobody declared
+// stays empty: above all the tweeter corner, which only an applied bi-amp configuration can fill.
+export function formValues(state,outputs=null){
+  const current=state.configuration,layout=canonicalLayout(current.layout),declared=state.policy_layout??null,wanted=declared??layout;
+  const values=Object.fromEntries(FIELDS.map(([key])=>[key,'']));
+  values.layout=LAYOUT_OPTIONS.find(([value])=>canonicalLayout(value)===wanted)?.[0]??'';
+  for(const key of ['headroom_db','crossover_hz','sub_feed'])values[key]=current[key]??'';
+  const roles=LAYOUT_ROLES[wanted]??[];
+  if(declared!==null&&layout!==wanted&&Array.isArray(outputs)&&outputs.length===roles.length&&outputs.every(Number.isInteger))roles.forEach((role,index)=>{values[fieldOf(role)]=outputs[index];});
+  else if(current.outputs){if(layout===wanted)for(const role of roles)values[fieldOf(role)]=current.outputs[role]??'';}
+  // The placeholder of a bi-amp policy is stereo on the woofer pair. Its outputs are never the tweeters.
+  else if(wanted==='bi-amp'){values.low_left=current.left??'';values.low_right=current.right??'';}
+  else for(const key of ['left','right','sub'])values[key]=current[key]??'';
+  if(layout==='bi-amp'&&wanted==='bi-amp'){
+    values.tweeter_highpass_hz=current.crossover?.tweeter_highpass_hz??'';values.woofer_lowpass_hz=current.crossover?.woofer_lowpass_hz??'';values.crossover_type=current.crossover?.type??'';
+  }
+  return values;
+}
+export const CONFIGURATION_REQUIRED='Play is refused until a configuration for this layout is applied.';
 export class AudioConfigPanel {
   constructor(api,{host,onState=()=>{}}) {
-    this.api=api;this.onState=onState;this.authenticated=false;this.pending=false;this.proposal=null;this.state=null;
+    this.api=api;this.onState=onState;this.authenticated=false;this.pending=false;this.proposal=null;this.state=null;this.observed=null;
     host.className='card audio-config-panel';host.id='audio-configuration';
-    host.append(node('h2','Speaker layout and crossover'),node('p','See what the next Play uses and propose a change. On a real audio interface a person must approve the exact proposal on the audio host first; see Tuning below.'));
+    host.append(node('h2','Speaker layout and crossover'),node('p','See what the next Play uses and change it. Where the audio host’s policy turns direct apply off, a person must approve the exact proposal on the host first; see Tuning below.'));
+    this.required=node('p',CONFIGURATION_REQUIRED);this.required.id='audio-config-required';this.required.className='audio-config-notice';this.required.hidden=true;
     this.feedback=node('p','Unlock to inspect configuration.');this.feedback.setAttribute('role','status');
     this.readback=node('div');this.readback.className='metadata';
     this.form=node('form');this.form.className='audio-config-fields';
-    this.inputs={};
-    for(const [key,title] of [['layout','Layout'],['left','Left output'],['right','Right output'],['sub','Powered sub output'],['crossover_hz','Crossover (Hz)'],['headroom_db','Headroom (dB)']]) {
-      const label=node('label',title),input=node(key==='layout'?'select':'input');input.name=key;
-      if(key==='layout'){for(const [value,text] of [['stereo','Stereo fullrange'],['powered-sub-2.1','Stereo + powered sub (2.1)']]){const option=node('option',text);option.value=value;input.append(option);}}
-      else {input.type='number';input.step=key==='headroom_db'?'0.5':'1';input.min=key==='headroom_db'?-60:key==='crossover_hz'?40:1;input.max=key==='headroom_db'?-6:key==='crossover_hz'?160:12;}
-      input.id='audio-config-'+key;label.htmlFor=input.id;label.append(input);this.form.append(label);this.inputs[key]=input;
+    // Checked in configuration() instead, so a missing value gets the same words from both buttons.
+    this.form.noValidate=true;
+    this.inputs={};this.labels={};
+    for(const [key,title,kind] of FIELDS){
+      const label=node('label',title),select=key==='layout'||Array.isArray(kind),input=node(select?'select':'input');input.name=key;
+      if(select)for(const [value,text] of key==='layout'?LAYOUT_OPTIONS:kind){const option=node('option',text);option.value=value;input.append(option);}
+      else {input.type='number';for(const limit of ['min','max','step'])input[limit]=kind[limit];}
+      input.id='audio-config-'+key;label.htmlFor=input.id;label.append(input);this.form.append(label);this.inputs[key]=input;this.labels[key]=label;
     }
-    this.inputs.layout.onchange=()=>{this.inputs.sub.disabled=this.inputs.layout.value==='stereo';};
-    this.propose=node('button','Create exact proposal');this.propose.type='submit';this.form.append(this.propose);
-    this.form.onsubmit=e=>{e.preventDefault();this.run(async()=>{const configuration=buildConfiguration(Object.fromEntries(Object.entries(this.inputs).map(([key,input])=>[key,input.value])),this.state?.configuration);this.proposal=await api.operation('audio.config.propose',{configuration});this.showProposal();});};
+    for(const key of ['tweeter_highpass_hz','headroom_db',...OUTPUT_FIELDS.map(([key])=>key)])this.inputs[key].required=true;
+    this.layoutReason=node('p');this.layoutReason.className='hint audio-config-wide';this.layoutReason.hidden=true;
+    this.warning=node('p');this.warning.id='audio-config-biamp-warning';this.warning.className='audio-config-notice audio-config-wide';
+    for(const key of ['high_left','high_right','tweeter_highpass_hz'])this.inputs[key].setAttribute('aria-describedby',this.warning.id);
+    this.formError=node('p');this.formError.id='audio-config-error';this.formError.className='audio-config-notice audio-config-wide';this.formError.hidden=true;
+    this.inputs.layout.onchange=()=>this.controls();
+    this.propose=node('button','Create exact proposal');this.propose.type='submit';
+    this.applyNow=node('button','Apply now');this.applyNow.type='button';this.applyNow.id='audio-config-apply-now';this.applyNow.className='primary';operatorOnly(this.applyNow);
+    this.form.append(this.layoutReason,this.warning,this.formError,this.propose,this.applyNow);
+    this.form.onsubmit=e=>{e.preventDefault();return this.submit(async configuration=>{this.proposal=await api.operation('audio.config.propose',{configuration});this.showProposal();});};
+    this.applyNow.onclick=()=>this.submit(async configuration=>{
+      const proposal=this.proposal=await api.operation('audio.config.propose',{configuration});this.showProposal();
+      // The worker accepts a proposal against its newest revision. This form was filled from an older
+      // one, so applying it would silently undo a change made elsewhere in the meantime.
+      if(proposal.base_revision!==this.state.revision)throw new ConfigurationInputError('stale_form','layout','The configuration changed after this form was read. Press Read configuration, then enter your change again.');
+      await api.operation('audio.config.validate',{proposal_id:proposal.proposal_id});proposal.validated=true;this.showProposal();
+      await api.operation('audio.config.apply_direct',{proposal_id:proposal.proposal_id});
+      this.proposal=null;await this.refresh();return 'Applied. Playback is stopped; press Play to use the new configuration.';
+    });
     this.card=node('section');this.card.className='audio-config-proposal';this.card.hidden=true;
     this.diff=node('dl');this.identity=node('p');this.identity.className='hint';this.validation=node('p');
     this.validate=node('button','Validate exact proposal');this.apply=node('button','Accept for next Play');
@@ -262,22 +314,80 @@ export class AudioConfigPanel {
     // One-second tick for the trial countdown; a quiet reread every fifth tick so proposals made by an
     // agent and the worker's own revert show up without a click. The poll never touches the form.
     this.ticks=0;setInterval(()=>{const expired=this.tuning.tick();if(expired||++this.ticks%5===0)this.poll();},1000);
-    host.append(this.feedback,this.reload,this.readback,this.form,node('p',limitsText()),this.card,this.rollback,this.tuning.el,node('p','Accepting a FILE graph never starts playback. Applying a change on hardware stops playback; keep the amplifier low for the next Play.'));
+    host.append(this.required,this.feedback,this.reload,this.readback,this.form,node('p',limitsText()),this.card,this.rollback,this.tuning.el,node('p','Accepting a FILE graph never starts playback. Applying a change on hardware stops playback; keep the amplifier low for the next Play.'));
     operatorOnly(this.form,this.card,this.rollback);
     this.controls();
   }
-  setAuthenticated(value){const changed=value!==this.authenticated;this.authenticated=value;if(!value){this.state=null;this.onState(null);this.proposal=null;this.readback.replaceChildren();this.card.hidden=true;this.tuning.setState(null);}this.controls();if(changed&&value)this.run(()=>this.refresh());}
-  async run(action){if(this.pending||!this.authenticated)return;this.pending=true;this.controls();try{await action();this.feedback.textContent='Configuration readback current. No playback started.';}catch(error){this.feedback.textContent=refusalText(error)+' No configuration success is inferred. Reload if the proposal is stale.';}finally{this.pending=false;this.controls();}}
+  setAuthenticated(value){const changed=value!==this.authenticated;this.authenticated=value;if(!value){this.state=null;this.observed=null;this.onState(null);this.proposal=null;this.readback.replaceChildren();this.card.hidden=true;this.tuning.setState(null);}this.controls();if(changed&&value)this.run(()=>this.refresh());}
+  // True when the form submits role-based ("schema": 2) configurations. The two older layouts keep
+  // their older form unless the accepted configuration is already role-based.
+  usesRoles(){return !Object.hasOwn(LAYOUT_ALIASES,this.inputs.layout.value)||!!this.state?.configuration?.outputs;}
+  configuration(){
+    const values=Object.fromEntries(Object.entries(this.inputs).map(([key,input])=>[key,input.value])),current=this.state?.configuration;
+    if(!this.usesRoles())return buildConfiguration(values,current);
+    const layout=canonicalLayout(values.layout),outputs=Object.fromEntries((LAYOUT_ROLES[layout]??[]).map(role=>[role,values[fieldOf(role)]]));
+    // Only 2.2 offers a sub feed; an accepted 2.1 one is kept.
+    const sub_feed=layout==='2.2'?values.sub_feed:canonicalLayout(current?.layout)===layout?current.sub_feed:'';
+    return buildRoleConfiguration({...values,outputs,sub_feed},current,this.state?.protection);
+  }
+  // Checks the form before anything is sent. action(configuration) then runs under the busy lock.
+  submit(action){
+    if(this.pending||!this.authenticated)return;
+    if(!this.state){this.feedback.textContent='The current configuration is unknown. Press Read configuration first.';return;}
+    this.formError.hidden=true;
+    if(!this.usesRoles()&&this.form.reportValidity?.()===false)return;
+    let configuration;
+    try{configuration=this.configuration();}catch(error){this.refuse(error);return;}
+    return this.run(()=>action(configuration));
+  }
+  refuse(error){
+    this.feedback.textContent=this.formError.textContent=refusalText(error)+' Nothing was applied.';this.formError.hidden=false;
+    this.inputs[fieldOf(error.field)]?.focus?.();
+  }
+  // action may return the message to show on success.
+  async run(action){
+    if(this.pending||!this.authenticated)return;
+    this.pending=true;this.controls();let refused=null;
+    try{const message=await action();this.feedback.textContent=message||'Configuration readback current. No playback started.';}
+    catch(error){if(error instanceof ConfigurationInputError)refused=error;else this.feedback.textContent=refusalText(error)+' No configuration success is inferred. Reload if the proposal is stale.';}
+    finally{this.pending=false;this.controls();}
+    if(refused)this.refuse(refused);
+  }
   async poll(){
     if(!this.authenticated||this.pending||this.polling||globalThis.document?.hidden)return;
     this.polling=true;
-    try{const state=await this.api.operation('audio.config.get');if(this.authenticated)this.onState(state);if(this.authenticated&&!this.pending)this.tuning.setState(state);}
+    try{const state=await this.api.operation('audio.config.get');if(this.authenticated)this.onState(state);if(this.authenticated&&!this.pending){this.tuning.setState(state);this.observed=state;this.controls();}}
     catch{if(this.authenticated)this.onState(null);/* the next explicit read reports the failure; a quiet poll claims nothing */}
     finally{this.polling=false;}
   }
-  async refresh(){this.state=await this.api.operation('audio.config.get');const state=this.state;this.onState(state);this.tuning.setState(state);this.readback.replaceChildren();if(state.configuration_readback_available===false){this.proposal=null;this.card.hidden=true;this.readback.append(node('strong','Configuration unknown'),node('p',state.unavailable_reason),node('p',`Observed status only: ${state.observed_status?.device_mode||'unknown'} / ${state.observed_status?.state||'unknown'}. No desired, accepted or loaded graph is assumed.`));for(const input of Object.values(this.inputs))input.value='';this.controls();return;}for(const [label,value] of [['Binding',`${state.binding.kind} · ${state.binding.wiring}`],['Accepted revision',state.revision],['Desired / accepted for next Play',JSON.stringify(state.accepted_for_next_play)],['Loaded',state.loaded?JSON.stringify(state.loaded):'Not running'],['Load evidence',state.load_verification],['Physically verified','No']]){this.readback.append(node('strong',label),node('p',String(value)));}for(const [key,input] of Object.entries(this.inputs))input.value=state.configuration[key]??'';this.inputs.layout.onchange();this.showProposal();}
+  // The device policy's outputs only save typing. Without them (older worker, failed read) the form still works.
+  async policyOutputs(){try{return (await this.api.operation('audio.status'))?.policy_outputs??null;}catch{return null;}}
+  async refresh(){
+    const [state,outputs]=await Promise.all([this.api.operation('audio.config.get'),this.policyOutputs()]);
+    this.state=this.observed=state;this.formError.hidden=true;this.onState(state);this.tuning.setState(state);this.readback.replaceChildren();
+    if(state.configuration_readback_available===false){this.proposal=null;this.card.hidden=true;this.readback.append(node('strong','Configuration unknown'),node('p',state.unavailable_reason),node('p',`Observed status only: ${state.observed_status?.device_mode||'unknown'} / ${state.observed_status?.state||'unknown'}. No desired, accepted or loaded graph is assumed.`));for(const input of Object.values(this.inputs))input.value='';this.controls();return;}
+    for(const [label,value] of [['Binding',`${state.binding.kind} · ${state.binding.wiring}`],['Accepted revision',state.revision],['Desired / accepted for next Play',JSON.stringify(state.accepted_for_next_play)],['Loaded',state.loaded?JSON.stringify(state.loaded):'Not running'],['Load evidence',state.load_verification],['Physically verified','No']]){this.readback.append(node('strong',label),node('p',String(value)));}
+    const choices=layoutChoices(state),reason=choices.find(choice=>choice.disabled)?.reason;
+    [...this.inputs.layout.children].forEach((option,index)=>{option.disabled=choices[index].disabled;option.title=choices[index].reason||'';});
+    this.layoutReason.textContent=reason?`Other layouts are unavailable: ${reason}.`:'';this.layoutReason.hidden=!reason;
+    const floor=tweeterFloor(state.protection);this.inputs.tweeter_highpass_hz.min=floor;
+    this.warning.textContent=`Check the wiring before you apply: a wrong tweeter output can destroy a tweeter. The tweeter high-pass has no default. Enter the corner your tweeter is rated for, ${floor} Hz or higher.`;
+    for(const [key,value] of Object.entries(formValues(state,outputs)))this.inputs[key].value=value;
+    this.controls();this.showProposal();
+  }
+  // Fields the chosen layout does not use are removed, and disabled so they take no part in the form.
+  fields(){
+    const layout=canonicalLayout(this.inputs.layout.value),shown=new Set(['layout','headroom_db',...(LAYOUT_ROLES[layout]??[]).map(fieldOf)]);
+    if(layout==='bi-amp')BIAMP_FIELDS.forEach(key=>shown.add(key));
+    // The older stereo form still carries a crossover value.
+    else if(layout!=='2.0'||!this.usesRoles())shown.add('crossover_hz');
+    if(layout==='2.2')shown.add('sub_feed');
+    return shown;
+  }
   showProposal(){this.card.hidden=!this.proposal;if(!this.proposal)return;const p=this.proposal;this.identity.textContent=`Proposal ${p.proposal_id} · base revision ${p.base_revision}`;this.diff.replaceChildren();for(const [key,value] of Object.entries(p.diff)){this.diff.append(node('dt',key.replaceAll('_',' ')),node('dd',`${formatValue(value.before)} → ${formatValue(value.after)}`));}this.validation.textContent=`Validated: ${p.validated?'yes (Camilla software only)':'no'} · Authority: ${p.approval_requirement}`;this.controls();}
-  controls(){const disabled=!this.authenticated||this.pending,configurationDisabled=disabled||this.state?.configuration_readback_available===false;for(const control of this.form.elements)control.disabled=configurationDisabled;this.inputs.sub.disabled=configurationDisabled||this.inputs.layout.value==='stereo';this.reload.disabled=disabled;this.validate.disabled=configurationDisabled||!this.proposal;this.apply.disabled=configurationDisabled||!this.proposal?.validated||this.state?.binding.kind!=='file';this.rollback.disabled=configurationDisabled||!this.state?.previous;this.tuning?.setDisabled(disabled);
+  controls(){const disabled=!this.authenticated||this.pending,configurationDisabled=disabled||this.state?.configuration_readback_available===false;for(const control of this.form.elements)control.disabled=configurationDisabled;const shown=this.fields();for(const [key,input] of Object.entries(this.inputs)){this.labels[key].hidden=!shown.has(key);input.disabled=configurationDisabled||!shown.has(key);}this.warning.hidden=!shown.has('tweeter_highpass_hz');
+    this.required.hidden=this.observed?.configuration_required!==true;this.applyNow.hidden=!this.state||!directApplyAvailable(this.observed);
+    this.reload.disabled=disabled;this.validate.disabled=configurationDisabled||!this.proposal;this.apply.disabled=configurationDisabled||!this.proposal?.validated||this.state?.binding.kind!=='file';this.rollback.disabled=configurationDisabled||!this.state?.previous;this.tuning?.setDisabled(disabled);
     // Controls this binding can never use are removed, not greyed out.
     this.form.hidden=this.state?.configuration_readback_available===false;this.apply.hidden=!!this.state&&this.state.binding.kind!=='file';this.rollback.hidden=!!this.state&&!this.state.previous;}
 }
