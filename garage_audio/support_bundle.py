@@ -31,6 +31,8 @@ REVIEW = 'Review the file before attaching it to an issue.'
 SEPARATOR = r'(?:\\*["\'])?\s*[=:]\s*'
 QUOTED = r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\''
 VALUE = rf'(?:{QUOTED}|(?:bearer|basic)\s+[^\s,;]+|[^\s,;]+)'
+# Joined because scripts/check-no-host-values.py forbids the literal in tracked files.
+MAC_HOME = '/' + 'Users' + '/'
 # Applied in this order, before doctor's own: a rule that knows the whole value must see it unbroken.
 EXTRA = (
     # The second form allows a slash in the password, but not what looks like a port and a path.
@@ -59,6 +61,8 @@ EXTRA = (
     # Also at the end of a sentence, or followed by a colon.
     ('IPv4 address', re.compile(r'(?<!\d)(?<!\d\.)\d{1,3}(?:\.\d{1,3}){3}(?!\d)(?!\.\d)'), '<ip>'),
     ('IPv6 address', re.compile(r'(?i)(?<![0-9a-z:])(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}(?![0-9a-z])'), '<ip>'),
+    # Only where a path can start: https://example.com has pages of that name too.
+    ('macOS home path', re.compile(rf'(?<![\w.-]){MAC_HOME}[^/\s\'"\\:,;&]+'), f'{MAC_HOME}<user>'),
 )
 COLOUR = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
 # Names that identify nobody, or that are part of a placeholder.

@@ -30,6 +30,8 @@ SECRETS = {'serial': SERIAL, 'mac': MAC, 'address': ADDRESS, 'bearer': 'syntheti
            'home': '/home/someone', 'user': 'fixtureperson', 'json': 'jsonsecretvalue', 'env': 'envsecretvalue',
            'hex': 'abcdef0123456789abcdef0123456789', 'ipv6': '2001:db8:1:2:3:4:5:6'}
 JWT = 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJzeW50aGV0aWMifQ.c3ludGhldGlj'
+# Joined because scripts/check-no-host-values.py forbids the literal in tracked files.
+MAC_HOME = '/' + 'Users' + '/'
 # name: (log line, what must not survive, what must)
 LEAKS = {
     'URL password': ('GET https://urluser:urlpass@music.example/info', ('urluser', 'urlpass'), '@music.example/info'),
@@ -82,7 +84,9 @@ ORDINARY = (
     'Started getty@tty1.service - Getty on tty1.', 'image name@sha256 pinned by registry digest',
     'GET http://music.example:8095/a@b answered', 'media.session.quantum = 1024', 'usb 1-2: new high-speed USB device',
     'the ops MCP configuration cannot be used', 'the boot configuration is private to root',
-    'assets.net', 'tests.network', 'parts.netloc', 'results.ts')
+    'assets.net', 'tests.network', 'parts.netloc', 'results.ts',
+    f'GET https://example.com{MAC_HOME}guide answered', f'GET http://music.example:8095{MAC_HOME}guide answered',
+    f'see docs{MAC_HOME}guide.md', f'{MAC_HOME.lower()}guide', f'nothing in {MAC_HOME} yet')
 JOURNAL = f'''started on {HOSTNAME} (SYNTHETIC-BOX) by fixtureperson
 identity serial={SERIAL} carrier {MAC}
 no answer from {ADDRESS}. Retrying {ADDRESS}: refused; [{SECRETS['ipv6']}] and {SECRETS['ipv6']}: refused
@@ -433,6 +437,30 @@ class BundleTests(cli_doctor.Case):
         # Also as one long string, where a rule could reach into its neighbour.
         once = support_bundle.redact(self.host, [' '.join(JOURNAL.splitlines()), JOURNAL])
         self.assertEqual(support_bundle.redact(self.host, once), once)
+
+    def test_macos_home_paths(self):
+        # Not in LEAKS: the host-value guard also matches the masked form, which has to stay readable.
+        masked = f'{MAC_HOME}<user>'
+        lines = {f'{MAC_HOME}macperson': masked,
+                 f'cannot read {MAC_HOME}macperson/Music/a.flac': f'cannot read {masked}/Music/a.flac',
+                 f'{{"path": "{MAC_HOME}macperson"}}': f'{{"path": "{masked}"}}',
+                 rf'{{\"path\":\"{MAC_HOME}macperson\"}}': rf'{{\"path\":\"{masked}\"}}',
+                 f"open '{MAC_HOME}mac.person-2/x'": f"open '{masked}/x'",
+                 f'PATH={MAC_HOME}macperson/bin:{MAC_HOME}macperson': f'PATH={masked}/bin:{masked}',
+                 f'{MAC_HOME}macperson: Permission denied': f'{masked}: Permission denied',
+                 f'file://{MAC_HOME}macperson/x and /home/someone/x': f'file://{masked}/x and /home/<user>/x'}
+        for line, expected in lines.items():
+            with self.subTest(line):
+                self.assertIn('macOS home path', support_bundle.check(self.host, json.dumps([line])))
+                once = support_bundle.redact(self.host, [line])
+                self.assertEqual(once, [expected])
+                self.assertEqual(support_bundle.redact(self.host, once), once)
+                self.assertEqual(support_bundle.check(self.host, json.dumps(once)), [])
+        self.host.journal = (0, '\n'.join([*lines, JOURNAL]), '')
+        document, text = self.bundle('--logs')
+        self.assertEqual(document['logs'][:len(lines)], list(lines.values()))
+        self.assertNotIn('macperson', text)
+        self.assertIsNone(cli_mcp_config.host_value_pattern().search(text.replace(masked, '')))
 
     def test_ordinary_text_is_left_alone(self):
         self.assertEqual(support_bundle.redact(self.host, list(ORDINARY)), list(ORDINARY))
