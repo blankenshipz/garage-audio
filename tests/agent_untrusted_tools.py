@@ -59,6 +59,9 @@ PLAIN = {
     'setup_configure': 'the names given in this call and fixed codes',
     'spotify_setup_status': 'reviewed codes, flags and fixed notices; no free text of the provider is passed on',
     'activity_list': 'tool names, codes, numbers and flags, each checked; text is never recorded',
+    'diagnostics_analyze': 'fixed summaries and evidence, codes, numbers and flags; the error payload of a failed '
+                           'reading is repeated in unavailable_readings (codes and fixed messages)',
+    'diagnostics_remediate': 'compact before/after diagnoses, fixed reasons and the results of the allowlisted safe fixes',
 }
 
 
