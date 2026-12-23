@@ -3,13 +3,14 @@
 Every subcommand is read-only except `init`, which writes candidates into one directory,
 `backup` and `support-bundle`, which write one new file and read the rest (`backup verify`
 writes nothing), `restore`, which writes only inside a directory it creates, `tune`, which
-keeps its session and profiles in the state directory (`tune status` writes nothing), and
+keeps its session and profiles in the state directory (`tune status` writes nothing),
 `bundle`: `bundle export` writes one new file, `bundle import` and `bundle rollback` change stored
-records in the state directory after a backup (`bundle validate` and `bundle diff` write nothing).
+records in the state directory after a backup (`bundle validate` and `bundle diff` write nothing), and
+`routing`, whose `add`, `remove`, `enable` and `disable` change the rule file in the state directory.
 Exit status: 0 on success, 1 when `doctor` finds a failed check, `init` refuses to replace a
 file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds something it could
-not redact, `status-page` cannot listen on its address, `tune` refuses a step or `bundle` refuses
-a bundle, a file or a state directory, 2 on a usage error or an invalid value, 130 when interrupted.
+not redact, `status-page` cannot listen on its address, `tune` refuses a step, `bundle` refuses
+a bundle, a file or a state directory or `routing` refuses a rule, a value or a file, 2 on a usage error or an invalid value, 130 when interrupted.
 """
 import argparse
 import importlib.metadata  # noqa: F401 - callers patch it through this module
@@ -223,6 +224,36 @@ def run_bundle(args, host):
     return 0 if report['ok'] else 2 if codes == ['invalid_arguments'] else 1
 
 
+# Options of `routing add` that describe a rule: argument name and field of source_routing.
+ROUTING_FIELDS = {'id': 'id', 'name': 'name', 'source': 'source', 'priority': 'priority', 'enabled': 'enabled',
+                  'window_start': 'start_hhmm', 'window_end': 'end_hhmm', 'days': 'days', 'scene': 'scene_id',
+                  'max_volume': 'max_volume_pct', 'default_volume': 'default_volume_pct',
+                  'max_play_minutes': 'max_play_minutes', 'cut_only_trim_db': 'cut_only_trim_db', 'notes': 'notes'}
+
+
+def _routing_options(args):
+    return {field: getattr(args, name) for name, field in ROUTING_FIELDS.items()}
+
+
+def run_routing(args, host):
+    from . import source_routing as routing
+    action = args.routing_action
+    if action == 'add' and args.file is not None and any(v is not None for v in _routing_options(args).values()):
+        args.usage_error('--file holds the whole rule; it takes no other rule option')
+    state = os.path.abspath(getattr(args, 'state_dir', None) or os.environ.get('GARAGE_DASHBOARD_DATA_DIR') or 'state')
+    try:
+        report = routing.run_action(action, state, args)
+    except (ValueError, LookupError, OSError) as error:
+        payload = routing.error_payload(error)
+        if args.json:
+            print(json.dumps({'ok': False, 'error': payload}, indent=2))
+        else:
+            print(f"garage-audio routing {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
+        return 1
+    print(json.dumps(report, indent=2) if args.json else routing.format_report(action, report))
+    return 0
+
+
 class RefuseToken(argparse.Action):
     """Stops at once: argparse would otherwise repeat the token in its "unrecognized arguments" message."""
 
@@ -397,6 +428,71 @@ def add_bundle(commands):
         action.set_defaults(run=run_bundle)
 
 
+def add_routing(commands):
+    command = commands.add_parser(
+        'routing', help='rules that choose a scene and limits by source and time', allow_abbrev=False,
+        description='Keep rules that say which scene, volume limit, play time and cut suit a source at a time of the '
+                    'week, and show what they lead to. Changes the stored rules only: plays nothing, sets no volume '
+                    'and does not change the sound configuration in use.',
+        epilog='Exit status: 0 on success, 1 if a rule, a value or a file is refused or not found, 2 on a usage error.')
+    actions = command.add_subparsers(dest='routing_command', required=True, metavar='ACTION')
+    for name, text in (('list', 'show the rules in the order in which they are tried; writes nothing'),
+                       ('templates', 'show the built-in templates; writes nothing'),
+                       ('add', 'save a rule, replacing one with the same id'),
+                       ('remove', 'delete a rule'),
+                       ('enable', 'use a rule again'),
+                       ('disable', 'keep a rule but do not use it'),
+                       ('evaluate', 'show which rule applies to a source; writes nothing'),
+                       ('conflicts', 'find rules that tie or can never win; writes nothing'),
+                       ('simulate', 'show the result for several sources and times; writes nothing')):
+        action = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False,
+                                    aliases=['upsert'] if name == 'add' else [])
+        if name != 'templates':
+            action.add_argument('--state-dir', metavar='DIR', help='directory with the rules '
+                                '(default: GARAGE_DASHBOARD_DATA_DIR, otherwise ./state)')
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal')
+        if name == 'add':
+            origin = action.add_mutually_exclusive_group()
+            origin.add_argument('--file', metavar='PATH', help='JSON file with one whole rule')
+            origin.add_argument('--template', metavar='ID', help='start from a built-in template; other options '
+                                'change it')
+            action.add_argument('--id', metavar='ID', help='lower-case letters, digits, "_" and "-"')
+            action.add_argument('--name', metavar='NAME', help='name to show')
+            action.add_argument('--source', metavar='SOURCE', help='spotify, airplay, music_assistant, line_in, '
+                                'optical, bluetooth or any')
+            action.add_argument('--priority', metavar='N', type=int, help='1 to 1000; the lowest wins (default: 100)')
+            action.add_argument('--disabled', dest='enabled', action='store_const', const=False,
+                                help='save the rule without using it')
+            action.add_argument('--window-start', metavar='HH:MM', help='first minute of a daily window')
+            action.add_argument('--window-end', metavar='HH:MM', help='end of the window, not included; before the '
+                                'start means the next day')
+            action.add_argument('--days', metavar='DAYS', help='days on which the window starts, such as fri,sat '
+                                '(default: every day)')
+            action.add_argument('--scene', metavar='ID', help='listening scene')
+            action.add_argument('--max-volume', metavar='PCT', type=int, help='volume limit, 1 to 100')
+            action.add_argument('--default-volume', metavar='PCT', type=int, help='volume to start with, at most the '
+                                'limit')
+            action.add_argument('--max-play-minutes', metavar='MIN', type=int, help='play time, 1 to 240')
+            action.add_argument('--cut-only-trim-db', metavar='DB', type=float, help='level cut, -24 to 0')
+            action.add_argument('--notes', metavar='TEXT', help='short note')
+            action.set_defaults(rule_options=_routing_options)
+        elif name in ('remove', 'enable', 'disable'):
+            action.add_argument('rule_id', metavar='ID', help='id of the rule')
+        elif name == 'evaluate':
+            action.add_argument('--source', metavar='SOURCE', required=True, help='source that plays')
+            action.add_argument('--time', metavar='HH:MM', help='local time (default: now)')
+        elif name == 'simulate':
+            action.add_argument('--sources', metavar='LIST', help='comma-separated sources (default: all)')
+            action.add_argument('--times', metavar='LIST', help='comma-separated times '
+                                '(default: 08:00,13:00,19:00,23:00)')
+        if name in ('evaluate', 'simulate'):
+            action.add_argument('--day', metavar='DAY', help='mon, tue, wed, thu, fri, sat or sun (default: today)')
+            action.add_argument('--no-merge-safety-caps', action='store_true',
+                                help='use only the limits of the winning rule, not the strictest of all that match')
+        # routing_action: with the alias, routing_command is `upsert`.
+        action.set_defaults(run=run_routing, routing_action=name, usage_error=action.error)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -453,6 +549,7 @@ def build_parser():
     add_support_bundle(commands)
     add_tune(commands)
     add_bundle(commands)
+    add_routing(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')
