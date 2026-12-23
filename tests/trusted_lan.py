@@ -3,10 +3,15 @@
 127.0.0.2 stands in for the LAN address: it is a second real local address, so the
 server sees a true socket address and nothing has to be patched or reachable.
 """
-import http.client,json,os,socket,sys,time,threading,unittest
+import http.client,importlib.util,json,os,socket,sys,time,threading,unittest
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+
+# agent_runtime.py installs the stand-in for jsonschema when that package is missing.
+_spec = importlib.util.spec_from_file_location('trusted_lan_agent_fixtures', Path(__file__).with_name('agent_runtime.py'))
+_spec.loader.exec_module(importlib.util.module_from_spec(_spec))
+
 from garage_audio import webserver
 from garage_audio.application import CONTROL_OPERATIONS,SCHEMAS,VIEWER_OPERATIONS
 from garage_audio.speaker_controller import Controller

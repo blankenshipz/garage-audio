@@ -1,5 +1,6 @@
 """Login throttling, session capacity, authorities, HTTPS origins and /healthz over real HTTP."""
 import http.client
+import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -8,6 +9,11 @@ import threading
 import time
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+# agent_runtime.py installs the stand-in for jsonschema when that package is missing.
+_spec = importlib.util.spec_from_file_location('dashboard_sessions_agent_fixtures', Path(__file__).with_name('agent_runtime.py'))
+_spec.loader.exec_module(importlib.util.module_from_spec(_spec))
+
 from garage_audio.webserver import LoginThrottle, Server, validate_authority
 from tests.speaker_browser_fixture import AppFixture
 

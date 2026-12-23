@@ -150,16 +150,13 @@ list of operations that a view-only session may call, and checks that every othe
 refused with `operator_session_required` before it reaches the application.
 `tests/dashboard_sessions.py` covers login throttling, and DNS rebinding: a request whose `Host` is
 not exactly a configured one is refused. It also covers session capacity, HTTPS origins and which
-addresses may be configured. **CI does not run either file today.** They need `jsonschema`, so they
-cannot join the standard-library runner, and adding them to the `python-dependency-tests` job in
-`.github/workflows/ci.yml` is pending. Until then, run them by hand, isolated, in an environment
-with `requirements.lock` installed. In this isolated setup, two listener tests in `trusted_lan.py`
-are skipped because they need a non-loopback address:
+addresses may be configured. Both are in `scripts/run-synthetic-tests`, so CI runs them on every
+push and pull request. CI runs them isolated, with only a loopback interface, so two
+listener tests in `trusted_lan.py` are skipped there because they need a non-loopback address. To run
+both files yourself, with nothing installed:
 
 ```sh
-for t in trusted_lan dashboard_sessions; do
-  unshare -rn sh -c 'ip link set lo up; PYTHONPATH=. exec .venv/bin/python -B "tests/$1.py"' sh "$t"
-done
+python3 scripts/run-synthetic-tests trusted_lan.py dashboard_sessions.py --require-isolation
 ```
 
 ### What an agent can do

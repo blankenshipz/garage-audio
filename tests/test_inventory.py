@@ -10,6 +10,7 @@ Groups:
 
 A new test normally goes into the runner or the CI job and needs no edit here.
 This file only reads the others. It never imports or runs them.
+Only top-level tests/*.py files are inventoried: not tests/fixtures/**, *.cjs or *.sh.
 """
 import ast
 from pathlib import Path
@@ -71,7 +72,6 @@ UNREVIEWED = (
     'connect_clock_ownership.py',
     'connect_native_file.py',
     'connect_private_volume.py',
-    'dashboard_sessions.py',  # synthetic; needs jsonschema, so it belongs in the CI job
     'dashboard_status_latency.py',
     'hardware_capabilities.py',
     'helper_muted_review.py',
@@ -98,11 +98,10 @@ UNREVIEWED = (
     'oauth_flow.py',
     'offline.py',
     'policy_namespace.py',
-    'private_records.py',  # synthetic; needs jsonschema, so it belongs in the CI job
     'producer.py',
     'remote_mcp.py',
     'remote_oauth.py',
-    'room_profiles_domain.py',  # needs jsonschema and PIL, and a macOS-only temporary directory
+    'room_profiles_domain.py',  # synthetic; needs PIL, so it belongs in the CI job
     'run_audio_next.py',
     'runtime_readback.py',
     'safety.py',
@@ -121,11 +120,9 @@ UNREVIEWED = (
     'test_connect_authority.py',
     'test_connect_lease.py',
     'test_connect_runtime.py',
-    'trusted_lan.py',  # synthetic; needs jsonschema, so it belongs in the CI job
-    'webserver_lifecycle.py',  # synthetic; needs jsonschema, so it belongs in the CI job
 )
 # Lower this whenever a file leaves UNREVIEWED. Never raise it: classify the new file instead.
-UNREVIEWED_MAX = 77
+UNREVIEWED_MAX = 73
 
 
 def runner_tuple(name):
@@ -186,7 +183,11 @@ class Inventory(unittest.TestCase):
         self.none(listed - set(self.files), 'listed but missing from tests/')
 
     def test_files_that_name_a_live_variable_are_live(self):
-        """A file that is run automatically may use a name as test data, but may not read the variable."""
+        """A file that is run automatically may use a name as test data, but may not read the variable.
+
+        Best effort; direct reads only. A read through another name (n = 'GARAGE_...'; environ.get(n))
+        or an alias of os.environ is not found, so this does not replace reading the file.
+        """
         names = '|'.join(map(re.escape, self.variables))
         mention = re.compile(rf'\b(?:{names})\b')
         read = re.compile(rf"""(?:(?<![\w.])(?:os\.)?environ(?:\.\w+\(|\[)|\bgetenv\()\s*['"](?:{names})['"]"""

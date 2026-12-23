@@ -227,13 +227,16 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - New `tests/test_inventory.py`, in the standard-library runner: every `tests/*.py` file must be in a
   known group, so a new test cannot be forgotten. Files that nobody has promoted yet are listed as
   `UNREVIEWED`, and that list may only shrink.
-- `tests/measurement_signal.py` now runs in the standard-library runner, and so in CI.
-- `tests/private_records.py` no longer needs a hard-coded macOS temporary directory. It still needs
-  `jsonschema`, so it is not in the runner.
+- Five more files now run in the standard-library runner, and so in CI: `tests/trusted_lan.py`,
+  `tests/dashboard_sessions.py`, `tests/private_records.py`, `tests/webserver_lifecycle.py` and
+  `tests/measurement_signal.py`. The first four use the existing stand-in for `jsonschema` when that
+  package is missing.
+- `tests/private_records.py` and `tests/room_profiles_domain.py` no longer need a hard-coded macOS
+  temporary directory. The second still needs `PIL`, so it is not in the runner.
 - [CONTRIBUTING](CONTRIBUTING.md#where-a-new-test-file-goes) explains where a new test file goes.
   [SECURITY](SECURITY.md#the-dashboard-on-your-lan-is-plain-http) names the tests that guard view-only
-  access, login throttling and DNS rebinding. CI does not run those tests yet, because they need
-  `jsonschema`; run them by hand.
+  access, login throttling and DNS rebinding. CI now runs them, except two listener tests that need
+  a non-loopback address.
 
 ### Added: now playing, transport and source volume on the Listen page
 

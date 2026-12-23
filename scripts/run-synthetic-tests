@@ -61,6 +61,10 @@ TESTS = (
     'ops_mcp_worker.py',
     'test_inventory.py',
     'measurement_signal.py',
+    'trusted_lan.py',
+    'dashboard_sessions.py',
+    'private_records.py',
+    'webserver_lifecycle.py',
     'ops_mcp_measure_metrics.py',  # most of it is skipped without numpy; CI also runs it with numpy
     'cli_doctor.py',
     'cli_init.py',
