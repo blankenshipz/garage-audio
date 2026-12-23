@@ -37,6 +37,9 @@ PROFILE = {'dimensions_m': {'length': 5.0, 'width': 3.7, 'height': 2.6},
            'seating': {'width': 1.8, 'depth': 0.9}}
 
 
+NAN, INF = float('nan'), float('inf')
+
+
 def call(h, tool, **args):
     return tools.call(h.ctx, tool, args)
 
@@ -68,6 +71,144 @@ class RoomProfile(unittest.TestCase):
         with self.assertRaises(OpsError):  # schema: unknown fields are rejected
             call(h, 'room_profile_update', set={'windows': 3})
         self.assertNotIn('speakers', call(h, 'room_profile_get')['profile'])
+
+    def test_remove_reports_paths_that_do_not_exist(self):
+        h = fakes.Harness(self)
+        call(h, 'room_profile_update', set={**PROFILE, 'notes': 'brick walls', 'obstacles': ['workbench']})
+        before = call(h, 'room_profile_get')['profile']
+        for path in ('notes.x', 'obstacles.0', 'speakers.lefft', 'speakers.sub2', 'shape', 'shape.x', 'windows'):
+            with self.subTest(path=path):
+                out = call(h, 'room_profile_update', remove=[path])
+                self.assertEqual(out['not_removed'], [path])
+                after = call(h, 'room_profile_get')['profile']
+                self.assertEqual({**after, 'updated_at': 0}, {**before, 'updated_at': 0})
+        out = call(h, 'room_profile_update', remove=['speakers.lefft', 'speakers.sub', 'notes'])
+        self.assertEqual(out['not_removed'], ['speakers.lefft'])
+        self.assertEqual(set(out['profile']['speakers']), {'left', 'right'})
+        self.assertNotIn('notes', out['profile'])
+        self.assertNotIn('not_removed', call(h, 'room_profile_update', remove=['obstacles']))
+
+    def test_seating_is_bounded(self):
+        h = fakes.Harness(self)
+        for key in ('width', 'depth'):
+            for bad in (0, 0.29, 10.1):
+                with self.subTest(key=key, value=bad):
+                    with self.assertRaises(OpsError) as caught:
+                        room_model.validate_profile({'seating': {key: bad}})
+                    self.assertEqual(caught.exception.code, 'invalid_argument')
+                    with self.assertRaises(OpsError) as caught:
+                        call(h, 'room_profile_update', set={'seating': {key: bad}})
+                    self.assertEqual(caught.exception.code, 'invalid_argument')
+            for good in (0.3, 0.9, 10):
+                with self.subTest(key=key, value=good):
+                    out = call(h, 'room_profile_update', set={'seating': {key: good}})
+                    self.assertEqual(out['profile']['seating'][key], good)
+
+
+class DamagedProfile(unittest.TestCase):
+    # (path of the damaged value, the value, the paths reported)
+    CASES = [((section,), bad, [section])
+             for section in ('dimensions_m', 'speakers', 'listening_positions', 'seating')
+             for bad in ([], [1, 2], 'text', 3, None, True)]
+    CASES += [(path, bad, ['.'.join(path)])
+              for path in (('dimensions_m', 'length'), ('dimensions_m', 'width'), ('dimensions_m', 'height'),
+                           ('speakers', 'sub', 'x'), ('speakers', 'left', 'z'),
+                           ('listening_positions', 'main', 'x'), ('listening_positions', 'main', 'ear_height'),
+                           ('seating', 'width'), ('seating', 'depth'))
+              for bad in ('3.1', NAN, INF, True, None, [], {}, -1, 10 ** 400, 1e308)]
+    CASES += [(path, bad, ['.'.join(path)])
+              for path in (('speakers', 'sub'), ('listening_positions', 'main'))
+              for bad in ([], 'text', 3, None, True)]
+    CASES += [(('dimensions_m', 'length'), 0, ['dimensions_m.length']),
+              (('dimensions_m', 'depth'), 3, ['dimensions_m.depth']),
+              (('speakers', 'lefft'), {'x': 1}, ['speakers.lefft']),
+              (('listening_positions', 'main', 'label'), 4, ['listening_positions.main.label']),
+              (('notes',), ['a'], ['notes']), (('shape',), {}, ['shape']), (('windows',), 3, ['windows']),
+              (('updated_at',), True, ['updated_at']), (('updated_at',), NAN, ['updated_at']),
+              (('obstacles',), 'workbench', ['obstacles']), (('obstacles',), {'0': 'a'}, ['obstacles']),
+              (('obstacles',), ['workbench', 3, None, 'car'], ['obstacles.1', 'obstacles.2'])]
+
+    def store(self, h, text):
+        directory = Path(h.config.state_dir)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = directory / room_model.PROFILE_FILE
+        path.write_text(text if isinstance(text, str) else json.dumps(text))
+        return path
+
+    @staticmethod
+    def damaged(path, bad):
+        profile = json.loads(json.dumps({**PROFILE, 'notes': 'brick', 'obstacles': ['workbench'], 'updated_at': 5.5}))
+        parent = profile
+        for key in path[:-1]:
+            parent = parent[key]
+        parent[path[-1]] = bad
+        return profile
+
+    def test_every_tool_survives_and_update_repairs(self):
+        h = fakes.Harness(self)
+        for path, bad, ignored in self.CASES:
+            with self.subTest(path=path, bad=str(bad)[:20]):
+                self.store(h, self.damaged(path, bad))
+                got = call(h, 'room_profile_get')
+                self.assertEqual(got['ignored'], ignored)
+                json.dumps(got, allow_nan=False)
+                try:
+                    json.dumps(call(h, 'room_modes'), allow_nan=False)
+                    self.assertTrue({'length', 'width', 'height'} <= set(got['profile']['dimensions_m']))
+                except OpsError as error:
+                    self.assertEqual(error.code, 'room_incomplete')
+                call(h, 'room_modes', dimensions_m=PROFILE['dimensions_m'])
+                call(h, 'measure_plan')
+                call(h, 'measure_session_start', positions=4, replace=True)
+                out = call(h, 'room_profile_update', set=PROFILE)
+                self.assertEqual(out['ignored'], ignored)
+                for section, value in PROFILE.items():
+                    self.assertEqual(out['profile'][section], value)
+                after = call(h, 'room_profile_get')
+                self.assertNotIn('ignored', after)
+                self.assertEqual(after['profile'], out['profile'])
+                self.assertNotIn('ignored', call(h, 'room_profile_update', set={'notes': 'ok'}))
+
+    def test_undamaged_fields_are_kept(self):
+        clean, dropped = room_model.sanitize(self.damaged(('speakers', 'sub', 'x'), 'left'))
+        expected = self.damaged(('speakers', 'sub'), {'y': 0.4, 'z': 0.2})
+        self.assertEqual((clean, dropped), (expected, ['speakers.sub.x']))
+
+    def test_an_object_with_nothing_usable_is_missing(self):
+        h = fakes.Harness(self)
+        self.store(h, {'speakers': {'sub': {'x': 'left'}}})
+        got = call(h, 'room_profile_get')
+        self.assertEqual(got['profile'], {})
+        self.assertEqual(got['ignored'], ['speakers.sub.x'])
+        self.assertIn('speakers.sub', got['missing'])
+
+    def test_removing_a_malformed_field_succeeds(self):
+        h = fakes.Harness(self)
+        self.store(h, {'speakers': [1], 'notes': 'brick'})
+        out = call(h, 'room_profile_update', remove=['speakers'])
+        self.assertEqual(out['ignored'], ['speakers'])
+        self.assertNotIn('not_removed', out)
+        self.assertNotIn('ignored', call(h, 'room_profile_get'))
+
+    def test_unreadable_file_still_fails(self):
+        h = fakes.Harness(self)
+        for text in ('{"notes": ', '', '[]', '"text"', '3', 'null'):
+            path = self.store(h, text)
+            for tool, args in (('room_profile_get', {}), ('room_modes', {}), ('measure_plan', {}),
+                               ('measure_session_start', {}), ('room_profile_update', {'set': PROFILE})):
+                with self.subTest(text=text, tool=tool):
+                    with self.assertRaises(OpsError) as caught:
+                        call(h, tool, **args)
+                    self.assertEqual(caught.exception.code, 'unreadable')
+            self.assertEqual(path.read_text(), text)
+
+    def test_every_field_of_the_tool_schema_is_kept(self):
+        def example(schema):
+            if schema['type'] == 'object':
+                return {key: example(item) for key, item in schema['properties'].items()}
+            return {'array': ['a'], 'string': 'a', 'number': 2.0}[schema['type']]
+        profile = example(tools.PROFILE)
+        self.assertEqual(room_model.sanitize(profile), (profile, []))
 
 
 class RoomModes(unittest.TestCase):
@@ -143,6 +284,125 @@ class Plan(unittest.TestCase):
         out = call(h, 'measure_plan', positions=4, radius_m=1.0)
         self.assertEqual(out['radius_m'], 0.3)
         self.assertTrue(out['warnings'])
+
+    def room(self, seat=None, dims=True, **positions):
+        """A harness whose stored profile has the 5 x 3.7 x 2.6 m room and these seats."""
+        h = fakes.Harness(self)
+        if seat:
+            positions['main'] = seat
+        profile = {'listening_positions': positions} if positions else {}
+        if dims:
+            profile['dimensions_m'] = PROFILE['dimensions_m']
+        call(h, 'room_profile_update', set=profile)
+        return h
+
+    def refused(self, h, tool, **args):
+        with self.assertRaises(OpsError) as caught:
+            call(h, tool, **args)
+        self.assertEqual(caught.exception.code, 'invalid_argument')
+        return caught.exception
+
+    def outside(self, out):
+        return [p['id'] for p in out['positions'] if p['outside_room']]
+
+    def test_position_behind_the_back_wall_is_outside(self):
+        out = call(self.room({'x': 1.85, 'y': 4.9}), 'measure_plan')
+        self.assertEqual([p['id'] for p in out['positions']], [f'P{i}' for i in range(len(out['positions']))])
+        self.assertEqual(out['positions'][4]['room_m']['y'], 5.2)
+        for p in out['positions']:
+            self.assertIs(p['outside_room'], p['id'] == 'P4', p['id'])
+        self.assertEqual([w for w in out['warnings'] if w.startswith('P4 ')],
+                         ['P4 would be outside the room (back wall); skip it'])
+        self.assertIn('P1 is within 20 cm of a wall; move it inward or skip it', out['warnings'])
+
+    def test_corner_seat_keeps_every_position(self):
+        out = call(self.room({'x': 0.3, 'y': 4.8}), 'measure_plan', positions=8, radius_m=1.5)
+        self.assertEqual([p['id'] for p in out['positions']], [f'P{i}' for i in range(9)])
+        for p in out['positions'][1:]:  # not moved
+            self.assertAlmostEqual(math.hypot(p['offset_m']['right'], p['offset_m']['forward']), 1.5, places=2)
+        self.assertEqual(self.outside(out), ['P1', 'P4', 'P5', 'P7', 'P8'])
+        self.assertIn('P1 would be outside the room (left wall); skip it', out['warnings'])
+        self.assertIn('P4 would be outside the room (back wall); skip it', out['warnings'])
+        self.assertIn('P7 would be outside the room (left wall and back wall); skip it', out['warnings'])
+        warned = [w.split()[0] for w in out['warnings']]
+        self.assertEqual(len(set(warned)), len(warned))  # one warning per position
+
+    def test_each_wall_is_named(self):
+        for seat, ident, wall in (({'x': 0.25, 'y': 2.5}, 'P1', 'left'), ({'x': 3.45, 'y': 2.5}, 'P2', 'right'),
+                                  ({'x': 1.85, 'y': 0.25}, 'P3', 'front'), ({'x': 1.85, 'y': 4.75}, 'P4', 'back')):
+            with self.subTest(wall=wall):
+                out = call(self.room(seat), 'measure_plan', positions=4, radius_m=0.3)
+                self.assertEqual(self.outside(out), [ident])
+                self.assertEqual(out['warnings'], [f'{ident} would be outside the room ({wall} wall); skip it'])
+
+    def test_position_exactly_on_a_wall_is_not_outside(self):
+        out = call(self.room({'x': 0.3, 'y': 4.7}), 'measure_plan', positions=4, radius_m=0.3)
+        self.assertEqual(self.outside(out), [])
+        self.assertEqual(out['warnings'], [f'{p} is within 20 cm of a wall; move it inward or skip it'
+                                           for p in ('P1', 'P4')])
+
+    def test_unknown_room_or_seat_is_not_judged(self):
+        for h, located in ((self.room({'x': 0.1, 'y': 0.1}, dims=False), True), (self.room(), False)):
+            with self.subTest(located=located):
+                out = call(h, 'measure_plan')
+                self.assertEqual(out['warnings'], [])
+                for p in out['positions']:
+                    self.assertNotIn('outside_room', p)
+                    self.assertEqual('room_m' in p, located)
+
+    def test_main_seat_near_a_wall_is_kept(self):
+        for seat in ({'x': 1.85, 'y': 4.9}, {'x': 1.85, 'y': 5.0}, {'x': 0.0, 'y': 0.0}):
+            with self.subTest(seat=seat):
+                out = call(self.room(seat), 'measure_plan')
+                self.assertIs(out['positions'][0]['outside_room'], False)
+                (warning,) = [w for w in out['warnings'] if w.startswith('P0 ')]
+                self.assertIn("keep it where the listener's head is", warning)
+                self.assertIn('strong bass', warning)
+                self.assertNotIn('skip', warning)
+                self.assertNotIn('outside', warning)
+
+    def test_listening_position_must_be_stored(self):
+        h = self.room({'x': 1.85, 'y': 3.1}, seat2={'x': 1.0, 'y': 3.1})
+        for tool in ('measure_plan', 'room_modes', 'measure_session_start'):
+            with self.subTest(tool=tool):
+                error = self.refused(h, tool, listening_position='seat5')
+                self.assertEqual(error.details['stored_listening_positions'], ['main', 'seat2'])
+                self.assertIn('seat5', error.message)
+                self.assertIn('room_profile_update', error.message)
+        self.assertEqual(call(h, 'measure_plan', listening_position='seat2')['positions'][0]['room_m']['x'], 1.0)
+        self.assertTrue(call(h, 'room_modes', listening_position='seat2')['seat_coupling'])
+        h = self.room()  # no stored seat at all
+        self.assertEqual(self.refused(h, 'measure_plan', listening_position='seat5')
+                         .details['stored_listening_positions'], [])
+        self.assertTrue(call(h, 'measure_plan')['positions'])
+        self.assertEqual(call(h, 'room_modes')['seat_coupling'], [])
+        self.assertEqual(call(h, 'measure_session_start')['phase'], 'await_placement')
+
+    def test_ear_height_must_be_below_the_ceiling(self):
+        low = {'length': 5.0, 'width': 3.7, 'height': 1.9}
+        h = fakes.Harness(self)
+        call(h, 'room_profile_update', set={'dimensions_m': low})
+        for tool in ('measure_plan', 'measure_session_start'):
+            for ear in (1.9, 2.5):
+                with self.subTest(tool=tool, ear=ear):
+                    self.assertIn('ear height', self.refused(h, tool, ear_height_m=ear).message)
+        self.assertEqual(call(h, 'measure_plan', ear_height_m=1.8)['ear_height_m'], 1.8)
+        # Stored at the ceiling: every tool that uses the stored value refuses, an argument overrides it.
+        call(h, 'room_profile_update', set={'listening_positions': {'main': {'x': 1.85, 'y': 3.1, 'ear_height': 1.9}}})
+        for tool in ('measure_plan', 'measure_session_start', 'room_modes'):
+            with self.subTest(tool=tool, ear='stored'):
+                self.refused(h, tool)
+        self.assertEqual(call(h, 'measure_plan', ear_height_m=1.1)['ear_height_m'], 1.1)
+        # The default (1.1 m) fits every room the profile accepts, so only the function can be given a lower one.
+        with self.assertRaises(OpsError) as caught:
+            room_model.plan({'dimensions_m': {**low, 'height': 1.1}}, count=4, radius=0.3)
+        self.assertEqual(caught.exception.code, 'invalid_argument')
+
+    def test_refused_start_keeps_the_active_session(self):
+        h = self.room({'x': 1.85, 'y': 3.1})
+        sid = call(h, 'measure_session_start')['session_id']
+        self.refused(h, 'measure_session_start', replace=True, listening_position='seat5')
+        self.assertEqual(call(h, 'measure_session_status')['session_id'], sid)
 
 
 class Averaging(unittest.TestCase):
@@ -524,6 +784,84 @@ class Session(unittest.TestCase):
         with self.assertRaises(OpsError) as caught:
             self.sweep(sid, 'right')
         self.assertEqual(caught.exception.code, 'invalid_argument')
+
+
+class OutsidePositions(unittest.TestCase):
+    """The guided session with a position behind the back wall; needs no numpy."""
+
+    def setUp(self):
+        self.h = fakes.Harness(self)
+        call(self.h, 'room_profile_update', set={'dimensions_m': PROFILE['dimensions_m'],
+                                                 'listening_positions': {'main': {'x': 1.85, 'y': 4.9}}})
+
+    def edit(self, sid, change):
+        """Apply ``change`` to the stored session file."""
+        path = Path(self.h.config.state_dir) / measure_session.SESSION_DIR / f'{sid}.json'
+        session = json.loads(path.read_text())
+        change(session)
+        path.write_text(json.dumps(session))
+
+    def at_p4(self):
+        """Start a session, store P0 as done (a sweep needs numpy) and skip to P4: (start response, P4 view)."""
+        started = call(self.h, 'measure_session_start')
+        sid = started['session_id']
+
+        def finish_main(session):
+            session['positions']['P0']['state'] = 'done'
+            session['current'] = 1
+        self.edit(sid, finish_main)
+        for _ in range(3):
+            view = call(self.h, 'measure_session_advance', session_id=sid, action='skip_position')
+            if view['current_position'] != 'P4':
+                self.assertIn('ask the user to put the mic', view['next_step'])
+        self.assertEqual((view['current_position'], view['phase']), ('P4', 'await_placement'))
+        return started, view
+
+    def test_start_reports_the_plan_warnings(self):
+        started = call(self.h, 'measure_session_start')
+        self.assertIn('P4 would be outside the room (back wall); skip it', started['plan']['warnings'])
+        for warning in started['plan']['warnings']:
+            self.assertIn(warning, started['warning'])
+        self.assertIn('no active 90-degree microphone calibration', started['warning'])  # still there
+        self.assertIn('ask the user to put the mic', started['next_step'])  # P0 is always placed
+
+    def test_agent_is_told_to_skip_an_outside_position(self):
+        started, view = self.at_p4()
+        self.assertIn('P4', view['next_step'])
+        self.assertIn('outside the room', view['next_step'])
+        self.assertIn('do not ask the user to place the mic there', view['next_step'])
+        self.assertIn('measure_session_advance with action=skip_position', view['next_step'])
+        self.assertNotIn('measure_session_confirm_placement', view['next_step'])
+        after = call(self.h, 'measure_session_advance', session_id=started['session_id'], action='skip_position')
+        self.assertEqual(after['current_position'], 'P5')
+        self.assertEqual({p['id']: p['state'] for p in after['positions']}['P4'], 'skipped')
+        self.assertIn('ask the user to put the mic', after['next_step'])
+
+    def test_session_stored_by_an_older_version(self):
+        sid = self.at_p4()[0]['session_id']
+
+        def make_legacy(session):
+            for position in session['plan']['positions']:
+                del position['outside_room']
+        self.edit(sid, make_legacy)
+        text = call(self.h, 'measure_session_status', session_id=sid)['next_step']
+        self.assertIn('Position P4', text)
+        self.assertIn('ask the user to put the mic', text)
+        self.assertIn('measure_session_confirm_placement', text)
+        self.assertNotIn('outside the room', text)
+
+    def test_refused_start_keeps_the_active_session(self):
+        sid = call(self.h, 'measure_session_start')['session_id']
+        before = call(self.h, 'measure_session_status')
+        low = {**PROFILE['dimensions_m'], 'height': 1.9}
+        call(self.h, 'room_profile_update', set={'dimensions_m': low})
+        for args in ({'listening_position': 'seat5'}, {'ear_height_m': 1.9}):
+            with self.subTest(args=args):
+                with self.assertRaises(OpsError) as caught:
+                    call(self.h, 'measure_session_start', replace=True, **args)
+                self.assertEqual(caught.exception.code, 'invalid_argument')
+                self.assertEqual(call(self.h, 'measure_session_status'), before)
+        self.assertEqual((before['session_id'], before['status']), (sid, 'active'))
 
 
 class ResourcesAndPrompt(unittest.TestCase):

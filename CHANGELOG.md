@@ -940,6 +940,19 @@ Documented in the [install procedure](docs/operations/install.md#known-gaps):
   not settled: neither unit sets `WorkingDirectory` or `PYTHONPATH`.
 - No images are published. CI builds all three images but never opens an audio device.
 
+### Fixed: the measurement plan stays inside the room
+
+- `measure_plan` marks positions that would be outside the room (`outside_room`) and names
+  the wall. `measure_session_start` repeats the plan warnings, and the guided session tells
+  the agent to skip such a position instead of asking for the mic to be placed there.
+- A listening position other than `main` that is not stored is refused with the stored
+  names, and an ear height at or above the ceiling is refused. A refused start leaves the
+  active session as it was.
+- A damaged room profile no longer breaks the tools: malformed parts are left out and listed
+  in `ignored`.
+- `room_profile_update` lists `remove` paths that do not exist in `not_removed`, and seating
+  width and depth must be 0.3-10 m.
+
 ## [0.1.0] - 2026-11-25
 
 First tagged release: the state of the author's installation, published as source under
