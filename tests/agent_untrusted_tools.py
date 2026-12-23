@@ -19,6 +19,9 @@ IDS = {'id': '0123456789abcdef' * 2, 'player_id': '02:00:00:00:21:01', 'uri': 'l
 SCENE_TOOLS = frozenset({'scene_list', 'scene_preview', 'scene_save', 'scene_delete', 'scene_apply', 'scene_revert'})
 # Tools of the ops server that the agent does not have. They are in STORED_TEXT_TOOLS in case it ever gets them.
 OPS_BUNDLE_TOOLS = frozenset({'bundle_export', 'bundle_validate', 'bundle_diff', 'bundle_import', 'bundle_rollback'})
+OPS_AUTOMATION_TOOLS = frozenset({
+    'routing_rules_list', 'routing_rule_save', 'routing_rule_delete', 'routing_simulate', 'fleet_targets_list',
+    'fleet_target_upsert', 'fleet_sync_plan', 'audit_report_generate'})
 
 # Every other tool of the agent, and why its result needs no label. A new tool fails the test below until
 # someone has read its handler and put it here or in STORED_TEXT_TOOLS.
@@ -73,7 +76,8 @@ PLAIN = {
 class SetTests(unittest.TestCase):
     def test_every_agent_tool_is_classified_once(self):
         agent_tools = {spec.name for spec in REGISTRY.select('agent')}
-        self.assertEqual((UNTRUSTED_TOOLS | STORED_TEXT_TOOLS | set(PLAIN)) - OPS_BUNDLE_TOOLS, agent_tools)
+        self.assertEqual((UNTRUSTED_TOOLS | STORED_TEXT_TOOLS | set(PLAIN)) - OPS_BUNDLE_TOOLS - OPS_AUTOMATION_TOOLS,
+                         agent_tools)
         for one, other in ((UNTRUSTED_TOOLS, STORED_TEXT_TOOLS), (UNTRUSTED_TOOLS, set(PLAIN)),
                            (STORED_TEXT_TOOLS, set(PLAIN))):
             self.assertEqual(one & other, set())
@@ -86,13 +90,19 @@ class SetTests(unittest.TestCase):
         # Once the agent has one, it belongs with the other agent tools and not in OPS_BUNDLE_TOOLS.
         self.assertEqual(OPS_BUNDLE_TOOLS & {spec.name for spec in REGISTRY.select('agent')}, set())
 
+    def test_ops_automation_tools_are_stored_text_of_the_ops_server_only(self):
+        self.assertLessEqual(OPS_AUTOMATION_TOOLS, STORED_TEXT_TOOLS)
+        self.assertLessEqual(OPS_AUTOMATION_TOOLS, set(TOOL_NAMES))
+        self.assertEqual(OPS_AUTOMATION_TOOLS & {spec.name for spec in REGISTRY.select('agent')}, set())
+
     def test_scene_tools_are_stored_text(self):
         self.assertLessEqual(SCENE_TOOLS, STORED_TEXT_TOOLS)
 
     def test_sets_are_disjoint_known_tools(self):
         self.assertFalse(UNTRUSTED_TOOLS & STORED_TEXT_TOOLS)
         agent_tools = {spec.name for spec in REGISTRY.select('agent')}
-        self.assertEqual((UNTRUSTED_TOOLS | STORED_TEXT_TOOLS) - (agent_tools | OPS_BUNDLE_TOOLS), set())
+        self.assertEqual((UNTRUSTED_TOOLS | STORED_TEXT_TOOLS) - (agent_tools | OPS_BUNDLE_TOOLS | OPS_AUTOMATION_TOOLS),
+                         set())
 
     def test_health_check_is_in_neither_set(self):
         self.assertNotIn('health_check', UNTRUSTED_TOOLS | STORED_TEXT_TOOLS)
@@ -157,6 +167,19 @@ class MarkTests(unittest.TestCase):
                 'code': 'bundle_invalid', 'message': text,
                 'details': {'requirements': [text], 'errors': [{'code': 'invalid_item', 'message': text}]}}}
         for build in (result, refusal): self.check_named(OPS_BUNDLE_TOOLS, build)
+
+    def test_automation_tools_are_labelled_and_cleaned(self):
+        def result(text):
+            rule = {'id': 'night', 'name': text, 'actions': {'notes': text, 'max_volume_pct': 30}}
+            return {'ok': True, 'error': None, 'result': {
+                'rules': [rule], 'winning_rule': rule, 'explanation': text, 'live_sound_changed': False,
+                'targets': [{'target_id': 'bench', 'name': text, 'notes': text, 'tags': [text]}],
+                'history': {'events': [{'bundle_name': text}]}, 'findings': [{'detail': text}], 'markdown': text}}
+
+        def refusal(text):
+            return {'ok': False, 'result': None, 'error': {
+                'code': 'invalid_rule', 'message': text, 'details': {'errors': [{'message': text}]}}}
+        for build in (result, refusal): self.check_named(OPS_AUTOMATION_TOOLS, build)
 
     def test_other_tools_return_the_identical_object(self):
         envelope = {'ok': True, 'result': {'name': HOSTILE}, 'error': None}

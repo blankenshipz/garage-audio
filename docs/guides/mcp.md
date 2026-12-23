@@ -674,7 +674,7 @@ These tools use [source routing rules](../source-routing.md), the [fleet registr
 * **Limits.** A rule can only limit: trim 0 dB or less, volume 1 to 100%, play time 1 to 240 minutes. A target's tweeter
   floor is 800 Hz or more. A value outside is refused with `safety_limit: true` in the details, and nothing is stored.
 * **Worker mode.** The dashboard keeps its own scenes, snapshots and state, which the audit does not cover. Whether a
-  rule's scene exists is not known there, so `scene_warnings` is null.
+  rule's scene exists is not known there, so the scene warnings are null.
 * **Not audited.** The sessions and profiles of the guided tuning tools of this server are in another directory.
 * **After a sync.** No ops tool records the outcome or deletes a target; the agent harness has operations for both.
 
