@@ -43,6 +43,9 @@ EXTRA = (
         r'(?i)(?<![\w.%+-])[\w.%+-]+(?:@|%40)(?:[\w-]+\.)+'
         r'(?!(?:service|socket|target|timer|mount|automount|slice|scope|path|device|swap)(?![\w-]))[^\W\d_]{2,}'),
      '<email>'),
+    ('Tailscale key', re.compile(r'(?<![A-Za-z0-9])tskey-[A-Za-z0-9-]{8,}'), '<token>'),
+    # Every label goes, because the machine and the tailnet each identify somebody. A port or a path stays.
+    ('tailnet name', re.compile(r'(?i)(?<![\w-])(?<![\w-]\.)(?:[\w-]+\.)+ts\.net(?![\w-])'), '<tailnet-host>'),
     ('credential', re.compile(
         r'(?i)((?:serial(?:[ _-]?(?:number|num|no|nr|short))?|token|passw(?:or)?d|secret|credential|api[_-]?key'
         rf'|authorization|cookie)s?{SEPARATOR}){VALUE}'), r'\1<redacted>'),
@@ -59,7 +62,8 @@ EXTRA = (
 )
 COLOUR = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
 # Names that identify nobody, or that are part of a placeholder.
-GENERIC = {'root', 'localhost', 'user', 'host', 'ip', 'mac', 'hex', 'token', 'redacted', 'email'}
+GENERIC = {'root', 'localhost', 'user', 'host', 'ip', 'mac', 'hex', 'token', 'redacted', 'email', 'tailnet',
+           'tailnet-host'}
 
 
 class BundleError(ValueError):

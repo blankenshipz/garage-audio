@@ -58,13 +58,31 @@ LEAKS = {
     'GitHub token': ('used ghp_synthetic0000000000 once', ('ghp_', 'synthetic0'), ' once'),
     'fine-grained GitHub token': ('used github_pat_synthetic_00000000 once', ('github_pat', 'synthetic_0'), ' once'),
     'AWS key': ('used AKIAIOSFODNN7EXAMPLE once', ('AKIA',), ' once'),
+    'Tailscale key': ('joined with tskey-auth-kSYNTHETIC0000-abcdefghijklmnop once',
+                      ('tskey', 'kSYNTHETIC0000', 'abcdefghijklmnop'), 'joined with <token> once'),
+    'Tailscale key in a variable': ('TS_AUTHKEY=tskey-client-kSYNTHETIC1111-abcdefghijklmnop',
+                                    ('tskey', 'kSYNTHETIC1111'), 'TS_AUTHKEY='),
+    'tailnet name': ('lookup of other-box.tail0000.ts.net failed', ('other-box', 'tail0000', 'ts.net'),
+                     'lookup of <tailnet-host> failed'),
+    'tailnet URL': ('GET https://other-box.tail0000.ts.net:8443/info', ('other-box', 'tail0000'),
+                    'GET https://<tailnet-host>:8443/info'),
+    'tailnet URL with a password': ('GET https://urluser:urlpass@other-box.tail0000.ts.net/x',
+                                    ('urluser', 'urlpass', 'other-box', 'tail0000'), '@<tailnet-host>/x'),
+    'encoded tailnet URL': ('GET /x?next=https%3A%2F%2Fother-box.tail0000.ts.net%2Finfo', ('other-box', 'tail0000'),
+                            '%2Finfo'),
+    'tailnet name of this machine': ('serving synthetic-box.tail0000.ts.net now', ('synthetic-box', 'tail0000'),
+                                     'serving <tailnet-host> now'),
+    'tailnet name with a final dot': ('PTR Other-Box.Tail0000.TS.NET. found', ('Other-Box', 'Tail0000', 'TS.NET'),
+                                      'PTR <tailnet-host>. found'),
+    'tailnet without a machine': ('search tail0000.ts.net, local', ('tail0000',), 'search <tailnet-host>, local'),
 }
 ORDINARY = (
     'Correct the named key, then run this again.', 'monkey=1 hotkey: play', 'keys: volume, balance', 'keyboard: none',
     'sessions=2', 'Session opened for the audio service', 'user@1000.service: Deactivated successfully.',
     'Started getty@tty1.service - Getty on tty1.', 'image name@sha256 pinned by registry digest',
     'GET http://music.example:8095/a@b answered', 'media.session.quantum = 1024', 'usb 1-2: new high-speed USB device',
-    'the ops MCP configuration cannot be used', 'the boot configuration is private to root')
+    'the ops MCP configuration cannot be used', 'the boot configuration is private to root',
+    'assets.net', 'tests.network', 'parts.netloc', 'results.ts')
 JOURNAL = f'''started on {HOSTNAME} (SYNTHETIC-BOX) by fixtureperson
 identity serial={SERIAL} carrier {MAC}
 no answer from {ADDRESS}. Retrying {ADDRESS}: refused; [{SECRETS['ipv6']}] and {SECRETS['ipv6']}: refused
