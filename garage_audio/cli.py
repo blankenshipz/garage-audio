@@ -2,12 +2,14 @@
 
 Every subcommand is read-only except `init`, which writes candidates into one directory,
 `backup` and `support-bundle`, which write one new file and read the rest (`backup verify`
-writes nothing), `restore`, which writes only inside a directory it creates, and `tune`, which
-keeps its session and profiles in the state directory (`tune status` writes nothing).
+writes nothing), `restore`, which writes only inside a directory it creates, `tune`, which
+keeps its session and profiles in the state directory (`tune status` writes nothing), and
+`bundle`: `bundle export` writes one new file, `bundle import` and `bundle rollback` change stored
+records in the state directory after a backup (`bundle validate` and `bundle diff` write nothing).
 Exit status: 0 on success, 1 when `doctor` finds a failed check, `init` refuses to replace a
 file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds something it could
-not redact, `status-page` cannot listen on its address or `tune` refuses a step, 2 on a usage error or an invalid value,
-130 when interrupted.
+not redact, `status-page` cannot listen on its address, `tune` refuses a step or `bundle` refuses
+a bundle, a file or a state directory, 2 on a usage error or an invalid value, 130 when interrupted.
 """
 import argparse
 import importlib.metadata  # noqa: F401 - callers patch it through this module
@@ -188,6 +190,39 @@ def run_tune(args, host):
     return 0
 
 
+def run_bundle(args, host):
+    from . import profile_bundles as bundles
+    state = os.path.abspath(args.state_dir or os.environ.get('GARAGE_DASHBOARD_DATA_DIR') or 'state')
+    action = args.bundle_command
+    if action == 'export':
+        report = bundles.export_bundle(state, args.name)
+        if report['ok']:
+            bundle = report.pop('bundle')
+            written = bundles.write_bundle(bundle, args.output)
+            report = {**report, **written, 'digest': bundle['digest']} if written['ok'] else written
+    elif action == 'validate':
+        report = bundles.validate_bundle(args.path)
+    elif action == 'diff':
+        report = bundles.diff_bundle(state, args.path)
+    elif action == 'import':
+        report = bundles.import_bundle(state, args.path, args.mode)
+    else:
+        report = bundles.rollback_import(state, args.backup_id)
+    error = report.get('error')
+    if args.json:
+        print(json.dumps(report, indent=2))
+    elif error:
+        print(f"garage-audio bundle {action}: {error['message']} [{error['code']}]", file=sys.stderr)
+        for item in error.get('details', {}).get('errors', ()):
+            print(f"  {item['path'] or 'bundle'}: {item['message']} [{item['code']}]", file=sys.stderr)
+        for text in error['requirements']:
+            print(f'  {text}', file=sys.stderr)
+    else:
+        print(bundles.format_report(action, report), file=sys.stdout if report['ok'] else sys.stderr)
+    codes = [error['code']] if error else [item['code'] for item in report.get('errors', ())]
+    return 0 if report['ok'] else 2 if codes == ['invalid_arguments'] else 1
+
+
 class RefuseToken(argparse.Action):
     """Stops at once: argparse would otherwise repeat the token in its "unrecognized arguments" message."""
 
@@ -330,6 +365,38 @@ def add_tune(commands):
         action.set_defaults(run=run_tune)
 
 
+def add_bundle(commands):
+    command = commands.add_parser(
+        'bundle', help='move scenes, snapshots and room profiles between systems', allow_abbrev=False,
+        description='Export stored listening scenes, DSP snapshots, room profiles and guided-tuning profiles to one '
+                    'file without host-specific values, and import such a file. Changes stored records only: plays '
+                    'nothing, sets no volume and does not change the sound configuration in use.',
+        epilog='Exit status: 0 on success, 1 if the bundle or the change is refused, 2 on a usage error or a file it '
+               'cannot open.')
+    actions = command.add_subparsers(dest='bundle_command', required=True, metavar='ACTION')
+    for name, text in (('export', 'write the stored records to a new file'),
+                       ('validate', 'check a bundle; needs no state directory and writes nothing'),
+                       ('diff', 'show what an import would change; writes nothing'),
+                       ('import', 'store the records of a bundle, after a backup'),
+                       ('rollback', 'restore the files as they were before an import')):
+        action = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False)
+        action.add_argument('--state-dir', metavar='DIR', help='private directory (mode 700) with the records '
+                            '(default: GARAGE_DASHBOARD_DATA_DIR, otherwise ./state)')
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal')
+        if name == 'export':
+            action.add_argument('--output', metavar='PATH', required=True, help='file to create; it must not exist')
+            action.add_argument('--name', metavar='NAME', help='name of the bundle (default: garage-audio-profile)')
+        elif name == 'rollback':
+            action.add_argument('backup_id', metavar='BACKUP_ID', help='backup id that the import printed')
+        else:
+            action.add_argument('path', metavar='PATH', help='file written by `garage-audio bundle export`')
+        if name == 'import':
+            action.add_argument('--mode', choices=('merge', 'replace'), default='merge',
+                                help='merge adds and updates; replace also deletes what the bundle does not have '
+                                     '(default: %(default)s)')
+        action.set_defaults(run=run_bundle)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -385,6 +452,7 @@ def build_parser():
     add_restore(commands)
     add_support_bundle(commands)
     add_tune(commands)
+    add_bundle(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')
