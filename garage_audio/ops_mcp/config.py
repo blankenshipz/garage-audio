@@ -9,6 +9,7 @@ stored in the Config object's public projection or logged.
 import copy
 import ipaddress
 import json
+import math
 import os
 import re
 import stat
@@ -269,8 +270,9 @@ def _measurement(data, policy, worker_mode=False):
         raise ConfigError(f'measurement.channel_map keys must be among {list(MEASURE_CHANNELS)}')
     out['channel_map'] = {}
     for key, value in cmap.items():
-        if (not isinstance(value, list) or not value or len(set(value)) != len(value)
-                or not all(type(v) is int and 0 <= v < out['output_channels'] for v in value)):
+        if (not isinstance(value, list) or not value
+                or not all(type(v) is int and 0 <= v < out['output_channels'] for v in value)
+                or len(set(value)) != len(value)):
             raise ConfigError(f'measurement.channel_map.{key} must be a non-empty list of distinct output '
                               f'channel indexes below {out["output_channels"]}')
         out['channel_map'][key] = list(value)
@@ -289,7 +291,7 @@ def _measurement(data, policy, worker_mode=False):
     cmap_out = out['channel_map']
     sub_only = set(cmap_out.get('sub', ())) - set(cmap_out.get('left', ())) - set(cmap_out.get('right', ()))
     ref = m['timing_reference']
-    if ref not in cmap_out or ref == 'sub' or set(cmap_out[ref]) & sub_only:
+    if not isinstance(ref, str) or ref not in cmap_out or ref == 'sub' or set(cmap_out[ref]) & sub_only:
         raise ConfigError('measurement.timing_reference must be a full-range channel present in channel_map '
                           '(not the sub, and not a channel that includes a sub-only output)')
     out['timing_reference'] = m['timing_reference']
@@ -304,14 +306,14 @@ def _measurement(data, policy, worker_mode=False):
         raise ConfigError('measurement sweep range must span at least two octaves')
     out['target_snr_db'] = _number('measurement.target_snr_db', m['target_snr_db'], 10, 80)
     out['min_snr_db'] = _number('measurement.min_snr_db', m['min_snr_db'], 6, out['target_snr_db'])
-    if m['smoothing'] not in SMOOTHING:
+    if not isinstance(m['smoothing'], str) or m['smoothing'] not in SMOOTHING:
         raise ConfigError(f'measurement.smoothing must be one of {list(SMOOTHING)}')
     out['smoothing'] = m['smoothing']
     out['retention'] = _int('measurement.retention', m['retention'], 1, 1000)
     rew = m['rew']
     url = rew['url']
     if url is not None:
-        parts = urlsplit(url) if isinstance(url, str) else None
+        parts = _split_url(url)
         if (parts is None or parts.scheme not in ('http', 'https') or not parts.hostname or parts.username
                 or parts.password or parts.query or parts.fragment or parts.path not in ('', '/')):
             raise ConfigError('measurement.rew.url must be http(s)://host[:port] without credentials, path or query')
@@ -400,6 +402,7 @@ ENV = {
     'SUPERVISOR_UNIT': ('supervisor', 'unit'), 'RECOVERY_ROOT': ('supervisor', 'status_root'),
 }
 INT_FIELDS = {('server', 'port'), ('camilladsp', 'port')}
+PORT_TEXT = re.compile(r'[0-9]{1,5}')
 BOOL_FIELDS = {('allow_write',), ('allow_playback',), ('allow_measure',), ('require_approval',)}
 
 
@@ -410,7 +413,9 @@ def _merge(base, override, path=()):
     for key, value in override.items():
         here = path + (key,)
         if key not in base:
-            raise ConfigError(f"unknown configuration key {'.'.join(here)}")
+            name = '.'.join(here)
+            # A key with control characters is shown escaped and shortened, so the message stays one line.
+            raise ConfigError(f'unknown configuration key {name if name.isprintable() else json.dumps(name[:128])}')
         if key in ('limits', 'channels', 'channel_map', 'protocol') or not isinstance(base[key], dict):
             result[key] = copy.deepcopy(value) if key != 'channels' else {**base[key], **(value if isinstance(value, dict) else {'_': value})}
         else:
@@ -436,10 +441,10 @@ def _apply_env(data, environ):
         if path in BOOL_FIELDS:
             value = _parse_bool(name, raw)
         elif path in INT_FIELDS:
-            try:
-                value = int(raw)
-            except ValueError:
-                raise ConfigError(f'{name} must be an integer') from None
+            text = raw.strip()
+            if not PORT_TEXT.fullmatch(text):   # int() alone also takes "1_000", "+1" and non-ASCII digits
+                raise ConfigError(f'{name} must be an integer of 1 to 5 ASCII digits')
+            value = int(text)
         else:
             value = raw
         target = data
@@ -472,16 +477,23 @@ def _optional_path(name, value):
     return value
 
 
+def _split_url(value):
+    """urlsplit(value), or None when it is not a string, cannot be parsed or has an impossible port."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parts = urlsplit(value)
+        return None if parts.port == 0 else parts   # .port raises above 65535
+    except ValueError:
+        return None
+
+
 def _worker_url(value):
     """None, or http://127.0.0.1:<port> / http://localhost:<port> (the rule of mcp_server.Adapter)."""
     if value is None or value == '':
         return None
-    parts = urlsplit(value) if isinstance(value, str) else None
-    try:
-        port = parts.port if parts is not None else None
-    except ValueError:
-        port = None
-    if (parts is None or parts.scheme != 'http' or parts.hostname not in ('127.0.0.1', 'localhost') or not port
+    parts = _split_url(value)
+    if (parts is None or parts.scheme != 'http' or parts.hostname not in ('127.0.0.1', 'localhost') or not parts.port
             or parts.path or parts.query or parts.fragment or parts.username or parts.password):
         raise ConfigError('worker.url must be http://127.0.0.1:<port> or http://localhost:<port> (the dashboard on '
                           'loopback), without path, query or credentials')
@@ -491,8 +503,8 @@ def _worker_url(value):
 def _validate_url(value):
     if not isinstance(value, str):
         raise ConfigError('music_assistant.url must be a string')
-    parts = urlsplit(value)
-    if (parts.scheme not in ('http', 'https') or not parts.hostname or parts.username or parts.password
+    parts = _split_url(value)
+    if (parts is None or parts.scheme not in ('http', 'https') or not parts.hostname or parts.username or parts.password
             or parts.query or parts.fragment or parts.path not in ('', '/')):
         raise ConfigError('music_assistant.url must be http(s)://host[:port] without credentials, path or query')
     return value.rstrip('/')
@@ -681,10 +693,31 @@ def _refuse_constant(_name):
     raise ConfigError('configuration file must not contain NaN or Infinity')
 
 
+def _finite(kind):
+    """json number hook: refuse a literal beyond the float range (1e999 would silently become Infinity)."""
+    def parse(literal):
+        value = kind(literal)
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:   # an integer too large for a float
+            finite = False
+        if not finite:
+            raise ConfigError('configuration file contains a number that is too large')
+        return value
+    return parse
+
+
+def _nonblocking(path, flags):
+    """open() opener: a FIFO opens at once, so the regular-file check can refuse it instead of hanging."""
+    return os.open(path, flags | os.O_NONBLOCK)
+
+
 def _read_config_file(path):
     """The parsed JSON value of a configuration file. Messages never include file values."""
     try:
-        with open(path, 'rb') as handle:
+        with open(path, 'rb', opener=_nonblocking) as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise ConfigError('configuration file must be a regular file', path=str(path))
             raw = handle.read(MAX_CONFIG_BYTES + 1)
     except (OSError, ValueError):  # ValueError: a NUL byte in the path
         raise ConfigError('configuration file cannot be read', path=str(path)) from None
@@ -695,7 +728,8 @@ def _read_config_file(path):
     except UnicodeDecodeError:
         raise ConfigError('configuration file is not UTF-8 text', path=str(path)) from None
     try:
-        return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_refuse_constant)
+        return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_refuse_constant,
+                          parse_float=_finite(float), parse_int=_finite(int))
     except ConfigError as error:
         raise ConfigError(error.message, path=str(path)) from None
     except ValueError:
@@ -726,10 +760,12 @@ def read_private_secret(path, label):
     include the file contents.
     """
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError:
+        # O_NONBLOCK: a FIFO opens at once and the regular-file check below refuses it.
+        handle = open(path, encoding='utf-8', errors='strict',
+                      opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK))
+    except (OSError, ValueError):  # ValueError: a path that cannot be encoded
         raise ConfigError(f'{label} file cannot be opened (missing, symlink or unreadable)') from None
-    with os.fdopen(fd, 'r', encoding='utf-8', errors='strict') as handle:
+    with handle:
         info = os.fstat(handle.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
             raise ConfigError(f'{label} file must be a regular file owned by this user with no group/other permissions (chmod 600)')

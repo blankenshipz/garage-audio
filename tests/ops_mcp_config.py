@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -15,6 +16,35 @@ fakes = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fakes)
 
 EXAMPLE = Path(__file__).parents[1] / 'config/ops-mcp.example.json'
+
+
+def key_paths(tree, prefix=()):
+    for key, value in tree.items():
+        yield prefix + (key,)
+        if isinstance(value, dict):
+            yield from key_paths(value, prefix + (key,))
+
+
+def nested(path, value):
+    for key in reversed(path):
+        value = {key: value}
+    return value
+
+
+def refusal_without_hanging(case, call):
+    """Run call() in a daemon thread, so a blocking open fails the test instead of hanging it."""
+    caught = []
+
+    def run():
+        try:
+            call()
+        except BaseException as error:  # noqa: BLE001 - reported by the assertion below
+            caught.append(error)
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(5)
+    case.assertFalse(thread.is_alive(), 'opening a FIFO blocked')
+    case.assertEqual([type(e) for e in caught], [ConfigError])
 
 
 class ConfigLoading(unittest.TestCase):
@@ -127,9 +157,58 @@ class ConfigLoading(unittest.TestCase):
 
     def test_env_errors(self):
         for env in ({'GARAGE_OPS_MCP_ALLOW_WRITE': 'maybe'}, {'GARAGE_OPS_MCP_PORT': 'eighty'},
-                    {'GARAGE_OPS_MCP_PORT': '70000'}):
+                    {'GARAGE_OPS_MCP_PORT': '70000'}, {'GARAGE_OPS_MCP_PORT': '1_0_0_0'},
+                    {'GARAGE_OPS_MCP_PORT': '\uff19\uff10\uff10\uff10'}, {'GARAGE_OPS_MCP_PORT': '+9000'},
+                    {'GARAGE_OPS_MCP_PORT': '009000'}, {'GARAGE_OPS_MCP_PORT': ''},
+                    {'GARAGE_OPS_MCP_CAMILLA_PORT': '1_2_3_4'},
+                    {'GARAGE_OPS_MCP_MA_URL': 'http://['},
+                    {'GARAGE_OPS_MCP_WORKER_URL': 'http://[::1',
+                     'GARAGE_OPS_MCP_WORKER_TOKEN_FILE': str(self.dir / 'worker-token')}):
             with self.subTest(env=env), self.assertRaises(ConfigError):
                 cfg.load_config(None, environ=env)
+        self.assertEqual(cfg.load_config(None, environ={'GARAGE_OPS_MCP_PORT': ' 9000\n'}).port, 9000)
+
+    def test_any_wrong_value_loads_or_is_a_config_error(self):
+        values = [None, True, 0, -1, 1.5, '', 'x', 'http://[', [], [[]], [1], ['x'], {}, {'x': 1}, 10 ** 400,
+                  'http://h:99999']
+        paths = list(key_paths(cfg.DEFAULT))
+        self.assertIn(('measurement', 'calibration', 'providers', 'url', 'enabled'), paths)
+        for path in paths:
+            for value in values:
+                file = self.write(nested(path, value))
+                try:
+                    json.dumps(cfg.load_config(file, environ={}).public())
+                except ConfigError:
+                    pass
+                except Exception as error:  # noqa: BLE001 - any other type is the defect under test
+                    self.fail(f'{".".join(path)} = {str(value)[:20]!r} raised {type(error).__name__}: {error}')
+
+    def test_urls_with_impossible_ports_are_refused(self):
+        for section in (('music_assistant',), ('measurement', 'rew')):
+            for url in ('http://h:99999', 'http://h:0', 'http://h:x', 'http://['):
+                with self.subTest(section=section, url=url), self.assertRaises(ConfigError) as caught:
+                    cfg.load_config(self.write(nested(section + ('url',), url)), environ={})
+                self.assertIn('.'.join(section) + '.url', caught.exception.message)
+            for url in ('http://h', 'http://h:65535', 'https://[::1]:8095'):
+                with self.subTest(section=section, url=url):
+                    cfg.load_config(self.write(nested(section + ('url',), url)), environ={})
+
+    def test_numbers_beyond_the_float_range_are_refused(self):
+        for literal in (b'1e999', b'-1e999', b'1' + b'0' * 400):
+            for raw in (b'{"limits": {"max_boost_db": %s}}', b'{"measurement": {"limits": {"max_level_dbfs": %s}}}'):
+                with self.subTest(literal=literal[:8], raw=raw):
+                    self.assertIn('too large', self.refused(raw % literal).message)
+
+    def test_configuration_file_must_be_a_regular_file(self):
+        fifo = self.dir / 'fifo.json'
+        os.mkfifo(fifo)
+        refusal_without_hanging(self, lambda: cfg.load_config(str(fifo), environ={}))
+        with self.assertRaises(ConfigError):
+            cfg.load_config(str(self.dir), environ={})
+        real = self.write({'allow_write': False})
+        link = self.dir / 'link.json'
+        os.symlink(real, link)
+        self.assertFalse(cfg.load_config(str(link), environ={}).allow_write)   # a symlink still loads
 
     def test_unreadable_and_invalid_json(self):
         with self.assertRaises(ConfigError):
@@ -165,6 +244,13 @@ class ConfigLoading(unittest.TestCase):
         # A hostile key name cannot break the one-line message.
         message = self.refused(b'{"a\\n\\ud800' + b'k' * 5000 + b'": 1, "a\\n\\ud800' + b'k' * 5000 + b'": 2}').message
         self.assertTrue(message.isascii() and len(message) < 200)
+
+    def test_unknown_key_message_is_one_line(self):
+        for value, shown in (({'a\nb': 1}, '"a\\nb"'), ({'server': {'x\u2028y': 1}}, '"server.x\\u2028y"'),
+                             ({'server': {'hots': 1}}, 'server.hots')):
+            with self.subTest(value=value), self.assertRaises(ConfigError) as caught:
+                cfg.load_config(self.write(value), environ={})
+            self.assertEqual(caught.exception.message, f'unknown configuration key {shown}')
 
     def test_repeated_comments_are_accepted(self):
         path = self.dir / 'comments.json'
@@ -272,6 +358,14 @@ class Credentials(unittest.TestCase):
         for path in (str(link), str(self.dir / 'absent')):
             with self.subTest(path=path), self.assertRaises(ConfigError):
                 cfg.load_bearer_token(self.config(path), environ={})
+
+    def test_fifo_directory_and_unencodable_path_rejected(self):
+        fifo = self.dir / 'fifo'
+        os.mkfifo(fifo, 0o600)
+        refusal_without_hanging(self, lambda: cfg.read_private_secret(str(fifo), 'server token'))
+        for path in (str(self.dir), str(self.dir / '\ud800')):
+            with self.subTest(path=ascii(path)), self.assertRaises(ConfigError):
+                cfg.read_private_secret(path, 'server token')
 
     def test_weak_tokens_rejected(self):
         for value in ('short', 'has space ' + 'x' * 40, 'ünicode' + 'x' * 40):
