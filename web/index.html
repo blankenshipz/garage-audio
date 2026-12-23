@@ -27,6 +27,7 @@
           <div class="control-row"><button id="speakers-setup" type="button" disabled>Prepare quiet speaker check</button><button id="speakers-enable" type="button" class="primary" disabled>Start 2-minute speaker check</button></div>
         </details>
       </section>
+      <section id="scenes-routing" class="card scenes-routing-panel" data-docker></section>
       <section id="login-panel" class="login-panel card">
         <div><h2 id="login-title">Unlock the dashboard</h2><p>Enter the private access token. It is sent only to this server and never saved in browser storage.</p><p id="login-transport" class="hint" hidden>This page is not encrypted, so others on this network could read the token. Prefer the SSH tunnel or an HTTPS address.</p></div>
         <form id="login-form"><label for="token">Access token</label><input id="token" name="token" type="password" autocomplete="off" required maxlength="4096"><button class="primary" type="submit">Unlock dashboard <span aria-hidden="true">↗</span></button><button id="login-cancel" type="button" class="text-button" hidden>Keep view only</button><p id="login-error" role="alert" class="error-text"></p></form>

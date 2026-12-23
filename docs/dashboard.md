@@ -241,7 +241,7 @@ operator sessions and does not wait for any other action.
 
 | Page | What it is for |
 |---|---|
-| **Listen** (default) | State, source, speaker layout and outputs, Stop, what to do next, [Now playing](#now-playing) and [Sound](#sound-listening-presets-and-ab-compare) |
+| **Listen** (default) | State, source, speaker layout and outputs, Stop, what to do next, [Now playing](#now-playing), [Sound](#sound-listening-presets-and-ab-compare) and [scenes and routing](#listening-scenes-and-source-routing) |
 | **Setup** | Connect Music Assistant, set up Spotify Connect, room name |
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
@@ -425,6 +425,46 @@ DSP. Snapshots are recorded by an agent with `acoustic.record`, not by this pane
 Reading the history needs an operator session, so a view-only session sees a note instead of data. Press
 **Refresh history** after an agent has recorded something new. A server without the `acoustic.*` operations
 shows "Not available"; the rest of the page works as before.
+
+### Listening scenes and source routing
+
+**Listening scenes & source routing** on **Listen** shows the [listening scenes](listening-scenes.md), applies
+and reverts them, and inspects the [source routing rules](source-routing.md). It never starts playback. The
+limits that always apply are at the top: cut-only EQ, limiter preserved, the 4-hour play cap (240 min) and a
+volume ceiling that only lowers.
+
+- **Scenes.** The active scene comes first, then the built-in and your custom ones. Badges show the kind,
+  cut-only EQ, the duration or play cap, and the volume ceiling. A scene with a boost or a value outside the limits gets
+  a safety warning and cannot be applied. *Changed since* means that the sound settings were changed after
+  the scene; *not confirmed* means that the audio service did not answer.
+- **Preview** lists the filters for mains and subwoofer, the subwoofer trim, the volume ceiling, the duration
+  and the speaker-safety checks, and says whether the server would accept the scene now. It changes nothing. If
+  the server cannot answer, you see the settings from the scene list.
+- **Apply Scene** replaces the correction EQ, also a measured one, sets the subwoofer trim and lowers a higher
+  volume to the ceiling. A change stops playback; press Play in your music app to hear it.
+- **Revert to Previous** goes back one scene and also undoes later changes to the sound settings. It is off when
+  there is nothing to go back to. After a failed change the panel reports the reason and rereads the state.
+- **Ask Agent to Customize** opens Chat and sends a ready-made message at once. The message holds the scene ID
+  and numbers, never names or descriptions. It tells the agent to stay inside the limits, to save a new custom
+  scene and to ask you before it applies anything. It needs a configured AI provider.
+
+**Source routing** lists the rules in the order in which they are tried, with source, time window, limits,
+scene and state. Windows that run past midnight are marked *Overnight*. No rule is applied by itself.
+
+- **Conflicts.** *Priority tie*: two overlapping rules have the same priority, so the ID decides. *Shadowed
+  rule*: a rule can never win, because an earlier one always applies when it does. The page finds these itself
+  and adds what the server reports. A rule that is not valid is named with the reason and not used.
+- **Dry-run simulator.** Choose a source, a day and a local time to see which rule wins, all matching rules,
+  the scene, the limits, what the strictest limit tightened, and conflicts. It is read-only: the page calculates
+  it without asking the server, and nothing is changed or played.
+
+The dashboard has no operation for routing rules yet; the `garage-audio routing` command keeps them. Until a
+server supplies them, this part says that they are not available, and **Ask agent to set up routing** sends a
+fixed message to Chat.
+
+Reading and changing scenes needs an operator session, so a view-only session sees a note instead of data. Press
+**Refresh scenes and rules** after a change made elsewhere. A server without `scene_list` shows "Not available";
+the rest of the page works as before. The panel is hidden in native mode.
 
 ### Chat
 
