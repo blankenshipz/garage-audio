@@ -606,11 +606,11 @@ profiles are in `guided-tuning` below `state_dir`, apart from the sessions of `g
 
 | Tools | Needs | Key arguments | Effect |
 |---|---|---|---|
-| `guided_tuning_start` | `allow_write` | All optional: `target_curve` (`low_hz`, `high_hz`, `tilt_db`), `profile_name`, the levels `measurement_level_dbfs, identify_level_dbfs`, and `baseline`, a worker configuration | Records the baseline and opens the session. Without `baseline` it is a neutral stereo stand-in, not your configuration |
+| `guided_tuning_start` | `allow_write` | All optional: `target_curve` (`low_hz`, `high_hz`, `tilt_db`), profile_name, the levels `measurement_level_dbfs, identify_level_dbfs`, and `baseline`, a worker configuration | Records the baseline and opens the session. Without `baseline` it is a neutral stereo stand-in, not your configuration |
 | `guided_tuning_status` | Nothing | none | Shows the phase, findings, candidate, active slot and next step. Writes nothing |
 | `guided_tuning_next` | `allow_write` | `input` with `measurement` (required in the measuring phase), `analysis` or `candidate` | Runs the current step and moves on. A refused step leaves the session where it was |
 | `guided_tuning_ab` | `allow_write` | `slot`: `baseline` or `candidate` | Selects a slot in the session |
-| `guided_tuning_commit` | `allow_write` | optional `profile_name` | Saves the candidate as a profile and ends the session |
+| `guided_tuning_commit` | `allow_write` | optional profile_name | Saves the candidate as a profile and ends the session |
 | `guided_tuning_rollback`, `guided_tuning_cancel` | `allow_write` | none | End the session with the baseline selected. Rollback and cancel save no profile |
 
 A measurement level above −12 dBFS, an identify level above −20 dBFS, a boost, a tweeter high-pass below
