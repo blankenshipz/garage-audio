@@ -98,6 +98,40 @@ and has not been run on real hardware.
 - See [agent tools](docs/agent-tools.md). Tested with fakes only; not run on real hardware or
   against a real Music Assistant server.
 
+### Added: listening presets, A/B compare and measurement reports
+
+- Four built-in, cut-only listening presets: Reference / Flat, Warm Garage, Late Night (Reduced
+  Bass) and Vocal Clarity. They replace the correction EQ only; layout, levels, delays, crossover
+  and headroom stay. Use the **Sound** card on the Listen page, or `audio_preset_list` and
+  `audio_preset_apply`, which also cover saved profiles.
+- One-click A/B compare: **Switch** on the same card, or `audio_ab_compare`, goes back to the previous
+  sound, and again to return. Levels are not loudness-matched. The dashboard asks before a preset
+  replaces your own correction.
+- As with every DSP change, applying a preset or switching stops playback until the next Play.
+- A measurement report viewer on the Measure page: frequency response with the target curve, decay
+  times and distortion, from a `measure_get` or `room_compare_to_target` result or a
+  `measurement.json` file. The file stays in the browser.
+- Tested with fakes and synthetic data only; not run on real hardware.
+
+### Added: decay and distortion metrics
+
+- Built-in sweeps store decay times (EDT, T20, T30 per octave band) and second and third harmonic
+  distortion. `measure_get` returns them, and warns (`high_distortion`) above 5 % in the mid band.
+- `room_compare_to_target` returns the target and measured curves with their smoothing and grid.
+  See [measurement](docs/ops-mcp-measurement.md#decay-times-decay).
+
+### Changed: dashboard home page, view-only sessions and login limits
+
+- **Listen** is the start page. It shows the reported outputs and explains why there is no sound.
+  Stop is on every page.
+- **A trusted-LAN session without the token is now view-only.** It can read, stop, pause and
+  connect Music Assistant; any other change needs the token. See
+  [view-only and operator sessions](docs/dashboard.md#view-only-and-operator-sessions).
+- Repeated wrong tokens are slowed down (`429 login_throttled`), and the number of sessions is
+  limited.
+- `/healthz` answers without a session. Tailscale addresses, DNS names and HTTPS origins behind a
+  proxy can be allowed ([how](docs/dashboard.md#tailscale-hostnames-and-https)).
+
 ### Added: shared agent tools with direct control
 
 - One tool registry (`garage_audio/capability_registry.py`) generates the MCP tools, the
@@ -304,6 +338,10 @@ server with direct control" above.
   `scripts/bootstrap-container-audio.py` gains `--inspect` and the options that describe a
   device. Version 1 (UMC1820) policies and their DSP graphs are unchanged. Tested with
   synthetic devices only.
+- **Hardware profiles.** Six built-in USB DAC descriptions in `config/hardware-profiles/` supply
+  defaults when you write that policy: Behringer UMC1820, Focusrite Scarlett 2i2, miniDSP Flex,
+  MOTU UltraLite-mk5 and two generic ones. Only the UMC1820 is verified on real hardware. See
+  [hardware profiles](docs/hardware-profiles.md).
 - **`waiting_for_device`.** A device that is absent or powered off when a generation starts is
   waited for without a retry limit instead of ending the owner as `terminal`.
 - **DHCP lease loss recovery.** A lost carrier lease (`deconfig`, `leasefail`, `nak` or
@@ -365,8 +403,8 @@ server with direct control" above.
   paths, LAN prefix and host name in tracked files, with a line-scoped allowlist for the
   literals that are still compiled in.
 - `scripts/run-synthetic-tests`, a standard-library helper that runs the tests needing no
-  hardware, each in a network namespace without connectivity when `unshare` allows it. Not
-  run by CI.
+  hardware, each in a network namespace without connectivity when `unshare` allows it. CI
+  runs it, and a further list of tests that need the pinned dependencies.
 - Package metadata: project URLs, keywords and classifiers in `pyproject.toml`.
 - `garage_audio/host_config.py`: one standard-library validator module for the
   per-install values, imported by the boot owner, the device worker, the guard, the
@@ -484,8 +522,7 @@ Documented in the [install procedure](docs/operations/install.md#known-gaps):
 - How `garage_audio` becomes importable for the guard (`python -m
   garage_audio.audio_network`) and for `audio-lifecycle.py` in a release directory is
   not settled: neither unit sets `WorkingDirectory` or `PYTHONPATH`.
-- No images are published. CI does not run the Python tests and does not build
-  `Dockerfile.audio` or `Dockerfile.ma`.
+- No images are published. CI builds all three images but never opens an audio device.
 
 ## [0.1.0] - 2026-11-25
 
