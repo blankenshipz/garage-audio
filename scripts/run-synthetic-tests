@@ -60,6 +60,7 @@ TESTS = (
     'agent_harness.py',
     'agent_sessions_audit.py',
     'agent_context_timeline.py',
+    'acoustic_history.py',
     'agent_runtime.py',
     'agent_tool_call_hygiene.py',
     'measurement_stimulus.py',
