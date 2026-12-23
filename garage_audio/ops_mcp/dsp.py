@@ -14,12 +14,15 @@ cut-only, and no write may remove or weaken an active protection limiter.
 
 With ``require_approval`` every configuration write, unmute and volume increase needs a valid
 root-held ``dsp`` approval record (approval.py), and a configuration write is a *trial*: it is noted
-in ``state_dir/pending-dsp.json`` and, unless ``dsp_confirm_change`` is called within
+in ``state_dir/pending-dsp.json`` before it is sent and, unless ``dsp_confirm_change`` is called within
 ``limits.confirm_seconds``, the configuration from before the first unconfirmed write is restored
 (by a timer, by the next write, or at server start).
 """
 import copy
+import errno
 import logging
+import math
+import os
 import re
 import threading
 from pathlib import Path
@@ -32,6 +35,9 @@ LOG = logging.getLogger('garage_audio.ops_mcp')
 NAME_PATTERN = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 OPS_PREFIX = 'ops_'
 PENDING_FILE = 'pending-dsp.json'
+RETRY_SECONDS = 5.0
+# Reading a backup failed for a reason that passes: not a sign that the backup is gone or damaged.
+TRANSIENT_ERRNOS = (errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EIO, errno.EINTR, errno.EAGAIN)
 WORKER_TOOLS = ('Use room_propose_peq / room_propose_alignment, then room_apply_correction; '
                 'room_revert_correction undoes it and tuning_status shows the state.')
 PRIVATE_NOTE = ('Worker mode: the CamillaDSP websocket is private to the device worker by design, so there is no '
@@ -138,7 +144,10 @@ def _snapshot_volume(ctx):
 
 def _backup(ctx, config, tool, reason):
     volume, mute = _snapshot_volume(ctx)
-    record = ctx.backups.save({'tool': tool, 'reason': reason, 'config': config, 'volume_db': volume, 'mute': mute})
+    trial = pending(ctx) or {}
+    protect = tuple(trial[key] for key in ('backup_id', 'expired_backup_id') if key in trial)
+    record = ctx.backups.save({'tool': tool, 'reason': reason, 'config': config, 'volume_db': volume, 'mute': mute},
+                              protect=protect)
     return record['id']
 
 
@@ -147,17 +156,75 @@ def _pending_path(ctx):
     return Path(ctx.config.state_dir) / PENDING_FILE
 
 
-def pending(ctx):
-    """The unconfirmed-change record ({backup_id, deadline, tool, changes}) or None."""
+def _is_backup_id(value):
+    return isinstance(value, str) and ID_PATTERN.fullmatch(value) is not None
+
+
+def _load_pending(ctx):
+    """(record or None, damaged). A record is usable as long as its ``backup_id`` is valid.
+
+    ``deadline`` is None when it is missing or not a finite number: see ``_remaining``.
+    """
     try:
         value = read_json(_pending_path(ctx))
-    except (OSError, ValueError):
+    except FileNotFoundError:
+        return None, False
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.EISDIR):
+            return None, True
+        # It may well be there: never treat a read problem as "no trial".
+        raise OpsError('trial_unreadable', 'the record of the unconfirmed DSP change cannot be read; retry',
+                       reason=type(error).__name__) from None
+    except (OpsError, ValueError, RecursionError):
+        return None, True
+    if not isinstance(value, dict) or not _is_backup_id(value.get('backup_id')):
+        return None, True
+    deadline, changes, tool = value.get('deadline'), value.get('changes'), value.get('tool')
+    try:
+        finite = type(deadline) in (int, float) and math.isfinite(deadline)
+    except OverflowError:
+        finite = False
+    record = {'backup_id': value['backup_id'], 'deadline': deadline if finite else None,
+              'changes': changes if type(changes) is int and changes > 0 else 1,
+              'tool': tool if isinstance(tool, str) else None}
+    if _is_backup_id(value.get('expired_backup_id')):
+        record['expired_backup_id'] = value['expired_backup_id']
+    return record, False
+
+
+def pending(ctx):
+    """The unconfirmed-change record ({backup_id, deadline, tool, changes}) or None."""
+    return _load_pending(ctx)[0]
+
+
+def _set_aside_damaged(ctx):
+    """Caller holds ctx.exclusive(). Without a valid backup_id nobody knows what to restore."""
+    path = _pending_path(ctx)
+    LOG.error('dead-man: %s is damaged, so an unconfirmed DSP change may stay; it is kept as %s.invalid. '
+              'dsp_list_backups shows the earlier configurations', path.name, path.name)
+    try:
+        os.replace(path, path.with_name(path.name + '.invalid'))
+    except OSError as error:
+        LOG.error('dead-man: %s could not be renamed (%s)', path.name, type(error).__name__)
+
+
+def _remaining(ctx, record):
+    """Seconds left, at most the window; None when the deadline is unusable and must be rewritten.
+
+    A deadline further away than the window means that the clock was set back.
+    """
+    if record['deadline'] is None:
         return None
-    if (not isinstance(value, dict) or not isinstance(value.get('backup_id'), str)
-            or not ID_PATTERN.fullmatch(value['backup_id'])
-            or type(value.get('deadline')) not in (int, float)):
-        return None
-    return value
+    window = ctx.config.policy.confirm_seconds
+    remaining = record['deadline'] - ctx.clock()
+    return None if remaining > window + 1.0 else min(remaining, window)
+
+
+def _cancel_timer(ctx):
+    timer = getattr(ctx, '_dsp_revert_timer', None)
+    if timer is not None:
+        timer.cancel()
+        ctx._dsp_revert_timer = None
 
 
 def _clear_pending(ctx):
@@ -165,33 +232,34 @@ def _clear_pending(ctx):
         _pending_path(ctx).unlink()
     except FileNotFoundError:
         pass
-    timer = getattr(ctx, '_dsp_revert_timer', None)
-    if timer is not None:
-        timer.cancel()
-        ctx._dsp_revert_timer = None
+    _cancel_timer(ctx)
 
 
 def _arm(ctx, seconds):
-    old = getattr(ctx, '_dsp_revert_timer', None)
-    if old is not None:
-        old.cancel()
+    _cancel_timer(ctx)
     timer = threading.Timer(max(0.1, seconds) + 0.5, _timer_fired, [ctx])
     timer.daemon = True
     ctx._dsp_revert_timer = timer
     timer.start()
 
 
+def _arm_retry(ctx):
+    """After a failed restore: try again soon, unless there is certainly no trial any more."""
+    try:
+        owed = pending(ctx) is not None
+    except OpsError:
+        owed = True
+    if owed:
+        _arm(ctx, RETRY_SECONDS)
+
+
 def _timer_fired(ctx):
     try:
-        outcome = revert_expired(ctx)
-        if outcome.get('pending'):
-            _arm(ctx, outcome.get('seconds_remaining', 5.0))
+        resume_trial(ctx)
     except OpsError as error:
         LOG.warning('dead-man restore failed (%s); retrying', error.code)
-        if pending(ctx) is not None:
-            _arm(ctx, 5.0)
     except Exception:  # noqa: BLE001 - a timer thread must never die silently with a trial pending
-        LOG.exception('dead-man restore failed unexpectedly')
+        LOG.exception('dead-man restore failed unexpectedly; retrying')
 
 
 def _note_pending(ctx, backup_id, tool):
@@ -200,47 +268,110 @@ def _note_pending(ctx, backup_id, tool):
     current = pending(ctx)
     record = {'backup_id': current['backup_id'] if current else backup_id,
               'deadline': round(ctx.clock() + window, 3), 'tool': tool,
-              'changes': int(current.get('changes', 0)) + 1 if current else 1}
+              'changes': current['changes'] + 1 if current else 1}
     atomic_write_json(_pending_path(ctx), record)
     _arm(ctx, window)
     return record
 
 
+def _put_back_pending(ctx, previous):
+    """Caller holds ctx.exclusive(). Undo ``_note_pending`` for a write that was not applied."""
+    try:
+        if previous is None:
+            _clear_pending(ctx)
+        else:
+            atomic_write_json(_pending_path(ctx), previous)
+            remaining = _remaining(ctx, previous)
+            _arm(ctx, ctx.config.policy.confirm_seconds if remaining is None else remaining)
+    except OSError as error:
+        # The newer record restores the same configuration, only later.
+        LOG.warning('dead-man: the earlier trial record could not be put back (%s)', type(error).__name__)
+
+
+def _save_expired(ctx, record):
+    """Back up the configuration an expired trial leaves behind, once however often the restore is retried."""
+    ident = record.get('expired_backup_id')
+    if ident is not None:
+        try:
+            ctx.backups.get(ident)
+            return ident
+        except OpsError:
+            pass
+    ident = _backup(ctx, ctx.clients.camilla.get_config(), 'dsp_trial_expired',
+                    f"unconfirmed change expired; restoring {record['backup_id']}")
+    try:
+        atomic_write_json(_pending_path(ctx), dict(record, expired_backup_id=ident))
+    except OSError as error:  # the restore matters more than this note
+        LOG.warning('dead-man: the trial record could not be updated (%s)', type(error).__name__)
+    return ident
+
+
+def _baseline(ctx, record):
+    """The configuration to restore, or None when its backup was removed or damaged from outside."""
+    try:
+        config = ctx.backups.get(record['backup_id']).get('config')
+    except OpsError as error:
+        if (error.code not in ('not_found', 'unreadable', 'invalid_id')
+                or getattr(error.__context__, 'errno', None) in TRANSIENT_ERRNOS):
+            raise
+        return None
+    return config if isinstance(config, dict) else None
+
+
 def revert_expired(ctx):
     """Dead-man: restore the configuration from before the unconfirmed change(s) once the window passed.
 
-    Called by the timer, before every write and at server start (so a restart inside the window
-    still restores). Needs no approval: it only returns to the earlier state.
+    Called by the timer, before every write and at server start (``resume_trial``, so a restart inside
+    the window still restores). Needs no approval: it only returns to the earlier state.
     """
     if ctx.config.worker_mode:
         return {'reverted': False, 'pending': False}
-    record = pending(ctx)
-    if record is None:
+    record, damaged = _load_pending(ctx)
+    if record is None and not damaged:
         return {'reverted': False, 'pending': False}
-    remaining = record['deadline'] - ctx.clock()
-    if remaining > 0:
+    remaining = None if damaged else _remaining(ctx, record)
+    if remaining is not None and remaining > 0:
         return {'reverted': False, 'pending': True, 'seconds_remaining': round(remaining, 1)}
     with ctx.exclusive():
-        record = pending(ctx)  # re-read under the lock: a confirm may have won
-        if record is None or record['deadline'] - ctx.clock() > 0:
-            return {'reverted': False, 'pending': record is not None}
-        try:
-            config = ctx.backups.get(record['backup_id']).get('config')
-        except OpsError as error:
-            if error.code not in ('not_found', 'unreadable', 'invalid_id'):
-                raise
-            config = None
-        if not isinstance(config, dict):
+        record, damaged = _load_pending(ctx)  # re-read under the lock: a confirm may have won
+        if damaged:
+            _set_aside_damaged(ctx)
+        if record is None:
+            return {'reverted': False, 'pending': False}
+        remaining = _remaining(ctx, record)
+        if remaining is None:
+            # Written down, so that the deadline cannot slide again.
+            remaining = ctx.config.policy.confirm_seconds
+            record['deadline'] = round(ctx.clock() + remaining, 3)
+            atomic_write_json(_pending_path(ctx), record)
+            LOG.warning('dead-man: the trial deadline was unusable (clock set back?); it is now in %.0f s', remaining)
+        if remaining > 0:
+            return {'reverted': False, 'pending': True, 'seconds_remaining': round(remaining, 1)}
+        config = _baseline(ctx, record)
+        if config is None:
             _clear_pending(ctx)
             LOG.error('dead-man: backup %s is gone; nothing restored', record['backup_id'])
             return {'reverted': False, 'pending': False, 'error': 'the backup to restore is missing'}
-        cam = ctx.clients.camilla
-        replaced = _backup(ctx, cam.get_config(), 'dsp_trial_expired',
-                           f"unconfirmed change expired; restoring {record['backup_id']}")
-        cam.set_config(copy.deepcopy(config))
+        replaced = _save_expired(ctx, record)
+        ctx.clients.camilla.set_config(copy.deepcopy(config))
         _clear_pending(ctx)
     LOG.info('dead-man: unconfirmed DSP change expired; restored backup %s', record['backup_id'])
     return {'reverted': True, 'pending': False, 'restored_from': record['backup_id'], 'backup_id': replaced}
+
+
+def resume_trial(ctx):
+    """Restore an expired trial, or arm the timer for the rest of its window (server start and timer).
+
+    On an error a retry is armed and the error is raised for the caller to log.
+    """
+    try:
+        outcome = revert_expired(ctx)
+    except Exception:
+        _arm_retry(ctx)
+        raise
+    if outcome['pending']:
+        _arm(ctx, outcome['seconds_remaining'])
+    return outcome
 
 
 def confirm_change(ctx, _args=None):
@@ -260,11 +391,17 @@ def confirm_change(ctx, _args=None):
 
 
 def trial_view(ctx):
-    record = None if ctx.config.worker_mode else pending(ctx)
+    try:
+        record = None if ctx.config.worker_mode else pending(ctx)
+    except OpsError as error:
+        return {'error': error.payload()}
     if record is None:
         return None
+    remaining = _remaining(ctx, record)
+    if remaining is None:
+        remaining = ctx.config.policy.confirm_seconds
     return {'backup_id': record['backup_id'], 'changes': record.get('changes'),
-            'seconds_remaining': max(0.0, round(record['deadline'] - ctx.clock(), 1)),
+            'seconds_remaining': max(0.0, round(remaining, 1)),
             'confirm': 'dsp_confirm_change keeps it; otherwise the earlier configuration is restored'}
 
 
@@ -316,14 +453,31 @@ def apply_config(ctx, tool, reason, mutate, whole_config=False):
                                reason=error.details.get('reason')) from None
             validation = 'unavailable (CamillaDSP will still validate on apply)'
         backup_id = _backup(ctx, current, tool, reason)
+        # A trial that is still open keeps its rules even if require_approval was switched off since.
+        previous, trial = pending(ctx), None
+        if ctx.config.require_approval or previous is not None:
+            # On disk before anything is sent: a crash after this point still restores.
+            try:
+                trial = _note_pending(ctx, backup_id, tool)
+            except (OSError, RuntimeError) as error:
+                _put_back_pending(ctx, previous)
+                raise OpsError('trial_not_recorded', 'the trial record could not be written, so the change was not '
+                               f'sent; nothing applied, backup {backup_id} kept', backup_id=backup_id,
+                               reason=type(error).__name__) from None
         try:
             cam.set_config(candidate)
         except OpsError as error:
-            raise OpsError(error.code, error.message + f'; nothing applied, backup {backup_id} kept',
-                           backup_id=backup_id, **error.details) from None
-        # A trial that is still open keeps its rules even if require_approval was switched off since.
-        trial = (_note_pending(ctx, backup_id, tool)
-                 if ctx.config.require_approval or pending(ctx) is not None else None)
+            if error.code in ('camilladsp_rejected', 'camilladsp_unsupported'):
+                if trial is not None:
+                    _put_back_pending(ctx, previous)
+                outcome = f'nothing applied, backup {backup_id} kept'
+            elif trial is not None:
+                outcome = ('it is unknown whether the change was applied. The trial is armed: without '
+                           f"dsp_confirm_change backup {trial['backup_id']} is restored automatically")
+            else:
+                outcome = (f'it is unknown whether the change was applied; check dsp_get_config. Backup {backup_id} '
+                           'has the configuration from before')
+            raise OpsError(error.code, f'{error.message}; {outcome}', backup_id=backup_id, **error.details) from None
         readback = _try(cam.get_config)
         verified = isinstance(readback, dict) and all(
             (readback.get('filters') or {}).get(name) == (candidate.get('filters') or {}).get(name) for name in changed)
