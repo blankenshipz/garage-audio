@@ -56,6 +56,7 @@ TESTS = (
     'ops_mcp_recovery.py',
     'ops_mcp_health.py',
     'ops_mcp_dsp.py',
+    'ops_mcp_ma_replies.py',
     'ops_mcp_music.py',
     'ops_mcp_room.py',
     'ops_mcp_worker.py',

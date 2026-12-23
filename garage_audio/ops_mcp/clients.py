@@ -7,8 +7,10 @@ returns credential bytes or raw upstream error bodies.
 """
 import base64
 import hashlib
+import http.client
 import http.cookiejar
 import json
+import math
 import os
 import re
 import socket
@@ -173,6 +175,45 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+_MA_ERROR_CODE = re.compile(r'[A-Za-z0-9_.:-]{1,64}')
+
+
+def _reject_constant(name):
+    raise ValueError('non-finite JSON number')
+
+
+def _finite_float(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError('non-finite JSON number')
+    return value
+
+
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _ma_error_code(value):
+    """The upstream error code if it is a small integer or a short identifier, else None."""
+    if _is_int(value) and abs(value) < 2 ** 31:
+        return value
+    if isinstance(value, str) and _MA_ERROR_CODE.fullmatch(value):
+        return value
+    return None
+
+
+def _is_version_text(value):
+    return isinstance(value, str) and len(value) <= 64 and value.isascii() and value.isprintable()
+
+
+_MA_INFO_FIELDS = {
+    'server_version': _is_version_text,
+    'schema_version': _is_int,
+    'min_supported_schema_version': _is_int,
+    'onboard_done': lambda value: isinstance(value, bool),
+}
+
+
 class MAClient:
     """Music Assistant server JSON RPC (POST {url}/api), as used by ma_enrollment.MA."""
 
@@ -199,11 +240,13 @@ class MAClient:
                            else 'ma_error', f'Music Assistant answered HTTP {code}', http_status=code) from None
         except (OSError, ValueError):
             raise OpsError('ma_unreachable', 'Music Assistant is not reachable at the configured URL') from None
+        except http.client.HTTPException:  # after OSError: RemoteDisconnected is both, and means unreachable
+            raise OpsError('ma_error', 'Music Assistant returned an unexpected response') from None
         if status != 200 or len(raw) > MAX_OUTPUT * 8:
             raise OpsError('ma_error', 'Music Assistant returned an unexpected response', http_status=status)
         try:
-            return json.loads(raw)
-        except ValueError:
+            return json.loads(raw, parse_constant=_reject_constant, parse_float=_finite_float)
+        except (ValueError, RecursionError):
             raise OpsError('ma_error', 'Music Assistant returned invalid JSON') from None
 
     def info(self):
@@ -211,8 +254,7 @@ class MAClient:
         value = self._open(request)
         if not isinstance(value, dict):
             raise OpsError('ma_error', 'Music Assistant info is not an object')
-        return {k: value.get(k) for k in ('server_version', 'schema_version', 'min_supported_schema_version',
-                                           'onboard_done') if k in value}
+        return {k: value[k] for k, valid in _MA_INFO_FIELDS.items() if k in value and valid(value[k])}
 
     def call(self, command, args=None):
         headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + self._token()}
@@ -221,7 +263,7 @@ class MAClient:
         value = self._open(request)
         if isinstance(value, dict) and set(value) & {'error_code', 'error'} and 'result' not in value:
             raise OpsError('ma_command_failed', f'Music Assistant rejected {command}',
-                           error_code=value.get('error_code'))
+                           error_code=_ma_error_code(value.get('error_code')))
         if isinstance(value, dict) and 'result' in value and 'message_id' in value:
             return value['result']
         return value
