@@ -146,7 +146,8 @@ def read_wav(data):
     tag, channels, rate, _byte_rate, block, bits = struct.unpack('<HHIIHH', fmt[:16])
     if tag == 0xFFFE and len(fmt) >= 26:
         tag = struct.unpack('<H', fmt[24:26])[0]
-    if channels < 1 or channels > 32 or block != channels * (bits // 8) or rate < 1000:
+    if channels < 1 or channels > 32 or bits < 8 or bits % 8 or block == 0 \
+            or block != channels * (bits // 8) or rate < 1000:
         raise WavError('unsupported WAV layout')
     usable = len(payload) - len(payload) % block
     raw = payload[:usable]

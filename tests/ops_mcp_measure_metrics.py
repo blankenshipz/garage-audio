@@ -1,16 +1,22 @@
-"""Ops MCP measurement metrics: decay times, harmonic distortion and plot metadata.
+"""Ops MCP measurement metrics: decay times, harmonic distortion and plot metadata, and the capture
+backends' handling of dead recorders, lost worker replies and broken WAV headers.
 
-Synthetic only (needs numpy, the optional measurement extra): no audio hardware. Stated tolerances:
+Synthetic only (the metrics need numpy, the optional measurement extra): no audio hardware. Stated tolerances:
   * T20/T30 within 20 % of a known RT60 in the 250 Hz - 8 kHz octaves; at 63 and 125 Hz the mean of 12 decays
   * H2/H3 within 1 dB of theory (a*A/2 and b*A^2/4) without a room, median within 2 dB with one
 """
 import importlib.util
 import json
 import math
+import random
+import struct
+import tempfile
+import time
 import unittest
 from pathlib import Path
 
-from garage_audio.ops_mcp import measure, tools
+from garage_audio.ops_mcp import measure, measure_io, tools
+from garage_audio.ops_mcp.errors import OpsError
 
 FIXTURES = Path(__file__).parent / 'fixtures/ops_mcp'
 
@@ -305,6 +311,179 @@ class PlotMetadata(unittest.TestCase):
         imported = measure.plot_metadata({'points': self.POINTS})
         for key in ('smoothing', 'smoothing_octaves', 'grid_points_per_octave', 'calibration_applied'):
             self.assertIsNone(imported[key], key)
+
+
+def sh(script):
+    return ['sh', '-c', script]
+
+
+class CaptureFailures(unittest.TestCase):
+    """Real short-lived sh/sleep children stand in for the player and the recorder; no numpy."""
+
+    LONG = 'exec sleep 20'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.marker = self.root / 'playback_ended'
+        for name, value in (('WORKER_POLL_S', 0.01), ('WORKER_INTERVAL_WAIT_S', 0.001)):
+            self.addCleanup(setattr, measure_io, name, getattr(measure_io, name))
+            setattr(measure_io, name, value)
+
+    def run_capture(self, backend, play_seconds=20.0, preroll=0.05, tail=0.05):
+        """(outcome, seconds taken, children in start order); every child must have been reaped."""
+        children, spawn = [], backend._spawn
+
+        def tracked(*args):
+            children.append(spawn(*args))
+            return children[-1]
+
+        backend._spawn = tracked
+        started = time.monotonic()
+        try:
+            outcome = backend.play_and_record(
+                play_file=str(self.root / 'signal.wav'), record_file=str(self.root / 'capture.wav'), rate=RATE,
+                out_channels=2, capture_channels=1, play_seconds=play_seconds, preroll=preroll, tail=tail,
+                should_stop=lambda: False, deadline=started + 10.0)
+        except OpsError as error:
+            outcome = error
+        taken = time.monotonic() - started
+        for child in children:
+            self.assertIsNotNone(child.returncode, child.args)
+        return outcome, taken, children
+
+    def exits_after_playback(self, status):
+        """A recorder that exits by itself shortly after the marker file appears."""
+        return sh(f'while [ ! -e "{self.marker}" ]; do sleep 0.02; done; sleep 0.1; echo gone >&2; exit {status}')
+
+    def test_recorder_exit_during_playback_stops_the_player(self):
+        for status in (1, 0):
+            with self.subTest(status=status):
+                recorder = sh(f'sleep 0.3; echo device gone >&2; exit {status}')
+                backend = measure_io.ProcessCapture(sh(self.LONG), recorder)
+                outcome, taken, children = self.run_capture(backend)
+                self.assertIsInstance(outcome, OpsError)
+                self.assertEqual(outcome.code, 'capture_failed')
+                self.assertIn('device gone', outcome.message)
+                self.assertLess(taken, 2.0)
+                self.assertEqual(len(children), 2)
+                self.assertEqual(children[1].returncode, -15)     # the player was stopped, not waited for
+
+    def worker_capture(self, record_script, start=None):
+        """(backend, operations called). ``start`` is the start reply, or the error it raises."""
+        calls = []
+        start = self.started() if start is None else start
+
+        def call(operation, _arguments):
+            calls.append(operation)
+            if operation == 'audio.measure.start_direct':
+                if isinstance(start, Exception):
+                    raise start
+                return start
+            if operation == 'audio.measure.status':
+                self.marker.touch()
+                return {'state': 'complete', 'run_id': 'a' * 32, 'reason': None, 'clipped': False}
+            return {'state': 'aborted'}
+
+        return measure_io.WorkerCapture(call, sh(record_script), [], True), calls
+
+    @staticmethod
+    def started(**changes):
+        return {'run_id': 'a' * 32, 'seconds': 0.1, 'config_revision': 1, 'correction': 'none',
+                'program_sha256': 'b' * 64, **changes}
+
+    def test_recorder_exit_in_the_tail(self):
+        for mode in ('process', 'worker'):
+            for status in (0, 1):
+                with self.subTest(mode=mode, status=status):
+                    self.marker.unlink(missing_ok=True)
+                    recorder = self.exits_after_playback(status)
+                    backend = (measure_io.ProcessCapture(['touch', str(self.marker)], recorder) if mode == 'process'
+                               else self.worker_capture(recorder[-1])[0])
+                    outcome, _taken, _children = self.run_capture(backend, tail=0.4)
+                    if status:
+                        self.assertIsInstance(outcome, OpsError)
+                        self.assertEqual(outcome.code, 'capture_failed')
+                        self.assertIn('gone', outcome.message)
+                    else:
+                        self.assertEqual((outcome['status'], outcome['recorder_exit']), ('ok', 0))
+
+    def test_recorder_status_after_our_own_stop_is_not_a_failure(self):
+        for script, status in ((self.LONG, -2), ("trap 'exit 1' INT; while :; do sleep 0.02; done", 1)):
+            with self.subTest(status=status):
+                outcome, _taken, _children = self.run_capture(measure_io.ProcessCapture(['true'], sh(script)))
+                self.assertEqual(outcome, {'status': 'ok', 'recorder_exit': status})
+
+    def test_ambiguous_worker_start_is_aborted(self):
+        def without(key):
+            return {k: v for k, v in self.started().items() if k != key}
+
+        cases = [(OpsError('worker_unavailable', 'no reply', cause='no_reply'), 'worker_unavailable')]
+        cases += [(reply, 'measurement_failed') for reply in (
+            {}, *(without(key) for key in self.started()), self.started(run_id=''), self.started(run_id=7),
+            *(self.started(seconds=value) for value in (math.nan, math.inf, -1.0, 0, '1.0', True, None, 10 ** 400)))]
+        for start, code in cases:
+            with self.subTest(start=start):
+                backend, calls = self.worker_capture(self.LONG, start)
+                outcome, _taken, _children = self.run_capture(backend)
+                self.assertIsInstance(outcome, OpsError)
+                self.assertEqual(outcome.code, code)
+                self.assertEqual(calls, ['audio.measure.start_direct', 'audio.measure.abort'])
+                self.assertFalse((self.root / 'capture.wav').exists())
+
+    def test_refused_worker_start_never_aborts_a_run_of_someone_else(self):
+        for reason in ('approval_required', 'measurement_disabled', 'tuning_policy_invalid', 'playback_active',
+                       'playback_paused', 'playback_starting', 'measurement_running', 'measurement_interval',
+                       'level_above_cap', 'no_sub_routed', 'network_unavailable', 'invalid_arguments', None):
+            with self.subTest(reason=reason):
+                backend, calls = self.worker_capture(self.LONG, OpsError('worker_rejected', 'refused', reason=reason))
+                outcome, _taken, _children = self.run_capture(backend)
+                self.assertIsInstance(outcome, OpsError)
+                backend.stop()                                    # measure_abort arriving late
+                self.assertEqual(set(calls), {'audio.measure.start_direct'})
+
+
+@needs_numpy
+class WavHeaders(unittest.TestCase):
+    @staticmethod
+    def wav(tag, channels, rate, block, bits, payload=b'\0' * 48, extra=b''):
+        fmt = struct.pack('<HHIIHH', tag, channels, rate, (rate * block) & 0xFFFFFFFF, block, bits) + extra
+        body = b'WAVEfmt ' + struct.pack('<I', len(fmt)) + fmt + b'data' + struct.pack('<I', len(payload)) + payload
+        return b'RIFF' + struct.pack('<I', len(body)) + body
+
+    def test_zero_width_samples_are_a_wav_error(self):
+        for bits in range(8):
+            for tag in (1, 3):
+                with self.subTest(bits=bits, tag=tag), self.assertRaises(mm.WavError):
+                    mm.read_wav(self.wav(tag, 1, RATE, 0, bits))
+        for bits in (12, 20, 31):                                 # not whole bytes, block as if rounded down
+            with self.subTest(bits=bits), self.assertRaises(mm.WavError):
+                mm.read_wav(self.wav(1, 1, RATE, bits // 8, bits))
+
+    def test_fuzzed_headers_give_a_wav_error_or_finite_samples(self):
+        rng = random.Random(12)
+        edges = (0, 1, 7, 8, 24, 32, 0xFFFE, 0xFFFF)
+        read = 0
+        for number in range(5000):
+            tag, channels, block, bits = (rng.choice(edges) for _ in range(4))
+            if rng.random() < 0.5:                                # get past the layout check often enough
+                tag, channels = rng.choice((1, 3, 0xFFFE)), rng.choice((1, 7, 8))
+                block = channels * (bits // 8) & 0xFFFF
+            data = self.wav(tag, channels, rng.choice((*edges, RATE)), block, bits, rng.randbytes(rng.randrange(64)),
+                            struct.pack('<HHIH', 22, bits, 0, rng.choice((1, 3))) if rng.random() < 0.5 else b'')
+            if rng.random() < 0.5:
+                data = data[:rng.randrange(len(data) + 1)]
+            try:
+                rate, frames = mm.read_wav(data)
+            except mm.WavError:
+                continue
+            except Exception as error:
+                self.fail(f'header {number} {data[:60].hex()}: {error!r}')
+            read += 1
+            self.assertGreaterEqual(rate, 1000)
+            self.assertTrue(np.all(np.isfinite(frames)))
+        self.assertGreater(read, 50)                              # the fuzz reaches the sample decoding
 
 
 if __name__ == '__main__':
