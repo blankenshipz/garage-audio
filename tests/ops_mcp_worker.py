@@ -213,12 +213,33 @@ class RejectionReasons(unittest.TestCase):
 
     def test_every_whitelisted_text_exists_in_the_worker_sources(self):
         sources = ''.join((ROOT / 'garage_audio' / name).read_text()
-                          for name in ('audio_config.py', 'audio_measure.py', 'measurement_stimulus.py'))
+                          for name in ('audio_config.py', 'audio_device.py', 'audio_measure.py',
+                                       'measurement_stimulus.py'))
         for text, code in audio_public.REJECTION_REASONS.items():
             with self.subTest(text=text):
                 self.assertIn(repr(text), sources)
                 self.assertRegex(code, r'^[a-z_]{1,64}$')
                 self.assertEqual(audio_public.rejection_reason(text), code)
+
+    def test_interruptions_and_device_faults_have_a_reason(self):
+        for text, code in (
+                ('validation cancelled by Stop', 'interrupted'),
+                ('configuration commit cancelled by Stop', 'interrupted'),
+                ('measurement launch revoked', 'interrupted'),
+                ('device launch revoked', 'interrupted'),
+                ('child launch revoked', 'interrupted'),
+                ('measurement_child_exited', 'measurement_start_failed'),
+                ('measurement needs file or hardware mode', 'measurement_unavailable'),
+                ('configured audio device not present', 'device_unavailable'),
+                ('configured USB device has a different ALSA card id than the policy; no remap or fallback',
+                 'device_changed'),
+                ('configured USB device is attached to a different USB port; no remap or fallback',
+                 'device_changed'),
+                ('USB identity/capabilities changed; no remap or fallback', 'device_changed')):
+            with self.subTest(text=text):
+                self.assertEqual(audio_public.rejection_reason(text), code)
+                for altered in (text + ' ', 'x ' + text, text.swapcase()):
+                    self.assertIsNone(audio_public.rejection_reason(altered))
 
     def test_patterns_match_the_real_messages_and_nothing_else_passes(self):
         self.assertEqual(audio_public.rejection_reason(
@@ -307,6 +328,14 @@ class WorkerReplies(unittest.TestCase):
     def test_unknown_refusal_text_stays_private(self):
         failure = self.fails(b'{"ok":false,"error":"synthetic private detail"}\n', 'audio_operation_rejected')
         self.assertNotIn('synthetic', failure.message)
+
+    def test_refusal_by_stop_is_interrupted_without_the_worker_text(self):
+        with self.assertRaises(audio_public.AudioFailure) as caught:
+            self.exchange(b'{"ok":false,"error":"validation cancelled by Stop"}\n', 'audio.config.validate')
+        failure = caught.exception
+        self.assertEqual((failure.code, failure.reason), ('audio_operation_rejected', 'interrupted'))
+        for public in (failure.message, *failure.requirements):
+            self.assertNotIn('cancelled by Stop', public)
 
     def test_mutated_replies_give_a_result_or_an_audio_failure(self):
         valid = [

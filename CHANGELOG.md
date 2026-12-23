@@ -42,6 +42,10 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   2 seconds. The dashboard shows the peak level. A failed level reading never affects playback.
 - An unexpected error in the thread that enforces the play cap and the watchdog now stops the audio
   and ends the worker (`guardian_fault`). `audio.status` reports `guardian_alive`.
+- A refused audio request now says when it was `interrupted` (for example by Stop), when the audio
+  device is missing (`device_unavailable`) or different (`device_changed`), and when a measurement
+  could not start (`measurement_start_failed`, `measurement_unavailable`). A malformed worker reply
+  is reported as `audio_unavailable`.
 - An audio process that does not exit when killed is reported as `child_unreaped` and stays in
   `owned_children`. Play and measurements are refused until it exits.
 - Changing the device policy under a running worker stops playback and refuses Play and

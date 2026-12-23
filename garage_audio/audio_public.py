@@ -63,6 +63,17 @@ REJECTION_REASONS = {
     'proposed layout differs from the root-owned device policy': 'layout_differs_from_policy',
     'tweeter high-pass is below the protection policy floor': 'tweeter_below_protection_floor',
     'bi-amp requires an explicit tweeter high-pass': 'tweeter_highpass_required',
+    'validation cancelled by Stop': 'interrupted',
+    'configuration commit cancelled by Stop': 'interrupted',
+    'measurement launch revoked': 'interrupted',
+    'device launch revoked': 'interrupted',
+    'child launch revoked': 'interrupted',
+    'measurement_child_exited': 'measurement_start_failed',
+    'measurement needs file or hardware mode': 'measurement_unavailable',
+    'configured audio device not present': 'device_unavailable',
+    'configured USB device has a different ALSA card id than the policy; no remap or fallback': 'device_changed',
+    'configured USB device is attached to a different USB port; no remap or fallback': 'device_changed',
+    'USB identity/capabilities changed; no remap or fallback': 'device_changed',
 }
 REJECTION_PATTERNS = (
     (re.compile(r'wait [0-9.]+ s between measurement runs'), 'measurement_interval'),
