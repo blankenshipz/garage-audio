@@ -11,7 +11,7 @@ enter the token to do more ([view-only and operator sessions](#view-only-and-ope
 - [Sound](#sound-listening-presets-and-ab-compare): listening presets, saved profiles and A/B compare
 - [Speaker layout and crossover](#speaker-layout-and-crossover): stereo, one or two subs, bi-amp
 - [Measurement report viewer](#measurement-report-viewer): response and target, decay, distortion
-- [Chat](agent-sdk.md): ask the on-platform agent, once a provider is configured
+- [Chat](#chat): ask the on-platform agent, once a provider is configured
 
 The rest of this page is for the person who runs the server: [releases](#release-preparation),
 [access and state](#access-and-state) and [rollback](#rollback-and-proof).
@@ -248,7 +248,7 @@ operator sessions and does not wait for any other action.
 | **Measure** · Measurements | Measurement plans, REW imports, jobs and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
-| **Chat** | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
+| [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
 
 Listen reads the layout (2.0, 2.1, 2.2, bi-amp or discovery-only standby), output numbers,
 crossover and headroom from `audio.status` and `audio.config.get`. A bi-amp system without an
@@ -401,6 +401,20 @@ Both tools are in the [ops MCP server](ops-mcp.md). The viewer shows:
 Each chart has a table. A gap means "not measurable", not zero. REW sweeps, imports, averages and
 older records have no decay or distortion data. What the numbers mean:
 [measurement](ops-mcp-measurement.md#decay-times-decay).
+
+### Chat
+
+Chat talks to the [on-platform agent](agent-sdk.md).
+
+- **Budget line.** Under the agent state, Chat shows how many runs are left this hour and today, and how
+  many tokens are left today. A model on your own network has no token limit, so no tokens are shown.
+  When a [limit](agent-sdk.md#budget) is used up, the line says until when the agent is paused, in your
+  local time. The other controls still work. The line is hidden when no provider is set or the server
+  reports no budget.
+- **Delete conversation**, next to the list of saved conversations, asks first and then removes the open
+  conversation from the server. This cannot be undone; changes the agent made stay in place. The button
+  needs an operator session and is off while the agent is working. If the server refuses, or
+  does not support deletion yet, Chat shows the error and keeps the conversation.
 
 ### Other controls
 

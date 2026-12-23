@@ -33,6 +33,10 @@ arrow keys, Home and End. Navigation changes no server state.
 - Chat (`#connect`) appears once the server reports an agent. Without a provider it says what
   to configure. Replies stream from `/api/chat/stream`; a stream that breaks is read back,
   never sent again. Browser storage holds only the conversation ID.
+- `budgetText` in `chat.js` turns the `budget` of `agent.status` into one sentence. A missing or malformed
+  budget shows nothing, never "0 left". The panel rereads the status after each run.
+- **Delete conversation** sends `agent.session.delete` with the loaded version. The view and the stored ID
+  are cleared only after the server confirms; an error leaves both as they were.
 
 `tests/browser.test.js` drives real Chromium against the real server with a synthetic
 audio worker. It is skipped unless `GARAGE_BROWSER_EXECUTABLE` is set; the command is
