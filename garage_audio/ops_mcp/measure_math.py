@@ -525,7 +525,9 @@ def analyze_sweep(recording, *, rate, mic_channel, layout, sweep, inverse, f1, f
     hi = lo + int((MAX_LATENCY_S if max_latency_s is None else max_latency_s) * rate)
     peak_i, peak_f = find_peak(ir, lo, hi)
     t_main = peak_f - (n_sweep - 1) - main_start
-    result = {'raw_arrival_ms': round(t_main / rate * 1000.0, 3)}
+    result = {'raw_arrival_ms': round(t_main / rate * 1000.0, 3),
+              # How much of the end of the sweep the recording does not contain (0 = complete).
+              'capture_missing_s': round(max(0.0, (main_start + t_main + n_sweep - len(mic)) / rate), 4)}
     short_noise = False
     if noise_slice is None:
         # The generated file starts (at the mic) at recording index ~t_main and begins with

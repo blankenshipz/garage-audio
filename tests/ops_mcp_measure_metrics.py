@@ -1,5 +1,6 @@
 """Ops MCP measurement metrics: decay times, harmonic distortion and plot metadata, and the capture
-backends' handling of dead recorders, lost worker replies and broken WAV headers.
+backends' handling of dead recorders, lost worker replies and broken WAV headers; truncated recordings and
+level checks that never heard the tone.
 
 Synthetic only (the metrics need numpy, the optional measurement extra): no audio hardware. Stated tolerances:
   * T20/T30 within 20 % of a known RT60 in the 250 Hz - 8 kHz octaves; at 63 and 125 Hz the mean of 12 decays
@@ -290,6 +291,158 @@ class EndToEnd(unittest.TestCase):
         octaves = math.log2(points[-1]['frequency_hz'] / points[0]['frequency_hz'])
         self.assertAlmostEqual((len(points) - 1) / octaves, plot['grid_points_per_octave'], delta=0.2)
         self.assertNotIn('plot', h.ctx.history.get(result['measurement_id']))   # derived, never stored
+
+
+class TruncatedRoom(sim.SimulatedRoom if sim else object):
+    """The recording ends ``cut`` seconds before the last sample of the test signal arrives."""
+
+    cut = 0.0
+
+    def simulate(self, play, out_channels, capture_channels, preroll, tail):
+        rec = super().simulate(play, out_channels, capture_channels, preroll, tail)
+        start = int(round(preroll * self.rate)) + int(round(self.latency_ms / 1000.0 * self.rate))
+        last = int(np.nonzero(np.any(play, axis=1))[0][-1]) + 1
+        return rec[:start + last - int(self.cut * self.rate)]
+
+
+@needs_numpy
+class TruncatedSweeps(unittest.TestCase):
+    SECONDS = 2.0
+
+    def analysed_cut(self, cut_samples):
+        """analyze_sweep of one sweep whose recording ends ``cut_samples`` before the sweep does."""
+        x = mm.log_sweep(20.0, 20000.0, self.SECONDS, RATE, -20.0)
+        lead = int(0.6 * RATE)
+        rec = np.concatenate([np.zeros(lead), x])
+        rec += np.random.default_rng(5).normal(0.0, 10.0 ** (-90.0 / 20.0), len(rec))
+        rec = rec[:len(rec) - cut_samples]
+        return mm.analyze_sweep(rec[:, None], rate=RATE, mic_channel=0, layout={'main_start': lead}, sweep=x,
+                                inverse=mm.inverse_filter(x, 20.0, 20000.0, self.SECONDS, RATE), f1=20.0, f2=20000.0,
+                                seconds=self.SECONDS, window_ms=500.0, smoothing=0.0, noise_slice=slice(100, lead - 100))
+
+    def test_truncated_sweeps_are_redo(self):
+        # "Cut at 30 %": the recording ends when 30 % of the sweep has been played.
+        cuts = [(1.0 - share) * self.SECONDS for share in (0.30, 0.50, 0.80, 0.95)] + [0.05]
+        for cut in cuts:
+            with self.subTest(cut=cut):
+                result = self.analysed_cut(int(round(cut * RATE)))
+                quality = measure.assess(result, QUALITY_LIMITS)
+                self.assertEqual(quality['status'], 'redo', quality)
+                self.assertIn('capture_truncated', [i['code'] for i in quality['issues']])
+                self.assertAlmostEqual(result['capture_missing_s'], cut, delta=0.005)
+        for cut in (0.0, 0.005):                                  # inside the fade-out: nothing audible is lost
+            with self.subTest(cut=cut):
+                result = self.analysed_cut(int(round(cut * RATE)))
+                quality = measure.assess(result, QUALITY_LIMITS)
+                self.assertEqual((quality['status'], quality['issues']), ('ok', []), quality)
+                self.assertAlmostEqual(result['capture_missing_s'], cut, delta=0.001)
+
+    def test_truncated_sweeps_are_redo_end_to_end(self):
+        base = sim.default_room()
+        for mode in ('legacy', 'worker'):
+            for cut in (0.5, None):
+                with self.subTest(mode=mode, cut=cut):
+                    loop = (3, 1) if mode == 'legacy' else None
+                    room = (sim.default_room(loop=loop) if cut is None
+                            else TruncatedRoom(base.speakers, noise_dbfs=-85.0, loop=loop))
+                    room.cut = cut
+                    h = (sim.harness(fakes, self, room=room) if mode == 'legacy'
+                         else sim.worker_harness(fakes, self, room=room, direct=True))
+                    result = tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'sweep_seconds': 2.0})
+                    stored = tools.call(h.ctx, 'measure_get', {'measurement_id': result['measurement_id']})
+                    missing = stored['artifacts']['metrics']['capture_missing_s']
+                    codes = [i['code'] for i in result['quality']['issues']]
+                    if cut is None:
+                        self.assertEqual((missing, codes), (0.0, []))
+                        continue
+                    self.assertEqual((result['quality']['status'], stored['quality']), ('redo', 'redo'))
+                    self.assertIn('capture_truncated', codes)
+                    self.assertAlmostEqual(missing, cut, delta=0.01)
+
+    def test_backend_without_the_metric_is_not_affected(self):
+        for extra, status in (({}, 'ok'), ({'capture_missing_s': None}, 'ok'), ({'capture_missing_s': 0.01}, 'ok'),
+                              ({'capture_missing_s': 0.011}, 'redo')):
+            with self.subTest(extra=extra):
+                quality = measure.assess({**Assess.BASE, **extra}, QUALITY_LIMITS)
+                self.assertEqual(quality['status'], status)
+
+
+@needs_numpy
+class UnheardTone(unittest.TestCase):
+    def check(self, h, **args):
+        return tools.call(h.ctx, 'measure_level_check', {'channel': 'left', **args})
+
+    def assert_nothing_confirmed(self, h, result, stop_reason='no_signal'):
+        self.assertEqual((result['ok'], result['stop_reason']), (False, stop_reason), result)
+        self.assertIsNone(result['chosen_level_dbfs'])
+        self.assertIsNone(result['confirmation'])
+        for word in ('microphone', 'input channel', 'speaker'):
+            self.assertIn(word, result['advice'])
+        self.assertEqual(tools.call(h.ctx, 'measure_status', {})['confirmed_levels'], {})
+        start = h.config.measure_policy.start_level_dbfs
+        with self.assertRaises(OpsError) as caught:
+            tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'level_dbfs': start + 1.0})
+        self.assertEqual(caught.exception.code, 'safety_limit')
+        sweep = tools.call(h.ctx, 'measure_sweep', {'channel': 'left', 'sweep_seconds': 1.5})
+        self.assertEqual(sweep['settings']['level_dbfs'], start)
+
+    def test_unheard_tone_is_never_confirmed(self):
+        for name, noise_dbfs in (('noise', -70.0), ('silence', -200.0)):
+            with self.subTest(microphone=name):
+                h = sim.harness(fakes, self)
+                self.assertTrue(self.check(h)['ok'])              # an earlier confirmation, which must go
+                self.assertIn('left', tools.call(h.ctx, 'measure_status', {})['confirmed_levels'])
+                h.room.disconnected, h.room.noise_dbfs = True, noise_dbfs
+                result = self.check(h)
+                if name == 'silence':
+                    self.assertEqual(len(result['steps']), 1)
+                self.assert_nothing_confirmed(h, result)
+
+    def unheard_with_limits(self, **limits):
+        """A check that confirms a level, then the same check with the microphone unplugged."""
+        h = sim.harness(fakes, self, room=sim.default_room(loop=(3, 1)), measurement={'limits': limits})
+        self.assertIsNotNone(self.check(h)['confirmation'])
+        self.assertIn('left', tools.call(h.ctx, 'measure_status', {})['confirmed_levels'])
+        h.room.disconnected, h.room.noise_dbfs = True, -70.0
+        result = self.check(h)
+        self.assertLess(len(result['steps']), measure.MAX_LEVEL_STEPS)
+        return h, result
+
+    def test_unheard_tone_at_the_level_cap(self):
+        self.assert_nothing_confirmed(*self.unheard_with_limits(sweep_level_max_dbfs=-34.0))
+
+    def test_unheard_tone_at_the_time_budget(self):
+        h, result = self.unheard_with_limits(max_duration_seconds=4.0, sweep_seconds_max=4.0)
+        self.assert_nothing_confirmed(h, result, 'max_duration')
+        self.assertIn('not clearly heard before the time budget ran out, so no level was confirmed', result['advice'])
+        self.assertNotIn('continue', result['advice'])
+
+    def test_noisy_but_audible_room_is_still_confirmed(self):
+        for noise_dbfs in (-52.0, -40.0):
+            with self.subTest(noise_dbfs=noise_dbfs):
+                h = sim.harness(fakes, self, room=sim.default_room(noise_dbfs=noise_dbfs, loop=(3, 1)))
+                result = self.check(h)
+                self.assertNotEqual(result['stop_reason'], 'no_signal')
+                self.assertGreaterEqual(result['steps'][-1]['snr_db'], 6.0)
+                self.assertEqual(result['confirmation']['level_dbfs'], result['chosen_level_dbfs'])
+                levels = tools.call(h.ctx, 'measure_status', {})['confirmed_levels']
+                self.assertEqual(levels['left']['level_dbfs'], result['chosen_level_dbfs'])
+
+    def test_advice_does_not_promise_to_continue(self):
+        def advice(**measurement):
+            h = sim.harness(fakes, self, room=sim.default_room(noise_dbfs=-52.0, loop=(3, 1)),
+                            measurement={'target_snr_db': 80.0, **measurement})
+            result = self.check(h)
+            self.assertIsNotNone(result['confirmation'])
+            return result['stop_reason'], result['advice']
+
+        for expected, limits in (('max_steps', {'level_step_max_db': 0.5}),
+                                 ('max_duration', {'max_duration_seconds': 4.0, 'sweep_seconds_max': 4.0})):
+            with self.subTest(reason=expected):
+                reason, text = advice(limits=limits)
+                self.assertEqual(reason, expected)
+                self.assertNotIn('continue', text)
+                self.assertIn('repeats the same steps', text)
 
 
 class PlotMetadata(unittest.TestCase):
