@@ -16,6 +16,7 @@ from .errors import OpsError
 ACTIONS_FILE = 'recovery-actions.json'
 BUSY_UNIT_STATES = ('activating', 'deactivating', 'reloading')
 FUTURE_TOLERANCE = 1.0  # seconds a recorded time may be ahead of the clock (small clock corrections)
+START_IS_A_NO_OP = "'start' changes nothing; 'restart' is the action that creates a new generation."
 
 
 def _last_action(ctx):
@@ -57,6 +58,11 @@ def plan(ctx, action='auto', force=False):
     reasons, notes = [], []
     if action == 'auto':
         action = 'restart' if active in ('active', 'activating', 'reloading') else 'start'
+    if not active:
+        notes.append('The unit state could not be read, so the choice between start and restart is a guess. '
+                     f'If the unit is in fact running, {START_IS_A_NO_OP}')
+    elif active == 'active' and action == 'start':
+        notes.append(f'The unit is already active: {START_IS_A_NO_OP}')
     if state == 'backoff':
         msg = ('The owner is in backoff: it is already waiting to retry by itself '
                f"(delay {rec.get('backoff_delay_seconds', '?')} s, retries used {rec.get('retries')}). "
@@ -109,6 +115,18 @@ def plan(ctx, action='auto', force=False):
             'command': ctx.config.systemctl + [action, '--no-block', ctx.config.unit]}
 
 
+def _success_message(ctx, decision):
+    """Describe a queued action by what it does in the unit state the plan saw."""
+    queued = f"Queued 'systemctl {decision['action']}' for {ctx.config.unit}. "
+    active = decision['unit_active_state']
+    if decision['action'] == 'start' and active == 'active':
+        return f'{queued}The unit was already active: {START_IS_A_NO_OP}'
+    if decision['action'] == 'start' and not active:
+        return (f'{queued}The unit state could not be read before that. If the unit is in fact running, '
+                f'{START_IS_A_NO_OP} Otherwise the owner creates one now; check status in ~10-30 s.')
+    return f'{queued}The owner now creates a new generation; check status in ~10-30 s.'
+
+
 def recover(ctx, args):
     action = args.get('action', 'auto')
     force = args.get('force', False)
@@ -127,8 +145,7 @@ def recover(ctx, args):
         result = ctx.clients.system.unit_action(decision['action'])
     ok = result['exit_status'] == 0
     return {'ok': ok, 'plan': decision, 'result': result,
-            'message': (f"Queued 'systemctl {decision['action']}' for {ctx.config.unit}. The owner now creates a new "
-                        'generation; check status in ~10-30 s.') if ok else
+            'message': _success_message(ctx, decision) if ok else
                        'The service manager refused the request (see stderr; the ops server account may lack '
                        'permission to manage the unit, which is an operator setup step).',
             'unit_after': health.unit_state(ctx)}

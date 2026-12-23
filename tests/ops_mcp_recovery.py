@@ -136,6 +136,65 @@ class Recovery(unittest.TestCase):
         self.assertEqual(h.system.actions, [])
 
 
+class ActionWording(unittest.TestCase):
+    """Plan and result say when an action changes nothing or was chosen without the unit state."""
+    CREATES = 'The owner now creates a new generation'
+
+    def harness(self, active, state='ready'):
+        h = fakes.Harness(self, {'allow_write': True}, system=fakes.FakeSystem(active=active))
+        h.recovery_state(state)
+        return h
+
+    def unreadable(self, how):
+        h = self.harness('active')
+        h.system.unit_state = mock.Mock(**how)
+        return h
+
+    def test_start_on_an_active_unit_says_so(self):
+        h = self.harness('active')
+        plan = tools.call(h.ctx, 'plan_recovery', {'action': 'start'})
+        self.assertTrue(plan['allowed'])
+        self.assertEqual(plan['action'], 'start')
+        notes = ' '.join(plan['notes'])
+        self.assertIn("'start' changes nothing", notes)
+        self.assertIn("'restart' is the action that creates a new generation", notes)
+        result = tools.call(h.ctx, 'recover_audio_stack', {'action': 'start'})
+        self.assertTrue(result['ok'])
+        self.assertEqual(h.system.actions, ['start'])
+        self.assertIn("'start' changes nothing", result['message'])
+        self.assertIn("'restart' is the action that creates a new generation", result['message'])
+        self.assertNotIn(self.CREATES, result['message'])
+
+    def test_effective_actions_still_announce_a_new_generation(self):
+        for active, action in (('active', 'restart'), ('active', 'auto'), ('inactive', 'start'), ('failed', 'auto')):
+            with self.subTest(active=active, action=action):
+                h = self.harness(active, 'ready' if active == 'active' else 'stopped')
+                result = tools.call(h.ctx, 'recover_audio_stack', {'action': action})
+                self.assertIn(self.CREATES, result['message'])
+                self.assertNotIn('changes nothing', ' '.join(result['plan']['notes']))
+
+    def test_unreadable_unit_state_is_noted(self):
+        error = OpsError('unit_state_unavailable', 'the service manager did not report the unit state')
+        for how in ({'side_effect': error}, {'return_value': {'unit': 'garage-audio-network.service'}},
+                    {'return_value': {'ActiveState': ''}}):
+            for action in ('auto', 'start', 'restart'):
+                with self.subTest(how=how, action=action):
+                    h = self.unreadable(how)
+                    plan = tools.call(h.ctx, 'plan_recovery', {'action': action})
+                    self.assertTrue(plan['allowed'])
+                    self.assertEqual(plan['action'], 'restart' if action == 'restart' else 'start')
+                    notes = ' '.join(plan['notes'])
+                    self.assertIn('the choice between start and restart is a guess', notes)
+                    self.assertIn("If the unit is in fact running, 'start' changes nothing", notes)
+                    message = tools.call(h.ctx, 'recover_audio_stack', {'action': action})['message']
+                    self.assertEqual(h.system.actions, [plan['action']])
+                    if action == 'restart':  # creates a generation whether the unit runs or not
+                        self.assertIn(self.CREATES, message)
+                    else:
+                        self.assertNotIn(self.CREATES, message)
+                        self.assertIn("If the unit is in fact running, 'start' changes nothing", message)
+
+
 class RateLimitRecord(unittest.TestCase):
     """The minimum gap between actions holds whatever recovery-actions.json contains."""
     INTERVAL = 120
