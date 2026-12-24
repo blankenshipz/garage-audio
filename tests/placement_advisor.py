@@ -403,7 +403,8 @@ class Validation(Case):
         for bad in ('sub', sub, 5, [sub] * (pa.MAX_SUBS + 1), [None], [{}], [at(9, 9)]):
             with self.subTest(bad=str(bad)[:40]):
                 self.refuses('speakers.subwoofers', evaluate, pair(subwoofers=bad))
-        self.assertEqual(len(evaluate(pair(subwoofers=[sub] * pa.MAX_SUBS))['sbir']['subwoofers']), pa.MAX_SUBS)
+        self.assertEqual(len(evaluate(pair(subwoofers=[at(1 + 0.4 * index, 0.3, 0.3) for index in range(pa.MAX_SUBS)]))['sbir'][
+            'subwoofers']), pa.MAX_SUBS)
 
 
 # ---- search --------------------------------------------------------------------------------------
@@ -565,7 +566,7 @@ class Audit(Case):
         for value in (True, None, 0, 'false', 1, []):
             with self.subTest(value=value):
                 self.fails(plan_of(applied=value), 'applied_flag')
-                self.fails(plan_of(nested={'applied': value}), 'applied_flag')
+                self.fails(plan_of(stereo={'applied': value}), 'applied_flag')
                 self.fails({'applied': False, 'evaluation': evaluate() | {'applied': value}}, 'applied_flag')
                 self.fails(replaced(pa.optimize_placement(ROOM), ('candidates', 2, 'applied'), value), 'applied_flag')
         plan = plan_of()
@@ -606,7 +607,7 @@ class Audit(Case):
         self.passes(plan_of(speakers=pair(0.1)))
         self.fails(plan_of(listener=at(2, 5.85)), 'clearances')
         self.passes(plan_of(listener=at(2, 5.8)))
-        self.fails(plan_of(subwoofers=[at(1, 0.3, 0.3), at(1, 0.01, 0.3)]), 'clearances')
+        self.fails(plan_of(subwoofers=[at(1, 0.3, 0.3), at(2, 0.01, 0.3)]), 'clearances')
 
     def test_overlap_and_separation(self):
         same = {'left': at(2, 0.6), 'right': at(2, 0.6)}
@@ -618,14 +619,63 @@ class Audit(Case):
         self.fails(plan_of(subwoofer=SEAT), 'overlap')
         self.fails(plan_of(speakers={'left': at(3, 0.6), 'right': at(1, 0.6)}), 'structure')  # swapped
 
+    def test_sources_in_the_same_place(self):
+        room = {'length_m': 4.0, 'width_m': 6.0, 'height_m': 2.6}
+        left, right, seat = at(1, 1), at(3, 1), at(2, 3)
+        for subs, names in (([left, left, right], ('subwoofers[0]', 'subwoofers[1]', 'subwoofers[2]')),
+                            ([left], ('subwoofers[0]',)), ([at(3, 1.25)], ('subwoofers[0]',)),
+                            ([at(4, 1, 0.3), at(4, 1.2, 0.3)], ('subwoofers[1]',))):
+            with self.subTest(subs=subs):
+                speakers = {'left': left, 'right': right, 'subwoofers': subs}
+                self.refuses('0.3 m from speakers.', pa.evaluate_placement, room, speakers, seat)
+                for plan in (plan_of(room=room, listener=seat, speakers=speakers),
+                             plan_of(room=room, listener=seat, speakers={'left': left, 'right': right}, subwoofers=subs)):
+                    text = ' '.join(self.fails(plan, 'overlap')['violations'])
+                    for name in names:
+                        self.assertIn(name, text)
+        near = pair(subwoofers=[at(1, 0.3, 0.3), at(1.31, 0.3, 0.3)])
+        self.passes(plan_of(speakers=near))
+        self.passes(evaluate(near))
+
+    def test_one_way_to_give_the_subwoofers(self):
+        one, two = at(1, 0.3, 0.3), at(3, 0.3, 0.3)
+        for plan in (plan_of(subwoofer=one, subwoofers=[two]), plan_of(speakers=pair(subwoofer=one, subwoofers=[two])),
+                     plan_of(speakers=pair(subwoofer=one), subwoofer=two), plan_of(speakers=pair(subwoofers=[one]), subwoofers=[two])):
+            self.assertIn('at most one', self.fails(plan, 'structure')['violations'][0])
+        self.passes(plan_of(subwoofer=one, subwoofers=None))
+
+    def test_unknown_fields(self):
+        """A second placement under another name would otherwise look checked."""
+        hidden = {'left': at(-5, 99), 'right': at(99, -5)}
+        optimization = pa.optimize_placement(ROOM)
+        for plan in (plan_of(final_placement=hidden), plan_of(send_to_dsp=True), plan_of(speakers=pair(final=at(1, 1))),
+                     plan_of(listener={**SEAT, 'final_x_m': 99}), plan_of(room={**ROOM, 'final_length_m': 1}),
+                     plan_of(speakers=pair(subwoofer={**at(1, 0.3, 0.3), 'final_x_m': 99})), {1: 2, **plan_of()},
+                     {**optimization, 'final_placement': hidden}, {**optimization, 'subwoofers': [at(99, 99)]},
+                     {'applied': False, 'evaluation': {**evaluate(), 'evaluation': plan_of()}},
+                     {'applied': False, 'optimization': {**optimization, 'final_placement': hidden}},
+                     replaced(optimization, ('candidates', 1, 'final_placement'), hidden),
+                     replaced(optimization, ('candidates', 1, 'candidates'), [plan_of()])):
+            with self.subTest(plan=str(plan)[-80:]):
+                self.assertNotIn('final', ' '.join(self.fails(plan, 'structure')['violations']))
+        self.assertIs(self.audit(plan_of(final_placement=hidden, peq=[{'type': 'Peaking', 'freq_hz': 63, 'q': 4, 'db': 12.0}],
+                                         eq_db=9, level_db=15, send_to_dsp=True, enable=True))['safe'], False)
+
+    def test_a_close_seat_is_no_boost(self):
+        """The direct sound is louder than the reverberant one there, which is a positive number of dB."""
+        report = evaluate(pair(3.5, 5, width=8.0), at(4, 5.9), WIDE, rt60_s=0.1)
+        self.assertGreater(report['reverberation']['direct_to_reverberant_db'], 0)
+        self.passes(report)
+
     def test_boosts(self):
-        for name in ('gain_db', 'gain', 'boost_db', 'peak_boost', 'preamp_db', 'volume_db', 'channelGain', 'trim_db'):
+        for name in ('gain_db', 'gain', 'boost_db', 'peak_boost', 'preamp_db', 'volume_db', 'channelGain', 'trim_db', 'db',
+                     'eq_db', 'level_db', 'eqDb', 'level_dbfs'):
             for value in (0.1, 6, [0, 3], {'left': 3}, '+3', True):
                 with self.subTest(name=name, value=value):
-                    self.fails(plan_of(filters=[{name: value}]), 'dsp_boosts')
+                    self.fails(plan_of(notes=[{name: value}]), 'dsp_boosts')
             for value in (0, -3, [-1, -2.5], None, False):
                 with self.subTest(name=name, value=value):
-                    self.passes(plan_of(filters=[{name: value}]))
+                    self.passes(plan_of(notes=[{name: value}]))
         self.passes(plan_of(do_not_boost=True, volume_m3=60))
 
     def test_live_audio_fields(self):
@@ -633,8 +683,8 @@ class Audit(Case):
                      'live_sound_changed', 'execute', 'commit', 'unmute', 'start'):
             for value in (True, 1, 'now', {}):
                 with self.subTest(name=name, value=value):
-                    self.fails(plan_of(extra={name: value}), 'live_audio_fields')
-            self.passes(plan_of(extra={name: False}))
+                    self.fails(plan_of(notes={name: value}), 'live_audio_fields')
+            self.passes(plan_of(notes={name: False}))
 
     def test_malformed_plans(self):
         for plan in (None, [], 'plan', 5, True, NAN, [plan_of()]):
@@ -665,7 +715,7 @@ class Audit(Case):
                            ('deep room', {**plan_of(), 'room': nested(100_000)})):
             with self.subTest(name=name):
                 self.fails(plan, 'structure')
-        self.passes(plan_of(extra=nested(30)))
+        self.passes(plan_of(notes=nested(30)))
         many = {'applied': False, 'room': ROOM, 'candidates': [plan_of()] * (pa.MAX_PLAN_CANDIDATES + 1)}
         self.fails(many, 'structure')
 

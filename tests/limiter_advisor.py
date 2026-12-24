@@ -627,7 +627,7 @@ class Audit(Case):
             with self.subTest(path):
                 self.fails(without(self.good, path), check, path[-1])
         report = self.passes(without(self.good, ('camilladsp_preview',)))
-        self.assertIn('no configuration was checked', report['warnings'][0])
+        self.assertTrue(any('no configuration was checked' in text for text in report['warnings']))
 
     def test_applied(self):
         for bad in (True, None, 0, 1, 'false', [], {}):
@@ -715,7 +715,7 @@ class Audit(Case):
 
     def test_high_q(self):
         for kind in ('Highpass', 'Lowpass'):
-            for q, ok in ((.5, True), (.7071, True), (1.5, True), (1.51, False), (10, False), (0, False), (-1, False),
+            for q, ok in ((.5, True), (.7071, True), (.7072, True), (.7073, False), (1.0, False), (1.5, False), (1.51, False), (10, False), (0, False), (-1, False),
                           (None, False), (NAN, False), (True, False)):
                 plan = self.preview_filter('Biquad', {'type': kind, 'freq': 50, 'q': q})
                 if ok:
@@ -824,6 +824,47 @@ class Audit(Case):
         la.audit_limiter_plan(self.good)
         la.simulate_protection_margin(self.good, digital_drive_dbfs=-6)
         self.assertEqual(self.good, before)
+
+
+class SquareWaveHeat(Case):
+    """A clamp turns what is driven far above the ceiling into a square wave, 3.01 dB hotter than a sine."""
+
+    def audit(self, plan):
+        return la.audit_limiter_plan(copy.deepcopy(plan))
+
+    def test_a_stated_margin_of_3_1_db_or_more_is_enforced(self):
+        for margin in (3.1, 6):
+            with self.subTest(margin=margin):
+                plan = design(power=12.5, amp_gain_db=20, dac_max_vrms=2, safety_margin_db=margin)
+                self.passes(plan)
+                thermal = plan['limiter']['levels_before_margin_db']['thermal_db']
+                plan = with_value(plan, ('limiter', 'clip_limit'), thermal)
+                for entry in plan['camilladsp_preview']['filters'].values():
+                    if entry['type'] == 'Limiter':
+                        entry['parameters']['clip_limit'] = thermal
+                self.fails(plan, 'driver_limit', 'square wave')
+
+    def test_a_smaller_margin_is_warned_about_but_the_default_plan_still_passes(self):
+        for margin in (0, 2):
+            with self.subTest(margin=margin):
+                plan = design(power=12.5, amp_gain_db=20, dac_max_vrms=2, safety_margin_db=margin)
+                report = self.passes(plan)
+                self.assertTrue(any('square wave' in text for text in report['warnings']), report['warnings'])
+        plan = design(power=12.5, amp_gain_db=20, dac_max_vrms=2, safety_margin_db=4)
+        self.assertFalse(any('square wave' in text for text in self.passes(plan)['warnings']))
+
+    def test_the_ratings_of_a_plan_are_said_to_be_unverified(self):
+        report = self.passes(design(power=12.5, amp_gain_db=20, dac_max_vrms=2))
+        self.assertTrue(any('ratings are those the plan states' in text for text in report['warnings']))
+
+    def test_resonant_highpasses_do_not_add_up(self):
+        plan = copy.deepcopy(ported())
+        preview = plan['camilladsp_preview']
+        for index in range(8):
+            preview['filters'][f'hp{index}'] = {'type': 'Biquad', 'parameters': {
+                'type': 'Highpass', 'freq': 55.0, 'q': 1.5}}
+            preview['pipeline'][0]['names'].insert(0, f'hp{index}')
+        self.fails(plan, 'zero_gain', 'boosts at the corner')
 
 
 class Command(Case):
