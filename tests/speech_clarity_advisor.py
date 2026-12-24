@@ -38,7 +38,8 @@ SIDES = {'length_m': 6, 'width_m': 6, 'height_m': 3}
 ARGS = ('--volume', '108', '--rt60', '0.5', '--distance', '2')
 REPORT_KEYS = {'schema_version', 'kind', 'applied', 'live_sound_changed', 'ok', 'status', 'verdict', 'sti',
                'iec_rating', 'sti_with_direct_sound', 'iec_rating_with_direct_sound', 'd50_pct', 'critical_distance_m',
-               'drr_db', 'snr_db', 'speech_spl_dba', 'required_spl_dba', 'required_level_1m_dba', 'inputs', 'eq',
+               'drr_db', 'snr_db', 'speech_spl_dba', 'total_speech_spl_dba', 'reverberant_speech_spl_dba',
+               'total_speech_source', 'required_spl_dba', 'required_level_1m_dba', 'inputs', 'eq',
                'checks', 'issues', 'recommendations', 'warnings', 'violations', 'safety_note'}
 
 
@@ -863,11 +864,11 @@ class AuditTests(Case):
             self.assertNotIn('raise the level', advice(report))
 
     def test_a_dry_room_with_little_noise_says_raise(self):
-        for ambient in (35, 70):
+        for ambient in (35, 69.9):
             self.assertIn('raise the level of the speech', advice(audit(ambient_dba=ambient, snr_db=-5)))
 
     def test_speech_that_is_already_too_loud(self):
-        report = audit(speech_spl_dba=95)
+        report = audit(speech_spl_dba=94.9)
         self.assertEqual(check(report, 'playback_level'), 'warn')
         self.assertIn('Turn down', advice(report))
 
@@ -958,6 +959,191 @@ class AuditTests(Case):
         report['eq']['filters'].clear()
         report['recommendations'].clear()
         self.assertEqual(audit(rt60_s=1), before)
+
+
+F26 = ('--length', '12', '--width', '4', '--height', '2.5', '--rt60', '0.5', '--distance', '12', '--speaker',
+       'horn_pa', '--speech-level-1m', '106', '--mode', 'pa')
+F26_VOLUME = ('--volume', '100', '--rt60', '0.5', '--distance', '20', '--speech-level-1m', '110', '--speaker',
+              'horn_pa')
+RAISE = ('raise the speech', 'raise the level')
+
+
+def raises(report):
+    """Whether any advice is to raise the speech."""
+    texts = (*report['recommendations'], *(str(issue['recommendation']) for issue in report['issues']))
+    return any(part in text.lower() for part in RAISE for text in texts)
+
+
+class HearingSafetyTests(Case):
+    def judged(self, *argv):
+        code, out, err = run(*argv, '--json')
+        self.assertEqual(err, '')
+        return code, json.loads(out)
+
+    def test_a_long_bay_with_a_horn_fails(self):
+        code, report = self.judged(*F26)
+        self.assertEqual((code, report['status'], report['ok'], check(report, 'playback_level')),
+                         (1, 'fail', False, 'fail'))
+        self.assertAlmostEqual(report['speech_spl_dba'], 84.416, 3)
+        self.assertAlmostEqual(report['drr_db'], -11.872, 3)
+        self.assertAlmostEqual(report['reverberant_speech_spl_dba'], 96.288, 2)
+        self.assertAlmostEqual(report['total_speech_spl_dba'], 96.561, 2)
+        self.assertEqual(report['total_speech_source'], 'direct_plus_reverberant')
+
+    def test_the_failure_names_both_levels_and_the_remedies(self):
+        report = self.judged(*F26)[1]
+        for part in ('96.6 dBA', 'direct + reverberant', '84.4 dBA'):
+            self.assertIn(part, report['violations'][0])
+        for part in ('Turn down', 'less than 85 dBA in total', 'reduce the noise', 'closer', 'absorption',
+                     'hearing protection'):
+            self.assertIn(part, report['recommendations'][0])
+
+    def test_the_text_report_shows_the_total(self):
+        code, out, _ = run(*F26)
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r'Direct speech +84\.4 dBA')
+        self.assertRegex(out, r'Total speech +96\.6 dBA at the listener \(direct \+ reverberant\)')
+        self.assertRegex(run(*ARGS, '--speech-spl', '60')[1], r'Total speech +60\.0 dBA .*as stated')
+
+    def test_a_longer_rt60_is_louder(self):
+        code, report = self.judged(*F26, '--rt60', '1.0')
+        self.assertEqual((code, check(report, 'playback_level')), (1, 'fail'))
+        self.assertAlmostEqual(report['total_speech_spl_dba'], 99.4, 1)
+
+    def test_only_the_volume_given(self):
+        code, report = self.judged(*F26_VOLUME)
+        self.assertEqual((code, check(report, 'playback_level')), (1, 'fail'))
+        self.assertLess(report['speech_spl_dba'], 85)
+
+    def test_140_dba_fails(self):
+        code, report = self.judged('--volume', '100', '--rt60', '0.5', '--distance', '2', '--speech-spl', '140')
+        self.assertEqual((code, report['ok'], check(report, 'playback_level')), (1, False, 'fail'))
+
+    def test_boundaries_of_a_stated_level(self):
+        for speech, level in ((84.999, 'pass'), (85, 'warn'), (85.001, 'warn'), (94.999, 'warn'), (95, 'fail'),
+                              (95.001, 'fail')):
+            with self.subTest(speech):
+                self.assertEqual(check(audit(speech_spl_dba=speech), 'playback_level'), level)
+                self.assertEqual(check(audit(ambient_dba=40, snr_db=speech - 40), 'playback_level'), level)
+
+    def test_boundaries_of_a_calculated_total(self):
+        added = audit()['total_speech_spl_dba'] - 75
+        for total, level in ((84.99, 'pass'), (85.01, 'warn'), (94.99, 'warn'), (95.01, 'fail')):
+            with self.subTest(total):
+                report = audit(speech_level_1m_dba=total - added)
+                self.assertAlmostEqual(report['total_speech_spl_dba'], total, 4)
+                self.assertEqual(check(report, 'playback_level'), level)
+
+    def test_a_rounding_error_does_not_decide(self):
+        self.assertEqual(check(audit(speech_spl_dba=85 - 1e-9), 'playback_level'), 'warn')
+        self.assertEqual(check(audit(speech_spl_dba=95 - 1e-9), 'playback_level'), 'fail')
+
+    def test_a_stated_level_is_already_the_total(self):
+        for changes in ({'speech_spl_dba': 84}, {'snr_db': 49}):
+            report = audit(distance_m=9, **changes)
+            self.assertLess(report['drr_db'], -10)
+            self.assertEqual((report['total_speech_spl_dba'], report['speech_spl_dba']), (84, 84))
+            self.assertEqual(report['total_speech_source'], 'stated_at_listener')
+            self.assertLess(report['reverberant_speech_spl_dba'], 84)
+            self.assertEqual(check(report, 'playback_level'), 'pass')
+
+    def test_at_the_critical_distance_the_room_adds_3_db(self):
+        report = audit(distance_m=sc.critical_distance(108, .5, 2))
+        self.assertAlmostEqual(report['total_speech_spl_dba'] - report['speech_spl_dba'], 10 * math.log10(2), 4)
+        self.assertAlmostEqual(report['reverberant_speech_spl_dba'], report['speech_spl_dba'], 4)
+
+    def test_near_the_speaker_the_room_adds_little(self):
+        report = audit(distance_m=.2, speaker='horn_pa')
+        self.assertGreater(report['drr_db'], 20)
+        self.assertTrue(0 < report['total_speech_spl_dba'] - report['speech_spl_dba'] < .05)
+
+    def test_far_away_the_total_no_longer_falls(self):
+        near, far = (audit(distance_m=d)['total_speech_spl_dba'] for d in (20, 200))
+        self.assertAlmostEqual(near, far, 1)
+
+    def test_the_total_is_the_energy_sum(self):
+        for changes in ({}, {'distance_m': 9}, {'distance_m': .3}, {'rt60_s': 5}, {'q': 100}):
+            report = audit(**changes)
+            parts = (report['speech_spl_dba'], report['reverberant_speech_spl_dba'])
+            self.assertAlmostEqual(report['total_speech_spl_dba'],
+                                   10 * math.log10(sum(10 ** (level / 10) for level in parts)), 4)
+
+    def test_the_levels_are_finite_at_the_extremes(self):
+        for volume, t, q, distance, speech in itertools.product((1, 100000), (.05, 20), (.1, 100), (.1, 200),
+                                                                ('speech_level_1m_dba', 'speech_spl_dba')):
+            for level in (0, 140):
+                report = audit(volume_m3=volume, rt60_s=t, q=q, distance_m=distance, **{speech: level})
+                for name in ('total_speech_spl_dba', 'reverberant_speech_spl_dba'):
+                    self.assertTrue(math.isfinite(report[name]))
+                self.assertGreaterEqual(report['total_speech_spl_dba'], report['speech_spl_dba'])
+
+
+class RaiseAdviceTests(Case):
+    def test_a_high_target_is_not_met_by_raising(self):
+        report = audit(volume_m3=100, distance_m=3, ambient_dba=60, target_snr_db=30, speech_spl_dba=62)
+        self.assertIn('Do not turn up to 90.0 dBA', advice(report))
+        self.assertIn('Reduce the noise at its source', report['issues'][0]['recommendation'])
+        self.assertFalse(raises(report))
+
+    def test_no_raise_past_85_in_total(self):
+        # 77 dBA of direct sound would do, but with the room that is more than 85 dBA.
+        report = audit(distance_m=5, ambient_dba=62)
+        self.assertLess(report['required_spl_dba'], 85)
+        self.assertLess(report['total_speech_spl_dba'], 85)
+        self.assertIn('More level is no way out', advice(report))
+        self.assertIn('absorption', advice(report))
+        self.assertFalse(raises(report))
+
+    def test_no_raise_when_already_at_85(self):
+        report = audit(distance_m=9, ambient_dba=66, speech_level_1m_dba=92)
+        self.assertGreaterEqual(report['total_speech_spl_dba'], 85)
+        self.assertEqual(check(report, 'signal_to_noise'), 'warn')
+        self.assertFalse(raises(report))
+
+    def test_no_raise_past_85_at_1_m(self):
+        report = audit(volume_m3=100000, rt60_s=.2, distance_m=9, ambient_dba=52)
+        self.assertLess(report['total_speech_spl_dba'] + 15 - report['snr_db'], 85)
+        self.assertGreater(report['required_level_1m_dba'], 85)
+        self.assertIn('anyone near the speaker', advice(report))
+        self.assertFalse(raises(report))
+
+    def test_raise_is_still_advised_where_it_is_safe(self):
+        report = audit(noise='hvac_fan', speech_level_1m_dba=60)
+        self.assertIn('Raise the speech by 9.0 dB to 63.0 dBA', advice(report))
+
+    def test_never_by_0_db(self):
+        for missing in (1e-6, .0206, .049, .05, .051, .06, .1):
+            for target in (5, 10, 15):
+                with self.subTest(missing=missing, target=target):
+                    report = audit(snr_db=target - missing, target_snr_db=target)
+                    self.assertNotIn('by 0.0 dB', json.dumps(report))
+                    self.assertEqual(check(report, 'signal_to_noise'), 'pass' if missing < .05 else 'warn')
+                    message = next(c['message'] for c in report['checks'] if c['name'] == 'signal_to_noise')
+                    if check(report, 'signal_to_noise') == 'warn':
+                        self.assertLess(float(message.split()[3]), target)
+
+    def test_just_missed_by_a_level_at_1_m(self):
+        report = audit(ambient_dba=54)
+        self.assertLess(report['snr_db'], 15)
+        self.assertEqual((check(report, 'signal_to_noise'), report['recommendations']), ('pass', []))
+
+    def test_raise_and_do_not_turn_up_never_together(self):
+        seen = set()
+        for t, distance, ambient, target, (name, level) in itertools.product(
+                (.3, .6, 1.5), (.5, 2, 9), (35, 50, 60, 69.99, 72, 85), (0, 10, 15, 30),
+                (*(('speech_level_1m_dba', v) for v in (50, 75, 84, 95, 110)),
+                 *(('speech_spl_dba', v) for v in (40, 62, 80, 84.9, 85, 96)), ('snr_db', -5), ('snr_db', 9.97))):
+            report = audit(rt60_s=t, distance_m=distance, ambient_dba=ambient, target_snr_db=target, **{name: level})
+            text = advice(report)
+            seen.add(raises(report))
+            self.assertNotIn('by 0.0 dB', text)
+            if raises(report):
+                for part in ('Do not turn up', 'Turn down', 'More level is no way out', 'near the speaker'):
+                    self.assertNotIn(part, text)
+                self.assertEqual(check(report, 'playback_level'), 'pass')
+                self.assertLess(report['total_speech_spl_dba'], 85)
+                self.assertLess(report['total_speech_spl_dba'] + max(0, target - report['snr_db']), 85)
+        self.assertEqual(seen, {True, False})
 
 
 class CommandLineTests(Case):
