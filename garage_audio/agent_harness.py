@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 
 from . import acoustic_history, agent_guard, agent_runtime, amp_matching, audit_report, crossover_advisor
-from . import fleet_profiles
+from . import dsp_linter, fleet_profiles
 from . import gain_staging, listening_scenes, loudness_planner, measurement_qa, multisub_optimizer, playback_schedules
 from . import private_records, profile_bundles, room_acoustics, room_decay, source_routing, target_curves
 from . import treatment_planner, zone_sync
@@ -141,6 +141,10 @@ SCHEMAS = {
     'treatment.plan': (['room_dimensions_m'], [name for name in treatment_planner.PLAN_FIELDS
                                                if name != 'room_dimensions_m']),
     'treatment.audit': (['plan'], []),
+    **{f'dsp_lint.{name}': (configs, ['sample_rate_hz', 'speaker_mode', 'tweeter_channels', 'tweeter_hpf_floor_hz',
+                                      'ported_sub_channels', 'port_tuning_hz', 'max_gain_db'])
+       for name, configs in (('check', ['config']), ('diff', ['before_config', 'after_config']))},
+    'dsp_lint.chain_response': (['config'], ['sample_rate_hz', 'frequencies_hz']),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
@@ -537,6 +541,20 @@ _GROUP_TYPES = {
         'surface_preset': {'type': 'string', 'enum': list(treatment_planner.SURFACE_PRESETS)},
         'target_mode_hz': _bounded('number', treatment_planner.TRAP_HZ),
         'plan': {'type': 'object'},  # treatment_planner.audit_treatment_plan reports what is wrong with it
+    },
+    'dsp_lint': {
+        # dsp_linter reports what is wrong with a configuration.
+        **dict.fromkeys(('config', 'before_config', 'after_config'), {'type': 'object'}),
+        'sample_rate_hz': _bounded('integer', dsp_linter.SAMPLE_RATE_HZ),
+        'frequencies_hz': _list(_bounded('number', dsp_linter.FREQUENCY_HZ), (1, dsp_linter.MAX_FREQUENCIES)),
+        'speaker_mode': {'type': 'string', 'enum': list(dsp_linter.SPEAKER_MODES)},
+        # Numbers from 0, or labels.
+        **dict.fromkeys(('tweeter_channels', 'ported_sub_channels'), _list(
+            {'type': ['integer', 'string'], 'minimum': 0, 'maximum': dsp_linter.MAX_CHANNELS - 1, 'minLength': 1,
+             'maxLength': dsp_linter.MAX_LABEL}, (1, dsp_linter.MAX_CHANNELS))),
+        'tweeter_hpf_floor_hz': _bounded('number', dsp_linter.TWEETER_FLOOR_HZ),
+        'port_tuning_hz': _bounded('number', dsp_linter.PORT_TUNING_HZ),
+        'max_gain_db': _bounded('number', dsp_linter.MAX_GAIN_DB),
     },
 }
 
@@ -1469,6 +1487,19 @@ class Store:
         except treatment_planner.TreatmentPlannerError as error:
             raise _refusal(error) from None
 
+    @staticmethod
+    def _dsp_lint(operation, args):
+        """The safety and the response of CamillaDSP configurations. Nothing is stored, played or applied.
+        An unsafe configuration is a result with the verdict fail, not a refusal."""
+        call = {'dsp_lint.check': dsp_linter.lint_dsp_config,
+                'dsp_lint.chain_response': dsp_linter.analyze_chain_response,
+                'dsp_lint.diff': dsp_linter.diff_dsp_configs}[operation]
+        try:
+            report = call(**args)
+        except dsp_linter.DspLinterError as error:
+            raise _refusal(error) from None
+        return _verified(report, report.get('live_sound_changed') is False)
+
     def _schedule(self, operation, args, application):
         """Quiet hours and the stored sleep timer. A change is saved at once; no sound and no volume is changed."""
         # The same file as the schedule tools of the dashboard, which do not take the application lock: share the
@@ -1628,6 +1659,8 @@ class Store:
             return self._amp_match(operation, args)
         if operation.startswith('treatment.'):
             return self._treatment(operation, args)
+        if operation.startswith('dsp_lint.'):
+            return self._dsp_lint(operation, args)
         if operation.startswith(('schedule.', 'sleep_timer.')):
             return self._schedule(operation, args, application)
         if operation.startswith('bundle.'):
