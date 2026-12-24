@@ -701,6 +701,28 @@ class CurveTests(Case):
                    for freq in (20 * 12.5 ** (index / 1000) for index in range(1001)))
         self.assertAlmostEqual(report.audibility.worst_ratio_to_threshold, fine, 1)
 
+    def test_the_grid_misses_no_resonance_of_the_box(self):
+        """An underdamped box with fs far from fb, and overlapping cuts, peak between the 1/6 octaves."""
+        for values in ({'enclosure_hz': 98.2, 'fs_hz': 34.6, 'ql': 32, 'qts': 1.0, 'crossover_hz': 73.3,
+                        'crossover_topology': 'BW4', 'subsonic_topology': 'none'},
+                       {'enclosure_hz': 57.6, 'fs_hz': 15.1, 'ql': 45, 'qts': 0.62, 'crossover_hz': 222},
+                       {'peq_notches': [{'freq_hz': 60, 'q': 12, 'gain_db': -15},
+                                        {'freq_hz': 66, 'q': 12, 'gain_db': -15}]}):
+            report = ported(**values)
+            sub, _ = gd._branches(report.setup)
+            fine = [(sum(item.group_delay_ms for item in sub(freq).values()), gd.audibility_threshold_ms(freq))
+                    for freq in (20 * 12.5 ** (index / 2000) for index in range(2001))]
+            self.assertAlmostEqual(report.audibility.worst_ratio_to_threshold / max(a / b for a, b in fine), 1,
+                                   delta=0.02)
+            self.assertAlmostEqual(report.audibility.peak_gd_ms / max(fine)[0], 1, delta=0.02)
+
+    def test_a_resonance_between_the_grid_points_fails(self):
+        """The 1/6 octaves alone see 0.65 of the threshold here, although it is more than 5 times as much."""
+        report = ported(enclosure_hz=102.6376, fs_hz=25.6495, ql=42.877, qts=0.73715, crossover_topology='none',
+                        subsonic_hz=77, peq_notches=[{'freq_hz': 100.82, 'q': 1.283, 'gain_db': -21.325},
+                                                     {'freq_hz': 64.958, 'q': 6.735, 'gain_db': -18.6885}])
+        self.has(report, 'GROUP_DELAY_EXCESSIVE', 'FAIL')
+
     def test_stages_add_up_at_every_point(self):
         for report in (ported(peq_notches=[CUT]), sealed(), audit('one-note-bass-fail')):
             for item in report.curve:
@@ -1022,6 +1044,13 @@ class AdviceTests(Case):
 
     def test_low_highpass_moves_up(self):
         self.assertIn('up to 30 Hz', self.advice(ported(subsonic_hz=15)))
+
+    def test_low_highpass_that_cannot_move_up_below_the_crossover(self):
+        """75 Hz would be refused with a crossover at 60 Hz, so the advice must say what else to change."""
+        report = ported(enclosure_hz=100, crossover_hz=60, subsonic_hz=20)
+        self.has(report, 'SUBSONIC_TOO_LOW', 'FAIL')
+        self.assertIn('up to 75 Hz, 0.75 of the port tuning. That is not below the crossover', self.advice(report))
+        self.assertNotIn('not below the crossover', self.advice(ported(subsonic_hz=15)))
 
     def test_high_highpass_moves_down(self):
         self.assertIn('down to 30 Hz', self.advice(ported(subsonic_hz=39)))
@@ -1419,7 +1448,7 @@ class CommandLineTests(Case):
 
     def test_a_reader_that_left(self):
         """A pipe without a reader: no traceback, and no exit status that looks like a verdict."""
-        for argv in (('--preset', 'sealed-tight-lr4-pass', '--json'), ('--list-presets',)):
+        for argv in (('--preset', 'sealed-tight-lr4-pass', '--json'), ('--list-presets',), ('--help',)):
             read, write = os.pipe()
             os.close(read)
             try:
@@ -1427,6 +1456,12 @@ class CommandLineTests(Case):
             finally:
                 os.close(write)
             self.assertEqual((done.returncode, done.stderr), (141, ''))
+
+    def test_a_closed_stdout(self):
+        """Python sets sys.stdout to None then. That is no traceback with the exit status of a FAIL."""
+        for name, code in (('sealed-tight-lr4-pass', 0), ('one-note-bass-fail', 1)):
+            with mock.patch.object(gd.sys, 'stdout', None):
+                self.assertEqual(gd.main(['--preset', name]), code)
 
     def test_broken_pipe_while_printing(self):
         with open(os.devnull, 'w') as target, mock.patch.object(gd.sys, 'stdout', target), \

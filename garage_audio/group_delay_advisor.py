@@ -60,6 +60,7 @@ SCHEMA_VERSION = 1
 
 GRID_HZ = (20.0, 250.0)
 GRID_STEPS_PER_OCTAVE = 6
+SCAN_STEPS_PER_OCTAVE = 96                  # only to find the peaks that lie between the points of the grid
 REFERENCE_HZ = (20.0, 25.0, 31.5, 40.0, 50.0, 63.0, 80.0, 100.0, 125.0, 160.0, 200.0, 250.0)
 # Threshold in ms at the reference frequencies.
 THRESHOLD_MS = (50.0, 45.0, 32.0, 25.0, 20.0, 16.0, 12.0, 10.0, 8.0, 6.0, 4.0, 4.0)
@@ -687,6 +688,12 @@ def _branches(setup):
     return sub, main
 
 
+def _octave_steps(per_octave):
+    low, high = GRID_HZ
+    steps = math.floor(per_octave * math.log2(high / low))
+    return [low * 2 ** (index / per_octave) for index in range(steps + 1)]
+
+
 def _grid(setup):
     """1/6 octaves, the reference frequencies and the critical ones, including those beside each cut."""
     low, high = GRID_HZ
@@ -696,15 +703,24 @@ def _grid(setup):
     for item in setup.peq_notches:
         if item.gain_db < 0:
             wanted.extend(_skirts_hz(item))
-    steps = math.floor(GRID_STEPS_PER_OCTAVE * math.log2(high / low))
-    wanted += [low * 2 ** (index / GRID_STEPS_PER_OCTAVE) for index in range(steps + 1)]
+    wanted += _octave_steps(GRID_STEPS_PER_OCTAVE)
     return tuple(sorted({freq for freq in wanted if low <= freq <= high}))
+
+
+def _peaks_hz(sub):
+    """Where a fine scan finds the largest delay and the largest ratio to the threshold.
+
+    An underdamped box resonates away from its tuning, and cuts next to each other add up between their skirts.
+    """
+    found = [(math.fsum(item.group_delay_ms for item in sub(freq).values()), freq)
+             for freq in _octave_steps(SCAN_STEPS_PER_OCTAVE)]
+    return {max(found)[1], max(found, key=lambda item: item[0] / audibility_threshold_ms(item[1]))[1]}
 
 
 def _curve(setup):
     sub, main = _branches(setup)
     points = []
-    for freq in _grid(setup):
+    for freq in sorted({*_grid(setup), *_peaks_hz(sub)}):
         stages, threshold = sub(freq), audibility_threshold_ms(freq)
         total = sum(stages.values(), Response(freq, 0.0, 0.0, 0.0))
         points.append(CurvePoint(freq, total.magnitude_db, total.phase_deg, total.wrapped_phase_deg,
@@ -854,10 +870,12 @@ def _judge_notches(setup):
 
 def _judge_subsonic(setup, corner):
     """The Finding for the high-pass of a ported box."""
+    above_crossover = setup.crossover_topology != 'none' and corner >= setup.crossover_hz
+    conflict = ' That is not below the crossover: raise crossover_hz too, or tune the box lower.'
     if setup.subsonic_topology == 'none':
         advice = f'Add a BW4 subsonic high-pass at {corner:g} Hz, {SAFE_SUBSONIC_RATIO:g} of the port tuning.'
-        if setup.crossover_topology != 'none' and corner >= setup.crossover_hz:
-            advice += ' That is not below the crossover: raise crossover_hz too, or tune the box lower.'
+        if above_crossover:
+            advice += conflict
         else:
             after = _audibility(_curve(dataclasses.replace(setup, subsonic_topology='BW4', subsonic_hz=corner)))
             advice += (' It adds delay, but it is not optional: the worst ratio is '
@@ -870,7 +888,7 @@ def _judge_subsonic(setup, corner):
         return Finding('SUBSONIC_TOO_LOW', 'subsonic', 'FAIL', f'{text}, below {MIN_SUBSONIC_RATIO:g}. It does not '
                        'hold the cone where the port unloads it.',
                        (f'Move the subsonic high-pass up to {corner:g} Hz, {SAFE_SUBSONIC_RATIO:g} of the port '
-                        'tuning.',))
+                        'tuning.' + (conflict if above_crossover else ''),))
     if ratio > MAX_SUBSONIC_RATIO:
         return Finding('SUBSONIC_STACKED', 'subsonic', 'WARN', f'{text}, above {MAX_SUBSONIC_RATIO:g}. Its delay is '
                        'stacked onto that of the port, and it takes away the bass that the port is there for.',
@@ -1052,9 +1070,10 @@ def _run(argv):
 def main(argv=None):
     """Audit the given values and print the report. 0 is pass or warn, 1 fail, 2 invalid values."""
     try:
-        code = _run(argv)
-        sys.stdout.flush()
-        return code
+        try:
+            return _run(argv)
+        finally:                            # also after --help, which ends with SystemExit
+            print(end='', flush=True)       # and not sys.stdout.flush(): a closed stdout is None
     except BrokenPipeError:
         # The reader (head, less) left. Keep the flush at exit from failing again.
         null = os.open(os.devnull, os.O_WRONLY)
