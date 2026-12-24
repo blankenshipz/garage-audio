@@ -74,6 +74,7 @@ TESTS = (
     'sweep_advisor.py',
     'mounting_advisor.py',
     'network_audio_advisor.py',
+    'analog_input_advisor.py',
     'room_diagnostics.py',
     'audio_device_identity.py',
     'audio_device_policy.py',
