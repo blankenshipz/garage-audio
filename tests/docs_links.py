@@ -3,11 +3,17 @@
 Reads files and nothing else; external http(s) and mailto links are not checked. Anchors follow
 GitHub's heading rules. Text in fenced blocks, inline code and HTML comments is not a link.
 """
+import argparse
 import functools
 import html
+import importlib
+import json
+import math
 import os
 from pathlib import Path
 import re
+import runpy
+import sys
 import unittest
 from urllib.parse import unquote
 
@@ -244,6 +250,134 @@ class MeasurementJobsTests(unittest.TestCase):
         code = 'hardware_prerequisites_required'
         self.assertIn(f'`{code}`', text)
         self.assertIn(f"'{code}'", (ROOT / 'garage_audio/measurement_jobs.py').read_text(encoding='utf-8'))
+
+
+class TestGarageBuildBlueprints(unittest.TestCase):
+    """examples/garage-builds/*.json: complete, host-neutral, and accepted by the real advisors."""
+    DIRECTORY = ROOT / 'examples/garage-builds'
+    GUIDE = ROOT / 'docs/guides/garage-build-blueprints.md'
+    EXPECTED = {'budget-2car-21-shop', 'high-spl-woodshop-biamp', 'detached-pole-barn-multisub',
+                'suburban-neighbor-friendly', 'compact-1car-nearfield-workbench'}
+    FIELDS = {'schema', 'schema_version', 'id', 'title', 'summary', 'room', 'system', 'customize', 'checks'}
+    CHECK_FIELDS = {'name', 'advisor', 'function', 'cli', 'mcp_tool', 'expect_not_fail', 'payload'}
+    # advisor: (its audit function, what that takes for a payload and its result)
+    AUDITS = {
+        'bom': ('audit_bom_plan', lambda payload, result: {'kind': result['kind'], 'inputs': payload, 'result': result}),
+        'power_grounding': ('audit_power_plan', lambda payload, result: result),
+        'cabling': ('audit_cabling_plan', lambda payload, result: {'inputs': payload, 'result': result}),
+        'rack_thermal': ('audit_rack_thermal_plan', lambda payload, result: {'inputs': payload, 'result': result}),
+        'environment': ('audit_environment_plan', lambda payload, result: result),
+        'noise_floor': ('audit_noise_plan', lambda payload, result: result)}
+    HOST_VALUES = {
+        'IPv4 address': re.compile(r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])'),
+        'home path': re.compile(r'/(?:home|Users)/', re.I),
+        'MAC address': re.compile(r'(?<![0-9a-f])[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}(?![0-9a-f])', re.I)}
+
+    @classmethod
+    def setUpClass(cls):
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+            cls.addClassCleanup(sys.path.remove, str(ROOT))
+        cls.texts = {path.stem: path.read_text(encoding='utf-8') for path in sorted(cls.DIRECTORY.glob('*.json'))}
+        cls.builds = {name: json.loads(text) for name, text in cls.texts.items()}
+
+    def checks(self):
+        for name, build in self.builds.items():
+            for check in build['checks']:
+                with self.subTest(build=name, check=check['name']):
+                    yield check
+
+    @staticmethod
+    def host_values(text):
+        patterns = {**TestGarageBuildBlueprints.HOST_VALUES,
+                    'value of the author': runpy.run_path(str(ROOT / 'scripts/check-no-host-values.py'))['PATTERN']}
+        return [what for what, pattern in patterns.items() if pattern.search(text)]
+
+    def test_expected_files(self):
+        self.assertEqual(set(self.builds), self.EXPECTED)
+
+    def test_metadata(self):
+        for name, build in self.builds.items():
+            with self.subTest(name):
+                self.assertEqual(set(build), self.FIELDS)
+                self.assertEqual((build['schema'], build['schema_version'], build['id']),
+                                 ('garage-audio/garage-build-blueprint', 1, name))
+                texts = [build['title'], build['summary'], build['room']['notes'], *build['system'].values(),
+                         *build['customize']]
+                self.assertTrue(build['system'] and build['customize'])
+                for text in texts:
+                    self.assertIsInstance(text, str)
+                    self.assertTrue(text.strip())
+                self.assertEqual(set(build['room']), {'length_m', 'width_m', 'height_m', 'notes'})
+                for side in ('length_m', 'width_m', 'height_m'):
+                    self.assertIn(type(build['room'][side]), (int, float))
+                    self.assertTrue(math.isfinite(build['room'][side]) and build['room'][side] > 0, side)
+                self.assertIn(len(build['checks']), (3, 4))
+                self.assertEqual(len({check['name'] for check in build['checks']}), len(build['checks']))
+                for check in build['checks']:
+                    self.assertEqual(set(check), self.CHECK_FIELDS)
+                    self.assertIn(check['advisor'], self.AUDITS)
+                    self.assertIsInstance(check['payload'], dict)
+                    self.assertIs(type(check['expect_not_fail']), bool)
+                    self.assertTrue(check['cli'] or check['mcp_tool'], 'neither a command nor a tool')
+
+    def test_no_host_values(self):
+        for bad in ('at 192.0.2.10', '"/home/user/x"', '/' + 'Users/x', '00:00:5e:00:53:01', '00-00-5E-00-53-01'):
+            with self.subTest(bad):
+                self.assertTrue(self.host_values(bad))
+        for name, text in self.texts.items():
+            with self.subTest(name):
+                self.assertEqual(self.host_values(text), [])
+
+    def test_advisors_accept_every_payload(self):
+        for check in self.checks():
+            advisor, payload = check['advisor'], check['payload']
+            module = importlib.import_module(f'garage_audio.{advisor}_advisor')
+            function = getattr(module, check['function'])
+            # The power functions take keyword arguments; all others take the payload itself.
+            result = function(**payload) if advisor == 'power_grounding' else function(payload)
+            self.assertIsInstance(result, dict)
+            self.assertIs(result['applied'], False)
+            self.assertIs(result['live_sound_changed'], False)
+            status = result['status'] if 'status' in result else result['verdict']
+            self.assertIn(status, ('pass', 'warn', 'fail'))
+            if check['expect_not_fail']:
+                self.assertNotEqual(status, 'fail', result['violations'])
+            name, plan = self.AUDITS[advisor]
+            report = getattr(module, name)(plan(payload, result))
+            self.assertTrue(report['safe' if advisor == 'power_grounding' else 'ok'], report['violations'])
+
+    def test_commands_exist(self):
+        from garage_audio.cli import build_parser
+
+        def choices(parser):
+            return next(action.choices for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+        groups = choices(build_parser())
+        for check in self.checks():
+            if check['cli'] is not None:
+                group, action = check['cli']
+                self.assertIn(group, groups)
+                self.assertIn(action, choices(groups[group]))
+
+    def test_mcp_tools_exist_and_take_the_payload(self):
+        from garage_audio.ops_mcp.schema import validate
+        from garage_audio.ops_mcp.tools import BY_NAME
+        for check in self.checks():
+            if check['mcp_tool'] is not None:
+                self.assertIn(check['mcp_tool'], BY_NAME)
+                validate(BY_NAME[check['mcp_tool']].schema, check['payload'])
+
+    def test_guide(self):
+        text = self.GUIDE.read_text(encoding='utf-8')
+        self.assertIn('contribute-your-own-garage-build-blueprint', anchors(text))
+        targets = {target for _, target in links(text)}
+        for name in self.EXPECTED:
+            self.assertIn(f'../../examples/garage-builds/{name}.json', targets)
+        for check in self.checks():
+            if check['cli'] is not None:
+                self.assertRegex(text, rf"garage-audio {re.escape(' '.join(check['cli']))}(?![\w-])")
+            if check['mcp_tool'] is not None:
+                self.assertIn(f"`{check['mcp_tool']}`", text)
 
 
 if __name__ == '__main__':
