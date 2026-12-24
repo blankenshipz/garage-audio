@@ -28,6 +28,39 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Changed: agent integration guide and a complete documentation index
+
+- [Connect an AI agent to Garage Audio](docs/guides/agent-integration.md) has client entries for Claude Desktop, Cursor and
+  custom MCP or JSON-RPC clients, explains how tools, operations and the fixed limits fit together, and follows four requests from
+  the prompt to the report.
+- The [documentation index](docs/README.md) links every document under `docs/`, including the recipes. The loudness, zone sync and
+  gain staging pages describe the stricter audits of PR #81.
+- Documentation only (PR #93).
+
+### Added: speaker protection and limiter calibration in the dashboard
+
+- **Speaker protection & limiter calibration** on **Measure** works out a limiter ceiling and the high-pass filters for a driver,
+  shows heat and excursion risk at one level, and audits an edited plan
+  ([dashboard](docs/dashboard.md#speaker-protection-and-limiter-calibration)). It calculates in the browser with the rules of
+  `garage-audio limiter`; tests compare the two.
+- The panel is read-only: it plays, saves and applies nothing. What the audit cannot read is a violation.
+- Tested with synthetic data only (PR #90).
+
+### Added: amplifier matching and cable loss tools in the ops MCP server
+
+- `amp_match_evaluate`, `amp_match_cable_loss` and `amp_match_audit` give agents the read-only amplifier matching advisor
+  ([ops MCP](docs/guides/mcp.md#amplifier-matching-and-cable-loss)). The server now has 145 tools.
+- They compute from their arguments only, store nothing and always return `applied: false`. An overload is a normal result with
+  `safe: false`. Tested with synthetic data only (PR #89).
+
+### Changed: troubleshooting for the planners, and two more use cases
+
+- [Troubleshooting](docs/guides/troubleshooting.md#planning-and-tuning-symptoms-offline-tools) has a playbook by symptom for the
+  offline planners: DAC channels, limiter and excursion, rejected sweeps, several subs, echo between zones, loudness and quiet hours.
+- The [use-case cookbook](docs/guides/use-cases.md) has two new recipes: protecting vintage or DIY speakers, and checking a budget
+  USB microphone before auto-PEQ.
+- This changelog has entries for PRs #77 to #87. Documentation only (PR #88).
+
 ### Added: limiter advisor tools in the ops MCP server
 
 - `limiter_design`, `limiter_simulate` and `limiter_audit` give agents the read-only speaker protection and limiter
