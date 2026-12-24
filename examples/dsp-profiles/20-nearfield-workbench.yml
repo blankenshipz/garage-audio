@@ -1,0 +1,66 @@
+# 20-nearfield-workbench: two full-range nearfield monitors on a workbench (2.0)
+#
+#   Output 0  left   left monitor
+#   Output 1  right  right monitor
+#
+# A starting point, not a tuned system. Before use, in a copy outside the repository:
+#   1. Replace both device names, and set the format and channel counts of your interface.
+#   2. Replace the PEQ values with cuts from your own measurement, or remove them. Never boost.
+#   3. Lint it again and start with the amplifier turned down.
+# Guide: docs/guides/starter-dsp-profiles.md
+---
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:CAPTURE_PLACEHOLDER"    # replace
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 2
+    device: "hw:PLAYBACK_PLACEHOLDER"   # replace
+    format: S32_LE
+
+filters:
+  # PLACEHOLDERS: the frequency, Q and gain of every notch come from your own measurement.
+  # Keep every gain at 0 dB or below. Do not fill dips; move the speakers instead.
+  peq_mode_1:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 55
+      q: 5.0
+      gain: -4.0
+  peq_mode_2:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 110
+      q: 4.0
+      gain: -3.0
+  peq_bench:                            # bass and low mids from a bench or wall close by
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 180
+      q: 3.0
+      gain: -2.0
+
+  # MANDATORY: keep it on every output, as the last filter.
+  output_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -0.5
+      soft_clip: true
+
+pipeline:
+  - type: Filter
+    description: Left monitor
+    channels: [0]
+    names: [peq_mode_1, peq_mode_2, peq_bench, output_limiter]
+  - type: Filter
+    description: Right monitor
+    channels: [1]
+    names: [peq_mode_1, peq_mode_2, peq_bench, output_limiter]
