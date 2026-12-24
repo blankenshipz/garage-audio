@@ -184,7 +184,7 @@ class ToolCase(unittest.TestCase):
 class Registration(ToolCase):
     def test_order_and_count(self):
         order = list(tools.TOOL_NAMES)
-        self.assertEqual((len(order), len(set(order))), (179, 179))
+        self.assertEqual((len(order), len(set(order))), (188, 188))
         first = order.index('power_plan_audit') + 1
         self.assertEqual(tuple(order[first:first + 9]), NAMES)
 
@@ -698,10 +698,10 @@ class SpatialCase(ToolCase):
 class SpatialRegistration(SpatialCase):
     def test_order_and_count(self):
         order = list(tools.TOOL_NAMES)
-        self.assertEqual((len(order), len(set(order))), (179, 179))
+        self.assertEqual((len(order), len(set(order))), (188, 188))
         first = order.index('noise_plan_audit') + 1
         self.assertEqual(tuple(order[first:first + 9]), SPATIAL_NAMES)
-        self.assertEqual(sum(tool.access == tools.READ for tool in tools.TOOLS), 118)
+        self.assertEqual(sum(tool.access == tools.READ for tool in tools.TOOLS), 127)
 
     def test_read_only_in_every_mode(self):
         for h in self.servers():
@@ -1288,10 +1288,10 @@ class BomLinterCase(ToolCase):
 class BomLinterRegistration(BomLinterCase):
     def test_order_and_count(self):
         order = list(tools.TOOL_NAMES)
-        self.assertEqual((len(order), len(set(order))), (179, 179))
+        self.assertEqual((len(order), len(set(order))), (188, 188))
         first = order.index('phase_plan_audit') + 1
         self.assertEqual(tuple(order[first:first + 7]), BOM_NAMES)
-        self.assertEqual(sum(tool.access == tools.READ for tool in tools.TOOLS), 118)
+        self.assertEqual(sum(tool.access == tools.READ for tool in tools.TOOLS), 127)
 
     def test_read_only_in_every_mode(self):
         for h in self.servers():
