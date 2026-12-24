@@ -240,14 +240,16 @@ garage-audio treatment audit --plan-json plan.json || exit 1
     {
       "name": "Side walls", "preset": "mineral_wool_45kg", "thickness_mm": 100, "air_gap_mm": 50,
       "width_m": 0.6, "height_m": 1.2, "count": 24,
-      "blocks_egress": false, "blocks_ventilation": false, "blocks_electrical": false
+      "blocks_egress": false, "blocks_ventilation": false, "blocks_electrical": false,
+      "near_heat_source": false
     }
   ],
   "bass_traps": [
     {
       "name": "Corners", "trap_type": "membrane", "depth_mm": 150,
       "width_m": 0.6, "height_m": 1.2, "count": 4, "placement": "corner", "fire_rated": true,
-      "blocks_egress": false, "blocks_ventilation": false, "blocks_electrical": false
+      "blocks_egress": false, "blocks_ventilation": false, "blocks_electrical": false,
+      "near_heat_source": false
     }
   ]
 }
@@ -268,7 +270,7 @@ silently ignored. At most 32 panels and 32 bass traps are allowed; use `count` f
 | `name` | Both | Up to 64 characters, only for you |
 | `placement` | Both | `wall` (default), `ceiling` or `corner`. Does not change the numbers |
 | `fire_rated` | Both | `true` or `false`. Default: that of the preset, otherwise not known |
-| `near_heat_source` | Both | `true` if it is near a heater, a flue or a hot lamp |
+| `near_heat_source` | Both | `true` if it is near a heater, a flue or a hot lamp, `false` if you looked and it is not. Not stated is not a "no" |
 | `blocks_egress`, `blocks_ventilation`, `blocks_electrical` | Both | `true` if it blocks an exit, a vent or air intake, or an electrical panel or outlet |
 
 ### How the RT60 is worked out
@@ -296,16 +298,19 @@ means passed. `ok` is `false` only for `fail`. A value exactly on a limit is sti
 | Check | Warning | Failure |
 |---|---|---|
 | `clearance` | | Something blocks an exit, a vent or electrical equipment |
-| `fire_safety` | Not fire-rated, or not known; or anything near a heat source | Near a heat source without a known fire rating |
+| `fire_safety` | Not fire-rated, or not known, with a second warning if `near_heat_source` is not stated for it; or fire-rated material near a heat source | Near a heat source without a known fire rating |
 | `coverage` | More than 60 % of the walls and the ceiling | More than 100 %, or an absorber deeper than half of the smallest room dimension |
 | `construction` | An unusual thickness, a trap that misses its target by more than 5 %, with a Q above 8, too deep for the formula, or with a panel above 15 kg/m2 | |
 | `over_damping` | An RT60 below 0.20 s in any band: the room sounds dead | |
 | `tonal_balance` | Only panels that are too thin for bass, or an RT60 at 125 and 250 Hz of more than 1.5 times that at 500 to 2000 Hz | |
 | `target_rt60` | More than 20 % from the target | |
 | `target_mode` | Nothing absorbs the room mode | |
-| `structure` (audit only) | The clearance is not stated for everything, or neither the surfaces nor a measured RT60 are | The plan cannot be read, has neither panels nor traps, is marked as applied, or does not match its own inputs |
+| `structure` (audit only) | The clearance or `near_heat_source` is not stated for everything, or neither the surfaces nor a measured RT60 are | The plan cannot be read, has neither panels nor traps, is marked as applied, or does not match its own inputs |
 
 `clearance` is skipped if a panel or trap does not state all three `blocks_` fields and nothing is known to be blocked.
+`near_heat_source` is never taken as `false` if you leave it out. The audit then warns for every material, and `plan` for material
+without a known fire rating: near heat, that would be a failure.
+
 `target_rt60` and `target_mode` are skipped without a target. `porous` has the checks `thickness` and `model_range`, and
 `trap` has `tuning` and `geometry`; these only warn.
 
@@ -321,7 +326,7 @@ be read is a violation, and the other checks are then `skipped`.
 ## Safety
 
 The planner knows only what the plan states. It cannot see the room, so look at the place before you answer the
-`blocks_` fields.
+`blocks_` fields and `near_heat_source`.
 
 - **Fire.** Large areas of material on walls and ceilings can spread a fire within minutes. Use only products with a fire
   certificate, for the fabric and the frame too, and keep the certificate. Never use polyurethane foam, packing foam, egg
@@ -351,6 +356,10 @@ the garage is rented, shared or used for a business.
 MCP clients call them through `garage_operation`, with the name as `operation` and the arguments as `args`. They need an
 operator session. There is no operation for `trap` alone; a trap in a plan is sized the same way. The
 [API contract](../API_CONTRACT.md) lists every argument and its range.
+
+The [ops MCP server](guides/mcp.md#room-treatment-and-acoustic-panels) has them as `treatment_porous`, `treatment_plan` and
+`treatment_audit`. The dashboard has a read-only [panel](dashboard.md#room-treatment-planner) that calculates in the browser. **That
+panel does not warn yet if `near_heat_source` is not stated**, so audit a finished plan with the command or an operation.
 
 ### Porous operation
 
@@ -435,7 +444,9 @@ The result, shortened:
   "verdict": "fail",
   "violations": ["panels[0]: blocks an exit."],
   "warnings": [
+    "The plan does not state for everything whether it is near a heat source.",
     "panels[0]: the material is not fire-rated.",
+    "panels[0]: it is not stated whether this material without a known fire rating is near a heat source.",
     "All panels are too thin for bass: they absorb only treble, which leaves the room dull and boomy.",
     "The bass (125 and 250 Hz) lasts 3.3 times as long as the mid and high frequencies: the room sounds boomy."
   ]

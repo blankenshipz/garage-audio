@@ -30,7 +30,7 @@ flowchart TB
     BRIDGE["Control bridge<br/>LIMITS: first check"]
   end
 
-  OPS["Ops MCP server (host)<br/>148 tools"]
+  OPS["Ops MCP server (host)<br/>151 tools, 90 read-only"]
   PLAN["Offline planners and audits<br/>LIMITS: plans only"]
 
   subgraph sources["Sources"]
@@ -144,6 +144,34 @@ The worker does not know your amplifier. Only the planners check this, from the 
 | **Amplifier load** | A load below the minimum impedance of the amplifier always fails | Planners | [Amplifier matching](../amp-matching.md#load) |
 | **Amplifier input** | A DAC that can overdrive the input fails, unless a trim or a pad prevents it | Planners | [Gain staging](../gain-staging.md#safety-audit) |
 | **Mono sum** | Inputs added together must stay at or below 0 dBFS | Planners | [Gain staging](../gain-staging.md#safety-audit) |
+
+### Cabinet and room treatment
+
+These also depend on what you enter, and the worker checks none of it. The two rows on heat in the speakers and minimum impedance are
+for the amplifier. Several of these rules were added or made stricter after a safety review (PR #102).
+
+| Rule | What holds | More |
+|---|---|---|
+| **The built port decides** | With a stated port length, the response, subsonic filter, excursion and air velocity are judged at the tuning which that length gives, not at a different stated one | [Port length](../enclosure-advisor.md#port-length-and-end-correction) |
+| **Subsonic filter** | A ported cabinet without one fails, and so does one below 0.65 times that tuning | [Subsonic filter](../enclosure-advisor.md#subsonic-filter) |
+| **Excursion at any frequency** | A cone that moves beyond `xmax_mm` fails, also below the tuning or f3. The search covers at least 10 to 500 Hz, goes further for low tunings and high resonances, and is finer around sharp peaks | [Excursion and power](../enclosure-advisor.md#excursion-and-power) |
+| **Port air** | Above 25 m/s fails | [Port air velocity](../enclosure-advisor.md#port-air-velocity) |
+| **Driver values** | A `qes` or `qms` that is worked out has the same limits as a stated one, so a motor with almost no force is refused | [Driver](../enclosure-advisor.md#driver) |
+| **Heat in the speakers** | Below the lowest power rating of the amplifier, its full voltage counts for the heat, but only its current for the level and headroom. More than 4 times the continuous rating of a speaker fails | [Power](../amp-matching.md#power) |
+| **Minimum impedance** | One above the nominal impedance is refused, because it would hide an overload | [Minimum impedance](../amp-matching.md#minimum-impedance) |
+| **Clearance** | Treatment that is stated to block an exit, a vent or electrical equipment fails | [Safety](../treatment-planner.md#safety) |
+| **Fire and heat** | Material without a known fire rating fails near a heat source, and gives a warning if that is not stated. The audit warns for every material without a statement. The [dashboard panel](../dashboard.md#room-treatment-planner) does not have these two warnings yet | [Verdicts](../treatment-planner.md#verdicts) |
+
+### A CamillaDSP configuration of your own
+
+The [DSP linter](../dsp-linter.md) (`garage-audio lint-dsp`) checks a configuration file. It is read-only, does not read the running
+configuration, and the worker does not use it: the worker has its own checks.
+
+- An output that can get above 0 dB fails. The limit can be changed with `--max-gain-db`, and the report then says so.
+- Every output needs a limiter with a ceiling of at most 0 dBFS.
+- A tweeter needs a high-pass at 800 Hz or higher, and a ported sub one at 0.65 times its port tuning or higher. The linter checks
+  that only for outputs that you name, or for the tweeters it guesses with `--speaker-mode biamp`.
+- What cannot be evaluated fails, such as coefficients in a file.
 
 ### Changes and access
 
