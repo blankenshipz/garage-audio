@@ -12,7 +12,7 @@ Exit status: 0 on success, 1 when `doctor` finds a failed check, `init` refuses 
 file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds something it could
 not redact, `status-page` cannot listen on its address, `tune` refuses a step, `bundle` refuses
 a bundle, a file or a state directory, `routing` refuses a rule, a value or a file, `target`
-cannot use a file or the state directory or `room-modes` cannot read a measurement
+cannot use a file or the state directory or `room-modes` or `decay` cannot read an input
 file, 2 on a usage error or an invalid value, 130 when interrupted.
 """
 import argparse
@@ -287,6 +287,22 @@ def run_room_modes(args, host):
             print(f"garage-audio room-modes {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
         return 1 if payload['code'] in acoustics.RUNTIME_CODES else 2
     print(json.dumps(report, indent=2) if args.json else acoustics.format_report(action, report))
+    return 0
+
+
+def run_decay(args, host):
+    from . import room_decay as decay
+    action = args.decay_command
+    try:
+        report = decay.run_action(action, args)
+    except decay.RoomDecayError as error:
+        payload = decay.error_payload(error)
+        if args.json:
+            print(json.dumps({'ok': False, 'error': payload}, indent=2))
+        else:
+            print(f"garage-audio decay {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
+        return 1 if payload['code'] in decay.RUNTIME_CODES else 2
+    print(json.dumps(report, indent=2) if args.json else decay.format_report(action, report))
     return 0
 
 
@@ -618,6 +634,40 @@ def add_room_modes(commands):
         action.set_defaults(run=run_room_modes)
 
 
+def add_decay(commands):
+    command = commands.add_parser(
+        'decay', help='reverberation time, clarity and acoustic treatment', allow_abbrev=False,
+        description='Work out how long a room rings (EDT, T20, T30, RT60) and how clear it is (C50, C80, D50), compare '
+                    'two measurements, and suggest acoustic treatment. Read-only: writes nothing, plays nothing, '
+                    'applies nothing. Decay is treated in the room; EQ is never raised.',
+        epilog='Exit status: 0 on success, 1 if an input file cannot be read or is not JSON, 2 on a usage error or a '
+               'refused value.')
+    actions = command.add_subparsers(dest='decay_command', required=True, metavar='ACTION')
+    content = 'JSON file with samples and sample_rate_hz, with bands (RT60 seconds per octave band), or printed by ' \
+              '`decay analyze --json`; at most 32 MiB'
+    for name, text in (('analyze', 'decay and clarity from a file, or an estimate from the room dimensions'),
+                       ('compare', 'what changed between two measurements'),
+                       ('treatment', 'what is wrong with the decay and what to change in the room')):
+        action = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False)
+        if name == 'compare':
+            action.add_argument('--before', metavar='PATH', required=True, help=content)
+            action.add_argument('--after', metavar='PATH', required=True, help='the same kinds of file as --before')
+        else:
+            action.add_argument('--input', metavar='PATH', help=content)
+            for option in ('length', 'width', 'height'):
+                action.add_argument(f'--{option}', metavar='LENGTH', type=float, help=f'room {option}')
+            action.add_argument('--units', choices=('m', 'ft'), default='m',
+                                help='unit of the room dimensions (default: %(default)s)')
+            action.add_argument('--surface', choices=('concrete', 'drywall', 'furnished', 'treated'),
+                                help='what the room is made of; needs the dimensions (default: typical for the room '
+                                     'type)')
+        action.add_argument('--room-type', choices=('garage', 'living_room', 'studio_control', 'home_theater',
+                                                    'workshop'),
+                            help='which target to compare with (default: that of the input file, otherwise garage)')
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal; always in metres')
+        action.set_defaults(run=run_decay)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -677,6 +727,7 @@ def build_parser():
     add_routing(commands)
     add_target(commands)
     add_room_modes(commands)
+    add_decay(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')
