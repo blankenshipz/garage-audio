@@ -29,13 +29,13 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .. import (acoustic_history, audit_report, crossover_advisor, fleet_profiles, gain_staging, loudness_planner,
-               multisub_optimizer, room_acoustics, room_decay, source_routing, target_curves, zone_sync)
+               measurement_qa, multisub_optimizer, room_acoustics, room_decay, source_routing, target_curves, zone_sync)
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
 from . import (acoustics_ops, approval, automation_ops, bundles, diagnostics, discovery, dsp, guided_tuning, health,
-               history_ops, loudness_ops, measure, measure_cal, measure_session, music, recovery, room, room_model,
-               room_multisub_ops, scenes, sync_gain_ops, worker_dsp)
+               history_ops, loudness_ops, measure, measure_cal, measure_session, measurement_qa_ops, music, recovery,
+               room, room_model, room_multisub_ops, scenes, sync_gain_ops, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -406,6 +406,27 @@ GAIN_ANALYSIS = {
 MATRIX_ROLES = 'Roles: ' + '; '.join(
     f"{name}: {', '.join(roles or ('zone1_left', 'zone1_right', 'zone2_left and so on'))}"
     for name, roles in gain_staging.TOPOLOGY_ROLES.items()) + '.'
+
+# Measurement quality. The engine judges the values, so a bad level is a result with safe false, not a refusal.
+QA_NOTE = ' Uses only its arguments: reads no files and accepts no paths.' + PLAN_NOTE
+QA_CAL_TEXT = {'type': 'string', 'description': 'Full text of a REW, UMIK-1 or generic calibration file, with its line '
+                                                'breaks. Not a path or file name.'}
+QA_ORIENTATION = {'type': 'string', 'enum': list(measurement_qa.ORIENTATIONS),
+                  'description': 'Orientation the calibration has to be for: 0deg points at the speaker, 90deg at the '
+                                 'ceiling. Default: not checked.'}
+QA_BANDS = ('by band (' + ', '.join(f'{name} {low:g}-{high:g} Hz' for name, (low, high) in
+                                    measurement_qa.BAND_RANGES_HZ.items())
+            + '), each an object with signal_db and noise_db together, snr_db or level_db.')
+QA_SWEEP = {
+    'playback_level_dbfs': {**NUM, 'description': 'Level the sweep was played at. Required without sweep. Above '
+                                                  f'{measurement_qa.MAX_PLAYBACK_LEVEL_DBFS:g} dBFS always fails.'},
+    'peak_input_dbfs': {**NUM, 'description': 'Highest level at the microphone input. Required without sweep.'},
+    'noise_floor_dbfs': {**NUM, 'description': 'Noise level at the microphone input.'},
+    'loopback_drift_ms': {**NUM, 'description': 'Drift of the loopback reference.'},
+    'timing_jitter_ms': {**NUM, 'description': 'Timing jitter.'},
+    'thd_pct': {**NUM, 'description': 'Distortion in percent, 0 or more.'},
+    'bands': {'type': 'object', 'description': 'Levels ' + QA_BANDS},
+    'label': _short(measurement_qa.MAX_LABEL_LENGTH, 'Name of the sweep, printable text.')}
 
 
 ASK, ANALYZE, REMEDIATE = (REGISTRY.get(name) for name in ('agent_ask', 'diagnostics_analyze', 'diagnostics_remediate'))
@@ -1107,6 +1128,42 @@ TOOLS = [
          obj({'plan': {'type': 'object', 'description': 'analysis from gain_staging_analyze, matrix from dac_channel_matrix, '
                                                         'or an object with both as analysis and matrix.'}}, ['plan']),
          sync_gain_ops.gain_audit),
+    Tool('mic_calibration_audit', READ, 'Whether a microphone calibration is complete and plausible: Sens Factor, '
+         'orientation, number of points, 20 Hz to 20 kHz coverage, rising frequencies, offsets and steps. Give either '
+         'calibration_text or points. A failing calibration is a normal result with safe false.' + QA_NOTE,
+         obj({'calibration_text': QA_CAL_TEXT,
+              'points': {'type': 'array', 'items': {'anyOf': [{'type': 'object'}, {'type': 'array', 'items': NUM}]},
+                         'description': 'Calibration points in rising frequency: objects with freq_hz, offset_db and '
+                                        'optional phase_deg, or lists of these numbers in this order.'},
+              'expected_orientation': QA_ORIENTATION,
+              'source_name': _short(measurement_qa.MAX_LABEL_LENGTH, 'Label repeated in the result, printable text. Never '
+                                                                     'opened as a file.')}),
+         measurement_qa_ops.calibration_audit),
+    Tool('sweep_quality_audit', READ, 'Whether one measured sweep is clean enough: playback level, input clipping or too '
+         'little level, signal-to-noise ratio, timing and distortion. Give either sweep or the single values. A sweep played '
+         f'above {measurement_qa.MAX_PLAYBACK_LEVEL_DBFS:g} dBFS is a normal result with safe false and safety_violation '
+         'true. Measures nothing itself.' + QA_NOTE,
+         obj({'sweep': {'type': 'object', 'description': 'All values as one object, with the names of the other arguments. '
+                                                         'Not together with them.'}, **QA_SWEEP}),
+         measurement_qa_ops.sweep_audit),
+    Tool('measurement_session_audit', READ, 'Whether repeated sweeps of one setup are clean and agree well enough for PEQ '
+         '(ready_for_peq): every sweep by itself, the standard deviation per band, outliers, and optionally the microphone '
+         'calibration. Outliers and failures are normal results with safe false.' + QA_NOTE,
+         obj({'sweeps': {'type': 'array', 'items': {'type': 'object'},
+                         'description': '{} to {} sweeps. Each: '.format(*measurement_qa.SWEEP_COUNT)
+                                        + 'playback_level_dbfs and peak_input_dbfs (required), optional '
+                                        + ', '.join(name for name in list(QA_SWEEP)[2:] if name != 'bands')
+                                        + ' and bands: levels ' + QA_BANDS},
+              'calibration_report': {'type': 'object', 'description': 'Result of mic_calibration_audit, or the report in it. '
+                                                                      'Not together with calibration_text.'},
+              'calibration_text': QA_CAL_TEXT,
+              'expected_orientation': {**QA_ORIENTATION, 'description': QA_ORIENTATION['description'] + ' Only with '
+                                                                                                        'calibration_text.'},
+              'max_std_db': {**NUM, 'description': 'Fixed limit of the standard deviation: only '
+                                                   f'{measurement_qa.SPREAD_DB[1]:g} dB is accepted.'},
+              'outlier_db': {**NUM, 'description': 'Fixed limit of the distance from the median: only '
+                                                   f'{measurement_qa.SPREAD_DB[1]:g} dB is accepted.'}}, ['sweeps']),
+         measurement_qa_ops.session_audit),
     # 14 Measurement history ----------------------------------------------------------
     Tool('acoustic_history_list', READ, 'Recorded measurement snapshots, newest first, with their metrics but without the '
          'frequency response. total counts the whole history, matching those that fit the filters.' + HISTORY_NOTE,
