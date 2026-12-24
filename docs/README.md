@@ -21,6 +21,7 @@ How to read the classes:
 | [../README.md](../README.md) | Guide | Overview, status, requirements, configuration, MCP servers |
 | [guides/quickstart.md](guides/quickstart.md) | Guide | Three honest paths: run the tests, use the ops MCP server, port the full stack |
 | [guides/cli.md](guides/cli.md) | Guide | The `garage-audio` command: check a host, see its setup mode, write configuration candidates, start with the dashboard alone, back up, collect a support bundle |
+| [guides/architecture-and-safety.md](guides/architecture-and-safety.md) | Guide | The stack on one page: its parts, how a request becomes sound, and every speaker-safety limit with where it is enforced |
 | [guides/troubleshooting.md](guides/troubleshooting.md) | Guide | Symptoms, causes, checks and fixes, and what to put in a bug report |
 | [design/architecture.md](design/architecture.md) | Design | How the system is built, with code citations, and a glossary |
 
