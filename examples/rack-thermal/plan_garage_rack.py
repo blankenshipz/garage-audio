@@ -12,8 +12,9 @@ by the audit function of the same advisor. The presets are made-up examples: use
 How the sections make the overall status:
 
 * The worst of the three sections wins: thermal (the closed cabinet without airflow), ventilation, circuit.
-* One exception, the same as in examples/rack-power: unless the layout is sealed, the ventilation decides about the heat,
-  and a FAIL of the closed cabinet counts as a WARN. The rack then depends on its airflow.
+* One exception, the same as in examples/rack-power: unless the layout is sealed or its airflow is unknown, the
+  ventilation decides about the heat, and a FAIL of the closed cabinet counts as a WARN. The rack then depends on its
+  airflow.
 * A result that its advisor does not confirm in the audit is a FAIL.
 
 What is assumed:
@@ -47,8 +48,8 @@ SCHEMA_VERSION = 1
 STATUSES = ('PASS', 'WARN', 'FAIL')
 CLASS_AB_EFFICIENCY = 0.27
 DUST_COLLECTOR_W = 1100.0                   # about 1.5 HP; the nameplate counts
-STATUS_RULE = ('The worst section wins. Unless the layout is sealed, the ventilation decides about the heat, and a FAIL of '
-               'the closed cabinet without airflow counts as a WARN.')
+STATUS_RULE = ('The worst section wins. Unless the layout is sealed or its airflow is unknown, the ventilation decides '
+               'about the heat, and a FAIL of the closed cabinet without airflow counts as a WARN.')
 AIRFLOW_NOTE = ('This rack depends on its airflow: without it, the closed cabinet is too hot. Clean the filter, and check '
                 'the temperature inside.')
 SAFETY_NOTE = ('Read-only: nothing was changed, switched or played. These are planning figures, not an inspection. Never '
@@ -252,11 +253,14 @@ def circuit_loads(preset, options, heat):
 def circuit_inputs(preset, options, heat):
     """The arguments of evaluate_circuit_budget."""
     chosen = dict(preset['branch'])
-    if 'circuit' in options:                # another circuit, so its wire is not that of the preset
+    if 'circuit' in options and options['circuit'] != chosen['circuit']:  # another circuit, so not the preset's wire
         chosen.update(circuit=options['circuit'], wire_awg=None)
     chosen.update({name: options[name] for name in ('breaker_amps', 'wire_awg', 'length_m', 'gfci') if name in options})
     if chosen['breaker_amps'] is not None:  # the advisor takes a preset, or both numbers
-        chosen.update(voltage_v=power.CIRCUIT_PRESETS[chosen['circuit']]['voltage_v'], circuit=None)
+        named = power.CIRCUIT_PRESETS[chosen['circuit']]
+        if chosen['wire_awg'] is None:      # keep the wire of the named circuit, not of the overridden breaker
+            chosen['wire_awg'] = 14 if named['breaker_amps'] <= power.WIRE_MAX_AMPS[14] else 12
+        chosen.update(voltage_v=named['voltage_v'], circuit=None)
     return {'loads': circuit_loads(preset, options, heat), **chosen}
 
 
@@ -288,7 +292,8 @@ def build_report(name, options):
             'gfci_risks': [risk['load'] for risk in budget['gfci_risks']]})}
     closed = sections['thermal']
     if (closed['status'] == 'FAIL' and closed['audit_genuine'] is True
-            and air_inputs['intake_exhaust_layout'] != 'sealed'):
+            and air_inputs['intake_exhaust_layout'] != 'sealed'
+            and sections['ventilation']['figures']['effective_cfm'] is not None):
         closed['counts_as'] = 'WARN'
         if sections['ventilation']['status'] != 'FAIL':
             notes.append(AIRFLOW_NOTE)

@@ -332,6 +332,13 @@ class RackOptions(Case):
         report = self.report(OPEN, '--layout', 'active_exhaust', status='WARN')
         self.assertIsNone(self.figures(report, 'ventilation')['effective_cfm'])
 
+    def test_fan_layout_without_a_fan_does_not_soften_a_failing_closed_cabinet(self):
+        for layout in ('active_exhaust', 'push_pull'):
+            report = self.report(SEALED, '--layout', layout, status='FAIL')
+            self.assertEqual(report['sections']['thermal']['counts_as'], 'FAIL')
+            self.assertIsNone(self.figures(report, 'ventilation')['effective_cfm'])
+            self.assertNotIn(planner.AIRFLOW_NOTE, report['notes'])
+
     def test_push_pull(self):
         self.assertEqual(self.air(STUDIO, '--layout', 'push_pull', status='PASS')['fan_cfm'], 35.0)
 
@@ -427,8 +434,17 @@ class CircuitOptions(Case):
         self.report(SAW, '--no-shared-loads', '--breaker-amps', 20, '--wire-awg', 12, status='PASS')
 
     def test_breaker_amps_with_a_circuit(self):
-        circuit = self.circuit(OPEN, '--circuit', 'eu_16a_230v', '--breaker-amps', 10)['circuit']
-        self.assertEqual((circuit['voltage_v'], circuit['breaker_amps']), (230.0, 10.0))
+        result = self.circuit(OPEN, '--circuit', 'eu_16a_230v', '--breaker-amps', 10)
+        self.assertEqual((result['circuit']['voltage_v'], result['circuit']['breaker_amps']), (230.0, 10.0))
+        self.assertEqual(result['voltage_drop']['wire_awg'], 12)
+
+    def test_larger_breaker_on_named_thin_wire_circuit_fails(self):
+        for circuit_name in ('us_15a_120v', 'uk_13a_230v'):
+            report = self.report(SAW, '--no-shared-loads', '--circuit', circuit_name, '--breaker-amps', 20, status='FAIL')
+            self.assertEqual(self.figures(report, 'circuit')['wire_awg'], 14)
+            self.assertEqual(self.check(report, 'circuit', 'wire_size'), 'fail')
+        self.report(SAW, '--no-shared-loads', '--circuit', 'us_15a_120v', '--breaker-amps', 20, '--wire-awg', 12,
+                    status='PASS')
 
     def test_small_breaker_changes_the_status(self):
         self.report(CLASS_AB, '--breaker-amps', 5, status='FAIL')
