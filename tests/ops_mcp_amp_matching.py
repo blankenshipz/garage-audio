@@ -430,7 +430,7 @@ class Tools(Case):
 
     def test_registration_and_schemas(self):
         listed, order = {item['name']: item for item in tools.registry()}, list(tools.TOOL_NAMES)
-        self.assertEqual(len(tools.TOOLS), 148)
+        self.assertEqual(len(tools.TOOLS), 151)
         first = order.index('limiter_audit') + 1
         self.assertEqual(tuple(order[first:first + 3]), NAMES)
         for name, fields in FIELDS.items():

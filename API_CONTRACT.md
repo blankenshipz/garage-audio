@@ -690,6 +690,47 @@ Errors: `invalid_arguments` (schema, which includes the numbers above that are a
 exactly one of `preset` and `flow_resistivity_pa_s_m2`, or a trap size that cannot reach its target), `safety_violation`
 (a result marked as applied; none is returned).
 
+### DSP configuration lint operations
+
+Three agent harness operations judge a CamillaDSP configuration, show what it does to the signal, and compare two of
+them. They compute only: nothing is stored, applied or played, and they always return `applied: false` and
+`live_sound_changed: false`. They need an operator session; MCP uses `garage_operation`.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `dsp_lint.check` | `config` | `sample_rate_hz` (8000 to 768000, default 48000), `speaker_mode`, `tweeter_channels` (1 to 64), `tweeter_hpf_floor_hz` (800 to 20000, default 800), `ported_sub_channels` (1 to 64), `port_tuning_hz` (5 to 200), `max_gain_db` (-60 to 12, default 0) | `{applied,live_sound_changed,schema_version,ok,safe,verdict,inputs,sample_rate_hz,sample_rate_source,channels,checks,violations,warnings,recommendations}` |
+| `dsp_lint.chain_response` | `config` | `sample_rate_hz`, `frequencies_hz` (default: third octaves) | `{applied,live_sound_changed,schema_version,ok,complete,sample_rate_hz,sample_rate_source,frequencies_hz,channels,warnings}` |
+| `dsp_lint.diff` | `before_config`, `after_config` | those of `dsp_lint.check` | `{applied,live_sound_changed,schema_version,ok,verdict,inputs,safer_or_equal,before_verdict,after_verdict,max_boost_delta_db,max_cut_delta_db,channels,changes,new_violations,resolved_violations,checks,violations,warnings,recommendations}` |
+
+- A configuration is an object as CamillaDSP 4 reads it, with `devices`, `filters`, `mixers` and `pipeline`, or
+  `{"config": {...}}` around it. `devices.samplerate` wins over `sample_rate_hz`, and `sample_rate_source` says which
+  was used. The volume fader of CamillaDSP is not part of a configuration and is not counted.
+- `speaker_mode` is `stereo`, `2.1`, `2.2` or `biamp`. A channel is the number of an output from 0, or its label.
+- `channels` has only the outputs that get a signal. Paths from the same capture channel are added with their phase, and
+  different capture channels with their magnitudes: the highest gain a steady tone can get. The sweep goes from 1 Hz to
+  0.49 times the sample rate, finer around peaks, and includes 0 Hz and half the sample rate.
+- `dsp_lint.check` fails for: a configuration, filter or mixer that is not valid; coefficients that are not finite; an
+  unstable filter; an output above `max_gain_db` at any frequency; an output without a limiter, or with a ceiling above
+  0 dBFS; a negative delay; a tweeter without a high-pass at `tweeter_hpf_floor_hz` or higher; a ported subwoofer
+  without one at 0.65 times `port_tuning_hz` or higher, or without `port_tuning_hz`; and a filter in use that cannot be
+  evaluated. A boost that the headroom covers is a warning.
+- With `biamp` and no `tweeter_channels`, the tweeters are guessed from the filters, and the verdict is at best `warn`.
+  Name them, so that a missing high-pass cannot go unnoticed.
+- A channel of `dsp_lint.chain_response` has `magnitude_db` and `phase_deg` (wrapped, with the delays) at
+  `frequencies_hz`, and `peak_gain_db`, `min_gain_db`, `dc_gain_db`, `nyquist_gain_db` and `band_summary_db`, the highest
+  gain in each octave. What cannot be evaluated is listed in `unevaluated`; `complete` and `ok` are then false.
+- A delta of `dsp_lint.diff` is after minus before in dB. `max_boost_delta_db` is the largest rise, `max_cut_delta_db`
+  the largest fall; both are null if one of the two cannot be evaluated. `safer_or_equal` needs no rise, no new
+  violation, no worse verdict and no higher limiter ceiling. `verdict` is `fail` if `after_config` fails.
+- An unsafe or unusable configuration is a result, not an error: `verdict` is `pass`, `warn` or `fail`, `ok` is false
+  only for `fail`, and `violations` and `recommendations` say why and what to do. Only `dsp_lint.chain_response` refuses
+  a configuration that is not valid.
+
+Errors: `invalid_arguments` (schema, which includes the numbers above that are arguments, but not what is inside a
+configuration), `invalid_request` (a frequency too high for the sample rate, a channel that is both a tweeter and a
+ported subwoofer, or a configuration that has no response), `safety_violation` (a result marked as applied; none is
+returned).
+
 ## Executable file/null measurement jobs (next journey)
 
 Implemented additive manifest revision2: disposable pinned CamillaDSP4.1.3 FILE route,

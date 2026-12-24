@@ -13,8 +13,9 @@ file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds some
 not redact, `status-page` cannot listen on its address, `tune` refuses a step, `bundle` refuses
 a bundle, a file or a state directory, `routing` refuses a rule, a value or a file, `target`
 cannot use a file or the state directory, `room-modes`, `decay`, `multisub`, `sync`, `gain-staging`,
-`mic-check`, `limiter` or `treatment` cannot read an input file, `multisub audit`, `sync audit`,
+`mic-check`, `limiter`, `treatment` or `lint-dsp` cannot read an input file, `multisub audit`, `sync audit`,
 `gain-staging audit`, `limiter audit`, `treatment audit` or `treatment plan` finds an unsafe plan,
+`lint-dsp` finds an unsafe configuration or one it cannot calculate,
 `loudness plan` gives one that fails its safety audit or
 `mic-check` fails a calibration, a sweep or a session,
 2 on a usage error or an invalid value, 130 when interrupted.
@@ -419,6 +420,22 @@ def run_treatment(args, host):
             print(f"garage-audio treatment {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
         return 1 if payload['code'] in treatment_planner.RUNTIME_CODES else 2
     print(json.dumps(report, indent=2) if args.json else treatment_planner.format_report(action, report))
+    return 0 if report['ok'] else 1
+
+
+def run_lint_dsp(args, host):
+    from . import dsp_linter
+    action = args.lint_dsp_command
+    try:
+        report = dsp_linter.run_action(action, args)
+    except dsp_linter.DspLinterError as error:
+        payload = dsp_linter.error_payload(error)
+        if args.json:
+            print(json.dumps({'ok': False, 'error': payload}, indent=2))
+        else:
+            print(f"garage-audio lint-dsp {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
+        return 1 if payload['code'] in dsp_linter.RUNTIME_CODES else 2
+    print(json.dumps(report, indent=2) if args.json else dsp_linter.format_report(action, report))
     return 0 if report['ok'] else 1
 
 
@@ -1114,6 +1131,48 @@ def add_treatment(commands):
         action.set_defaults(run=run_treatment)
 
 
+def add_lint_dsp(commands):
+    command = commands.add_parser(
+        'lint-dsp', help='check a CamillaDSP configuration for speaker safety', allow_abbrev=False,
+        description='Check a CamillaDSP configuration for boosts, unstable filters and missing speaker protection, '
+                    'show the response of its outputs, or compare two configurations. Read-only: writes nothing, '
+                    'plays nothing, applies nothing.',
+        epilog='The configurations are JSON files. Exit status: 0 for the verdict pass or warn, 1 for the verdict '
+               'fail, or if a file cannot be read, is not JSON or cannot be calculated, 2 on a usage error or a '
+               'refused value.')
+    actions = command.add_subparsers(dest='lint_dsp_command', required=True, metavar='ACTION')
+    for name, text in (('check', 'judge one configuration'),
+                       ('response', 'magnitude and phase of every output'),
+                       ('diff', 'compare two configurations and their safety')):
+        action = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False)
+        if name == 'diff':
+            action.add_argument('before', metavar='BEFORE', help='the present configuration, or - for standard input')
+            action.add_argument('after', metavar='AFTER', help='the new configuration, or - for standard input')
+        else:
+            action.add_argument('config_file', metavar='CONFIG', nargs='?',
+                                help='the configuration, or - for standard input')
+            action.add_argument('--config', metavar='PATH', help='the same as CONFIG')
+        action.add_argument('--sample-rate', metavar='HZ', type=float,
+                            help='used if the configuration has no devices.samplerate (default: 48000)')
+        if name == 'response':
+            action.add_argument('--frequencies-hz', metavar='HZ', type=float, action='append',
+                                help='frequency to show; can be repeated (default: third octaves)')
+        else:
+            action.add_argument('--speaker-mode', choices=('stereo', '2.1', '2.2', 'biamp'),
+                                help='biamp requires the tweeter high-pass')
+            action.add_argument('--tweeter-channel', metavar='CHANNEL', action='append',
+                                help='output with a tweeter, by number from 0 or by label; can be repeated')
+            action.add_argument('--tweeter-hpf-floor', metavar='HZ', type=float,
+                                help='lowest allowed high-pass of a tweeter, at least 800 (default: 800)')
+            action.add_argument('--ported-sub-channel', metavar='CHANNEL', action='append',
+                                help='output with a ported subwoofer; can be repeated, needs --port-tuning-hz')
+            action.add_argument('--port-tuning-hz', metavar='HZ', type=float, help='tuning of the port, 5 to 200')
+            action.add_argument('--max-gain-db', metavar='DB', type=float,
+                                help='highest allowed gain of an output, -60 to 12 (default: 0)')
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal')
+        action.set_defaults(run=run_lint_dsp)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -1181,6 +1240,7 @@ def build_parser():
     add_mic_check(commands)
     add_limiter(commands)
     add_treatment(commands)
+    add_lint_dsp(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')
