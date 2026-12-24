@@ -44,6 +44,7 @@ TESTS = (
     'target_curves.py',
     'room_acoustics.py',
     'room_decay.py',
+    'multisub_optimizer.py',
     'room_diagnostics.py',
     'audio_device_identity.py',
     'audio_device_policy.py',
