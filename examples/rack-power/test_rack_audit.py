@@ -381,5 +381,43 @@ class Combination(unittest.TestCase):
         self.assertTrue(math.isfinite(rack.battery('200')))
 
 
+class StatedPowerReachesTheCircuit(Cli):
+    """The circuit budget must count the amplifier, subwoofer and other equipment that the options state."""
+
+    def circuit(self, *arguments, code):
+        return self.audit(*arguments, code=code)['sections']['power']['reports']['circuit_budget']
+
+    def test_defaults_keep_the_presets(self):
+        figures = self.circuit(code=0)['figures']
+        self.assertEqual(figures['running_amps'], 2.142)
+
+    def test_a_big_amplifier_loads_the_circuit(self):
+        for arguments in (('--amp-rated-w', 5000), ('--amp-class', 'class_ab', '--amp-rated-w', 5000)):
+            with self.subTest(arguments=arguments):
+                budget = self.circuit(*arguments, code=1)
+                self.assertEqual(budget['status'], 'FAIL')
+                self.assertGreater(budget['figures']['running_amps'], 2.142)
+
+    def test_a_small_amplifier_does_not_lower_the_preset(self):
+        self.assertEqual(self.circuit('--amp-rated-w', 1, code=0)['figures']['running_amps'], 2.142)
+
+    def test_other_equipment_loads_the_circuit(self):
+        budget = self.circuit('--extra-heat-w', 3000, '--rack-layout', 'active_exhaust', '--fan-cfm', 2000,
+                              '--fan-count', 4, code=1)
+        self.assertEqual(budget['status'], 'FAIL')
+        self.assertGreater(budget['figures']['running_amps'], 25)
+        small = self.circuit('--extra-heat-w', 20, code=0)
+        self.assertEqual(small['status'], 'PASS')
+        self.assertGreater(small['figures']['running_amps'], 2.142)
+
+    def test_heat_beyond_one_load_is_still_counted(self):
+        budget = self.circuit('--extra-heat-w', 100000, code=1)
+        self.assertEqual(budget['status'], 'FAIL')
+
+    def test_a_big_subwoofer_in_the_rack_loads_the_circuit(self):
+        budget = self.circuit('--sub-in-rack', '--sub-rated-w', 100000, '--rack-layout', 'open_frame', code=1)
+        self.assertEqual(budget['status'], 'FAIL')
+
+
 if __name__ == '__main__':
     unittest.main()
