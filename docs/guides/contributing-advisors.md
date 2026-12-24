@@ -510,10 +510,15 @@ search for it before you change the list:
 
 ```sh
 python3 -B -c 'from garage_audio.ops_mcp.tools import READ, TOOLS; print(len(TOOLS), sum(t.access == READ for t in TOOLS))'
-git grep -nwE '163|102' -- README.md docs 'tests/ops_mcp_*.py' tests/enclosure_advisor.py
+git grep -nwE '172|111' -- README.md docs 'tests/ops_mcp_*.py' tests/enclosure_advisor.py
 ```
 
-Replace `163|102` with the two numbers that the first command prints. Not every hit is a tool count.
+Replace `172|111` with the two numbers that the first command prints. Not every hit is a tool count.
+
+**Tip: field names that look like tools.** The check takes a name in backticks for a tool if it starts with the first word of any
+tool, such as `phase_` or `coverage_`. If your section of the MCP guide mentions a field like `phase_deg` or `coverage_pct`, add the
+field to the set of that server in `NOT_TOOLS` in `scripts/check-mcp-docs.py`. Otherwise the check reports it as not a tool of this
+server and fails. Fenced code blocks and other pages are not checked.
 
 Copy the structure of `tests/ops_mcp_field_advisors.py` for the test: the same result as the advisor, the refusals, both modes, the
 registration, and an audit of tampered results.
