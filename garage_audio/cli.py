@@ -12,10 +12,10 @@ Exit status: 0 on success, 1 when `doctor` finds a failed check, `init` refuses 
 file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds something it could
 not redact, `status-page` cannot listen on its address, `tune` refuses a step, `bundle` refuses
 a bundle, a file or a state directory, `routing` refuses a rule, a value or a file, `target`
-cannot use a file or the state directory, `room-modes`, `decay`, `multisub`, `sync`, `gain-staging`
-or `mic-check` cannot read an input file, `multisub audit`, `sync audit` or `gain-staging audit` finds
-an unsafe plan, `loudness plan` gives one that fails its safety audit or `mic-check` fails a
-calibration, a sweep or a session,
+cannot use a file or the state directory, `room-modes`, `decay`, `multisub`, `sync`, `gain-staging`,
+`mic-check` or `limiter` cannot read an input file, `multisub audit`, `sync audit`, `gain-staging audit`
+or `limiter audit` finds an unsafe plan, `loudness plan` gives one that fails its safety audit or
+`mic-check` fails a calibration, a sweep or a session,
 2 on a usage error or an invalid value, 130 when interrupted.
 """
 import argparse
@@ -386,6 +386,22 @@ def run_mic_check(args, host):
             print(f"garage-audio mic-check {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
         return 1 if payload['code'] in measurement_qa.RUNTIME_CODES else 2
     print(json.dumps(report, indent=2) if args.json else measurement_qa.format_report(action, report))
+    return 0 if report['ok'] else 1
+
+
+def run_limiter(args, host):
+    from . import limiter_advisor
+    action = args.limiter_command
+    try:
+        report = limiter_advisor.run_action(action, args)
+    except limiter_advisor.LimiterAdvisorError as error:
+        payload = limiter_advisor.error_payload(error)
+        if args.json:
+            print(json.dumps({'ok': False, 'error': payload}, indent=2))
+        else:
+            print(f"garage-audio limiter {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
+        return 1 if payload['code'] in limiter_advisor.RUNTIME_CODES else 2
+    print(json.dumps(report, indent=2) if args.json else limiter_advisor.format_report(action, report))
     return 0 if report['ok'] else 1
 
 
@@ -967,6 +983,65 @@ def add_mic_check(commands):
         action.set_defaults(run=run_mic_check)
 
 
+def add_limiter(commands):
+    command = commands.add_parser(
+        'limiter', help='work out a protection limiter for a speaker driver', allow_abbrev=False,
+        description='Work out the limiter ceiling and the high-pass filters that protect a speaker driver from heat '
+                    'and excursion, simulate what a level does to it, or audit such a plan. Read-only: writes nothing, '
+                    'plays nothing, applies nothing. Nothing is ever boosted, a ported box always needs a subsonic '
+                    'high-pass and a tweeter one of at least 800 Hz.',
+        epilog='--plan-json takes a file or the JSON itself. Exit status: 0 on success, 1 if `audit` finds a safety '
+               'violation or an input file cannot be read or is not JSON, 2 on a usage error or a refused value.')
+    actions = command.add_subparsers(dest='limiter_command', required=True, metavar='ACTION')
+    values = (('--rms-power', 'W', 'continuous (AES or RMS) power rating of the driver', 'that of the preset'),
+              ('--impedance', 'OHM', 'nominal impedance of the driver, 2 to 32', 'that of the preset'),
+              ('--sensitivity', 'DB', 'sensitivity of the driver at 1 W and 1 m', 'that of the preset'),
+              ('--port-tuning-hz', 'HZ', 'tuning of a ported enclosure, which needs it', 'that of the preset'),
+              ('--amp-power', 'W', 'amplifier power into the impedance of the driver', 'not known'),
+              ('--amp-gain-db', 'DB', 'voltage gain of the amplifier', 'at least 32 is assumed, with a warning'),
+              ('--amp-vrms', 'VRMS', 'largest output of the amplifier in volts', 'follows from --amp-power'),
+              ('--dac-vrms', 'VRMS', 'DAC output at 0 dBFS in volts; wins over the preset', 'that of the DAC preset'),
+              ('--crest-factor-db', 'DB', 'peaks above RMS that the driver takes', '6 to 12, by driver type'),
+              ('--safety-margin-db', 'DB', 'distance of the ceiling from the limit, at least 0', '2'),
+              ('--tweeter-hpf-hz', 'HZ', 'high-pass of a tweeter, which needs one of at least 800',
+               'that of the preset'),
+              ('--subsonic-hpf-hz', 'HZ', 'subsonic high-pass, at least 15 and 0.75 times the port tuning',
+               'the lowest safe one for a ported enclosure'))
+    for name, text in (('design', 'limiter ceiling and high-pass filters for a driver, as a preview'),
+                       ('simulate', 'heat, peaks and excursion risk of a driver at one level'),
+                       ('audit', 'check a plan against the safety limits')):
+        action = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False)
+        if name != 'design':
+            action.add_argument('--plan-json', metavar='JSON_OR_PATH', required=name == 'audit',
+                                help='the plan, also as printed by `design --json`'
+                                     + ('' if name == 'audit' else ', instead of the driver options'))
+        if name == 'simulate':
+            action.add_argument('--digital-drive-dbfs', metavar='DBFS', type=float,
+                                help='level of a sine before the limiter, at most 0')
+            action.add_argument('--target-spl-db', metavar='DB', type=float,
+                                help='instead of that, the level wanted at --distance-m; needs the sensitivity')
+            action.add_argument('--distance-m', metavar='M', type=float, help='distance from the driver')
+            action.add_argument('--frequency-hz', metavar='HZ', type=float, action='append',
+                                help='frequency to check; can be repeated (default: 11 from 20 to 8000)')
+        if name != 'audit':
+            action.add_argument('--driver-preset', choices=(
+                'garage_pa_10', 'compression_tweeter_1in', 'ported_sub_15', 'sealed_sub_12', 'bookshelf_6in',
+                'studio_monitor_8in'), help='class of the driver; the other options win over it')
+            action.add_argument('--driver-type', choices=('subwoofer', 'woofer', 'midrange', 'tweeter', 'fullrange'),
+                                help='what the driver is (default: that of the preset)')
+            action.add_argument('--enclosure', choices=('sealed', 'ported', 'horn', 'open_baffle'),
+                                help='what the driver is in (default: that of the preset, otherwise sealed)')
+            action.add_argument('--dac-preset', choices=('usb_dongle_1vrms', 'consumer_2vrms', 'balanced_pro_4dbu',
+                                                         'studio_interface_16dbu'),
+                                help='class of the DAC (default: consumer_2vrms, unless a level is given)')
+            for option, metavar, meaning, default in values:
+                action.add_argument(option, metavar=metavar, type=float, help=f'{meaning} (default: {default})')
+        if name == 'design':
+            action.add_argument('--list-presets', action='store_true', help='only list the driver presets')
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal')
+        action.set_defaults(run=run_limiter)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -1032,6 +1107,7 @@ def build_parser():
     add_sync(commands)
     add_gain_staging(commands)
     add_mic_check(commands)
+    add_limiter(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')

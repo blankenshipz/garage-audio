@@ -251,7 +251,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix) and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -734,6 +734,58 @@ All calculations and the audit work in a locked or view-only session. The three 
 chat that is ready, which includes a configured AI provider; locking turns them off and keeps what you typed. The panel calls
 no operation of the server. If the server lists related ones, it only names them. It is hidden in native mode
 (`data-docker` in the page).
+
+### Microphone calibration check, sweep quality and session repeatability
+
+**Mic calibration & sweep QA** on **Measure** · Measurements (`#mic-check`) checks a microphone calibration file, the levels
+of a sweep and the agreement of repeated sweeps before you build a correction on them. It is advisory: everything is
+calculated in the browser from what you paste or type, and nothing is measured, saved, applied or sent to a device. It never
+plays or records sound.
+
+**Microphone calibration file.** Paste the text of a REW or UMIK-1 file, or press **Load demo calibration** for a synthetic
+one. The page checks the Sens Factor, damaged rows, the number of points, the range from 20 Hz to 20 kHz, the order of the
+frequencies, and the size and steps of the offsets. Choose the *Expected orientation* to compare it with the file: 0deg for a
+microphone that points at the speaker, 90deg for one that points at the ceiling. The other orientation fails. A file that
+states none or both gives a warning.
+
+**Quality of one sweep.** Playback level and peak input are required. Noise floor, loopback drift, timing jitter, distortion,
+a label and values per band are optional. The page checks clipping, a level that is too quiet, the signal-to-noise ratio,
+timing and distortion. If a band has both a ratio and signal with noise, the worse one counts.
+
+**Repeatability of a session.** Paste 2 to 16 sweeps of the same setup as JSON, or press **Add this sweep to the session** in
+part 2 for each one. The page shows the standard deviation and median per band, and every sweep that is too far from the
+median. It compares the input peaks if no band can be compared, or if a sweep lacks a compared band. The calibration of part 1
+or another calibration text can count as well.
+
+These limits always hold:
+
+| Value | Warning | Failure |
+|---|---|---|
+| Playback level | | Above -12 dBFS. Exactly -12 dBFS passes |
+| Input peak | -3 dBFS or above, or below -35 dBFS | -0.5 dBFS or above, or below -45 dBFS |
+| Signal-to-noise ratio, broadband and per band | Below 25 dB | Below 15 dB |
+| Standard deviation, and distance of a sweep from the median | More than 1.5 dB | More than 3 dB |
+
+**A sweep played above -12 dBFS always fails**, however good its other values are, and is marked as a *Safety violation*. No
+setting raises this ceiling. The page judges the level you state; it cannot stop a sweep that another program plays.
+
+Every check is *pass*, *warn*, *fail* or *skipped*. A skipped check was not measured, so it did not pass. The session also
+shows **Ready for PEQ** (`ready_for_peq`): *yes* if no sweep, no comparison and no calibration failed. Warnings do not prevent
+it, and neither does a missing calibration, so read them first. It means that the measurements are good enough, not that a
+correction is safe.
+
+The rules, messages and rounding are those of `garage_audio/measurement_qa.py`, so `garage-audio mic-check` gives the same
+report. [Measurement QA](measurement-qa.md) lists every check with its limits and the format of a sweep. One input differs: a
+`sweep_id` written as `7.0` is accepted here and refused by the command, because a browser cannot tell it from `7`.
+
+**Ask agent about the calibration**, **Ask agent about this sweep** and **Ask agent about the session** open Chat and send a
+ready-made message at once. It holds the report and the limits, never the text of the calibration file. Labels you typed are
+marked as labels and not instructions, with recognized secrets masked. The agent is told to advise first, and not to apply,
+record or play anything.
+
+All three checks work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready,
+which includes a configured AI provider, and a report to send. Locking turns them off and keeps what you typed. The panel
+calls no operation of the server. If the server lists related ones, it only names them. It is hidden in native mode.
 
 ### Listening scenes and source routing
 
