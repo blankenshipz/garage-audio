@@ -36,6 +36,10 @@ features of the dashboard's chat tab:
 | "Design a crossover for these drivers, and check it." | `crossover.design`, then `crossover.audit`, both through `garage_operation`; or `crossover_plan_generate` and `crossover_plan_audit` on the ops server. The agent should ask for the tweeter resonance and the port tuning of a ported sub, because the protection depends on them. A plan only. [Crossover advisor](../crossover-advisor.md) |
 | "The room sounds boomy. What should I change in it?" (ops MCP) | `room_decay_analyze` and `room_decay_treatment`. Decay is treated in the room, never with a boost. [Room decay](../room-decay.md) |
 | "Make the bass of my two subs alike at all four seats." (ops MCP) | `multisub_optimize` on a measurement of each sub at each seat, then `multisub_audit`. [Below](#align-two-or-more-subs) |
+| "Line up the garage and the kitchen." | `sync.plan` from the zone settings, or `sync.calibrate` from arrival times you measured, then `sync.audit`, all through `garage_operation`; or `zone_sync_plan`, `zone_sync_calibrate` and `zone_sync_audit` on the ops server. You set the delays. [Zone sync](../zone-sync.md) |
+| "Is my DAC overdriving the amplifier?" | `gain_staging.analyze` through `garage_operation`, or `gain_staging_analyze` with values from the data sheets, then `gain_staging_audit`. Any trim or pad it recommends only cuts. [Gain staging](../gain-staging.md) |
+| "Make quiet listening sound fuller without boosting." | `loudness.contour` or `loudness.plan` through `garage_operation`, or `loudness_contour_plan` and `safe_listening_plan` on the ops server. The bass stays and the rest comes down. A plan only. [Loudness](../loudness-planner.md) |
+| "Are my sweeps good enough to tune from?" | `mic_calibration_audit`, `sweep_quality_audit` and `measurement_session_audit` on the ops server, or `mic_check.calibration`, `mic_check.sweep` and `mic_check.session` through `garage_operation`, or `garage-audio mic-check` from a shell, on the calibration file and on 2 to 16 repeated sweeps. A sweep played above -12 dBFS always fails. [Measurement QA](../measurement-qa.md) |
 | "Check what tuning is allowed right now." (ops MCP) | `tuning_status`: mode, owner switches, protection and any pending trial. |
 | "Measure left, right and sub at my seat and fix the worst peaks." (ops MCP) | Guided session, sweeps with the correction bypassed, a cut-only proposal, the apply, and a verification sweep. |
 
@@ -141,18 +145,20 @@ Example: "Play in the kitchen too, and stop in 30 minutes."
 
 The 4-hour play cap of the garage speakers stays as it is.
 
-**If the rooms are not in step:** `garage-audio sync` calculates how long each zone should wait for the slowest one,
-from the settings of the zones or from arrival times that you measured. It is a read-only planner without an MCP tool, so
-the agent needs a shell. You set the delays yourself. `audio_speaker_align_set` stops at 20 ms, and the difference
+**If the rooms are not in step:** the zone sync planner calculates how long each zone should wait for the slowest one,
+from the settings of the zones or from arrival times that you measured. An MCP client can use `sync.plan`,
+`sync.calibrate` and `sync.audit` through `garage_operation`. The ops MCP server has `zone_sync_plan`,
+`zone_sync_calibrate` and `zone_sync_audit`, and an agent with a shell can run `garage-audio sync`. All of them are
+read-only: they set no delay. You set the delays yourself. `audio_speaker_align_set` stops at 20 ms, and the difference
 between two zones is often larger. See [zone sync](../zone-sync.md).
 
 ## Plan without a running system
 
 The planner commands need only Python and your numbers, such as a measurement file or the room dimensions. They play and
 apply nothing: [`tune`, `bundle`, `routing`, `target`, `room-modes`, `decay`](cli.md#offline-planners-and-records),
-[`multisub`](../multisub-optimizer.md), [`loudness`](../loudness-planner.md), [`sync`](../zone-sync.md) and
-[`gain-staging`](../gain-staging.md).
-An agent with a shell can run them with `--json`; the ops MCP server has tools for all of them except `sync` and `gain-staging`.
+[`multisub`](../multisub-optimizer.md), [`loudness`](../loudness-planner.md), [`sync`](../zone-sync.md),
+[`gain-staging`](../gain-staging.md) and [`mic-check`](../measurement-qa.md).
+An agent with a shell can run them with `--json`; the ops MCP server has tools for all of them.
 
 ## What stays with you
 
@@ -181,6 +187,7 @@ not touch the audio host.
 
 ## Related
 
+* [Real-world use-case cookbook](use-cases.md)
 * [Measure, improve, verify, roll back](measure-improve-verify.md)
 * [Agent guide](../agents.md)
 * [Ops MCP server](../ops-mcp.md)

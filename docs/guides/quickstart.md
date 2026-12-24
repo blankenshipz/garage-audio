@@ -139,14 +139,17 @@ PYTHONPATH=. python3 -B -m garage_audio.cli multisub optimize --preset garage_du
 PYTHONPATH=. python3 -B -m garage_audio.cli loudness plan --preset late_night
 PYTHONPATH=. python3 -B -m garage_audio.cli sync plan --preset-demo
 PYTHONPATH=. python3 -B -m garage_audio.cli gain-staging analyze --dac-preset consumer_2vrms
+PYTHONPATH=. python3 -B -m garage_audio.cli mic-check sweep --playback-level-dbfs -18 --peak-input-dbfs -14 --noise-floor-dbfs -58
 ```
 
-The last four align [several subwoofers](../multisub-optimizer.md), work out
+The four from `multisub` to `gain-staging` align [several subwoofers](../multisub-optimizer.md), work out
 [cuts for quiet listening and the headroom](../loudness-planner.md),
 [line up zones](../zone-sync.md), and check whether
 [a DAC overdrives the amplifier](../gain-staging.md). Here they use built-in example values.
+The last one checks the levels and noise of a sweep before you tune from it
+([measurement QA](../measurement-qa.md)).
 
-The results are estimates, not measurements. There are ten such commands, also for guided tuning,
+The results are estimates, not measurements. There are eleven such commands, also for guided tuning,
 bundles and routing rules: [offline planners and records](cli.md#offline-planners-and-records).
 
 ### Read the recovery status command
