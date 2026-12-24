@@ -4,19 +4,29 @@ Synthetic only: nothing here opens a sound device or a network socket. Run it wi
 PYTHONPATH=. python3 -B tests/noise_floor_advisor.py.
 """
 import ast
+import contextlib
 import copy
+import io
 import itertools
 import json
 import math
 import re
+import socket
+import subprocess
 import sys
+import tempfile
+import types
 import unittest
 from decimal import Decimal
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from garage_audio import cli
 from garage_audio import noise_floor_advisor as nf
+from garage_audio.agent_harness import OPERATION_SCHEMAS, SCHEMAS, AgentFailure, Store
+from garage_audio.ops_mcp.schema import check_schema
 
 PAGE = ROOT / 'docs/noise-floor-advisor.md'
 NAN, INF = math.nan, math.inf
@@ -861,6 +871,344 @@ class RepositoryTest(Base):
             path, _, anchor = target.partition('#')
             with self.subTest(target):
                 self.assertTrue((PAGE.parent / path).is_file() if path else anchor in anchors)
+
+
+# ---- command line --------------------------------------------------------------------------------
+class Command(unittest.TestCase):
+    DAY = {'segments': [part(60, 70, label='quiet work', music_dba=72), part(10, 90, hearing_protection_nrr=30)]}
+    CALLS = {'floor': (nf.evaluate_noise_floor, {'preset': 'box_fan', 'target_listening_dba': 78}),
+             'exposure': (nf.compute_session_exposure, DAY), 'audit': (nf.audit_noise_plan, floor(40))}
+    AUDITED = ('floor', 'exposure')
+    UNSAFE = (('floor', {'preset': 'table_saw'}), ('floor', {'ambient_dba': 80}),
+              ('exposure', {'segments': [part(300, 95)]}), ('audit', {**floor(40), 'recommended_trim_db': 3}),
+              ('audit', {'plan': floor(40)}))   # not unwrapped, unlike the audits of power and enclosure
+    REFUSED = (*((action, value, 'invalid_argument') for action in ('floor', 'exposure') for value in ([], None, '"x"', 1)),
+               ('floor', {}, 'missing_field'), ('exposure', {}, 'missing_field'),
+               ('exposure', {'segments': [{'minutes': 5}]}, 'missing_field'),
+               ('floor', {'ambient_dba': 40, 'gain_db': 1}, 'unknown_field'),
+               ('floor', {'ambient_dba': 40, 'preset': 'box_fan'}, 'conflicting_fields'),
+               ('floor', {'ambient_dba': 40, 'session_minutes': 241}, 'too_long'),
+               ('floor', {'ambient_dba': NAN}, 'invalid_argument'), ('floor', {'ambient_dba': True}, 'invalid_argument'),
+               ('exposure', {'segments': []}, 'invalid_argument'))
+    TEXTS = (('floor', {'preset': 'box_fan'}, 0, ('Background noise: 59.0 dBA (typical estimate)', 'Noise criterion: NC-')),
+             ('floor', {'preset': 'table_saw'}, 1, ('Pause the music', 'Violation:', 'Status: FAIL')),
+             ('exposure', DAY, 0, ('quiet work: 60 minutes', 'behind the protection', 'Daily noise dose:')),
+             ('exposure', {'segments': [part(300, 95)]}, 1, ('segment 1', 'Status: FAIL')),
+             ('audit', floor(40), 0, ('cut_only', 'Status from the inputs: PASS')),
+             ('audit', {}, 1, ('Status from the inputs: NOT KNOWN', 'Violation:', 'Status: FAIL')))
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name).resolve()
+
+    def file(self, value):
+        path = self.directory / f'input-{len(list(self.directory.iterdir()))}.json'
+        path.write_text(value if isinstance(value, str) else json.dumps(value), encoding='utf-8')
+        return path
+
+    def run_one(self, *argv, status=0, stdin=b''):
+        """(stdout, stderr), run in this process because that is much faster. No file is written or changed."""
+        before = sorted((path, path.read_bytes()) for path in self.directory.iterdir())
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['garage-audio', 'noise-floor', *map(str, argv)]), \
+                mock.patch.object(sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(stdin))), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = cli.main()
+            except SystemExit as stop:
+                code = stop.code
+        self.assertEqual(code, status, (argv, out.getvalue() + err.getvalue()))
+        self.assertEqual(sorted((path, path.read_bytes()) for path in self.directory.iterdir()), before)
+        return out.getvalue(), err.getvalue()
+
+    def json_one(self, *argv, **options):
+        return json.loads(self.run_one(*argv, '--json', **options)[0])
+
+    def test_as_a_process_that_writes_nothing(self):
+        work = self.directory / 'work'
+        work.mkdir()
+        action, (_, value) = next(iter(self.CALLS.items()))
+        for argv, expected in (((action, '-'), 0), (('audit', self.file({})), 1), ((action,), 2)):
+            done = subprocess.run(
+                [sys.executable, '-c', 'import sys; from garage_audio import cli; sys.exit(cli.main())', 'noise-floor',
+                 *map(str, argv), '--json'], cwd=work, input=json.dumps(value), capture_output=True, text=True,
+                timeout=60, check=False,
+                env={'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': str(ROOT), 'HOME': str(work)})
+            self.assertEqual((done.returncode, done.stderr), (expected, ''), argv)
+            report = json.loads(done.stdout)
+            self.assertIs(report['ok'] if expected == 2 else report['ok'], expected == 0)
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_json_is_the_report_of_the_module(self):
+        for action, (function, value) in self.CALLS.items():
+            expected, path, data = json.loads(json.dumps(function(value))), self.file(value), json.dumps(value).encode()
+            for argv, stdin in (((path,), b''), (('--input', path), b''), (('-',), data), (('--input', '-'), data)):
+                with self.subTest(action=action, argv=argv):
+                    self.assertEqual(self.json_one(action, *argv, stdin=stdin), expected)
+
+    def test_help(self):
+        for argv in ((), *((action,) for action in self.CALLS)):
+            out, err = self.run_one(*argv, '--help')
+            self.assertEqual(err, '')
+            self.assertIn(' '.join(('usage: garage-audio noise-floor', *argv)), out)
+        self.assertIn('Read-only: writes nothing', ' '.join(self.run_one('--help')[0].split()))
+
+    def test_unreadable_files_are_status_1(self):
+        broken = [(self.directory / 'gone.json', 'file_unreadable'), (self.directory, 'file_unreadable'),
+                  (self.file('not JSON'), 'invalid_file'), (self.file('[' * 100_000), 'invalid_file'),
+                  (self.file(' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)), 'invalid_file')]
+        for action in self.CALLS:
+            for path, code in broken:
+                with self.subTest(action=action, path=path.name):
+                    self.assertEqual(self.json_one(action, path, status=1)['error']['code'], code)
+            for data in (b'\xff{', b'', b' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)):
+                self.assertEqual(self.json_one(action, '-', stdin=data, status=1)['error']['code'], 'invalid_file')
+            out, err = self.run_one(action, self.directory / 'gone.json', status=1)
+            self.assertEqual(out, '')
+            self.assertIn('[file_unreadable]', err)
+
+    def test_usage_errors_are_status_2(self):
+        for action, (_, value) in self.CALLS.items():
+            path = self.file(value)
+            for argv in ((), (path, '--input', path)):
+                self.assertEqual(self.json_one(action, *argv, status=2)['error']['code'], 'missing_parameter')
+                out, err = self.run_one(action, *argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('[missing_parameter]', err)
+            for argv in ((action, path, path), (action, path, '--in', 'x'), (action, path, '--apply')):
+                out, err = self.run_one(*argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('usage:', err)
+        for argv in ((), ('apply',)):
+            out, err = self.run_one(*argv, status=2)
+            self.assertEqual(out, '')
+            self.assertIn('usage:', err)
+
+    def test_an_unsafe_result_is_status_1(self):
+        for action, value in self.UNSAFE:
+            with self.subTest(action=action, value=str(value)[:200]):
+                report = self.json_one(action, self.file(value), status=1)
+                self.assertIs(report['ok'], False)
+                self.assertNotIn('error', report)
+        for value in ([], {}, None, '"x"', 1):  # for an audit a refused value is a finding
+            self.assertIs(self.json_one('audit', self.file(value), status=1)['ok'], False)
+
+    def test_what_is_printed_can_be_audited(self):
+        for action in self.AUDITED:
+            printed = self.run_one(action, self.file(self.CALLS[action][1]), '--json')[0]
+            self.assertIs(self.json_one('audit', '-', stdin=printed.encode())['ok'], True)
+            report = json.loads(printed)
+            for change in ({'applied': True}, {'live_sound_changed': True}, {'status': 'fine'}):
+                with self.subTest(action=action, change=change):
+                    self.json_one('audit', self.file({**report, **change}), status=1)
+
+    def test_an_honest_audit_of_too_much_noise_is_status_0(self):
+        report = self.json_one('audit', self.file(nf.evaluate_noise_floor({'preset': 'table_saw'})))
+        self.assertEqual((report['ok'], report['status'], report['recomputed_status']), (True, 'warn', 'fail'))
+
+    def test_refused_values_are_status_2(self):
+        for action, value, code in self.REFUSED:
+            with self.subTest(action=action, value=str(value)[:200]):
+                self.assertEqual(self.json_one(action, self.file(value), status=2)['error']['code'], code)
+                out, err = self.run_one(action, self.file(value), status=2)
+                self.assertEqual(out, '')
+                self.assertIn(f'[{code}]', err)
+
+    def test_text(self):
+        for action, value, status, parts in self.TEXTS:
+            with self.subTest(action=action, value=str(value)[:200]):
+                out, err = self.run_one(action, self.file(value), status=status)
+                self.assertEqual(err, '')
+                for part in (*parts, nf.SAFETY_NOTE):
+                    self.assertIn(part, out)
+
+
+# ---- agent harness -------------------------------------------------------------------------------
+def bounded(low, high, kind='number'):
+    return {'type': kind, 'minimum': low, 'maximum': high}
+
+
+def choice(*names, kind='string'):
+    return {'type': kind, 'enum': list(names)}
+
+
+OBJECT, OBJECTS, FLAG = {'type': 'object'}, {'type': 'array', 'items': {'type': 'object'}}, {'type': 'boolean'}
+LEVEL = bounded(0, 140)
+RULES = {   # operation: (required, optional), each with its schema
+    'noise_floor.evaluate': ({}, {
+        'preset': choice(*PRESETS), 'octave_bands_db': {'type': ['object', 'array'], 'items': LEVEL}, 'ambient_dba': LEVEL,
+        'ambient_dbc': LEVEL, 'target_listening_dba': bounded(30, 110), 'session_minutes': bounded(0.001, 240),
+        'safe_ceiling_dba': bounded(30, 85)}),
+    'noise_floor.session_exposure': ({'segments': OBJECTS}, {'target_spl_dba': bounded(30, 110),
+                                                             'hearing_protection_nrr': bounded(0, 40)}),
+    'noise_floor.audit_plan': ({'plan': OBJECT}, {})}
+
+
+def not_valid(rule):
+    """Values that a schema like ``rule`` refuses."""
+    if 'enum' in rule:
+        return None, True, {}, [], '', 'x', 0, 1.5
+    if 'minimum' in rule:
+        return (None, 'x', True, {}, [], NAN, INF, -INF, 10 ** 400, rule['minimum'] - 1, rule['maximum'] + 1,
+                *((1.5,) if rule['type'] == 'integer' else ()))
+    return {'object': (None, 'x', 1, True, [], [{}]), 'array': (None, 'x', 1, True, {}, [1], [None]),
+            'boolean': (None, 'x', 0, 1, {}, [])}.get(str(rule['type']), (None, 'x', 1, True, [None], ['x'], [NAN], [141]))
+
+
+class Harness(unittest.TestCase):
+    ARGUMENTS = {'noise_floor.evaluate': {'ambient_dba': 40}, 'noise_floor.session_exposure': {'segments': [part(60, 70)]},
+                 'noise_floor.audit_plan': {'plan': floor(40)}}
+    FUNCTIONS = {'noise_floor.evaluate': 'evaluate_noise_floor', 'noise_floor.session_exposure': 'compute_session_exposure',
+                 'noise_floor.audit_plan': 'audit_noise_plan'}
+    LEVELS = [52, 45, 40, 37, 35, 32, 28, 24]
+    CASES = (('noise_floor.evaluate', {'octave_bands_db': LEVELS, 'ambient_dbc': 60, 'target_listening_dba': 82.5,
+                                       'session_minutes': 120, 'safe_ceiling_dba': 80}, True),
+             ('noise_floor.evaluate', {'octave_bands_db': dict(zip(map(str, BANDS), LEVELS))}, True),
+             ('noise_floor.evaluate', {'preset': 'table_saw'}, False),
+             ('noise_floor.session_exposure', {'segments': [part(60, 70, music_dba=75), part(5, 90, label='saw')],
+                                               'target_spl_dba': 70, 'hearing_protection_nrr': 33}, True),
+             ('noise_floor.session_exposure', {'segments': [part(300, 95)]}, False),
+             ('noise_floor.audit_plan', {'plan': session(part(60, 70))}, True),
+             ('noise_floor.audit_plan', {'plan': nf.evaluate_noise_floor({'preset': 'table_saw'})}, True),  # genuine
+             ('noise_floor.audit_plan', {'plan': {}}, False))
+    REFUSED = (*(('noise_floor.evaluate', args) for args in (
+        {}, {'ambient_dba': 40, 'preset': 'box_fan'}, {'preset': 'box_fan', 'ambient_dbc': 60}, {'octave_bands_db': [1] * 7},
+        {'octave_bands_db': {}}, {'octave_bands_db': {**dict.fromkeys(map(str, BANDS), 40), '63': NAN}},
+        {'octave_bands_db': {**dict.fromkeys(map(str, BANDS), 40), '31': 40}}, {'ambient_dba': 60, 'ambient_dbc': 40})),
+               *(('noise_floor.session_exposure', {'segments': segments}) for segments in (
+                   [], [{}], [part(5)] * 33, [part(5, NAN)], [part(True)], [part(5, x=1)], [part(961)], [part(5, label='')],
+                   [part(5, preset='box_fan')], [part(241, music_dba=70)])))
+    AUDITED = 'noise_floor.evaluate'
+    BAD_PLANS = ({**floor(40), 'kind': 'x'}, {**floor(40), 'recommended_trim_db': 3}, {**floor(40), 'gain_db': 1},
+                 {**floor(40), 'dose_pct': 0}, {'plan': floor(40)})
+    NAMED = (*PRESETS, *map(str, BANDS), 'minutes', 'level_dba', 'preset', 'octave_bands_db', 'label', 'music_dba',
+             'hearing_protection_nrr', 'pass', 'warn', 'fail')
+
+    @staticmethod
+    def direct(operation, args):
+        return getattr(nf, Harness.FUNCTIONS[operation])(args['plan'] if operation.endswith('audit_plan') else args)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / 'state'
+        self.root.mkdir(mode=0o700)
+        self.store = Store(self.root)
+        self.addCleanup(self.store.close)
+        network = mock.patch.object(socket.socket, 'connect', side_effect=AssertionError('Network forbidden'))
+        network.start()
+        self.addCleanup(network.stop)
+        self.stored = self.files()
+
+    def files(self):
+        return sorted((str(path.relative_to(self.root)), path.read_bytes() if path.is_file() else None)
+                      for path in self.root.rglob('*'))
+
+    def run_op(self, operation, **args):
+        """The result, without an application; nothing is stored, and the arguments stay as they are."""
+        before = repr(args)
+        result = self.store.execute(operation, args, None)
+        self.assertIs(result['applied'], False)
+        self.assertIs(result['live_sound_changed'], False)
+        self.assertEqual(repr(args), before)
+        self.assertEqual(self.files(), self.stored)
+        return result
+
+    def invalid(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(ValueError) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(str(caught.exception), 'Invalid agent operation arguments')
+
+    def failure(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(caught.exception.code, 'invalid_request')
+        self.assertEqual(self.files(), self.stored)
+
+    def unsafe(self, operation, report):
+        """A result of the module that is not safe is never returned."""
+        with self.subTest(operation=operation), \
+                mock.patch.object(nf, self.FUNCTIONS[operation], return_value=report), \
+                self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, self.ARGUMENTS[operation], None)
+        self.assertEqual(caught.exception.code, 'safety_violation')
+
+    def test_exactly_the_documented_operations(self):
+        for names in (SCHEMAS, OPERATION_SCHEMAS):
+            self.assertEqual({name for name in names if name.startswith('noise_floor.')}, set(RULES))
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        self.assertEqual(set(re.findall(r'^\| `(noise_floor\.\w+)` \|', contract, re.MULTILINE)), set(RULES))
+        for name, (required, optional) in RULES.items():
+            with self.subTest(name):
+                schema = OPERATION_SCHEMAS[name]
+                check_schema(schema)
+                self.assertIs(schema['additionalProperties'], False)
+                self.assertEqual(set(schema['required']), set(required))
+                self.assertEqual(schema['properties'], {**required, **optional})
+                row, = [line for line in contract.splitlines() if line.startswith(f'| `{name}` |')]
+                _, _, needed, others, _, _ = row.split('|')
+                for arguments, cell in ((required, needed), (optional, others)):
+                    for argument, rule in arguments.items():
+                        self.assertIn(f'`{argument}`', cell)
+                        if 'minimum' in rule:
+                            self.assertRegex(cell, rf"`{argument}` \({rule['minimum']:.7g} to {rule['maximum']:.7g}[,)]")
+                keys = re.search(r'`\{([\w,]+)\}` \|$', row)[1].split(',')
+                self.assertEqual(len(keys), len(set(keys)))
+                self.assertEqual(set(self.run_op(name, **self.ARGUMENTS[name])), set(keys))
+
+    def test_the_names_in_the_contract(self):
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        section = re.split(r'\n##+ ', contract.split('### Noise floor operations\n')[1])[0]
+        for name in self.NAMED:
+            self.assertIn(f'`{name}`', section)
+        self.assertIn('`garage-audio noise-floor ', section)
+
+    def test_results_are_those_of_the_module(self):
+        for operation, args, passed in self.CASES:
+            with self.subTest(operation=operation, args=str(args)[:200]):
+                result = self.run_op(operation, **args)
+                self.assertEqual(result, self.direct(operation, args))
+                self.assertIs(result['ok'], passed)
+
+    def test_wrong_arguments_are_refused(self):
+        for name, args in self.ARGUMENTS.items():
+            required, optional = RULES[name]
+            self.invalid(name, **args, unknown=1)
+            self.invalid(name, **args, applied=True)
+            for field in required:
+                self.invalid(name, **{key: value for key, value in args.items() if key != field})
+            for field, rule in {**required, **optional}.items():
+                for value in not_valid(rule):
+                    self.invalid(name, **{**args, field: value})
+
+    def test_a_result_that_is_not_safe_is_never_returned(self):
+        for operation, args in self.ARGUMENTS.items():
+            honest = self.run_op(operation, **args)
+            for flag in ('applied', 'live_sound_changed'):
+                for value in (True, None, 0, 'no'):
+                    self.unsafe(operation, {**honest, flag: value})
+            self.unsafe(operation, {key: value for key, value in honest.items() if key != 'live_sound_changed'})
+        for trim in (0.1, NAN):
+            for operation in ('noise_floor.evaluate', 'noise_floor.session_exposure'):
+                honest = self.run_op(operation, **self.ARGUMENTS[operation])
+                self.unsafe(operation, {**honest, 'recommended_trim_db': trim})
+            self.unsafe(operation, change(honest, ('segments', 0, 'recommended_trim_db'), trim))
+
+    def test_refused_values(self):
+        for operation, args in self.REFUSED:
+            self.failure(operation, **args)
+
+    def test_bad_plans_are_results(self):
+        report = self.run_op(self.AUDITED, **self.ARGUMENTS[self.AUDITED])
+        audit = 'noise_floor.audit_plan'
+        self.assertIs(self.run_op(audit, plan=report)['ok'], True)
+        for plan in ({}, {'x': 1}, {'inputs': None}, {**report, 'applied': True}, {**report, 'live_sound_changed': True},
+                     {**report, 'inputs': {}}, {**report, 'unknown': 1}, {**report, 'schema_version': NAN}, *self.BAD_PLANS):
+            with self.subTest(str(plan)[:200]):
+                result = self.run_op(audit, plan=plan)
+                self.assertIs(result['ok'], False)
+                self.assertTrue(result['violations'])
 
 
 if __name__ == '__main__':

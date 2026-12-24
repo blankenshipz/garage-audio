@@ -13,12 +13,13 @@ file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds some
 not redact, `status-page` cannot listen on its address, `tune` refuses a step, `bundle` refuses
 a bundle, a file or a state directory, `routing` refuses a rule, a value or a file, `target`
 cannot use a file or the state directory, `room-modes`, `decay`, `multisub`, `sync`, `gain-staging`,
-`mic-check`, `limiter`, `treatment`, `lint-dsp`, `coverage`, `imaging`, `phase` or `profile-diff` cannot read an
-input file, `multisub audit`, `sync audit`,
+`mic-check`, `limiter`, `treatment`, `lint-dsp`, `coverage`, `imaging`, `phase`, `profile-diff`, `power`,
+`noise-floor` or `enclosure` cannot read an input file, `multisub audit`, `sync audit`,
 `gain-staging audit`, `limiter audit`, `treatment audit` or `treatment plan` finds an unsafe plan,
 `lint-dsp` finds an unsafe configuration or one it cannot calculate, `coverage` finds an unsafe or unsuitable layout,
 `imaging audit` or `phase audit` cannot confirm a plan, `phase` cannot use a value, `profile-diff` finds a lost
-protection or a result it cannot confirm,
+protection or a result it cannot confirm, `power` finds an unsafe circuit, fix or plan, `noise-floor` finds unsafe
+noise or exposure or a result it cannot confirm, `enclosure` finds an unsafe cabinet or plan or no safe candidate,
 `loudness plan` gives one that fails its safety audit or
 `mic-check` fails a calibration, a sweep or a session,
 2 on a usage error or an invalid value, 130 when interrupted.
@@ -502,8 +503,11 @@ def _printable(text):
     return ''.join(char if char.isprintable() else char.encode('unicode_escape').decode() for char in text)
 
 
-def _run_advisor(group, action, call, format_report, args, refusals=()):
-    """Read the input, print what ``call`` makes of it and return the exit status."""
+def _run_advisor(group, action, call, format_report, args, refusals=(), passed='ok'):
+    """Read the input, print what ``call`` makes of it and return the exit status.
+
+    ``passed`` names the field of the report that decides between 0 and 1.
+    """
     try:
         report = call(_read_advisor_input(args))
     except (AdvisorInputError, *refusals) as error:
@@ -516,7 +520,7 @@ def _run_advisor(group, action, call, format_report, args, refusals=()):
         print(json.dumps(report, indent=2))
     else:
         print('\n'.join(_printable(line) for line in format_report(action, report)))
-    return 0 if report.get('ok', True) else 1  # the analyses of imaging_advisor have no ok: they cannot fail
+    return 0 if report.get(passed, True) else 1  # the analyses of imaging_advisor have no ok: they cannot fail
 
 
 def _advice_lines(report):
@@ -652,6 +656,175 @@ def run_profile_diff(args, host):
             'audit': profile_diff_advisor.audit_profile_diff}[action]
     return _run_advisor('profile-diff', action, call, _format_profile_diff, args,
                         (profile_diff_advisor.ProfileDiffAdvisorError,))
+
+
+def _advisor_arguments(value, allowed, required, refusal):
+    """The arguments in an input object. null stands for a value that is not given; an unknown name is refused."""
+    if not isinstance(value, dict):
+        raise refusal('INPUT: must be a JSON object')
+    if any(name not in allowed for name in value):
+        raise refusal(f"INPUT: has an unknown field; allowed: {', '.join(allowed)}", 'unknown_field')
+    given = {name: item for name, item in value.items() if item is not None}
+    for name in required:
+        if name not in given:
+            raise refusal(f'INPUT: {name} is missing', 'missing_field')
+    return given
+
+
+def _plan_to_audit(value):
+    """The plan in an object with only ``plan``, or else the value itself. The audit judges whatever it is."""
+    return value['plan'] if isinstance(value, dict) and set(value) == {'plan'} else value
+
+
+def _check_lines(report):
+    yield from (f"  {check['status']:<8} {check['name']}" for check in report['checks'])
+
+
+def _budget_figures(totals, starting, drop):
+    yield (f"Running load: {totals['continuous_watts']:.0f} W, {totals['running_amps']:.1f} A, "
+           f"{totals['breaker_load_pct']:.0f} % of the breaker; "
+           f"{totals['continuous_headroom_amps']:+.1f} A to the 80 % limit")
+    yield (f"Worst start: {starting['worst_load']}, {starting['worst_start_amps']:.1f} A, "
+           f"{starting['breaker_multiple']:.1f} times the breaker rating")
+    yield (f"Voltage drop: {drop['running_pct']:.1f} % running, {drop['start_pct']:.1f} % at the worst start "
+           f"({drop['length_m']:g} m of AWG {drop['wire_awg']})")
+
+
+def _format_power(action, report):
+    if action == 'budget':
+        circuit = report['circuit']
+        yield f"Circuit: {circuit['breaker_amps']:g} A at {circuit['voltage_v']:g} V"
+        yield from _budget_figures(report['totals'], report['starting'], report['voltage_drop'])
+        yield 'Switch on in this order, and off in the reverse order:'
+        yield from (f"  {step['step']}. {step['load']}{'' if step['quantity'] == 1 else ' x ' + str(step['quantity'])}"
+                    for step in report['power_on_sequence'])
+    elif action == 'ground-loop':
+        yield f"Symptom: {report['assessment']['symptom']}"
+        yield 'Likely causes:' if report['causes'] else 'Likely causes: none found'
+        yield from (f"  {cause['rank']}. {cause['cause']} ({cause['likelihood']}): {cause['explanation']}"
+                    for cause in report['causes'][:3])
+        yield from (f"Proposed fix {fix['index'] + 1}: {fix['status'].replace('_', ' ')}"
+                    for fix in report['screened_fixes'])
+    else:
+        yield from _check_lines(report)
+        result = report['recalculated']
+        if result and result['kind'] == 'circuit_budget':
+            yield from _budget_figures(result['totals'], result['starting'], result['voltage_drop'])
+        elif result:
+            yield f"Most likely cause: {result['assessment']['most_likely'] or 'none found'}"
+        yield f"Verdict from the inputs: {result['verdict'].upper() if result else 'not known'}"
+    yield from _advice_lines(report)
+    yield f"Verdict: {report['verdict'].upper()}"
+    yield report['safety_note']
+
+
+def run_power(args, host):
+    from . import power_grounding_advisor as advisor
+
+    def call(value):
+        if args.power_command == 'audit':
+            return advisor.audit_power_plan(_plan_to_audit(value))
+        function, fields = {'budget': (advisor.evaluate_circuit_budget, advisor.BUDGET_FIELDS),
+                            'ground-loop': (advisor.diagnose_ground_loop, advisor.GROUND_LOOP_FIELDS)}[
+                                args.power_command]
+        return function(**_advisor_arguments(value, fields, fields[:1], advisor.PowerGroundingError))
+
+    return _run_advisor('power', args.power_command, call, _format_power, args, (advisor.PowerGroundingError,), 'safe')
+
+
+def _format_noise_floor(action, report):
+    if action == 'floor':
+        yield (f"Background noise: {report['ambient_dba']:.1f} dBA"
+               + (' (typical estimate)' if report['ambient_is_estimate'] else ''))
+        if report['nc']['label']:
+            yield f"Noise criterion: {report['nc']['label']}"
+        yield (f"With music at {report['target_listening_dba']:g} dBA: {report['combined_leq_dba']:.1f} dBA, "
+               f"{report['dose_pct']:.1f} % of the daily noise dose in {report['session_minutes']:g} minutes")
+        yield f"Playback time left after that: {report['remaining_playback_minutes']:.0f} minutes"
+    elif action == 'exposure':
+        yield from (f"  {item['label']}: {item['minutes']:g} minutes at {item['level_dba']:.1f} dBA"
+                    + (f", {item['protected_level_dba']:.1f} dBA behind the protection"
+                       if item['protection_derated_db'] else '') + f", dose {item['protected_dose_pct']:.1f} %"
+                    for item in report['segments'])
+        yield (f"Daily noise dose: {report['dose_pct']:.1f} % without protection, {report['protected_dose_pct']:.1f} % "
+               'with the stated protection')
+        yield f"Time left at {report['target_spl_dba']:g} dBA: {report['remaining_safe_minutes']:.0f} minutes"
+    else:
+        yield from _check_lines(report)
+        yield f"Status from the inputs: {(report['recomputed_status'] or 'not known').upper()}"
+    if action != 'audit':
+        if report['pause_music_recommended']:
+            yield 'Pause the music'
+        elif report['recommended_trim_db']:
+            yield f"Recommended trim: {report['recommended_trim_db']:g} dB"
+    yield from _advice_lines(report)
+    yield f"Status: {report['status'].upper()}"
+    yield report['safety_note']
+
+
+def run_noise_floor(args, host):
+    from . import noise_floor_advisor
+    action = args.noise_floor_command
+    call = {'floor': noise_floor_advisor.evaluate_noise_floor, 'exposure': noise_floor_advisor.compute_session_exposure,
+            'audit': noise_floor_advisor.audit_noise_plan}[action]
+    return _run_advisor('noise-floor', action, call, _format_noise_floor, args,
+                        (noise_floor_advisor.NoiseFloorAdvisorError,))
+
+
+def _enclosure_figures(design):
+    tuning = '' if design['fb_hz'] is None else f", tuned to {design['fb_hz']:g} Hz"
+    yield f"Cabinet: {design['alignment']}, {design['vb_liters']:.1f} liters{tuning}, f3 {design['f3_hz']:.1f} Hz"
+    if design['port_velocity_mps'] is not None:
+        yield f"Air in the port: {design['port_velocity_mps']:.1f} m/s"
+    if design['subsonic_hpf_hz'] is not None:
+        yield f"Subsonic high-pass filter: {design['subsonic_hpf_hz']:g} Hz"
+    yield f"Highest safe power: {design['max_safe_power_watts']:g} W, for {design['max_spl_db']:.1f} dB at 1 m"
+
+
+def _format_enclosure(action, report):
+    if action == 'design':
+        yield f"Driver: {report['driver'].get('name') or report['inputs']['preset'] or 'custom'}"
+        yield from _enclosure_figures(report)
+        port, cabinet = report['port'], report['cabinet']
+        if port:
+            opening = (f"{port['port_diameter_mm']:g} mm wide" if port['shape'] == 'circular' else
+                       f"{port['port_width_mm']:g} x {port['port_height_mm']:g} mm")
+            yield f"Port: {port['port_count']} x {port['shape']}, {opening}, {port['length_mm']:.0f} mm long"
+        yield (f"Inside: {cabinet['width_mm']:.0f} x {cabinet['height_mm']:.0f} x {cabinet['depth_mm']:.0f} mm "
+               '(width x height x depth)')
+        yield (f"Cone excursion: {report['excursion']['peak_mm']:.1f} of {report['excursion']['xmax_mm']:g} mm at "
+               f"{report['power']['input_power_watts']:g} W")
+    elif action == 'compare':
+        yield f"Ranking for {report['goal']}:"
+        for row in sorted(report['candidates'], key=lambda row: row['rank']):
+            yield (f"  {row['rank']}. {row['name']}: {row['verdict'].upper()}, {row['alignment']}, "
+                   f"{row['vb_liters']:.1f} liters, f3 {row['f3_hz']:.1f} Hz, {row['max_spl_db']:.1f} dB at "
+                   f"{row['max_safe_power_watts']:g} W")
+            yield from (f'     Violation: {text}' for text in row['violations'])
+            yield from (f'     Warning: {text}' for text in row['warnings'])
+    else:
+        yield from _check_lines(report)
+        if report['recalculated']:
+            yield from _enclosure_figures(report['recalculated'])
+    yield from _advice_lines(report)
+    yield (f"Best safe candidate: {report['best'] or 'none'}" if action == 'compare'
+           else f"Verdict: {report['verdict'].upper()}")
+    yield report['safety_note']
+
+
+def run_enclosure(args, host):
+    from . import enclosure_advisor as advisor
+
+    def call(value):
+        if args.enclosure_command == 'audit':
+            return advisor.audit_enclosure_plan(_plan_to_audit(value))
+        function, fields, required = {
+            'design': (advisor.design_enclosure, advisor.PLAN_FIELDS, ()),
+            'compare': (advisor.compare_enclosures, ('candidates', 'goal'), ('candidates',))}[args.enclosure_command]
+        return function(**_advisor_arguments(value, fields, required, advisor.EnclosureAdvisorError))
+
+    return _run_advisor('enclosure', args.enclosure_command, call, _format_enclosure, args,
+                        (advisor.EnclosureAdvisorError,), 'safe')
 
 
 class RefuseToken(argparse.Action):
@@ -1464,6 +1637,60 @@ def add_profile_diff(commands):
         ('audit', 'compute a diff or plan again from its inputs and check it')))
 
 
+def add_power(commands):
+    command = commands.add_parser(
+        'power', help='check the load of a branch circuit, and find the cause of hum', allow_abbrev=False,
+        description='Add up what shares one branch circuit and give the switching order, rank the causes of hum with '
+                    'safe remedies, or audit such a result. Read-only: writes nothing, switches nothing and applies '
+                    'nothing, and never suggests lifting the safety earth.',
+        epilog='The input is a JSON object. `budget` needs loads and takes circuit, voltage_v, breaker_amps, length_m, '
+               'wire_awg and gfci. `ground-loop` needs interconnect and symptom or observed_hz, and takes mains_hz, '
+               'ac_circuits, usb_connection, cable_tv_or_antenna_connected, parallel_power_cable_run_m and '
+               'proposed_fixes. `audit` takes the whole JSON result of either, or an object with only plan that holds '
+               'it. Exit status: 0 for the verdict pass or warn, 1 for the verdict fail, which includes anything '
+               '`audit` cannot confirm, or if a file cannot be read or is not JSON, 2 on a usage error or a refused '
+               'value.')
+    _add_advisor_actions(command, 'power_command', run_power, (
+        ('budget', 'load, starting current and voltage drop of a circuit, and the switching order'),
+        ('ground-loop', 'likely causes of hum or buzz, safe remedies, and a check of proposed fixes'),
+        ('audit', 'compute a budget or ground-loop result again from its inputs and check it')))
+
+
+def add_noise_floor(commands):
+    command = commands.add_parser(
+        'noise-floor', help='check background noise and the daily noise dose', allow_abbrev=False,
+        description='Rate the background noise and what it masks, add up the noise dose of a day, or audit such a '
+                    'result. Read-only: writes nothing, plays nothing, applies nothing, and never suggests playing '
+                    'louder.',
+        epilog='The input is a JSON object. `floor` needs one of preset, octave_bands_db and ambient_dba, and takes '
+               'ambient_dbc, target_listening_dba, session_minutes and safe_ceiling_dba. `exposure` needs segments, '
+               'and takes target_spl_dba and hearing_protection_nrr. `audit` takes the whole JSON result of either; it '
+               'passes a genuine result with a warning even if that has the status fail. Exit status: 0 for the status '
+               'pass or warn, 1 for the status fail, or if a file cannot be read or is not JSON, 2 on a usage error or '
+               'a refused value.')
+    _add_advisor_actions(command, 'noise_floor_command', run_noise_floor, (
+        ('floor', 'how loud the background noise is, what it masks, and the dose of a session'),
+        ('exposure', 'the noise dose of a day of several segments, and the time that remains'),
+        ('audit', 'compute a floor or exposure result again from its inputs and check it')))
+
+
+def add_enclosure(commands):
+    command = commands.add_parser(
+        'enclosure', help='design, compare or audit sealed and ported speaker cabinets', allow_abbrev=False,
+        description='Work out a sealed or ported cabinet for a driver, rank several of them, or audit a proposed one. '
+                    'Read-only: writes nothing, plays nothing and applies nothing.',
+        epilog='The input is a JSON object. `design` needs preset or driver, and takes alignment, vb_liters, fb_hz, '
+               'port, input_power_watts, subsonic_hpf_hz, subsonic_hpf_type and target_qtc. `compare` needs '
+               'candidates, 2 to 6 such objects with an optional name, and takes goal. `audit` takes the inputs of a '
+               'design or its whole JSON result, or an object with only plan that holds one. Exit status: 0 for the '
+               'verdict pass or warn, or if `compare` finds a safe candidate, 1 for the verdict fail, if no candidate '
+               'is safe, or if a file cannot be read or is not JSON, 2 on a usage error or a refused value.')
+    _add_advisor_actions(command, 'enclosure_command', run_enclosure, (
+        ('design', 'size, response, port, subsonic filter and power limits of one cabinet'),
+        ('compare', 'rank 2 to 6 cabinets for a goal'),
+        ('audit', 'work out a proposed cabinet again from its inputs and check it')))
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -1536,6 +1763,9 @@ def build_parser():
     add_imaging(commands)
     add_phase(commands)
     add_profile_diff(commands)
+    add_power(commands)
+    add_noise_floor(commands)
+    add_enclosure(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')
