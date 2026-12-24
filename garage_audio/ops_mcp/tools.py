@@ -29,13 +29,14 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .. import (acoustic_history, audit_report, crossover_advisor, fleet_profiles, gain_staging, loudness_planner,
-               measurement_qa, multisub_optimizer, room_acoustics, room_decay, source_routing, target_curves, zone_sync)
+               measurement_qa, multisub_optimizer, placement_advisor, room_acoustics, room_decay, source_routing,
+               target_curves, zone_sync)
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
 from . import (acoustics_ops, approval, automation_ops, bundles, diagnostics, discovery, dsp, guided_tuning, health,
-               history_ops, loudness_ops, measure, measure_cal, measure_session, measurement_qa_ops, music, recovery,
-               room, room_model, room_multisub_ops, scenes, sync_gain_ops, worker_dsp)
+               history_ops, loudness_ops, measure, measure_cal, measure_session, measurement_qa_ops, music,
+               placement_ops, recovery, room, room_model, room_multisub_ops, scenes, sync_gain_ops, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -430,6 +431,15 @@ QA_SWEEP = {
 
 
 ASK, ANALYZE, REMEDIATE = (REGISTRY.get(name) for name in ('agent_ask', 'diagnostics_analyze', 'diagnostics_remediate'))
+# Plain objects: the engine checks every field and names the wrong one.
+PLACEMENT_ROOM = {'type': 'object', 'description': 'length_m and width_m ({:g} to {:g}), height_m ({:g} to {:g}).'.format(
+    *placement_advisor.FLOOR_PLAN_M, *placement_advisor.HEIGHT_M)}
+PLACEMENT_ANGLE = _within(placement_advisor.PREFERRED_ANGLE_DEG, 'degrees',
+                          f' Stereo angle at the seat to aim for, default {placement_advisor.IDEAL_ANGLE_DEG:g}.')
+PLACEMENT_RT60 = _within(room_acoustics.RT60_S, 's', ' Adds an estimate of direct to reverberant sound to the result.')
+PLACEMENT_AXES = ('x_m from the left wall, y_m from the front wall (behind the speakers) and z_m above the floor, in metres, '
+                  'seen from the seat facing the speakers')
+
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
     Tool('get_status', READ, 'Overall stack status: owner recovery state (audio_recovery status), service-manager unit '
@@ -1164,6 +1174,44 @@ TOOLS = [
               'outlier_db': {**NUM, 'description': 'Fixed limit of the distance from the median: only '
                                                    f'{measurement_qa.SPREAD_DB[1]:g} dB is accepted.'}}, ['sweeps']),
          measurement_qa_ops.session_audit),
+    Tool('placement_evaluate', READ, 'How good one placement of two speakers and the listening seat is: stereo triangle and '
+         'toe-in, boundary nulls (SBIR) and whether they fall together, room modes at the seat, a score from 0 to 100 and '
+         'what to move where. A poor placement is a normal result with warnings.' + PLAN_NOTE,
+         obj({'room': PLACEMENT_ROOM,
+              'speakers': {'type': 'object', 'description': f'left and right, each with {PLACEMENT_AXES}. Optional: '
+                                                            'toe_in_deg, speaker_depth_m, and subwoofer (one position) or '
+                                                            f'subwoofers (a list of at most {placement_advisor.MAX_SUBS}).'},
+              'listener': {'type': 'object', 'description': 'Position of the ears: x_m, y_m and z_m as for the speakers.'},
+              'rt60_s': PLACEMENT_RT60, 'preferred_angle_deg': PLACEMENT_ANGLE}, ['room', 'speakers', 'listener']),
+         placement_ops.evaluate),
+    Tool('placement_optimize', READ, 'The best symmetric placements of two speakers and the listening seat in a room, best '
+         'first, each with coordinates, the full evaluation and setup notes. The same arguments always give the same '
+         'result.' + PLAN_NOTE,
+         obj({'room': PLACEMENT_ROOM,
+              'min_wall_clearance_m': _within(placement_advisor.WALL_CLEARANCE_M, 'm', ' Of the speakers and the seat, default '
+                                              f'{placement_advisor.DEFAULT_WALL_CLEARANCE_M:g}.'),
+              'max_front_wall_m': _within(placement_advisor.FRONT_WALL_M, 'm', ' Largest distance of the speakers from the '
+                                          f'front wall, default {placement_advisor.DEFAULT_MAX_FRONT_WALL_M:g}.'),
+              'ear_height_m': _within(placement_advisor.MOUNT_HEIGHT_M, 'm', ' Below the ceiling by as much as the minimum, '
+                                      f'default {placement_advisor.DEFAULT_EAR_HEIGHT_M:g}.'),
+              'speaker_height_m': _within(placement_advisor.MOUNT_HEIGHT_M, 'm', ' Of the acoustic centre, default '
+                                          f'{placement_advisor.DEFAULT_SPEAKER_HEIGHT_M:g}.'),
+              'preferred_angle_deg': PLACEMENT_ANGLE, 'rt60_s': PLACEMENT_RT60,
+              'max_candidates': {'type': 'integer', 'minimum': placement_advisor.MAX_CANDIDATES[0],
+                                 'maximum': placement_advisor.MAX_CANDIDATES[1],
+                                 'description': 'Largest number of placements to compare, default '
+                                                f'{placement_advisor.DEFAULT_MAX_CANDIDATES}.'},
+              'top_n': {'type': 'integer', 'minimum': placement_advisor.TOP_N[0], 'maximum': placement_advisor.TOP_N[1],
+                        'description': f'Placements to return, default {placement_advisor.DEFAULT_TOP_N}.'}}, ['room']),
+         placement_ops.optimize),
+    Tool('placement_audit', READ, 'Check any placement plan, also a hand-made one: finite coordinates inside the room, '
+         'clearances, overlapping positions, speaker separation, no boosts, no fields that play or apply something, and that '
+         'nothing is marked as applied. An unsafe plan is a normal result with safe false and the violations in '
+         'audit.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': 'Result of placement_evaluate or placement_optimize, the evaluation or '
+                                                        'optimization in it, or an object with room, speakers, listener and '
+                                                        'applied: false.'}}, ['plan']),
+         placement_ops.audit),
     # 14 Measurement history ----------------------------------------------------------
     Tool('acoustic_history_list', READ, 'Recorded measurement snapshots, newest first, with their metrics but without the '
          'frequency response. total counts the whole history, matching those that fit the filters.' + HISTORY_NOTE,
