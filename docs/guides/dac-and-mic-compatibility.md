@@ -61,19 +61,20 @@ prove that a model works. The tiers are for orientation: where this repository h
 
 | Tier | Model | Built-in profile | Status | USB id in the profile | Channels, format | You must verify |
 |---|---|---|---|---|---|---|
-| 2 channels | Focusrite Scarlett 2i2 | `focusrite-scarlett-2i2` | community | `1235:*` | 2, `S32_LE` | Everything, with `--inspect` |
+| 2 channels | Focusrite Scarlett 2i2 | `focusrite-scarlett-2i2` | community | `1235`, five 2i2 product ids | 2, `S32_LE` | Everything, with `--inspect` |
 | | Behringer UMC204HD | None | | | Confirm with `--inspect` | Everything, with `--inspect` |
 | | MOTU M2 | None | | | Confirm with `--inspect` | Everything, with `--inspect` |
-| 4 channels | Focusrite Scarlett 4i4 | None, [see below](#a-scarlett-can-match-the-wrong-profile) | | | Confirm with `--inspect` | Everything, with `--inspect` |
+| 4 channels | Focusrite Scarlett 4i4 | None, [see below](#which-scarlett-and-minidsp-models-match) | | | Confirm with `--inspect` | Everything, with `--inspect` |
 | | Behringer UMC404HD | None | | | Confirm with `--inspect` | Everything, with `--inspect` |
 | | MOTU M4 | None | | | Confirm with `--inspect` | Everything, with `--inspect` |
 | | miniDSP Flex | `minidsp-flex` | community | `2752:*` | 4, `S32_LE` | Everything, and which USB channels its own DSP uses |
-| 8 or more | Focusrite Scarlett 18i20 | None, [see below](#a-scarlett-can-match-the-wrong-profile) | | | Confirm with `--inspect` | Everything, with `--inspect` |
+| 8 or more | Focusrite Scarlett 18i20 | None, [see below](#which-scarlett-and-minidsp-models-match) | | | Confirm with `--inspect` | Everything, with `--inspect` |
 | | Behringer UMC1820 | `behringer-umc1820` | **verified** | `1397:0514` | 12, `S24_3LE` | Your serial and your wiring. Default outputs are 3 and 4, sub on 5 |
 | | MOTU UltraLite-mk5 | `motu-ultralite-mk5` | community | `07fd:000b` | 10, `S24_3LE` | Everything, with `--inspect` |
 
-`*` means that the profile leaves the product id open. **verified** covers use on the reference installation, not every layout: subs
-and four outputs are [still unverified on real hardware](../hardware-compatibility.md#what-each-status-means).
+**verified** covers use on the reference installation, not every layout: subs and four outputs are
+[still unverified on real hardware](../hardware-compatibility.md#what-each-status-means).
+`*` means that the profile leaves the product id open.
 
 **A model without a profile** normally gets a generic one, by its channel count:
 
@@ -84,22 +85,24 @@ and four outputs are [still unverified on real hardware](../hardware-compatibili
 
 The fallback says nothing about your model. A setup with values that the DAC does not offer stops with a list of its modes.
 
-### A Scarlett can match the wrong profile
+### Which Scarlett and miniDSP models match
 
-The `focusrite-scarlett-2i2` profile leaves the product id open and matches every card name that starts with `Scarlett`. **A 4i4,
-an 18i20 or another Scarlett with such a card name therefore gets the 2i2 profile, not the multichannel fallback.** Its defaults are
-2 channels and no sub.
+The `focusrite-scarlett-2i2` profile lists the USB product ids of the 2i2 generations: `8006`, `8016`, `8202`, `8210` and `8219`. **A
+4i4, an 18i20 or another Scarlett has a different product id and gets a generic profile, whatever its card name is.** Without a
+product id, only a card name that contains the model, such as `Scarlett2i2`, selects the 2i2 profile. The name `Scarlett` alone does
+not say which model it is, so it gets a generic profile too.
 
-Look at `profile` in the output of `--inspect`. If it names the wrong model, choose the profile yourself, and give the channels,
-format, rate and outputs too:
+The `minidsp-flex` profile now matches only a card name that starts with `Flex`, such as `Flex` or
+`miniDSPFlex`. Other miniDSP devices, such as a UMIK-1 or a 2x4 HD, do not match it and get a generic profile.
+
+Look at `profile` in the output of `--inspect`. If it does not name your model, choose the profile yourself, and give the channels,
+format, rate and outputs too. This example is for an interface with 4 channels:
 
 ```sh
 python3 scripts/bootstrap-container-audio.py --serial <SERIAL> --profile generic-usb-multichannel \
   --vendor <VID> --product <PID> --card-id <CARD> \
   --channels 4 --format S32_LE --rate 48000 --outputs 1,2,3
 ```
-
-The `minidsp-flex` profile is open in the same way: it can match another miniDSP device whose card name starts with `miniDSP`.
 
 ### miniDSP 2x4 HD
 
