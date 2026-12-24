@@ -170,7 +170,7 @@ export const DISTANCE_M=[.1,1000],TARGET_SPL_DB=[30,140],CREST_FACTOR_DB=[0,30],
 export const MAX_SPEAKER_ENTRIES=32,MAX_SPEAKERS=64,MAX_NAME=64;
 export const WIRING_MODES=['series','parallel','series_parallel']; // a single speaker is any of the first two
 export const LENGTH_UNITS={m:1,ft:.3048},CONDUCTOR_RESISTIVITY={copper:1.724e-8,cca:2.76e-8}; // ohm metres at 20 degrees C
-export const MIN_IMPEDANCE_RATIO=.8,MAX_MIN_IMPEDANCE_RATIO=1.5,MAX_IMPEDANCE_RATIO=4,PEAK_POWER_RATIO=2;
+export const MIN_IMPEDANCE_RATIO=.8,MAX_IMPEDANCE_RATIO=4,PEAK_POWER_RATIO=2;
 export const DEFAULT_DAMPING_FACTOR=100,DEFAULT_DAMPING_REFERENCE_OHM=8,DEFAULT_DISTANCE_M=2.5,DEFAULT_CREST_FACTOR_DB=12,DEFAULT_SPEAKERS_PER_STRING=2,DEFAULT_TARGET_LOSS_DB=.5,DEFAULT_TARGET_RESISTANCE_PCT=5;
 // Judgements. A value exactly on a limit is still on the better side.
 export const OVERPOWER_RATIO=[1.5,4],UNDERPOWER_RATIO=.5,SHORT_CIRCUIT_RATIO=.5,MAX_RATED_POWER_STEP=2.1,CABLE_FAIL_LOSS_DB=3,MIN_DAMPING_FACTOR=10,MAX_TILT_DB=.5,TOLERANCE=1e-9;
@@ -236,9 +236,9 @@ function speakerOf(value,field,rated){
   const given=objectOf(value,field,SPEAKER_FIELDS),numbers=numbersOf(given,field,SPEAKER_NUMBERS),nominal=pick(numbers,'nominal_impedance_ohm');
   if(nominal===null)refuse(`${field}.nominal_impedance_ohm: is missing`);
   const low=pick(numbers,'min_impedance_ohm',nominal*MIN_IMPEDANCE_RATIO);
-  if(low>nominal*MAX_MIN_IMPEDANCE_RATIO)refuse(`${field}.min_impedance_ohm: must be at most ${general(MAX_MIN_IMPEDANCE_RATIO)} times the nominal impedance`);
-  const high=pick(numbers,'max_impedance_ohm',Math.max(nominal*MAX_IMPEDANCE_RATIO,low));
-  if(high<Math.max(nominal,low))refuse(`${field}.max_impedance_ohm: must not be below the nominal or the minimum impedance`);
+  if(low>nominal)refuse(`${field}.min_impedance_ohm: must not be above the nominal impedance`); // it would hide an overload
+  const high=pick(numbers,'max_impedance_ohm',nominal*MAX_IMPEDANCE_RATIO);
+  if(high<nominal)refuse(`${field}.max_impedance_ohm: must not be below the nominal impedance`);
   const speaker={name:has(given,'name')?nameOf(given.name,`${field}.name`):null,count:whole(given,'count',`${field}.count`,[1,MAX_SPEAKERS],1),
     nominal_impedance_ohm:nominal,min_impedance_ohm:low,max_impedance_ohm:high,min_impedance_assumed:!has(numbers,'min_impedance_ohm')};
   if(!rated)return speaker;
@@ -283,7 +283,8 @@ function otherWiring(minima,ampMinimum){
   return best;
 }
 function loadOf(speakers,wiring,size,ampMinimum,findings){
-  const [nominal,low,high]=['nominal','min','max'].map(kind=>units(speakers,`${kind}_impedance_ohm`)),effective=combined(nominal,size),minimum=combined(low,size),found=[];let severity=null;
+  const [nominal,stated,high]=['nominal','min','max'].map(kind=>units(speakers,`${kind}_impedance_ohm`)),low=stated.map((ohm,i)=>Math.min(ohm,nominal[i])); // never judged by more than the nominal impedance
+  const effective=combined(nominal,size),minimum=combined(low,size),found=[];let severity=null;
   if(ampMinimum!==null){
     severity='none';
     if(tooLow(minimum,ampMinimum)){
@@ -337,16 +338,19 @@ function ampPowerInto(ratings,ohm){
   if(ohm>highest)return [high*highest/ohm,'voltage'];if(ohm<lowest)return [low*ohm/lowest,'current'];if(lowest===highest)return [low,'rated'];
   return [high*power(low/high,naturalLog(highest/ohm)/naturalLog(highest/lowest)),'rated'];
 }
+// The most watts into a load, for the heat in the speakers. Below the lowest rating ampPowerInto() is the least that is certain, but
+// an amplifier that holds its voltage there gives more, not less.
+function mostPowerInto(ratings,ohm){const [lowest,low]=ratings[0];return ohm<lowest?low*lowest/ohm:ampPowerInto(ratings,ohm)[0];}
 // [the power of every speaker, the level at the listener]
 function powerOf(amp,speakers,size,cableOhm,room,findings){
   const [impedances,rms,peaks,sensitivities]=['nominal_impedance_ohm','rms_power_w','peak_power_w','sensitivity_db_1w1m'].map(key=>units(speakers,key));
-  const load=combined(impedances,size),shares=sharesOf(impedances,size),[ampPower,limit]=ampPowerInto(amp.ratings,load+cableOhm),[lowest,lowestPower]=amp.ratings[0],available=ampPower*load/(load+cableOhm);
+  const load=combined(impedances,size),shares=sharesOf(impedances,size),[ampPower,limit]=ampPowerInto(amp.ratings,load+cableOhm),[lowest,lowestPower]=amp.ratings[0],available=ampPower*load/(load+cableOhm),most=mostPowerInto(amp.ratings,load+cableOhm)*load/(load+cableOhm);
   // All speakers follow the same volume control, so the first one at its rating limits the whole system.
   const [rmsTotal,peakTotal]=[rms,peaks].map(ratings=>Math.min(...ratings.map((rating,i)=>rating/shares[i]))),continuous=Math.min(available,rmsTotal),peak=Math.min(available,peakTotal);
   const entries=[],found=[];let start=0;
   for(const [index,speaker] of speakers.entries()){
-    const watts=available*Math.max(...shares.slice(start,start+speaker.count)),ratio=watts/speaker.rms_power_w,overPeak=watts>speaker.peak_power_w*(1+TOLERANCE);start+=speaker.count;
-    entries.push({name:speaker.name,count:speaker.count,available_power_w:tidy(watts),rms_power_w:tidy(speaker.rms_power_w),peak_power_w:tidy(speaker.peak_power_w),peak_power_assumed:speaker.peak_power_assumed,power_ratio:tidy(ratio),sensitivity_db_1w1m:tidy(speaker.sensitivity_db_1w1m)});
+    const share=Math.max(...shares.slice(start,start+speaker.count)),sure=available*share,watts=most*share,ratio=watts/speaker.rms_power_w,overPeak=watts>speaker.peak_power_w*(1+TOLERANCE);start+=speaker.count;
+    entries.push({name:speaker.name,count:speaker.count,available_power_w:tidy(sure),rms_power_w:tidy(speaker.rms_power_w),peak_power_w:tidy(speaker.peak_power_w),peak_power_assumed:speaker.peak_power_assumed,power_ratio:tidy(sure/speaker.rms_power_w),sensitivity_db_1w1m:tidy(speaker.sensitivity_db_1w1m)});
     if(ratio>OVERPOWER_RATIO[0]*(1+TOLERANCE)||overPeak)found.push([ratio>OVERPOWER_RATIO[1]*(1+TOLERANCE)?'fail':'warn',
       `speakers[${index}]: can get ${fixed(watts,1)} W, ${fixed(ratio,1)} times its continuous rating of ${general(speaker.rms_power_w)} W${overPeak?' and above its peak rating':''}: the voice coil can overheat.`,
       `Limit the output to ${fixed(rmsTotal,1)} W for all speakers together, or use a smaller amplifier or speakers with a higher rating.`]);
@@ -354,7 +358,7 @@ function powerOf(amp,speakers,size,cableOhm,room,findings){
   const overpowered=found.length>0,underpowered=Math.max(...entries.map(entry=>entry.power_ratio))<UNDERPOWER_RATIO;
   if(underpowered&&room.target_spl_db===null)found.push(['warn',`The amplifier delivers less than ${general(UNDERPOWER_RATIO)} times the continuous rating of every speaker, so it may clip before they are loud.`,
     'State a target level to see whether the power is enough, or use a stronger amplifier.']);
-  if(limit==='current'&&amp.minimum<lowest)found.push(['warn',`There is no power rating below ${general(lowest)} ohm, so only the current of that rating is counted.`,'Add the power rating of the amplifier for the lower impedance if it has one.']);
+  if(limit==='current'&&amp.minimum<lowest)found.push(['warn',`There is no power rating below ${general(lowest)} ohm, so only the current of that rating is counted for the level, but its full voltage for the heat in the speakers.`,'Add the power rating of the amplifier for the lower impedance if it has one.']);
   findings.add('amplifier_power',found,'The power suits the rating of every speaker.');
 
   const attenuation=20*log10(room.distance_m),offset=room.room_gain_db-attenuation,oneWatt=toDb(fsum(shares.map((share,i)=>share*power(10,sensitivities[i]/10))));

@@ -39,10 +39,12 @@ NOT_NUMBERS = (True, False, NAN, INF, -INF, '8', [8], {}, 10 ** 400)  # None is 
 
 WOOL = 'mineral_wool_45kg'
 CLEAR = {'blocks_egress': False, 'blocks_ventilation': False, 'blocks_electrical': False}
-PANEL = {'preset': WOOL, 'thickness_mm': 100, 'air_gap_mm': 100, 'width_m': 0.6, 'height_m': 1.2, 'count': 8, **CLEAR}
-TRAP = {'trap_type': 'membrane', 'target_hz': 57, 'depth_mm': 150, 'area_m2': 1, 'count': 4, 'fire_rated': True, **CLEAR}
+PANEL = {'preset': WOOL, 'thickness_mm': 100, 'air_gap_mm': 100, 'width_m': 0.6, 'height_m': 1.2, 'count': 8,
+         'near_heat_source': False, **CLEAR}
+TRAP = {'trap_type': 'membrane', 'target_hz': 57, 'depth_mm': 150, 'area_m2': 1, 'count': 4, 'fire_rated': True,
+        'near_heat_source': False, **CLEAR}
 HELMHOLTZ = {'trap_type': 'helmholtz', 'target_hz': 80, 'perforation_pct': 1, 'hole_diameter_mm': 6, 'panel_thickness_mm': 12,
-             'area_m2': 1, 'fire_rated': True, **CLEAR}
+             'area_m2': 1, 'fire_rated': True, 'near_heat_source': False, **CLEAR}
 ROOM = [6, 5, 2.6]
 ROOM_OBJECT = {'length_m': 6, 'width_m': 5, 'height_m': 2.6}
 SYSTEM = {'room_dimensions_m': ROOM, 'surface_preset': 'drywall_workshop', 'baseline_rt60_s': 1.2, 'target_rt60_s': 0.6,
@@ -343,6 +345,14 @@ class Audit(Case):
         audit = self.call(AUDIT, plan={'room_dimensions_m': ROOM, 'panels': [without(PANEL, *CLEAR)]})
         self.assertEqual((audit['safe'], audit['audit']['verdict'], audit['audit']['checks'][0]['status']),
                          (True, 'warn', 'warn'))
+
+    def test_an_unstated_heat_source_is_a_warning(self):
+        for preset, status in ((WOOL, 'pass'), ('recycled_cotton_40kg', 'warn')):
+            panel = {**without(PANEL, 'near_heat_source'), 'preset': preset}
+            audit = self.call(AUDIT, plan={**SYSTEM, 'panels': [panel]})['audit']
+            checks = {check['name']: check for check in audit['checks']}
+            self.assertEqual((checks['structure']['status'], checks['fire_safety']['status']), ('warn', status))
+            self.assertIn('near a heat source', checks['structure']['message'])
 
     def test_a_blocked_exit_fails_whatever_the_plan_claims(self):
         report = self.plan(**BLOCKED)

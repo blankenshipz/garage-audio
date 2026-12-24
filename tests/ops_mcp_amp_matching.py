@@ -351,6 +351,15 @@ class Audit(Case):
         for plan in (OVERLOAD, report, {**report, 'ok': True, 'verdict': 'pass', 'violations': [], 'checks': []}):
             self.assertIn('below the 4 ohm minimum', self.unsafe(plan)['violations'][0])
 
+    def test_a_minimum_above_the_nominal_impedance_hides_no_overload(self):
+        plan = {**SYSTEM, 'amplifier': AMP_4, 'speakers': [{**SPEAKER, 'min_impedance_ohm': 12, 'count': 3}]}
+        self.assertIn('min_impedance_ohm: must not be above the nominal', self.unsafe(plan)['violations'][0])
+
+    def test_too_much_power_below_the_lowest_rating(self):
+        plan = {**SYSTEM, 'amplifier': {'min_rated_impedance_ohm': 4, 'rated_power_8ohm_w': 100}, 'cable': None,
+                'speakers': [{**SPEAKER, 'nominal_impedance_ohm': 4, 'min_impedance_ohm': 4, 'rms_power_w': 40}]}
+        self.assertIn('can get 200.0 W, 5.0 times', self.unsafe(plan)['violations'][0])
+
     def test_tampered_results(self):
         report = self.evaluation(**SYSTEM)
         for path, bad in ((('applied',), True), (('applied',), None), (('applied',), 0), (('schema_version',), 2),

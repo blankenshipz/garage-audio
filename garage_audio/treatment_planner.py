@@ -640,6 +640,10 @@ def _check_fire(items, findings):
             found.append(('warn', f'{label}: the material is not fire-rated.', certificate))
         elif item['fire_rated'] is None:
             found.append(('warn', f'{label}: the fire rating is not known.', certificate))
+        if item['fire_rated'] is not True and item['near_heat_source'] is None:
+            found.append(('warn', f'{label}: it is not stated whether this material without a known fire rating is '
+                                  'near a heat source.',
+                          'State near_heat_source for every material without a fire rating: near heat it is not safe.'))
         if item['near_heat_source']:
             found.append(('warn' if item['fire_rated'] else 'fail',
                           f'{label}: is near a heat source'
@@ -730,7 +734,8 @@ def plan_room_treatment(room_dimensions_m, baseline_rt60_s=None, target_rt60_s=N
     ``width_m`` with ``height_m``, for one piece. A bass trap has the arguments of ``design_bass_trap``, with
     ``target_mode_hz`` as the default target, and an area too. Both can have ``name``, ``count``, ``placement`` (wall,
     ceiling or corner), ``fire_rated``, ``blocks_egress``, ``blocks_ventilation``, ``blocks_electrical`` and
-    ``near_heat_source``. What is not stated about clearance is never passed.
+    ``near_heat_source``. What is not stated about clearance is never passed, and
+    neither is a material without a fire rating if ``near_heat_source`` is not stated.
 
     Judged are the Eyring values; those of Sabine are too long in a room that absorbs much. A trap counts with 0.7
     times its ideal absorption. A plan that is unsafe has the verdict ``fail``; it is a result, not an error.
@@ -827,9 +832,13 @@ def _audit(plan):
             raise TreatmentPlannerError(f'{name}: does not match what the inputs of the plan give')
 
     findings, found = _Findings(), []
-    if any(item[name] is None for item in (*treatment['panels'], *treatment['bass_traps']) for name in _CLEARANCES):
+    entries = (*treatment['panels'], *treatment['bass_traps'])
+    if any(item[name] is None for item in entries for name in _CLEARANCES):
         found.append(('warn', 'The plan does not state for everything whether it blocks an exit, a vent or electrical '
                               'equipment.', f"Look at the place and state {', '.join(_CLEARANCES)} for every entry."))
+    if any(item['near_heat_source'] is None for item in entries):
+        found.append(('warn', 'The plan does not state for everything whether it is near a heat source.',
+                      'Look at the place and state near_heat_source for every entry.'))
     if 'baseline_rt60_s' not in given and 'surface_preset' not in given:
         found.append(('warn', 'Neither the surfaces nor a measured RT60 are stated; bare concrete was assumed.',
                       'Measure the RT60 of the room or state its surfaces.'))
