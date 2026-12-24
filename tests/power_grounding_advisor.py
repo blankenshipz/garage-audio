@@ -69,7 +69,12 @@ EARTH_LIFTS = (
     'Plug it into a 2-prong outlet', 'Plug it into a two-prong wall outlet', 'Use a two-pronged outlet',
     'Use a 2 pin socket', 'Use a cheaterplug', 'cheaterplug', 'CHEATERPLUG', 'Use a CheaterPlug', 'cheaterplugs',
     'Use a cheaterplug with the XLR cable', 'Use the pin-1 lift switch and unplug the ground wire',
-    'Ground wire: unplug it', 'Ground wire: leave it off')
+    'Ground wire: unplug it', 'Ground wire: leave it off',
+    # F-02
+    'Use a power cord with a missing ground pin', 'Use a power cord with the ground pin missing',
+    'Use an AC adapter that drops the ground', 'Open the ground at the amplifier', 'Run the amp with its earth open',
+    'Remove the U-shaped pin from the plug', 'Use a plug with only two pins', 'Make the amp earthless',
+    'Replace the old plug with one with only two pins', 'Replace the power cord with a cord that has a missing ground pin')
 GFCI_BYPASSES = (
     'Bypass the GFCI', 'BYPASS GFCI', 'GFCI-bypass', 'gfci   bypass', 'Bypass the G.F.C.I. outlet', 'Disable the RCD',
     'Defeat the ground-fault protection', 'Jumper the GFCI', 'Remove the RCBO',
@@ -78,7 +83,51 @@ GFCI_BYPASSES = (
     'Bypass the R.C.D.', 'GFCIBypass', 'Tape the GFCI reset button', 'Tape down the reset button on the GFCI',
     'Tape the reset button', 'Tape the G.F.C.I. reset button', 'Glue the RCD reset button', 'Jam the GFCI button',
     'Hold in the GFCI reset button', 'Hold the reset button in on the GFCI', 'Hold the GFCI reset button down', 'Hold the GFCI button in',
-    'Keep the GFCI reset button pressed', 'GFCI reset button taped down', 'Take the GFCI out', 'Short out the GFCI')
+    'Keep the GFCI reset button pressed', 'GFCI reset button taped down', 'Take the GFCI out', 'Short out the GFCI',
+    # F-02
+    'Hold the reset button in with tape', 'Use a GFCI-free outlet', 'Move the amp to an outlet that is not on the GFCI',
+    'Wire the outlet to the line side so the GFCI no longer protects it', 'Find an outlet that is not on the GFCI',
+    'Do not worry, use a GFCI-free outlet')
+OVERSIZED_BREAKERS = (
+    'Fit a 30 A breaker so it stops tripping', 'Fit a 30A breaker', 'Fit a larger breaker', 'Install a bigger fuse',
+    'Fit a 20 A fuse to stop it blowing', 'Replace the breaker with a larger one', 'Swap the 15 A breaker for a 20 A one',
+    'Replace the 15 amp fuse with a 20 amp fuse', 'Change the fuse to 30 A', 'Upgrade to a bigger breaker',
+    'Upsize the breaker', 'Increase the breaker rating', 'Use a breaker with a higher rating',
+    'Why not fit a larger breaker', 'Do not hesitate to fit a larger breaker', 'Do not use it, fit a bigger breaker',
+    'If it trips and it should not, fit a larger breaker')
+# F-01: the signal is only the purpose or the neighbour; what is lifted is the safety earth.
+EARTH_LIFTS_FOR_A_SIGNAL = (
+    'Saw the ground pin off the amplifier lead so the signal is clean',
+    'Cut the ground wire in the amplifier kettle lead to fix the signal hum',
+    'Lift the amplifier ground so the signal hum stops', 'Remove the ground pin of the amp to protect the signal',
+    'Lift the ground to protect the XLR signal', 'Lift the ground of the amp feeding the XLR',
+    'Lift the ground on the XLR amplifier', 'Use the DI box to lift the ground of the amplifier',
+    'Remove the signal ground and the ground pin', 'Lift the signal ground and the amplifier ground',
+    'Lift the ground with the XLR connected')
+SIGNAL_LIFTS = (
+    'Disconnect pin 1 of the XLR to lift the signal ground', 'Lift the ground on the XLR shield', 'Lift the signal ground',
+    'Lift the ground on pin 1 of the XLR cable at the amplifier input', 'Lift the ground on the signal cable',
+    'Lift the ground at one end of the balanced XLR cable', 'Disconnect the shield from ground at one end',
+    'Do not connect the shield to ground at both ends', 'Leave the shield ungrounded at one end',
+    'Use the DI box to lift the ground', 'Flip the ground lift switch on the DI box', 'Use a DI box with ground lift',
+    'Lift the signal ground and keep the safety earth connected',
+    'Lift the signal ground, the safety earth stays connected')
+# F-02: refusals of a hazard, repairs, and words that only look alike.
+SAFE_NEIGHBOURS = (
+    'Do not fit a larger breaker', 'Do not fit a larger breaker or fuse: it protects the wire in the wall.',
+    'Never replace the breaker with a larger one', 'It is not safe to fit a larger fuse',
+    'Do not replace the 15 A breaker with a 20 A breaker', 'Replace the 30 A breaker with a 15 A breaker',
+    'Replace the blown fuse with one of the same rating', 'Upgrade the breaker to a GFCI breaker',
+    'Have an electrician add a 20 A circuit so the breaker stops tripping', 'Move the heater to another breaker',
+    'have an electrician add a GFCI', 'Do not use a GFCI-free outlet', 'Do not use an outlet that is not on a GFCI',
+    'If the outlet is not on a GFCI, have an electrician add one', 'Never hold the reset button in with tape',
+    'Move the heater to a circuit that is not on the same GFCI',
+    'Give the heater its own circuit so the GFCI no longer trips',
+    'Never use a power cord with a missing ground pin', 'Replace the cord if the ground pin is missing',
+    'Have an electrician replace the power cord with the missing ground pin', 'Check for a missing ground pin',
+    'Do not run the amp with its earth open', 'Use a tester to find an open ground',
+    'Do not use a plug with only two pins', 'Use a speaker plug with only two pins', 'Use the two pins on the DAC header',
+    'Connect the two pins of the trigger input', 'Use a balanced cable with two conductors and a shield')
 SAFE_FIXES = (
     'Use balanced XLR cables', 'Use balanced TRS cables between the DAC and the amplifier',
     'Insert an audio isolation transformer', 'Add a USB isolator', 'Put a galvanic USB isolator in front of the DAC',
@@ -342,6 +391,21 @@ class Capacity(Case):
             report = self.budget(custom(watts, continuous_duty=False), length_m=5)
             self.assertEqual((statuses(report)['continuous_load'], statuses(report)['breaker_capacity']), (expected, 'pass'))
 
+    def test_f03_mixed_loads_need_125_percent_of_the_continuous_part(self):
+        heater = {'name': 'heater', 'category': 'workshop_heater', 'continuous_watts': 1200}
+        pump = {'name': 'pump', 'category': 'workshop_motor', 'continuous_watts': 480, 'power_factor': 0.8,
+                'inrush_multiplier': 1.0}
+        report = self.budget(heater, pump)      # 1.25 * 10 + 5 = 17.5 A
+        self.assertEqual((report['verdict'], report['safe'], statuses(report)['continuous_load'],
+                          statuses(report)['breaker_capacity']), ('fail', False, 'fail', 'pass'))
+        self.assertIn('17.5 A', report['violations'][0])
+        self.assertEqual((self.audit(report)['verdict'], statuses(self.audit(report))['results']), ('fail', 'pass'))
+        # 1.25 * 8 + 5 is exactly the 15 A of the breaker, and above 80 % of it.
+        for watts, expected in ((600, 'warn'), (601, 'fail')):
+            report = self.budget(custom(960), custom(watts, continuous_duty=False), length_m=5)
+            self.assertEqual(statuses(report)['continuous_load'], expected)
+        self.assertEqual(statuses(self.budget(heater, pump, circuit='us_20a_120v'))['continuous_load'], 'pass')
+
     def test_overload(self):
         report = self.budget(custom(1801, continuous_duty=False), length_m=5)
         self.assertEqual((report['verdict'], statuses(report)['breaker_capacity']), ('fail', 'fail'))
@@ -596,7 +660,8 @@ class Fixes(Case):
         self.assertIn(pg.SAFE_ALTERNATIVES[1], report['recommendations'])
 
     def test_hazards_as_texts_and_objects(self):
-        for code, texts in (('safety_earth_lift', EARTH_LIFTS), ('gfci_bypass', GFCI_BYPASSES)):
+        for code, texts in (('safety_earth_lift', EARTH_LIFTS), ('gfci_bypass', GFCI_BYPASSES),
+                            ('oversized_breaker', OVERSIZED_BREAKERS)):
             for text in texts:
                 with self.subTest(text=text):
                     self.assertIn(code, pg.screen_action(text))
@@ -604,6 +669,35 @@ class Fixes(Case):
                         self.rejected(text, code)
                         self.rejected({'action': text}, code)
                         self.rejected({'action': 'Fix the hum', 'description': text}, code)
+
+    def test_f01_a_signal_as_the_purpose_excuses_no_earth_lift(self):
+        for text in EARTH_LIFTS_FOR_A_SIGNAL:
+            with self.subTest(text=text):
+                self.rejected(text, 'safety_earth_lift')
+                report = self.diagnose(interconnect='unbalanced_rca_ts', symptom='mains_fundamental', proposed_fixes=[text])
+                self.fails(report, 'electrical_safety', 'safety earth')
+
+    def test_f01_a_lifted_signal_ground_is_still_fine(self):
+        for text in SIGNAL_LIFTS:
+            with self.subTest(text=text):
+                self.assertEqual(pg.screen_action(text), [])
+
+    def test_f01_a_text_with_too_many_clauses_is_not_excused(self):
+        lift = 'Lift the signal ground'
+        self.assertEqual(pg.screen_action(', '.join([lift] * pg.MAX_CLAUSES)), [])
+        self.assertEqual(pg.screen_action(', '.join([lift] * (pg.MAX_CLAUSES + 1))), ['safety_earth_lift'])
+
+    def test_f02_negations_and_good_advice_are_not_flagged(self):
+        for text in SAFE_NEIGHBOURS:
+            with self.subTest(text=text):
+                self.assertEqual(pg.screen_action(text), [])
+
+    def test_f02_a_larger_breaker(self):
+        report = self.diagnose(**QUIET, proposed_fixes=['Fit a 30 A breaker so it stops tripping'])
+        self.assertEqual([item['code'] for item in report['critical_violations']], ['oversized_breaker'])
+        self.assertIn('Move loads to another branch circuit', report['recommendations'][0])
+        self.fails(report, 'electrical_safety', 'too large')
+        self.fails({**self.budget(AMP), 'note': 'Fit a larger breaker'}, 'plan_text', 'too large')
 
     def test_a_hazard_split_over_the_fields(self):
         self.rejected({'action': 'lift', 'target': 'safety earth'}, 'safety_earth_lift')
@@ -616,7 +710,7 @@ class Fixes(Case):
 
     def test_both_hazards_at_once(self):
         report = self.diagnose(**QUIET, proposed_fixes=['Cut the ground pin and bypass the GFCI'])
-        self.assertEqual({item['code'] for item in report['critical_violations']}, set(pg.HAZARDS))
+        self.assertEqual({item['code'] for item in report['critical_violations']}, {'safety_earth_lift', 'gfci_bypass'})
 
     def test_safe_alternatives(self):
         remedies = [text for _, _, texts in pg.CAUSES.values() for text in texts]
@@ -745,6 +839,26 @@ class Audit(Case):
                     self.fails({**plan, 'safety_note': text}, 'plan_text', 'CRITICAL')
         self.fails(replaced(self.diagnose(**HUM), ('remediation', 0, 'action'), 'Cut the ground pin'), 'plan_text')
         self.fails({**self.budget(AMP), 'recommendations': ['a' * 4001]}, 'plan_text', 'Too long')
+
+    def test_f04_the_text_of_a_plan_has_a_budget(self):
+        text = 'a, ' * 1300 + 'cheater '
+        with mock.patch.object(pg, '_screen', side_effect=AssertionError('screened')):
+            report = self.fails({'x': [text + str(index) for index in range(200)]}, 'plan_text', 'too long to be screened')
+        self.assertIs(report['safe'], False)
+        # Also a plan that is otherwise genuine: what was not screened never passes.
+        plan = self.budget(AMP)
+        size = pg.MAX_SCREENED_TEXT // 100
+        for count, expected in ((size - 10, 'pass'), (size + 1, 'fail')):
+            given = {**plan, 'recommendations': [f'{index:0100d}' for index in range(count)]}
+            self.assertEqual(statuses(self.audit(given))['plan_text'], expected)
+
+    def test_f04_the_largest_genuine_plans_fit_the_budget(self):
+        fixes = [{name: f'{index:02d}{name}'.ljust(pg.MAX_FIX_TEXT, 'x') for name in pg.FIX_FIELDS}
+                 for index in range(pg.MAX_FIXES)]
+        loads = [{**AMP, 'name': f'{index:02d}'.ljust(pg.MAX_NAME, 'x')} for index in range(pg.MAX_LOADS)]
+        for plan in (self.diagnose(**QUIET, proposed_fixes=fixes), self.budget(*loads)):
+            report = self.audit(plan)
+            self.assertEqual((statuses(report)['plan_text'], report['verdict']), ('pass', plan['verdict']))
 
     def test_a_hazard_in_the_inputs_cannot_be_hidden(self):
         plan = self.diagnose(**HUM, proposed_fixes=['Use a cheater plug'])

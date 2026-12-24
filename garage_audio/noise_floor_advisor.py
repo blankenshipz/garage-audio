@@ -416,7 +416,8 @@ def evaluate_noise_floor(payload):
 
     The checks are ``tool_noise``, ``niosh_dose``, ``combined_level``, ``noise_criterion``, ``rumble``,
     ``dynamic_range`` and ``masking``. Noise from 80 dBA and a dose above 100 % fail. ``recommended_trim_db`` is the cut
-    that brings noise and music together down to the ceiling; with ``pause_music_recommended`` it is -60.
+    that brings noise and music together down to the ceiling; with ``pause_music_recommended`` it is -60, and
+    ``remaining_playback_minutes`` is 0.
     """
     inputs, findings = _floor_inputs(payload), _Findings()
     target, minutes, ceiling = (inputs[name] for name in ('target_listening_dba', 'session_minutes',
@@ -454,7 +455,7 @@ def evaluate_noise_floor(payload):
     findings.add('combined_level', found, f'Noise and music together are {combined:.1f} dBA.')
     if pause and not tools:
         findings.advise('Pause the music: the noise leaves no room for it below the ceiling. Reduce the noise first.')
-    elif found and trim:
+    elif found and trim and not pause:
         findings.advise('Reducing the dynamic range with a limiter that only lowers peaks also helps.')
     if protection:
         findings.advise('Wear hearing protection for as long as it is this loud.')
@@ -473,7 +474,7 @@ def evaluate_noise_floor(payload):
         target_listening_dba=target, safe_ceiling_dba=ceiling, combined_leq_dba=combined,
         niosh_allowed_minutes=_tidy(allowed), session_minutes=minutes, dose_pct=dose,
         remaining_safe_minutes=_tidy(remaining),
-        remaining_playback_minutes=_tidy(min(remaining, MAX_SESSION_MINUTES - minutes)),
+        remaining_playback_minutes=0.0 if pause else _tidy(min(remaining, MAX_SESSION_MINUTES - minutes)),
         max_leq_for_session_dba=_tidy(highest), recommended_trim_db=trim, pause_music_recommended=pause,
         hearing_protection_recommended=protection, inputs=inputs)
 

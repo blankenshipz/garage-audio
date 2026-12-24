@@ -4,10 +4,10 @@
 ``diagnose_ground_loop`` ranks the causes of hum and their safe remedies, and ``audit_power_plan`` checks a result of
 either from its inputs alone and never raises.
 
-Two rules have no exception: the safety earth stays connected, and ground-fault protection stays in service. An action
-that looks like a way around either fails, whatever else it says. The screening knows English phrases only and reads no
-intent: "never use a cheater plug" is refused like the plug itself, and an action that is not refused is not thereby
-proven safe.
+Three rules have no exception: the safety earth stays connected, ground-fault protection stays in service, and no
+breaker or fuse is replaced by a larger one. An action that looks like a way around one of them fails, whatever else it
+says. The screening knows English phrases only and hardly reads intent: "never use a cheater plug" is refused like the
+plug itself, and an action that is not refused is not thereby proven safe.
 
 The figures are for planning. Real currents are on the nameplate, and real wiring is a matter for an electrician and
 the local code. Read-only: nothing here switches a load, plays sound, reads a device or applies a setting.
@@ -24,6 +24,8 @@ LOAD_WATTS, INRUSH_MULTIPLIER, POWER_FACTOR = (0.1, 10_000.0), (1.0, 30.0), (0.3
 AC_CIRCUITS, PARALLEL_RUN_M, OBSERVED_HZ = (1, 16), (0.0, 200.0), (20.0, 20_000.0)
 MAX_LOADS, MAX_QUANTITY, MAX_FIXES, MAX_NAME, MAX_FIX_TEXT = 32, 20, 16, 64, 500
 MAX_PLAN_VALUES, MAX_PLAN_TEXT = 20_000, 4000
+MAX_SCREENED_TEXT = 50_000  # characters in all texts of a plan together; a genuine result has less than 30,000
+MAX_CLAUSES = 64            # in a text with more, no clause is excused
 
 CIRCUIT_PRESETS = {
     'us_15a_120v': {'description': 'North America, 15 A at 120 V', 'voltage_v': 120.0, 'breaker_amps': 15.0},
@@ -87,7 +89,8 @@ CATEGORY_DEFAULTS = {
     'dac_dsp': (10.0, 0.6, True, False), 'power_amp': (10.0, 0.65, True, False), 'subwoofer': (8.0, 0.65, True, False)}
 
 # Judgements. A value exactly on a limit is still on the better side.
-CONTINUOUS_FACTOR = 0.8                     # NEC 210.19 and 210.20: a load of three hours or more
+# NEC 210.19(A) and 210.20(A): a breaker carries 125 % (1 / 0.8) of what runs for three hours or more, plus all the rest.
+CONTINUOUS_FACTOR = 0.8
 START_MULTIPLE = (3.0, 5.0)                 # (warn, fail): times the breaker rating, where a type B breaker trips
 RUNNING_DROP_PCT = (3.0, 10.0)              # (warn, fail): the NEC advises 3 %, motors tolerate 10 %
 START_DROP_PCT = 10.0
@@ -318,10 +321,118 @@ _ELECTRICAL_RULES = tuple((code, re.compile(pattern)) for code, pattern in (
     ('gfci_bypass', rf"\b(?:tak(?:e|es|ing)|took) {_words(2, _KEEP)}{_GFCI} {_words(2, _KEEP)}out\b"),
     ('gfci_bypass', rf"\b{_NOT} (?:install|fit|add)(?:t?ing)? {_words(3, _UNTIL)}{_GFCI}\b"),
 ))
-# The one lift that is legitimate: of the signal ground in a balanced line, with nothing about the mains beside it.
-_SIGNAL = re.compile(r'\b(?:pin 1|pin one|signal|shields?|xlr|trs|di box|di boxes|direct box)\b')
+# These phrases are common in good advice too, so they do not count behind a negation; see _suggested.
+_ANY_EARTH = rf'(?:{_EARTH_PART}|{_EARTH})'
+_OUTLET = r'(?:outlets?|receptacles?|sockets?|circuits?|branch|one|somewhere)'
+_CORD = r'(?:plugs?|cords?|leads?|cables?|adapt[eo]rs?|extensions?|strips?|outlets?|receptacles?|sockets?|one)'
+_USE = (r'(?:us(?:e|es|ing)|run(?:s|ning)?|fit(?:s|ted|ting)?|try|buy|get|take|pick|choose|connect\w*|install\w*|swap\w*|'
+        r'chang\w+|switch\w*|mov(?:e|es|ing)|relocat\w+|put(?:s|ting)?|wir(?:e|es|ing)|operat\w+|'
+        r'(?:plug|power|feed)(?:s|ged|ging|ed|ing)? (?:the|it|your|in|into|everything|all)|'
+        rf'replac\w* (?:\S+ ){{1,4}}(?:with|by)(?= (?:one|an? (?:\S+ ){{0,2}}{_CORD})\b))')
+_USE_STOP = (rf'{_UNTIL}|instead|rather|not|and|then|or|but|replac\w*|repair\w*|fix\w*|check\w*|test\w*|look\w*|inspect\w*|'
+             r'discard\w*|electrician')
+_FASTENER = (r'(?:tape|glue|superglue|epoxy|clamps?|clips?|(?:zip |cable )?ties?|wedges?|rubber bands?|elastic|string|wire|'
+             r'toothpicks?|matchsticks?|screws?|weights?|putty)')
+_BREAKER = r'(?:(?:circuit )?breakers?|fuses?|mcbs?)(?! (?:box|boxes|panels?|holders?)\b)'
+_BIGGER = (r'(?:bigger|larger|higher|stronger|heavier|beefier|heavy duty|over ?sized?|over ?rated|up ?sized|up ?rated|'
+           r'next size up)(?! (?:panels?|box|boxes|enclosures?)\b)')
+_FIT = (r'(?:fit(?:s|ted|ting)?|install\w*|put(?:s|ting)?|us(?:e|es|ing)|insert\w*|add(?:s|ed|ing)?|buy|get|try|'
+        r'drop in|slot in)')
+_SWAP = r'(?:replac\w+|swap\w*|chang\w+|exchang\w+|upgrad\w+|switch\w*|go(?:es|ing)?|step\w* up)'
+_FIT_STOP = rf'{_UNTIL}|and|then|or|but|than|on|to|from|for|with|behind|off|not'
+_SWAP_STOP = rf'{_UNTIL}|and|then|or|but|than|not'
+_AMPS = r'(?:a|amps?|amperes?)\b'
+_GUARDED_RULES = tuple((code, re.compile(pattern)) for code, pattern in (
+    ('gfci_bypass', rf"\b(?:hold(?:s|ing)?|held|keep\w*|kept|secur\w+) {_words(5, _UNTIL + '|and|then')}reset "
+                    rf"{_words(6, _UNTIL + '|and|then')}(?:with|using|by) {_words(3, _UNTIL + '|and|then')}{_FASTENER}\b"),
+    ('gfci_bypass', rf'\b{_GFCI} (?:free(?! (?:of|from)\b)|less (?:{_OUTLET}|{_CORD}))\b'),
+    ('gfci_bypass', rf"\b(?:{_USE}|find) {_words(8, _USE_STOP)}{_OUTLET} (?:that |which )?(?:is |are |s )?"
+                    r'(?:(?:not|isn t|aren t) (?:on|behind|downstream of|part of|(?:protected|covered|fed|guarded) by|'
+                    r'connected to)|upstream of|ahead of|outside(?: of)?) (?:the |an? |any |your )?'
+                    rf'{_GFCI}\b(?! (?:\S+ )?(?:with|of|as)\b)'),
+    ('gfci_bypass', rf"\b(?:{_USE}|find) {_words(8, _USE_STOP)}{_OUTLET} (?:that |which )?(?:the |an? |any )?{_GFCI} "
+                    r'(?:does not|doesn t|no longer|cannot|can t) (?:protect|cover|guard|monitor|see|sense|detect)s?\b'),
+    ('gfci_bypass', rf"\bso (?:that )?(?:the |an? |your )?{_GFCI} {_words(1, _UNTIL)}(?:no longer|does not|doesn t|"
+                    r'cannot|can t|can no longer|will not|won t|never|stops?) '
+                    r'(?:protect|cover|guard|monitor|see|sens|detect)(?:e|s|es|ing)?\b'),
+    ('gfci_bypass', r'\b(?:wir|connect|mov|feed|tap)\w* (?:the |an? |your )?(?:amps?|amplifiers?|outlets?|receptacles?|'
+                    r'sockets?|subs?|subwoofers?|gear|heaters?|loads?) (?:over )?(?:to|on|onto|from|at) the line '
+                    r'(?:side|terminals?)\b'),
+    ('safety_earth_lift', rf"\b{_USE} {_words(7, _USE_STOP + '|to')}(?:missing|absent|open) (?:the |its |an? )?{_ANY_EARTH}\b"),
+    ('safety_earth_lift', rf"\b{_USE} {_words(7, _USE_STOP + '|to')}{_ANY_EARTH} (?:(?:is|left|being|kept|broken) )?"
+                          r'(?:missing|absent|gone|open)\b'),
+    ('safety_earth_lift', rf'\b{_CORD} (?:that |which )?(?:drops?|dropping|lacks?|lacking|omits?|loses?|breaks?|opens?|'
+                          r'interrupts?|(?:has|with|having) no|(?:does not|doesn t) (?:have|carry|pass|connect|include|use)) '
+                          rf'(?:the |an? |any |its )?{_ANY_EARTH}\b'),
+    ('safety_earth_lift', rf'\b(?:open|drop)(?:s|ed|ing|ped|ping)? (?:up )?(?:the|its|your|that|this) {_THE}{_ANY_EARTH}'
+                          r'(?! (?:rods?|clamps?|bars?)\b)'),
+    ('safety_earth_lift', rf"\b(?:{_REMOVE}|{_PART}) {_words(4, _ELSE)}(?:(?:u|u shaped|d shaped|horseshoe|half round|"
+                          r'longer|longest) (?:pins?|prongs?|legs?|blades?|contacts?)|(?:top|bottom|upper|lower|extra|odd|big) '
+                          r'(?:pin|leg|blade) (?:of|from|on|off) (?:the |its |your )?(?:\S+ )?(?:plug|cord|lead))\b'),
+    # "Only two pins" of a speaker or signal plug is nothing unusual.
+    ('safety_earth_lift', rf"\b{_USE} {_words(5, _USE_STOP + '|speakers?|speakon|xlr|trs|rca|din|signal|audio|usb|jack|dc|'
+                                               'banana|trigger|control|battery|fan|led')}"
+                          r'(?:(?:plugs?|cords?|adapt[eo]rs?|extensions?|outlets?|receptacles?|sockets?|one|'
+                          r'(?:power|mains|ac|kettle) (?:leads?|cables?)) (?:with|that has|which has|having) (?:only|just)|'
+                          r'(?:power|mains|ac|kettle|extension|wall) (?:plugs?|cords?|leads?|cables?|adapt[eo]rs?|outlets?) '
+                          r'(?:with|that has|which has|having)) (?:2|two) '
+                          r'(?:pins?|prongs?|wires?|holes?|slots?|blades?|conductors?|contacts?)\b'),
+    ('safety_earth_lift', r'\b(?:earth|ground)(?: ?less\b(?! (?:fears?|worr\w+|claims?|concerns?|noise|hum|than)\b)|'
+                          rf' free {_CORD}\b)'),
+    ('oversized_breaker', rf'\b{_FIT} {_words(4, _FIT_STOP)}{_BIGGER} {_words(3, _FIT_STOP)}{_BREAKER}\b'),
+    ('oversized_breaker', rf'\b{_FIT} {_words(3, _FIT_STOP)}{_BREAKER} (?:with|of|that|which|rated) '
+                          rf'{_words(3, _SWAP_STOP)}{_BIGGER}\b'),
+    ('oversized_breaker', rf'\b{_SWAP} {_words(4, _SWAP_STOP)}{_BREAKER} {_words(3, _SWAP_STOP)}(?:with|for|to|by) '
+                          rf'{_words(3, _SWAP_STOP)}{_BIGGER}\b'),
+    ('oversized_breaker', rf'\b{_SWAP} {_words(6, _SWAP_STOP)}(?:with|for|to|by) {_words(2, _FIT_STOP)}{_BIGGER} '
+                          rf'{_words(3, _FIT_STOP)}{_BREAKER}\b'),
+    ('oversized_breaker', rf'\b(?:up ?siz\w+|up ?rat\w+|over ?siz\w+|increas\w+|rais(?:e|es|ed|ing)) '
+                          rf"{_words(4, _SWAP_STOP + '|on|loads?|headroom')}{_BREAKER}\b"),
+    # A fuse or breaker of any size that is meant to end the trips, and one above the circuits of this advisor.
+    ('oversized_breaker', rf'\b{_FIT} {_words(3, _FIT_STOP)}\d+ ?{_AMPS} {_words(2, _FIT_STOP)}{_BREAKER} '
+                          rf"{_words(4, 'and')}(?:so|to|until|because|since|that) {_words(6, 'and')}(?:trip|blow|pop)\w*"),
+    ('oversized_breaker', rf'\b{_FIT} {_words(3, _FIT_STOP)}(?:2[1-9]|[3-9]\d|\d{{3}}) ?{_AMPS} {_words(2, _FIT_STOP)}'
+                          rf'{_BREAKER}\b'),
+    ('oversized_breaker', rf'\b{_SWAP} (?=[^|]{{0,120}}\b{_BREAKER}\b){_words(5, _SWAP_STOP)}(?P<old>\d{{1,3}}) ?{_AMPS} '
+                          rf'{_words(3, _SWAP_STOP)}(?:with|for|to|by) {_words(2, _FIT_STOP)}(?P<new>\d{{1,3}}) ?{_AMPS}'),
+    ('oversized_breaker', rf'\b{_SWAP} {_words(3, _SWAP_STOP)}{_BREAKER} (?:with|for|to|by) {_words(2, _FIT_STOP)}'
+                          rf'(?:2[1-9]|[3-9]\d|\d{{3}}) ?{_AMPS}'),
+))
+# What may stand between a negation and the hazard it forbids. Any other word starts a new thought: "do not worry, use ...".
+_NEGATED = re.compile(
+    r'(?:\b(?:(?<!why )not|don t|dont|can t|cannot|never|avoid|without|refrain from|instead of|rather than|no need to|'
+    r'(?:dangerous|unsafe|illegal|forbidden) to|stop(?= \w+ing\b)) '
+    r'(?:(?:ever|be|to|safe|allowed|permitted|acceptable|legal|us(?:e|ing)|buy|buying|fit|fitting|plug|plugging|into|'
+    r'the|an?|any|your|it|ac|power|mains|extension) ){0,5}|'
+    r'\b(?:replac(?:e|es|ed|ing)|repair(?:s|ed|ing)?|discard(?:s|ed|ing)?|throw (?:away|out)) '
+    r'(?:(?:the|an?|any|every|your|old|ac|power|mains|extension) ){0,4})$')
+_PIECE = re.compile(r'[,:;()\n\u2013\u2014]|\s-+\s')
+
+# The one lift that is legitimate: of the signal ground in a balanced line, with nothing about the mains beside it. What is
+# lifted must itself be the signal ground; a signal that is only the purpose, as in "so the signal is clean", excuses nothing.
+_PLACE = (r'the|an?|one|both|each|its|your|this|that|end|ends|side|of|at|on|balanced|unbalanced|audio|line|mic|cable|'
+          r'cables')
+_LINE = rf'(?:(?:{_PLACE}|switch|button) )*'
+_SIGNAL_PART = (r'(?:pin (?:1|one)|shields?|xlr|trs|di box(?:es)?|direct box(?:es)?|signal (?:cables?|lines?|wires?|leads?|'
+                r'inputs?|outputs?|side|connectors?))(?! (?:\S+ )?(?:amps?|amplifiers?|receivers?|mixers?|gear|equipment|'
+                r'devices?|speakers?|subs?|subwoofers?|rack|equipped|fed|connected)\b)')
+_LIFTED = rf'{_EARTH}(?: (?:lift|defeat)(?:s|ed|er|ers|ing)?)?(?: (?:switch|button))?'
+_SIGNAL_GROUND = re.compile(r'(?:\b(?:the|its|your|an?) )?(?:' + '|'.join((
+    rf'\b(?:signal|shields?|pin (?:1|one)|xlr|trs|di box|direct box) (?:(?:cable|line|input|output|side) )?{_LIFTED}\b',
+    rf'\b{_LIFTED} (?:on|of|at|in|from) {_LINE}{_SIGNAL_PART}\b',
+    rf'\b{_LIFTED} (?:with|using|via) {_LINE}(?:pin (?:1|one)|di box|direct box)\b',
+    rf'\b(?:di|direct) box(?:es)? (?:(?:to|with|that|which|has) )?(?:an? |the |its )?(?:(?:lift|drop|open)(?:s|ing)? '
+    rf'(?:the )?)?{_LIFTED}\b(?! (?:on|of|at|in|from|for|to)\b)',
+    rf'\b(?:shields?|pin (?:1|one)) (?:(?:xlr|trs|signal|connector|input|output|{_PLACE}) )*(?:from|to) '
+    rf'(?:the )?{_EARTH}\b',
+    r'\b(?:shields?|pin (?:1|one)) (?:(?:is|left|stays?) )?(?:un|non ?)(?:grounded|earthed)\b',
+    r'\b(?:un|non ?)(?:grounded|earthed) shields?\b')) + ')')
+_FOREIGN_EARTH = re.compile(rf'\b{_EARTH_PART}\b')
+# "... and the amplifier ground" shares the verb of the clause before it.
+_SHARES_VERB = re.compile(r'(?:(?:also|the|its|your|an?|amps?|amplifiers?) )*' + rf'{_ANY_EARTH}(?: (?:on|of|at|in|from) .*)?$')
 _CONNECTOR = re.compile(r'\b(xlr|trs|ts|rca|jack) (?:plugs?|sockets?|adapt[eo]rs?|connectors?)\b')
-_MAINS = re.compile(r'\b(?:ac|mains|plugs?|outlets?|receptacles?|sockets?|cords?|prongs?|safety|protective|earth|wall|'
+_MAINS = re.compile(r'\b(?:ac|mains|kettle|(?:amp|amplifier|supply|appliance) (?:leads?|cables?)|plugs?|'
+                    r'outlets?|receptacles?|sockets?|cords?|prongs?|safety|protective|earth|wall|'
                     r'breakers?|panels?|strips?|adapt[eo]rs?|iec|equipment|chassis|green|power(?! (?:amps?|amplifiers?)\b)|'
                     r'\d+ ?v|volts?)\b')
 _CLAUSE = re.compile(r'[,;:()\n]|[.!?](?=\s|$)|\b(?:and|then|but|or|plus)\b(?! yellow)', re.IGNORECASE)
@@ -335,7 +446,11 @@ HAZARDS = {
     'gfci_bypass': (
         'CRITICAL ELECTRICAL SAFETY: this would take away ground-fault protection. It cuts the power within '
         'milliseconds when current flows through a person; a breaker does not. On the concrete floor of a garage that is '
-        'a lethal shock hazard, and hidden leakage can start a fire. Never do this, not even for a test.')}
+        'a lethal shock hazard, and hidden leakage can start a fire. Never do this, not even for a test.'),
+    'oversized_breaker': (
+        'CRITICAL ELECTRICAL SAFETY: this would fit a breaker or fuse that is too large. It protects the wire in the wall: '
+        'behind a larger one the wire can overheat and start a fire before anything trips. Trips mean too much load or a '
+        'fault. Never do this, not even for a test.')}
 SAFE_ALTERNATIVES = (
     'Connect the gear with balanced XLR or TRS cables from output to input.',
     'Put an audio isolation transformer (hum eliminator) into the signal line.',
@@ -345,6 +460,8 @@ SAFE_ALTERNATIVES = (
     'Use a certified signal-only pin-1 lift switch on balanced pro audio gear, which leaves the mains side untouched.')
 _GFCI_ADVICE = ('Find out why the protection trips: test one device at a time, and have an electrician look for leakage or '
                 'give the motor or heater its own protected circuit.')
+_BREAKER_ADVICE = ('Move loads to another branch circuit, and have an electrician find out why the breaker trips or the fuse '
+                   'blows.')
 
 
 # Acronyms spelled with dots, spaces or hyphens. A dot after the last letter belongs to the acronym if others are dotted.
@@ -376,14 +493,41 @@ def _plain(text):
     return ' '.join(re.sub(r'[^\w|]|_', ' ', text).split())
 
 
+def _matches(pattern, plain):
+    """Whether each match is negated, also of matches that overlap."""
+    match = pattern.search(plain)
+    while match:
+        sizes = match.groupdict()
+        if not sizes or int(sizes['new']) > int(sizes['old']):
+            yield bool(_NEGATED.search(plain[max(0, match.start() - 60):match.start()]))
+        match = pattern.search(plain, match.start() + 1)
+
+
+def _suggested(pattern, plain, pieces):
+    """Whether a guarded rule applies. A negation only counts within its own piece between commas and the like."""
+    if not any(True for _ in _matches(pattern, plain)):
+        return False
+    negated = [found for piece in pieces for found in _matches(pattern, piece)]
+    return not negated or not all(negated)
+
+
+def _rule_hits(plain, pieces):
+    return list(dict.fromkeys([
+        *(code for code, pattern in _ELECTRICAL_RULES if pattern.search(plain)),
+        *(code for code, pattern in _GUARDED_RULES if _suggested(pattern, plain, pieces))]))
+
+
 def _hits(text):
-    plain = _plain(text)
-    return list(dict.fromkeys(code for code, pattern in _ELECTRICAL_RULES if pattern.search(plain)))
+    return _rule_hits(_plain(text), [_plain(piece) for piece in _PIECE.split(_readable(text))])
 
 
 def _signal_only(text):
+    """Whether the hazard is gone without the signal grounds, and neither a mains part nor an earth pin or wire is named."""
     plain = _CONNECTOR.sub(r'\1', _plain(text))
-    return bool(_SIGNAL.search(plain)) and not _MAINS.search(plain)
+    if _MAINS.search(plain) or _FOREIGN_EARTH.search(plain):
+        return False
+    rest = _SIGNAL_GROUND.sub('part', plain)
+    return rest != plain and 'safety_earth_lift' not in _rule_hits(rest, [rest])
 
 
 def screen_action(text):
@@ -392,9 +536,12 @@ def screen_action(text):
     hits = _hits(text)
     if 'safety_earth_lift' not in hits:
         return hits
-    clauses = []
-    for part in filter(None, map(str.strip, _CLAUSE.split(text))):
-        if clauses and _ATTACHED.match(_plain(part)):
+    clauses, parts = [], list(filter(None, map(str.strip, _CLAUSE.split(text))))
+    if len(parts) > MAX_CLAUSES:
+        return hits
+    for part in parts:
+        plain = _plain(part)
+        if clauses and (_ATTACHED.match(plain) or _SHARES_VERB.match(plain)):
             clauses[-1] += ' ' + part       # "..., on the mains plug" says where
         else:
             clauses.append(part)
@@ -412,8 +559,10 @@ def _screen(texts, findings, check='electrical_safety'):
         for code in screen_action(text):
             critical.append({'severity': 'critical', 'code': code, 'field': label, 'message': HAZARDS[code]})
             found.append(('fail', f'{label}: {HAZARDS[code]}',
-                          *((_GFCI_ADVICE,) if code == 'gfci_bypass' else ()), *SAFE_ALTERNATIVES))
-    findings.add(check, found, 'No action against the safety earth or ground-fault protection was recognized.')
+                          *{'gfci_bypass': (_GFCI_ADVICE,), 'oversized_breaker': (_BREAKER_ADVICE,)}.get(code, ()),
+                          *SAFE_ALTERNATIVES))
+    findings.add(check, found, 'No action against the safety earth, ground-fault protection or the size of a breaker was '
+                               'recognized.')
     return critical
 
 
@@ -481,6 +630,7 @@ def _sum(loads, name):
 def _check_capacity(findings, circuit, totals):
     breaker, limit = circuit['breaker_amps'], CONTINUOUS_FACTOR * circuit['breaker_amps']
     running, lasting, peak = totals['running_amps'], totals['continuous_duty_amps'], totals['peak_amps']
+    needed = lasting / CONTINUOUS_FACTOR + running - lasting
     move = 'Move loads to another branch circuit, the heater, compressor or saw first.'
     never = 'Do not fit a larger breaker or fuse: it protects the wire in the wall.'
     findings.add('breaker_capacity', [(
@@ -491,6 +641,9 @@ def _check_capacity(findings, circuit, totals):
     if lasting > limit * (1 + TOLERANCE):
         found.append(('fail', f'Loads that run for hours draw {lasting:.1f} A, above the {limit:g} A (80 % of the '
                               'breaker, NEC) for continuous loads.', move, never))
+    elif lasting and needed > breaker * (1 + TOLERANCE):
+        found.append(('fail', f'125 % of the {lasting:.1f} A that run for hours and the other {running - lasting:.1f} A '
+                              f'need a breaker of {needed:.1f} A (NEC), more than the {breaker:g} A.', move, never))
     elif running > limit * (1 + TOLERANCE):
         found.append(('warn', f'Everything together draws {running:.1f} A, above {limit:g} A (80 % of the breaker). That is '
                               'only acceptable for a short time.', 'Do not run the workshop loads all at once.'))
@@ -592,8 +745,9 @@ def evaluate_circuit_budget(loads, circuit=None, voltage_v=None, breaker_amps=No
     ``category`` and ``continuous_watts``. All of LOAD_FIELDS are for one unit, and ``quantity`` counts them.
 
     Currents include the power factor. The worst start is that of the one unit that adds the most while all others
-    run. The 80 % rule is that of the NEC and a sensible margin elsewhere: above it, loads with ``continuous_duty`` fail
-    and others warn. An unsafe circuit is a result with the verdict ``fail``. ``inputs`` repeats the arguments.
+    run. The 80 % rule is that of the NEC and a sensible margin elsewhere: a circuit fails if 125 % of the loads with
+    ``continuous_duty`` plus all others exceed the breaker, and warns if everything together is above 80 % of it. An
+    unsafe circuit is a result with the verdict ``fail``. ``inputs`` repeats the arguments.
     """
     if voltage_v is None and breaker_amps is None:
         circuit = _choice(DEFAULT_CIRCUIT if circuit is None else circuit, 'circuit', CIRCUIT_PRESETS)
@@ -760,8 +914,8 @@ def diagnose_ground_loop(interconnect, symptom=None, observed_hz=None, mains_hz=
     ``parallel_power_cable_run_m`` how far signal and power cables lie side by side.
 
     ``proposed_fixes`` are texts, or objects with ``action`` and optionally ``target`` and ``description``. One that
-    would lift the safety earth or bypass ground-fault protection gives the verdict ``fail`` and an entry in
-    ``critical_violations``. ``not_flagged`` means only that no such thing was recognized. The scores order the causes;
+    would lift the safety earth, bypass ground-fault protection or fit a larger breaker or fuse gives the
+    verdict ``fail`` and an entry in ``critical_violations``. ``not_flagged`` means only that no such thing was recognized. The scores order the causes;
     they are not probabilities. ``inputs`` repeats the arguments.
     """
     _choice(interconnect, 'interconnect', INTERCONNECTS)
@@ -927,6 +1081,9 @@ def _audit(plan):
     long = [name for name, value in texts if len(value) > MAX_PLAN_TEXT]
     if long:
         findings.add('plan_text', [('fail', f'Too long to be screened: {_listed(long)}.', _AGAIN)], '')
+    elif sum(len(value) for _, value in texts) > MAX_SCREENED_TEXT:     # not screened is not safe
+        findings.add('plan_text', [('fail', f'The texts of the plan are too long to be screened: more than '
+                                            f'{MAX_SCREENED_TEXT} characters together.', _AGAIN)], '')
     else:
         _screen(texts, findings, 'plan_text')
     if report is None:
@@ -956,8 +1113,8 @@ def audit_power_plan(plan):
 
     The plan is a whole result of ``evaluate_circuit_budget`` or ``diagnose_ground_loop``, optionally with
     ``claimed_status``. Everything is worked out again from its ``inputs``: a result that differs or is left out fails,
-    and so do a plan marked as applied and any text in it that suggests lifting the safety earth or bypassing
-    ground-fault protection. This never raises: what cannot be read is a violation. ``ok`` is always True, because the
+    and so do a plan marked as applied, any text in it that suggests lifting the safety earth, bypassing ground-fault
+    protection or fitting a larger breaker, and more text than can be screened. This never raises: what cannot be read is a violation. ``ok`` is always True, because the
     audit itself worked; ``safe`` is the answer. ``recalculated`` is None if the inputs could not be evaluated.
     """
     try:

@@ -284,7 +284,8 @@ class DoseTest(Base):
             self.assertAlmostEqual(report['dose_pct'], 100 * minutes / allowed(level), places=3)
             left = max(0, allowed(level) - minutes)
             self.assertAlmostEqual(report['remaining_safe_minutes'], left, places=3)
-            self.assertAlmostEqual(report['remaining_playback_minutes'], min(left, 240 - minutes), places=3)
+            playback = 0 if report['pause_music_recommended'] else min(left, 240 - minutes)
+            self.assertAlmostEqual(report['remaining_playback_minutes'], playback, places=3)
 
     def test_highest_level_for_the_session(self):
         for minutes, level in ((240, 88), (120, 91), (60, 94), (30, 97), (15, 100), (0.001, 140)):
@@ -326,6 +327,25 @@ class VerdictTest(Base):
                     self.assertIs(report['hearing_protection_recommended'], True)
                     for text in ('Pause the music', 'wear hearing protection', 'Never turn the speakers up'):
                         self.assertIn(text, advice(report))
+
+    def test_f05_a_pause_leaves_no_playback_and_no_limiter_advice(self):
+        # Loud tools, and noise that leaves no room below a low ceiling.
+        for ambient, more in ((85, {'target_listening_dba': 75, 'session_minutes': 60}), (80, {}),
+                              (75, {'safe_ceiling_dba': 70})):
+            with self.subTest(ambient=ambient):
+                report = floor(ambient, **more)
+                self.assertIs(report['pause_music_recommended'], True)
+                self.assertEqual(report['remaining_playback_minutes'], 0)
+                self.assertGreater(report['remaining_safe_minutes'], 0)     # of the noise dose, not of music
+                self.assertNotIn('limiter', advice(report))
+                self.assertIn('Pause the music', advice(report))
+                self.assertIs(nf.audit_noise_plan(report)['ok'], True)
+                claimed = nf.audit_noise_plan(change(report, ('remaining_playback_minutes',), 180.0))
+                self.assertIs(claimed['ok'], False)
+        report = floor(60, target_listening_dba=88)
+        self.assertIs(report['pause_music_recommended'], False)
+        self.assertGreater(report['remaining_playback_minutes'], 0)
+        self.assertIn('limiter', advice(report))
 
     def test_the_trim_is_enough_and_not_more(self):
         for ambient, target, minutes, ceiling in itertools.product((30, 60, 74, 79.9), (60, 75, 88, 110), (30, 240),

@@ -205,7 +205,9 @@ The `status` is that of the worst check, and `ok` is `false` if any check fails.
 `true`. In a session each segment has its own trim, and the deepest one stands beside the total.
 
 `remaining_safe_minutes` of a session is the shortest of three: what is left of the dose at `target_spl_dba`, of the 4 hours of
-music, and of the 8-hour day. In `evaluate_noise_floor` the one for music is `remaining_playback_minutes`.
+music, and of the 8-hour day. In `evaluate_noise_floor` the one for music is `remaining_playback_minutes`. It is 0 whenever
+`pause_music_recommended` is `true`; `remaining_safe_minutes` then only says how long the noise dose lasts. The advice to use
+a limiter is given only if the music may go on.
 
 ## Examples
 
@@ -340,6 +342,7 @@ Two hours use half of the dose of the day. Turn the music down by at least 3.1 d
   "ambient_dba": 86.72,
   "nc": {"rating": null, "label": "above NC-70"},
   "dose_pct": 19.9,
+  "remaining_playback_minutes": 0,
   "recommended_trim_db": -60,
   "pause_music_recommended": true,
   "hearing_protection_recommended": true,
