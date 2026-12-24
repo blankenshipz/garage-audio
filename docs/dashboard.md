@@ -251,7 +251,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration) and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -831,6 +831,57 @@ both, but with another message. [Limiter advisor](limiter-advisor.md) explains t
 calculated result and the limits, never the edited plan of part 3, and tells the agent to advise first and not to apply or
 play anything. Text from a pasted plan is shown as plain text and never as HTML (the panel does not use `innerHTML`), with
 recognized secrets masked.
+
+All three parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready,
+which includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel
+calls no operation of the server. If the server lists related ones, it only names them. It is hidden in native mode.
+
+### Amplifier matching and cable loss
+
+**Amplifier matching & cable loss** on **Measure** · Measurements (`#amp-match`) shows whether one amplifier channel suits its
+speakers, how loud they get and what the speaker cable takes away, and checks an edited plan. It is read-only: everything is
+calculated in the browser from what you enter, every result is marked `applied: false`, and nothing is saved, applied or sent
+to a device. It never plays sound. **Switch the amplifier off before you change any wiring.**
+
+**System evaluator.** Enter the ratings of the amplifier per channel, up to 32 types of speaker with a count for each, and the
+wiring: parallel (also for a single speaker), series, or series strings in parallel. A target level, the distance and the
+cable are optional; without them, the headroom and the cable are *skipped*, not passed. **Load demo** fills in an example. The
+page shows the impedance of the load and its lowest dip, the power that reaches each speaker against its rating, the level and
+headroom at the listener, the cable, and what to change.
+
+**Speaker cable calculator.** Enter a gauge from 10 to 22 AWG and the length one way, in metres or feet, for copper or
+copper-clad aluminium (CCA). The page shows the resistance there and back, the power loss, the effective damping factor, the
+recommended minimum gauge and the longest run within the target. **Load cable demo** fills in an example.
+
+**Fail-closed plan audit.** Press **Audit the current evaluation** or paste a plan or a result as JSON, and change it. The
+audit works everything out again and ignores what a plan says about its own safety. A result that does not match its own
+inputs fails, and so does what is missing, unknown or unreadable. A plan without a cable, or without the wiring of several
+speakers, gets a warning.
+
+These limits always hold:
+
+| Value | Warning | Failure |
+|---|---|---|
+| Lowest impedance of the load | | Below the minimum of the amplifier: *overload*, or *near short circuit* below half of it |
+| Power that a speaker can get | More than 1.5 times its continuous rating, or above its peak rating | More than 4 times its continuous rating |
+| Target level | The peaks clip the amplifier or exceed the peak rating of the speakers | The average alone is too much for the amplifier or the speakers |
+| Cable | Over its target (0.5 dB and 5 % of the load, unless you change it), a tilt of more than 0.5 dB, or a damping factor below 10 | Over its target and a loss of more than 3 dB |
+
+**A load below the minimum of the amplifier always fails**, and the resistance of the cable does not count as protection.
+Without a stated minimum, 0.8 times the nominal impedance of a speaker is assumed, so two 8 ohm speakers in parallel fail on
+an amplifier with a minimum of 4 ohm. A pass means that the numbers fit, not that the wiring is right. Whether a cable gets
+hot is not checked.
+
+The rules, messages and rounding are those of `garage_audio/amp_matching.py`, which is also behind the `amp_match` operations;
+the tests compare both. Pasted JSON is read as Python reads it: `14.0` is not a whole number, and `NaN` and `Infinity` are
+read and then reported as violations. Two differences remain. A browser with a newer Unicode version than Python accepts newer
+characters in a name. JSON nested many thousands of levels deep is read here, while Python stops reading it.
+[Amplifier matching](amp-matching.md) explains the calculation, every check and the limitations.
+
+**Ask agent about this system** and **Ask agent about this cable** open Chat and send a ready-made message at once. It holds
+the calculated result and the limits, never the edited plan of part 3, and tells the agent to advise first and not to apply or
+play anything. Names you typed are marked as labels and not instructions, with recognized secrets masked. The panel shows all
+text as plain text and never as HTML (it does not use `innerHTML`).
 
 All three parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready,
 which includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel
