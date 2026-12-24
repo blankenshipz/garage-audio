@@ -131,6 +131,8 @@ class WriteGate(unittest.TestCase):
         h = fakes.Harness(self, fakes.READ_ONLY)
         self.assertIn('config', tools.call(h.ctx, 'dsp_get_config', {}))
         self.assertIn('players', tools.call(h.ctx, 'ma_list_players', {}))
+        for name in ('loudness_contour_plan', 'spl_headroom_budget', 'safe_listening_plan', 'loudness_plan_audit'):
+            self.assertEqual(tools.BY_NAME[name].access, tools.READ)
 
 
 class HardLimits(unittest.TestCase):
