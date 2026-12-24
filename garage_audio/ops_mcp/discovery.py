@@ -27,6 +27,10 @@ DOMAINS = {
     'automation': ('Source routing rules, fleet sync planning and audit reports', (
         'routing_rules_list', 'routing_rule_save', 'routing_rule_delete', 'routing_simulate', 'fleet_targets_list',
         'fleet_target_upsert', 'fleet_sync_plan', 'audit_report_generate')),
+    'acoustics': ('Target curves, cut-only EQ plans, crossover plans and room acoustics', (
+        'target_curves_list', 'target_curve_save', 'target_curve_delete', 'target_peq_synthesize',
+        'crossover_plan_generate', 'crossover_plan_audit', 'room_modes_analyze', 'room_sbir_analyze',
+        'room_response_classify')),
     'measurement': ('Measurement and guided sessions', (
         'measure_plan', 'measure_status', 'measure_list_devices', 'measure_get', 'measure_noise_check',
         'measure_level_check', 'measure_sweep', 'measure_abort', 'measure_average', 'measure_session_start',

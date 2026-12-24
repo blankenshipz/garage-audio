@@ -272,8 +272,8 @@ them starts playback; only `speaker_identify` makes a sound of its own:
 | `dsp_filters_apply` | one or more of `left`, `right`, `sub`: a list of filters as for `dsp_eq_set` | Replaces the correction EQ of several channels in one change; the others keep theirs | DSP |
 | `audio_ab_compare` | `action`: `status` or `swap` | Shows the active and the previous configuration, or makes the previous one active. Levels are not loudness-matched | DSP with `swap`; nothing with `status` |
 | `audio_speaker_align_set` | `speakers`: per speaker `delay_ms` (0 to 20) and/or `trim_db` (−24 to 0) | Sets the delay and cut-only trim of single speakers. Never changes polarity, outputs, layout or a bi-amp tweeter high-pass | DSP |
-| `audio_layout_apply` | bi-amp: `tweeter_highpass_hz` (800 to 8000, required), `woofer_lowpass_hz` (400 to 8000), `crossover_type` (`LR4`, `BW2`, `BW4`). 2.1 and 2.2: `crossover_hz` (40 to 160, default 80); 2.2 also `sub_feed`: `mono` or `stereo`. All: `headroom_db` (−60 to −6) | Applies the speaker layout and outputs of the owner device policy, which cannot be given as arguments. Refused without such a policy, and for bi-amp without a tweeter high-pass or with one below the protection floor. Keeps alignment, EQ and, when not given, the subwoofer crossover and `sub_feed` only when layout and outputs stay the same | DSP |
-| `audio_biamp_crossover_set` | one or more of `tweeter_highpass_hz` (800 to 8000), `woofer_lowpass_hz` (400 to 8000), `crossover_type` (`LR4`, `BW2`, `BW4`) | Changes the crossover of an active bi-amp layout; the rest stays. Refused below the protection floor. Reports `floor_hz` and whether the tweeter high-pass was lowered | DSP |
+| `audio_layout_apply` | bi-amp: `tweeter_highpass_hz` (800 to 8000, required), `woofer_lowpass_hz` (400 to 8000), `crossover_type: LR4, BW2 or BW4`. 2.1 and 2.2: `crossover_hz: 40 to 160` (default 80); 2.2 also `sub_feed`: `mono` or `stereo`. All: `headroom_db` (−60 to −6) | Applies the speaker layout and outputs of the owner device policy, which cannot be given as arguments. Refused without such a policy, and for bi-amp without a tweeter high-pass or with one below the protection floor. Keeps alignment, EQ and, when not given, the subwoofer crossover and `sub_feed` only when layout and outputs stay the same | DSP |
+| `audio_biamp_crossover_set` | one or more of `tweeter_highpass_hz` (800 to 8000), `woofer_lowpass_hz` (400 to 8000), `crossover_type: LR4, BW2 or BW4` | Changes the crossover of an active bi-amp layout; the rest stays. Refused below the protection floor. Reports `floor_hz` and whether the tweeter high-pass was lowered | DSP |
 | `speaker_identify` | `speaker`: one role, such as `main_left`, `sub_2` or `high_left`; optional `level_dbfs` (−60 to −20, default −30) | **Audible:** three short tones on one driver, to check the wiring. The worker picks the frequency: 60 Hz for a sub, 440 Hz for a main, and on every bi-amp driver at least 800 Hz and the tweeter floor of the owner policy. Refused while music plays | Nothing |
 | `dsp_snapshot_save` | `name` (up to 60 characters), optional `note` (up to 200) | Saves the active DSP configuration under a name. A name that exists is refused, and so is a 33rd snapshot | The snapshot file |
 | `dsp_snapshot_list` | none | Lists the snapshots, which one matches the active configuration, and which fit the present speaker setup | Nothing |
@@ -453,7 +453,7 @@ server-side with `write_disabled` before its arguments are parsed.
 |---|---|---|
 | `[read-only]` | Always | Reads state. No changes |
 | `[local state only]` | Always | Writes only under `state_dir` |
-| `[WRITE]` | `allow_write` | Restart the owner unit, pause or stop players, apply or revert a correction, DSP changes within limits, save or delete DSP snapshots, save, delete, apply or revert listening scenes, guided room tuning, import or roll back a profile bundle, save or delete routing rules, register fleet targets, download a calibration file |
+| `[WRITE]` | `allow_write` | Restart the owner unit, pause or stop players, apply or revert a correction, DSP changes within limits, save or delete DSP snapshots, save, delete, apply or revert listening scenes, guided room tuning, import or roll back a profile bundle, save or delete routing rules, register fleet targets, save or delete custom target curves, download a calibration file |
 | `[PLAYBACK]` | `allow_write` **and** `allow_playback` | Start or resume playback, player volume, mute and grouping |
 | `[MEASURE]` | `allow_write` **and** `allow_measure` | Play measurement signals and speaker-identify tones |
 | `[DELEGATE]` | All three, and not `require_approval`; needs `worker.url` | Hand a request to the on-platform agent, which can do all of the above |
@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (45)**
+**Read-only (52)**
 
 | Area | Tools |
 |---|---|
@@ -495,15 +495,16 @@ Do not run it as root.
 | Guided room tuning | `guided_tuning_status` |
 | Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
 | Routing, fleet and audit | `routing_rules_list`, `routing_simulate`, `fleet_targets_list`, `fleet_sync_plan`, `audit_report_generate` |
+| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
 
-**All other tiers (58)**
+**All other tiers (60)**
 
 | Tier | Needs | Tools |
 |---|---|---|
 | Local state only (11) | Nothing | `room_import_measurement`, `room_propose_peq`, `room_propose_alignment`, `room_profile_update`, `measure_import_calibration`, `measure_average`, `measure_session_start`, `measure_session_confirm_placement`, `measure_session_advance`, `measure_session_finish`, `measure_session_cancel` |
-| Write (35) | `allow_write` | `recover_audio_stack`, `diagnostics_remediate`, `ma_stop_playback`, `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_set_crossover`, `dsp_snapshot_save`, `dsp_snapshot_restore`, `dsp_snapshot_delete`, `dsp_preset_apply`, `dsp_ab_compare`, `dsp_restore_backup`, `room_apply_correction`, `room_confirm_correction`, `room_revert_correction`, `measure_calibration_fetch`, `scene_save`, `scene_delete`, `scene_apply`, `scene_revert`, `guided_tuning_start`, `guided_tuning_next`, `guided_tuning_ab`, `guided_tuning_commit`, `guided_tuning_rollback`, `guided_tuning_cancel`, `bundle_import`, `bundle_rollback`, `routing_rule_save`, `routing_rule_delete`, `fleet_target_upsert` |
+| Write (37) | `allow_write` | `recover_audio_stack`, `diagnostics_remediate`, `ma_stop_playback`, `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_set_crossover`, `dsp_snapshot_save`, `dsp_snapshot_restore`, `dsp_snapshot_delete`, `dsp_preset_apply`, `dsp_ab_compare`, `dsp_restore_backup`, `room_apply_correction`, `room_confirm_correction`, `room_revert_correction`, `measure_calibration_fetch`, `scene_save`, `scene_delete`, `scene_apply`, `scene_revert`, `guided_tuning_start`, `guided_tuning_next`, `guided_tuning_ab`, `guided_tuning_commit`, `guided_tuning_rollback`, `guided_tuning_cancel`, `bundle_import`, `bundle_rollback`, `routing_rule_save`, `routing_rule_delete`, `fleet_target_upsert`, `target_curve_save`, `target_curve_delete` |
 | Playback (6) | `allow_write` and `allow_playback` | `ma_play_media`, `ma_player_command`, `ma_set_volume`, `ma_set_mute`, `ma_group_players`, `ma_ungroup_player` |
 | Measure (4) | `allow_write` and `allow_measure` | `measure_noise_check`, `measure_level_check`, `measure_sweep`, `dsp_identify_speaker` |
 | Agent (1) | All three switches, not `require_approval`, and `worker.url` | `agent_ask` |
@@ -517,7 +518,7 @@ Do not run it as root.
 |---|---|---|---|
 | `diagnostics_analyze` | optional `include_logs` (default true) | The dashboard makes the diagnosis. If it does not answer, the report has only this server's own readings: `source` is `ops_server` and `dashboard_error` says why | Uses this server's readings: CamillaDSP, Music Assistant, recovery, its own measurement and the owner log |
 | `diagnostics_remediate` | optional `dry_run` (default false) | The dashboard applies the safe fixes. If it does not answer, the call fails with `worker_unavailable` and nothing is tried here | Can unmute the player, abort a measurement and request one recovery. Other fixes are listed in `actions_skipped` with the reason |
-| `system_capabilities` | optional `domain`: `playback`, `dsp`, `snapshots_presets`, `automation`, `measurement`, `calibration`, `rooms`, `diagnostics`, `system` or `agent` | Lists every tool by domain with access, parameters, `enabled` and `available_in_current_mode`, plus the safety limits in force. Contacts nothing | The same |
+| `system_capabilities` | optional `domain`: `playback`, `dsp`, `snapshots_presets`, `automation`, `acoustics`, `measurement`, `calibration`, `rooms`, `diagnostics`, `system` or `agent` | Lists every tool by domain with access, parameters, `enabled` and `available_in_current_mode`, plus the safety limits in force. Contacts nothing | The same |
 
 `diagnostics_remediate` never sets a volume, starts playback, edits EQ, or changes a limit, the
 protection or the play cap. It needs `allow_write`. Unmuting also needs `allow_playback`: without it,
@@ -539,6 +540,7 @@ Which DSP tools apply depends on the mode:
 | Guided room tuning | The seven [guided tools](#guided-room-tuning), offline | The same |
 | Profile bundles | The five [bundle tools](#profile-bundles), on this server's own records | The same |
 | Routing, fleet and audit | The eight [automation tools](#source-routing-fleet-sync-and-audit-reports), on this server's own records | The same, and routing rules are also checked for unknown scenes |
+| Acoustics | The nine [acoustics tools](#target-curves-crossover-plans-and-room-acoustics), on their arguments and this server's own curves | The same |
 | Keep (only with `require_approval`; otherwise a change just stays) | `room_confirm_correction` | `dsp_confirm_change` |
 | Undo | `room_revert_correction` | `dsp_restore_backup` |
 | Refused in this mode | `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_restore_backup` (`not_available_worker_mode`) | `room_confirm_correction`, `room_revert_correction` |
@@ -567,7 +569,7 @@ Nine tools need worker mode:
 
 | Tools | Key arguments | Effect |
 |---|---|---|
-| `dsp_set_crossover` | Subwoofer layouts: `frequency_hz` (40 to 160) for one shared corner, or `mains_highpass_hz` (40 to 160) and/or `sub_lowpass_hz` (40 to 200). Bi-amp: `tweeter_highpass_hz` (800 to 8000), `woofer_lowpass_hz` (400 to 8000) and/or `crossover_type` (`LR4`, `BW4`, `BW2`) | Sets the crossover of the active layout. Corners that are not given stay; `frequency_hz` replaces a split crossover. The two groups cannot be mixed. The tweeter high-pass is never below the floor in the owner protection policy |
+| `dsp_set_crossover` | Subwoofer layouts: `frequency_hz` (40 to 160) for one shared corner, or `mains_highpass_hz` (40 to 160) and/or `sub_lowpass_hz` (40 to 200). Bi-amp: `tweeter_highpass_hz` (800 to 8000), `woofer_lowpass_hz` (400 to 8000) and/or `crossover_type: LR4, BW4 or BW2` | Sets the crossover of the active layout. Corners that are not given stay; `frequency_hz` replaces a split crossover. The two groups cannot be mixed. The tweeter high-pass is never below the floor in the owner protection policy |
 | `dsp_snapshot_list` | none | Lists the snapshots, which one matches the active configuration, and which fit the present speaker setup |
 | `dsp_snapshot_save` | `name` (up to 60 characters), optional `note` (up to 200) | Saves the active DSP configuration on the dashboard. Changes no sound. A name that exists is refused, and so is a 33rd snapshot |
 | `dsp_snapshot_restore` | `id` | Makes a snapshot active again. Refused if it would change the layout, outputs, polarity or a bi-amp tweeter high-pass |
@@ -616,7 +618,7 @@ profiles are in `guided-tuning` below `state_dir`, apart from the sessions of `g
 
 | Tools | Needs | Key arguments | Effect |
 |---|---|---|---|
-| `guided_tuning_start` | `allow_write` | All optional: `target_curve` (`low_hz`, `high_hz`, `tilt_db`), profile_name, the levels `measurement_level_dbfs, identify_level_dbfs`, and `baseline`, a worker configuration | Records the baseline and opens the session. Without `baseline` it is a neutral stereo stand-in, not your configuration |
+| `guided_tuning_start` | `allow_write` | All optional: `target_curve: {low_hz, high_hz, tilt_db}`, profile_name, the levels `measurement_level_dbfs, identify_level_dbfs`, and `baseline`, a worker configuration | Records the baseline and opens the session. Without `baseline` it is a neutral stereo stand-in, not your configuration |
 | `guided_tuning_status` | Nothing | none | Shows the phase, findings, candidate, active slot and next step. Writes nothing |
 | `guided_tuning_next` | `allow_write` | `input` with `measurement` (required in the measuring phase), `analysis` or `candidate` | Runs the current step and moves on. A refused step leaves the session where it was |
 | `guided_tuning_ab` | `allow_write` | `slot`: `baseline` or `candidate` | Selects a slot in the session |
@@ -665,8 +667,8 @@ These tools use [source routing rules](../source-routing.md), the [fleet registr
 | `routing_rule_delete` | `allow_write` | `rule_id` | Deletes one rule and returns it |
 | `routing_simulate` | Nothing | `source`; optional `now` with `timezone`, or `time` and `day`. With `matrix`: optional `sources`, `times` and `day` | Dry run: which rule wins, with what limits. Never starts playback |
 | `fleet_targets_list` | Nothing | optional `tag`, `include_history`, `history_limit` | Registered systems with topology, current bundle, drift status and last recorded sync |
-| `fleet_target_upsert` | `allow_write` | `target` with `target_id`; a new one also needs `name` and `topology` | Adds a system, or changes only the given fields |
-| `fleet_sync_plan` | Nothing | `bundle`, optional `target_ids` | Dry run: `compatible`, `needs_review` or `incompatible` for each system, with reasons. Imports nothing |
+| `fleet_target_upsert` | `allow_write` | `target: {target_id, ...}`; a new one also needs `name` and `topology` | Adds a system, or changes only the given fields |
+| `fleet_sync_plan` | Nothing | `bundle`, optional `target_ids: [...]` | Dry run: `compatible`, `needs_review` or `incompatible` for each system, with reasons. Imports nothing |
 | `audit_report_generate` | Nothing | optional `domains`, or `include_markdown` | Returns the report with private values masked, and `share_safe`. Writes no file |
 
 * **Time.** `now` is an ISO 8601 date and time. With a UTC offset it is converted to `timezone`, an IANA name, or
@@ -677,6 +679,46 @@ These tools use [source routing rules](../source-routing.md), the [fleet registr
   rule's scene exists is not known there, so the scene warnings are null.
 * **Not audited.** The sessions and profiles of the guided tuning tools of this server are in another directory.
 * **After a sync.** No ops tool records the outcome or deletes a target; the agent harness has operations for both.
+
+The Garage Audio MCP server and the on-platform agent do not have these tools.
+
+#### Target curves, crossover plans and room acoustics
+
+These tools use the [target curves](../target-curves.md), the [crossover advisor](../crossover-advisor.md) and the
+[room acoustics](../room-acoustics.md) calculations. They work the same in both modes, play nothing, contact no other
+system and never change the live sound. Only custom target curves are stored, in this server's `state_dir`. Everything
+else is a plan or a prediction: to use one, apply it with the DSP tools, which check their own limits again.
+
+| Tools | Needs | Key arguments | Effect |
+|---|---|---|---|
+| `target_curves_list` | Nothing | optional `kind`: `all` (default), `builtin` or `custom` | Built-in and custom curves with their points |
+| `target_curve_save` | `allow_write` | `curve` with `id`, `name`, `points` and optional `description` | Saves a custom curve at once, or replaces the one with the same id as a whole. Returns the replaced curve as `previous` |
+| `target_curve_delete` | `allow_write` | `curve_id` | Deletes one custom curve at once and returns it |
+| `target_peq_synthesize` | Nothing | `target_id: "..."` or `target_curve: {...}`, and a measurement; optional `max_bands`, `min_freq_hz`, `max_freq_hz`, `max_cut_db`, `min_peak_db`, `q_range`, `sample_rate_hz`, `reference_level_db`, `tweeter_floor_hz` | Plans cut-only peaking filters, with a CamillaDSP preview and the predicted response |
+| `crossover_plan_generate` | Nothing | `topology`; optional `main_driver`, `tweeter_driver`, `sub_driver` (preset name or specs), `requested_main_sub_hz`, `requested_tweeter_hz`, `slope`, `sample_rate_hz`. `main_distance_m` with `sub_distance_m` adds the subwoofer alignment, with optional `speed_of_sound_mps` and `measured_phase_diff_deg` | Plans crossovers, trims, polarity and delay, with a CamillaDSP preview and the result of the audit |
+| `crossover_plan_audit` | Nothing | `plan` | Checks any plan. An unsafe one is a normal result: `safe` is false and `violations` says why |
+| `room_modes_analyze` | Nothing | `length_m`, `width_m`, `height_m`; optional `max_freq_hz`, `rt60_s`, `speed_of_sound_mps`. `front_wall_m`, `side_wall_m`, `listener_from_front_m` or `sub_count` adds placement advice | Axial, tangential and oblique modes, Schroeder frequency, Bonello check and proportions |
+| `room_sbir_analyze` | Nothing | `front_wall_m`; optional `side_wall_m`, `floor_m`, `ceiling_m`, `speed_of_sound_mps` | Nulls caused by nearby boundaries, and distances that should differ |
+| `room_response_classify` | Nothing | A measurement; optional room dimensions or `room_analysis: {...}`, boundary distances or `sbir_analysis: {...}`, `peak_threshold_db`, `dip_threshold_db` | Sorts peaks and dips into candidates for a cut and nulls that need repositioning |
+
+* **Measurement.** Give either `freqs_hz` and `db`, two lists of equal length, or `measurement`: an object with these
+  two lists, or with `bands`, a list of `freq_hz` and `db` pairs. Frequencies must strictly increase.
+* **Curves.** A curve has 2 to 256 points from 20 Hz to 20 kHz with strictly increasing frequencies, −18 to +12 dB. At
+  most 32 custom curves are kept, in one private file (mode 0600) that is replaced as a whole. Built-in curves cannot be
+  replaced or deleted (`builtin_protected`). Addresses, local paths and secrets are refused. There is no confirmation step.
+* **Cut only.** A planned filter has a gain of −12 to 0 dB, and a trim is 0 dB or less. A `max_cut_db` outside that range is
+  refused with `safety_limit: true` in the details. A target above 0 dB never becomes a boost.
+* **Tweeter floor.** A `tweeter_floor_hz` below 800 Hz is refused with `safety_limit: true`. Give it whenever the filters are
+  for the tweeter of a bi-amp system: without it the tool does not know that and may place filters lower.
+  `crossover_plan_generate` always adds a tweeter high-pass to a bi-amp plan, at 800 Hz or twice the resonance of the
+  tweeter, whichever is higher. It raises a lower request to that floor and says so in `safety_enforced`. A resonance
+  above 4000 Hz is refused, because no allowed high-pass would protect that tweeter.
+* **Delays.** The subwoofer alignment delays the source that arrives first. A delay is never negative.
+* **Nulls are never boosted.** `room_sbir_analyze` returns `null_action` `reposition_only` and `do_not_boost` true.
+  `room_response_classify` marks every dip with `do_not_boost`; only a peak that fits a room mode is a
+  `cut_only_peq_candidate`. Without room dimensions and boundary distances nothing can be matched.
+* **Similar tools.** `room_modes` uses the stored room profile and axial modes only. `room_propose_peq` makes a proposal
+  from a stored measurement that `room_apply_correction` can apply; `target_peq_synthesize` only returns a plan.
 
 The Garage Audio MCP server and the on-platform agent do not have these tools.
 

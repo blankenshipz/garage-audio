@@ -94,6 +94,7 @@ TESTS = (
     'ops_mcp_scenes_tuning.py',
     'ops_mcp_bundles.py',
     'ops_mcp_automation.py',
+    'ops_mcp_acoustics.py',
     'test_inventory.py',
     'measurement_signal.py',
     'trusted_lan.py',

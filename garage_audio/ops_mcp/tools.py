@@ -28,12 +28,12 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from .. import audit_report, fleet_profiles, source_routing
+from .. import audit_report, crossover_advisor, fleet_profiles, room_acoustics, source_routing, target_curves
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
-from . import (approval, automation_ops, bundles, diagnostics, discovery, dsp, guided_tuning, health, measure,
-               measure_cal, measure_session, music, recovery, room, room_model, scenes, worker_dsp)
+from . import (acoustics_ops, approval, automation_ops, bundles, diagnostics, discovery, dsp, guided_tuning, health,
+               measure, measure_cal, measure_session, music, recovery, room, room_model, scenes, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -211,6 +211,76 @@ FLEET_TARGET = obj({
 ROUTING_NOTE = (' Rules are stored data in the state directory of this server: nothing plays, no volume is set and no '
                 'scene is applied.')
 FLEET_NOTE = ' Contacts no target and imports no bundle.'
+
+
+def _within(limits, unit, text=''):
+    """A number whose range the schema enforces. For a safety limit use ``_range`` instead."""
+    return {'type': 'number', 'minimum': limits[0], 'maximum': limits[1],
+            'description': f'{limits[0]:g} to {limits[1]:g} {unit}.{text}'}
+
+
+CURVE_ID = {'type': 'string', 'minLength': 1, 'maxLength': 64}
+CURVE_POINT = obj({'freq_hz': _within(target_curves.FREQ_HZ, 'Hz'), 'db': _within(target_curves.TARGET_DB, 'dB')},
+                  ['freq_hz', 'db'])
+CURVE = obj({
+    'id': {**CURVE_ID, 'description': 'Lower-case letters, digits, "_" or "-", starting with a letter or digit.'},
+    'name': {'type': 'string', 'minLength': 1, 'maxLength': target_curves.MAX_NAME},
+    'description': {'type': 'string', 'maxLength': target_curves.MAX_DESCRIPTION},
+    'points': {'type': 'array', 'items': CURVE_POINT, 'minItems': 2, 'maxItems': target_curves.MAX_POINTS,
+               'description': 'Frequencies must strictly increase. Linear in log frequency between the points, level '
+                              'outside them.'}}, ['id', 'name', 'points'])
+# The engine limits the length: a maxItems this large is slow to test and tells a client nothing.
+LEVELS = {'type': 'array', 'items': NUM, 'minItems': 3}
+MEASURED = {
+    'measurement': {**obj({
+        'freqs_hz': LEVELS, 'db': LEVELS,
+        'bands': {'type': 'array', 'minItems': 3, 'items': obj({'freq_hz': NUM, 'db': NUM}, ['freq_hz', 'db'])}}),
+        'description': 'Either freqs_hz and db, or bands. Instead of the top-level freqs_hz and db.'},
+    'freqs_hz': {**LEVELS, 'description': f'Strictly increasing, 3 to {target_curves.MAX_MEASUREMENT_POINTS} points.'},
+    'db': {**LEVELS, 'description': 'One level for each frequency.'}}
+SPEED = _within(room_acoustics.SPEED_MPS, 'm/s', f' Default {room_acoustics.SPEED_OF_SOUND_MPS:g}.')
+ROOM_SIZE = {name: _within(room_acoustics.ROOM_M, 'm') for name in acoustics_ops.ROOM}
+ROOM_OPTIONS = {'rt60_s': _within(room_acoustics.RT60_S, 's', f' Default {room_acoustics.DEFAULT_RT60_S:g}, an estimate; '
+                                  'sets the Schroeder frequency.'),
+                'max_freq_hz': _within(room_acoustics.MAX_FREQ_HZ, 'Hz', ' Default 300.')}
+WALL_DISTANCES = {name: _within(room_acoustics.BOUNDARY_M, 'm') for name in acoustics_ops.WALLS}
+# Parts of the two analyses that the classification reads; it ignores the others.
+ROOM_ANALYSIS = {
+    'type': 'object', 'required': ['modes', 'schroeder'], 'description': 'room_analysis from room_modes_analyze, instead '
+    'of the room dimensions.', 'properties': {
+        'modes': {'type': 'array', 'items': {
+            'type': 'object', 'required': ['label', 'kind', 'axis', 'frequency_hz'], 'properties': {
+                'label': {'type': 'string', 'minLength': 1, 'maxLength': 40},
+                'kind': {'type': 'string', 'enum': list(room_acoustics.KINDS.values())},
+                'axis': {'type': ['string', 'null'], 'enum': [*room_acoustics.DIMENSIONS, None]},
+                'frequency_hz': NUM}}},
+        'schroeder': {'type': 'object', 'required': ['frequency_hz'], 'properties': {'frequency_hz': NUM}}}}
+SBIR_ANALYSIS = {
+    'type': 'object', 'required': ['boundaries'], 'description': 'sbir_analysis from room_sbir_analyze, instead of the '
+    'boundary distances.', 'properties': {
+        'boundaries': {'type': 'array', 'maxItems': len(acoustics_ops.WALLS), 'items': {
+            'type': 'object', 'required': ['boundary', 'distance_m', 'null_hz', 'reinforcement_hz'], 'properties': {
+                'boundary': {'type': 'string', 'enum': [name[:-2] for name in acoustics_ops.WALLS]},
+                'distance_m': NUM, 'null_hz': NUM, 'reinforcement_hz': NUM}}}}}
+
+
+def _driver(role):
+    """A preset name or the specs of one driver; the advisor checks the ranges."""
+    kind = crossover_advisor.ROLE_KIND[role]
+    presets = [name for name, preset in crossover_advisor.DRIVER_PRESETS.items() if preset['kind'] == kind]
+    specs = {'name': {'type': 'string', 'minLength': 1, 'maxLength': crossover_advisor.MAX_NAME},
+             'fs_hz': {**NUM, 'description': 'Resonance frequency from the data sheet.'},
+             'sensitivity_db': NUM, 'f_low_hz': NUM, 'f_high_hz': NUM}
+    if role == 'sub':
+        specs.update(enclosure={'type': 'string', 'enum': ['sealed', 'ported']},
+                     port_tuning_hz={**NUM, 'description': 'Required for a ported enclosure.'})
+    return {'anyOf': [{'type': 'string', 'enum': presets}, obj(specs, ['enclosure'] if role == 'sub' else ())],
+            'description': f'Preset name or specs (default {crossover_advisor.ROLE_DEFAULT[role]}).'}
+
+
+PLAN_NOTE = ' Only a plan: applies nothing, plays nothing and contacts nothing.'
+CURVE_NOTE = (' Curves are stored data in the state directory of this server: nothing plays and the live sound does not '
+              'change.')
 ASK, ANALYZE, REMEDIATE = (REGISTRY.get(name) for name in ('agent_ask', 'diagnostics_analyze', 'diagnostics_remediate'))
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
@@ -683,7 +753,86 @@ TOOLS = [
                           'uniqueItems': True, 'description': 'Return only these domains and their findings.'},
               'include_markdown': {'type': 'boolean', 'description': 'Add the report as Markdown (default false). Not '
                                                                      'with domains.'}}), automation_ops.audit_generate),
-    # 13 Delegation -------------------------------------------------------------------
+    # 13 Acoustics --------------------------------------------------------------------
+    Tool('target_curves_list', READ, 'The built-in reference target curves and the stored custom ones, with their '
+         'points.' + CURVE_NOTE,
+         obj({'kind': {'type': 'string', 'enum': list(acoustics_ops.KINDS), 'description': 'Default all.'}}),
+         acoustics_ops.curves_list),
+    Tool('target_curve_save', WRITE, 'Save a custom target curve, or replace the one with the same id as a whole. Applies '
+         'at once; previous in the result is the replaced curve. The id of a built-in curve, and addresses, paths and '
+         'secrets, are refused.' + CURVE_NOTE, obj({'curve': CURVE}, ['curve']), acoustics_ops.curve_save),
+    Tool('target_curve_delete', WRITE, 'Delete one custom target curve at once. The result has the deleted curve, which '
+         'target_curve_save can store again. Built-in curves cannot be deleted.' + CURVE_NOTE,
+         obj({'curve_id': CURVE_ID}, ['curve_id']), acoustics_ops.curve_delete),
+    Tool('target_peq_synthesize', READ, 'Compare a measurement with a target curve and plan peaking filters that lower the '
+         'peaks, with a CamillaDSP preview and the predicted response. Cut-only: a dip is never filled. For the tweeter '
+         'output of a bi-amp system give tweeter_floor_hz; no filter is placed below it. Give either target_id or '
+         'target_curve, and either measurement or freqs_hz and db.' + PLAN_NOTE,
+         obj({**MEASURED,
+              'target_id': {**CURVE_ID, 'description': 'id from target_curves_list.'},
+              'target_curve': {**CURVE, 'description': 'A curve that is used without being stored.'},
+              'max_bands': {'type': 'integer', 'minimum': 0, 'maximum': target_curves.MAX_BANDS,
+                            'description': 'Default 8.'},
+              'min_freq_hz': _within(target_curves.FREQ_HZ, 'Hz', ' Default 30.'),
+              'max_freq_hz': _within(target_curves.FREQ_HZ, 'Hz', ' Default 16000.'),
+              'max_cut_db': {**NUM, 'description': 'Deepest cut, below 0: ' + _range(target_curves.GAIN_DB, 'dB')
+                                                   + ' Default -12.'},
+              'min_peak_db': _within(target_curves.MIN_PEAK_DB, 'dB', ' Smaller peaks are left alone. Default 1.5.'),
+              'q_range': {'type': 'array', 'items': {**NUM, 'minimum': target_curves.Q[0], 'maximum': target_curves.Q[1]}, 'minItems': 2,
+                          'maxItems': 2, 'description': 'Lowest and highest Q. Default [0.7, 8].'},
+              'sample_rate_hz': {'type': 'integer', 'minimum': target_curves.SAMPLE_RATE_HZ[0],
+                                 'maximum': target_curves.SAMPLE_RATE_HZ[1], 'description': 'Default 48000.'},
+              'reference_level_db': {**NUM, 'description': 'Measured level that counts as 0 dB of the target. Default: '
+                                                           'aligned from 200 to 2000 Hz.'},
+              'tweeter_floor_hz': {**NUM, 'description': 'Tweeter protection floor: ' + _range(
+                  (target_curves.TWEETER_FLOOR_HZ, target_curves.FREQ_HZ[1]), 'Hz')}}),
+         acoustics_ops.peq_synthesize),
+    Tool('crossover_plan_generate', READ, 'Design crossovers, trims, polarity and a CamillaDSP preview for a speaker '
+         'topology. A bi-amp plan always has a tweeter high-pass at or above 800 Hz and twice the tweeter resonance; a '
+         'lower request is raised, see safety_enforced. Trims only cut. main_distance_m with sub_distance_m adds '
+         'subwoofer delay and polarity, never a negative delay.' + PLAN_NOTE,
+         obj({'topology': {'type': 'string', 'enum': list(crossover_advisor.TOPOLOGIES)},
+              'main_driver': _driver('main'), 'tweeter_driver': _driver('tweeter'), 'sub_driver': _driver('sub'),
+              'requested_main_sub_hz': {**NUM, 'description': 'Default 80, moved into the range both drivers can play.'},
+              'requested_tweeter_hz': {**NUM, 'description': 'Default: chosen from the ranges of the drivers.'},
+              'slope': {'type': 'string', 'enum': list(crossover_advisor.SLOPES), 'description': 'Default LR4.'},
+              'sample_rate_hz': {'type': 'integer', 'minimum': crossover_advisor.SAMPLE_RATE_RANGE_HZ[0],
+                                 'maximum': crossover_advisor.SAMPLE_RATE_RANGE_HZ[1], 'description': 'Default 48000.'},
+              'main_distance_m': {**NUM, 'description': 'Main speaker to listener, above 0 to 100 m.'},
+              'sub_distance_m': {**NUM, 'description': 'Subwoofer to listener, above 0 to 100 m.'},
+              'speed_of_sound_mps': SPEED,
+              'measured_phase_diff_deg': {**NUM, 'description': 'Phase of the sub relative to the main speaker at the '
+                                                                'crossover, without flight time; positive: the sub '
+                                                                'leads.'}}, ['topology']),
+         acoustics_ops.crossover_generate),
+    Tool('crossover_plan_audit', READ, 'Check any crossover plan, also a hand-made one: tweeter high-pass, cut-only trims, '
+         'delays, subsonic protection of a ported sub, polarity and level limits. An unsafe plan is a normal result with '
+         'safe false and the violations.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': 'plan from crossover_plan_generate, or one of the same shape.'}},
+             ['plan']), acoustics_ops.crossover_audit),
+    Tool('room_modes_analyze', READ, 'Predict the axial, tangential and oblique modes of a rectangular room from its size, '
+         'with the Schroeder frequency, the Bonello check and the proportions. A wall or listener distance, or sub_count, '
+         'adds placement advice. room_modes instead uses the stored room profile.' + PLAN_NOTE,
+         obj({**ROOM_SIZE, **ROOM_OPTIONS, 'speed_of_sound_mps': SPEED,
+              'front_wall_m': _within(room_acoustics.BOUNDARY_M, 'm', ' Speaker to the wall behind it.'),
+              'side_wall_m': _within(room_acoustics.BOUNDARY_M, 'm', ' Speaker to the nearest side wall.'),
+              'listener_from_front_m': _within(room_acoustics.BOUNDARY_M, 'm', ' Listener to the front wall.'),
+              'sub_count': {'type': 'integer', 'minimum': 1, 'maximum': room_acoustics.MAX_SUBS,
+                            'description': 'Default 1.'}}, acoustics_ops.ROOM), acoustics_ops.modes_analyze),
+    Tool('room_sbir_analyze', READ, 'Predict the nulls caused by reflections from the walls, floor and ceiling near a '
+         'speaker (SBIR), and warn when two distances coincide. Such a null is fixed by moving the speaker and must never '
+         'be boosted.' + PLAN_NOTE,
+         obj({**WALL_DISTANCES, 'speed_of_sound_mps': SPEED}, ['front_wall_m']), acoustics_ops.sbir_analyze),
+    Tool('room_response_classify', READ, 'Find the clear peaks and dips of a measurement from 10 Hz to 2 kHz and their '
+         'probable cause: a peak of a room mode is a candidate for a cut, a null must be fixed by moving something and '
+         'never boosted. Matching needs the room dimensions or room_analysis, and the boundary distances or '
+         'sbir_analysis. Give either measurement or freqs_hz and db.' + PLAN_NOTE,
+         obj({**MEASURED, **ROOM_SIZE, **ROOM_OPTIONS, **WALL_DISTANCES, 'speed_of_sound_mps': SPEED,
+              'room_analysis': ROOM_ANALYSIS, 'sbir_analysis': SBIR_ANALYSIS,
+              'peak_threshold_db': _within(room_acoustics.PEAK_DB, 'dB', ' Default 3.'),
+              'dip_threshold_db': _within(room_acoustics.DIP_DB, 'dB', ' Default -4.')}),
+         acoustics_ops.response_classify),
+    # 14 Delegation -------------------------------------------------------------------
     Tool(ASK.name, DELEGATE, ASK.full_description, ASK.input_schema, agent_ask),
 ]
 BY_NAME = {tool.name: tool for tool in TOOLS}
