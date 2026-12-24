@@ -28,6 +28,25 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Changed: a pre-purchase recipe, and links from the parts list to maintenance
+
+- The [use-case cookbook](docs/guides/use-cases.md#18-hardware-bom-signal-chain-compatibility--budget-pre-purchase-check) has a
+  recipe for checking a parts list before you buy (18): the signal chain and tweeter capacitors of a bi-amp system with a subwoofer, a
+  budget with optional items, and an audit of edited results, with output from live runs. It now has eighteen recipes.
+- The [quickstart](docs/guides/quickstart.md#from-parts-list-to-maintenance) and the
+  [wiring guide](docs/guides/hardware-wiring-and-safety.md) link the BOM advisor, the cabling advisor, the maintenance advisor and the
+  `#bom`, `#imaging` and `#phase` panels in the order of a build.
+- The README and the [documentation index](docs/README.md) list the `#bom` panel of PR #136.
+- This changelog has the entry for PR #136. Documentation only.
+
+### Added: hardware BOM, budget and signal-chain panel in the dashboard
+
+- The read-only [`#bom` panel](docs/dashboard.md#hardware-bom-budget--signal-chain-compatibility) on **Measure** checks whether a DAC, amplifiers,
+  speakers and cables fit together, adds up a parts list against a budget and names optional items that could be dropped, and audits an
+  edited plan, which fails if anything is missing, changed or unreadable.
+- It calculates in the browser with the rules of `garage_audio/bom_advisor.py`. It buys, saves, plays and applies nothing. Tested with
+  synthetic data only (PR #136).
+
 ### Changed: a cable run recipe, and the safety rules of gain staging and profile changes
 
 - The [use-case cookbook](docs/guides/use-cases.md#17-long-garage-speaker-wire--interconnect-run-check) has a recipe for long cable
@@ -35,7 +54,7 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   live runs.
 - The [architecture and safety guide](docs/guides/architecture-and-safety.md#gain-staging-and-profile-changes) describes the rules of
   PR #133. The README and the [documentation index](docs/README.md) list the cabling advisor.
-- This changelog has the entries for PRs #130 and #133. Documentation only.
+- This changelog has the entries for PRs #130 and #133. Documentation only (PR #138).
 
 ### Fixed: safety of the gain staging audit and the profile diff
 
