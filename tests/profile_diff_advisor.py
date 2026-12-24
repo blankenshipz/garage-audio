@@ -4,18 +4,28 @@ Synthetic only: nothing here opens a sound device or a network socket. Run it wi
 PYTHONPATH=. python3 -B tests/profile_diff_advisor.py.
 """
 import ast
+import contextlib
 import copy
+import io
 import json
 import math
 import re
+import socket
+import subprocess
 import sys
+import tempfile
+import types
 import unittest
 from decimal import Decimal
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from garage_audio import cli
 from garage_audio import profile_diff_advisor as pd
+from garage_audio.agent_harness import OPERATION_SCHEMAS, SCHEMAS, AgentFailure, Store
+from garage_audio.ops_mcp.schema import check_schema
 
 PAGE = ROOT / 'docs/profile-diff-advisor.md'
 NAN, INF = math.nan, math.inf
@@ -766,6 +776,343 @@ class RepositoryTest(Base):
             path, _, anchor = target.partition('#')
             with self.subTest(target):
                 self.assertTrue((PAGE.parent / path).is_file() if path else anchor in anchors)
+
+
+# ---- command line --------------------------------------------------------------------------------
+class Command(unittest.TestCase):
+    CALLS = {'diff': (pd.diff_audio_profiles, to(peq_bands=[band(50, -6)], delays_ms={'left': 1})),
+             'plan': (pd.plan_safe_migration, to(topology='2.1', limiter_ceiling_dbfs=-8)),
+             'audit': (pd.audit_profile_diff, {'inputs': pair(), 'result': pd.diff_audio_profiles(pair())})}
+    FAILING = to(tweeter_highpass_hz=GONE)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name).resolve()
+
+    def file(self, value):
+        path = self.directory / f'input-{len(list(self.directory.iterdir()))}.json'
+        path.write_text(value if isinstance(value, str) else json.dumps(value), encoding='utf-8')
+        return path
+
+    def run_one(self, *argv, status=0, stdin=b''):
+        """(stdout, stderr), run in this process because that is much faster. No file is written or changed."""
+        before = sorted((path, path.read_bytes()) for path in self.directory.iterdir())
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['garage-audio', 'profile-diff', *map(str, argv)]), \
+                mock.patch.object(sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(stdin))), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = cli.main()
+            except SystemExit as stop:
+                code = stop.code
+        self.assertEqual(code, status, (argv, out.getvalue() + err.getvalue()))
+        self.assertEqual(sorted((path, path.read_bytes()) for path in self.directory.iterdir()), before)
+        return out.getvalue(), err.getvalue()
+
+    def json_one(self, *argv, **options):
+        return json.loads(self.run_one(*argv, '--json', **options)[0])
+
+    def test_as_a_process_that_writes_nothing(self):
+        work = self.directory / 'work'
+        work.mkdir()
+        action, (_, value) = next(iter(self.CALLS.items()))
+        for argv, expected in (((action, '-'), 0), (('audit', self.file({})), 1), ((action,), 2)):
+            done = subprocess.run(
+                [sys.executable, '-c', 'import sys; from garage_audio import cli; sys.exit(cli.main())', 'profile-diff',
+                 *map(str, argv), '--json'], cwd=work, input=json.dumps(value), capture_output=True, text=True,
+                timeout=60, check=False,
+                env={'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': str(ROOT), 'HOME': str(work)})
+            self.assertEqual((done.returncode, done.stderr), (expected, ''), argv)
+            self.assertIs(json.loads(done.stdout).get('ok', True), expected == 0)
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_json_is_the_report_of_the_module(self):
+        for action, (function, value) in self.CALLS.items():
+            expected, path, data = json.loads(json.dumps(function(value))), self.file(value), json.dumps(value).encode()
+            for argv, stdin in (((path,), b''), (('--input', path), b''), (('-',), data), (('--input', '-'), data)):
+                with self.subTest(action=action, argv=argv):
+                    self.assertEqual(self.json_one(action, *argv, stdin=stdin), expected)
+
+    def test_help(self):
+        for argv in ((), *((action,) for action in self.CALLS)):
+            out, err = self.run_one(*argv, '--help')
+            self.assertEqual(err, '')
+            self.assertIn(' '.join(('usage: garage-audio profile-diff', *argv)), out)
+        self.assertIn('writes nothing, plays nothing', ' '.join(self.run_one('--help')[0].split()))
+
+    def test_unreadable_files_are_status_1(self):
+        broken = [(self.directory / 'gone.json', 'file_unreadable'), (self.directory, 'file_unreadable'),
+                  (self.file('not JSON'), 'invalid_file'), (self.file('[' * 100_000), 'invalid_file'),
+                  (self.file(' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)), 'invalid_file')]
+        for action in self.CALLS:
+            for path, code in broken:
+                with self.subTest(action=action, path=path.name):
+                    self.assertEqual(self.json_one(action, path, status=1)['error']['code'], code)
+            for data in (b'\xff{', b'', b' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)):
+                self.assertEqual(self.json_one(action, '-', stdin=data, status=1)['error']['code'], 'invalid_file')
+            out, err = self.run_one(action, self.directory / 'gone.json', status=1)
+            self.assertEqual(out, '')
+            self.assertIn('[file_unreadable]', err)
+
+    def test_usage_errors_are_status_2(self):
+        for action, (_, value) in self.CALLS.items():
+            path = self.file(value)
+            for argv in ((), (path, '--input', path)):
+                self.assertEqual(self.json_one(action, *argv, status=2)['error']['code'], 'missing_parameter')
+                out, err = self.run_one(action, *argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('[missing_parameter]', err)
+            for argv in ((action, path, path), (action, path, '--in', 'x'), (action, path, '--apply')):
+                out, err = self.run_one(*argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('usage:', err)
+        for argv in ((), ('apply',)):
+            out, err = self.run_one(*argv, status=2)
+            self.assertEqual(out, '')
+            self.assertIn('usage:', err)
+
+    def test_exit_status(self):
+        for value, status, code in ((pair(), 'pass', 0), (to(topology='2.1'), 'warn', 0), (self.FAILING, 'fail', 1)):
+            path = self.file(value)
+            for action in ('diff', 'plan'):
+                report = self.json_one(action, path, status=code)
+                self.assertEqual((report['ok'], report['status']), (code == 0, status))
+                # The audit says that the result is genuine, also when the migration is blocked.
+                audit = self.json_one('audit', self.file({'inputs': value, 'result': report}))
+                self.assertEqual((audit['ok'], audit['recomputed_status']), (True, status))
+                for field, wrong in (('applied', True), ('live_sound_changed', True), ('status', 'fine')):
+                    changed = {'inputs': value, 'result': {**report, field: wrong}}
+                    self.assertIs(self.json_one('audit', self.file(changed), status=1)['ok'], False)
+            self.assertIs(self.json_one('plan', path, status=code)['blocked'], status == 'fail')
+        for value in ([], {}, None, 'x', 1, pair()):  # for an audit a refused value is a finding
+            self.assertIs(self.json_one('audit', self.file(value), status=1)['ok'], False)
+
+    def test_refused_values_are_status_2(self):
+        for action in ('diff', 'plan'):
+            for value, code in (([], 'invalid_argument'), (None, 'invalid_argument'), ({}, 'missing_field'),
+                                ({'before': BASE}, 'missing_field'), (pair(gain_db=1), 'unknown_field'),
+                                (to(volume=1), 'unknown_field'), (to(limiter_ceiling_dbfs=NAN), 'invalid_argument'),
+                                (to(limiter_ceiling_dbfs=True), 'invalid_argument'),
+                                (pair(max_safe_ceiling_dbfs=1), 'invalid_argument')):
+                with self.subTest(action=action, code=code, value=str(value)[:80]):
+                    self.assertEqual(self.json_one(action, self.file(value), status=2)['error']['code'], code)
+            out, err = self.run_one(action, self.file({}), status=2)
+            self.assertEqual(out, '')
+            self.assertIn('[missing_field]', err)
+
+    def test_text(self):
+        review = to(topology='2.1')
+        honest = {'inputs': review, 'result': pd.plan_safe_migration(review)}
+        for action, value, status, parts in (
+                ('diff', pair(), 0, ('Changed fields: 0', 'Status: PASS (safe_upgrade)')),
+                ('diff', review, 0, ('topology: biamp -> 2.1', 'Warning:', 'Status: WARN (review_changes)')),
+                ('diff', self.FAILING, 1, ('tweeter_highpass_hz: 2000 -> not stated', 'Violation:',
+                                           'Status: FAIL (safety_regression_blocked)')),
+                ('plan', review, 0, ('1. Export the current profile', 'Verdict: REVIEW (review_changes)')),
+                ('plan', self.FAILING, 1, ('Blocked:', 'Verdict: FAIL (safety_regression_blocked)')),
+                ('audit', honest, 0, ('Migration verdict from the inputs: review_changes', 'Status: WARN')),
+                ('audit', {}, 1, ('Migration verdict from the inputs: not known', 'Violation:', 'Status: FAIL'))):
+            out, err = self.run_one(action, self.file(value), status=status)
+            self.assertEqual(err, '')
+            for part in (*parts, pd.SAFETY_NOTE):
+                self.assertIn(part, out)
+
+    def test_every_kind_of_change_has_a_text(self):
+        """Each field, stated on one side only, in both directions."""
+        for field, value in BASE.items():
+            for before, after in (({field: value}, {'name': 'x'}), ({'name': 'x'}, {field: value})):
+                payload = {'before': before, 'after': after}
+                for action in ('diff', 'plan'):
+                    status = 0 if pd.diff_audio_profiles(payload)['ok'] else 1
+                    self.assertIn(pd.SAFETY_NOTE, self.run_one(action, self.file(payload), status=status)[0])
+
+    def test_text_from_the_file_does_not_control_the_terminal(self):
+        out, _ = self.run_one('diff', self.file(to(room_notes='door\nStatus: PASS')))
+        self.assertIn('door\\nStatus: PASS', out)
+
+
+# ---- agent harness -------------------------------------------------------------------------------
+REVIEW = to(topology='2.1', peq_bands=[band(50, -6)])
+PROFILES = {'before', 'after'}
+REQUIRED = {'profile_diff.diff': PROFILES, 'profile_diff.migration_plan': PROFILES,
+            'profile_diff.audit': {'inputs', 'result'}}
+OPTIONAL = {'profile_diff.diff': {'max_safe_ceiling_dbfs', 'notes'},
+            'profile_diff.migration_plan': {'max_safe_ceiling_dbfs', 'notes'}, 'profile_diff.audit': set()}
+LIMITS = {'max_safe_ceiling_dbfs': (-120, 0)}
+CHOICES, ARRAYS = {}, ()
+
+
+class Harness(unittest.TestCase):
+    ARGUMENTS = {'profile_diff.diff': pair(), 'profile_diff.migration_plan': REVIEW,
+                 'profile_diff.audit': {'inputs': pair(), 'result': pd.diff_audio_profiles(pair())}}
+    FUNCTIONS = {'profile_diff.diff': pd.diff_audio_profiles, 'profile_diff.migration_plan': pd.plan_safe_migration,
+                 'profile_diff.audit': pd.audit_profile_diff}
+    CASES = [(name, function, payload)
+             for name, function in (('profile_diff.diff', pd.diff_audio_profiles),
+                                    ('profile_diff.migration_plan', pd.plan_safe_migration))
+             for payload in (pair(notes='spring'), REVIEW, *(payload for _, payload in REGRESSIONS.values()))]
+    CASES += [('profile_diff.audit', pd.audit_profile_diff, {'inputs': REVIEW, 'result': pd.plan_safe_migration(REVIEW)}),
+              ('profile_diff.audit', pd.audit_profile_diff, {'inputs': {}, 'result': {}})]
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / 'state'
+        self.root.mkdir(mode=0o700)
+        self.store = Store(self.root)
+        self.addCleanup(self.store.close)
+        network = mock.patch.object(socket.socket, 'connect', side_effect=AssertionError('Network forbidden'))
+        network.start()
+        self.addCleanup(network.stop)
+        self.stored = self.files()
+
+    def files(self):
+        return sorted((str(path.relative_to(self.root)), path.read_bytes() if path.is_file() else None)
+                      for path in self.root.rglob('*'))
+
+    def run_op(self, operation, **args):
+        """The result, without an application; nothing is stored, and the arguments stay as they are."""
+        before = repr(args)
+        result = self.store.execute(operation, args, None)
+        self.assertIs(result['applied'], False)
+        self.assertIs(result['live_sound_changed'], False)
+        self.assertEqual(repr(args), before)
+        self.assertEqual(self.files(), self.stored)
+        return result
+
+    def invalid(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(ValueError) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(str(caught.exception), 'Invalid agent operation arguments')
+
+    def failure(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(caught.exception.code, 'invalid_request')
+        self.assertEqual(self.files(), self.stored)
+
+    def unsafe(self, operation, function, report):
+        """A result of the module that is not safe is never returned."""
+        with self.subTest(operation=operation), mock.patch.object(pd, function.__name__, return_value=report), \
+                self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, self.ARGUMENTS[operation], None)
+        self.assertEqual(caught.exception.code, 'safety_violation')
+
+    def test_exactly_the_documented_operations(self):
+        for names in (SCHEMAS, OPERATION_SCHEMAS):
+            self.assertEqual({name for name in names if name.startswith('profile_diff.')}, set(REQUIRED))
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        self.assertEqual(set(re.findall(r'^\| `(profile_diff\.\w+)` \|', contract, re.MULTILINE)), set(REQUIRED))
+        for name, required in REQUIRED.items():
+            with self.subTest(name):
+                schema = OPERATION_SCHEMAS[name]
+                check_schema(schema)
+                self.assertIs(schema['additionalProperties'], False)
+                self.assertEqual(set(schema['required']), required)
+                self.assertEqual(set(schema['properties']), required | OPTIONAL[name])
+                row, = [line for line in contract.splitlines() if line.startswith(f'| `{name}` |')]
+                _, _, needed, optional, _, _ = row.split('|')
+                for arguments, cell in ((required, needed), (OPTIONAL[name], optional)):
+                    for argument in arguments:
+                        self.assertIn(f'`{argument}`', cell)
+                keys = re.search(r'`\{([\w,]+)\}` \|$', row)[1].split(',')
+                self.assertEqual(len(keys), len(set(keys)))
+                self.assertEqual(set(self.run_op(name, **self.ARGUMENTS[name])), set(keys))
+
+    def test_the_schemas_are_flat(self):
+        """As the contract says: plain objects, checked by the operation."""
+        for name in REQUIRED:
+            for argument, rule in OPERATION_SCHEMAS[name]['properties'].items():
+                with self.subTest(name=name, argument=argument):
+                    if argument in LIMITS:
+                        self.assertEqual((rule['minimum'], rule['maximum']), LIMITS[argument])
+                    elif argument in CHOICES:
+                        self.assertEqual(rule, {'type': 'string', 'enum': list(CHOICES[argument])})
+                    elif argument in ARRAYS:
+                        self.assertEqual(rule, {'type': 'array', 'items': {'type': 'object'}})
+                    elif argument == 'notes':
+                        self.assertEqual((rule['type'], rule['maxLength']), ('string', 500))
+                    else:
+                        self.assertEqual(rule, {'type': 'object'})
+
+    def test_the_fields_in_the_contract(self):
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        section = re.split(r'\n##+ ', contract.split('### Profile diff operations\n')[1])[0]
+        for field in (*(f'`{name}`' for name in (*BASE, *STEPS, *pd.TOPOLOGIES, *pd.MIGRATION_VERDICTS.values(),
+                                         'max_safe_ceiling_dbfs')), '{' + ','.join(pd._BAND_FIELDS) + '}',
+                      'says that the result is genuine, not that the migration is safe'):
+            self.assertIn(field, section)
+
+    def test_results_are_those_of_the_module(self):
+        for operation, function, args in self.CASES:
+            payload = args['plan'] if set(args) == {'plan'} else args
+            with self.subTest(operation=operation, args=str(args)[:200]):
+                self.assertEqual(self.run_op(operation, **args), function(payload))
+
+    def test_wrong_arguments_are_refused(self):
+        for name, args in self.ARGUMENTS.items():
+            self.invalid(name, **args, unknown=1)
+            self.invalid(name, **args, applied=True)
+            for field in REQUIRED[name]:
+                self.invalid(name, **{key: value for key, value in args.items() if key != field})
+            for field in REQUIRED[name] | OPTIONAL[name]:
+                if field in LIMITS:
+                    low, high = LIMITS[field]
+                    wrong = (None, 'x', True, {}, [], NAN, INF, -INF, 10 ** 400, low - 1, high + 1)
+                elif field in CHOICES or field == 'notes':
+                    wrong = (None, 1, True, {}, [], '', 'x' * 501)
+                elif field in ARRAYS:
+                    wrong = (None, 'x', 1, True, {}, [1], [None])
+                else:
+                    wrong = (None, 'x', 1, True, [], [{}])
+                for value in wrong:
+                    self.invalid(name, **{**args, field: value})
+
+    def test_a_result_that_is_not_safe_is_never_returned(self):
+        for operation, function in self.FUNCTIONS.items():
+            honest = self.run_op(operation, **self.ARGUMENTS[operation])
+            for flag in ('applied', 'live_sound_changed'):
+                for value in (True, None, 0, 'no'):
+                    self.unsafe(operation, function, {**honest, flag: value})
+            self.unsafe(operation, function, {key: value for key, value in honest.items()
+                                              if key != 'live_sound_changed'})
+        plan = pd.plan_safe_migration(REVIEW)
+        apply = plan['steps'][2]
+        bands, = [item for item in apply['changes'] if item['field'] == 'peq_bands']
+        bands['after'][0]['gain_db'] = 0.1
+        self.unsafe('profile_diff.migration_plan', pd.plan_safe_migration, plan)
+
+    def test_refused_values_inside_objects(self):
+        for name in ('profile_diff.diff', 'profile_diff.migration_plan'):
+            for args in (to(volume=1), to(topology='3.0'), to(limiter_ceiling_dbfs=True), to(limiter_ceiling_dbfs=NAN),
+                         to(tweeter_highpass_hz='2000'), to(peq_bands=[{'freq_hz': 50}]), to(peq_bands=[band(50, -1)] * 33),
+                         to(delays_ms=[1]), {'before': BASE, 'after': {}}, pair(notes=' ')):
+                self.failure(name, **args)
+
+    def test_a_lost_protection_is_a_result(self):
+        for label, (check, args) in REGRESSIONS.items():
+            with self.subTest(label):
+                diff, plan = (self.run_op(name, **args) for name in ('profile_diff.diff', 'profile_diff.migration_plan'))
+                self.assertEqual((diff['ok'], diff['migration_verdict']), (False, 'safety_regression_blocked'))
+                self.assertIn(check, [item['check'] for item in diff['blocking_regressions']])
+                self.assertEqual((plan['ok'], plan['blocked'], plan['steps']), (False, True, []))
+                # Genuine is not safe: the audit of an honest result passes and repeats the verdict.
+                for result in (diff, plan):
+                    audit = self.run_op('profile_diff.audit', inputs=args, result=result)
+                    self.assertEqual((audit['ok'], audit['recomputed_status'], audit['recomputed_migration_verdict']),
+                                     (True, 'fail', 'safety_regression_blocked'))
+
+    def test_bad_results_are_results_of_the_audit(self):
+        inputs, result = pair(), pd.diff_audio_profiles(pair())
+        for args in ({'inputs': {}, 'result': {}}, {'inputs': inputs, 'result': {}}, {'inputs': {}, 'result': result},
+                     {'inputs': REVIEW, 'result': result}, {'inputs': pair(notes='raise the limiter'), 'result': result},
+                     *({'inputs': inputs, 'result': {**result, **change}} for change in (
+                         {'applied': True}, {'live_sound_changed': True}, {'status': 'warn'}, {'x': 1},
+                         {'changed_fields': ['name']}, {'schema_version': NAN}))):
+            audit = self.run_op('profile_diff.audit', **args)
+            self.assertIs(audit['ok'], False)
+            self.assertTrue(audit['violations'])
 
 
 if __name__ == '__main__':
