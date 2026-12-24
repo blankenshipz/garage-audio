@@ -28,14 +28,14 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from .. import (acoustic_history, amp_matching, audit_report, coverage_advisor, crossover_advisor, enclosure_advisor,
-               environment_advisor, fleet_profiles, gain_staging, imaging_advisor, limiter_advisor, listening_test_advisor,
+from .. import (acoustic_history, amp_matching, audit_report, bom_advisor, coverage_advisor, crossover_advisor, dsp_linter,
+               enclosure_advisor, environment_advisor, fleet_profiles, gain_staging, imaging_advisor, limiter_advisor, listening_test_advisor,
                loudness_planner, measurement_qa, multisub_optimizer, noise_floor_advisor, phase_advisor, placement_advisor,
                power_grounding_advisor, room_acoustics, room_decay, source_routing, target_curves, treatment_planner, zone_sync)
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
-from . import (acoustics_ops, amp_matching_ops, approval, automation_ops, bundles, diagnostics, discovery, dsp,
+from . import (acoustics_ops, amp_matching_ops, approval, automation_ops, bom_linter_ops, bundles, diagnostics, discovery, dsp,
                enclosure_ops, field_advisor_ops, guided_tuning, health, history_ops, limiter_ops, loudness_ops, measure, measure_cal, measure_session,
                measurement_qa_ops, music, placement_ops, power_ops, recovery, room, room_model, room_multisub_ops, scenes,
                spatial_advisor_ops, sync_gain_ops, treatment_ops, worker_dsp)
@@ -782,6 +782,73 @@ PHASE_DELAY = {
         f'{phase_advisor.MIN_MEASURED} to {phase_advisor.MAX_MEASURED} measured points, to say of each dip whether it is a '
         'cancellation. Required in each: freq_hz (ascending), magnitude_db, and phase_deg or excess_phase_deg, the same one '
         'for all.')}}
+# Hardware lists, DSP configurations and level matching. The engines check what is inside the open objects, and every range.
+BOM_TOPOLOGY = {'type': 'string', 'enum': list(bom_advisor.TOPOLOGIES), 'description': (
+    '2.0 and 2.1 have main speakers; biamp and biamp_sub drive woofer and tweeter from channels of their own.')}
+BOM_CHAIN = {
+    'topology': BOM_TOPOLOGY,
+    'dac': {'type': 'object', 'description': (
+        'All required: channels ({} to {}), output_type (balanced or unbalanced), max_output_vrms ({:g} to {:g} V) and '
+        'sample_rate_hz ({} to {}).').format(*bom_advisor.CHANNELS, *bom_advisor.VOLTAGE_VRMS, *bom_advisor.SAMPLE_RATE_HZ)},
+    'amps': {'type': 'array', 'items': {'type': 'object'}, 'description': (
+        f'1 to {bom_advisor.MAX_AMPS} amplifiers. All required in each: name, channels, rated_watts_8ohm, rated_watts_4ohm, '
+        'min_load_ohm, input_sensitivity_vrms and input_type (balanced or unbalanced). Speakers, grouped by role, take their '
+        'channels in this order.')},
+    'speakers': {'type': 'array', 'items': {'type': 'object'}, 'description': (
+        f'1 to {bom_advisor.MAX_SPEAKERS} speakers, each on an amplifier channel of its own. All required in each: name, role '
+        f"({', '.join(bom_advisor.ROLES)}), nominal_ohm, rms_watts and sensitivity_db_1w1m.")},
+    'cables': {'type': 'object', 'description': (
+        f'Optional: interconnect_length_m (default {bom_advisor.DEFAULT_INTERCONNECT_M:g}), interconnect_type (balanced or '
+        f'unbalanced), speaker_run_m (one way, default {bom_advisor.DEFAULT_SPEAKER_RUN_M:g}) and speaker_awg '
+        '({} to {}, default {}).'.format(*bom_advisor.AWG, bom_advisor.DEFAULT_SPEAKER_AWG))},
+    'bringup_accessories': {'type': 'object', 'description': (
+        'What is there for the first power-up. Optional: tweeter_protection_cap_uf (series capacitor of each tweeter), '
+        'measurement_mic (true or false) and gfci_circuit (true or false: ground-fault protection).')},
+    'distance_m': _amp_number(bom_advisor.DISTANCE_M, 'm', ' From the speakers to the listener. Default '
+                              f'{bom_advisor.DEFAULT_DISTANCE_M:g}.'),
+    'f_protect_hz': _amp_number(bom_advisor.PROTECT_HZ, 'Hz', ' Corner of the tweeter protection capacitor. Default '
+                                f'{bom_advisor.DEFAULT_PROTECT_HZ:g}.')}
+BOM_BUDGET = {
+    'items': {'type': 'array', 'items': {'type': 'object'}, 'description': (
+        f"1 to {bom_advisor.MAX_ITEMS} items. Required in each: category ({', '.join(bom_advisor.CATEGORIES)}), name, qty and "
+        'unit_price_usd (0 for something that is already there). Optional: required (default true; false for what can be '
+        'dropped).')},
+    'budget_usd': _amp_number(bom_advisor.BUDGET_USD, 'USD'),
+    'topology': BOM_TOPOLOGY,
+    'measurement_mic': {'type': 'boolean', 'description': 'Whether a measurement microphone is there without being listed.'},
+    'tweeter_protection_cap': {'type': 'boolean', 'description': (
+        'Whether tweeter protection capacitors are there without being listed. False always wins over the list.')}}
+DSP_CONFIG = {'type': 'object', 'description': (
+    'A whole CamillaDSP configuration as JSON: devices, filters, mixers and pipeline; or an object with it under config.')}
+DSP_SAMPLE_RATE = {'type': 'integer', 'description': (
+    '{} to {} Hz, for a configuration without devices.samplerate, which otherwise wins. Default {}.'.format(
+        *dsp_linter.SAMPLE_RATE_HZ, dsp_linter.DEFAULT_SAMPLE_RATE_HZ))}
+
+
+def _dsp_outputs(text):
+    return {'type': 'array', 'items': {'type': ['integer', 'string']}, 'description': (
+        f'{text} 1 to {dsp_linter.MAX_CHANNELS} outputs, each its index from 0 or its label in the last mixer.')}
+
+
+DSP_LINT_OPTIONS = {
+    'sample_rate_hz': DSP_SAMPLE_RATE,
+    'speaker_mode': {'type': 'string', 'enum': list(dsp_linter.SPEAKER_MODES), 'description': (
+        'With biamp and without tweeter_channels, the tweeters are guessed from the filters.')},
+    'tweeter_channels': _dsp_outputs('Outputs that feed a tweeter alone, which need a high-pass.'),
+    'tweeter_hpf_floor_hz': _amp_number(dsp_linter.TWEETER_FLOOR_HZ, 'Hz', ' Lowest allowed high-pass of a tweeter. Default '
+                                        f'{dsp_linter.DEFAULT_TWEETER_HPF_FLOOR_HZ:g}.'),
+    'ported_sub_channels': _dsp_outputs('Outputs that feed a ported subwoofer, which need a subsonic high-pass and '
+                                        'port_tuning_hz.'),
+    'port_tuning_hz': _amp_number(dsp_linter.PORT_TUNING_HZ, 'Hz', ' Tuning of the port.'),
+    'max_gain_db': _amp_number(dsp_linter.MAX_GAIN_DB, 'dB', ' Highest gain allowed at any frequency. Default 0; above 0 the '
+                               'chain is not checked to be cut-only.')}
+ABX_MATCH = {
+    'configs': {'type': 'array', 'items': {'type': 'object'}, 'description': (
+        f'{listening_test_advisor.MIN_CONFIGS} to {listening_test_advisor.MAX_CONFIGS} configurations. Required in each: id '
+        '(unique), label, and either measured_spl_db or measured_lufs, the same one for all.')},
+    'tolerance_db': _amp_number(listening_test_advisor.TOLERANCE_DB, 'dB', ' Largest difference left after the trims. Default '
+                                f'{listening_test_advisor.MATCH_TOLERANCE_DB:g}.'),
+    'max_cut_db': _amp_number(listening_test_advisor.MAX_CUT_DB, 'dB', ' Largest cut that is accepted. Default 24.')}
 
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
@@ -1707,11 +1774,12 @@ TOOLS = [
          'and the verdict statistically_significant, inconclusive or underpowered. safe true does not mean that a difference '
          'was heard: read the verdict. It cannot tell whether the levels were matched.' + PLAN_NOTE,
          obj(ABX_SCORE, ['trials']), field_advisor_ops.abx_score),
-    Tool('abx_test_audit', READ, 'Check a result of abx_test_plan or abx_test_score. Everything is worked out again from its '
-         'inputs: a changed or missing value, a false claim of significance, a boost, an unsafe exposure and a result marked '
+    Tool('abx_test_audit', READ, 'Check a result of abx_test_plan, abx_test_score or abx_level_match. Everything is worked out '
+         'again from its inputs: a changed or missing value, a false claim of significance, a boost, an unsafe exposure and a result marked '
          'as applied all fail. An unsafe plan is a normal result with safe false and the violations in audit.' + PLAN_NOTE,
          obj({'plan': {'type': 'object', 'description': (
-             'Whole result of one of the two tools, or the plan or evaluation in it, unchanged and with its inputs.')}},
+             'Whole result of one of the three tools, or the plan, evaluation or level_match in it, unchanged and with its '
+             'inputs.')}},
              ['plan']),
          field_advisor_ops.abx_audit),
     Tool('environment_drift_analyze', READ, 'How temperature and humidity move the speed of sound, room modes, port tuning and '
@@ -1799,6 +1867,48 @@ TOOLS = [
              'summation, group_delay or both (each the inner object, or only its inputs) and optional eq (list of freq_hz, '
              'gain_db of 0 or less, and q).')}}, ['plan']),
          spatial_advisor_ops.phase_audit),
+    Tool('bom_check_compatibility', READ, 'Whether a DAC, amplifiers, speakers and cables fit together: channels, load '
+         'impedance, power, line level, cable loss, tweeter protection and reachable level. Parts that do not fit are a normal '
+         'result with safe false and the violations in compatibility. safe is also false while a needed tweeter protection '
+         'capacitor is missing or wrong, or the circuit is stated to have no ground-fault protection, although '
+         'compatibility.compatible can be true.' + PLAN_NOTE,
+         obj(BOM_CHAIN, ['topology', 'dac', 'amps', 'speakers']), bom_linter_ops.bom_compatibility),
+    Tool('bom_budget_plan', READ, 'What a hardware shopping list costs against a budget, what is missing from it, which '
+         'categories are out of proportion and which optional items to drop first. A list that is incomplete, too dear even '
+         'without its optional items, or without needed tweeter protection is a normal result with safe false: read violations '
+         'and warnings in budget. It looks up no prices and buys nothing.' + PLAN_NOTE,
+         obj(BOM_BUDGET, ['items', 'budget_usd', 'topology']), bom_linter_ops.bom_budget),
+    Tool('bom_audit', READ, 'Check a result of bom_check_compatibility or bom_budget_plan. Everything is worked out again from '
+         'its inputs: a changed or missing value, a hidden risk and a result marked as applied all fail. audit.ok only says '
+         'that the result is genuine; safe also needs the plan in it to be safe.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': (
+             'Whole result of one of the two tools, or the compatibility or budget in it, unchanged; or an object with kind '
+             f"({' or '.join(bom_advisor.KINDS)}), inputs (the arguments) and result (the inner object).")}}, ['plan']),
+         bom_linter_ops.bom_audit),
+    Tool('dsp_lint_check', READ, 'Check a CamillaDSP configuration given as an argument, not the active one: stable filters, '
+         'no boost at any frequency, a limiter on every output, and high-pass filters for tweeters and ported subwoofers. '
+         'Tweeters and subwoofers are only checked if you say which outputs feed them; see the skipped checks. A dangerous or '
+         'unreadable configuration is a normal result with safe false and the violations in lint.' + PLAN_NOTE,
+         obj({'config': DSP_CONFIG, **DSP_LINT_OPTIONS}, ['config']), bom_linter_ops.dsp_lint),
+    Tool('dsp_lint_chain_response', READ, 'Magnitude and phase of every output of a CamillaDSP configuration given as an '
+         'argument, with its peak, minimum and octave bands; calculated, not measured. safe only says that everything could be '
+         'evaluated and no output is above 0 dB: limiters and driver protection are not looked at, use dsp_lint_check for '
+         'these. A configuration that is not valid is refused.' + PLAN_NOTE,
+         obj({'config': DSP_CONFIG, 'sample_rate_hz': DSP_SAMPLE_RATE,
+              'frequencies_hz': {'type': 'array', 'items': NUM, 'description': (
+                  f'1 to {dsp_linter.MAX_FREQUENCIES} frequencies, each from {dsp_linter.FREQUENCY_HZ[0]:g} Hz to half the '
+                  'sample rate. Default: third octaves.')}}, ['config']), bom_linter_ops.dsp_response),
+    Tool('dsp_lint_diff', READ, 'What changes between two CamillaDSP configurations given as arguments: level and limiter per '
+         'output, filters, and new and resolved violations. safe is about the new configuration, checked as in dsp_lint_check; '
+         'diff.safer_or_equal says whether it is also no louder and no worse than the old one.' + PLAN_NOTE,
+         obj({'before_config': {**DSP_CONFIG, 'description': 'The old one. ' + DSP_CONFIG['description']},
+              'after_config': {**DSP_CONFIG, 'description': 'The new one. ' + DSP_CONFIG['description']},
+              **DSP_LINT_OPTIONS}, ['before_config', 'after_config']), bom_linter_ops.dsp_diff),
+    Tool('abx_level_match', READ, 'The cuts that make 2 to 6 measured configurations equally loud before a listening test. The '
+         'quietest is the target; no trim is ever a boost. Levels too far apart are a normal result with safe false and the '
+         'violations in level_match. abx_test_audit checks the result; abx_test_plan does this matching itself if it gets the '
+         'configs.' + PLAN_NOTE,
+         obj(ABX_MATCH, ['configs']), field_advisor_ops.abx_level_match),
     # 14 Measurement history ----------------------------------------------------------
     Tool('acoustic_history_list', READ, 'Recorded measurement snapshots, newest first, with their metrics but without the '
          'frequency response. total counts the whole history, matching those that fit the filters.' + HISTORY_NOTE,
