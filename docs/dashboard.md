@@ -251,7 +251,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss), the [room treatment planner](#room-treatment-planner), the [speaker and seat placement optimizer](#speaker--seat-placement-optimizer), the [speaker enclosure and port tuning advisor](#speaker-enclosure--port-tuning), the [phase, polarity and group delay panel](#phase-polarity--crossover-group-delay), the [stereo imaging, early reflections and comb filtering panel](#stereo-imaging-early-reflections--comb-filtering), the [hardware BOM, budget and signal-chain compatibility panel](#hardware-bom-budget--signal-chain-compatibility) and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss), the [room treatment planner](#room-treatment-planner), the [speaker and seat placement optimizer](#speaker--seat-placement-optimizer), the [speaker enclosure and port tuning advisor](#speaker-enclosure--port-tuning), the [phase, polarity and group delay panel](#phase-polarity--crossover-group-delay), the [stereo imaging, early reflections and comb filtering panel](#stereo-imaging-early-reflections--comb-filtering), the [hardware BOM, budget and signal-chain compatibility panel](#hardware-bom-budget--signal-chain-compatibility), the [AC power circuit budget and ground-loop isolation panel](#ac-power-circuit-budget--ground-loop-isolation) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -1278,6 +1278,81 @@ checks and the limitations. The ratings are taken as you state them, so check th
 **Ask the agent about this signal chain** and **Ask the agent about this budget** open Chat and send a ready-made message at once.
 It holds the calculated result and the limits, never the edited plan of part 3, and tells the agent to advise first and not to
 order, apply or play anything. The panel shows all text as plain text and never as HTML (it does not use `innerHTML`).
+
+All three parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready, which
+includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel calls no
+operation of the server. If the server lists related ones, it only names them. It is hidden in native mode.
+
+### AC power circuit budget & ground-loop isolation
+
+**AC power, circuit load & ground-loop isolation** on **Measure** · Measurements (`#power`) shows whether one branch circuit
+carries the audio gear next to tools and heaters, in which order to switch everything on and off, where hum comes from and which
+remedy is safe, and checks an edited plan. Like the panels for [imaging](#stereo-imaging-early-reflections--comb-filtering)
+(`#imaging`) and [hardware](#hardware-bom-budget--signal-chain-compatibility) (`#bom`), it is strictly read-only: everything is
+calculated in the browser from what you enter, every report is marked `applied: false` and `live_sound_changed: false`, and nothing
+is switched, saved, applied or sent to a device. It never plays sound.
+
+**Three rules have no exception:**
+
+- **The safety earth is never lifted.** No cheater plug, no 3-to-2 adapter, no cut or taped ground pin, not even for a test.
+- **Ground-fault protection (GFCI, RCD) stays in service.** If it trips, find out why.
+- **No larger breaker or fuse.** It protects the wire in the wall. If it trips, take loads off the circuit.
+
+Leave all work on fixed wiring to a licensed electrician.
+
+**Load on one circuit.** Choose an example, or enter your own values:
+
+- **Circuit.** 15 or 20 A at 120 V, 16 A at 230 V, a British 13 A plug, or your own voltage and breaker up to 20 A. Also the length
+  of the cable from the panel (one way), 14 or 12 AWG copper, and whether the circuit has ground-fault protection.
+- **Loads**, up to 32. A typical device, or your own name, category and watts. An empty field uses the value that it shows. All
+  values are for one unit, and the quantity counts them. Use the nameplate if you can.
+
+Press **Check the circuit**. After that, every change is calculated at once. A value that is refused shows its reason instead of a
+result. The page shows:
+
+- **Verdict.** *Safe to plan with: yes* means that no check failed, **not** that the wiring was inspected. The verdict is *pass*,
+  *warnings* or *FAIL*; read the warnings too.
+- **Load on the breaker.** A gauge with one bar each for what runs for hours, for everything running and for all peaks at once.
+  Dashed lines mark the breaker and 80 % of it, the NEC limit for loads that run for three hours or more. The colours tell audio
+  gear, motors and heaters, and lights and appliances apart.
+- **Starting current, for a moment.** The worst single start and all starts at the same time, against the breaker, 3 times it (may
+  trip) and 5 times it (likely trips). **Load to inspect**, or a press on a part of a bar, tells about one load in both charts.
+- **Figures and advice.** Breaker load, what is left to the 80 % limit, worst start and voltage drop, and which tools and heaters
+  share the circuit with audio gear or belong on a protected circuit of their own.
+- **Order for switching on and off**, with the waits. Amplifiers go on last and off first.
+
+**Hum and ground loops.** Enter the signal connection, what you hear or the measured frequency, the mains frequency, how many
+circuits or outlets feed the audio gear, the USB connection, a TV or antenna line, and how far signal and power cables run side by
+side. Then press **Find the cause**. The page shows:
+
+- **Signal links and safety earth.** A drawing of the computer, the DAC, the amplifier and their outlets, with a dashed line for a
+  loop through the signal cable. **Safe remedy to show** puts one of six remedies into the drawing: a balanced connection, an audio
+  isolation transformer, a USB isolator, an optical link, one grounded power strip, or a pin-1 switch for the signal only. The
+  safety earth of every device stays connected in every drawing.
+- **Likely causes**, in points. The points put the causes in order; they are not probabilities.
+- **What to do, in this order.** Every safe remedy once, the one for the most likely cause first.
+
+You can also enter up to 16 fixes that you think about, in English. One that would lift the safety earth, bypass ground-fault
+protection or fit a larger breaker or fuse is *REFUSED*, and the diagnosis fails. *No known danger recognized* is **no proof that a
+fix is safe**: the check looks for known phrases and does not understand them.
+
+Both reports are shown as JSON with a copy button. Without HTTPS the browser may not allow copying; the text is then selected
+instead.
+
+**Audit a plan (fail-closed).** Press **Use the circuit above** or **Use the diagnosis above**, or paste a whole report, and change
+it. The audit works everything out again from the inputs. What is missing, unknown, different, unreadable or larger than 1 MiB
+fails, and so does a plan that is not marked `applied: false` and `live_sound_changed: false`, or that has a dangerous fix in any
+of its texts. A genuine report keeps its own verdict, so an overloaded circuit also fails its audit. The audit does not say that
+the inputs describe the real wiring.
+
+The rules, messages and rounding are those of `garage_audio/power_grounding_advisor.py`; `web/tests/power-panel.test.js` compares
+both with fixed, random, tampered and hostile inputs and phrases. Pasted JSON is read as Python reads it: `2.0` is not a whole
+number, of equal names the last one counts, and `NaN` and `Infinity` are read and then refused.
+[Power and grounding advisor](power-grounding-advisor.md) explains the formulas, the checks and the limitations.
+
+**Ask the agent about this circuit** and **Ask the agent about this noise** open Chat and send a ready-made message at once. It
+holds the calculated result and the safety rules, never the edited plan of part 3, and tells the agent to advise first and not to
+switch, apply or play anything. The panel shows all text as plain text and never as HTML (it does not use `innerHTML`).
 
 All three parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready, which
 includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel calls no
