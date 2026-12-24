@@ -14,6 +14,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -386,6 +388,32 @@ class ApprovalTests(Temporary):
         tuning.write_record(self.directory, third, owner_uid=ME)
         self.assertIsNotNone(self.approvals.consume(third['nonce']))
         self.assertEqual(set(json.loads(self.ledger.read_text())['consumed']), {second['nonce'], third['nonce']})
+
+    def test_concurrent_instances_do_not_lose_ledger_updates(self):
+        # A new instance per caller, as the worker does; the slow read widens the window for a lost update.
+        records = [self.issue('measure', 10) for _ in range(4)]
+        read, start, results = tuning.Approvals._read_ledger, threading.Barrier(8), []
+
+        def slow_read(approvals):
+            value = read(approvals)
+            time.sleep(.01)
+            return value
+
+        def use(nonce):
+            approvals = self.make()
+            start.wait(10)
+            results.append(approvals.consume(nonce))
+
+        with patch.object(tuning.Approvals, '_read_ledger', slow_read):
+            threads = [threading.Thread(target=use, args=(record['nonce'],)) for record in records * 2]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+        self.assertEqual(sorted(result['uses'] for result in results), [1] * 4 + [2] * 4)
+        consumed = json.loads(self.ledger.read_text())['consumed']
+        self.assertEqual({nonce: entry['uses'] for nonce, entry in consumed.items()},
+                         {record['nonce']: 2 for record in records})
 
     def test_too_many_records_and_listing_failures_mean_no_approval(self):
         self.issue()

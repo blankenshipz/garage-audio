@@ -230,9 +230,11 @@ def _delay(milliseconds):
 def _choose_tweeter(requested, main, tweeter, warnings, enforced):
     """(floor, corner). The corner is never below the floor, whatever is asked."""
     fs = tweeter['fs_hz']
-    floor = TWEETER_HPF_FLOOR_HZ if fs is None else max(TWEETER_HPF_FLOOR_HZ, TWEETER_FS_FACTOR * fs)
+    # Without a resonance the start of the usable range takes its place: less data must never mean less protection.
+    floor = max(TWEETER_HPF_FLOOR_HZ, tweeter['f_low_hz'] if fs is None else TWEETER_FS_FACTOR * fs)
     if fs is None:
-        warnings.append(f'The tweeter resonance (fs_hz) is not known, so only the {floor:g} Hz policy floor applies. '
+        warnings.append(f'The tweeter resonance (fs_hz) is not known, so the floor is {floor:g} Hz: the higher of the '
+                        f'{TWEETER_HPF_FLOOR_HZ:g} Hz policy floor and the start of the usable range (f_low_hz). '
                         'Look it up: the high-pass must be at least twice that frequency.')
     if floor > TWEETER_HPF_MAX_HZ:
         raise ValueError(f'the tweeter needs a high-pass of {floor:g} Hz, above the {TWEETER_HPF_MAX_HZ:g} Hz limit')
@@ -343,8 +345,9 @@ def advise_crossover(topology, *, main_driver=None, tweeter_driver=None, sub_dri
                              'is less than one octave')
         stages['tweeter'].append(('tweeter_highpass', slope, 'highpass', corner))
         stages['main'].append(('main_lowpass', slope, 'lowpass', corner))
+        limit = 'the start of its usable range' if drivers['tweeter']['fs_hz'] is None else 'twice the tweeter resonance'
         notes.append(f'The tweeter high-pass may not go below {floor:g} Hz: the higher of the '
-                     f'{TWEETER_HPF_FLOOR_HZ:g} Hz policy floor and twice the tweeter resonance.')
+                     f'{TWEETER_HPF_FLOOR_HZ:g} Hz policy floor and {limit}.')
         if 6 * SLOPES[slope][1] < 24:
             warnings.append(f'{slope} is only {6 * SLOPES[slope][1]} dB/octave, the least allowed for a tweeter. LR4 '
                             '(24 dB/octave) keeps much more bass away from it.')
@@ -508,6 +511,13 @@ def advise_subwoofer_alignment(main_distance_m, sub_distance_m, crossover_hz, *,
 MAX_DEPTH, MAX_VIOLATIONS = 32, 100
 GAIN_KEYS = frozenset({'gain', 'gains', 'gain_db', 'trim_db', 'trims_db'})
 DELAY_KEYS = frozenset({'delay', 'delay_ms', 'fine_delay_trim_ms', 'total_delay_ms'})
+# The only filters the audit can show to be cut-only, with their subtypes. Everything else is a violation.
+AUDITABLE_FILTERS = {
+    'Gain': None, 'Delay': None,
+    'Biquad': ('Highpass', 'Lowpass', 'HighpassFO', 'LowpassFO', 'Peaking'),
+    'BiquadCombo': tuple(family + kind for family in ('LinkwitzRiley', 'Butterworth') for kind in ('Highpass', 'Lowpass'))}
+MAX_PASS_Q = 1.5  # the steepest section of BW4 and LR8 has a Q of 1.3066; a higher Q is a resonant boost
+SUBSONIC_TOLERANCE, MIN_SUBSONIC_ORDER = 0.95, 2  # as in multisub_optimizer
 
 
 def _leaves(value, path, depth=0):
@@ -620,6 +630,59 @@ def _check_gains_and_delays(plan, violations):
                 violations.append(f'{path} must give its gain in dB')
 
 
+def _check_filter_types(plan, violations):
+    """Every filter, also of a nested section such as an alignment, is of a kind that the audit understands."""
+    for path, item in _dicts(plan):
+        filters = item.get('camilladsp_filters')
+        for name, entry in filters.items() if isinstance(filters, dict) else ():
+            if not isinstance(entry, dict):
+                continue  # _check_filters reports the ones of the plan itself
+            where, kind = f'{path}.camilladsp_filters.{str(name)[:40]}', entry.get('type')
+            if not isinstance(kind, str) or kind not in AUDITABLE_FILTERS:
+                violations.append(f'{where}: filter type {str(kind)[:40]} cannot be verified as cut-only; allowed: '
+                                  + ', '.join(AUDITABLE_FILTERS))
+                continue
+            subtypes, parameters = AUDITABLE_FILTERS[kind], entry.get('parameters')
+            if subtypes is None or not isinstance(parameters, dict):
+                continue  # gains, delays and missing parameters are checked elsewhere
+            subtype, q = parameters.get('type'), parameters.get('q')
+            if not isinstance(subtype, str) or subtype not in subtypes:
+                violations.append(f'{where}: {kind} type {str(subtype)[:40]} cannot be verified as cut-only; allowed: '
+                                  + ', '.join(subtypes))
+            elif kind == 'Biquad' and subtype in ('Highpass', 'Lowpass'):
+                if not _is_number(q) or not 0 < q <= MAX_PASS_Q:
+                    violations.append(f'{where}.parameters.q must be above 0 and at most {MAX_PASS_Q:g}: a higher Q '
+                                      'boosts at the corner')
+            elif subtype == 'Peaking':
+                if 'gain' not in parameters:
+                    violations.append(f'{where} is a Peaking filter without a gain')
+                if any(key in parameters and not (_is_number(parameters[key]) and parameters[key] > 0)
+                       for key in ('q', 'bandwidth')):
+                    violations.append(f'{where}: the q or bandwidth of a Peaking filter must be above 0')
+
+
+def _check_ported_sub(sub, filters, bands, violations, warnings):
+    """A ported sub needs one real high-pass that is steep enough and high enough for its port."""
+    tuning = sub.get('port_tuning_hz')
+    if tuning is not None and not (_is_number(tuning) and tuning > 0):
+        violations.append('drivers.sub.port_tuning_hz must be a finite number above 0')
+        tuning = None
+    # Without a tuning, only what even the lowest tuning would need can be asked for.
+    floor = SUBSONIC_TOLERANCE * SUBSONIC_FACTOR * (tuning or DRIVER_LIMITS['port_tuning_hz'][0])
+    names = bands.get('sub')
+    found = [corner_order for corner_order in (_highpass_order(filters.get(name)) for name in (
+        names if isinstance(names, (list, tuple)) else ()) if isinstance(name, str)) if corner_order]
+    if not found:
+        violations.append('the ported sub has no subsonic high-pass: below its port tuning the cone is not protected')
+    elif not any(corner is not None and corner >= floor and order is not None and order >= MIN_SUBSONIC_ORDER
+                 for corner, order in found):
+        violations.append(f'the ported sub has no subsonic high-pass of order {MIN_SUBSONIC_ORDER} or more at or above '
+                          f'{floor:.1f} Hz')
+    if tuning is None:
+        warnings.append('The port tuning of the ported sub is not known: its subsonic high-pass was only checked '
+                        f'against {floor:.1f} Hz.')
+
+
 def _check_filters(filters, bands, nyquist, violations):
     for path, item in _dicts(filters, 'camilladsp_filters'):
         if 'freq' in item and not (_is_number(item['freq']) and 0 < item['freq'] < nyquist):
@@ -685,6 +748,7 @@ def _audit(plan, violations, warnings):
         floor = _tweeter_floor(plan, drivers, violations, warnings)
         _check_tweeter(filters, bands, crossovers, checks, floor, violations)
     _check_filters(filters, bands, nyquist, violations)
+    _check_filter_types(plan, violations)
     _check_gains_and_delays(plan, violations)
     _check_limits(checks, violations)
 
@@ -692,10 +756,7 @@ def _audit(plan, violations, warnings):
         warnings.append('The plan has no safety_checks: its limiter and level limits were not checked.')
     sub = drivers.get('sub')
     if has_sub and isinstance(sub, dict) and sub.get('enclosure') == 'ported':
-        names = bands.get('sub')
-        if not any(isinstance(name, str) and _highpass_order(filters.get(name))
-                   for name in (names if isinstance(names, (list, tuple)) else ())):
-            warnings.append('The ported sub has no subsonic high-pass: below its port tuning the cone is not protected.')
+        _check_ported_sub(sub, filters, bands, violations, warnings)
 
 
 def audit_crossover_plan(plan):

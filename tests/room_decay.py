@@ -580,6 +580,22 @@ class Treatment(Base):
                     with self.subTest(room_type=room_type, times=times, room=room):
                         self.advise(band_map(*times), room=room, room_type=room_type)
 
+    def test_very_short_decay_in_a_large_room(self):
+        large = {'length_m': 50, 'width_m': 50, 'height_m': 50}
+        advice = rd.recommend_treatments({'500': 0.02}, **large)
+        self.assert_safe(advice)
+        self.assertGreater(advice['estimated_result']['before']['eyring']['broadband_rt60_s'], 0)
+
+    def test_a_room_with_too_many_modes_still_gets_advice(self):
+        large = {'length_m': 50, 'width_m': 50, 'height_m': 50}
+        with self.assertRaises(rd.RoomAcousticsError):
+            rd.analyze_room_modes(*large.values(), max_freq_hz=rd.LOW_BANDS_HZ[-1] * math.sqrt(2), rt60_s=5)
+        advice = rd.recommend_treatments({'125': 8, '250': 8, '500': 5, '1000': 5}, **large)
+        self.assert_safe(advice)
+        self.assertTrue(advice['treatments'])
+        self.assertTrue(advice['dsp_cut_only_candidates'])
+        self.assertTrue(all(cut['likely_modes_hz'] == [] for cut in advice['dsp_cut_only_candidates']))
+
     def test_refused(self):
         self.refused(rd.recommend_treatments)
         self.refused(rd.recommend_treatments, length_m=6)

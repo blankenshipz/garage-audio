@@ -220,6 +220,18 @@ class Optimize(Case):
         first = ms.optimize_multisub('living_room_opposing', max_peq=3, ported_tuning_hz=[35, None])
         self.assertEqual(json.dumps(first).encode(), json.dumps(again).encode())
 
+    def test_many_points_in_a_very_narrow_band(self):
+        # Between two grid points, around a single one, and around two.
+        for low, high in ((50.0, 50.3), (20.0, 20.1), (50.0, 51.5), (50.0, 53.0)):
+            for count in (97, 200):
+                freqs = [low + (high - low) * index / (count - 1) for index in range(count)]
+                with self.subTest(low=low, high=high, count=count):
+                    data = system([curve(freqs=freqs), curve(.8, 3, freqs)], [curve(.9, 4, freqs), curve(1, 1, freqs)],
+                                  freqs=freqs)
+                    search = ms._Search(ms._System(data), [None, None], 48000)
+                    self.assertTrue(ms.MIN_POINTS <= len(search.freqs) <= ms.SEARCH_POINTS)
+                    self.assert_safe(ms.optimize_multisub(data), [None, None])
+
     def test_less_difference_between_seats(self):
         for name, seat, spread in (('living_room_opposing', .5, 4), ('theater_quad_midpoints', .2, 10)):
             with self.subTest(name):

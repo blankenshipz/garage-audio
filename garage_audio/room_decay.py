@@ -885,7 +885,7 @@ class _RoomModel:
             if band['rt60_s'] is not None:
                 needed = SABINE * self.volume / band['rt60_s']
                 self.sabine[band['center_hz']] = needed
-                self.eyring[band['center_hz']] = -math.expm1(-needed / self.area)
+                self.eyring[band['center_hz']] = min(0.99, -math.expm1(-needed / self.area))  # as in add()
         self.bare = dict(self.eyring)
 
     def added(self, center, area, absorption):
@@ -1035,9 +1035,12 @@ def _split_eq_and_room(diagnoses, profile, room):
     modes = []
     if ringing and room:
         rt60 = min(max(profile['broadband']['rt60_s'], 0.05), 10.0)
-        report = analyze_room_modes(*room, max_freq_hz=LOW_BANDS_HZ[-1] * math.sqrt(2), rt60_s=rt60)
-        modes = [mode for mode in report['modes'] if mode['kind'] == 'axial'
-                 and mode['frequency_hz'] <= report['schroeder']['frequency_hz']]
+        try:
+            report = analyze_room_modes(*room, max_freq_hz=LOW_BANDS_HZ[-1] * math.sqrt(2), rt60_s=rt60)
+            modes = [mode for mode in report['modes'] if mode['kind'] == 'axial'
+                     and mode['frequency_hz'] <= report['schroeder']['frequency_hz']]
+        except RoomAcousticsError:  # a very large room has too many modes to list; the advice works without them
+            modes = []
     cuts = [{'band_hz': center, 'rt60_s': limits[center]['rt60_s'], 'filter': 'narrow peaking cut',
              'max_gain_db': MAX_RECOMMENDED_EQ_GAIN_DB, 'suggested_gain_db': [DEEPEST_SUGGESTED_CUT_DB, 0.0],
              'likely_modes_hz': sorted({mode['frequency_hz'] for mode in modes if center / math.sqrt(2)

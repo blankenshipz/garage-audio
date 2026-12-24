@@ -189,6 +189,17 @@ class TweeterProtection(unittest.TestCase):
     def test_unknown_resonance_warns(self):
         self.assertIn('fs_hz', self.advise(2000, tweeter(fs_hz=None))['warnings'][0])
 
+    def test_less_driver_data_never_lowers_the_floor(self):
+        for driver, floor in (({}, 1800), ({'f_low_hz': 2200}, 2200), ({'f_low_hz': 500}, 800), ({'fs_hz': None}, 1800)):
+            for requested in (100, 800, None):
+                with self.subTest(driver=driver, requested=requested):
+                    plan = self.advise(requested, driver)
+                    self.assertEqual(plan['safety_checks']['tweeter_hpf_floor_hz'], floor)
+                    self.assertGreaterEqual(plan['camilladsp_filters']['tweeter_highpass']['parameters']['freq'], floor)
+                    self.assertEqual(bool(plan['safety_enforced']), requested is not None and requested < floor)
+                    self.assertTrue(ca.audit_crossover_plan(plan)['safe'])
+        self.assertEqual(self.advise(100, {})['crossovers']['tweeter_hz'], 1800)
+
     def test_twelve_db_slopes_are_allowed_with_a_warning(self):
         for slope in ca.SLOPES:
             self.assertEqual(any('dB/octave' in text for text in self.advise(slope=slope)['warnings']),
@@ -612,9 +623,80 @@ class Audit(unittest.TestCase):
         self.plan['bands']['main'].append('missing')
         self.unsafe('bands.main')
 
-    def test_ported_sub_without_subsonic_filter_warns(self):
+    def test_ported_sub_without_subsonic_filter(self):
         self.plan['bands']['sub'].remove('sub_subsonic')
-        self.assertIn('subsonic', ca.audit_crossover_plan(self.plan)['warnings'][0])
+        self.unsafe('no subsonic high-pass')
+        self.plan['drivers']['sub'] = {'enclosure': 'sealed'}
+        self.assertTrue(ca.audit_crossover_plan(self.plan)['safe'])
+
+    def test_subsonic_filter_must_fit_the_port(self):
+        parameters = self.plan['camilladsp_filters']['sub_subsonic']['parameters']
+        floor = .95 * .7 * 35
+        for freq, safe in ((1, False), (floor - .1, False), (floor + .01, True), (24.5, True)):
+            parameters['freq'] = freq
+            with self.subTest(freq=freq):
+                self.assertIs(ca.audit_crossover_plan(self.plan)['safe'], safe)
+        for order in (1, None, '4'):
+            parameters['order'] = order
+            with self.subTest(order=order):
+                self.unsafe('of order 2 or more')
+        for kind, safe in (('HighpassFO', False), ('Highpass', True)):
+            self.plan['camilladsp_filters']['sub_subsonic'] = {
+                'type': 'Biquad', 'parameters': {'type': kind, 'freq': 24.5, 'q': .7}}
+            with self.subTest(kind=kind):
+                self.assertIs(ca.audit_crossover_plan(self.plan)['safe'], safe)
+
+    def test_ported_sub_with_an_unknown_or_unusable_tuning(self):
+        self.plan['drivers']['sub']['port_tuning_hz'] = None
+        result = ca.audit_crossover_plan(self.plan)
+        self.assertTrue(result['safe'])
+        self.assertIn('port tuning', ' '.join(result['warnings']))
+        self.plan['camilladsp_filters']['sub_subsonic']['parameters']['freq'] = 1
+        self.unsafe('no subsonic high-pass of order')
+        for tuning in (0, -35, NAN, '35', True):
+            self.plan['drivers']['sub']['port_tuning_hz'] = tuning
+            with self.subTest(tuning=tuning):
+                self.unsafe('port_tuning_hz must be')
+
+    def test_filters_that_cannot_be_verified(self):
+        for kind, parameters in (
+                ('Biquad', {'type': 'Free', 'b0': 10, 'b1': 0, 'b2': 0, 'a1': 0, 'a2': 0}),
+                ('Biquad', {'type': 'LinkwitzTransform', 'freq_act': 50, 'q_act': .7, 'freq_target': 20, 'q_target': .7}),
+                ('Biquad', {'type': 'Highshelf', 'freq': 5000, 'q': .7, 'gain': -3}), ('Biquad', {'freq': 100}),
+                ('Biquad', {'type': [], 'freq': 100}), ('BiquadCombo', {'type': 'FivePointPeq', 'gp1': 10}),
+                ('Loudness', {'fader': 'Main', 'reference_level': 0, 'high_boost': 20}),
+                ('Conv', {'type': 'Values', 'values': [10]}), ('Unheard', {}), (None, {}), ([], {})):
+            for nested in (False, True):
+                plan = ca.advise_crossover('2.0')
+                filters = {'extra': {'type': kind, 'parameters': parameters}}
+                if nested:
+                    plan['sub_alignment'] = {'camilladsp_filters': filters}
+                else:
+                    plan['camilladsp_filters'].update(filters)
+                with self.subTest(kind=kind, parameters=parameters, nested=nested):
+                    self.unsafe('cannot be verified as cut-only', plan)
+
+    def test_resonant_pass_filters(self):
+        for kind in ('Highpass', 'Lowpass'):
+            for q, safe in ((.5, True), (.7071, True), (1.3066, True), (1.5, True), (1.51, False), (30, False),
+                            (0, False), (-1, False), (NAN, False), (None, False), ('1', False), (True, False)):
+                plan = ca.advise_crossover('2.0')
+                plan['camilladsp_filters']['pass'] = {'type': 'Biquad', 'parameters': {'type': kind, 'freq': 2000, 'q': q}}
+                with self.subTest(kind=kind, q=q):
+                    self.assertIs(ca.audit_crossover_plan(plan)['safe'], safe)
+                    if not safe:
+                        self.unsafe('pass.parameters.q', plan)
+
+    def test_other_auditable_filters(self):
+        for parameters, safe in (({'type': 'Peaking', 'freq': 50, 'q': 5, 'gain': -6}, True),
+                                 ({'type': 'Peaking', 'freq': 50, 'bandwidth': 1, 'gain': 0}, True),
+                                 ({'type': 'Peaking', 'freq': 50, 'q': 5}, False),
+                                 ({'type': 'Peaking', 'freq': 50, 'q': -5, 'gain': -6}, False),
+                                 ({'type': 'HighpassFO', 'freq': 50}, True), ({'type': 'LowpassFO', 'freq': 50}, True)):
+            plan = ca.advise_crossover('2.0')
+            plan['camilladsp_filters']['eq'] = {'type': 'Biquad', 'parameters': parameters}
+            with self.subTest(parameters=parameters):
+                self.assertIs(ca.audit_crossover_plan(plan)['safe'], safe)
 
     def test_malformed_input_never_raises(self):
         class Hostile(dict):
