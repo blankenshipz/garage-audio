@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (90)**
+**Read-only (93)**
 
 | Area | Tools |
 |---|---|
@@ -495,7 +495,7 @@ Do not run it as root.
 | Guided room tuning | `guided_tuning_status` |
 | Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
 | Routing, fleet and audit | `routing_rules_list`, `routing_simulate`, `fleet_targets_list`, `fleet_sync_plan`, `audit_report_generate` |
-| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit`, `limiter_design`, `limiter_simulate`, `limiter_audit`, `amp_match_evaluate`, `amp_match_cable_loss`, `amp_match_audit`, `enclosure_design`, `enclosure_compare`, `enclosure_audit`, `treatment_porous`, `treatment_plan`, `treatment_audit` |
+| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit`, `limiter_design`, `limiter_simulate`, `limiter_audit`, `amp_match_evaluate`, `amp_match_cable_loss`, `amp_match_audit`, `enclosure_design`, `enclosure_compare`, `enclosure_audit`, `treatment_porous`, `treatment_plan`, `treatment_audit`, `power_circuit_budget`, `ground_loop_diagnose`, `power_plan_audit` |
 | Measurement history | `acoustic_history_list`, `acoustic_history_get`, `acoustic_history_compare`, `acoustic_history_drift` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
@@ -549,6 +549,7 @@ Which DSP tools apply depends on the mode:
 | Speaker protection and limiter calibration | The three [limiter tools](#speaker-protection-and-limiter-calibration), on their arguments only | The same |
 | Amplifier matching and cable loss | The three [amplifier tools](#amplifier-matching-and-cable-loss), on their arguments only | The same |
 | Room treatment and acoustic panels | The three [treatment tools](#room-treatment-and-acoustic-panels), on their arguments only | The same |
+| Power circuit budget and ground-loop safety | The three [power tools](#power-circuit-budget-and-ground-loop-safety), on their arguments only | The same |
 | Measurement history | The five [history tools](#acoustic-measurement-history-comparison-and-drift), on this server's own snapshots | The same |
 | Keep (only with `require_approval`; otherwise a change just stays) | `room_confirm_correction` | `dsp_confirm_change` |
 | Undo | `room_revert_correction` | `dsp_restore_backup` |
@@ -915,7 +916,7 @@ them in the domain `acoustics`.
 | Tools | Needs | Key arguments | Returns |
 |---|---|---|---|
 | `limiter_design` | Ratings of the driver and the amplifier | `driver_preset: "garage_pa_10"` ([presets](../limiter-advisor.md#driver-presets)), or `driver_type`, `rms_power_w` and `impedance_ohms`; at least one of `amp_gain_db: 32`, `amp_power_w: 400` and amp_max_vrms; optional `enclosure`, `ported_tuning_hz`, `sensitivity_db`, dac_preset (default `consumer_2vrms`) or dac_max_vrms, `crest_factor_db`, `safety_margin_db` (default 2), `tweeter_hpf_hz` (at least 800), `subsonic_hpf_hz`. `list_presets: true` alone only lists the driver presets | `plan`: `limiter` with `clip_limit`, the ceilings and `timing`, `voltages`, `filters` (the high-pass filters), a `camilladsp_preview`, `warnings` and `recommendations`; and `audit`, the check of this plan |
-| `limiter_simulate` | A plan or the same ratings | either `plan: {...}` or the arguments of `limiter_design`; either `digital_drive_dbfs: -6` (−200 to 0) or `target_spl_db: 105` with `distance_m: 3`; optional `test_frequencies_hz: [30, 100]` (1 to 256) | `safe`, `safety_checks`, and `simulation`: `limiter` with gain_reduction_db, `thermal` with `power_pct_of_rating`, `peak`, `amplifier`, `spl`, `excursion` with `frequency_bands`, plan_audit and `warnings` |
+| `limiter_simulate` | A plan or the same ratings | either `plan: {...}` or the arguments of `limiter_design`; either `digital_drive_dbfs: -6` (−200 to 0) or `target_spl_db: 105` with `distance_m: 3`; optional `test_frequencies_hz: [30, 100]` (1 to 256) | `safe`, `safety_checks`, and `simulation`: `limiter` with gain_reduction_db, `thermal` with power_pct_of_rating, `peak`, `amplifier`, `spl`, `excursion` with `frequency_bands`, plan_audit and `warnings` |
 | `limiter_audit` | Nothing | `plan: {...}`; optional `digital_drive_dbfs` | `safe`, and `audit`: `violations`, `warnings`, and `checks`: a list with `name`, `ok` and `applicable` |
 
 * **Only a plan.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. The preview is a
@@ -946,7 +947,7 @@ the live sound. They measure nothing themselves. `system_capabilities` lists the
 | Tools | Needs | Key arguments | Returns |
 |---|---|---|---|
 | `amp_match_evaluate` | Ratings of the amplifier and the speakers | `amplifier: {"min_rated_impedance_ohm": 2, "rated_power_8ohm_w": 100, "rated_power_4ohm_w": 180}` (optional in it: `name`, and `damping_factor` with `damping_reference_ohm`, or `output_impedance_ohm`), `speakers: [{"nominal_impedance_ohm": 8, "rms_power_w": 80, "sensitivity_db_1w1m": 88, "count": 2}]` (or `sensitivity_db_2v83_1m`; optional `name`, `min_impedance_ohm`, `max_impedance_ohm`, `peak_power_w`); optional `wiring: "parallel"` (default), `"series"` or `"series_parallel"` with `speakers_per_string: 2`, `cable: {"awg": 14, "length": 10}`, `distance_m: 2.5` (default), `target_spl_db: 85`, `crest_factor_db: 12` (default), `room_gain_db: 0` (default) | `safe`, and `evaluation`: `verdict` (`pass`, `warn` or `fail`), `inputs`, `load` with `min_impedance_ohm` and `overload_severity`, `power`, `spl` with `headroom_db`, `cable` (null without one), `checks`, `violations`, `warnings` and `recommendations` |
-| `amp_match_cable_loss` | Gauge and length of the cable | `awg: 18` (10 to 22), `length: 50` (one way); optional `length_unit: "ft"` (default `"m"`), `conductor_material: "cca"` (default `"copper"`), `load_impedance_ohm: 4` (default 8), `load_min_impedance_ohm`, `load_max_impedance_ohm`, amp_damping_factor (default 100) with `damping_reference_ohm`, or amp_output_impedance_ohm; `target_loss_db: 0.5` (default), `target_resistance_pct: 5` (default) | `safe`, and `cable_loss`: `verdict`, `checks`, `warnings`, `recommendations`, and `cable` with `resistance_ohm`, `power_loss_db`, `effective_damping_factor`, `response_tilt_db`, `meets_target`, `recommended_awg` (null if even 10 AWG is too thin) and `max_length_m` |
+| `amp_match_cable_loss` | Gauge and length of the cable | `awg: 18` (10 to 22), `length: 50` (one way); optional `length_unit: "ft"` (default `"m"`), `conductor_material: "cca"` (default `"copper"`), `load_impedance_ohm: 4` (default 8), `load_min_impedance_ohm`, `load_max_impedance_ohm`, amp_damping_factor (default 100) with `damping_reference_ohm`, or amp_output_impedance_ohm; `target_loss_db: 0.5` (default), `target_resistance_pct: 5` (default) | `safe`, and `cable_loss`: `verdict`, `checks`, `warnings`, `recommendations`, and `cable` with `resistance_ohm`, power_loss_db, `effective_damping_factor`, `response_tilt_db`, `meets_target`, `recommended_awg` (null if even 10 AWG is too thin) and `max_length_m` |
 | `amp_match_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: `verdict`, `violations`, `warnings`, `recommendations`, and `checks`: a list with `name`, `status` and `message` |
 
 * **Only a plan.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. Somebody has to
@@ -1049,6 +1050,49 @@ system and never change the live sound. They measure nothing themselves. `system
 
 The Garage Audio MCP server and the on-platform agent do not have these tools. The agent harness has the same calculations as
 [operations](../treatment-planner.md#agent-harness).
+
+#### Power circuit budget and ground-loop safety
+
+These tools check the AC side of a garage system: whether the audio gear and the workshop loads fit on one branch circuit, in
+which order to switch them, and where hum comes from. All three are read-only and work the same in both modes. They use only their
+arguments: they store nothing, play nothing, switch nothing, contact no other system and never change the live sound. They measure
+nothing themselves. `system_capabilities` lists them in the domain `acoustics`.
+
+**Never lift the safety earth and never bypass a GFCI or RCD.** Either can kill. No hum justifies it, and no tool here recommends it.
+
+| Tools | Needs | Key arguments | Returns |
+|---|---|---|---|
+| `power_circuit_budget` | What is plugged in | `loads: [{"preset": "class_d_stereo_amp"}, {"preset": "powered_sub_12in", "quantity": 2}, {"name": "Vacuum", "category": "workshop_motor", "continuous_watts": 1100}]` (up to 32); optional `circuit: "us_15a_120v"` (default), `"us_20a_120v"`, `"eu_16a_230v"` or `"uk_13a_230v"`, or instead `voltage_v: 120` and `breaker_amps: 20` (5 to 20); `length_m: 15` (default, one way), `wire_awg: 14` or `12` (default 14 up to 15 A, otherwise 12), `gfci: true` (default) | `safe`, and `budget`: `verdict` (`pass`, `warn` or `fail`), `inputs`, `circuit`, `loads`, `totals`, `starting` with `worst_start_amps`, `voltage_drop`, `gfci_risks`, power_on_sequence and power_off_sequence, `critical_violations`, `checks`, `violations`, `warnings` and `recommendations` |
+| `ground_loop_diagnose` | How the audio gear is connected, and what is heard | `interconnect: "unbalanced_rca_ts"`, `"balanced_xlr_trs"`, `"mixed"` or `"optical_spdif"`; `symptom: "mains_fundamental"`, `"second_harmonic"`, `"usb_whine_digital"`, `"rf_buzz"`, `"dimmer_buzz"` or `"turn_on_thump"`, or `observed_hz: 60`, or both; optional `mains_hz: 60` (default) or `50`, `ac_circuits: 2` (default 1), `usb_connection: "usb_direct"`, `"usb_isolated"` or `"none"` (default), `cable_tv_or_antenna_connected: true`, `parallel_power_cable_run_m: 3`, `proposed_fixes: ["Put a USB isolator in front of the DAC"]` (up to 16) | `safe`, and `diagnosis`: `verdict`, `inputs`, `assessment` with `most_likely`, `causes` with `rank`, `score` and `remedies`, `remediation` in order of priority, `screened_fixes`, `critical_violations`, safe_alternatives, `checks`, `violations`, `warnings` and `recommendations` |
+| `power_plan_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: `verdict`, `violations`, `warnings`, `recommendations`, `recalculated`, and `checks`: a list with `name`, `status` and `message` |
+
+* **Loads.** The presets are `class_d_stereo_amp`, `class_ab_stereo_amp`, `powered_sub_12in`, `powered_sub_15in`,
+  `usb_dac_interface`, `mini_pc_streamer`, garage_refrigerator, `air_compressor`, `table_saw`, `miter_saw`,
+  `space_heater_1500w`, `mini_split_hvac` and `led_shop_lights`. They are typical values: take the nameplate if you can. Any value
+  can be given on top of a preset. Without one, a load needs `name`, `continuous_watts` and `category`: audio_source, dac_dsp,
+  power_amp, `subwoofer`, `workshop_motor`, `workshop_heater`, `appliance` or `lighting`. Also optional: `quantity`,
+  `peak_watts`, `inrush_multiplier`, power_factor, `continuous_duty` and `gfci_sensitive`.
+* **What fails a circuit.** More than the breaker rating in total, more than 80 % of it from loads that run for hours, a start above
+  5 times the rating, wire that is too thin for the breaker, or a voltage drop above 10 %. Smaller excesses, a GFCI shared with a
+  motor, heater or refrigerator, and a circuit without a GFCI are warnings.
+* **Switching order.** On: workshop loads, then network and streamer, DAC and DSP, and amplifiers and powered subwoofers last. Off is
+  the exact reverse, so no thump reaches the tweeters. `wait_after_s` is the pause after each step. Nothing is switched for you.
+* **Proposed fixes.** A cheater plug, a 3-to-2 adapter, a lifted or cut ground and a bypassed GFCI are `rejected`: `safe` is false and
+  `critical_violations` says why. A signal-only pin-1 lift on balanced gear and an isolation transformer are not. The screening
+  knows English phrases only and refuses when in doubt, even "never use a cheater plug". `not_flagged` is not a proof of safety.
+* **Only a plan.** Every result has `applied` and `live_sound_changed` false, and says that no playback started.
+* **An unsafe circuit or fix is a result.** `ok` is true and `safe` is false if the verdict is `fail`. `safe` is true for `warn`, so
+  read the `warnings` too. The scores only put the causes in order; they are not probabilities.
+* **The audit is a result.** It never refuses the contents of a plan. Pass the whole result of one of the other two tools, or the
+  `budget` or `diagnosis` in it, optionally with `claimed_status`. Inputs alone fail, because results that are left out are a
+  violation, as are changed ones, a wrong verdict, `applied` or `live_sound_changed` that is not false anywhere, and a ground lift
+  or GFCI bypass in any text.
+* **Refusals.** For the other two tools, a value out of range or of the wrong type, true or false instead of a number, a missing
+  required value, and a preset together with `voltage_v` or `breaker_amps` are refused with `invalid_argument`. For an unknown field
+  inside a load or a proposed fix, `reason` is `unknown_field`.
+* **Not an inspection.** The figures are estimates. Leave fixed wiring to an electrician and follow the local code.
+
+The Garage Audio MCP server and the on-platform agent do not have these tools.
 
 #### Acoustic measurement history, comparison and drift
 

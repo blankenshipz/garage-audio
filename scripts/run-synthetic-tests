@@ -52,6 +52,7 @@ TESTS = (
     'treatment_planner.py',
     'enclosure_advisor.py',
     'dsp_linter.py',
+    'power_grounding_advisor.py',
     'measurement_qa.py',
     'limiter_advisor.py',
     'placement_advisor.py',
