@@ -63,6 +63,7 @@ TESTS = (
     'noise_floor_advisor.py',
     'phase_advisor.py',
     'profile_diff_advisor.py',
+    'bom_advisor.py',
     'room_diagnostics.py',
     'audio_device_identity.py',
     'audio_device_policy.py',
