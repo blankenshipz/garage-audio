@@ -57,6 +57,8 @@ How to read the classes:
 | [room-acoustics.md](room-acoustics.md) | Room modes, boundary nulls (SBIR) and placement: predictions from the room size, and what the peaks and dips of a measurement probably are |
 | [placement-advisor.md](placement-advisor.md) | Placement advisor: a score for a placement of two speakers and the seat, a search for better ones, and an audit of a plan |
 | [coverage-advisor.md](coverage-advisor.md) | Coverage advisor: where aimed speakers can be heard clearly, treble lost off the axis, dead spots, how to turn, tilt, move or delay a speaker, and an audit of a plan |
+| [phase-advisor.md](phase-advisor.md) | Phase advisor: whether two channels add up or cancel, polarity, group delay and excess delay through a crossover, and an audit of a plan. Python only |
+| [imaging-advisor.md](imaging-advisor.md) | Imaging advisor: early reflections and comb filtering at the seat, how alike the two channels are, and whether a stereo report can be trusted. Python only |
 | [acoustic-history.md](acoustic-history.md) | Acoustic history: keeping measurements, comparing two of them, and reporting drift from a reference |
 | [room-decay.md](room-decay.md) | Room decay (RT60, EDT), clarity and echoes: targets per room type, treatment advice with estimated effect, and before/after comparison |
 | [treatment-planner.md](treatment-planner.md) | Treatment planner: how much acoustic panels absorb, the size of a bass trap, the RT60 before and after, and an audit of a plan for exits, vents, heat and fire |

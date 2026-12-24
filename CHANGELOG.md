@@ -28,6 +28,34 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Fixed: safety of the DSP linter, limiter advisor and measurement QA
+
+Seven findings of a safety review of the DSP linter, the limiter advisor and the measurement QA. Plans that passed before can now
+fail or get a warning (PR #114).
+
+- **DSP linter:** the response below the tweeter high-pass is checked, so a later boost that undoes the high-pass fails. In bi-amp
+  guess mode, an output with only a high low-pass is no longer taken for a woofer. Very large repeated configurations are refused
+  quickly.
+- **Limiter:** the ceiling stays at least about 3 dB below the thermal limit, whatever safety margin the plan states, because a
+  signal driven far above a clamping limiter becomes a square wave. A ceiling inside the stated margin now fails. The dashboard
+  panel follows the same rules.
+- **Measurement QA:** the spread of repeated sweeps is checked for any number of sweeps, non-finite rows at the top of a calibration
+  file are not taken for headers, unknown keys give a warning, and a session needs signal-to-noise evidence before it is ready for
+  PEQ. The dashboard panel follows the same rules.
+- Tested with synthetic data only.
+
+### Added: phase, polarity and group-delay advisor
+
+- `garage_audio/phase_advisor.py` checks whether two channels that play the same sound add up or cancel, how much a crossover or
+  filter chain delays some frequencies more than others, and audits a finished plan ([phase advisor](docs/phase-advisor.md)).
+- Python only, with no command. Read-only: every result is marked `applied: false`. Tested with synthetic data only (PR #113).
+
+### Added: stereo imaging and early-reflection advisor
+
+- `garage_audio/imaging_advisor.py` finds the early reflections that colour the sound at the seat and where to treat them, compares
+  the two channels at the seat, and checks whether a stereo report can be trusted ([imaging advisor](docs/imaging-advisor.md)).
+- Python only, with no command. Read-only. Tested with synthetic data only (PR #111).
+
 ### Added: hardware wiring guide and end-to-end DSP workflow guide
 
 - [Hardware wiring and pre-power-on safety](docs/guides/hardware-wiring-and-safety.md) goes from the parts to a first quiet test
