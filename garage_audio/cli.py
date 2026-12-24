@@ -12,8 +12,8 @@ Exit status: 0 on success, 1 when `doctor` finds a failed check, `init` refuses 
 file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds something it could
 not redact, `status-page` cannot listen on its address, `tune` refuses a step, `bundle` refuses
 a bundle, a file or a state directory, `routing` refuses a rule, a value or a file, `target`
-cannot use a file or the state directory or `room-modes` or `decay` cannot read an input
-file, 2 on a usage error or an invalid value, 130 when interrupted.
+cannot use a file or the state directory, `room-modes`, `decay` or `multisub` cannot read an input
+file or `multisub audit` finds an unsafe plan, 2 on a usage error or an invalid value, 130 when interrupted.
 """
 import argparse
 import importlib.metadata  # noqa: F401 - callers patch it through this module
@@ -304,6 +304,22 @@ def run_decay(args, host):
         return 1 if payload['code'] in decay.RUNTIME_CODES else 2
     print(json.dumps(report, indent=2) if args.json else decay.format_report(action, report))
     return 0
+
+
+def run_multisub(args, host):
+    from . import multisub_optimizer as multisub
+    action = args.multisub_command
+    try:
+        report = multisub.run_action(action, args)
+    except multisub.MultisubError as error:
+        payload = multisub.error_payload(error)
+        if args.json:
+            print(json.dumps({'ok': False, 'error': payload}, indent=2))
+        else:
+            print(f"garage-audio multisub {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
+        return 1 if payload['code'] in multisub.RUNTIME_CODES else 2
+    print(json.dumps(report, indent=2) if args.json else multisub.format_report(action, report))
+    return 0 if report['ok'] else 1
 
 
 class RefuseToken(argparse.Action):
@@ -668,6 +684,47 @@ def add_decay(commands):
         action.set_defaults(run=run_decay)
 
 
+def add_multisub(commands):
+    command = commands.add_parser(
+        'multisub', help='align 2 to 4 subwoofers for even bass at every seat', allow_abbrev=False,
+        description='Work out delay, polarity and cut-only trim for 2 to 4 subwoofers so that the bass from 20 to 120 '
+                    'Hz is alike at 1 to 6 seats, simulate a plan, or audit one. Read-only: writes nothing, plays '
+                    'nothing, applies nothing. Nothing is ever boosted, and a ported sub always gets a subsonic '
+                    'high-pass.',
+        epilog='Exit status: 0 on success, 1 if `audit` finds a safety violation or an input file cannot be read or is '
+               'not JSON, 2 on a usage error or a refused value.')
+    actions = command.add_subparsers(dest='multisub_command', required=True, metavar='ACTION')
+    tuning = 'port tuning of the subs: one value for all, or one per sub such as 35,none; a ported sub needs this'
+    for name, text in (('optimize', 'find the alignment and show it as a plan'),
+                       ('simulate', 'how even the bass is at the seats, with a plan or without one'),
+                       ('audit', 'check a plan against the safety limits')):
+        action = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False)
+        if name == 'audit':
+            action.add_argument('--file', metavar='PATH', required=True,
+                                help='JSON file with the plan, also as printed by `multisub optimize --json`')
+        else:
+            action.add_argument('--file', metavar='PATH',
+                                help='JSON file with freqs_hz and complex responses per sub and seat, or with '
+                                     'dimensions_m, subs_m and seats_m of a room; at most 32 MiB')
+            action.add_argument('--preset', choices=('garage_dual_corners', 'living_room_opposing',
+                                                     'theater_quad_midpoints'),
+                                help='calculate a room with this placement instead of using a file')
+            action.add_argument('--room', metavar='LxWxH',
+                                help='room size in metres, such as 6x5.4x2.6; the placement is scaled to it (default '
+                                     'placement: garage_dual_corners)')
+        if name == 'simulate':
+            action.add_argument('--plan', metavar='PATH',
+                                help='JSON file with the plan or a list of sub settings (default: nothing aligned). '
+                                     'A plan for a calculated room needs no other input')
+        else:
+            action.add_argument('--ported-tuning-hz', metavar='HZ', help=tuning)
+        if name == 'optimize':
+            action.add_argument('--max-peq', metavar='COUNT', type=int, default=0,
+                                help='allow up to this many EQ cuts for all subs, 0 to 6 (default: %(default)s)')
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal')
+        action.set_defaults(run=run_multisub)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -728,6 +785,7 @@ def build_parser():
     add_target(commands)
     add_room_modes(commands)
     add_decay(commands)
+    add_multisub(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')
