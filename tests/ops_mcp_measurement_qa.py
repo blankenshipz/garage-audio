@@ -334,14 +334,24 @@ class Session(Case):
             with self.subTest(verdict=verdict):
                 self.assertEqual(self.session(verdict, sweeps), qa.audit_measurement_session(sweeps))
 
+    def test_without_a_noise_figure_it_is_not_ready(self):
+        result = self.call(SESSION, sweeps=[{'playback_level_dbfs': -12, 'peak_input_dbfs': -10}] * 2)
+        self.assertEqual((result['safe'], result['report']['verdict'], result['report']['ready_for_peq']),
+                         (True, 'warn', False))
+        self.assertIn('No sweep has a signal-to-noise ratio', result['report']['warnings'][0])
+
+    def test_a_misspelled_field_is_reported(self):
+        report = self.session('warn', [sweep(), {**sweep(), 'thd': 40}])
+        self.assertIn("'thd'", report['warnings'][0])
+
     def test_outlier(self):
         report = self.session('fail', [sweep(), sweep(), sweep(4, label='moved'), sweep(), sweep()])
         self.assertEqual(report['outlier_sweeps'], [
             {'index': 2, 'label': 'moved', 'band': 'sub_bass', 'deviation_db': 4.0, 'status': 'fail'}])
-        self.assertEqual({entry['status'] for entry in report['repeatability'].values()}, {'warn'})
+        self.assertEqual({entry['status'] for entry in report['repeatability'].values()}, {'fail'})
 
     def test_standard_deviation(self):
-        for delta, status in ((1.5, 'pass'), (1.6, 'warn'), (3.0, 'warn'), (3.1, 'fail')):
+        for delta, status in ((.75, 'pass'), (.8, 'warn'), (1.5, 'warn'), (1.6, 'fail')):  # they are 2 d apart
             with self.subTest(delta=delta):  # the sample standard deviation of -d, 0 and d is d
                 report = self.session(status, [sweep(-delta), sweep(), sweep(delta)])
                 self.assertEqual({(entry['std_dev_db'], entry['status']) for entry in report['repeatability'].values()},

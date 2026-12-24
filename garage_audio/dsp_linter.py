@@ -14,6 +14,7 @@ limiter catches those), and coefficients in files. What cannot be evaluated is n
 
 Read-only: nothing here plays sound, writes a file or applies a setting.
 """
+import bisect
 import cmath
 import json
 import math
@@ -45,6 +46,10 @@ FLOOR_DB, CEILING_DB = -300.0, 3000.0       # for a gain of zero, and for one to
 DIFF_FLOOR_DB = -120.0                      # below this a change of the level is not counted
 GAIN_TOLERANCE_DB = 0.01
 SUBSONIC_SHARE = 0.65                       # of the port tuning
+# A protected output has to fall below its floor at least like a first-order high-pass there, the weakest one that is
+# accepted, within this tolerance: a low-pass or a cut just above the floor also lowers what the fall is measured from.
+PROTECTION_TOLERANCE_DB = 4.0
+CROSSOVER_OVERLAP = math.sqrt(2)            # how far above the high-pass of a tweeter the low-pass of its woofer can be
 TOLERANCE = 1e-9
 BUTTERWORTH_Q = math.sqrt(0.5)
 
@@ -686,10 +691,15 @@ class _Model:
             channel.clip_db, channel.late = item.clip_db, []
             channel.ceiling_db = item.clip_db if channel.ceiling_db is None else min(item.clip_db, channel.ceiling_db)
             return
-        added = (item.name,) if item.shaped else ()
+        # Before the names are copied: a filter that is repeated thousands of times would take seconds.
+        if item.shaped and any(len(names) >= MAX_PATH_NAMES for _, _, names in channel.paths):
+            raise _Bad('The pipeline has too many filters on one way to an output')
         paths = {}
         for (source, samples, names), factor in channel.paths.items():
-            key = source, samples + item.samples, tuple(sorted(names + added)) if added else names
+            if item.shaped:                 # the names stay sorted
+                at = bisect.bisect_right(names, item.name)
+                names = (*names[:at], item.name, *names[at:])
+            key = source, samples + item.samples, names
             paths[key] = paths.get(key, 0.0) + _bounded(factor * item.scale)
         channel.paths = paths
         channel.delay_s += item.delay_s
@@ -968,6 +978,28 @@ def _check_limiter(model, findings):
     findings.add('limiter', found, 'Every routed output has a limiter at 0 dBFS or below.')
 
 
+def _undone(model, channel, floor):
+    """(Hz, dB relative to the highest level above the floor) where an output is too loud below the floor of its
+    high-pass, or None. The corner of a filter says nothing about a boost elsewhere in the chain that takes it back."""
+    levels = [(point, _db(value)) for point, value in zip(model.grid, model.levels(channel, model.grid)[1])]
+    top = max((level for point, level in levels if point >= floor), default=FLOOR_DB)
+    found = []
+    for point, level in levels:
+        if point < floor:
+            fall = 10 * math.log10(1 + (floor / max(point, SWEEP_LOW_HZ)) ** 2)
+            if level > max(top - fall + PROTECTION_TOLERANCE_DB, DIFF_FLOOR_DB):
+                found.append((point, level - top))
+    return max(found, key=lambda item: item[1], default=None)
+
+
+def _undone_text(found, floor):
+    return (f'its high-pass is undone by the rest of the chain: at {found[0]:.4g} Hz the level is {found[1]:+.2f} dB '
+            f'relative to the highest one above {floor:.4g} Hz')
+
+
+_UNDONE_ADVICE = 'Remove the low shelf, Linkwitz transform or other boost below the high-pass.'
+
+
 def _check_tweeters(model, options, findings):
     """The indexes of the tweeter outputs."""
     floor, wanted = options['tweeter_hpf_floor_hz'], options['tweeter_channels']
@@ -979,9 +1011,20 @@ def _check_tweeters(model, options, findings):
         tweeters, missing = _select(model, wanted)
         _missing(found, missing)
     else:
+        declared = _select(model, options['ported_sub_channels'] or ())[0]
         # Every output that is not low-passed could be a tweeter.
         tweeters = [index for index, channel in model.outputs.items() if channel.lowpass_hz is None
                     or channel.highpass_hz is not None and channel.highpass_hz >= floor - TOLERANCE]
+        # Only a low-pass at the crossover to a tweeter, or below the floor, shows a woofer: a tweeter can have one too.
+        crossover = max((model.outputs[index].highpass_hz or 0.0 for index in tweeters), default=0.0)
+        highest = max(floor, crossover * CROSSOVER_OVERLAP) + TOLERANCE
+        for index, channel in model.outputs.items():
+            if index not in tweeters and index not in declared and channel.lowpass_hz > highest:
+                state = ('no high-pass' if channel.highpass_hz is None
+                         else f'a high-pass at only {channel.highpass_hz:g} Hz')
+                found.append(('fail', index, f'Output {index} has {state} and a low-pass at {channel.lowpass_hz:g} Hz, '
+                              'which is no crossover to a tweeter, so it could feed one without protection.',
+                              'State which outputs feed a tweeter.'))
         if tweeters:
             found.append(('warn', 'guess', 'Outputs {} were taken for the tweeters, because of their filters.'.format(
                 ', '.join(map(str, tweeters))), 'State which outputs feed a tweeter.'))
@@ -995,6 +1038,9 @@ def _check_tweeters(model, options, findings):
             found.append(('fail', index, f'Output {index} feeds a tweeter and has {state}; at least {floor:g} Hz '
                           'is needed.',
                           'Give every tweeter a high-pass at or above the floor, after the last mixer.'))
+        elif undone := _undone(model, model.outputs[index], floor):
+            found.append(('fail', index, f'Output {index} feeds a tweeter, and {_undone_text(undone, floor)}.',
+                          _UNDONE_ADVICE))
     findings.add('tweeter_highpass', found, f'Every tweeter has a high-pass at {floor:g} Hz or above.')
     return tweeters
 
@@ -1021,6 +1067,9 @@ def _check_subs(model, options, findings):
                 found.append(('fail', index, f'Output {index} feeds a ported subwoofer and has {state}; at least '
                               f'{floor:.4g} Hz is needed for a port tuned to {tuning:g} Hz.',
                               'Give it a subsonic high-pass: below its tuning a ported driver is not held back.'))
+            elif undone := _undone(model, model.outputs[index], floor):
+                found.append(('fail', index, f'Output {index} feeds a ported subwoofer, and '
+                              f'{_undone_text(undone, floor)}.', _UNDONE_ADVICE))
     findings.add('subsonic_highpass', found, 'Every ported subwoofer has a subsonic high-pass.')
     return subs
 
@@ -1092,8 +1141,10 @@ def lint_dsp_config(config, *, sample_rate_hz=DEFAULT_SAMPLE_RATE_HZ, speaker_mo
     configuration without it: ``sample_rate_source`` says which was used.
 
     Channels are the indexes of CamillaDSP, from 0, or labels of the last mixer. With ``speaker_mode`` biamp and without
-    ``tweeter_channels``, every output without a low-pass is taken for a tweeter, with a warning. A high-pass counts
-    only if everything that reaches the output passed one. ``limiter_ceiling_db`` includes what follows the limiter.
+    ``tweeter_channels``, every output without a low-pass is taken for a tweeter, with a warning. One with only a
+    low-pass fails, unless that is below the floor or near the high-pass of a tweeter. A high-pass counts only if
+    everything that reaches the output passed one, and if the level below the floor really falls.
+    ``limiter_ceiling_db`` includes what follows the limiter.
     """
     options = _options(sample_rate_hz, speaker_mode, tweeter_channels, tweeter_hpf_floor_hz, ported_sub_channels,
                        port_tuning_hz, max_gain_db)
