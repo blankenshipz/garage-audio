@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "id": "focusrite-scarlett-4i4",
+  "name": "Focusrite Scarlett 4i4",
+  "status": "community",
+  "match": {"pcm": 0},
+  "playback": {"channels": 4, "format": "S32_LE", "rate": 48000},
+  "outputs": [1, 2],
+  "sub_outputs": [1, 2, 3],
+  "capture_optional": true,
+  "notes": "Blueprint, not an installed profile. Not tested by the maintainers. The channel count, format, rate and output wiring are placeholders, not verified values: confirm them with scripts/bootstrap-container-audio.py --inspect. The USB ids and the ALSA card name were not verified in this repository, so match leaves them out. The built-in focusrite-scarlett-2i2 profile can match this model by its card name; choose generic-usb-multichannel explicitly."
+}
