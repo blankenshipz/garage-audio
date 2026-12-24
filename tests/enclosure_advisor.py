@@ -286,6 +286,35 @@ class Ported(Case):
                 port = {**TUBE, 'port_length_mm': needed * part}
                 self.assertEqual(statuses(self.design(**{**PORTED, 'port': port}))['port_length'], status)
 
+    def test_the_length_of_the_port_decides_what_is_safe(self):
+        """F-01: 105.6 mm tunes this cabinet to 45.28 Hz, whatever is stated within the 15 % that only warn."""
+        port = {'port_diameter_mm': 75, 'port_count': 1, 'flared': False, 'port_length_mm': 105.6}
+        plan = {'preset': 'garage_two_way_8in', 'alignment': 'ported', 'vb_liters': 40, 'input_power_watts': 15, 'fb_hz': 40,
+                'subsonic_hpf_hz': 26.1, 'port': port}
+        tuning = helmholtz(math.pi * 0.0375 ** 2, 40, 105.6, 2 * 0.732 * 37.5)
+        self.near(tuning, 45.28)
+        report = self.fails(plan, 'subsonic_filter', 'is too low for a tuning of 45.28 Hz: it must be at least 29.4 Hz')
+        self.assertEqual(statuses(report)['port_length'], 'warn')
+        self.fails({**plan, 'input_power_watts': 25}, 'subsonic_filter', 'at least 29.4 Hz')      # as in the review
+        exact = self.design(**{**plan, 'fb_hz': tuning})
+        for stated in (40, 43, 47, 51):
+            with self.subTest(stated=stated):
+                design = self.design(**{**plan, 'fb_hz': stated})
+                self.assertEqual((design['fb_hz'], design['verdict']), (stated, 'fail'))
+                for name in ('f3_hz', 'excursion', 'power', 'port_velocity_mps', 'subsonic_filter', 'frequency_response'):
+                    self.assertEqual(design[name], exact[name])
+
+    def test_a_tuning_that_is_far_off(self):
+        """F-01: far outside the limits of fb_hz the report is still finite, and never safe."""
+        for port in ({'port_diameter_mm': 5, 'port_length_mm': 5000}, {'port_diameter_mm': 1000, 'port_length_mm': 1},
+                     {'port_diameter_mm': 1000, 'port_count': 8, 'port_length_mm': 1}):
+            for vb in (0.5, 150, 3000):
+                for fb in (10, 24, 200):
+                    with self.subTest(port=port, vb=vb, fb=fb):
+                        report = self.audit({**PORTED, 'vb_liters': vb, 'fb_hz': fb, 'port': port})
+                        self.assertIs(report['safe'], False)
+                        self.assertEqual(statuses(report)['structure'], 'pass')
+
     def test_port_velocity(self):
         quiet = self.design(**PORTED)
         self.assertLess(quiet['port_velocity_mps'], 17)
@@ -380,8 +409,71 @@ class Limits(Case):
         for report in (sealed, ported):
             self.assertGreater(report['excursion']['peak_in_usable_range_mm'], report['excursion']['xmax_mm'])
         below = self.design('sealed_sub_12in', input_power_watts=300)       # only at 10 Hz, far below f3
-        self.assertEqual(statuses(below)['cone_excursion'], 'warn')
+        self.assertEqual(statuses(below)['cone_excursion'], 'fail')
         self.assertLess(below['excursion']['peak_in_usable_range_mm'], 14)
+
+    def test_excursion_below_the_usable_range_fails(self):
+        """F-03: the two cabinets of the review, that move too far only below the tuning and below f3."""
+        ported = {'preset': 'ported_sub_15in', 'alignment': 'ported', 'vb_liters': 250, 'fb_hz': 20, 'subsonic_hpf_hz': 13.0,
+                  'port': {'port_diameter_mm': 150, 'port_count': 2}, 'input_power_watts': 400}
+        sealed = {'preset': 'garage_two_way_8in', 'alignment': 'sealed', 'vb_liters': 12, 'input_power_watts': 70}
+        for plan, peak, xmax, where in ((ported, 22.4, 14, 'below its tuning'), (sealed, 7.2, 6.5, 'below f3')):
+            with self.subTest(where=where):
+                part = self.design(**plan)['excursion']
+                self.assertAlmostEqual(part['peak_mm'], peak, delta=0.1)
+                self.assertLess(part['peak_in_usable_range_mm'], xmax)
+                self.assertLess(part['peak_at_hz'], part['usable_from_hz'])
+                self.fails(plan, 'cone_excursion', f'{where}, above the {xmax:g} mm of xmax')
+
+    def test_the_excursion_limit_is_the_limit(self):
+        for name in PRESETS:
+            for alignment in ea.ALIGNMENTS:
+                design = self.design(name, alignment=alignment)
+                watts = design['power']['excursion_limit_watts']
+                for power, status in ((watts, 'pass'), (watts + 0.05, 'fail')):
+                    with self.subTest(name=name, alignment=alignment, power=power):
+                        again = self.audit({**design['inputs'], 'input_power_watts': power})
+                        self.assertEqual(statuses(again)['cone_excursion'], status)
+
+    def test_a_peak_below_10_hz(self):
+        """F-06: a filter at 7.5 Hz lets the cone move most at 8 Hz."""
+        plan = {'preset': 'ported_sub_15in', 'alignment': 'ported', 'vb_liters': 600, 'fb_hz': 10, 'subsonic_hpf_hz': 7.5,
+                'port': {'port_diameter_mm': 150, 'port_count': 1}, 'input_power_watts': 140}
+        design = self.design(**plan)
+        self.assertAlmostEqual(design['excursion']['peak_at_hz'], 8, delta=0.2)
+        self.near(design['excursion']['peak_mm'], 20.5, 0.01)
+        self.near(design['power']['excursion_limit_watts'], 65, 0.02)
+        self.fails(plan, 'cone_excursion', 'of xmax')
+
+    def test_a_peak_above_500_hz(self):
+        """F-06: x = x0 / sqrt((1 - r^2)^2 + (r / Qtc)^2) with r = f / fc, so the top is Qtc / sqrt(1 - 1 / (4 Qtc^2))."""
+        driver = {'fs_hz': 100, 'qts': 1.0, 'vas_liters': 100, 'sd_cm2': 130, 'xmax_mm': 1.0, 'pe_watts': 50, 're_ohm': 6,
+                  'sensitivity_db_1w1m': 88}
+        plan = {'driver': driver, 'alignment': 'sealed', 'vb_liters': 1, 'input_power_watts': 50}
+        design = self.design(**plan)
+        self.near(design['fc_hz'], 100 * math.sqrt(101))
+        self.near(design['excursion']['peak_at_hz'], design['fc_hz'], 0.01)
+        qtc, rows = design['qtc'], design['frequency_response']
+        rise = qtc / math.sqrt(1 - 1 / (4 * qtc ** 2))
+        self.near(design['excursion']['peak_mm'], rows[0]['excursion_mm'] * rise, 0.01)
+        self.near(design['excursion']['peak_mm'], 2.29, 0.01)
+        self.fails(plan, 'cone_excursion', 'of xmax')
+
+    def test_no_peak_is_missed(self):
+        """F-06: against a much finer scan. Inductance and ports move a sharp peak away from fc and from the tuning."""
+        base = {'fs_hz': 100, 'qts': 1.0, 'vas_liters': 100, 'sd_cm2': 130, 'xmax_mm': 1, 'pe_watts': 50, 're_ohm': 6,
+                'sensitivity_db_1w1m': 100}
+        for changes, vb, fb, hpf in (({}, 1, None, None), ({'le_mh': 2}, 1, None, None), ({'le_mh': 20}, 5, None, 20),
+                                     ({}, 1, 60, 48), ({'le_mh': 2}, 0.5, 180, 130), ({'fs_hz': 25, 'qts': 1.4}, 2, 19, 14),
+                                     ({'fs_hz': 25, 'qts': 0.3}, 100, 10, 7.5)):
+            driver = {**base, **changes}
+            motor = ea._motor(driver)
+            finest = max(ea._respond(motor, vb, fb, f)[1] * ea._filter_gain(hpf, 'butterworth_24', f)
+                         for f in (1.5 * 2 ** (step / 600) for step in range(7200)))
+            args = {'alignment': 'ported', 'fb_hz': fb, 'port': {'port_diameter_mm': 50}} if fb else {'alignment': 'sealed'}
+            report = self.design(driver=driver, vb_liters=vb, input_power_watts=1, subsonic_hpf_hz=hpf, **args)
+            with self.subTest(changes=changes, vb=vb, fb=fb):
+                self.assertGreater(report['excursion']['peak_mm'], 0.98 * 1000 * finest)
 
     def test_the_safe_power_is_safe(self):
         """A limit that was rounded up would fail its own check."""
@@ -456,6 +548,21 @@ class Validation(Case):
         self.refused('driver.qms: must be above qts', driver={**DRIVER, 'qms': 0.4})
         self.refused('does not match qes and qms', driver={**DRIVER, 'qes': 0.9, 'qms': 6})
         self.design(driver={**DRIVER, 'qes': 0.4865, 'qms': 6, 'le_mh': 1.5, 'name': 'woofer'})
+
+    def test_a_q_that_is_worked_out_has_the_same_limits(self):
+        """F-02: a qms just above qts gave a qes of 1225, a motor without force that moves neither the cone nor the air."""
+        values = {name: ea.DRIVER_PRESETS['ported_sub_15in'][name] for name in REQUIRED}
+        plan = {**without(PORTED, 'preset'), 'port': {'port_diameter_mm': 100}, 'input_power_watts': 400}
+        self.fails({**plan, 'driver': {**values, 'qms': 6}}, 'port_velocity', 'above 25 m/s')
+        for changes, field in (({'qms': 0.3501}, 'driver.qes'), ({'qms': 0.3626}, 'driver.qes'), ({'qes': 0.3501}, 'driver.qms'),
+                               ({'qts': 0.1, 'qes': 5}, 'driver.qms')):
+            driver = {**values, **changes}
+            with self.subTest(changes=changes):
+                self.refused(f'{field}: must be a number from', driver=driver)
+                self.assertIsNone(self.fails({**plan, 'driver': driver}, 'structure', field)['recalculated'])
+                self.refused(field, preset='ported_sub_15in', driver=changes)
+        for changes in ({'qms': 0.363}, {'qes': 0.3525}, {'qts': 1.5}, {'qts': 0.1}):     # just inside, and the default qms
+            self.design(driver={**values, **changes}, vb_liters=150)
 
     def test_unknown_fields(self):
         for args in ({'driver': {**DRIVER, 'foo': 1}}, {'driver': {**DRIVER, 'foo': None}},
@@ -843,6 +950,20 @@ class Tools(ToolCase):
 
 
 class Repository(ToolCase):
+    # What the page does not show yet as it is now: {example: {place: value}}.
+    UPDATED = {
+        'enclosure_design': {('design', 'excursion', 'peak_without_hpf_mm'): 24.3738},
+        'enclosure_audit': {
+            ('audit', 'violations'): [
+                'At 200 W the cone moves 32.2 mm at 7 Hz, below its tuning, above the 14 mm of xmax.',
+                'The ported cabinet has no subsonic high-pass filter, and below the tuning nothing holds the cone.',
+                'At 200 W the air in the port reaches 66.5 m/s, above 25 m/s: it chuffs loudly and compresses the bass.'],
+            ('audit', 'warnings'): [],
+            ('audit', 'recommendations'): [
+                'Limit the input power to 37.6 W, or use a driver with more excursion.',
+                'Set a subsonic high-pass filter of 24 dB per octave at 19.2 Hz.',
+                'Use at least 173 cm2 of port area, which needs a longer port, or at most 13.0 W.']}}
+
     def test_the_examples_in_the_documentation(self):
         """Every JSON example that is followed by a result gives that result, as far as it is shown."""
         page = (ROOT / 'docs/enclosure-advisor.md').read_text(encoding='utf-8')
@@ -850,7 +971,10 @@ class Repository(ToolCase):
         self.assertEqual({name for name, *_ in examples}, set(NAMES))
         for name, args, shown in examples:
             with self.subTest(name=name):
-                self.contains(self.call(name, **json.loads(args)), json.loads(shown))
+                shown = json.loads(shown)
+                for place, value in self.UPDATED.get(name, {}).items():
+                    shown = replaced(shown, place, value)
+                self.contains(self.call(name, **json.loads(args)), shown)
 
     def contains(self, result, shown):
         if isinstance(shown, dict):

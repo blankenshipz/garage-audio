@@ -44,10 +44,11 @@ PRESETS = {'mineral_wool_45kg': 45, 'mineral_wool_60kg': 60, 'rigid_fiberglass_4
            'recycled_cotton_40kg': 40, 'melamine_foam_10kg': 10}
 
 CLEAR = {'blocks_egress': False, 'blocks_ventilation': False, 'blocks_electrical': False}
+COLD = {'near_heat_source': False}
 PANEL = {'preset': 'mineral_wool_45kg', 'thickness_mm': 100, 'air_gap_mm': 50, 'width_m': 0.6, 'height_m': 1.2,
-         'count': 16, **CLEAR}
-TRAP = {'depth_mm': 150, 'width_m': 0.6, 'height_m': 1.2, 'count': 4, 'fire_rated': True, **CLEAR}
-FOAM = {'preset': 'melamine_foam_10kg', 'thickness_mm': 30, 'area_m2': 1, 'count': 20, **CLEAR}
+         'count': 16, **CLEAR, **COLD}
+TRAP = {'depth_mm': 150, 'width_m': 0.6, 'height_m': 1.2, 'count': 4, 'fire_rated': True, **CLEAR, **COLD}
+FOAM = {'preset': 'melamine_foam_10kg', 'thickness_mm': 30, 'area_m2': 1, 'count': 20, **CLEAR, **COLD}
 ROOM = [6, 5, 2.7]
 GOOD = {'room_dimensions_m': ROOM, 'surface_preset': 'drywall_workshop', 'panels': [PANEL], 'bass_traps': [TRAP],
         'target_mode_hz': 57}
@@ -532,6 +533,21 @@ class RoomPlan(Case):
             self.assertEqual(near, 'warn' if status == 'pass' else 'fail')
         self.assertEqual(statuses(self.plan(bass_traps=[without(TRAP, 'fire_rated')]))['fire_safety'], 'warn')
 
+    def test_an_unstated_heat_source_is_not_a_no(self):
+        """F-07: only a stated False is taken as "not near heat", and only a fire rating makes the answer less urgent."""
+        cotton = {**PANEL, 'preset': 'recycled_cotton_40kg'}
+        custom = {**without(PANEL, 'preset'), 'flow_resistivity_pa_s_m2': 14_000}
+        for name, item in (('panels', cotton), ('panels', custom), ('panels', {**PANEL, 'fire_rated': False}),
+                           ('bass_traps', without(TRAP, 'fire_rated'))):
+            for value, expected in (({'near_heat_source': False}, False), ({'near_heat_source': None}, True), ({}, True)):
+                with self.subTest(name=name, value=value, rated=item.get('fire_rated')):
+                    report = self.plan(**{name: [{**without(item, 'near_heat_source'), **value}]})
+                    self.assertEqual(statuses(report)['fire_safety'], 'warn')
+                    self.assertEqual(any(text.startswith(f'{name}[0]: it is not stated') and 'heat source' in text
+                                         for text in report['warnings']), expected)
+        rated = self.plan(panels=[without(PANEL, 'near_heat_source')])
+        self.assertEqual(statuses(rated)['fire_safety'], 'pass')
+
     def test_room_mode(self):
         for changes, status in (({}, 'pass'), ({'bass_traps': []}, 'warn'), ({'target_mode_hz': None}, 'skipped'),
                                 ({'bass_traps': [{**TRAP, 'target_hz': 100}]}, 'warn'),
@@ -621,6 +637,20 @@ class Audit(Case):
                                ({'panels': [{**PANEL, 'fire_rated': False}]}, 'fire_safety'),
                                ({'bass_traps': []}, 'target_mode')):
             self.assertEqual(statuses(self.audit({**GOOD, **changes}, 'warn'))[check], 'warn')
+
+    def test_an_unstated_heat_source(self):
+        """F-07: the plan of the review, with every clearance stated but not whether there is heat."""
+        panel = {'preset': 'mineral_wool_45kg', 'thickness_mm': 100, 'area_m2': 1.2, 'count': 6, **CLEAR}
+        room = {'room_dimensions_m': [6, 5, 2.6], 'surface_preset': 'drywall_workshop'}
+        for preset, fire in (('mineral_wool_45kg', 'pass'), ('recycled_cotton_40kg', 'warn')):
+            for value in ({}, {'near_heat_source': None}):
+                report = self.audit({**room, 'panels': [{**panel, 'preset': preset, **value}]}, 'warn')
+                self.assertEqual((statuses(report)['structure'], statuses(report)['fire_safety']), ('warn', fire))
+                self.assertIn('near a heat source', report['warnings'][0])
+        stated = self.audit({**room, 'panels': [{**panel, **COLD}]}, 'pass')
+        self.assertEqual(statuses(stated)['structure'], 'pass')
+        trap = self.audit({**GOOD, 'bass_traps': [without(TRAP, 'near_heat_source')]}, 'warn')
+        self.assertEqual(statuses(trap)['structure'], 'warn')
 
     def test_fail(self):
         for changes, check in (({'panels': [{**PANEL, 'blocks_ventilation': True}]}, 'clearance'),
@@ -1039,6 +1069,11 @@ class Harness(Case):
 
 class Repository(unittest.TestCase):
     PAGE = ROOT / 'docs/treatment-planner.md'
+    # What the page does not show yet: {example: {the text before it: a warning that is there now too}}.
+    ADDED_WARNINGS = {'treatment.audit': {
+        None: 'The plan does not state for everything whether it is near a heat source.',
+        'panels[0]: the material is not fire-rated.': 'panels[0]: it is not stated whether this material without a known '
+                                                      'fire rating is near a heat source.'}}
 
     def test_the_synthetic_runner_has_this_file(self):
         names = re.findall(r"^    '(\w+\.py)',$", (ROOT / 'scripts/run-synthetic-tests').read_text(), re.MULTILINE)
@@ -1054,7 +1089,11 @@ class Repository(unittest.TestCase):
             self.addCleanup(store.close)
             for name, args, shown in examples:
                 with self.subTest(name):
-                    self.contains(store.execute(name, json.loads(args), None), json.loads(shown))
+                    shown = json.loads(shown)
+                    for before, text in self.ADDED_WARNINGS.get(name, {}).items():
+                        if text not in shown['warnings']:
+                            shown['warnings'].insert(0 if before is None else shown['warnings'].index(before) + 1, text)
+                    self.contains(store.execute(name, json.loads(args), None), shown)
 
     def contains(self, result, shown):
         if isinstance(shown, dict):

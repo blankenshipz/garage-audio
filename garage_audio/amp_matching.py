@@ -5,8 +5,9 @@ reaches them and how loud they get, and ``calculate_cable_loss`` what the cable 
 does all three for one system, and ``audit_amp_matching_plan`` checks a proposed system and never raises.
 
 Everything is calculated for one amplifier channel with one cable run that carries the whole load. The amplifier is
-never credited with more current than at its lowest rated load, and a load whose minimum impedance is below the
-amplifier's minimum always fails. Whether a cable gets hot is not checked: that needs its ampacity and the local rules.
+never credited with more current than at its lowest rated load, but the speakers have to survive its full voltage there.
+A load whose minimum impedance is below the amplifier's minimum always fails. Whether a cable gets hot is not checked:
+that needs its ampacity and the local rules.
 
 Read-only: nothing here plays sound, reads a device or applies a setting.
 """
@@ -33,7 +34,6 @@ CONDUCTOR_MATERIALS = tuple(CONDUCTOR_RESISTIVITY)
 
 # What is assumed when a data sheet does not say it.
 MIN_IMPEDANCE_RATIO = 0.8                   # the lowest dip that IEC 60268-5 allows below the nominal impedance
-MAX_MIN_IMPEDANCE_RATIO = 1.5               # a minimum above this times the nominal impedance is a mistake
 MAX_IMPEDANCE_RATIO = 4.0                   # the resonance peak
 PEAK_POWER_RATIO = 2.0                      # peak rating over continuous RMS rating
 DEFAULT_DAMPING_FACTOR, DEFAULT_DAMPING_REFERENCE_OHM = 100.0, 8.0
@@ -161,12 +161,11 @@ def _speaker(value, field, rated):
     if nominal is None:
         raise AmpMatchingError(f'{field}.nominal_impedance_ohm: is missing')
     low = numbers.get('min_impedance_ohm', nominal * MIN_IMPEDANCE_RATIO)
-    if low > nominal * MAX_MIN_IMPEDANCE_RATIO:
-        raise AmpMatchingError(f'{field}.min_impedance_ohm: must be at most {MAX_MIN_IMPEDANCE_RATIO:g} times the '
-                               'nominal impedance')
-    high = numbers.get('max_impedance_ohm', max(nominal * MAX_IMPEDANCE_RATIO, low))
-    if high < max(nominal, low):
-        raise AmpMatchingError(f'{field}.max_impedance_ohm: must not be below the nominal or the minimum impedance')
+    if low > nominal:       # it would hide an overload
+        raise AmpMatchingError(f'{field}.min_impedance_ohm: must not be above the nominal impedance')
+    high = numbers.get('max_impedance_ohm', nominal * MAX_IMPEDANCE_RATIO)
+    if high < nominal:
+        raise AmpMatchingError(f'{field}.max_impedance_ohm: must not be below the nominal impedance')
     speaker = {'name': _name(given['name'], f'{field}.name') if 'name' in given else None,
                'count': _whole(given.get('count', 1), f'{field}.count', (1, MAX_SPEAKERS)),
                'nominal_impedance_ohm': nominal, 'min_impedance_ohm': low, 'max_impedance_ohm': high,
@@ -252,6 +251,7 @@ def _other_wiring(minima, amp_minimum):
 
 def _load(speakers, wiring, size, amp_minimum, findings):
     nominal, low, high = (_units(speakers, f'{kind}_impedance_ohm') for kind in ('nominal', 'min', 'max'))
+    low = [min(pair) for pair in zip(low, nominal)]     # never judged by more than the nominal impedance
     effective, minimum = _combined(nominal, size), _combined(low, size)
     severity, found = None, []
     if amp_minimum is not None:
@@ -360,6 +360,13 @@ def _amp_power(ratings, ohm):
     return ratings[highest] * (ratings[lowest] / ratings[highest]) ** part, 'rated'
 
 
+def _most_power(ratings, ohm):
+    """The most watts into a load, for the heat in the speakers. Below the lowest rating ``_amp_power`` is the least that
+    is certain, but an amplifier that holds its voltage there gives more, not less."""
+    lowest = min(ratings)
+    return ratings[lowest] * lowest / ohm if ohm < lowest else _amp_power(ratings, ohm)[0]
+
+
 def _power(amplifier, speakers, size, cable_ohm, room, findings):
     """The power of every speaker and the level at the listener: the ``power`` and ``spl`` parts of a report."""
     impedances, rms, peaks, sensitivities = (_units(speakers, key) for key in (
@@ -368,6 +375,7 @@ def _power(amplifier, speakers, size, cable_ohm, room, findings):
     amp_power, limit = _amp_power(amplifier['ratings'], load + cable_ohm)
     lowest = min(amplifier['ratings'])
     available = amp_power * load / (load + cable_ohm)
+    most = _most_power(amplifier['ratings'], load + cable_ohm) * load / (load + cable_ohm)
     # All speakers follow the same volume control, so the first one at its rating limits the whole system.
     rms_total = min(rating / share for rating, share in zip(rms, shares))
     peak_total = min(rating / share for rating, share in zip(peaks, shares))
@@ -375,12 +383,14 @@ def _power(amplifier, speakers, size, cable_ohm, room, findings):
 
     entries, start, found = [], 0, []
     for index, speaker in enumerate(speakers):
-        power = available * max(shares[start:start + speaker['count']])
+        share = max(shares[start:start + speaker['count']])
         start += speaker['count']
+        sure, power = available * share, most * share
         ratio = power / speaker['rms_power_w']
-        entries.append({'name': speaker['name'], 'count': speaker['count'], 'available_power_w': _tidy(power),
+        entries.append({'name': speaker['name'], 'count': speaker['count'], 'available_power_w': _tidy(sure),
                         'rms_power_w': _tidy(speaker['rms_power_w']), 'peak_power_w': _tidy(speaker['peak_power_w']),
-                        'peak_power_assumed': speaker['peak_power_assumed'], 'power_ratio': _tidy(ratio),
+                        'peak_power_assumed': speaker['peak_power_assumed'],
+                        'power_ratio': _tidy(sure / speaker['rms_power_w']),
                         'sensitivity_db_1w1m': _tidy(speaker['sensitivity_db_1w1m'])})
         label = f'speakers[{index}]'
         over_peak = power > speaker['peak_power_w'] * (1 + TOLERANCE)
@@ -400,8 +410,8 @@ def _power(amplifier, speakers, size, cable_ohm, room, findings):
                       'State a target level to see whether the power is enough, or use a stronger amplifier.'))
     if limit == 'current' and amplifier['min_rated_impedance_ohm'] < lowest:
         found.append(('warn', f'There is no power rating below {lowest:g} ohm, so only the current of that rating is '
-                              'counted.', 'Add the power rating of the amplifier for the lower impedance if it has '
-                                          'one.'))
+                              'counted for the level, but its full voltage for the heat in the speakers.',
+                      'Add the power rating of the amplifier for the lower impedance if it has one.'))
     findings.add('amplifier_power', found, 'The power suits the rating of every speaker.')
 
     offset = room['room_gain_db'] - 20 * math.log10(room['distance_m'])
@@ -471,7 +481,9 @@ def match_amplifier_power(amplifier, speakers, wiring='parallel', speakers_per_s
 
     The amplifier needs ``min_rated_impedance_ohm`` and ``rated_power_8ohm_w``, ``rated_power_4ohm_w`` or both. A
     speaker also needs ``rms_power_w`` and one of ``sensitivity_db_1w1m`` and ``sensitivity_db_2v83_1m``; without
-    ``peak_power_w``, twice the continuous rating is assumed.
+    ``peak_power_w``, twice the continuous rating is assumed. Below the lowest rated impedance, ``available_power_w``
+    and the levels count only the current of that rating, but whether a speaker gets too much is judged by the full
+    voltage, which can give more.
 
     Speakers add up by power: 3 dB for two equal ones. The level falls by 6 dB per doubling of the distance, and only
     ``room_gain_db`` puts something back. ``target_spl_db`` is the average level, and the peaks are higher by the crest
