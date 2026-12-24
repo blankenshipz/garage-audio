@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (118)**
+**Read-only (127)**
 
 | Area | Tools |
 |---|---|
@@ -495,7 +495,7 @@ Do not run it as root.
 | Guided room tuning | `guided_tuning_status` |
 | Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
 | Routing, fleet and audit | `routing_rules_list`, `routing_simulate`, `fleet_targets_list`, `fleet_sync_plan`, `audit_report_generate` |
-| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit`, `limiter_design`, `limiter_simulate`, `limiter_audit`, `amp_match_evaluate`, `amp_match_cable_loss`, `amp_match_audit`, `enclosure_design`, `enclosure_compare`, `enclosure_audit`, `treatment_porous`, `treatment_plan`, `treatment_audit`, `power_circuit_budget`, `ground_loop_diagnose`, `power_plan_audit`, `abx_test_plan`, `abx_test_score`, `abx_test_audit`, `environment_drift_analyze`, `environment_endurance_assess`, `environment_plan_audit`, `noise_floor_assess`, `noise_exposure_plan`, `noise_plan_audit`, `coverage_evaluate`, `coverage_map`, `coverage_plan_audit`, `imaging_mirror_points`, `imaging_comb_filter`, `imaging_plan_audit`, `phase_crossover_align`, `phase_group_delay`, `phase_plan_audit`, `bom_check_compatibility`, `bom_budget_plan`, `bom_audit`, `dsp_lint_check`, `dsp_lint_chain_response`, `dsp_lint_diff`, `abx_level_match` |
+| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit`, `limiter_design`, `limiter_simulate`, `limiter_audit`, `amp_match_evaluate`, `amp_match_cable_loss`, `amp_match_audit`, `enclosure_design`, `enclosure_compare`, `enclosure_audit`, `treatment_porous`, `treatment_plan`, `treatment_audit`, `power_circuit_budget`, `ground_loop_diagnose`, `power_plan_audit`, `abx_test_plan`, `abx_test_score`, `abx_test_audit`, `environment_drift_analyze`, `environment_endurance_assess`, `environment_plan_audit`, `noise_floor_assess`, `noise_exposure_plan`, `noise_plan_audit`, `coverage_evaluate`, `coverage_map`, `coverage_plan_audit`, `imaging_mirror_points`, `imaging_comb_filter`, `imaging_plan_audit`, `phase_crossover_align`, `phase_group_delay`, `phase_plan_audit`, `bom_check_compatibility`, `bom_budget_plan`, `bom_audit`, `dsp_lint_check`, `dsp_lint_chain_response`, `dsp_lint_diff`, `abx_level_match`, `maintenance_drift`, `maintenance_schedule`, `maintenance_audit`, `cabling_speaker_run`, `cabling_interconnect_run`, `cabling_audit`, `profile_diff_compare`, `profile_diff_migration_plan`, `profile_diff_audit` |
 | Measurement history | `acoustic_history_list`, `acoustic_history_get`, `acoustic_history_compare`, `acoustic_history_drift` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
@@ -1185,6 +1185,43 @@ fields are described under [coverage](../coverage-advisor.md), [imaging](../imag
   from simple models: change one thing at a time by hand, then measure and listen.
 
 The Garage Audio MCP server and the on-platform agent do not have these tools.
+
+#### Maintenance, cables and profile comparison
+
+These tools say how far a checkup drifted from the baseline and which maintenance task is due, whether a cable suits its run, and
+whether a new audio profile protects the speakers less than the old one. All nine are read-only and work the same in both modes. They
+use only their arguments: they store nothing, play nothing, contact no other system and never change the live sound. They measure
+nothing and do not read the active profile. `system_capabilities` lists them in the domain `acoustics`. The calculations and all input
+fields are described under [maintenance](../maintenance-advisor.md), [cabling](../cabling-advisor.md) and
+[profile comparison](../profile-diff-advisor.md).
+
+| Tools | Needs | Key arguments | Returns |
+|---|---|---|---|
+| `maintenance_drift` | Two checkups, measured in the same way | `baseline: {"spl_db": 85, "thd_pct": 0.4}`, `current: {"spl_db": 83, "thd_pct": 0.5}`; also noise_floor_dbfs, `channel_balance_db`, crossover_phase_shift_deg and `usb_xruns_per_hour`, with at least one metric in both | `safe`, and `drift`: `severity` (`ok`, `warn` or `action_required`), `verdict` (`healthy`, `monitor` or `inspect_now`), `metrics`, `likely_causes`, `inspection_checklist`, `violations`, `warnings` and `recommendations` |
+| `maintenance_schedule` | At least one value | `days_since_gfci_test: 12`, `days_since_config_backup: 40`, `days_since_terminal_check`, `days_since_amp_dust_clean`, `days_since_baseline_sweep`, `environment_class: "conditioned"` (default), `"unconditioned_mild"` or `"unconditioned_dusty_humid"` | `safe`, and `schedule`: `severity`, `verdict` (`safety_task_due`, maintenance_due, maintenance_due_soon or `up_to_date`), `due_now`, `due_soon`, `up_to_date`, `not_recorded`, `violations`, `warnings` and `recommendations` |
+| `maintenance_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: `violations`, `warnings`, `recomputed_severity`, `recomputed_verdict`, and `checks`: a list with `name`, `status` and `message` |
+| `cabling_speaker_run` | Gauge, length one way, and impedance | `awg: 14` (10 to 22), `length_m: 8` or `length_ft: 26`, `nominal_impedance_ohm: 8`; optional `min_impedance_ohm`, `conductor: "copper"` (default) or `"cca"`, `amp_damping_factor: 200` (default), `continuous_power_w`, `routing: "exposed"` (default), `"in_wall"`, `"conduit"` or `"overhead_garage"`, `jacket_rating: "none"` (default), `"cl2"`, `"cl3"`, `"cmr"` or `"plenum"` | `safe`, and speaker_run: `severity`, `verdict` (`suitable`, `improve` or `do_not_use_as_is`), `flags`, `round_trip_resistance_ohm`, `loss_db_nominal`, `loss_db_min`, `damping_factor_speaker`, `cable_loss_w`, `recommended_copper_awg`, `violations`, `warnings` and `recommendations` |
+| `cabling_interconnect_run` | The line, its length, the source, the cable data, and the AC wiring alongside | `topology: "balanced_xlr"`, `"balanced_trs"`, `"unbalanced_rca"` or `"unbalanced_ts"`, `length_m` or `length_ft`, `source_impedance_ohm: 100`, `capacitance_pf_per_m: 100`, `parallel_ac_exposure: "none"`, `"near_120v_branch"`, `"near_240v_compressor_or_welder"` or `"fluorescent_ballast"`; optional `load_impedance_ohm: 10000` (default) | `safe`, and `interconnect_run`: `severity`, `verdict` and `flags` as above, `attenuation_20khz_db`, `corner_hz`, `hum_risk` (`low`, `moderate` or `high`), `violations`, `warnings` and `recommendations` |
+| `cabling_audit` | Nothing | `plan: {...}` | As for `maintenance_audit` |
+| `profile_diff_compare` | Both profiles | `before: {"topology": "biamp", "tweeter_highpass_hz": 2000, "limiter_ceiling_dbfs": -6, "peq_bands": [{"freq_hz": 50, "gain_db": -4, "q": 4}]}`, `after: {...}` with the same fields; optional `max_safe_ceiling_dbfs: -3` and `notes` | `safe`, and `diff`: `migration_verdict` (safe_upgrade, `review_changes` or `safety_regression_blocked`), `changed_fields`, `deltas`, `blocking_regressions` with a `fix`, `checks`, `violations`, `warnings` and `recommendations` |
+| `profile_diff_migration_plan` | The same | As for `profile_diff_compare` | `safe`, and `migration`: `verdict` (`pass`, `review` or `fail`), `blocked`, `steps` in order, `blocking_regressions`, `violations`, `warnings` and `recommendations` |
+| `profile_diff_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: as for `maintenance_audit`, but with `recomputed_status` and `recomputed_migration_verdict` |
+
+* **An unsafe result is a result.** `ok` is true and `safe` is false if the `status` inside is `fail`: a system to inspect now, a GFCI
+  test or configuration backup that is due, a cable that must not be used as it is, or a profile that loses a protection. `safe` is
+  true for `warn`, so read the `warnings` and `flags` too.
+* **What is left out counts against you.** A task without a record is due now, and a protection that `after` does not state is lost.
+  An unstated `jacket_rating` counts as unrated: never use a cable with the flag `unrated_concealed_cable`, whatever `safe` says.
+  The local code has the last word on cables in walls and ceilings.
+* **A plan is a checklist for a person.** A blocked migration has no `steps`. Otherwise they start with a snapshot to go back to.
+* **The audits are results.** They never refuse the contents of a plan. Pass the whole result of one of the other two tools of the same
+  group, or the object in it, unchanged and with its `inputs`; or an object with `inputs` and `result`. Everything is worked out again:
+  missing, unknown or changed values, and `applied` or `live_sound_changed` that is not false all fail. For profiles, text that tells to
+  weaken a protection fails as well. `audit.ok` alone only says that the result is genuine; `safe` also needs the result to be safe.
+* **Refusals.** For the other six tools, a value out of range or of the wrong type, a missing value and an unknown field are refused with
+  `invalid_argument`. Where the calculation names a more exact cause, it is in `reason`, such as `unknown_field` or `missing_field`.
+* **Only a plan.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. Switch the system off
+  and unplug it before you touch any wiring.
 
 #### Acoustic measurement history, comparison and drift
 

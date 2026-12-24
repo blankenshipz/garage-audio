@@ -14,7 +14,8 @@ not redact, `status-page` cannot listen on its address, `tune` refuses a step, `
 a bundle, a file or a state directory, `routing` refuses a rule, a value or a file, `target`
 cannot use a file or the state directory, `room-modes`, `decay`, `multisub`, `sync`, `gain-staging`,
 `mic-check`, `limiter`, `treatment`, `lint-dsp`, `coverage`, `imaging`, `phase`, `profile-diff`, `power`,
-`noise-floor`, `enclosure`, `bom`, `dsp-linter` or `listening-test` cannot read an input file,
+`noise-floor`, `enclosure`, `bom`, `dsp-linter`, `listening-test`, `maintenance`, `rack-thermal` or `environment`
+cannot read an input file,
 `multisub audit`, `sync audit`, `gain-staging audit`, `limiter audit`, `treatment audit` or `treatment plan` finds an
 unsafe plan, `lint-dsp` or `dsp-linter` finds an unsafe configuration or one it cannot calculate, `coverage` finds an
 unsafe or unsuitable layout,
@@ -22,7 +23,9 @@ unsafe or unsuitable layout,
 protection or a result it cannot confirm, `power` finds an unsafe circuit, fix or plan, `noise-floor` finds unsafe
 noise or exposure or a result it cannot confirm, `enclosure` finds an unsafe cabinet or plan or no safe candidate,
 `bom` finds gear that does not fit together, a budget that fails or a result it cannot confirm, `listening-test` finds
-levels too far apart, an unsafe session or a result it cannot confirm,
+levels too far apart, an unsafe session or a result it cannot confirm, `maintenance` finds a drift that needs action, a
+safety task that is due or a result it cannot confirm, `rack-thermal` finds a rack that gets too hot or a result it
+cannot confirm, `environment` finds a climate in which the equipment must stay off or a result it cannot confirm,
 `loudness plan` gives one that fails its safety audit or
 `mic-check` fails a calibration, a sweep or a session,
 2 on a usage error or an invalid value, 130 when interrupted.
@@ -972,6 +975,185 @@ def run_listening_test(args, host):
                         (advisor.ListeningTestAdvisorError,))
 
 
+DRIFT_METRICS = {'spl_db': ('Reference level', 'dB'), 'thd_pct': ('Distortion', '%'),
+                 'noise_floor_dbfs': ('Noise floor', 'dBFS'), 'channel_balance_db': ('Channel balance', 'dB'),
+                 'crossover_phase_shift_deg': ('Crossover phase', 'degrees'),
+                 'usb_xruns_per_hour': ('USB xruns', 'per hour')}
+
+
+def _format_drift(report):
+    for name, row in report['metrics'].items():
+        label, unit = DRIFT_METRICS[name]
+        if row['compared']:
+            yield (f"  {label}: {row['baseline']:g} to {row['current']:g} {unit}, {row['delta']:+g}: "
+                   f"{row['severity'].replace('_', ' ')}")
+        else:
+            yield f'  {label}: not compared'
+    if report['likely_causes']:
+        yield 'Likely causes:'
+        yield from (f'  - {text}' for text in report['likely_causes'])
+    if report['inspection_checklist']:
+        yield 'Inspect in this order:'
+        yield from (f"  {step['priority']}. {'(power off) ' if step['power_off'] else ''}{step['action']}"
+                    for step in report['inspection_checklist'])
+    yield f"Verdict: {report['verdict'].replace('_', ' ')}"
+
+
+def _format_schedule(report):
+    yield f"Environment: {report['inputs']['environment_class'].replace('_', ' ')}"
+    for state in ('due_now', 'due_soon', 'up_to_date'):
+        for row in report[state]:
+            done = 'no record' if row['days_since'] is None else f"{row['days_since']:g} days ago"
+            yield (f"  {row['priority']}. {row['task'].replace('_', ' ')}{' (safety)' if row['safety'] else ''}: "
+                   f"{state.replace('_', ' ')}, {done}, every {row['interval_days']:g} days")
+    yield f"Verdict: {report['verdict'].replace('_', ' ')}"
+
+
+def _recomputed_verdict(report):
+    return f"Verdict from the inputs: {(report['recomputed_verdict'] or 'not known').replace('_', ' ')}"
+
+
+def _format_maintenance(action, report):
+    if action == 'audit':
+        yield from _check_lines(report)
+        yield _recomputed_verdict(report)
+    else:
+        yield from {'drift': _format_drift, 'schedule': _format_schedule}[action](report)
+    yield from _advice_lines(report)
+    yield f"Status: {report['status'].upper()}"
+    yield report['safety_note']
+
+
+def run_maintenance(args, host):
+    from . import maintenance_advisor
+    action = args.maintenance_command
+    call = {'drift': maintenance_advisor.assess_acoustic_drift,
+            'schedule': maintenance_advisor.plan_maintenance_schedule,
+            'audit': lambda value: maintenance_advisor.audit_maintenance_plan(_plan_to_audit(value))}[action]
+    return _run_advisor('maintenance', action, call, _format_maintenance, args,
+                        (maintenance_advisor.MaintenanceAdvisorError,))
+
+
+def _format_heat_load(report):
+    yield f"Heat: {report['total_heat_w']:.1f} W in a room of {report['ambient_c']:.1f} C"
+    yield from (f"  {row['name'] or row['kind']}{'' if row['count'] == 1 else ' x ' + str(row['count'])}: "
+                f"{row['heat_w']:.1f} W" + (' (measured)' if row['method'] == 'measured' else '')
+                for row in report['devices'])
+    if report['passive_capacity_w'] is not None:
+        yield f"The closed cabinet loses up to {report['passive_capacity_w']:.1f} W"
+    if report['heat_density_w_per_l'] is not None:
+        yield f"Heat density: {report['heat_density_w_per_l']:.2f} W per liter"
+    yield f"Cooling needed: {report['cooling_needed']}"
+    yield f"Verdict: {report['verdict'].replace('_', ' ')}"
+
+
+def _format_ventilation(report):
+    inputs = report['inputs']
+    yield f"Heat: {report['total_heat_w']:.1f} W in a room of {report['ambient_c']:.1f} C"
+    yield (f"Ventilation: {inputs['intake_exhaust_layout'].replace('_', ' ')}, filter "
+           f"{inputs['dust_filter_class'].replace('_', ' ')}")
+    if report['required_cfm'] is not None:
+        yield (f"Airflow needed: {report['required_cfm']:.1f} CFM ({report['required_m3_per_hr']:.1f} m3/h), "
+               f"{report['required_free_air_cfm']:.1f} CFM in free air before the filter")
+    yield ('Airflow planned: ' + ('not known' if report['effective_cfm'] is None else
+                                  f"{report['effective_cfm']:.1f} CFM behind the filter"))
+    yield ('Temperature inside: ' + ('not known' if report['internal_c'] is None else f"{report['internal_c']:.1f} C")
+           + f", target {report['target_max_internal_c']:g} C")
+    if report['fan_noise_dba'] is not None:
+        yield f"Fan noise: {report['fan_noise_dba']:.1f} dBA at 1 m"
+    yield f"Verdict: {report['verdict'].replace('_', ' ')}"
+
+
+def _format_rack_thermal(action, report):
+    if action == 'audit':
+        yield from _check_lines(report)
+        yield _recomputed_verdict(report)
+    else:
+        yield from {'heat-load': _format_heat_load, 'ventilation': _format_ventilation}[action](report)
+    yield from _advice_lines(report)
+    yield f"Status: {report['status'].upper()}"
+    yield report['safety_note']
+
+
+def run_rack_thermal(args, host):
+    from . import rack_thermal_advisor
+    action = args.rack_thermal_command
+    call = {'heat-load': rack_thermal_advisor.evaluate_rack_heat_load,
+            'ventilation': rack_thermal_advisor.plan_cabinet_ventilation,
+            'audit': lambda value: rack_thermal_advisor.audit_rack_thermal_plan(_plan_to_audit(value))}[action]
+    return _run_advisor('rack-thermal', action, call, _format_rack_thermal, args,
+                        (rack_thermal_advisor.RackThermalAdvisorError,))
+
+
+def _tuning_lines(report):
+    """The room modes and the port tuning, where the input gave them."""
+    yield from (f"  Room mode: {row['reference_hz']:g} Hz moves to {row['shifted_hz']:.1f} Hz"
+                for row in report['room_modes'] or ())
+    if report['port_tuning']:
+        yield (f"  Port tuning: {report['port_tuning']['reference_hz']:g} Hz moves to "
+               f"{report['port_tuning']['shifted_hz']:.1f} Hz")
+
+
+def _format_air(report):
+    yield (f"Speed of sound: {report['current']['speed_of_sound_mps']:.1f} m/s, "
+           f"{report['speed_of_sound_shift_pct']:+.2f} % from the baseline of "
+           f"{report['baseline']['speed_of_sound_mps']:.1f} m/s")
+    yield from _tuning_lines(report)
+    yield f"Absorption over {report['inputs']['distance_m']:g} m, and the change from the baseline:"
+    yield from (f"  {row['frequency_hz']} Hz: {row['current_total_db']:.2f} dB, {row['delta_total_db']:+.2f} dB"
+                for row in report['absorption'])
+
+
+def _climate_figures(climate):
+    yield f"Power on allowed: {'yes' if climate['power_on_allowed'] else 'no'}"
+    yield f"Dew point: {climate['dew_point_c']:.1f} C, margin {climate['dew_point_margin_c']:.1f} C"
+    yield f"Recommended trim: {climate['recommended_trim_db']:g} dB"
+    if climate['warm_up_minutes']:
+        yield f"Warm-up: {climate['warm_up_minutes']:g} minutes"
+
+
+def _format_climate(report):
+    inputs, air = report['inputs'], report['air_acoustics']
+    yield f"Climate: {inputs['ambient_temp_c']:g} C at {inputs['relative_humidity_pct']:g} % relative humidity"
+    yield from _climate_figures(report)
+    yield (f"Speed of sound: {air['current']['speed_of_sound_mps']:.1f} m/s, {air['speed_of_sound_shift_pct']:+.2f} % "
+           'from the baseline')
+    yield f"Inspect and clean every {report['inspection_interval_days']} days"
+
+
+def _format_seasons(report):
+    first, second = report['compared']
+    for name in report['compared']:
+        yield f'{name.capitalize()}:'
+        yield from (f'  {line}' for line in _climate_figures(report['seasons'][name]))
+    yield f"Speed of sound: {report['speed_of_sound_shift_pct']:+.2f} % from {first} to {second}"
+    yield from _tuning_lines(report)
+    yield from (f'Seasonal profile: {text}' for text in report['seasonal_profile']['reasons'])
+
+
+def _format_environment(action, report):
+    if action == 'audit':
+        yield from _check_lines(report)
+        yield f"Status from the inputs: {(report['recomputed_status'] or 'not known').upper()}"
+        if report['audited_kind'] == 'environment':  # the audit confirms no other kind for a power-on
+            yield f"Power on allowed: {'yes' if report['power_on_allowed'] else 'no'}"
+    else:
+        yield from {'air': _format_air, 'evaluate': _format_climate, 'seasons': _format_seasons}[action](report)
+    yield from _advice_lines(report)
+    yield f"Status: {report['status'].upper()}"
+    yield report['safety_note']
+
+
+def run_environment(args, host):
+    from . import environment_advisor
+    action = args.environment_command
+    call = {'air': environment_advisor.compute_air_acoustics, 'evaluate': environment_advisor.evaluate_environment,
+            'seasons': environment_advisor.compare_seasons,
+            'audit': lambda value: environment_advisor.audit_environment_plan(_plan_to_audit(value))}[action]
+    return _run_advisor('environment', action, call, _format_environment, args,
+                        (environment_advisor.EnvironmentAdvisorError,))
+
+
 class RefuseToken(argparse.Action):
     """Stops at once: argparse would otherwise repeat the token in its "unrecognized arguments" message."""
 
@@ -1894,6 +2076,69 @@ def add_listening_test(commands):
         ('audit', 'compute a result again from its inputs and check it')))
 
 
+def add_maintenance(commands):
+    command = commands.add_parser(
+        'maintenance', help='check drift from the baseline and what maintenance is due', allow_abbrev=False,
+        description='Compare a checkup of today with the baseline, say which maintenance task is due, or audit such a '
+                    'result. Read-only: writes nothing, plays nothing and applies nothing.',
+        epilog='The input is a JSON object. `drift` needs baseline and current, two objects with at least one metric '
+               'in common: spl_db, thd_pct, noise_floor_dbfs, channel_balance_db, crossover_phase_shift_deg and '
+               'usb_xruns_per_hour. `schedule` needs at least one of days_since_amp_dust_clean, '
+               'days_since_terminal_check, days_since_gfci_test, days_since_baseline_sweep, days_since_config_backup '
+               'and environment_class (conditioned, unconditioned_mild or unconditioned_dusty_humid); a task without '
+               'a record is due now. `audit` takes an object with inputs, the input of that action, and result, its '
+               'whole JSON result, or an object with only plan that holds these two; it passes a genuine result with a '
+               'warning even if that has the status fail. Exit status: 0 for the status pass or warn, 1 for the status '
+               'fail, or if a file cannot be read or is not JSON, 2 on a usage error or a refused value.')
+    _add_advisor_actions(command, 'maintenance_command', run_maintenance, (
+        ('drift', 'what changed since the baseline, the likely causes and what to inspect'),
+        ('schedule', 'which maintenance and safety tasks are due'),
+        ('audit', 'compute a drift or schedule result again from its inputs and check it')))
+
+
+def add_rack_thermal(commands):
+    command = commands.add_parser(
+        'rack-thermal', help='check the heat and the ventilation of an amplifier rack', allow_abbrev=False,
+        description='Add up the heat of the devices in a rack, check the ventilation of its cabinet, or audit such a '
+                    'result. Read-only: writes nothing, plays nothing, applies nothing and switches no fan.',
+        epilog='The input is a JSON object. `heat-load` needs devices, a list of objects with kind and, by kind, '
+               'rated_output_w, load_w, idle_w or heat_w. `ventilation` needs devices or total_heat_w, and takes '
+               'target_max_internal_c, dust_filter_class, intake_exhaust_layout, vent_area_cm2, fan_cfm, fan_count '
+               'and fan_dba_at_1m. Both take ambient_c or ambient_f, cabinet_width_mm, cabinet_height_mm and '
+               'cabinet_depth_mm or cabinet_volume_l, cabinet_surface_m2 and cabinet_material. `audit` takes an object '
+               'with inputs, the input of that action, and result, its whole JSON result, or an object with only plan '
+               'that holds these two; it passes a genuine result with a warning even if that has the status fail. Exit '
+               'status: 0 for the status pass or warn, 1 for the status fail, or if a file cannot be read or is not '
+               'JSON, 2 on a usage error or a refused value.')
+    _add_advisor_actions(command, 'rack_thermal_command', run_rack_thermal, (
+        ('heat-load', 'the heat of every device, and whether the closed cabinet can lose it'),
+        ('ventilation', 'the airflow a cabinet needs and how warm it gets inside'),
+        ('audit', 'compute a heat load or ventilation result again from its inputs and check it')))
+
+
+def add_environment(commands):
+    command = commands.add_parser(
+        'environment', help='check what temperature, humidity and dust do to sound and equipment', allow_abbrev=False,
+        description='Work out how the climate moves the sound, whether the equipment may be switched on in it, what '
+                    'changes between two seasons, or audit such a result. Read-only: writes nothing, plays nothing, '
+                    'applies nothing, and never suggests a boost.',
+        epilog='The input is a JSON object. `air` and `evaluate` need ambient_temp_c and relative_humidity_pct, and '
+               'take baseline_temp_c, baseline_humidity_pct, pressure_kpa and distance_m. `air` also takes '
+               'room_modes_hz and port_tuning_hz. `evaluate` also takes equipment_surface_temp_c, amp_max_ambient_c, '
+               'amp_min_operating_c, amp_topology, enclosure_type, surround_material, dust_class, '
+               'equipment_ip_rating, has_fan_or_filter, ventilation_clearance_cm and duty_hours. `seasons` needs '
+               'winter and summer, or baseline and current, each an input of `evaluate`, and takes room_modes_hz, '
+               'port_tuning_hz and what both seasons share. `audit` takes the whole JSON result of any of them, or an '
+               'object with only plan that holds it; it passes a genuine result with a warning even if that has the '
+               'status fail. Exit status: 0 for the status pass or warn, 1 for the status fail, or if a file cannot be '
+               'read or is not JSON, 2 on a usage error or a refused value.')
+    _add_advisor_actions(command, 'environment_command', run_environment, (
+        ('air', 'speed of sound, room modes, port tuning and treble absorption in a climate'),
+        ('evaluate', 'whether a climate is safe for the equipment, and how far to hold it back'),
+        ('seasons', 'compare two climates, such as winter and summer'),
+        ('audit', 'compute a result again from its inputs and check it')))
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -1972,6 +2217,9 @@ def build_parser():
     add_bom(commands)
     add_dsp_linter(commands)
     add_listening_test(commands)
+    add_maintenance(commands)
+    add_rack_thermal(commands)
+    add_environment(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')

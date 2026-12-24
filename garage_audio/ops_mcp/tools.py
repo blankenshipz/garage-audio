@@ -28,15 +28,17 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from .. import (acoustic_history, amp_matching, audit_report, bom_advisor, coverage_advisor, crossover_advisor, dsp_linter,
-               enclosure_advisor, environment_advisor, fleet_profiles, gain_staging, imaging_advisor, limiter_advisor, listening_test_advisor,
-               loudness_planner, measurement_qa, multisub_optimizer, noise_floor_advisor, phase_advisor, placement_advisor,
-               power_grounding_advisor, room_acoustics, room_decay, source_routing, target_curves, treatment_planner, zone_sync)
+from .. import (acoustic_history, amp_matching, audit_report, bom_advisor, cabling_advisor, coverage_advisor, crossover_advisor,
+               dsp_linter, enclosure_advisor, environment_advisor, fleet_profiles, gain_staging, imaging_advisor, limiter_advisor, listening_test_advisor,
+               loudness_planner, maintenance_advisor, measurement_qa, multisub_optimizer, noise_floor_advisor, phase_advisor,
+               placement_advisor, power_grounding_advisor, profile_diff_advisor, room_acoustics, room_decay, source_routing,
+               target_curves, treatment_planner, zone_sync)
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
 from . import (acoustics_ops, amp_matching_ops, approval, automation_ops, bom_linter_ops, bundles, diagnostics, discovery, dsp,
-               enclosure_ops, field_advisor_ops, guided_tuning, health, history_ops, limiter_ops, loudness_ops, measure, measure_cal, measure_session,
+               enclosure_ops, field_advisor_ops, guided_tuning, health, history_ops, limiter_ops, loudness_ops,
+               maintenance_cabling_ops, measure, measure_cal, measure_session,
                measurement_qa_ops, music, placement_ops, power_ops, recovery, room, room_model, room_multisub_ops, scenes,
                spatial_advisor_ops, sync_gain_ops, treatment_ops, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
@@ -849,6 +851,97 @@ ABX_MATCH = {
     'tolerance_db': _amp_number(listening_test_advisor.TOLERANCE_DB, 'dB', ' Largest difference left after the trims. Default '
                                 f'{listening_test_advisor.MATCH_TOLERANCE_DB:g}.'),
     'max_cut_db': _amp_number(listening_test_advisor.MAX_CUT_DB, 'dB', ' Largest cut that is accepted. Default 24.')}
+
+# Maintenance, cables and profile comparisons. The engines check what is inside the open objects, and every range.
+
+
+def _checkup(text):
+    return {'type': 'object', 'description': (
+        f'{text} At least one metric must be in both checkups: spl_db (0 to 160, of the reference tone), thd_pct (0 to 100), '
+        'noise_floor_dbfs (-200 to 0), channel_balance_db (-60 to 60, left minus right), crossover_phase_shift_deg (-360 to '
+        '360) and usb_xruns_per_hour (0 to 1000000).')}
+
+
+def _days(task, interval):
+    return _amp_number((0, maintenance_advisor.MAX_DAYS), 'days', f' Since {task}; due after {interval}. Without it the task '
+                       'counts as due now.')
+
+
+MAINTENANCE_DRIFT = {'baseline': _checkup('The checkup of the healthy system.'),
+                     'current': _checkup('The checkup of today, measured in the same way.')}
+MAINTENANCE_SCHEDULE = {
+    'days_since_amp_dust_clean': _days('the amplifier vents were cleaned', '180, or less in a garage without climate control'),
+    'days_since_terminal_check': _days('the speaker terminals were checked', '180, or less in a garage without climate control'),
+    'days_since_gfci_test': _days('the GFCI outlet was tested, a safety task', '30'),
+    'days_since_baseline_sweep': _days('the baseline sweep', '365, or less in a garage without climate control'),
+    'days_since_config_backup': _days('the configuration was backed up, a safety task', '90'),
+    'environment_class': {'type': 'string', 'enum': list(maintenance_advisor.ENVIRONMENTS), 'description': (
+        'The garage. The cleaning, terminal and sweep intervals are 75 % as long for unconditioned_mild and 50 % for '
+        f'unconditioned_dusty_humid. Default {maintenance_advisor.ENVIRONMENTS[0]}.')}}
+CABLE_LENGTH = {
+    'length_m': _amp_number(cabling_advisor.LENGTH_M, 'm', ' One way, along the path of the cable. Give either this or '
+                            'length_ft.'),
+    'length_ft': _amp_number(cabling_advisor.LENGTH_FT, 'ft', ' One way, instead of length_m.')}
+CABLING_SPEAKER = {
+    'awg': {'type': 'integer', 'description': '{} to {} AWG. A higher number is a thinner wire.'.format(*cabling_advisor.AWG)},
+    **CABLE_LENGTH,
+    'nominal_impedance_ohm': _amp_number(cabling_advisor.NOMINAL_OHM, 'ohm', ' Of the speaker.'),
+    'min_impedance_ohm': _amp_number(cabling_advisor.MIN_OHM, 'ohm', ' Lowest impedance of the speaker, not above the nominal '
+                                     'one. The gauge is judged at it if it is given.'),
+    'conductor': {'type': 'string', 'enum': list(cabling_advisor.CONDUCTORS), 'description': (
+        f'cca is copper-clad aluminum. Default {cabling_advisor.CONDUCTORS[0]}.')},
+    'amp_damping_factor': _amp_number(cabling_advisor.DAMPING_FACTOR, 'as a ratio', ' From the data sheet of the amplifier. '
+                                      f'Default {cabling_advisor.DEFAULT_DAMPING_FACTOR:g}.'),
+    'continuous_power_w': _amp_number(cabling_advisor.WATTS, 'W', ' Only for the heat in the cable, cable_loss_w.'),
+    'routing': {'type': 'string', 'enum': list(cabling_advisor.ROUTINGS), 'description': (
+        f"{' and '.join(cabling_advisor.CONCEALED_ROUTINGS)} count as concealed. Default {cabling_advisor.ROUTINGS[0]}.")},
+    'jacket_rating': {'type': 'string', 'enum': list(cabling_advisor.JACKET_RATINGS), 'description': (
+        'Fire rating printed on the cable. A concealed run needs cl2 or cl3; cmr and plenum are accepted too. Default '
+        f'{cabling_advisor.JACKET_RATINGS[0]}.')}}
+CABLING_INTERCONNECT = {
+    'topology': {'type': 'string', 'enum': list(cabling_advisor.TOPOLOGIES), 'description': 'Kind of line and connector.'},
+    **CABLE_LENGTH,
+    'source_impedance_ohm': _amp_number(cabling_advisor.SOURCE_OHM, 'ohm', ' Output impedance of the source.'),
+    'load_impedance_ohm': _amp_number(cabling_advisor.LOAD_OHM, 'ohm', ' Input impedance of the next device. Default '
+                                      f'{cabling_advisor.DEFAULT_LOAD_OHM:.10g}.'),
+    'capacitance_pf_per_m': _amp_number(cabling_advisor.CAPACITANCE_PF_PER_M, 'pF per metre', ' From the data sheet of the '
+                                        'cable; a value per foot times 3.281.'),
+    'parallel_ac_exposure': {'type': 'string', 'enum': list(cabling_advisor.AC_EXPOSURES), 'description': (
+        'The worst AC wiring or device alongside the cable. There is no default: look before you say none.')}}
+
+
+def _audio_profile(text):
+    def span(limits):
+        return f'{limits[0]:.10g} to {limits[1]:.10g}'
+
+    engine = profile_diff_advisor
+    level, frequency = span(engine.LEVEL_DBFS), span(engine.FREQUENCY_HZ)
+    return {'type': 'object', 'description': (
+        f"{text} All optional: name (up to {engine.MAX_NAME} characters), topology ({', '.join(engine.TOPOLOGIES)}), "
+        f'limiter_ceiling_dbfs ({level}), tweeter_highpass_hz ({frequency}), tweeter_highpass_slope_db_per_oct '
+        f'({span(engine.SLOPE_DB)}), sub_ported (true or false), subsonic_highpass_hz ({frequency}), port_tuning_hz '
+        f'({span(engine.PORT_TUNING_HZ)}), peq_bands (up to {engine.MAX_BANDS}, each with freq_hz, {span(engine.BAND_HZ)}, '
+        f'gain_db, {span(engine.BAND_GAIN_DB)}, and q, {span(engine.BAND_Q)}), delays_ms (an object of milliseconds by '
+        f'channel, up to {engine.MAX_CHANNELS}, {span(engine.DELAY_MS)}), playback_cap_minutes ({span(engine.MINUTES)}), '
+        f'measurement_ceiling_dbfs ({level}), target_curve_tilt_db_per_oct ({span(engine.TILT_DB)}), driver_notes and '
+        f'room_notes (up to {engine.MAX_NOTES} characters). The ranges are wide because a dangerous value, such as a boost, '
+        'is reported and not refused.')}
+
+
+PROFILE_DIFF = {
+    'before': _audio_profile('The profile in use now.'),
+    'after': _audio_profile('The new profile. It needs at least one value, and a protection that it leaves out counts as lost.'),
+    'max_safe_ceiling_dbfs': _amp_number(profile_diff_advisor.SAFE_CEILING_DBFS, 'dBFS', ' Highest limiter ceiling that the '
+                                         'speakers stand. Default: only 0 dBFS is checked.'),
+    'notes': {'type': 'string', 'description': (
+        f'Free text of 1 to {profile_diff_advisor.MAX_NOTES} printable characters. It never changes the verdict.')}}
+
+
+def _advisor_result(first, second, kinds):
+    return {'plan': {'type': 'object', 'description': (
+        f'Whole result of one of the two tools, or the {first} or {second} in it, unchanged; or an object with inputs (the '
+        f"arguments) and result (the inner object, of kind {kinds}).")}}
+
 
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
@@ -1909,6 +2002,50 @@ TOOLS = [
          'violations in level_match. abx_test_audit checks the result; abx_test_plan does this matching itself if it gets the '
          'configs.' + PLAN_NOTE,
          obj(ABX_MATCH, ['configs']), field_advisor_ops.abx_level_match),
+    Tool('maintenance_drift', READ, 'How far a checkup of today drifted from the baseline: level, distortion, noise floor, '
+         'channel balance, phase at the crossover and USB dropouts, with likely causes and an inspection checklist. A system '
+         'that needs an inspection is a normal result with safe false and the violations in drift. safe true can still have '
+         'warnings. It measures nothing itself.' + PLAN_NOTE,
+         obj(MAINTENANCE_DRIFT, ['baseline', 'current']), maintenance_cabling_ops.maintenance_drift),
+    Tool('maintenance_schedule', READ, 'Which maintenance task is due now or soon, from the days since each was last done. Give '
+         'at least one value; a task without a record counts as due now. safe is false while the GFCI test or the '
+         'configuration backup is due; other due tasks are warnings in schedule. It stores no dates.' + PLAN_NOTE,
+         obj(MAINTENANCE_SCHEDULE), maintenance_cabling_ops.maintenance_schedule),
+    Tool('maintenance_audit', READ, 'Check a result of maintenance_drift or maintenance_schedule. Everything is worked out again '
+         'from its inputs: a changed or missing value, a hidden risk and a result marked as applied all fail. audit.ok only '
+         'says that the result is genuine; safe also needs the result in it to be safe.' + PLAN_NOTE,
+         obj(_advisor_result('drift', 'schedule', 'acoustic_drift or maintenance_schedule'), ['plan']),
+         maintenance_cabling_ops.maintenance_audit),
+    Tool('cabling_speaker_run', READ, 'What a run of speaker cable costs in level, damping and heat, whether gauge, conductor '
+         'and jacket suit it, and which copper gauge does. Needs one of length_m and length_ft. A cable that must not be used '
+         'as it is, is a normal result with safe false and the violations in speaker_run. safe true can still have warnings: '
+         'read flags. Never use a cable with the flag unrated_concealed_cable, whatever safe says.' + PLAN_NOTE,
+         obj(CABLING_SPEAKER, ['awg', 'nominal_impedance_ohm']), maintenance_cabling_ops.cabling_speaker_run),
+    Tool('cabling_interconnect_run', READ, 'The treble loss of a signal cable, and its hum risk from AC wiring alongside and from '
+         'the length of the line, with cures for ground loops. Needs one of length_m and length_ft. A cable that '
+         'must not be used as it is, is a normal result with safe false and the violations in interconnect_run. safe true can still have warnings.' + PLAN_NOTE,
+         obj(CABLING_INTERCONNECT, ['topology', 'source_impedance_ohm', 'capacitance_pf_per_m', 'parallel_ac_exposure']),
+         maintenance_cabling_ops.cabling_interconnect_run),
+    Tool('cabling_audit', READ, 'Check a result of cabling_speaker_run or cabling_interconnect_run. Everything is worked out '
+         'again from its inputs: a changed or missing value, a hidden risk and a result marked as applied all fail. audit.ok '
+         'only says that the result is genuine; safe also needs the cable in it to be safe.' + PLAN_NOTE,
+         obj(_advisor_result('speaker_run', 'interconnect_run', 'speaker_run or interconnect_run'), ['plan']),
+         maintenance_cabling_ops.cabling_audit),
+    Tool('profile_diff_compare', READ, 'What differs between two audio profiles given as arguments, not the active one, and '
+         'whether the new one protects the speakers less: high-pass filters, limiter, EQ boosts, playback cap and delays. A '
+         'lost protection is a normal result with safe false and the fixes in diff.blocking_regressions. safe true can still '
+         'have warnings to review.' + PLAN_NOTE,
+         obj(PROFILE_DIFF, ['before', 'after']), maintenance_cabling_ops.profile_diff_compare),
+    Tool('profile_diff_migration_plan', READ, 'An ordered checklist for a person to go from one audio profile to another, with a '
+         'snapshot first and protection before anything else. If a protection would be lost, the migration is blocked: a '
+         'normal result with safe false, no steps and the fixes in migration.blocking_regressions.' + PLAN_NOTE,
+         obj(PROFILE_DIFF, ['before', 'after']), maintenance_cabling_ops.profile_diff_migration_plan),
+    Tool('profile_diff_audit', READ, 'Check a result of profile_diff_compare or profile_diff_migration_plan. Everything is '
+         'worked out again from its inputs: a changed or missing value, a hidden risk, a result marked as applied and text '
+         'that tells to weaken a protection all fail. audit.ok only says that the result is genuine; safe also needs the '
+         'migration in it to be safe.' + PLAN_NOTE,
+         obj(_advisor_result('diff', 'migration', 'profile_diff or migration_plan'), ['plan']),
+         maintenance_cabling_ops.profile_diff_audit),
     # 14 Measurement history ----------------------------------------------------------
     Tool('acoustic_history_list', READ, 'Recorded measurement snapshots, newest first, with their metrics but without the '
          'frequency response. total counts the whole history, matching those that fit the filters.' + HISTORY_NOTE,

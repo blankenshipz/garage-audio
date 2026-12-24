@@ -9,13 +9,21 @@ import io
 import json
 import math
 import re
+import socket
+import subprocess
 import sys
+import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from garage_audio import cli
 from garage_audio import maintenance_advisor as ma
+from garage_audio.agent_harness import OPERATION_SCHEMAS, SCHEMAS, AgentFailure, Store
+from garage_audio.ops_mcp.schema import check_schema
 
 PAGE = ROOT / 'docs/maintenance-advisor.md'
 NAN, INF = math.nan, math.inf
@@ -538,6 +546,365 @@ class DocumentationTests(unittest.TestCase):
     def test_the_synthetic_runner_has_this_suite_once(self):
         text = (ROOT / 'scripts/run-synthetic-tests').read_text(encoding='utf-8')
         self.assertEqual(text.count('maintenance_advisor.py'), 1)
+
+
+HEALTHY, WORN = drift(), drift(spl_db=80, thd_pct=3)
+FRESH, NO_GFCI = days(), days(gfci_test=31)
+
+
+def audited(kind, payload):
+    """What the audit takes for this payload."""
+    return {'inputs': copy.deepcopy(payload), 'result': make(kind, payload)}
+
+
+def forged(made, **changes):
+    return {**made, 'result': {**made['result'], **changes}}
+
+
+# ---- command line --------------------------------------------------------------------------------
+class Command(unittest.TestCase):
+    CALLS = {'drift': (ma.assess_acoustic_drift, HEALTHY), 'schedule': (ma.plan_maintenance_schedule, FRESH),
+             'audit': (ma.audit_maintenance_plan, plan(0))}
+    AUDITED = {'drift': 'acoustic_drift', 'schedule': 'maintenance_schedule'}   # action: the kind of its result
+    FAILING = (('drift', WORN), ('schedule', NO_GFCI), ('schedule', {'environment_class': 'conditioned'}))
+    UNSAFE = (*FAILING, ('audit', plan(0)['result']), ('audit', forged(plan(0), verdict='monitor')))
+    REFUSED = (*((action, value, 'invalid_argument') for action in AUDITED for value in ([], None, '"x"', 1)),
+               ('drift', {}, 'missing_field'), ('schedule', {}, 'missing_field'),
+               ('drift', {'baseline': BASELINE}, 'missing_field'),
+               ('drift', {'baseline': {'spl_db': 85}, 'current': {'thd_pct': 1}}, 'missing_field'),
+               ('drift', drift(gain_db=1), 'unknown_field'), ('schedule', {**FRESH, 'x': 1}, 'unknown_field'),
+               ('drift', drift(spl_db=NAN), 'invalid_argument'), ('drift', drift(thd_pct=101), 'invalid_argument'),
+               ('schedule', days(gfci_test=True), 'invalid_argument'),
+               ('schedule', days(gfci_test=-1), 'invalid_argument'), ('schedule', days('attic'), 'invalid_argument'))
+    TEXTS = (('drift', HEALTHY, 0, ('Reference level: 85 to 85 dB, +0: ok', 'Verdict: healthy', 'Status: PASS')),
+             ('drift', pair('thd_pct', 0.4, 1), 0, ('Distortion: 0.4 to 1 %, +0.6: warn', 'Noise floor: not compared',
+                                                    'Verdict: monitor', 'Status: WARN')),
+             ('drift', WORN, 1, ('85 to 80 dB, -5: action required', 'Likely causes:', '  1. (power off) Turn the whole',
+                                 'Violation:', 'Verdict: inspect now', 'Status: FAIL')),
+             ('schedule', FRESH, 0, ('Environment: conditioned', 'gfci test (safety): up to date, 0 days ago, every 30 days',
+                                     'Verdict: up to date')),
+             ('schedule', {'environment_class': 'unconditioned_mild'}, 1,
+              ('Environment: unconditioned mild', 'due now, no record', 'Verdict: safety task due', 'Status: FAIL')),
+             ('audit', plan(0), 0, ('figures', 'Verdict from the inputs: healthy', 'Status: PASS')),
+             ('audit', {}, 1, ('Verdict from the inputs: not known', 'Violation:', 'Status: FAIL')))
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name).resolve()
+
+    def file(self, value):
+        path = self.directory / f'input-{len(list(self.directory.iterdir()))}.json'
+        path.write_text(value if isinstance(value, str) else json.dumps(value), encoding='utf-8')
+        return path
+
+    def run_one(self, *argv, status=0, stdin=b''):
+        """(stdout, stderr), run in this process because that is much faster. No file is written or changed."""
+        before = sorted((path, path.read_bytes()) for path in self.directory.iterdir())
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['garage-audio', 'maintenance', *map(str, argv)]), \
+                mock.patch.object(sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(stdin))), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = cli.main()
+            except SystemExit as stop:
+                code = stop.code
+        self.assertEqual(code, status, (argv, out.getvalue() + err.getvalue()))
+        self.assertEqual(sorted((path, path.read_bytes()) for path in self.directory.iterdir()), before)
+        return out.getvalue(), err.getvalue()
+
+    def json_one(self, *argv, **options):
+        return json.loads(self.run_one(*argv, '--json', **options)[0])
+
+    def test_as_a_process_that_writes_nothing(self):
+        work = self.directory / 'work'
+        work.mkdir()
+        action, (_, value) = next(iter(self.CALLS.items()))
+        for argv, expected in (((action, '-'), 0), (('audit', self.file({})), 1), ((action,), 2)):
+            done = subprocess.run(
+                [sys.executable, '-c', 'import sys; from garage_audio import cli; sys.exit(cli.main())', 'maintenance',
+                 *map(str, argv), '--json'], cwd=work, input=json.dumps(value), capture_output=True, text=True,
+                timeout=60, check=False,
+                env={'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': str(ROOT), 'HOME': str(work)})
+            self.assertEqual((done.returncode, done.stderr), (expected, ''), argv)
+            report = json.loads(done.stdout)
+            self.assertIs(report['ok'], expected == 0)
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_json_is_the_report_of_the_module(self):
+        for action, (function, value) in self.CALLS.items():
+            expected, path, data = json.loads(json.dumps(function(value))), self.file(value), json.dumps(value).encode()
+            for argv, stdin in (((path,), b''), (('--input', path), b''), (('-',), data), (('--input', '-'), data)):
+                with self.subTest(action=action, argv=argv):
+                    self.assertEqual(self.json_one(action, *argv, stdin=stdin), expected)
+
+    def test_help(self):
+        for argv in ((), *((action,) for action in self.CALLS)):
+            out, err = self.run_one(*argv, '--help')
+            self.assertEqual(err, '')
+            self.assertIn(' '.join(('usage: garage-audio maintenance', *argv)), out)
+        self.assertIn('Read-only: writes nothing', ' '.join(self.run_one('--help')[0].split()))
+
+    def test_unreadable_files_are_status_1(self):
+        broken = [(self.directory / 'gone.json', 'file_unreadable'), (self.directory, 'file_unreadable'),
+                  (self.file('not JSON'), 'invalid_file'), (self.file('[' * 100_000), 'invalid_file'),
+                  (self.file(' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)), 'invalid_file')]
+        for action in self.CALLS:
+            for path, code in broken:
+                with self.subTest(action=action, path=path.name):
+                    self.assertEqual(self.json_one(action, path, status=1)['error']['code'], code)
+            for data in (b'\xff{', b'', b' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)):
+                self.assertEqual(self.json_one(action, '-', stdin=data, status=1)['error']['code'], 'invalid_file')
+            out, err = self.run_one(action, self.directory / 'gone.json', status=1)
+            self.assertEqual(out, '')
+            self.assertIn('[file_unreadable]', err)
+
+    def test_usage_errors_are_status_2(self):
+        for action, (_, value) in self.CALLS.items():
+            path = self.file(value)
+            for argv in ((), (path, '--input', path)):
+                self.assertEqual(self.json_one(action, *argv, status=2)['error']['code'], 'missing_parameter')
+                out, err = self.run_one(action, *argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('[missing_parameter]', err)
+            for argv in ((action, path, path), (action, path, '--in', 'x'), (action, path, '--apply')):
+                out, err = self.run_one(*argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('usage:', err)
+        for argv in ((), ('apply',)):
+            out, err = self.run_one(*argv, status=2)
+            self.assertEqual(out, '')
+            self.assertIn('usage:', err)
+
+    def test_an_unsafe_result_is_status_1(self):
+        for action, value in self.UNSAFE:
+            with self.subTest(action=action, value=str(value)[:200]):
+                report = self.json_one(action, self.file(value), status=1)
+                self.assertIs(report['ok'], False)
+                self.assertNotIn('error', report)
+        for value in ([], {}, None, '"x"', 1):  # for an audit a refused value is a finding
+            self.assertIs(self.json_one('audit', self.file(value), status=1)['ok'], False)
+
+    def test_what_is_printed_can_be_audited(self):
+        for action, kind in self.AUDITED.items():
+            value = self.CALLS[action][1]
+            made = audited(kind, value)
+            self.assertEqual(self.json_one(action, self.file(value)), json.loads(json.dumps(make(kind, value))))
+            self.assertIs(self.json_one('audit', '-', stdin=json.dumps(made).encode())['ok'], True)
+            self.assertEqual(self.json_one('audit', self.file({'plan': made})), self.json_one('audit', self.file(made)))
+            for changes in ({'applied': True}, {'live_sound_changed': True}, {'status': 'fine'}):
+                with self.subTest(action=action, changes=changes):
+                    self.json_one('audit', self.file(forged(made, **changes)), status=1)
+
+    def test_an_honest_audit_of_a_failure_is_status_0(self):
+        for action, value in self.FAILING:
+            with self.subTest(action=action, value=str(value)[:200]):
+                report = self.json_one('audit', self.file(audited(self.AUDITED[action], value)))
+                self.assertEqual((report['ok'], report['status']), (True, 'warn'))
+                self.assertIn(report['recomputed_verdict'], ('inspect_now', 'safety_task_due'))
+
+    def test_null_is_not_given(self):
+        action, value = ('drift', {'baseline': {**BASELINE, 'thd_pct': None}, 'current': BASELINE})
+        self.assertEqual(self.json_one(action, self.file(value)), json.loads(json.dumps(self.CALLS[action][0](value))))
+
+    def test_a_field_name_cannot_control_the_terminal(self):
+        for action in self.AUDITED:
+            for text in self.run_one(action, self.file({'\x1b[2J': 1}), status=2):
+                self.assertNotIn('\x1b', text)
+
+    def test_refused_values_are_status_2(self):
+        for action, value, code in self.REFUSED:
+            with self.subTest(action=action, value=str(value)[:200]):
+                self.assertEqual(self.json_one(action, self.file(value), status=2)['error']['code'], code)
+                out, err = self.run_one(action, self.file(value), status=2)
+                self.assertEqual(out, '')
+                self.assertIn(f'[{code}]', err)
+
+    def test_text(self):
+        for action, value, status, parts in self.TEXTS:
+            with self.subTest(action=action, value=str(value)[:200]):
+                out, err = self.run_one(action, self.file(value), status=status)
+                self.assertEqual(err, '')
+                for part in (*parts, ma.SAFETY_NOTE):
+                    self.assertIn(part, out)
+
+
+# ---- agent harness -------------------------------------------------------------------------------
+def bounded(low, high, kind='number'):
+    return {'type': kind, 'minimum': low, 'maximum': high}
+
+
+def choice(*names, kind='string'):
+    return {'type': kind, 'enum': list(names)}
+
+
+OBJECT, DAYS = {'type': 'object'}, bounded(0, 36_500)
+RULES = {   # operation: (required, optional), each with its schema
+    'maintenance.evaluate_drift': ({'baseline': OBJECT, 'current': OBJECT}, {}),
+    'maintenance.plan_schedule': ({}, {**dict.fromkeys((field for field, *_ in TASKS.values()), DAYS),
+                                       'environment_class': choice(*FACTORS)}),
+    'maintenance.audit_plan': ({'plan': OBJECT}, {})}
+CHOICES = {'maintenance.plan_schedule': {(name,) for name in RULES['maintenance.plan_schedule'][1]}}    # one is needed
+
+
+def not_valid(rule):
+    """Values that a schema like ``rule`` refuses."""
+    if 'enum' in rule:
+        return None, True, {}, [], '', 'x', 0, 1.5
+    if rule['type'] in ('number', 'integer'):
+        low, high = (rule.get(name, rule.get(other)) for name, other in (('minimum', 'exclusiveMinimum'),
+                                                                         ('maximum', 'exclusiveMaximum')))
+        return (None, 'x', True, {}, [], NAN, INF, -INF, 10 ** 400, low - 1, high + 1,
+                *(rule[name] for name in ('exclusiveMinimum', 'exclusiveMaximum') if name in rule),
+                *((1.5,) if rule['type'] == 'integer' else ()))
+    return None, 'x', 1, True, [], [{}]
+
+
+class Harness(unittest.TestCase):
+    ARGUMENTS = {'maintenance.evaluate_drift': HEALTHY, 'maintenance.plan_schedule': FRESH,
+                 'maintenance.audit_plan': {'plan': plan(0)}}
+    FUNCTIONS = {'maintenance.evaluate_drift': 'assess_acoustic_drift',
+                 'maintenance.plan_schedule': 'plan_maintenance_schedule',
+                 'maintenance.audit_plan': 'audit_maintenance_plan'}
+    CASES = (('maintenance.evaluate_drift', drift(spl_db=83), True), ('maintenance.evaluate_drift', WORN, False),
+             ('maintenance.evaluate_drift', pair('thd_pct', 0.4, 0.3), True),
+             ('maintenance.plan_schedule', days('unconditioned_dusty_humid', amp_dust_clean=100), True),
+             ('maintenance.plan_schedule', NO_GFCI, False),
+             *(('maintenance.plan_schedule', {field: 0}, False) for field, *_ in TASKS.values()),  # others: no record
+             ('maintenance.plan_schedule', {'environment_class': 'conditioned'}, False),
+             *(('maintenance.audit_plan', {'plan': plan(index)}, True) for index in range(len(PAYLOADS))),  # all genuine
+             ('maintenance.audit_plan', {'plan': {}}, False))
+    REFUSED = (*(('maintenance.evaluate_drift', args) for args in (
+        {'baseline': {}, 'current': {}}, {'baseline': {'spl_db': 85}, 'current': {'thd_pct': 1}}, drift(x=1),
+        drift(spl_db=NAN), drift(spl_db=True), drift(spl_db='85'), drift(spl_db=161), drift(noise_floor_dbfs=1),
+        {'baseline': {'spl_db': None}, 'current': {'spl_db': 85}})),)
+    BAD_PLANS = (plan(0)['result'], {'plan': plan(0)}, {**plan(0), 'inputs': {}}, {**plan(0), 'inputs': WORN},
+                 {**plan(0), 'unknown': 1}, {'inputs': HEALTHY}, {**plan(0), 'result': None},
+                 *(forged(plan(0), **change) for change in (
+                     {'applied': True}, {'live_sound_changed': True}, {'severity': 'warn'}, {'unknown': 1}, {'kind': 'x'},
+                     {'schema_version': NAN})), forged(plan(6), ok=True, status='pass', severity='ok'))
+    NAMED = (*BASELINE, *TASKS, *FACTORS, *ma.SEVERITIES, *VERDICTS.values(), 'safety_task_due', 'maintenance_due',
+             'maintenance_due_soon', 'up_to_date', 'inputs', 'result', 'pass', 'warn', 'fail')
+
+    @staticmethod
+    def direct(operation, args):
+        return getattr(ma, Harness.FUNCTIONS[operation])(args['plan'] if operation == 'maintenance.audit_plan' else args)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / 'state'
+        self.root.mkdir(mode=0o700)
+        self.store = Store(self.root)
+        self.addCleanup(self.store.close)
+        network = mock.patch.object(socket.socket, 'connect', side_effect=AssertionError('Network forbidden'))
+        network.start()
+        self.addCleanup(network.stop)
+        self.stored = self.files()
+
+    def files(self):
+        return sorted((str(path.relative_to(self.root)), path.read_bytes() if path.is_file() else None)
+                      for path in self.root.rglob('*'))
+
+    def run_op(self, operation, **args):
+        """The result, without an application; nothing is stored, and the arguments stay as they are."""
+        before = repr(args)
+        result = self.store.execute(operation, args, None)
+        self.assertIs(result['applied'], False)
+        self.assertIs(result['live_sound_changed'], False)
+        self.assertEqual(repr(args), before)
+        self.assertEqual(self.files(), self.stored)
+        return result
+
+    def invalid(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(ValueError) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(str(caught.exception), 'Invalid agent operation arguments')
+
+    def failure(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(caught.exception.code, 'invalid_request')
+        self.assertEqual(self.files(), self.stored)
+
+    def unsafe(self, operation, report):
+        """A result of the module that is not safe is never returned."""
+        with self.subTest(operation=operation), \
+                mock.patch.object(ma, self.FUNCTIONS[operation], return_value=report), \
+                self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, self.ARGUMENTS[operation], None)
+        self.assertEqual(caught.exception.code, 'safety_violation')
+
+    def test_exactly_the_documented_operations(self):
+        for names in (SCHEMAS, OPERATION_SCHEMAS):
+            self.assertEqual({name for name in names if name.startswith('maintenance')}, set(RULES))
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        self.assertEqual(set(re.findall(r'^\| `(maintenance\.\w+)` \|', contract, re.MULTILINE)), set(RULES))
+        for name, (required, optional) in RULES.items():
+            with self.subTest(name):
+                schema = OPERATION_SCHEMAS[name]
+                check_schema(schema)
+                self.assertIs(schema['additionalProperties'], False)
+                self.assertEqual(set(schema['required']), set(required))
+                self.assertEqual(schema['properties'], {**required, **optional})
+                self.assertEqual({tuple(item['required']) for item in schema.get('anyOf', ())}, CHOICES.get(name, set()))
+                row, = [line for line in contract.splitlines() if line.startswith(f'| `{name}` |')]
+                _, _, needed, others, _, _ = row.split('|')
+                for arguments, cell in ((required, needed), (optional, others)):
+                    for argument, rule in arguments.items():
+                        self.assertIn(f'`{argument}`', cell)
+                        if 'minimum' in rule:
+                            self.assertRegex(cell, rf"`{argument}` \({rule['minimum']:.10g} to {rule['maximum']:.10g}[,)]")
+                keys = re.search(r'`\{([\w,]+)\}` \|$', row)[1].split(',')
+                self.assertEqual(len(keys), len(set(keys)))
+                self.assertEqual(set(self.run_op(name, **self.ARGUMENTS[name])), set(keys))
+
+    def test_the_names_in_the_contract(self):
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        section = re.split(r'\n##+ ', contract.split('### Maintenance operations\n')[1])[0]
+        for name in self.NAMED:
+            self.assertIn(f'`{name}`', section)
+        self.assertIn('`garage-audio maintenance ', section)
+
+    def test_results_are_those_of_the_module(self):
+        for operation, args, passed in self.CASES:
+            with self.subTest(operation=operation, args=str(args)[:200]):
+                result = self.run_op(operation, **args)
+                self.assertEqual(result, self.direct(operation, args))
+                self.assertIs(result['ok'], passed)
+
+    def test_wrong_arguments_are_refused(self):
+        for name, args in self.ARGUMENTS.items():
+            required, optional = RULES[name]
+            self.invalid(name, **args, unknown=1)
+            self.invalid(name, **args, applied=True)
+            for field in required:
+                self.invalid(name, **{key: value for key, value in args.items() if key != field})
+            if name in CHOICES:
+                needed = {field for names in CHOICES[name] for field in names}
+                self.invalid(name, **{key: value for key, value in args.items() if key not in needed})
+            for field, rule in {**required, **optional}.items():
+                for value in not_valid(rule):
+                    self.invalid(name, **{**args, field: value})
+
+    def test_a_result_that_is_not_safe_is_never_returned(self):
+        for operation, args in self.ARGUMENTS.items():
+            honest = self.run_op(operation, **args)
+            for flag in ('applied', 'live_sound_changed'):
+                for value in (True, None, 0, 'no'):
+                    self.unsafe(operation, {**honest, flag: value})
+                self.unsafe(operation, {key: value for key, value in honest.items() if key != flag})
+
+    def test_refused_values(self):
+        for operation, args in self.REFUSED:
+            self.failure(operation, **args)
+
+    def test_bad_plans_are_results(self):
+        for made in ({}, {'x': 1}, *self.BAD_PLANS):
+            with self.subTest(str(made)[:200]):
+                result = self.run_op('maintenance.audit_plan', plan=made)
+                self.assertIs(result['ok'], False)
+                self.assertTrue(result['violations'])
 
 
 if __name__ == '__main__':
