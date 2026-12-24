@@ -213,16 +213,23 @@ edited by hand. These are violations:
 |---|---|
 | `structure` | `loudness` or `budget` is missing, or their contents cannot be read |
 | `finite_numbers` | A number anywhere is NaN or infinite |
-| `cut_only` | A filter gain or a curve point above 0 dB, or filters that boost together: a shelf with a high Q overshoots although its gain is negative |
-| `filter_parameters` | A Q outside 0.5 to 10, a frequency outside 20 Hz to 20 kHz, an unknown type or key, or a preview that does not match the filters |
-| `not_applied` | `applied` is anything but `false`, in the plan or in its preview |
-| `limiter` | The threshold is missing, above 0 dBFS, or higher than the inputs allow |
+| `cut_only` | A filter gain or a curve point above 0 dB, a shelf with a Q above 0.707 anywhere in the plan, filters that boost together, or a `scale` other than `dB` |
+| `filter_parameters` | A Q outside 0.5 to 10, a frequency outside 20 Hz to 20 kHz, an unknown type or key, a preview that does not match the filters, or DSP settings in any other place |
+| `not_applied` | `applied` is anything but `false` anywhere, or missing: from the preview, or from both the plan and its `loudness` |
+| `limiter` | The threshold is missing, above 0 dBFS, or higher than the inputs allow, or the budget has no `inputs` |
 | `volume_trim` | The same for the digital volume |
-| `headroom`, `clipping`, `thermal` | A negative margin, a clipping risk or a thermal overload risk |
+| `headroom`, `clipping`, `thermal` | A negative margin, a clipping risk or a thermal overload risk, or the budget has no `inputs` |
 
 The audit ignores what a plan says about its own safety and calculates the budget again from its `inputs`. It never
-raises: what cannot be read is a violation. A plan without `inputs` is only checked for the values it states, with a
-warning.
+raises: what cannot be read is a violation.
+
+- **Boost.** A shelf with a high Q overshoots although its gain is negative. The response of all filters together is
+  therefore checked at 401 frequencies from 1 Hz to 0.49 times the sample rate, also outside 20 Hz to 20 kHz.
+- **DSP settings.** `camilladsp_preview`, `filters`, `mixers`, `pipeline`, `processors`, `parameters` and `delay` may stand
+  only in `loudness.filters` and `loudness.camilladsp_preview`, where they are checked.
+- **No preview.** A contour without `camilladsp_preview` is allowed, because those of the dashboard have none.
+- **Messages.** A key that is not a plain name (up to 40 letters, digits and `_`) is shown as `<key>`. At most 100
+  violations and 100 warnings are listed.
 
 These are warnings: less than 3 dB of headroom, loudness cuts deeper than the headroom, a loudness curve for another
 level than the target, and an average of 85 dB or more.
