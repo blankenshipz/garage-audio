@@ -28,6 +28,15 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Added: room treatment planner in the dashboard
+
+- **Room treatment planner** (`#treatment`) on **Measure** estimates what a porous panel absorbs, sizes a bass trap, compares
+  the RT60 of a room before and after a treatment, and audits a plan
+  ([dashboard](docs/dashboard.md#room-treatment-planner)). It calculates in the browser with the rules of
+  `garage_audio/treatment_planner.py`; tests compare the two.
+- The panel is read-only: it plays, saves and applies nothing. What the audit cannot read is a violation.
+- Tested with synthetic data only (PR #101).
+
 ### Added: CamillaDSP config safety linter, chain response analyzer and config diff
 
 - `garage-audio lint-dsp check`, `response` and `diff` check a CamillaDSP configuration for boosts, unstable filters and a
