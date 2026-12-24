@@ -28,6 +28,72 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Added: hardware wiring guide and end-to-end DSP workflow guide
+
+- [Hardware wiring and pre-power-on safety](docs/guides/hardware-wiring-and-safety.md) goes from the parts to a first quiet test
+  tone for 2.0, 2.1 and bi-amp systems: topologies, cables, grounding, tweeter protection and a checklist.
+- [DSP workflow from placement to backup](docs/guides/dsp-workflow-end-to-end.md) follows one tuning job through every check, with
+  commands and their output on synthetic values.
+- Documentation only (PR #112).
+
+### Added: garage environment and climate advisor
+
+- `garage_audio/environment_advisor.py` works out what temperature and humidity do to the sound, whether equipment may be switched
+  on, and what changes between two seasons ([environment advisor](docs/environment-advisor.md)).
+- A surface at or below the dew point gives `power_on_allowed: false`. Trims for cold surrounds and hot amplifiers are cuts only.
+- Python only, with no command and no MCP tool. Read-only, and tested with synthetic data only (PR #107).
+
+### Added: speaker coverage and directivity advisor
+
+- `garage-audio coverage evaluate`, `map` and `audit` estimate how much treble is lost off the axis, how clear the sound is in each
+  work zone and where two speakers disturb each other ([coverage advisor](docs/coverage-advisor.md)). Agents have the harness
+  operations `coverage.evaluate`, `coverage.coverage_map` and `coverage.audit_plan`.
+- It suggests to turn, tilt, move or delay a speaker, never to boost. A filter above 0 dB fails the audit.
+- Read-only: every report is marked `applied: false`. Tested with synthetic data only (PR #109).
+
+### Added: shop noise floor, masking and hearing-safety advisor
+
+- `garage_audio/noise_floor_advisor.py` rates the background noise (NC, dBA and dBC), says what of the music it masks, and adds up the
+  noise dose of a session or a day by the NIOSH limit of 85 dBA for 8 hours, with the derating of hearing protection
+  ([noise floor advisor](docs/noise-floor-advisor.md)).
+- Noise of 80 dBA or more fails, with the advice to pause the music. The ceiling can be lowered but not raised.
+- Python only, with no command and no MCP tool. Read-only, and tested with synthetic data only (PR #110).
+
+### Added: mains circuit budget and ground-loop safety tools in the ops MCP server
+
+- `power_circuit_budget`, `ground_loop_diagnose` and `power_plan_audit` check the load on one branch circuit, give a switching order,
+  and rank the causes of hum with safe remedies ([power and grounding advisor](docs/power-grounding-advisor.md)). The server now has
+  154 tools instead of 151.
+- A proposed fix that is recognized as lifting the safety earth or bypassing a GFCI always fails. The check looks for English phrases
+  and can miss others.
+- All three are read-only and return `applied: false`. There is no command for them. Tested with synthetic data only (PR #105).
+
+### Changed: planner guides follow the safety review
+
+- The enclosure, amplifier matching and treatment guides describe the stricter rules of PR #102, with example output from the
+  current code. The README and the [architecture page](docs/guides/architecture-and-safety.md) have the rules and the DSP linter.
+- The tests compare the examples in those guides with the code directly again. No change to the planners (PR #104).
+
+### Added: speaker and seat placement optimizer in the dashboard
+
+- **Speaker & listening seat placement optimizer** (`#placement`) on **Measure** scores a layout of two speakers and the seat on a
+  floor plan, searches for better ones, and audits a plan ([dashboard](docs/dashboard.md#speaker--seat-placement-optimizer)).
+  It calculates in the browser with the rules of `garage_audio/placement_advisor.py`; tests compare the two.
+- The panel is read-only: it plays, saves and applies nothing. What the audit cannot read is a violation.
+- Tested with synthetic data only (PR #106).
+
+### Added: blind listening test advisor
+
+- `garage_audio/listening_test_advisor.py` matches the levels of 2 to 6 configurations by cuts only, plans an ABX, preference or
+  ABC/HR blind test with a worksheet and a separate answer key, and says whether the answers beat chance
+  ([listening test advisor](docs/listening-test-advisor.md)). A positive trim fails the audit.
+- Python only, with no command. It plays and switches nothing. Tested with synthetic data only (PR #103).
+
+### Fixed: heat source warnings in the dashboard treatment panel
+
+- The `#treatment` panel now warns like `garage_audio/treatment_planner.py` if `near_heat_source` is not stated: in the audit for every
+  material, and in a plan for material without a known fire rating (PR #108).
+
 ### Fixed: safety and physics of the enclosure, amplifier matching and treatment planners
 
 Seven findings of a safety review. Plans that passed before can now get a warning or fail (PR #102).
@@ -44,7 +110,7 @@ Seven findings of a safety review. Plans that passed before can now get a warnin
 - **Amplifier matching, impedance:** a `min_impedance_ohm` above the nominal impedance is refused, and the load check never counts
   more than the nominal impedance. The dashboard panel follows both amplifier rules.
 - **Treatment, heat:** the audit warns if `near_heat_source` is not stated, and so does a plan for material without a known fire rating
-  ([treatment planner](docs/treatment-planner.md)). The dashboard panel does not have these warnings yet.
+  ([treatment planner](docs/treatment-planner.md)). The dashboard panel gives the same warnings since PR #108.
 - The guides, the README and the architecture page describe these rules. Tested with synthetic data only.
 
 ### Added: room treatment planner in the dashboard

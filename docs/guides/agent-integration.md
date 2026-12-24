@@ -213,7 +213,7 @@ This is the Docker stack. There the device worker is the only process that opens
 
 ### Tools and operations
 
-- **Ops MCP has 151 tools.** 90 only read, and most planners are among them. The others are 11 that write local records, 38 that
+- **Ops MCP has 154 tools.** 93 only read, and most planners are among them. The others are 11 that write local records, 38 that
   write, 6 for playback, 4 that measure, 1 that stops a measurement and 1 that hands a request to the on-platform agent.
 - **Garage Audio MCP has the canonical tools** for playback, sound, scenes, rooms, measuring, schedules and diagnosis, such as
   `playback_play`, `dsp_eq_set` and `dsp_revert`.
@@ -255,13 +255,14 @@ only be carried out by you. Many planners have an audit that also takes a plan f
 says about its own safety. A passed audit means that the numbers are within the limits, not that the room sounds good or that the
 wiring is right.
 
-Three groups on the ops server help before you buy, build or move anything. All of them only read:
+These groups on the ops server help before you buy, build, move or plug in anything. All of them only read:
 
 | Tools | They plan and check |
 |---|---|
 | `placement_evaluate`, `placement_optimize`, `placement_audit` | Where the speakers and the seat go ([placement advisor](../placement-advisor.md)) |
 | `limiter_design`, `limiter_simulate`, `limiter_audit` | The limiter ceiling and the high-pass filters that protect a driver ([limiter advisor](../limiter-advisor.md)) |
 | `enclosure_design`, `enclosure_compare`, `enclosure_audit` | A sealed or ported cabinet with its port and subsonic filter ([enclosure advisor](../enclosure-advisor.md)) |
+| `power_circuit_budget`, `ground_loop_diagnose`, `power_plan_audit` | Whether the gear fits on one mains circuit, the switching order, and safe cures for hum ([power and grounding advisor](../power-grounding-advisor.md)) |
 
 ### Text in results is data
 

@@ -527,7 +527,7 @@ in `state_dir`.
 | `measure_session_finish` | local | Average across positions and store the result |
 | `measure_session_cancel` | local | Cancel a session (aborts its running measurement) |
 
-The server has 151 tools. The ones below came later, and a few more planners are only in the
+The server has 154 tools, 93 of them read-only. The ones below came later, and a few more planners are only in the
 MCP guide, which [lists every ops tool](guides/mcp.md#ops-tools) with its arguments and the
 differences between the modes:
 
@@ -558,6 +558,7 @@ differences between the modes:
 | `amp_match_evaluate`, `amp_match_cable_loss`, `amp_match_audit` | read | [Amplifier matching](amp-matching.md) and cable loss |
 | `enclosure_design`, `enclosure_compare`, `enclosure_audit` | read | [Speaker enclosures](enclosure-advisor.md), port tuning and excursion |
 | `treatment_porous`, `treatment_plan`, `treatment_audit` | read | [Treatment planner](treatment-planner.md): porous panels, bass traps and the RT60 before and after |
+| `power_circuit_budget`, `ground_loop_diagnose`, `power_plan_audit` | read | [Power and grounding](power-grounding-advisor.md): the load on one mains circuit, the switching order, and safe cures for hum |
 
 The server also exposes seven read-only resources and four prompts:
 
