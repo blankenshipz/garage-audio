@@ -385,7 +385,7 @@ sudo python3 scripts/install-audio-network.py /opt/garage-audio/releases/<releas
 
 It verifies the manifest and every file it lists, checks for the six host commands, then
 copies `audio_boot.py`, `audio_receiver.py`, `audio_network.py`, `audio_device.py`,
-`audio_recovery.py` and `host_config.py` (into
+`audio_recovery.py`, `hardware_profile.py` and `host_config.py` (into
 `/usr/local/libexec/garage-audio-network/garage_audio/`), `scripts/network-entry.py`,
 `scripts/bootstrap-audio-network.py` (as `dhcp-hook`, mode 0755) and the unit file (to
 `/etc/systemd/system/garage-audio-network.service`), and runs `systemctl daemon-reload`.
