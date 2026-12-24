@@ -731,7 +731,7 @@ The audit works out the limits again and does not trust the levels in the plan.
 
 | | |
 |---|---|
-| **The agent** | Runs `garage-audio limiter` from a shell, with `--json`: neither MCP server has a tool for it. It should ask for the amplifier gain instead of accepting `"amp_gain_source": "assumed"`, read the warnings, and audit every edited plan |
+| **The agent** | Runs `garage-audio limiter` from a shell, with `--json`, or the ops MCP tools `limiter_design`, `limiter_simulate` and `limiter_audit`. It should ask for the amplifier gain instead of accepting `"amp_gain_source": "assumed"`, read the warnings, and audit every edited plan |
 | **You** | Read the data sheets, find out the gain and the port tuning, fit the pad, and **set the limiter and the filters yourself**. Start with the volume down, and listen for distress |
 | **Safety** | The limiter is always on, with a ceiling of at most 0 dBFS, and no gain is above 0 dB. A ported box needs its subsonic high-pass, a tweeter one of at least 800 Hz |
 

@@ -28,6 +28,13 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Added: limiter advisor tools in the ops MCP server
+
+- `limiter_design`, `limiter_simulate` and `limiter_audit` give agents the read-only speaker protection and limiter
+  calibration advisor ([ops MCP](docs/guides/mcp.md#speaker-protection-and-limiter-calibration)). They compute from their
+  arguments only, store nothing, and check again that no result is marked as applied and that every designed plan passes the
+  audit. Tested with synthetic data only (PR #87).
+
 ### Added: amplifier matching and cable loss advisor for agents
 
 - Three read-only agent harness operations in `garage_audio/amp_matching.py` check whether one amplifier channel suits its
