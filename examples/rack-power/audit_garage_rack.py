@@ -124,9 +124,38 @@ def circuit_arguments(args):
             'breaker_amps': preset['breaker_amps'] if args.breaker_amps is None else args.breaker_amps}
 
 
+def mains_from_output(kind, rated_w, duty, efficiency):
+    """Mains power of an amplifier at its average output: idle + output / efficiency. Never above LOAD_WATTS."""
+    idle = thermal.DEFAULT_IDLE_W[kind]
+    return min(idle + rated_w * duty / efficiency, power.LOAD_WATTS[1])
+
+
+def at_least_preset(load, watts):
+    """Raise the continuous draw of a preset load to the stated one, never below the preset."""
+    if watts > power.LOAD_PRESETS[load['preset']]['continuous_watts']:
+        load['continuous_watts'] = watts
+    return load
+
+
 def mains_loads(args):
-    return [{'preset': AMPLIFIERS[args.amp_class], 'quantity': args.amp_count},
-            {'preset': SUBWOOFER, 'quantity': args.sub_count}, {'preset': HOST}, {'preset': DAC},
+    """The presets, raised to what the stated amplifier and subwoofer ratings draw, plus stated other equipment."""
+    efficiency = args.amp_efficiency
+    if efficiency is None:
+        efficiency = CLASS_AB_EFFICIENCY if args.amp_class == 'class_ab' else thermal.CLASS_EFFICIENCY[args.amp_class]
+    amp = at_least_preset({'preset': AMPLIFIERS[args.amp_class], 'quantity': args.amp_count},
+                          mains_from_output(f'amp_{args.amp_class}', args.amp_rated_w, args.amp_duty, efficiency))
+    sub = {'preset': SUBWOOFER, 'quantity': args.sub_count}
+    if args.sub_in_rack:    # only then is --sub-rated-w used
+        sub = at_least_preset(sub, mains_from_output('sub_plate_amp', args.sub_rated_w, args.amp_duty,
+                                                     thermal.CLASS_EFFICIENCY['class_d']))
+    extra = []
+    if args.extra_heat_w:
+        # Other equipment turns what it draws from the mains into heat, so its heat is its draw.
+        # One load holds at most LOAD_WATTS, so a larger heat is split over equal units.
+        units = math.ceil(args.extra_heat_w / power.LOAD_WATTS[1])
+        extra = [{'name': 'other equipment in the rack', 'category': 'audio_source', 'quantity': units,
+                  'continuous_watts': args.extra_heat_w / units, 'gfci_sensitive': False, 'continuous_duty': True}]
+    return [amp, sub, {'preset': HOST}, {'preset': DAC}, *extra,
             *({'preset': name} for name in args.shared_load)]
 
 
