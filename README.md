@@ -25,7 +25,7 @@ If the project is useful to you, [star it or contribute](#contributing).
   PipeWire graph and CamillaDSP, driving a USB DAC (a Behringer UMC1820 on the reference host). A
   supervisor stops it on faults and recovers it within limits.
 * **The agent tools:** the Garage Audio MCP server (116 tools) controls the whole system. The
-  [ops MCP server](docs/ops-mcp.md) (133 tools) runs on the audio host and adds microphone capture,
+  [ops MCP server](docs/ops-mcp.md) (136 tools) runs on the audio host and adds microphone capture,
   guided measurement and acoustic planning.
 * **For people:** a web dashboard without third-party frontend code, and the `garage-audio` command.
 
@@ -528,8 +528,8 @@ Two more entrypoints exist for special cases:
 
 * **Ops MCP** (`python -m garage_audio.ops_mcp`; stdio, or HTTP on `127.0.0.1:8766`) runs on the
   audio host. It adds microphone capture, guided measurement, a legacy native CamillaDSP, and tools for
-  target curves, crossover plans, room modes, room decay, multiple subs, loudness, zone sync, gain staging, bundles,
-  routing rules, fleet planning and audit reports.
+  target curves, crossover plans, room modes, room decay, multiple subs, loudness, zone sync, gain staging,
+  microphone and sweep checks, bundles, routing rules, fleet planning and audit reports.
   See [ops-mcp.md](docs/ops-mcp.md).
 * **Remote MCP** offers the same tools to a hosted assistant over OAuth. It is not deployed
   ("source only, unactivated"). See [remote-mcp.md](docs/remote-mcp.md) and

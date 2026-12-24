@@ -39,7 +39,7 @@ features of the dashboard's chat tab:
 | "Line up the garage and the kitchen." | `sync.plan` from the zone settings, or `sync.calibrate` from arrival times you measured, then `sync.audit`, all through `garage_operation`; or `zone_sync_plan`, `zone_sync_calibrate` and `zone_sync_audit` on the ops server. You set the delays. [Zone sync](../zone-sync.md) |
 | "Is my DAC overdriving the amplifier?" (ops MCP) | `gain_staging_analyze` with values from the data sheets, then `gain_staging_audit`. Any trim or pad it recommends only cuts. [Gain staging](../gain-staging.md) |
 | "Make quiet listening sound fuller without boosting." | `loudness.contour` or `loudness.plan` through `garage_operation`, or `loudness_contour_plan` and `safe_listening_plan` on the ops server. The bass stays and the rest comes down. A plan only. [Loudness](../loudness-planner.md) |
-| "Are my sweeps good enough to tune from?" (an agent with a shell) | `garage-audio mic-check` on the calibration file and on 2 to 16 repeated sweeps. A sweep played above -12 dBFS always fails. [Measurement QA](../measurement-qa.md) |
+| "Are my sweeps good enough to tune from?" | `mic_calibration_audit`, `sweep_quality_audit` and `measurement_session_audit` on the ops server, or `garage-audio mic-check` from a shell, on the calibration file and on 2 to 16 repeated sweeps. A sweep played above -12 dBFS always fails. [Measurement QA](../measurement-qa.md) |
 | "Check what tuning is allowed right now." (ops MCP) | `tuning_status`: mode, owner switches, protection and any pending trial. |
 | "Measure left, right and sub at my seat and fix the worst peaks." (ops MCP) | Guided session, sweeps with the correction bypassed, a cut-only proposal, the apply, and a verification sweep. |
 
@@ -158,7 +158,7 @@ The planner commands need only Python and your numbers, such as a measurement fi
 apply nothing: [`tune`, `bundle`, `routing`, `target`, `room-modes`, `decay`](cli.md#offline-planners-and-records),
 [`multisub`](../multisub-optimizer.md), [`loudness`](../loudness-planner.md), [`sync`](../zone-sync.md),
 [`gain-staging`](../gain-staging.md) and [`mic-check`](../measurement-qa.md).
-An agent with a shell can run them with `--json`; the ops MCP server has tools for all of them except `mic-check`.
+An agent with a shell can run them with `--json`; the ops MCP server has tools for all of them.
 
 ## What stays with you
 

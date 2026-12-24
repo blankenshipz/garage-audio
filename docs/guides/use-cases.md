@@ -499,7 +499,7 @@ safe or that the microphone was in the right place.
 
 | | |
 |---|---|
-| **The agent** | It needs a shell: neither MCP server has a tool for `mic-check`. It runs the checks with `--json`, reads `ready_for_peq`, and only then plans with `target.synthesize` or, on the ops server, `target_peq_synthesize` |
+| **The agent** | The ops MCP server has `mic_calibration_audit`, `sweep_quality_audit` and `measurement_session_audit`, which take the text and the values but open no file. The Garage Audio MCP server has no such tool. From a shell it runs the checks with `--json`, reads `ready_for_peq`, and only then plans with `target.synthesize` or, on the ops server, `target_peq_synthesize` |
 | **You** | Place the microphone and leave it there, keep the room quiet, stay in the room during sweeps, and enter the true playback level |
 | **Safety** | Sweeps at or below -12 dBFS, always. The measuring tools of this project have the same ceiling |
 
