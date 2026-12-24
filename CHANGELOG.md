@@ -28,6 +28,25 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Fixed: safety and physics of the enclosure, amplifier matching and treatment planners
+
+Seven findings of a safety review. Plans that passed before can now get a warning or fail (PR #102).
+
+- **Enclosure, port length:** if `port_length_mm` is stated, the response, subsonic filter, excursion and port velocity are judged at
+  the tuning which that length gives, not at a different `fb_hz` ([enclosure advisor](docs/enclosure-advisor.md)).
+- **Enclosure, driver:** a `qes` or `qms` that is worked out from the other Q values has the same limits as a stated one. A motor with
+  almost no force is refused instead of looking safe.
+- **Enclosure, excursion:** a cone that moves beyond `xmax_mm` fails at any frequency. Below the tuning or f3 it was only a warning.
+- **Enclosure, peaks:** the search for the largest excursion goes below 10 Hz and above 500 Hz where needed, and is finer around
+  resonances.
+- **Amplifier matching, heat:** below the lowest rated impedance, the check for too much power counts the full voltage of the
+  amplifier. The level and the headroom still count only its current ([amplifier matching](docs/amp-matching.md)).
+- **Amplifier matching, impedance:** a `min_impedance_ohm` above the nominal impedance is refused, and the load check never counts
+  more than the nominal impedance. The dashboard panel follows both amplifier rules.
+- **Treatment, heat:** the audit warns if `near_heat_source` is not stated, and so does a plan for material without a known fire rating
+  ([treatment planner](docs/treatment-planner.md)). The dashboard panel does not have these warnings yet.
+- The guides, the README and the architecture page describe these rules. Tested with synthetic data only.
+
 ### Added: room treatment planner in the dashboard
 
 - **Room treatment planner** (`#treatment`) on **Measure** estimates what a porous panel absorbs, sizes a bass trap, compares
