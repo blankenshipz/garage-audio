@@ -150,8 +150,9 @@ between two zones is often larger. See [zone sync](../zone-sync.md).
 
 The planner commands need only Python and your numbers, such as a measurement file or the room dimensions. They play and
 apply nothing: [`tune`, `bundle`, `routing`, `target`, `room-modes`, `decay`](cli.md#offline-planners-and-records),
-[`multisub`](../multisub-optimizer.md), [`loudness`](../loudness-planner.md) and [`sync`](../zone-sync.md).
-An agent with a shell can run them with `--json`; the ops MCP server has tools for all of them except `loudness` and `sync`.
+[`multisub`](../multisub-optimizer.md), [`loudness`](../loudness-planner.md), [`sync`](../zone-sync.md) and
+[`gain-staging`](../gain-staging.md).
+An agent with a shell can run them with `--json`; the ops MCP server has tools for all of them except `sync` and `gain-staging`.
 
 ## What stays with you
 

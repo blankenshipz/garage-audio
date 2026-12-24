@@ -407,8 +407,11 @@ plain-JavaScript UI in `web/` and a typed JSON API (`API_CONTRACT.md`,
   the operations in [section 8](#feature-layers).
 * **Planner panels.** Measure also has the [room and crossover
   workbench](../dashboard.md#room-modes-sbir-placement-and-bi-amp-crossover-workbench) and [room decay and subwoofer
-  alignment](../dashboard.md#rt60-room-decay-treatment-and-multi-subwoofer-alignment). The second has no operations on
-  the dashboard server yet, so the browser does the calculation.
+  alignment](../dashboard.md#rt60-room-decay-treatment-and-multi-subwoofer-alignment), and [loudness, headroom and
+  quiet hours](../dashboard.md#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer). The decay panel can ask the
+  server for `decay.analyze` and `decay.compare`. The loudness panel calculates the loudness curve
+  and the headroom in the browser, and uses the `schedule.*` and `sleep_timer.*` operations for quiet
+  hours and the sleep timer. The browser does the other calculations.
 
 ## 8. MCP servers
 
@@ -452,18 +455,19 @@ and the on-platform agent does not have.
 |---|---|---|
 | [Listening scenes](../listening-scenes.md) | Yes, `scene_apply`; `scene_revert` goes back | Registry, ops MCP |
 | [Smart diagnostics](../smart-diagnostics.md) | Only known-safe fixes, with `diagnostics_remediate` | Registry, ops MCP |
-| [Quiet hours and sleep timers](../playback-schedules.md) | Rules and the stored timer only when `schedule_evaluate` is called with `apply`; `playback_sleep_timer_set` stops playback by itself | Registry |
+| [Quiet hours and sleep timers](../playback-schedules.md) | Rules and the stored timer only when `schedule_evaluate` is called with `apply`; `playback_sleep_timer_set` stops playback by itself | Registry, `schedule.*` and `sleep_timer.*` operations |
 | [Source routing rules](../source-routing.md) | No. Nothing applies the rules yet | `routing.*` operations, ops MCP, `garage-audio routing` |
 | [Guided room tuning](../guided-room-tuning.md) | No, unless a program supplies a live adapter; none is included | Ops MCP, `garage-audio tune` |
 | [Target curves and cut-only auto-PEQ](../target-curves.md) | No, returns a plan | `target.*` operations, ops MCP, `garage-audio target` |
 | [Crossover advisor and audit](../crossover-advisor.md) | No, returns a plan or a list of violations | `crossover.*` operations, ops MCP, Python |
 | [Room modes, SBIR and placement](../room-acoustics.md) | No | `room.modes`, `room.sbir` and `room.classify` operations, ops MCP, `garage-audio room-modes` |
-| [Room decay and treatment](../room-decay.md) | No | Ops MCP, `garage-audio decay` |
+| [Room decay and treatment](../room-decay.md) | No | `decay.*` operations, ops MCP, `garage-audio decay` |
 | [Multi-subwoofer optimizer](../multisub-optimizer.md) | No, returns a plan | Ops MCP, `garage-audio multisub` |
-| [Loudness and headroom planner](../loudness-planner.md) | No, returns a plan | `garage-audio loudness` |
+| [Loudness and headroom planner](../loudness-planner.md) | No, returns a plan | Ops MCP, `garage-audio loudness` |
 | [Zone sync planner](../zone-sync.md) | No, returns a plan | `garage-audio sync` |
+| [Gain staging planner](../gain-staging.md) | No, returns a plan | `garage-audio gain-staging` |
 | [Acoustic history and drift](../acoustic-history.md) | No | `acoustic.*` operations, ops MCP |
-| [Profile bundles](../profile-bundles.md) | No, changes stored records | Ops MCP, `garage-audio bundle` |
+| [Profile bundles](../profile-bundles.md) | No, changes stored records | `bundle.*` operations, ops MCP, `garage-audio bundle` |
 | [Fleet planner](../fleet-profiles.md) | No, and contacts no target | `fleet.*` operations, ops MCP |
 | [Audit report](../audit-report.md) | No | `audit.*` operations, ops MCP, Python |
 
@@ -483,8 +487,8 @@ groups players nor sets a delay.
 ## 9. Measurement, room correction and microphone calibration
 
 There are two independent implementations. Neither has been verified acoustically. The offline
-planners (guided tuning, target curves, crossover, room modes, decay, multiple subs, loudness, zone sync)
-and the acoustic history are separate from both: see [feature layers](#feature-layers).
+planners (guided tuning, target curves, crossover, room modes, decay, multiple subs, loudness, zone sync,
+gain staging) and the acoustic history are separate from both: see [feature layers](#feature-layers).
 
 **In the dashboard application** (reachable through the HTTP API and the dashboard MCP):
 

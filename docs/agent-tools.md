@@ -136,7 +136,7 @@ seem better. In the dashboard this is the
 
 Routing rules, target curves, acoustic history, audit reports and the fleet planner are not in this registry. See
 [where agents reach them](agents.md#more-than-playback-and-eq). Neither are the planners for crossovers, room modes, room
-decay, several subs, loudness and zone sync: see [planners](agents.md#planners).
+decay, several subs, loudness, zone sync and gain staging: see [planners](agents.md#planners).
 
 ## Speaker alignment and snapshots
 
