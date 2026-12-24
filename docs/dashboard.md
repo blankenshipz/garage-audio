@@ -16,6 +16,7 @@ enter the token to do more ([view-only and operator sessions](#view-only-and-ope
 - [Room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench): room modes, boundary nulls, bi-amp crossover and subwoofer delay
 - [Room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment): RT60 against a target, what to treat, and 2 to 4 subwoofers for 1 to 6 seats
 - [Loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer): cut-only loudness for low volumes, a safe SPL budget, quiet hours and a sleep timer
+- [Zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix): line up 2 to 16 zones, match a DAC to an amplifier, and lay out the DAC channels
 - [Chat](#chat): ask the on-platform agent, once a provider is configured
 
 The rest of this page is for the person who runs the server: [releases](#release-preparation),
@@ -250,7 +251,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer) and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -664,6 +665,75 @@ and sends nothing. Rules of the server that are not valid, for example with a li
 Changing rules, the timer and the agent buttons need an operator session. In a locked or view-only session they are off, and
 the loudness and headroom calculation works. Locking removes what came from the server and keeps the loudness settings and
 the preview. The panel is hidden in native mode.
+
+### Multi-zone sync alignment, hardware gain staging and DAC channel matrix
+
+**Zone sync & gain staging** on **Measure** · Measurements (`#sync-gain`) lines up several zones in time, matches a DAC to its
+amplifier, and gives every speaker driver its own DAC channel. It is an advisory preview: everything is calculated in the
+browser from what you type, and nothing is measured, saved, applied or sent to a device. It never plays sound.
+
+**Multi-zone sync alignment.** Enter 2 to 16 zones, or press **Load demo** for three example zones. Each zone has a name, a
+transport and a listening distance, and optionally FIR taps, its own latency values and one zone next door. An empty latency
+uses the value of the transport. Every zone is delayed to match the slowest one, which is the *anchor*. The page shows a bar
+per zone, the added delay in milliseconds and whole samples, what is left over by rounding, and where the latency comes from.
+
+| Sync mode | Warns above a group latency of | For |
+|---|---|---|
+| Music (`music`) | 500 ms | Music in several rooms |
+| Video, lip sync (`video_lipsync`) | 150 ms | Sound for a picture. A note says by how much to delay the picture |
+| Open doorways (`open_doorway`) | 500 ms | Rooms with open doors. Doorway warnings say more, and one appears if no doorway is given |
+
+The mode changes only warnings and notes, never the delays. For a zone that is open to another one, enter the doorway
+distance: 1 to 30 ms apart is marked as *Comb filtering*, more than 30 ms as *Separate echo (Haas)*. No delay removes this
+for both rooms.
+
+**Hardware gain staging.** Choose a DAC class or enter its output at 0 dBFS, then the amplifier, speaker and distance. The
+page shows whether the DAC overdrives the amplifier input or stays more than 6 dB below full power, and how loud the DAC
+noise is at the seat: inaudible, low, moderate or audible. It recommends a digital trim and limiter ceiling, or an analog
+pad. Only the pad also lowers the hiss. **Use the recommended cuts in this form** changes the form and nothing else.
+
+**DAC channel matrix.** Choose a topology and a DAC with 2 to 18 channels. Roles take the first channels in order unless you
+choose the channel of every role. You can count from 0, as CamillaDSP does, or from 1, as most devices do.
+
+| Topology | Roles |
+|---|---|
+| Stereo (`stereo`) | Left, right |
+| 2.1 (`2.1`), 2.2 (`2.2`) | Left, right and one or two subwoofers |
+| Bi-amped 2-way (`biamp_2way`) | Two woofers, two tweeters |
+| Bi-amped 2-way with subwoofer (`biamp_2way_sub`) | The same and a subwoofer |
+| Several stereo zones (`multi_zone`) | Left and right for each of 2 to 9 zones, all from the same two inputs |
+
+**The mixer preview does not contain the tweeter high-pass.** The page only checks the frequency you state. Set the filter
+yourself before you play anything.
+
+These limits always hold:
+
+| Value | Limit |
+|---|---|
+| Delay of a zone | 0 to 1000 ms, with the slowest zone at 0. A plan that needs more is refused |
+| Trim, pad, limiter ceiling and mixer gain | Cuts only, never above 0 dB |
+| Tweeter high-pass | At least 800 Hz. Without a stated frequency, the page warns |
+| Mono sum for a subwoofer | Each of the two inputs is lowered by 6.02 dB, and by the trim on top |
+| DAC channels | One role per channel; a channel used twice or a DAC with too few channels is refused |
+
+Every result has a safety audit with one badge per check. **Audit an edited plan** does the same for JSON that you paste, or
+copy from above and change: a red box lists what is unsafe, and what a plan says about its own safety is ignored. A passed
+audit means that the plan is within the limits, not that the zones are in sync or the wiring is right.
+
+The calculations follow the [zone sync planner](zone-sync.md) and the [gain staging planner](gain-staging.md), which explain
+the formulas. Their commands also do what this panel does not: calibrate zones from measured offsets. The latencies and
+levels come from settings and data sheets, a fixed delay does not correct clock drift, and the noise is that of one DAC
+channel without the amplifier's own.
+
+**Ask agent to align the zones**, **Ask agent about gain staging** and **Ask agent about the channel matrix** open Chat and
+send a ready-made message at once. It holds the inputs, the result and the limits. The message about zones also holds the zone
+names you typed, marked as labels and not instructions, with recognized secrets masked. The agent is told to show its plan
+first and not to apply or play anything.
+
+All calculations and the audit work in a locked or view-only session. The three agent buttons need an operator session and a
+chat that is ready, which includes a configured AI provider; locking turns them off and keeps what you typed. The panel calls
+no operation of the server. If the server lists related ones, it only names them. It is hidden in native mode
+(`data-docker` in the page).
 
 ### Listening scenes and source routing
 
