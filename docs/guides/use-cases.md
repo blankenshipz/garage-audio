@@ -1984,8 +1984,9 @@ More: [imaging advisor](../imaging-advisor.md), [phase advisor](../phase-advisor
 **Situation:** an unheated garage. You plan a bi-amp system for spring, and the parts list has "end caps" for the cable raceway but
 maybe no capacitors for the tweeters. The present system stands in freezing fog. A checkup from autumn is the baseline.
 
-The [maintenance advisor](../maintenance-advisor.md) is available from Python only, and the [BOM advisor](../bom-advisor.md) from Python
-and as a read-only [dashboard panel](../dashboard.md#hardware-bom-budget--signal-chain-compatibility). The [environment
+The [maintenance advisor](../maintenance-advisor.md) is available from Python only, and the [BOM advisor](../bom-advisor.md) from Python,
+as a read-only [dashboard panel](../dashboard.md#hardware-bom-budget--signal-chain-compatibility), and through the ops MCP tools
+`bom_budget_plan` and `bom_audit`. The [environment
 advisor](../environment-advisor.md) also has ops MCP tools.
 
 ### Are the tweeters protected?
@@ -2822,7 +2823,12 @@ cannot tell whether the inputs describe your real parts.
 
 ### The same with an agent
 
-The BOM advisor has no command, no MCP tool and no agent operation. An agent with a shell in the checkout can run the Python blocks above
+The BOM advisor has no command and no agent operation, but since PR #137 the ops MCP server has three read-only tools for it:
+`bom_check_compatibility`, `bom_budget_plan` and `bom_audit` ([ops MCP](../ops-mcp.md)). They take the same inputs as the Python
+functions, and wrap the result with a `safe` flag. For the signal chain and the budget, `safe` is `false` not only on a failure, but also
+when the tweeter protection or the electrical safety check warns. So a chain without a stated capacitor is `compatible`, but not `safe`.
+`bom_audit` wants `{"plan": ...}`: either `kind`, `inputs` and `result`, or the whole answer of one of the other two tools. It is `safe`
+only if the result is genuine and the plan itself is safe. An agent with a shell in the checkout can also run the Python blocks above
 with your values. In the dashboard, **Ask the agent about this signal chain** and **Ask the agent about this budget** send the
 calculated result to Chat, with the request to advise first and not to order, apply or play anything. That needs an operator session and
 a chat that is ready.

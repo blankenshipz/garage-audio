@@ -37,6 +37,8 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   [wiring guide](docs/guides/hardware-wiring-and-safety.md) link the BOM advisor, the cabling advisor, the maintenance advisor and the
   `#bom`, `#imaging` and `#phase` panels in the order of a build.
 - The README and the [documentation index](docs/README.md) list the `#bom` panel of PR #136.
+- Recipe 18, recipe 15, the quickstart and the documentation index name the read-only ops MCP tools of PR #137 for the BOM
+  advisor: `bom_check_compatibility`, `bom_budget_plan` and `bom_audit`.
 - This changelog has the entry for PR #136. Documentation only.
 
 ### Added: hardware BOM, budget and signal-chain panel in the dashboard

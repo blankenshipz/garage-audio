@@ -416,7 +416,7 @@ retained Spotify session can resume audibly. Turn the amplifier down first.
 
 These read-only advisors follow a build from start to finish. None of them plays or applies anything:
 
-1. **Before you buy:** the [BOM advisor](../bom-advisor.md), from Python or in the
+1. **Before you buy:** the [BOM advisor](../bom-advisor.md), from Python, through the ops MCP tools or in the
    [`#bom` panel](../dashboard.md#hardware-bom-budget--signal-chain-compatibility) of the dashboard, checks
    whether the parts fit together and fit the budget
    ([recipe 18](use-cases.md#18-hardware-bom-signal-chain-compatibility--budget-pre-purchase-check)).
