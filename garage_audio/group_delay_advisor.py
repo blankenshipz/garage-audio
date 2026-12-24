@@ -70,8 +70,9 @@ LIMITS = {
     'sample_rate_hz': (8000.0, 384000.0, 'Hz'), 'crossover_hz': (30.0, 250.0, 'Hz'),
     'subsonic_hz': (5.0, 120.0, 'Hz'), 'enclosure_hz': (10.0, 150.0, 'Hz'), 'qtc': (0.3, 2.0, ''),
     'ql': (1.0, 100.0, ''), 'fs_hz': (10.0, 150.0, 'Hz'), 'qts': (0.1, 1.5, ''),
-    'sub_delay_ms': (0.0, 100.0, 'ms'), 'main_delay_ms': (0.0, 100.0, 'ms'), 'main_fc_hz': (20.0, 250.0, 'Hz'),
-    'main_qtc': (0.3, 2.0, ''), 'limiter_dbfs': (-12.0, -0.1, 'dBFS')}
+    # The delays that the runtime takes, audio_config.ALIGNMENT_LIMITS['delay_ms'].
+    'sub_delay_ms': (0.0, 20.0, 'ms'), 'main_delay_ms': (0.0, 20.0, 'ms'),
+    'main_fc_hz': (20.0, 250.0, 'Hz'), 'main_qtc': (0.3, 2.0, ''), 'limiter_dbfs': (-12.0, -0.1, 'dBFS')}
 PEQ_LIMITS = {'freq_hz': (20.0, 250.0, 'Hz'), 'q': (0.3, 20.0, ''), 'gain_db': (-24.0, 0.0, 'dB')}
 # For the calculations on their own, which are not bound to the subwoofer range.
 MATH_LIMITS = {'freq_hz': (0.1, 192000.0, 'Hz'), 'q': (0.1, 100.0, ''), 'gain_db': (-60.0, 0.0, 'dB')}
@@ -851,6 +852,10 @@ def _judge_crossover(crossover):
     advice = (f'Set sub_delay_ms to {_one(crossover.recommended_sub_delay_ms)} and main_delay_ms to '
               f'{_one(crossover.recommended_main_delay_ms)}. Then check level and polarity at the crossover with a '
               'measurement, as equal group delay does not make the phases equal.')
+    needed, limit = abs(crossover.minimum_phase_delta_ms), LIMITS['main_delay_ms'][1]
+    if needed > limit:
+        advice += (f" Full alignment takes {_up(needed)} ms and exceeds the {limit:g} ms runtime delay limit "
+                   f"(ALIGNMENT_LIMITS['delay_ms']), so the recommendation is capped at {limit:g} ms.")
     if crossover.status == 'FAIL':
         return Finding('CROSSOVER_SPLIT', 'crossover', 'FAIL', f'{text}. Kick drums lose their attack.',
                        (advice,))
@@ -999,10 +1004,26 @@ def _report_text(report):
     return '\n'.join([*lines, report['safety_note']])
 
 
+def _emit(text):
+    """Print a text. If the reader, like head, has stopped, that is no error, and the verdict still counts."""
+    try:
+        print(text, flush=True)                     # does nothing if sys.stdout is None, as with a closed stdout
+    except BrokenPipeError:
+        sink = os.open(os.devnull, os.O_WRONLY)     # for the flush of the interpreter at its end
+        os.dup2(sink, sys.stdout.fileno())
+        os.close(sink)
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         """One line on stderr and no usage text."""
         self.exit(2, f"error: {' '.join(message.split())}\n")
+
+    def print_help(self, file=None):
+        if file is None:
+            _emit(self.format_help().rstrip('\n'))
+        else:
+            super().print_help(file)
 
 
 def _peq(text):
@@ -1050,36 +1071,22 @@ def _parser():
     return parser
 
 
-def _run(argv):
+def main(argv=None):
+    """Audit the given values and print the report. 0 is pass or warn, 1 fail, 2 invalid values."""
     options = vars(_parser().parse_args(argv))
     as_json, listing = options.pop('json'), options.pop('list_presets')
     if listing:
-        print(json.dumps(list_presets(), indent=2, allow_nan=False) if as_json else _presets_text())
+        _emit(json.dumps(list_presets(), indent=2, allow_nan=False) if as_json else _presets_text())
         return 0
     try:
         report = audit_group_delay(**options).to_dict()
     except GroupDelayAdvisorError as error:
         if as_json:
-            print(json.dumps(error_payload(error), indent=2, allow_nan=False))
+            _emit(json.dumps(error_payload(error), indent=2, allow_nan=False))
         print(f'error: {error.message}', file=sys.stderr)
         return 2
-    print(json.dumps(report, indent=2, allow_nan=False) if as_json else _report_text(report))
+    _emit(json.dumps(report, indent=2, allow_nan=False) if as_json else _report_text(report))
     return 0 if report['ok'] else 1
-
-
-def main(argv=None):
-    """Audit the given values and print the report. 0 is pass or warn, 1 fail, 2 invalid values."""
-    try:
-        try:
-            return _run(argv)
-        finally:                            # also after --help, which ends with SystemExit
-            print(end='', flush=True)       # and not sys.stdout.flush(): a closed stdout is None
-    except BrokenPipeError:
-        # The reader (head, less) left. Keep the flush at exit from failing again.
-        null = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(null, sys.stdout.fileno())
-        os.close(null)
-        return 141  # as if ended by SIGPIPE, so that a cut-off report never looks like success
 
 
 if __name__ == '__main__':

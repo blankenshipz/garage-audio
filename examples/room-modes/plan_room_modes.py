@@ -48,6 +48,7 @@ Exit status: 0 for PASS and WARN, 1 for FAIL, 2 on invalid input, with one line 
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
@@ -577,11 +578,27 @@ def number(name):
     return parse
 
 
+def emit(text):
+    """Print a text. If the reader, like head, has stopped, that is no error, and the verdict still counts."""
+    try:
+        print(text, flush=True)                     # does nothing if sys.stdout is None, as with a closed stdout
+    except BrokenPipeError:
+        sink = os.open(os.devnull, os.O_WRONLY)     # for the flush of the interpreter at its end
+        os.dup2(sink, sys.stdout.fileno())
+        os.close(sink)
+
+
 class Parser(argparse.ArgumentParser):
     """Errors are one line on stderr, without the long usage text."""
 
     def error(self, message):
         self.exit(2, 'error: ' + ' '.join(message.split()) + '\n')
+
+    def print_help(self, file=None):
+        if file is None:
+            emit(self.format_help().rstrip('\n'))
+        else:
+            super().print_help(file)
 
 
 def in_options(message):
@@ -631,10 +648,10 @@ def main(argv=None):
             parser.error(f"{OPTIONS[next(iter(overrides))]}: cannot be combined with "
                          f"{'--all' if every else '--list-presets'}")
         if listing:
-            print(list_presets(as_json))
+            emit(list_presets(as_json))
             return 0
         result = build_all()
-        print(as_json_text(result) if as_json else render_all(result))
+        emit(as_json_text(result) if as_json else render_all(result))
         return result['exit_code']
     if preset is None and not overrides:
         preset = DEFAULT_PRESET
@@ -642,7 +659,7 @@ def main(argv=None):
         plan = build_plan(preset, overrides)
     except (PlanError, room_acoustics.RoomAcousticsError, sbir.SbirReflectionAdvisorError) as error:
         parser.error(in_options(str(error)))            # exits with 2
-    print(as_json_text(plan) if as_json else render_text(plan))
+    emit(as_json_text(plan) if as_json else render_text(plan))
     return plan['exit_code']
 
 

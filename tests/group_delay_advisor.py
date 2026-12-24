@@ -21,6 +21,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from garage_audio import audio_config
 from garage_audio import group_delay_advisor as gd
 from garage_audio import phase_advisor
 
@@ -897,7 +898,7 @@ class CrossoverTests(Case):
             self.assertIn(f'{word} the mains', text)
 
     def test_not_judged_without_a_crossover(self):
-        report = sealed(crossover_topology='none', sub_delay_ms=50)
+        report = sealed(crossover_topology='none', sub_delay_ms=15)
         self.assertIsNone(report.crossover.status)
         self.assertNotIn('crossover', {item.category for item in report.findings})
         self.assertTrue(any(text.startswith('crossover:') for text in report.not_judged))
@@ -920,8 +921,29 @@ class CrossoverTests(Case):
             self.assertEqual(found, wanted)
 
     def test_alignment_delays_stay_within_their_limits(self):
-        self.assertEqual(gd.alignment_delays_ms(500), (0, 100))
-        self.assertEqual(gd.alignment_delays_ms(-500), (100, 0))
+        self.assertEqual(gd.alignment_delays_ms(500), (0, 20))
+        self.assertEqual(gd.alignment_delays_ms(-500), (20, 0))
+
+    def test_delay_limits_are_those_of_the_runtime(self):
+        self.assertEqual(gd.LIMITS['sub_delay_ms'][:2], audio_config.ALIGNMENT_LIMITS['delay_ms'])
+        self.assertEqual(gd.LIMITS['main_delay_ms'][:2], audio_config.ALIGNMENT_LIMITS['delay_ms'])
+
+    def test_a_capped_recommendation_says_so(self):
+        report = audit(enclosure_type='ported', enclosure_hz=30, crossover_hz=30, crossover_topology='LR8',
+                       subsonic_topology='BW4', subsonic_hz=28.5, ql=100, qts=0.38, fs_hz=10)
+        found = report.crossover
+        self.assertGreater(found.minimum_phase_delta_ms, 20)
+        self.assertEqual((found.recommended_sub_delay_ms, found.recommended_main_delay_ms), (0, 20))
+        text = ' '.join(report.to_dict()['recommendations'])
+        self.assertIn('main_delay_ms to 20.0', text)
+        self.assertIn("exceeds the 20 ms runtime delay limit (ALIGNMENT_LIMITS['delay_ms'])", text)
+        self.assertIn('capped at 20 ms', text)
+
+    def test_a_recommendation_within_the_limit_has_no_note(self):
+        for name in ('sub_delay_ms', 'main_delay_ms'):
+            text = ' '.join(sealed(**{name: 20}).to_dict()['recommendations'])
+            self.assertIn('Set sub_delay_ms to', text)
+            self.assertNotIn('runtime delay limit', text)
 
     def test_alignment_delays_invalid(self):
         for value in NOT_NUMBERS:
@@ -1431,6 +1453,11 @@ class CommandLineTests(Case):
         self.assertEqual((code, json.loads(out)['code'], err.count('\n')), (2, 'invalid_argument', 1))
         self.assertTrue(err.startswith('error: qtc:'))
 
+    def test_delays_above_the_runtime_limit(self):
+        for name in ('sub_delay_ms', 'main_delay_ms'):
+            self.assertIn(f'{name}: must be a finite number from 0 to 20 ms',
+                          self.bad(*self.ARGS, self.option(name), '25'))
+
     def test_help(self):
         code, out, _ = self.run_main('--help')
         self.assertEqual(code, 0)
@@ -1447,15 +1474,18 @@ class CommandLineTests(Case):
         self.assertTrue(done.stderr.startswith('error: preset:'))
 
     def test_a_reader_that_left(self):
-        """A pipe without a reader: no traceback, and no exit status that looks like a verdict."""
-        for argv in (('--preset', 'sealed-tight-lr4-pass', '--json'), ('--list-presets',), ('--help',)):
+        """A pipe without a reader: no traceback, and the verdict still counts."""
+        for argv, code in ((('--preset', 'sealed-tight-lr4-pass'), 0),
+                           (('--preset', 'sealed-tight-lr4-pass', '--json'), 0),
+                           (('--preset', 'one-note-bass-fail'), 1), (('--preset', 'one-note-bass-fail', '--json'), 1),
+                           (('--list-presets',), 0), (('--help',), 0)):
             read, write = os.pipe()
             os.close(read)
             try:
                 done = self.module(*argv, capture_output=False, stdout=write, stderr=subprocess.PIPE)
             finally:
                 os.close(write)
-            self.assertEqual((done.returncode, done.stderr), (141, ''))
+            self.assertEqual((done.returncode, done.stderr), (code, ''), argv)
 
     def test_a_closed_stdout(self):
         """Python sets sys.stdout to None then. That is no traceback with the exit status of a FAIL."""
@@ -1464,9 +1494,15 @@ class CommandLineTests(Case):
                 self.assertEqual(gd.main(['--preset', name]), code)
 
     def test_broken_pipe_while_printing(self):
-        with open(os.devnull, 'w') as target, mock.patch.object(gd.sys, 'stdout', target), \
-                mock.patch.object(gd, '_run', side_effect=BrokenPipeError):
-            self.assertEqual(gd.main([]), 141)
+        def broken(*_, file=None, **__):
+            if file is None:                        # and not for the error on stderr
+                raise BrokenPipeError
+
+        for argv, code in ((('--preset', 'sealed-tight-lr4-pass'), 0), (('--preset', 'one-note-bass-fail'), 1),
+                           (('--list-presets',), 0), (('--preset', 'unknown', '--json'), 2)):
+            with open(os.devnull, 'w') as target, mock.patch.object(gd.sys, 'stdout', target), \
+                    mock.patch.object(gd, 'print', broken, create=True):
+                self.assertEqual(gd.main(list(argv)), code)
 
 
 class ModuleTests(Case):
