@@ -128,6 +128,15 @@ class PresetTests(Base):
     def test_lower_music_makes_the_ducking_preset_pass(self):
         self.assertEqual(self.plan('--preset', DUCKING, '--ambient', 50)['status'], 'PASS')
 
+    def test_a_tiny_deficit_is_no_advice(self):
+        report = self.plan('--preset', DUCKING, '--ambient', 54)['advisor_report']
+        self.assertLess(report['snr_db'], 15)
+        self.assertEqual((report['status'], report['recommendations']), ('pass', []))
+
+    def test_bare_garage_is_not_told_to_raise_the_speech(self):
+        report = self.plan('--preset', BARE, code=1)['advisor_report']
+        self.assertNotIn('Raise the speech', ' '.join(report['recommendations']))
+
     def test_presets_cover_every_status(self):
         self.assertEqual(set(planner.PRESETS), set(EXPECTED))
         self.assertEqual({status for status, _ in EXPECTED.values()}, {'PASS', 'WARN', 'FAIL'})
@@ -365,7 +374,8 @@ class OutputTests(Base):
     def test_text_has_the_figures(self):
         out = call('--preset', BARE)[1]
         for text in ('294 m^3, RT60 3.5 s', 'bookshelf_wide, Q 2, 10 m', 'hvac_fan, 48 dBA', '0.289, bad', '18.3 %',
-                     '0.74 m', '-22.6 dB', '55.0 dBA, SNR +7.0 dB', '63.0 dBA at the listener, 83.0 dBA at 1 m',
+                     '0.74 m', '-22.6 dB', '55.0 dBA, SNR +7.0 dB', '77.7 dBA (direct + reverberant)',
+                     '63.0 dBA at the listener, 83.0 dBA at 1 m',
                      '[FAIL] intelligibility', 'speech_mud_cut: Peaking 250 Hz, Q 1, -4 dB'):
             self.assertIn(text, out)
 
@@ -437,11 +447,20 @@ class BoundaryTests(Base):
         self.judged('--volume', 100000, '--rt60', 0.05, '--q', 100, '--distance', 0.1, '--ambient', 0,
                     '--speech-level-1m', 140)
 
-    def test_85_dba_is_not_too_loud(self):
+    @staticmethod
+    def playback(report):
+        return next(check['status'] for check in report['checks'] if check['name'] == 'playback_level')
+
+    def test_a_target_of_85_dba_is_not_too_loud(self):
         def level(ambient):
-            checks = self.judged('--ambient', ambient, '--target-snr', 15, '--speech-spl', 85)['checks']
-            return next(check['status'] for check in checks if check['name'] == 'playback_level')
+            return self.playback(self.judged('--ambient', ambient, '--target-snr', 15, '--speech-spl', 80))
         self.assertEqual((level(70), level(70.1)), ('pass', 'warn'))
+
+    def test_speech_warns_from_85_and_fails_from_95_dba(self):
+        for speech, status in ((84.9, 'pass'), (85, 'warn'), (94.9, 'warn'), (95, 'fail')):
+            with self.subTest(speech):
+                plan = self.plan('--speech-spl', speech, code=1 if status == 'fail' else 0)
+                self.assertEqual((self.playback(plan['advisor_report']), plan['status']), (status, status.upper()))
 
 
 class InvalidTests(Base):

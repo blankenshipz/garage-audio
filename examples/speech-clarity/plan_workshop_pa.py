@@ -91,8 +91,8 @@ LIMIT_NOTES = (
     'Q is for a listener on the axis of the speaker. Off the axis there is less direct sound.',
     'The noise is one steady level. Music, ducking, bangs and a noise that comes and goes are not modelled.',
     'Not for alarm or evacuation systems. Those need certified equipment and a qualified designer.')
-DIRECT_ONLY_NOTE = ('The speech level at the listener is calculated from direct sound only. The room adds some level, '
-                    'so the real one can be higher.')
+DIRECT_ONLY_NOTE = ('The speech level and the SNR at the listener are calculated from direct sound only. The total '
+                    'adds the reverberant field of the room, and it is the one that is judged for loudness.')
 
 # The values of a report that the what-if table compares.
 COMPARED = ('sti', 'iec_rating', 'sti_with_direct_sound', 'iec_rating_with_direct_sound', 'd50_pct', 'drr_db', 'snr_db')
@@ -220,6 +220,9 @@ def figure_rows(report):
     yield 'Critical distance', f"{report['critical_distance_m']:.2f} m"
     yield 'Direct to reverberant', f"{report['drr_db']:+.1f} dB"
     yield 'Speech at the listener', f"{report['speech_spl_dba']:.1f} dBA, SNR {report['snr_db']:+.1f} dB"
+    added = report['total_speech_source'] == 'direct_plus_reverberant'
+    yield 'Total at the listener', (f"{report['total_speech_spl_dba']:.1f} dBA "
+                                    f"({'direct + reverberant' if added else 'as stated, room included'})")
     yield 'Level for the target', (f"{report['required_spl_dba']:.1f} dBA at the listener, "
                                    f"{report['required_level_1m_dba']:.1f} dBA at 1 m")
 
