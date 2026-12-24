@@ -133,7 +133,7 @@ hears too little, raise its preamp gain or move it closer, not the sweep level.
 
 ### Check the parts before you buy or build
 
-Four read-only planners work from data sheets, nameplates and typical values, so they are useful before you own anything:
+Five read-only planners work from data sheets, nameplates and typical values, so they are useful before you own anything:
 
 * **Does this amplifier suit these speakers?** [Amplifier matching](docs/amp-matching.md) checks the load, the power, the level and
   the cable. A load below the minimum impedance of the amplifier always fails.
@@ -146,6 +146,8 @@ Four read-only planners work from data sheets, nameplates and typical values, so
   (`garage-audio power`, or the ops MCP tools `power_circuit_budget`, `ground_loop_diagnose` and
   `power_plan_audit`) adds up the loads, gives a switching order and names safe cures for hum. **Never lift the safety earth**: a
   plan that is recognized as doing so always fails.
+* **Is the cable thick enough, and will it hum?** The [cabling advisor](docs/cabling-advisor.md) (Python only) checks the gauge and
+  the jacket of a speaker run, and the treble loss and hum risk of a signal cable. An unrated cable in a wall or ceiling gives a warning.
 
 An example: an amplifier rated for 100 W at 8 ohm, with a minimum of 4 ohm, and a 4 ohm speaker rated for 40 W:
 
@@ -829,7 +831,7 @@ Ways to help, easiest first:
 * **Try it without hardware**: start with the [five-minute
   sandbox](docs/guides/open-source-adoption.md#five-minute-sandbox-without-hardware), which needs only Python: no DAC, no
   speakers and no microphone. Then put the values of your own garage into one of the
-  [sixteen recipes](docs/guides/use-cases.md), such as the
+  [seventeen recipes](docs/guides/use-cases.md), such as the
   [winter garage checkup](docs/guides/use-cases.md#15-winter-garage-checkup--hardware-bom-safety-frost-point-condensation-guard--acoustic-drift-check).
   Their output is copied from live runs of the commands with made-up numbers, not from a real garage. Open an issue with
   what was unclear or gave another output.

@@ -189,6 +189,25 @@ made stricter after a safety review (PR #128).
 
 A warning does not make a result `fail`, so read the `warnings` too. An item name can still mislead the BOM advisor: check the parts.
 
+### Gain staging and profile changes
+
+A native Fable safety review of the gain staging, profile diff and maintenance advisors found five gaps, all fixed in PR #133. Four were
+in the gain staging audit and one in the profile diff; the [maintenance advisor](../maintenance-advisor.md) had none. These planners are
+read-only too, and the worker checks none of it.
+
+| Rule | What holds | More |
+|---|---|---|
+| **The worst stated level counts** | `amp_clipping` also reads `amp_input_sensitivity_dbu`. If values contradict each other, the highest DAC level and the lowest input sensitivity count. A stated `overdrive_db` above 0 fails, and so does a `headroom_margin_db` or `digital_clip_point_dbfs` below 0 | [Gain staging audit](../gain-staging.md#safety-audit) |
+| **A tweeter keeps its own minimum** | `tweeter_protection` fails if a stated tweeter high-pass is below the highest stated `min_hpf_hz`. With a minimum of 2000 Hz, a high-pass at 900 Hz fails, although it is above the general floor of 800 Hz | [Gain staging audit](../gain-staging.md#safety-audit) |
+| **No hiding place in a plan** | An analysis or the `sources` of a mixer are checked wherever they are in the plan, because somebody may copy them from there. A fragment with levels but without a limiter ceiling fails | [Gain staging audit](../gain-staging.md#safety-audit) |
+| **Channel numbers are whole numbers** | `dac_channel_1based` and the `in` and `out` of a mixer must be whole numbers. `true` is not 1, and neither is `1.0` | [Gain staging audit](../gain-staging.md#safety-audit) |
+| **A sub does not vanish unnoticed** | A new `2.0` profile that leaves out the protection of a ported sub no longer passes, unless the old profile stated nothing about the sub. A change from `2.1` to `2.0` gives a warning, because it takes the sub away. With any other old topology the protection counts as lost: that fails if the old profile stated a ported sub or a port tuning, and warns if it stated only a subsonic high-pass | [Profile diff checks](../profile-diff-advisor.md#safety-checks) |
+
+The four gain staging fixes are also in the audit of the dashboard (`web/sync_gain.js`), so that it matches Python; tests compare the two.
+One difference remains: a browser reads `1.0` in a JSON text as 1, so only Python can refuse it.
+
+**A passed audit judges only what is stated.** It does not see the real settings, the wiring or the data sheet of your tweeter.
+
 ### A CamillaDSP configuration of your own
 
 The [DSP linter](../dsp-linter.md) (`garage-audio lint-dsp`) checks a configuration file. It is read-only, does not read the running
