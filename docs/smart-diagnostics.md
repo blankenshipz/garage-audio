@@ -15,9 +15,9 @@ bridge.call('diagnostics_analyze')
 bridge.call('diagnostics_remediate', {'dry_run': True})
 ```
 
-`ControlBridge` adds the tools to its own copy of the registry. They are not in
-`capability_registry.REGISTRY`, so whatever is generated from it (the dashboard operations, the
-on-platform agent's tool list and the MCP tool list) does not offer them yet.
+The tools are in `capability_registry.REGISTRY` too, so whatever is generated from it (the dashboard
+operations, the on-platform agent's tool list and the [MCP tool list](guides/mcp.md#tools)) offers them.
+The ops MCP server has both as well ([differences by mode](guides/mcp.md#diagnostics-and-discovery)).
 
 ## What is read
 
@@ -66,7 +66,7 @@ readings. It does not prove that sound is audible.
 | `policy_stale` | The device or tuning policy changed or is unusable |
 | `layout_unconfigured` | The speaker layout does not match the device policy |
 | `capture_connect_failed` | The capture could not connect to the receiver |
-| `owned_child_exited` | A capture or DSP process stopped unexpectedly |
+| `owned_child_exited` | A capture or DSP process stopped unexpectedly. Right after every Play, see [troubleshooting](guides/troubleshooting.md#sound-stops-as-soon-as-playback-starts) |
 | `output_fault` | Another worker fault halted the output |
 | `measurement_preempting` | A measurement holds the output; `blocked` only when music should be playing |
 | `receiver_inactive` | The receiver is not active or not signed in |

@@ -3,7 +3,9 @@
 The crossover advisor answers three questions: where to cross over between drivers, which polarity sums best, and how
 much delay a subwoofer needs. It also checks any crossover plan against the safety limits.
 
-The code is in `garage_audio/crossover_advisor.py`. It is a Python API that uses only the standard library.
+The code is in `garage_audio/crossover_advisor.py`. It is a Python API that uses only the standard library. The ops MCP
+server offers it to agents as `crossover_plan_generate` and `crossover_plan_audit`
+([details](guides/mcp.md#target-curves-crossover-plans-and-room-acoustics)). There is no command.
 
 What it does not do:
 

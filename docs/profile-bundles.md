@@ -196,4 +196,6 @@ its findings in `errors` instead.
 4. If a bundle is refused, report the errors. Do not edit the file and recompute its digest to get it accepted.
 5. Applying an imported scene or snapshot is a separate step with its own permission.
 
-Bundles are not connected to the dashboard, the MCP servers or the on-platform agent's tool list yet.
+The ops MCP server has the same five actions as [`bundle_*` tools](guides/mcp.md#profile-bundles). They work on the
+records in that server's own state directory, not on those of the dashboard. The Garage Audio MCP server and the
+on-platform agent have no tool for bundles.

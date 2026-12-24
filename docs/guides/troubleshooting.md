@@ -127,6 +127,7 @@ MCP equivalents, if an MCP server is still reachable:
 | Symptom | Go to |
 |---|---|
 | Speakers visible in Spotify, shows playing, **no sound**, reason `capture_connect_failed` | [The PipeWire socket permission race](#the-pipewire-socket-permission-race) |
+| Spotify shows playing, but the sound stops at once or never starts, reason `owned_child_exited` | [Sound stops as soon as playback starts](#sound-stops-as-soon-as-playback-starts) |
 | Speakers visible, pressed Play, nothing; readiness `waiting_for_play` | [Visible but will not play](#spotify-device-visible-but-will-not-play) |
 | Speakers visible, status `playing`, still silent | [Playing according to software, silent in the room](#playing-according-to-software-silent-in-the-room) |
 | Playback stopped by itself and `audio.status` shows a `reason` | [Playback fault codes](#playback-fault-codes) |
@@ -205,6 +206,26 @@ transport container directly.
 
 Tests that cover this: `tests/audio_transport_socket.py`, `tests/audio_capture_failure.py`.
 
+## Sound stops as soon as playback starts
+
+**Symptom.** You press Play, Spotify shows the track playing, and the room is silent.
+`audio.status` reports reason `owned_child_exited` after every Play. Worker-run measurements stop
+the same way.
+
+**Cause, in builds without the fix.** The device worker started its capture and CamillaDSP
+processes from the thread that answered the Play request. They are set to die with their parent, and
+Linux applies that to the parent *thread*, so they were killed when the request was answered.
+
+**Fix.** Update: one thread that lives as long as the worker now starts them (`Spawner` in
+`garage_audio/audio_container.py`; "Unreleased" in the [changelog](../../CHANGELOG.md)). The worker is
+copied into the audio image at build time, so rebuild the audio image, pin the new image id in the
+boot configuration and restart the **owner**, with the amplifier down. The fix is tested with
+synthetic child processes, not on real hardware.
+
+**If your image has the fix**, or the reason appears only now and then, an audio process really did
+stop. Press Play again. If it repeats, read the worker's private logs, and see
+[out of memory](#out-of-memory-all-containers-exited-137).
+
 ## Spotify device visible but will not play
 
 **Symptom.** You press Play; nothing happens. `audio.status` shows readiness
@@ -249,6 +270,8 @@ always needs a new Play in Spotify. Turn the amplifier down before you try again
 | `playback_cap_reached` | Playback reached the fixed 4-hour limit, counted from the first Play after the last stop and including pauses | Nothing is broken. Press Play |
 | `pause_expired` | Playback stayed paused for more than 10 minutes | Press Play |
 | `observation_watchdog` | The Spotify receiver did not report for more than 3 seconds | Press Play. If it repeats, check the `audio-observer` and `music-assistant` containers |
+| `capture_connect_failed` | The capture process ended within 0.5 seconds of starting | See [the PipeWire socket permission race](#the-pipewire-socket-permission-race) |
+| `owned_child_exited` | A capture or CamillaDSP process ended while it should have been running | See [sound stops as soon as playback starts](#sound-stops-as-soon-as-playback-starts) |
 | `device_missing` | The audio interface is unplugged or switched off | Connect it, switch it on, restart the owner unit, then press Play |
 | `device_changed` | The interface, its device nodes or the device policy are no longer the ones this playback started with | Check that the right interface is connected ([device identity](#device-identity-failures)), restart the owner unit, then press Play |
 | `device_permission` | The device nodes, the device policy or the lock file have the wrong owner or mode, or a node is missing from the container | See [device node ownership](#device-node-ownership-after-reboot-or-replug) |
@@ -717,12 +740,11 @@ path is retired on the Docker stack.
 URL (`http://127.0.0.1:<port>`) and `worker.token_file` to a file with the dashboard
 automation token (owned by the ops user, mode 0600). Corrections and measurement then go
 through the device worker. In worker mode the `dsp_get_*` tools answer with
-`dsp_evidence: "private_by_design"`, `diagnose` no longer needs the websocket, and the
-`dsp_*` write tools return `not_available_worker_mode`: use `room_apply_correction`,
-`room_confirm_correction` and `room_revert_correction`
-([ops-mcp.md](../ops-mcp.md#two-modes-worker-docker-stack-and-legacy)). The ops MCP `dsp_*`
-write tools remain for legacy native installs where a CamillaDSP websocket is already on
-the host's loopback.
+`dsp_evidence: "private_by_design"`, `diagnose` no longer needs the websocket, and the tools for
+EQ, delay, gain, crossover, snapshots and presets go through the worker too. Only
+`dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change` and `dsp_restore_backup` return
+`not_available_worker_mode`: they remain for legacy native installs where a CamillaDSP websocket is
+already on the host's loopback ([tools by mode](mcp.md#tools-by-mode)).
 
 ## Dashboard 403 (Host and Origin checks)
 
@@ -826,11 +848,16 @@ approval records in `/var/lib/garage-audio/approvals`. Read the state first, wit
 changing anything: the dashboard's **Tuning** panel, or the ops tool `tuning_status`.
 Background: [human approval](../ops-mcp.md#human-approval).
 
+**By default there is no approval and no trial**: changes apply directly, inside the fixed limits, and
+stay until reverted. What this section says about approval records, confirming and trials applies only
+with `require_approval: true` on the ops server, or to the older `audio.config.apply` and
+`audio.measure.start` operations.
+
 **Worker reason codes** (dashboard status `reason`):
 
 | Reason | Meaning | What to do |
 |---|---|---|
-| `tuning_policy_invalid` | The tuning policy file exists but is unusable: not owned by root, writable by group or others, not valid JSON, an unknown key or a value out of range. Play is refused before the device is opened. An **absent** file is not an error: tuning is then disabled and the default protection applies | As root, fix the file (root:root, mode 0644, directory root:root 0755). Check a candidate with `scripts/check-host-config --tuning <file>`; start from `config/audio-tuning.example.json`. Press Play again |
+| `tuning_policy_invalid` | The tuning policy file exists but is unusable: not owned by root, writable by group or others, not valid JSON, an unknown key or a value out of range. Play is refused before the device is opened. An **absent** file is not an error: direct changes and measurements are then allowed, the older operations that need an approval record are refused, and the default protection applies | As root, fix the file (root:root, mode 0644, directory root:root 0755). Check a candidate with `scripts/check-host-config --tuning <file>`; start from `config/audio-tuning.example.json`. Press Play again |
 | `configuration_trial_expired` | An applied configuration was not confirmed within the trial window (`confirm_seconds`, default 900). The worker stopped playback and returned to the previous configuration. A worker restart does not extend the window | Nothing is broken. Press Play. To try again, propose, get a new approval and apply again; the old approval was used up |
 | `configuration_apply`, `configuration_reverted` | A configuration was applied or reverted. Both stop playback so the new graph loads on a clean start | Press Play again |
 | `measurement_preempted_by_play` | Someone pressed Play while a measurement signal was running. Play always wins; the run is `aborted` and its recording discarded | Stop the music (Stop on the dashboard), then repeat the sweep |
@@ -845,7 +872,7 @@ Background: [human approval](../ops-mcp.md#human-approval).
 |---|---|---|
 | `approval_required` | No valid root-written record for this action | A human runs the command the tool returned, on the audio host, from the root-owned release copy: `sudo scripts/approve-audio-change measure` or `... apply <proposal id>` (legacy mode: `... dsp`). The agent cannot and must not |
 | `status: awaiting_human_approval` (not an error) | `room_apply_correction` proposed and validated; the worker waits for the approval of that proposal id | Compare the id with the dashboard Tuning panel, approve, then call the tool again. An `apply` record is valid for 10 minutes by default and for one apply |
-| `hardware_apply_disabled`, `measurement_disabled` | The policy switch is off, or the policy is absent or invalid (`tuning_policy_status` in `tuning_status`) | Only the owner can set `"hardware_apply": true` / `"measurement": true` in the policy |
+| `hardware_apply_disabled`, `measurement_disabled` | The policy switch is off, or the policy is invalid (`tuning_policy_status` in `tuning_status`). An absent policy blocks only operations that need an approval record | Only the owner can set `"hardware_apply": true` / `"measurement": true` in the policy |
 | `trial_pending` | A trial is still open; a second apply is refused | `room_confirm_correction` or `room_revert_correction` first |
 | `no_trial_pending`, `trial_expired`, `nothing_to_revert` | Confirm arrived too late (the worker already reverted), or there is nothing to confirm or revert for that id | `tuning_status`; apply again if wanted |
 | `stale_proposal`, `unknown_proposal`, `not_validated` | The accepted configuration changed after the proposal was made, the worker restarted (proposals are kept in memory only), or validation was skipped | Call `room_apply_correction` again; it proposes and validates afresh. A new proposal id needs a new approval |
@@ -858,9 +885,9 @@ Background: [human approval](../ops-mcp.md#human-approval).
 | `stack_busy` (`playback_active`, `playback_paused`, `playback_starting`) | Music is playing or paused; a measurement never interrupts playback | Press Stop on the dashboard. Pause alone is not enough |
 | `busy` (`measurement_running`, `measurement_interval`) | A run is active, or the minimum gap between runs has not passed | Wait, or `measure_abort` |
 | `safety_limit` (`level_above_cap`) | The level is above the policy's `measurement_max_dbfs` or the approval's `--max-dbfs` | Use a lower level; do not ask for a higher cap to fix a noisy room |
-| `not_available_worker_mode` | A `dsp_*` websocket write tool was called on the Docker stack | Use the `room_*` worker tools |
+| `not_available_worker_mode` | A tool that only works on CamillaDSP's websocket was called on the Docker stack: `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change` or `dsp_restore_backup` | Use the tool named in the error ([tools by mode](mcp.md#tools-by-mode)) |
 | `worker_not_configured`, `worker_credential_invalid`, `worker_unavailable` | `worker.url` / `worker.token_file` missing or wrong, token file not private (owner, mode 0600), or the dashboard is not reachable on loopback | Fix the ops configuration; check with `--check-config` |
-| `invalid_argument` for a confirmation flag on `measure_level_check` / `measure_sweep` | The agent-supplied confirmation argument was removed | Drop it; consent is the approval record |
+| `invalid_argument` for a confirmation flag on `measure_level_check` / `measure_sweep` | The agent-supplied confirmation argument was removed | Drop it. No confirmation argument exists; with `require_approval`, consent is the approval record |
 
 **`approve-audio-change` refuses to run.** It must run as root, and the script, the
 library it imports and every directory above them must be root-owned and not writable by

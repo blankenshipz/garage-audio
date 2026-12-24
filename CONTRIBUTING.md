@@ -8,7 +8,8 @@ real amplifiers and speakers, parts of it run as root, and most of it has been r
 exactly one machine. That shapes what a good contribution looks like:
 
 * **Changes you can verify without hardware are the easiest to accept**: documentation,
-  the ops MCP server, the dashboard and its web UI, room and measurement math, tests.
+  the ops MCP server, the dashboard and its web UI, room and measurement math, the
+  [offline planner commands](docs/guides/cli.md#offline-planners-and-records), tests.
 * **Changes to the hardware path** (`garage_audio/audio_*.py`, `scripts/audio-lifecycle*.py`,
   `scripts/container-transport`, the Compose files, the systemd units) can only be verified
   by the maintainer on the reference host. Expect slower review, and say exactly what you
@@ -186,7 +187,8 @@ standing next to.
    tree (see [files you should not edit casually](#files-you-should-not-edit-casually)).
 3. `python scripts/check-mcp-docs.py`: the tool tables in `docs/guides/mcp.md` match the MCP
    tools in the code. **Run it after adding, renaming or removing an MCP tool**, and update
-   the table ([what it checks](docs/guides/mcp.md#checking-this-page-against-the-code)).
+   the table ([what it checks](docs/guides/mcp.md#checking-this-page-against-the-code)). No check
+   covers the `garage-audio` commands: after changing one, update [its page](docs/guides/cli.md) by hand.
 4. `python scripts/publication-check.py`: builds the sdist and wheel twice from a source
    snapshot and compares them.
 5. An install of `requirements.lock` plus the built wheel, `pip check`, and
@@ -194,7 +196,7 @@ standing next to.
 6. `node --test web/tests/*.test.js` on Node 22.
 7. `python scripts/run-synthetic-tests --web --require-isolation`: the safe set, without
    network access.
-8. 15 more test files that need the pinned dependencies, `numpy` or the vendored CamillaDSP,
+8. 16 more test files that need the pinned dependencies, `numpy` or the vendored CamillaDSP,
    also isolated. The list is in the `python-dependency-tests` job.
 9. A `Dockerfile.dashboard` build, with the same runtime check inside the image.
 10. A `Dockerfile.audio` build on top of it, with an import check of its modules, and a

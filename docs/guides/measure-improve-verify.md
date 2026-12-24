@@ -124,16 +124,18 @@ until it passes. **None of these levels has been run by the project on real hard
 this is the order in which to find out, not a record of results. L1–L3 and the loopback
 parts are done by hand with your own recording tool; the ops MCP tools are named where
 they apply. Keep the amplifier at minimum until L4.
+The approval, trial and confirm steps in L4, L5 and L7 exist only with `require_approval: true`; without it
+a change applies directly and stays until `room_revert_correction`.
 
 | Level | Do | Pass | If it fails |
 |---|---|---|---|
 | **L1** Capture works | With playback idle, record 5 s from the capture device (all channels of the interface, or the USB mic) with nothing connected | The file has the expected channel count; every channel is quiet (under about −80 dBFS RMS); no overruns | An open error: check the capture node's permissions and group. Never change the ownership of the playback or control nodes |
 | **L2** Electrical loopback | Split one speaker output into a line input (no phantom power on that input). Play music at low volume and record. Repeat while music plays | The loopback channel follows the programme, peaks under −6 dBFS, other inputs silent; capture and playback coexist at 48 kHz | Speakers may stay disconnected. Make sure the interface's direct-monitor mix does not feed inputs back to outputs |
 | **L3** Microphone | Connect the mic: gain at minimum, then phantom on (XLR mic only, never on the loopback input), raise the gain. Then `measure_noise_check` | Steady noise floor well below a normal-level signal; a clap is visible; no clipping. For a USB mic: both calibration files installed, `measure_status` shows the mic ready | Hum, DC or a poor signal-to-noise ratio: fix gain or placement first |
-| **L4** First measurement | Human `measure` approval; `measure_level_check`, then `measure_sweep` per channel at three or more positions (a guided session) | Repeat sweeps agree within about ±1 dB; calibration applied; left and right plausibly similar; `room_propose_peq` returns only cuts | Sweeps that do not repeat, or low SNR in the bass: lower the noise or redo; do not EQ from them |
-| **L5** Hardware apply | Policy `hardware_apply: true`. Propose **one** cut of −3 dB, Q 2 at a measured peak; `room_apply_correction`; human `apply` approval; Play; verify with `measure_sweep bypass_correction=false`; then revert | The response shows about −3 dB at that frequency only, nowhere louder; `room_revert_correction` restores the earlier response within about ±0.5 dB; letting a second trial expire reverts by itself | Any level increase anywhere: revert and stop |
+| **L4** First measurement | With `require_approval`, a human `measure` approval; `measure_level_check`, then `measure_sweep` per channel at three or more positions (a guided session) | Repeat sweeps agree within about ±1 dB; calibration applied; left and right plausibly similar; `room_propose_peq` returns only cuts | Sweeps that do not repeat, or low SNR in the bass: lower the noise or redo; do not EQ from them |
+| **L5** Hardware apply | If there is a tuning policy file, `hardware_apply: true` in it. Propose **one** cut of −3 dB, Q 2 at a measured peak; `room_apply_correction`; with `require_approval`, a human `apply` approval; Play; verify with `measure_sweep bypass_correction=false`; then revert | The response shows about −3 dB at that frequency only, nowhere louder; `room_revert_correction` restores the earlier response within about ±0.5 dB; with `require_approval`, letting a second trial expire reverts by itself | Any level increase anywhere: revert and stop |
 | **L6** Sub | Device policy `outputs: [3, 4, 5]`, the sub's own gain at minimum, its low-pass fully open, phase 0, auto-standby off. Check output 5 electrically first, then acoustically (`measure_sweep` on `sub`) | Output 5 carries only content below the crossover; the mains are high-passed; sub level matched within about 3 dB; polarity gives summation at the crossover | Keep sub signals under 200 Hz; stop on port noise or bottoming |
-| **L7** Correction | Full per-channel proposal, apply with approval, re-measure the same positions with `bypass_correction=false` | Deviation from the target falls clearly (aim for 30 % RMS or more over 40–300 Hz), nothing above 300 Hz gets worse by more than 1 dB, a listening check passes; only then `room_confirm_correction` | Otherwise `room_revert_correction` and record "not improved" |
+| **L7** Correction | Full per-channel proposal, apply, re-measure the same positions with `bypass_correction=false` | Deviation from the target falls clearly (aim for 30 % RMS or more over 40–300 Hz), nothing above 300 Hz gets worse by more than 1 dB, a listening check passes; only then keep it (`room_confirm_correction` with `require_approval`) | Otherwise `room_revert_correction` and record "not improved" |
 
 Promotion: microphone capture after L1–L3; configuration apply after L5; the sub after
 L6; room correction after L4 and L7.
@@ -142,6 +144,16 @@ What the levels cannot show with the current tools: worker-mode timing is acoust
 low confidence (no loopback channel; a USB mic runs on its own clock), so fine delay
 alignment needs an independent check of the summation at the crossover. Whether the
 limiter keeps the DAC's clip counter at zero was inferred from source, not measured.
+
+## Offline helpers
+
+These calculate or keep records and change no sound. They fit around the workflow above:
+
+* **Before:** [room modes, boundary nulls and placement](../room-acoustics.md), and
+  [room decay and treatment](../room-decay.md), show what EQ cannot fix.
+* **Planning cuts:** [target curves](../target-curves.md) work out a cut-only plan;
+  [guided room tuning](../guided-room-tuning.md) leads through one session step by step.
+* **Afterwards:** [acoustic history](../acoustic-history.md) compares measurements and reports drift.
 
 ## When something goes wrong in a measurement job
 

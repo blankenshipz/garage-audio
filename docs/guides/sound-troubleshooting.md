@@ -133,6 +133,8 @@ If only the subwoofer is silent, go to [Only the subwoofer silent](#only-the-sub
    * **Expected:** "Playing", or "Ready · waiting for Play".
    * **Likely cause if not:** the page names it. `playback_cap_reached` is the 4-hour limit, and `pause_expired` a
      long pause: nothing is broken. `speaker_layout_unconfigured` means that a bi-amp system has no configuration.
+     `owned_child_exited` after every Play is a known fault of older versions. The fix is an update: see "Sound stops
+     as soon as playback starts" in [troubleshooting](troubleshooting.md).
    * **Next step:** follow **What to do**. For a new bi-amp system, use [its recipe](../recipes/bi-amp.md). Other
      codes are explained in [troubleshooting](troubleshooting.md).
 3. **Makes sound.** With the amplifier low, press Pause and then Play in Spotify. Watch the output peak level on

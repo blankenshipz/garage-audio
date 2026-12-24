@@ -286,4 +286,10 @@ standard error.
 4. If a rule is refused, report the message. Do not widen a limit or reword a private value to get it accepted.
 5. Applying a scene or setting a volume is a separate step with its own permission.
 
-Routing rules are not connected to the dashboard, the MCP servers or the on-platform agent's tool list yet.
+Where agents reach the rules:
+
+- **Dashboard operations** `routing.*` ([contract](../API_CONTRACT.md#source-routing-operations)), with an operator
+  session or through the MCP tool `garage_operation`. They use the rules in the dashboard's state directory.
+- **Ops MCP server:** `routing_rules_list`, `routing_rule_save`, `routing_rule_delete` and `routing_simulate`, on the
+  rules in that server's own state directory ([details](guides/mcp.md#source-routing-fleet-sync-and-audit-reports)).
+- The on-platform agent has no tool for them.

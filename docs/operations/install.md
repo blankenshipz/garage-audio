@@ -639,8 +639,8 @@ create the mount source itself. Keys to decide:
 
 | Key | Example default | Meaning |
 |---|---|---|
-| `hardware_apply` | `false` | `true` lets an approved proposal be applied to hardware |
-| `measurement` | `false` | `true` lets an approved measurement signal play |
+| `hardware_apply` | `false` | `false` refuses every DSP change on hardware. `true` allows direct changes, and approved proposals with `require_approval` |
+| `measurement` | `false` | `false` refuses measurement signals and speaker identification. `true` allows them, with an approval record only under `require_approval` |
 | `confirm_seconds` | `900` | Trial length. An applied configuration that is not confirmed in this time is reverted |
 | `measurement_max_dbfs` | `-18.0` | Upper limit for any measurement level. The worker's own hard cap is −12 dBFS |
 | `protection.limiter_db` | `-1.0` | Level of the final limiter on every routed output. It is a clipper, not a look-ahead limiter |
@@ -738,6 +738,9 @@ calibrated mic, install both calibration files (0° and 90°) as described in
 A unit file to start from is `config/system/garage-audio-ops-mcp.service.example`.
 
 ### 10f. Each tuning session
+
+This part applies **only with `require_approval: true`**. Without it there is nothing to run: changes apply
+directly and stay until they are reverted.
 
 A person does this in a host shell, not the agent:
 

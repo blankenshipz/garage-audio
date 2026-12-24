@@ -13,7 +13,9 @@ What it does not do:
   configuration in use. Only a [live adapter](#adapters) does, and none is included yet.
 - **It proves nothing about the sound.** Improvements are predicted from the measurement.
   `acoustic_improvement_verified` is always `false`; only a new measurement and your ears can tell.
-- It is not connected to the dashboard, the MCP servers or the on-platform agent's tool list yet.
+- **Of the agent surfaces, only the ops MCP server has it**: seven offline
+  [`guided_tuning_*` tools](guides/mcp.md#guided-room-tuning), which keep their session apart from the one of
+  `garage-audio tune`. The Garage Audio MCP server and the on-platform agent have no tool for it.
 
 ## Quick start
 
