@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (75)**
+**Read-only (78)**
 
 | Area | Tools |
 |---|---|
@@ -495,7 +495,7 @@ Do not run it as root.
 | Guided room tuning | `guided_tuning_status` |
 | Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
 | Routing, fleet and audit | `routing_rules_list`, `routing_simulate`, `fleet_targets_list`, `fleet_sync_plan`, `audit_report_generate` |
-| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit` |
+| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit` |
 | Measurement history | `acoustic_history_list`, `acoustic_history_get`, `acoustic_history_compare`, `acoustic_history_drift` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
@@ -545,6 +545,7 @@ Which DSP tools apply depends on the mode:
 | Room decay and multiple subwoofers | The six [room decay and multi-sub tools](#room-decay-treatment-and-multiple-subwoofers), on their arguments only | The same |
 | Loudness and SPL budget | The four [loudness tools](#loudness-compensation-and-spl-headroom-budget), on their arguments only | The same |
 | Multi-zone sync and gain staging | The six [sync and gain staging tools](#multi-zone-sync-and-gain-staging), on their arguments only | The same |
+| Speaker and seat placement | The three [placement tools](#speaker-and-seat-placement), on their arguments only | The same |
 | Measurement history | The five [history tools](#acoustic-measurement-history-comparison-and-drift), on this server's own snapshots | The same |
 | Keep (only with `require_approval`; otherwise a change just stays) | `room_confirm_correction` | `dsp_confirm_change` |
 | Undo | `room_revert_correction` | `dsp_restore_backup` |
@@ -867,6 +868,36 @@ change the live sound. They measure nothing themselves. `system_capabilities` li
 * **Refusals.** A value of the wrong type, a number that is not finite, an unknown argument or band, a missing required value,
   fewer than 2 or more than 16 sweeps, and a report of another tool as calibration_report are refused with
   `invalid_argument`. Other unknown fields inside a sweep object are ignored, so check their spelling.
+
+The Garage Audio MCP server and the on-platform agent do not have these tools.
+
+#### Speaker and seat placement
+
+These tools use the calculations of the [placement advisor](../placement-advisor.md): how good a placement of two speakers and
+the seat is, which placements would be better, and whether a finished plan is sound. All three are read-only and work the
+same in both modes. They use only their arguments: they store nothing, play nothing, contact no other system and never change
+the live sound. They measure nothing themselves. `system_capabilities` lists them in the domain `acoustics`.
+
+| Tools | Needs | Key arguments | Returns |
+|---|---|---|---|
+| `placement_evaluate` | Room dimensions and positions | `room: {"length_m": 6, "width_m": 4, "height_m": 2.5}`, `speakers: {"left": {"x_m": 0.8, "y_m": 0.8, "z_m": 1.1}, "right": {...}}` (optional in it: `toe_in_deg`, speaker_depth_m, `subwoofer: {...}` or `subwoofers: [{...}]`, at most 4), `listener: {"x_m": 2, "y_m": 3, "z_m": 1.1}`; optional `rt60_s` (0.05 to 10), `preferred_angle_deg` (45 to 75, default 60) | `evaluation`: `score` (0 to 100), `rating` (`good`, `fair` or `poor`), `score_components`, `stereo` with the distances, the angle and the toe-in, `sbir` with the boundary nulls and `stacked_nulls`, `modal`, `reverberation` (null without `rt60_s`), `warnings`, `recommendations` and `notes` |
+| `placement_optimize` | Room dimensions | `room: {...}`; optional `min_wall_clearance_m` (default 0.4), `max_front_wall_m` (default 1.5), `ear_height_m` and speaker_height_m (default 1.1), `preferred_angle_deg`, `rt60_s`, `max_candidates` (1 to 1000, default 500), `top_n` (1 to 20, default 5) | `optimization`: `constraints`, `search`, and `candidates`, best first, each with `rank`, the positions, everything in `evaluation` and setup_notes |
+| `placement_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: `violations`, `warnings`, and `checks`: a list with `name`, `ok` and `message` |
+
+* **Only advice.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. Somebody has to
+  move the speakers, and then measure.
+* **Coordinates.** `x_m` counts from the left wall, `y_m` from the front wall, which is the one behind the speakers, and `z_m`
+  from the floor, seen from the seat facing the speakers.
+* **A poor placement is a result.** `ok` is true, and `score`, `warnings` and `recommendations` say what to move where. A null is
+  never boosted.
+* **The search is repeatable.** The same arguments always give the same candidates. All are symmetric and pass the audit.
+* **The audit is a result.** An unsafe or unreadable plan has `ok` true and `safe` false. It fails, for example, if a position is
+  outside the room or too close to a wall, the plan is not marked `applied: false`, or it has a boost or a field that plays or
+  applies something. Pass the whole result of the other two tools, the `evaluation` or `optimization` in it, or a plan of your
+  own with `room`, `speakers`, `listener` and `applied: false`.
+* **Refusals.** A value out of range or of the wrong type, an unknown field, a missing required argument, a position outside the
+  room given to `placement_evaluate`, and a room in which nothing fits the constraints are refused with `invalid_argument`. In
+  the last case, `reason` is `infeasible`.
 
 The Garage Audio MCP server and the on-platform agent do not have these tools.
 
