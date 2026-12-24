@@ -13,6 +13,7 @@ enter the token to do more ([view-only and operator sessions](#view-only-and-ope
 - [Measurement report viewer](#measurement-report-viewer): response and target, decay, distortion
 - [Acoustic history and drift](#acoustic-history-and-drift): saved measurements, before/after and room drift
 - [Target curves and audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report): reference curves, cut-only filter preview and a report you can share
+- [Room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench): room modes, boundary nulls, bi-amp crossover and subwoofer delay
 - [Chat](#chat): ask the on-platform agent, once a provider is configured
 
 The rest of this page is for the person who runs the server: [releases](#release-preparation),
@@ -247,7 +248,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report) and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -470,6 +471,56 @@ The panel uses `target.list`, `target.synthesize`, `target.upsert`, `target.dele
 `audit.export`, each only if the server lists it. The dashboard server does not have them yet. Until then the panel
 says so and offers the built-in curves and the agent; the `garage-audio target` command and the Python API of the audit
 report do the same work. Plans, custom curves and reports need an operator session.
+
+### Room modes, SBIR placement and bi-amp crossover workbench
+
+**Room placement & crossover workbench** on **Measure** · Measurements (`#room-crossover`) shows where the room and the
+walls disturb the bass, and checks crossover settings against the speaker-safety limits. The results are predictions,
+not measurements. It never plays sound and has no control that applies a filter.
+
+**Room modes & boundary nulls.** Enter the length, width and height of the room in metres or feet; the front wall is the
+one behind the speakers. The distances from the driver to the walls, floor and ceiling, the listener and the RT60 are
+optional. Without an RT60 the page assumes 0.5 s and says so. You see:
+
+- **Chart**, 20 to 300 Hz: a line for every axial mode, a triangle for every boundary null (SBIR) and a dashed line at
+  the Schroeder frequency. Point at it to read the nearest mark. Tangential and oblique modes are optional.
+- **Tables** of the modes and of the nulls. A null is at a quarter wavelength, `c / (4 × distance)` with c = 343 m/s,
+  and at its odd multiples (3rd, 5th and so on).
+- **What to move**: the listening position, unequal wall distances and speaker spacing, with found problems first.
+
+| What you see | What to do |
+|---|---|
+| Boundary null, or any dip | *Reposition only — do not boost*. Move the speaker, sub or listener |
+| Peak of a room mode | *Cut-only EQ candidate*: 0 dB or less, after placement, and only if it measures as a peak |
+
+[Room modes, boundary nulls and placement](room-acoustics.md) explains the formulas.
+
+**Crossover & subwoofer alignment.** Choose the topology and slope, and enter the tweeter resonance (fs) from its data
+sheet, the crossover frequencies, the trim and the distances from the listener to the main speaker and the sub. The
+page checks every change at once:
+
+| Check | Rule |
+|---|---|
+| Tweeter high-pass | Always present, at or above the higher of 800 Hz and 2 × fs. An unknown fs leaves 800 Hz |
+| Polarity to start with | LR2 and BW2: inverted. LR4, LR8 and BW4: normal |
+| Trim | Cut-only, 0 dB or less |
+| Subwoofer delay | The closer source, sub or main, waits for the other. Never below 0 ms |
+
+A missing or low tweeter high-pass, a positive trim, a negative delay or an unknown slope or topology is a **Safety
+violation**: a red box names each one, and the settings must not be used. Polarity and delay are starting points for
+ideal drivers; check them with a measurement at the listening position. More in the
+[crossover advisor](crossover-advisor.md).
+
+**Ask agent to optimize speaker placement** and **Ask agent to design bi-amp crossover** open Chat and send a ready-made
+message at once. It holds the numbers from the form and the limits, and tells the agent not to apply or play anything.
+Both need a configured AI provider; the first also needs a valid room size.
+
+The panel uses `room.modes`, `room.sbir`, `room.classify`, `crossover.topologies`, `crossover.design` and
+`crossover.audit`, each only if the server lists it. The dashboard server does not have them yet. Until then the panel
+says so and calculates everything in the browser with the same rules, also in a view-only session. With them, an
+operator session can calculate on the server, explain the peaks and dips of a saved measurement, and design and audit a
+crossover. The page checks a server design again and labels every null itself, whatever the server says of it. If a
+request fails, the results of the page stay. Locking the session removes the server's answers and keeps what you typed.
 
 ### Listening scenes and source routing
 
