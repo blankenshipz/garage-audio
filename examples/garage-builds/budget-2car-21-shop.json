@@ -1,0 +1,238 @@
+{
+  "schema": "garage-audio/garage-build-blueprint",
+  "schema_version": 1,
+  "id": "budget-2car-21-shop",
+  "title": "Budget 2-car garage, 2.1 shop system",
+  "summary": "Two bookshelf speakers and one sealed 12 inch subwoofer, crossed over by the DSP, on a circuit that the garage refrigerator and the lights already use.",
+  "room": {
+    "length_m": 6.1,
+    "width_m": 6.1,
+    "height_m": 2.7,
+    "notes": "Residential 2-car garage, almost square: the length and width modes fall on the same frequencies."
+  },
+  "system": {
+    "sources": "Mini-PC streamer and a USB DAC with 4 line outputs, 3 of them used",
+    "amplifiers": "Class D stereo amplifier, 2 x 60 W at 8 ohm; plate amplifier in the subwoofer",
+    "speakers": "Two 8 ohm bookshelf speakers with a 6.5 inch woofer",
+    "subwoofers": "One sealed 12 inch subwoofer",
+    "power": "Existing 15 A GFCI circuit at 120 V, shared with a refrigerator and LED lights"
+  },
+  "customize": [
+    "Replace the ratings of the amplifier and speakers with those of the data sheets.",
+    "List everything that is plugged into the same breaker, and enter the watts of the nameplates.",
+    "Enter the prices you were quoted; use 0 for what you already own.",
+    "Measure the cable route from the amplifier to the farther speaker, up and over the door."
+  ],
+  "checks": [
+    {
+      "name": "signal_chain",
+      "advisor": "bom",
+      "function": "validate_signal_chain",
+      "cli": [
+        "bom",
+        "chain"
+      ],
+      "mcp_tool": "bom_check_compatibility",
+      "expect_not_fail": true,
+      "payload": {
+        "topology": "2.1",
+        "dac": {
+          "channels": 4,
+          "output_type": "unbalanced",
+          "max_output_vrms": 2.0,
+          "sample_rate_hz": 48000
+        },
+        "amps": [
+          {
+            "name": "Class D stereo amplifier",
+            "channels": 2,
+            "rated_watts_8ohm": 60,
+            "rated_watts_4ohm": 100,
+            "min_load_ohm": 4,
+            "input_sensitivity_vrms": 1.4,
+            "input_type": "unbalanced"
+          },
+          {
+            "name": "Subwoofer plate amplifier",
+            "channels": 1,
+            "rated_watts_8ohm": 150,
+            "rated_watts_4ohm": 250,
+            "min_load_ohm": 4,
+            "input_sensitivity_vrms": 1.0,
+            "input_type": "unbalanced"
+          }
+        ],
+        "speakers": [
+          {
+            "name": "Left bookshelf",
+            "role": "main",
+            "nominal_ohm": 8,
+            "rms_watts": 60,
+            "sensitivity_db_1w1m": 87
+          },
+          {
+            "name": "Right bookshelf",
+            "role": "main",
+            "nominal_ohm": 8,
+            "rms_watts": 60,
+            "sensitivity_db_1w1m": 87
+          },
+          {
+            "name": "Sealed 12 inch subwoofer",
+            "role": "sub",
+            "nominal_ohm": 4,
+            "rms_watts": 250,
+            "sensitivity_db_1w1m": 88
+          }
+        ],
+        "cables": {
+          "interconnect_length_m": 2,
+          "interconnect_type": "unbalanced",
+          "speaker_run_m": 8,
+          "speaker_awg": 14
+        },
+        "bringup_accessories": {
+          "measurement_mic": true,
+          "gfci_circuit": true
+        },
+        "distance_m": 3
+      }
+    },
+    {
+      "name": "parts_budget",
+      "advisor": "bom",
+      "function": "evaluate_bom_budget",
+      "cli": [
+        "bom",
+        "budget"
+      ],
+      "mcp_tool": "bom_budget_plan",
+      "expect_not_fail": true,
+      "payload": {
+        "topology": "2.1",
+        "budget_usd": 900,
+        "items": [
+          {
+            "category": "host_dac",
+            "name": "USB DAC with 4 line outputs",
+            "qty": 1,
+            "unit_price_usd": 110,
+            "required": true
+          },
+          {
+            "category": "host_dac",
+            "name": "Used mini-PC streamer",
+            "qty": 1,
+            "unit_price_usd": 80,
+            "required": true
+          },
+          {
+            "category": "amplification",
+            "name": "Class D stereo amplifier, 2 x 60 W",
+            "qty": 1,
+            "unit_price_usd": 110,
+            "required": true
+          },
+          {
+            "category": "speakers",
+            "name": "Bookshelf speaker, 6.5 inch, 8 ohm",
+            "qty": 2,
+            "unit_price_usd": 75,
+            "required": true
+          },
+          {
+            "category": "speakers",
+            "name": "Powered sealed 12 inch subwoofer",
+            "qty": 1,
+            "unit_price_usd": 220,
+            "required": true
+          },
+          {
+            "category": "cables_wiring",
+            "name": "14 AWG copper speaker cable, 20 m",
+            "qty": 1,
+            "unit_price_usd": 35,
+            "required": true
+          },
+          {
+            "category": "cables_wiring",
+            "name": "Shielded RCA cable, 2 m",
+            "qty": 3,
+            "unit_price_usd": 8,
+            "required": true
+          },
+          {
+            "category": "measurement_calibration",
+            "name": "USB measurement microphone with calibration file",
+            "qty": 1,
+            "unit_price_usd": 80,
+            "required": true
+          },
+          {
+            "category": "acoustic_treatment",
+            "name": "Mineral wool panel, DIY",
+            "qty": 2,
+            "unit_price_usd": 35,
+            "required": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "power_circuit",
+      "advisor": "power_grounding",
+      "function": "evaluate_circuit_budget",
+      "cli": [
+        "power",
+        "budget"
+      ],
+      "mcp_tool": "power_circuit_budget",
+      "expect_not_fail": true,
+      "payload": {
+        "circuit": "us_15a_120v",
+        "length_m": 15,
+        "wire_awg": 14,
+        "gfci": true,
+        "loads": [
+          {
+            "preset": "garage_refrigerator"
+          },
+          {
+            "preset": "led_shop_lights"
+          },
+          {
+            "preset": "mini_pc_streamer"
+          },
+          {
+            "preset": "usb_dac_interface"
+          },
+          {
+            "preset": "class_d_stereo_amp"
+          },
+          {
+            "preset": "powered_sub_12in"
+          }
+        ]
+      }
+    },
+    {
+      "name": "speaker_cable",
+      "advisor": "cabling",
+      "function": "evaluate_speaker_run",
+      "cli": null,
+      "mcp_tool": "cabling_speaker_run",
+      "expect_not_fail": true,
+      "payload": {
+        "awg": 14,
+        "conductor": "copper",
+        "length_m": 8,
+        "nominal_impedance_ohm": 8,
+        "min_impedance_ohm": 6,
+        "amp_damping_factor": 150,
+        "continuous_power_w": 60,
+        "routing": "overhead_garage",
+        "jacket_rating": "cl2"
+      }
+    }
+  ]
+}

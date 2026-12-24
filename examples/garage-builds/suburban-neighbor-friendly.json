@@ -1,0 +1,122 @@
+{
+  "schema": "garage-audio/garage-build-blueprint",
+  "schema_version": 1,
+  "id": "suburban-neighbor-friendly",
+  "title": "Attached suburban garage, friendly to the bedroom and the neighbor",
+  "summary": "A 2.1 system at a moderate level in a garage that shares a wall with a bedroom, 5 m from the property line: cuts only, a subsonic high-pass and a quieter scene for the late evening.",
+  "room": {
+    "length_m": 6.0,
+    "width_m": 5.8,
+    "height_m": 2.6,
+    "notes": "Attached 2-car garage; one wall is shared with a bedroom, and the property line is 5 m from the door."
+  },
+  "system": {
+    "sources": "Mini-PC streamer and a USB DAC with 4 balanced outputs",
+    "amplifiers": "Class D stereo amplifier, 2 x 100 W; plate amplifier in the subwoofer",
+    "speakers": "Two bookshelf speakers close to the listener, aimed away from the shared wall",
+    "subwoofers": "One sealed 12 inch subwoofer on an isolation pad, away from the shared wall",
+    "dsp": "Cut-only PEQ, subsonic high-pass at 30 Hz, built-in scene late_night in the evening",
+    "power": "15 A GFCI circuit at 120 V, shared with LED lights"
+  },
+  "customize": [
+    "Look up the noise limits and quiet hours that apply to you.",
+    "Lower target_listening_dba until it is quiet enough in the bedroom and at the property line; check both with a meter.",
+    "Replace the noise preset with octave bands or a level that you have measured.",
+    "Enter the temperature and humidity of an evening in your garage."
+  ],
+  "checks": [
+    {
+      "name": "noise_floor",
+      "advisor": "noise_floor",
+      "function": "evaluate_noise_floor",
+      "cli": [
+        "noise-floor",
+        "floor"
+      ],
+      "mcp_tool": "noise_floor_assess",
+      "expect_not_fail": true,
+      "payload": {
+        "preset": "idle_garage",
+        "target_listening_dba": 68,
+        "safe_ceiling_dba": 75,
+        "session_minutes": 120
+      }
+    },
+    {
+      "name": "power_circuit",
+      "advisor": "power_grounding",
+      "function": "evaluate_circuit_budget",
+      "cli": [
+        "power",
+        "budget"
+      ],
+      "mcp_tool": "power_circuit_budget",
+      "expect_not_fail": true,
+      "payload": {
+        "circuit": "us_15a_120v",
+        "length_m": 12,
+        "wire_awg": 14,
+        "gfci": true,
+        "loads": [
+          {
+            "preset": "led_shop_lights"
+          },
+          {
+            "preset": "mini_pc_streamer"
+          },
+          {
+            "preset": "usb_dac_interface"
+          },
+          {
+            "preset": "class_d_stereo_amp",
+            "continuous_watts": 30
+          },
+          {
+            "preset": "powered_sub_12in",
+            "continuous_watts": 40
+          }
+        ]
+      }
+    },
+    {
+      "name": "climate",
+      "advisor": "environment",
+      "function": "evaluate_environment",
+      "cli": [
+        "environment",
+        "evaluate"
+      ],
+      "mcp_tool": "environment_endurance_assess",
+      "expect_not_fail": true,
+      "payload": {
+        "ambient_temp_c": 14,
+        "relative_humidity_pct": 60,
+        "equipment_surface_temp_c": 13,
+        "dust_class": "clean",
+        "amp_topology": "class_d",
+        "enclosure_type": "sealed",
+        "surround_material": "rubber",
+        "amp_max_ambient_c": 40,
+        "amp_min_operating_c": 0,
+        "ventilation_clearance_cm": 15,
+        "duty_hours": 3
+      }
+    },
+    {
+      "name": "line_cable",
+      "advisor": "cabling",
+      "function": "evaluate_interconnect_run",
+      "cli": null,
+      "mcp_tool": "cabling_interconnect_run",
+      "expect_not_fail": true,
+      "payload": {
+        "topology": "balanced_trs",
+        "length_m": 6,
+        "source_impedance_ohm": 150,
+        "load_impedance_ohm": 20000,
+        "capacitance_pf_per_m": 100,
+        "parallel_ac_exposure": "near_120v_branch"
+      }
+    }
+  ]
+}
