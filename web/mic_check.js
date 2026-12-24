@@ -66,7 +66,7 @@ export const BANDS=Object.keys(BAND_RANGES_HZ),ORIENTATIONS=['0deg','90deg'];
 const SENS_FACTOR_DB=[15,30],MIN_ROWS=[20,10],COVERAGE_LOW_HZ=[20,25],COVERAGE_HIGH_HZ=[20000,18000],OFFSET_DB=[15,25],OFFSET_STEP_DB=[3,6];
 const INPUT_HIGH_DBFS=[-3,-.5]; // already reached at the limit itself
 const INPUT_LOW_DBFS=[-35,-45],SNR_DB=[25,15],TIMING_MS=[.5,2],THD_PCT=[2,5];
-const SPREAD_DB=[1.5,3]; // standard deviation, and distance of one sweep from the median
+const SPREAD_DB=[1.5,3]; // standard deviation, range, and distance of one sweep from the median
 export const SWEEP_COUNT=[2,16];
 const MAX_MAGNITUDE=1e6; // beyond this no input value makes sense
 const MAX_LABEL_LENGTH=64;
@@ -128,8 +128,10 @@ function textRow(tokens){
 }
 // Whether a line without a comment sign is a heading rather than a damaged row.
 function isHeader(line,tokens,hasRows){
-  if(SENS_HEADER.test(line)||ORIENTATIONS.some(name=>ORIENTATION[name].test(line)))return true;
-  if(hasRows||NON_FINITE.test(tokens[0])||NUMBER_ONLY.test(tokens[0].replaceAll(',','.'))&&tokens.length<=3)return false;
+  if(SENS_HEADER.test(line))return true; // its value is checked on its own
+  if(tokens.some(token=>NON_FINITE.test(token)))return false;
+  if(ORIENTATIONS.some(name=>ORIENTATION[name].test(line)))return true;
+  if(hasRows||NUMBER_ONLY.test(tokens[0].replaceAll(',','.')))return false;
   return TWO_LETTERS.test(line);
 }
 function parseText(text){
@@ -211,7 +213,18 @@ function labelOf(sweep){
   if(typeof value!=='string'||[...value].length>MAX_LABEL_LENGTH||!PRINTABLE.test(value))refuse(`label: must be printable text of at most ${MAX_LABEL_LENGTH} characters`);
   return value;
 }
-const BAND_KEYS=['signal_db','noise_db','snr_db','level_db'];
+const SWEEP_KEYS=['playback_level_dbfs','peak_input_dbfs','noise_floor_dbfs','loopback_drift_ms','timing_jitter_ms','thd_pct','bands','label','sweep_id'],BAND_KEYS=['signal_db','noise_db','snr_db','level_db'];
+const MAX_UNKNOWN_KEYS=8; // that a warning names
+// By code points, as Python sorts text.
+function byCodePoints(a,b){
+  const [left,right]=[a,b].map(text=>[...text]),at=left.findIndex((letter,index)=>letter!==right[index]);
+  return at<0?left.length-right.length:at>=right.length?1:left[at].codePointAt(0)-right[at].codePointAt(0);
+}
+// The keys of a sweep and its bands that nothing reads, sorted. They are often misspelled measurements.
+function unknownKeys(sweep){
+  const others=(data,names)=>Object.keys(data).filter(key=>has(data,key)&&!names.includes(key)),bands=pick(sweep,'bands')??{};
+  return [...others(sweep,SWEEP_KEYS),...BANDS.filter(name=>has(bands,name)).flatMap(name=>others(bands[name],BAND_KEYS).map(key=>`bands.${name}.${key}`))].sort(byCodePoints);
+}
 function bandValues(bands){
   const snrs={},levels={};if(bands===null)return {snrs,levels};
   if(!record(bands))refuse('bands: must be an object with one entry per band');
@@ -231,7 +244,8 @@ export function auditSweepQuality(sweep){
   if(!record(sweep))refuse('sweep: must be an object');
   const required=['playback_level_dbfs','peak_input_dbfs'];for(const key of required)if(pick(sweep,key)===null)refuse(`${key}: is required`);
   const [playback,peak]=required.map(key=>number(sweep[key],key)),noise=optional(sweep,'noise_floor_dbfs'),timing={loopback_drift_ms:optional(sweep,'loopback_drift_ms'),timing_jitter_ms:optional(sweep,'timing_jitter_ms')},thd=optional(sweep,'thd_pct','',0);
-  const {snrs,levels}=bandValues(pick(sweep,'bands')),label=labelOf(sweep),findings=new Findings(),tooLoud=playback>MAX_PLAYBACK_LEVEL_DBFS;
+  const {snrs,levels}=bandValues(pick(sweep,'bands')),label=labelOf(sweep),findings=new Findings(),tooLoud=playback>MAX_PLAYBACK_LEVEL_DBFS,unknown=unknownKeys(sweep);
+  if(unknown.length)findings.add('unknown_fields','warn',`${unknown.length} unknown fields were not used: ${unknown.slice(0,MAX_UNKNOWN_KEYS).map(key=>`'${printable(key)}'`).join(', ')}${unknown.length>MAX_UNKNOWN_KEYS?', ...':''}`,`Correct or remove the unknown fields. Those of a sweep are ${SWEEP_KEYS.join(', ')}`);
   findings.add('playback_level',tooLoud?'fail':'pass',`Playback level is ${repr(playback)} dBFS, the ceiling is ${general(MAX_PLAYBACK_LEVEL_DBFS)} dBFS`,'Keep sweep playback level at or below -12 dBFS');
   let status=peak>=INPUT_HIGH_DBFS[1]?'fail':peak>=INPUT_HIGH_DBFS[0]?'warn':'pass';
   findings.add('input_overload',status,`Input peak is ${general(peak)} dBFS${{fail:': clipped or about to clip',warn:': little headroom',pass:''}[status]}`,'Lower mic preamp gain');
@@ -322,10 +336,11 @@ export function auditMeasurementSession(sweeps,{calibrationReport=null}={}){
   const repeatability={},worst=new Map(),{levels:compared,covered}=sessionLevels(reports);
   for(const [band,levels] of compared){
     const values=levels.map(([,level])=>level),middle=median(values),spread=tidy(stdev(values));
-    // The deviation of two sweeps, and the distance from their median, are smaller than what lies between them.
-    const apart=values.length===2?tidy(Math.abs(values[0]-values[1])):null,status=above(apart??spread,SPREAD_DB);
+    // The deviation, and the distance from the median, are smaller than what lies between the outermost sweeps, and more sweeps of
+    // the same two groups make them smaller still.
+    const apart=tidy(most(values)-least(values)),states=[above(spread,SPREAD_DB),above(apart,SPREAD_DB)],status=['fail','warn','pass'].find(state=>states.includes(state));
     repeatability[band]={std_dev_db:spread,median_db:tidy(middle),sweep_count:levels.length,status};
-    findings.note(status,apart===null?`Sweeps differ by a standard deviation of ${general(spread)} dB (${band})`:`Two sweeps are ${general(apart)} dB apart (${band})`,'Repeat the sweeps without moving the microphone or changing any level');
+    findings.note(status,values.length===2?`Two sweeps are ${general(apart)} dB apart (${band})`:`Sweeps are up to ${general(apart)} dB apart, with a standard deviation of ${general(spread)} dB (${band})`,'Repeat the sweeps without moving the microphone or changing any level');
     for(const [index,level] of levels){const deviation=tidy(level-middle);if(!worst.has(index)||Math.abs(deviation)>Math.abs(worst.get(index).deviation))worst.set(index,{band,deviation});}
   }
   const outliers=[];
@@ -336,8 +351,10 @@ export function auditMeasurementSession(sweeps,{calibrationReport=null}={}){
   }
   // Without a finding, the bands say more than the broadband peak.
   if(covered&&repeatability.broadband.status==='pass'&&outliers.every(entry=>entry.band!=='broadband'))delete repeatability.broadband;
+  const hasSnr=reports.some(({band_snr_db,metrics})=>Object.keys(band_snr_db).length>0||metrics.broadband_snr_db!==null);
+  if(!hasSnr)findings.note('warn','No sweep has a signal-to-noise ratio, so the session is not ready for PEQ','Measure the noise floor and give it as noise_floor_dbfs, or a ratio per band');
   const unsafe=reports.some(report=>report.safety_violation),{verdict,violations,warnings,recommendations}=findings,ok=verdict!=='fail';
-  return {schema_version:SCHEMA_VERSION,ok,applied:false,ready_for_peq:ok&&!unsafe&&calibrationVerdict!==UNVERIFIED,verdict,safety_violation:unsafe,sweep_count:reports.length,repeatability,outlier_sweeps:outliers,sweep_reports:reports,calibration_verdict:calibrationVerdict,violations,warnings,recommendations};
+  return {schema_version:SCHEMA_VERSION,ok,applied:false,ready_for_peq:ok&&!unsafe&&hasSnr&&calibrationVerdict!==UNVERIFIED,verdict,safety_violation:unsafe,sweep_count:reports.length,repeatability,outlier_sweeps:outliers,sweep_reports:reports,calibration_verdict:calibrationVerdict,violations,warnings,recommendations};
 }
 
 // ==== demo data ====
