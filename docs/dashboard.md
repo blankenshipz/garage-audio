@@ -251,7 +251,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss), the [room treatment planner](#room-treatment-planner), the [speaker and seat placement optimizer](#speaker--seat-placement-optimizer) and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss), the [room treatment planner](#room-treatment-planner), the [speaker and seat placement optimizer](#speaker--seat-placement-optimizer), the [speaker enclosure and port tuning advisor](#speaker-enclosure--port-tuning) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -999,6 +999,69 @@ and then reported as violations. [Placement advisor](placement-advisor.md) expla
 limitations.
 
 **Ask the agent about this layout** and **Ask the agent about these placements** open Chat and send a ready-made message at
+once. It holds the calculated result and the limits, never the edited plan of part 3, and tells the agent to advise first and
+not to apply or play anything. The panel shows all text as plain text and never as HTML (it does not use `innerHTML`).
+
+All three parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready,
+which includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel
+calls no operation of the server. If the server lists related ones, it only names them. It is hidden in native mode.
+
+### Speaker enclosure & port tuning
+
+**Speaker enclosure & port tuning** on **Measure** · Measurements (`#enclosure`) works out a sealed or ported cabinet for a
+driver, compares several, and checks an edited plan. It is read-only: everything is calculated in the browser from what you
+enter, every result is marked `applied: false`, and nothing is saved, applied or sent to a device. It never plays sound.
+**A ported cabinet always needs its subsonic high-pass filter. The panel says at which frequency, but does not set it.**
+
+**Design a cabinet.** Choose one of six typical drivers, or **Custom driver** and enter the Thiele-Small values of the data
+sheet. What you enter wins over the preset. Then choose sealed or ported and, if you like, the net volume, the input power and the
+high-pass filter. A sealed cabinet also takes a target Qtc instead of the volume, a ported one the tuning and a round or slot
+port with its count, flared ends and length as built. An empty field is worked out or gets its usual value. **Load demo**
+fills in an example. The page shows:
+
+- **Verdict.** *Pass*, *warn* or *FAIL*, whether the cabinet is safe, the violations, the warnings and what to change.
+- **Subsonic protection.** Whether the filter suits the tuning, and the recommended frequency and range. A sealed cabinet needs
+  none.
+- **Cabinet and port.** Inside dimensions, net and gross volume, f3, and Qtc or tuning. For a port, its length, area and highest
+  air velocity, and the power up to which it stays quiet.
+- **Power and excursion.** The highest safe power and what limits it (heat, cone excursion or air in the port), the level at 1 m,
+  and the excursion with and without the filter.
+- **Curves.** The response, the air velocity in the port and the cone excursion from 10 to 500 Hz, with the limits. One slider
+  reads all of them at the same frequency, also with the arrow keys. A table lists the values per band.
+- **Checks, and the plan and report as JSON**, each with a copy button. Without HTTPS the browser may not allow copying; the text
+  is then selected instead.
+
+**Compare candidates.** **Add to the comparison** takes the cabinet of the first part. With 2 to 6 of them, choose a goal
+(balanced, deepest bass, smallest cabinet or loudest) and press **Compare candidates**. An unsafe cabinet is always ranked last and
+is never the best. **Load comparison demo** fills in an example.
+
+**Audit a plan (fail-closed).** Press **Use the design above**, or paste a plan or a whole result as JSON, and change it. The audit
+works everything out again. It does not believe the verdict in a plan, and results that the inputs of the plan do not give fail. A
+missing value or filter is not filled in. What is missing, unknown, unreadable, marked as applied or larger than 1 MiB fails.
+
+These limits always hold:
+
+| Value | Warning | Failure |
+|---|---|---|
+| Subsonic high-pass of a ported cabinet | Outside 0.75 to 0.85 times the tuning | Below 0.65 times the tuning; missing in an audited plan |
+| Air velocity in the port, flared or not | Above 17 m/s | Above 25 m/s |
+| Cone excursion | | Above Xmax at any frequency, also below the tuning or f3 |
+| Input power | | Above the rated power of the driver |
+| Tuning that a stated port length gives | More than 5 % off | More than 15 % off |
+
+**The length as built decides the tuning.** If you give both a tuning and a port length, the filter, the excursion and the air
+velocity are checked at the tuning that the length really gives.
+
+The results come from a small-signal model of the data sheet values. Real drivers differ, so measure the impedance after
+building, and start quietly.
+
+The rules, messages and rounding are those of `garage_audio/enclosure_advisor.py`, which is also behind the `enclosure_design`,
+`enclosure_compare` and `enclosure_audit` tools; `web/tests/enclosure-panel.test.js` compares both with fixed, random and
+tampered inputs. Pasted JSON is read as Python reads it: of equal names the last one counts, and `NaN` and `Infinity` are read
+and then refused where a number is needed. [Enclosure advisor](enclosure-advisor.md) explains the calculation, every check and
+the limitations.
+
+**Ask the agent about this cabinet** and **Ask the agent about this comparison** open Chat and send a ready-made message at
 once. It holds the calculated result and the limits, never the edited plan of part 3, and tells the agent to advise first and
 not to apply or play anything. The panel shows all text as plain text and never as HTML (it does not use `innerHTML`).
 
