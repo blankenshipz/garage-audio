@@ -28,9 +28,9 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from .. import (acoustic_history, amp_matching, audit_report, crossover_advisor, enclosure_advisor, environment_advisor,
-               fleet_profiles, gain_staging, limiter_advisor, listening_test_advisor, loudness_planner, measurement_qa,
-               multisub_optimizer, noise_floor_advisor, placement_advisor,
+from .. import (acoustic_history, amp_matching, audit_report, coverage_advisor, crossover_advisor, enclosure_advisor,
+               environment_advisor, fleet_profiles, gain_staging, imaging_advisor, limiter_advisor, listening_test_advisor,
+               loudness_planner, measurement_qa, multisub_optimizer, noise_floor_advisor, phase_advisor, placement_advisor,
                power_grounding_advisor, room_acoustics, room_decay, source_routing, target_curves, treatment_planner, zone_sync)
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
@@ -38,7 +38,7 @@ from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
 from . import (acoustics_ops, amp_matching_ops, approval, automation_ops, bundles, diagnostics, discovery, dsp,
                enclosure_ops, field_advisor_ops, guided_tuning, health, history_ops, limiter_ops, loudness_ops, measure, measure_cal, measure_session,
                measurement_qa_ops, music, placement_ops, power_ops, recovery, room, room_model, room_multisub_ops, scenes,
-               sync_gain_ops, treatment_ops, worker_dsp)
+               spatial_advisor_ops, sync_gain_ops, treatment_ops, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -697,6 +697,91 @@ NOISE_EXPOSURE = {
                                   f'Default {noise_floor_advisor.DEFAULT_TARGET_DBA:g}.'),
     'hearing_protection_nrr': _amp_number(noise_floor_advisor.NRR_DB, 'dB', ' Noise reduction rating on the label, for '
                                           'segments without their own.')}
+# Speaker coverage, stereo imaging and phase. The engines check what is inside the open objects, and every range.
+COVERAGE_ROOM = {'type': 'object', 'description': (
+    'Required: length_m and width_m ({:g} to {:g}) and height_m ({:g} to {:g}). Optional: either rt60_s, measured, or '
+    'surface_class ({}). Without both, bare concrete is assumed, with a warning.').format(
+        *coverage_advisor.SIDE_M, *coverage_advisor.HEIGHT_M, ', '.join(coverage_advisor.SURFACE_CLASSES))}
+COVERAGE_SPEAKERS = {'type': 'array', 'items': {'type': 'object'}, 'description': (
+    f'1 to {coverage_advisor.MAX_SPEAKERS} speakers. Required in each: name (unique), type '
+    f"({', '.join(coverage_advisor.SPEAKER_TYPES)}), x_m along the length, y_m along the width, z_m above the floor, "
+    'azimuth_deg (0 looks along x, 90 along y) and elevation_deg (negative is tilted down). A piston also needs '
+    'woofer_diameter_mm, tweeter_diameter_mm and crossover_hz; a waveguide or horn needs horizontal_deg and vertical_deg '
+    '(full nominal angles) and either di_db or q, optionally pattern_control_hz. Optional for all: level_db '
+    '({:g} to {:g}, cuts only) and delay_ms ({:g} to {:g}).'.format(*coverage_advisor.LEVEL_DB,
+                                                                    *coverage_advisor.DELAY_MS))}
+
+
+def _coverage_zones(text=''):
+    return {'type': 'array', 'items': {'type': 'object'}, 'description': (
+        f'1 to {coverage_advisor.MAX_ZONES} places where people listen. Required in each: name (unique), x_m, y_m and '
+        'ear_height_m ({:g} to {:g}). Optional: primary (true or false); if no zone is primary, all are.{}'.format(
+            *coverage_advisor.EAR_HEIGHT_M, text))}
+
+
+COVERAGE = {'room': COVERAGE_ROOM, 'speakers': COVERAGE_SPEAKERS, 'zones': _coverage_zones()}
+
+
+def _grid_cells(side):
+    return {'type': 'integer', 'description': '{} to {} cells along the {}. Default {}.'.format(
+        *coverage_advisor.GRID_CELLS, side, coverage_advisor.DEFAULT_GRID)}
+
+
+COVERAGE_MAP = {
+    'room': COVERAGE_ROOM, 'speakers': COVERAGE_SPEAKERS,
+    'zones': _coverage_zones(' Here they are only located on the grid and checked for clearance to the speakers.'),
+    'grid_x': _grid_cells('length'), 'grid_y': _grid_cells('width'),
+    'listener_height_m': _amp_number(coverage_advisor.EAR_HEIGHT_M, 'm', ' Below the ceiling. Default '
+                                     f'{coverage_advisor.DEFAULT_LISTENER_M:g}.')}
+IMAGING = {
+    'room': {'type': 'object', 'description': (
+        'Required: length_m and width_m ({:g} to {:g}) and height_m ({:g} to {:g}).').format(
+            *imaging_advisor.FLOOR_PLAN_M, *imaging_advisor.HEIGHT_M)},
+    'speakers': {'type': 'object', 'description': (
+        'Required: left and right, each with x_m from the left wall, y_m from the front wall (behind the speakers) and z_m '
+        'above the floor, of the acoustic centre. Left has the smaller x_m, seen from the seat.')},
+    'listener': {'type': 'object', 'description': (
+        'Middle of the head at ear height. Required: x_m, y_m and z_m, as for speakers; y_m is larger than theirs.')},
+    'absorption': {'type': 'object', 'description': (
+        f"Energy absorption, 0 to 1, by surface. Optional: {', '.join(imaging_advisor.DEFAULT_ABSORPTION)}. A surface that is "
+        'not given counts as that of a bare garage.')},
+    'speed_of_sound_mps': _amp_number(imaging_advisor.SPEED_MPS, 'm/s', ' Default '
+                                      f'{imaging_advisor.SPEED_OF_SOUND_MPS:g}.')}
+IMAGING_REFLECTIONS = {
+    **IMAGING, 'workbench_height_m': {**NUM, 'description': (
+        'Height of a workbench between the speakers and the seat, to add its reflection. '
+        f'{imaging_advisor.MIN_BOUNDARY_M:g} m or more from the floor and the ceiling.')}}
+POLARITY = {'type': 'string', 'enum': list(phase_advisor.POLARITIES)}
+PHASE_ALIGN = {
+    'pair': {'type': 'string', 'enum': list(phase_advisor.PAIRS), 'description': (
+        'The two channels a and b: stereo (left, right), sub_main (sub, main) or biamp (woofer, tweeter).')},
+    'crossover_topology': {'type': 'string', 'enum': list(phase_advisor.TOPOLOGIES), 'description': (
+        'a gets the low-pass, b the high-pass. Required for sub_main and biamp; without effect for stereo.')},
+    'crossover_hz': _amp_number(phase_advisor.CROSSOVER_LIMITS, 'Hz', ' Required with a crossover, otherwise an optional '
+                                'reference frequency.'),
+    'delay_ms': _amp_number(phase_advisor.DELAY_LIMITS, 'ms', ' How much later b arrives than a. Default 0. If b arrives '
+                            'first, use measured_phase_difference instead.'),
+    'polarity_a': {**POLARITY, 'description': 'Default normal.'},
+    'polarity_b': {**POLARITY, 'description': 'Default normal.'},
+    'level_a_db': _amp_number(phase_advisor.LEVEL_LIMITS, 'dB', ' Trim, cuts only. Default 0.'),
+    'level_b_db': _amp_number(phase_advisor.LEVEL_LIMITS, 'dB', ' Trim, cuts only. Default 0.'),
+    'tweeter_hpf_hz': _amp_number((phase_advisor.TWEETER_HPF_FLOOR_HZ, phase_advisor.CROSSOVER_LIMITS[1]), 'Hz',
+                                  ' Tweeter high-pass, for biamp only. Default crossover_hz.'),
+    'measured_phase_difference': {'type': 'array', 'items': {'type': 'object'}, 'description': (
+        f'1 to {phase_advisor.MAX_MEASURED} points with ascending freq_hz, and phase_deg: phase of b minus phase of a, measured '
+        'with the filters, delay and polarity above in place. Replaces the modelled phase.')}}
+PHASE_DELAY = {
+    'sections': {'type': 'array', 'items': {'type': 'object'}, 'description': (
+        f'Up to {phase_advisor.MAX_SECTIONS} filters in series, each with type: highpass or lowpass (topology '
+        f"{', '.join(phase_advisor.TOPOLOGIES[:-1])}, and freq_hz), sealed (fc_hz, qtc), ported (fb_hz, optional ql) or "
+        'allpass (order 1 or 2, freq_hz, and q for order 2 only). Give sections, measured or both.')},
+    'freq_min_hz': _amp_number(phase_advisor.FREQ_LIMITS, 'Hz', ' Start of the grid. Default 20.'),
+    'freq_max_hz': _amp_number(phase_advisor.FREQ_LIMITS, 'Hz', ' End of the grid. Default 20000.'),
+    'points': {'type': 'integer', 'description': '{} to {} grid points. Default 121.'.format(*phase_advisor.POINT_LIMITS)},
+    'measured': {'type': 'array', 'items': {'type': 'object'}, 'description': (
+        f'{phase_advisor.MIN_MEASURED} to {phase_advisor.MAX_MEASURED} measured points, to say of each dip whether it is a '
+        'cancellation. Required in each: freq_hz (ascending), magnitude_db, and phase_deg or excess_phase_deg, the same one '
+        'for all.')}}
 
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
@@ -1663,6 +1748,57 @@ TOOLS = [
              'Whole result of one of the two tools, or the noise or exposure in it, unchanged and with its inputs.')}},
              ['plan']),
          field_advisor_ops.noise_audit),
+    Tool('coverage_evaluate', READ, 'Where aimed speakers can be heard clearly in a garage: per work zone the level, treble lost '
+         'off the axis, direct to reverberant sound, speech clarity and comb filtering between speakers, with how to turn, tilt, '
+         'move or delay each speaker. A layout that is mounted dangerously or fails a primary zone is a normal result with safe '
+         'false and the violations in coverage.' + PLAN_NOTE,
+         obj(COVERAGE, ['room', 'speakers', 'zones']), spatial_advisor_ops.coverage_evaluate),
+    Tool('coverage_map', READ, 'Level, treble and direct sound of aimed speakers on a grid over the whole floor, with the dead '
+         'and the hot spots. Those are warnings, never a reason to boost; safe false means a dangerously mounted speaker, with '
+         'the violations in map. coverage_plan_audit does not take a map.' + PLAN_NOTE,
+         obj(COVERAGE_MAP, ['room', 'speakers']), spatial_advisor_ops.coverage_map),
+    Tool('coverage_plan_audit', READ, 'Check a speaker coverage plan or a result of coverage_evaluate. The layout is worked out '
+         'again: a claim that differs, an EQ boost, a dangerous mounting, a failed primary zone and a plan marked as applied all '
+         'fail. An unsafe plan is a normal result with safe false and the violations in audit.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': (
+             'Whole result of coverage_evaluate or the coverage in it, unchanged; or room, speakers and zones as there, with '
+             'optional adjustments (as suggested there; made first), eq (list of freq_hz, gain_db, optional q and speaker) and '
+             'claimed (parts of a coverage result).')}}, ['plan']),
+         spatial_advisor_ops.coverage_audit),
+    Tool('imaging_mirror_points', READ, 'First reflection of a stereo pair at every surface: mirror point for a panel, delay, '
+         'level, comb filter null and Haas zone, with what to treat first. Strong reflections within 5 ms are a normal result '
+         'with safe false, as in most bare garages. Never boost a null: move or treat something.' + PLAN_NOTE,
+         obj(IMAGING_REFLECTIONS, ['room', 'speakers', 'listener']), spatial_advisor_ops.imaging_mirror_points),
+    Tool('imaging_comb_filter', READ, 'How alike the left and right channel are at the seat: arrival and level difference, side '
+         'wall reflections, stereo angle and shift of the phantom centre, with how far to move the seat, or instead a delay and '
+         'a cut. Clearly different channels are a normal result with safe false. For the comb filter nulls of single '
+         'reflections use imaging_mirror_points.' + PLAN_NOTE,
+         obj(IMAGING, ['room', 'speakers', 'listener']), spatial_advisor_ops.imaging_comb_filter),
+    Tool('imaging_plan_audit', READ, 'Check a result of imaging_mirror_points or imaging_comb_filter. Everything is worked out '
+         'again from its inputs: a changed or missing value, a boost, a negative delay and a result marked as applied all fail. '
+         'safe only says that the result is genuine, not that the room sounds good: read its verdict.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': (
+             'Whole result of one of the two tools, or the reflections or symmetry in it, unchanged and with its inputs.')}},
+             ['plan']),
+         spatial_advisor_ops.imaging_audit),
+    Tool('phase_crossover_align', READ, 'How two channels (left and right, sub and main, or woofer and tweeter) add up around the '
+         'crossover: null depth, ripple, phase difference, and the best polarity and added delay. A cancellation or a tweeter '
+         'without a high-pass is a normal result with safe false; safe is about the values given, not about '
+         'summation.recommended. Never fill a cancellation with a boost.' + PLAN_NOTE,
+         obj(PHASE_ALIGN, ['pair']), spatial_advisor_ops.phase_crossover_align),
+    Tool('phase_group_delay', READ, 'Group delay of crossovers, speaker boxes and all-passes against audibility, and whether '
+         'measured dips are cancellations that no EQ can repair. Needs sections, measured or both. Audible group delay or a '
+         'cancellation is a normal result with safe false. No dip is ever a reason to boost.' + PLAN_NOTE,
+         obj(PHASE_DELAY), spatial_advisor_ops.phase_group_delay),
+    Tool('phase_plan_audit', READ, 'Check a result of phase_crossover_align or phase_group_delay, or a plan with both. Everything '
+         'is worked out again from its inputs: a changed value, a boost, a negative delay, a tweeter without a high-pass, a '
+         'cancellation that is left after the recommended change and a result marked as applied all fail, with safe false and '
+         'the violations in audit. Audible group delay does not fail it.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': (
+             'Whole result of one of the two tools, or the summation or group_delay in it, unchanged; or an object with '
+             'summation, group_delay or both (each the inner object, or only its inputs) and optional eq (list of freq_hz, '
+             'gain_db of 0 or less, and q).')}}, ['plan']),
+         spatial_advisor_ops.phase_audit),
     # 14 Measurement history ----------------------------------------------------------
     Tool('acoustic_history_list', READ, 'Recorded measurement snapshots, newest first, with their metrics but without the '
          'frequency response. total counts the whole history, matching those that fit the filters.' + HISTORY_NOTE,
