@@ -30,6 +30,7 @@ How to read the classes:
 | Document | What it is |
 |---|---|
 | [guides/open-source-adoption.md](guides/open-source-adoption.md) | Adopting or integrating the project: who it suits, a five-minute sandbox without hardware, connecting an MCP client, the safety guarantees, and how to take part |
+| [guides/contributing-advisors.md](guides/contributing-advisors.md) | Contributing an advisor: a complete small example with its test, the input and speaker-safety rules, parity between Python and the dashboard, the ops MCP tool, and the checks before a pull request |
 | [guides/agent-integration.md](guides/agent-integration.md) | Connecting an AI agent: client entries for both MCP servers, raw JSON-RPC, how tools, operations and fixed limits fit together, and four walkthroughs from prompt to report |
 | [guides/use-cases.md](guides/use-cases.md) | Cookbook: twelve tasks with commands to copy, what the agent does and what stays with you |
 | [guides/hardware-setups.md](guides/hardware-setups.md) | Four example systems, from a stereo pair to a garage and a patio in step, with parts, signal flow and checks. Example numbers, not measured results |

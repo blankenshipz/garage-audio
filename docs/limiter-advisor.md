@@ -55,13 +55,17 @@ From these follow three levels in dBFS:
 | `peak` | `20 * log10(peak_limit_v / (sqrt(2) * driver_full_scale_vrms))` | Short peaks beyond what the driver takes |
 | `amplifier` | `20 * log10(amp_max_vrms / driver_full_scale_vrms)` | Amplifier clipping. Only if its output is known |
 
-The ceiling is the lowest of them minus the safety margin, at most 0 dBFS, and rounded **down** to 0.01 dB.
-`binding_limit` names the level that decided.
+The safety margin is taken off each level. Off the thermal level, it is always at least 3.01 dB, also with a smaller
+safety margin: that is how much more a square wave heats than a sine. See [clamping](#a-clamping-limiter-and-heat).
+
+The ceiling is the lowest result, at most 0 dBFS, and rounded **down** to 0.01 dB. `binding_limit` names the level that
+decided, after the margins.
 
 An example: 200 W into 8 ohm are 40 Vrms. A DAC with 2 Vrms and an amplifier with 32 dB give 79.62 Vrms at 0 dBFS. The
-thermal level is `20 * log10(40 / 79.62)` = -5.98 dBFS, and with a margin of 2 dB the ceiling is -7.98 dBFS.
+thermal level is `20 * log10(40 / 79.62)` = -5.98 dBFS. The safety margin of 2 dB is less than 3.01 dB, so 3.01 dB are
+taken off, and the ceiling is -8.99 dBFS.
 
-With a crest factor above 3.01 dB, the peak level is above the thermal one and does not decide.
+The peak level only decides if the crest factor is below the safety margin and below 3.01 dB.
 
 ### Crest factor
 
@@ -138,7 +142,7 @@ The DAC presets are those of [gain staging](gain-staging.md#dac-presets).
 | `--dac-preset NAME` | `design`, `simulate` | Default: `consumer_2vrms` |
 | `--dac-vrms VRMS` | `design`, `simulate` | DAC output at 0 dBFS. Wins over the preset |
 | `--crest-factor-db DB` | `design`, `simulate` | 0 to 24. Default: see [crest factor](#crest-factor) |
-| `--safety-margin-db DB` | `design`, `simulate` | 0 to 24. Default: 2. Outside 1.5 to 3 there is a warning |
+| `--safety-margin-db DB` | `design`, `simulate` | 0 to 24. Default: 2. Outside 1.5 to 3 there is a warning. Below the thermal level, at least 3.01 dB are always kept |
 | `--tweeter-hpf-hz HZ` | `design`, `simulate` | At least 800. Required for a tweeter |
 | `--subsonic-hpf-hz HZ` | `design`, `simulate` | See [high-pass filters](#high-pass-filters) |
 | `--list-presets` | `design` | Only list the driver presets |
@@ -176,12 +180,12 @@ Limiter plan for a woofer, ported (garage_pa_10). Nothing was applied.
   Driver           200 W into 8 ohm: at most 40.00 Vrms, peaks of 112.74 V
   Amplifier        56.57 Vrms (400 W), gain 32.0 dB
   0 dBFS           2.000 Vrms from the DAC, 79.62 Vrms at the driver before the amplifier clips
-  Limiter ceiling  -7.98 dBFS, set by the thermal limit with a margin of 2 dB
-  RMS, peak        -7.98 dBFS, -1.99 dBFS
+  Limiter ceiling  -8.99 dBFS, set by the thermal limit with a margin of 3.01 dB
+  RMS, peak        -8.99 dBFS, -1.99 dBFS
   High-pass        41.3 Hz, 24 dB/octave (subsonic_hpf, required)
   Timing           lookahead 3 ms, attack 10 ms, release 250 ms, if the limiter has such controls
 Recommended:
-  - Driven far above the ceiling, a clamping limiter lets up to 252 W through. Keep the programme below it, or use a safety margin of 3.1 dB.
+  - The ceiling is 3.01 dB below the thermal limit, more than the safety margin of 2 dB: driven far above it, a clamping limiter makes a square wave, which heats that much more than a sine.
   - Put the limiter last on the channel, after the high-pass filters, and test at a low level first.
 Safety audit: passed
 Warning: No subsonic high-pass was given for the ported box: the plan adds one at 41.3 Hz. Below the port tuning, the air no longer holds the cone back.
@@ -214,17 +218,16 @@ garage-audio limiter simulate --plan-json plan.json --digital-drive-dbfs 0 --fre
 ```text
 Protection margin of a woofer, ported. Nothing was played or applied.
   Drive            0.00 dBFS
-  Limiter          ceiling -7.98 dBFS, takes off 7.98 dB, margin -7.98 dB
-  Heat             208.89 W, 104.4 % of 200 W, headroom -0.19 dB
-  Peaks            44.93 V of 112.74 V, headroom 7.99 dB
-  Level            116.0 dB SPL at 1 m
+  Limiter          ceiling -8.99 dBFS, takes off 8.99 dB, margin -8.99 dB
+  Heat             169.44 W, 84.7 % of 200 W, headroom 0.72 dB
+  Peaks            40.00 V of 112.74 V, headroom 9.00 dB
+  Level            115.0 dB SPL at 1 m
        30 Hz       57.01 W, excursion risk moderate: below the port tuning of 55 Hz, and the high-pass takes off only 11.4 dB
-      100 Hz       208.88 W, excursion risk low: within the range where the driver is controlled
-Warning: The driver gets 208.9 W, 104 % of its rating: clamped peaks heat more than a sine. Lower the drive or use more safety margin.
-Warning: The limiter takes off 7.98 dB. The CamillaDSP Limiter clamps, so this is audible distortion.
+      100 Hz       169.43 W, excursion risk low: within the range where the driver is controlled
+Warning: The limiter takes off 8.99 dB. The CamillaDSP Limiter clamps, so this is audible distortion.
 ```
 
-Note the heat: the limiter works, and the driver still gets slightly more than its rating. See
+The driver stays within its rating even at full scale, but the clamped sine is distorted. See
 [clamping](#a-clamping-limiter-and-heat).
 
 Or start from the level you want to hear:
@@ -237,7 +240,7 @@ garage-audio limiter simulate --driver-preset garage_pa_10 --amp-power 400 --amp
 ```text
 Protection margin of a woofer, ported. Nothing was played or applied.
   Drive            -9.45 dBFS
-  Limiter          ceiling -7.98 dBFS, takes off 0.00 dB, margin 1.47 dB
+  Limiter          ceiling -8.99 dBFS, takes off 0.00 dB, margin 0.46 dB
   Heat             90.00 W, 45.0 % of 200 W, headroom 3.47 dB
   Peaks            37.95 V of 112.74 V, headroom 9.46 dB
   Level            105.0 dB SPL at 3 m
@@ -257,6 +260,7 @@ garage-audio limiter audit --plan-json plan.json || exit 1
 
 ```text
 Safety audit: passed
+Warning: parameters: the ratings are those the plan states; compare them with the data sheets of the driver and the amplifier.
 ```
 
 The same plan after somebody raised `limiter.clip_limit` to -3 and lowered `filters[0].freq_hz` to 25:
@@ -264,19 +268,24 @@ The same plan after somebody raised `limiter.clip_limit` to -3 and lowered `filt
 ```text
 Safety audit: FAILED
   - limiter.clip_limit: -3 dBFS lets more through than the driver takes, which is -5.98 dBFS
+  - limiter.clip_limit: at -3 dBFS a signal driven far above the limiter becomes a square wave with 397 % of the rated power; use at most -8.99 dBFS
   - filters: a ported enclosure needs a high-pass of at least 41.25 Hz
+Warning: parameters: the ratings are those the plan states; compare them with the data sheets of the driver and the amplifier.
 ```
 
 ## A clamping limiter and heat
 
 The CamillaDSP `Limiter` has no attack, release or lookahead: it cuts every peak off at the ceiling. A sine that is driven
 far above it becomes a square wave, and a square wave heats up to 3.01 dB more than the largest sine that passes
-unchanged, which is twice the power. The simulation counts this; the ceiling of a plan does not.
+unchanged, which is twice the power. The design, the audit and the simulation all count this.
 
-- With the default margin of 2 dB, a driver that is overdriven for a long time can get up to about 26 % more than its
-  rating.
-- With `--safety-margin-db 3.1`, it stays within the rating at any drive. That is outside the usual 1.5 to 3 dB, so there
-  is a warning, which you can ignore here.
+- **`design`** keeps the ceiling at least 3.01 dB below the thermal level, whatever `--safety-margin-db` says. By this
+  calculation, the driver stays within its rating at any drive. If the thermal level decides and the safety margin is
+  smaller, a recommendation says so. A margin above 3.01 dB lowers the ceiling further.
+- **`audit`** fails a ceiling at which a square wave exceeds the rating, whatever margin the plan states. In the example,
+  a ceiling of -7.98 dBFS, 2 dB below the thermal level, would let 126 % of the rated power through.
+
+A plan from an older version can have such a ceiling. It now fails: design it again.
 
 Either way, a protection limiter is for accidents, not a volume control. If it works during normal listening, turn down.
 
@@ -291,7 +300,7 @@ The preview of the example above:
   "applied": false,
   "filters": {
     "subsonic_hpf": {"type": "BiquadCombo", "parameters": {"type": "ButterworthHighpass", "freq": 41.3, "order": 4}},
-    "protect_limiter": {"type": "Limiter", "parameters": {"clip_limit": -7.98, "soft_clip": false}}
+    "protect_limiter": {"type": "Limiter", "parameters": {"clip_limit": -8.99, "soft_clip": false}}
   },
   "pipeline": [{"type": "Filter", "channels": [0], "names": ["subsonic_hpf", "protect_limiter"]}]
 }
@@ -315,7 +324,7 @@ gain or an analog pad, which also lowers the hiss. A plan with a ceiling above -
 | `zero_gain` | A gain, boost or trim anywhere is above 0 dB or not a number, or is linear instead of in dB; or the preview has a filter that cannot be shown to only cut, such as an unknown type, a shelf, or a high-pass or low-pass with a Q above 1.5 |
 | `parameters` | The power, impedance, DAC level or amplifier gain is missing, or a value is out of range |
 | `limiter` | The limiter is not enabled, its ceiling is missing or above 0 dBFS, or a channel of the preview does not end with it |
-| `driver_limit` | The ceiling is above what the driver takes, a stated voltage does not follow from the parameters, or this cannot be worked out |
+| `driver_limit` | The ceiling is above what the driver takes, or closer to it than the safety margin; a square wave at the ceiling exceeds the rated power; a stated voltage does not follow from the parameters, or this cannot be worked out |
 | `subsonic_hpf` | A ported box without a port tuning, or without a high-pass at or above the lowest corner |
 | `tweeter_hpf` | A tweeter without a high-pass of at least 800 Hz |
 | `digital_drive` | A `digital_drive_dbfs` above 0 dBFS or not a number |
@@ -324,8 +333,12 @@ The audit works out the limits of the driver again from `parameters`; it does no
 high-pass filters must be in `filters` **and** in the preview, on every channel. An enabled high-pass counts from the
 second order up.
 
-These only give a warning: a ceiling within the safety margin but below the limit of the driver, one above -0.1 dBFS, an
-amplifier that clips before the limiter works, an assumed amplifier gain, and a plan without a preview.
+The safety margin is the one in `parameters`. If it is missing, 1.5 dB are assumed, and the message says "assumed safety
+margin". A small margin does not excuse a ceiling that is too high for a square wave.
+
+These only give a warning: a ceiling above -0.1 dBFS, an amplifier that clips before the limiter works, an assumed
+amplifier gain, and a plan without a preview. One more warning comes with every plan whose limits can be worked out: the
+audit cannot know whether the stated ratings are true, so compare them with the data sheets.
 
 It never raises: what is missing or cannot be read is a violation. `checks` is a list of `{"name", "ok", "applicable"}`;
 `applicable` is `false` if the plan has nothing to look at for that check.
@@ -347,7 +360,8 @@ the result. `audit` prints `schema_version`, `ok`, `safe` (the same), `applied`,
 | `simulation.thermal` | `driver_vrms`, `power_w`, `rated_power_w`, `power_pct_of_rating`, `headroom_db`, `power_without_limiter_w`, `within_rating` |
 | `simulation.excursion` | `protection_required`, `min_hpf_hz`, `protected`, `unloading_risk`, `tweeter_risk`, `frequency_bands` |
 
-`clip_limit` is the value for the limiter. `amp_ceiling_dbfs` is 0 and `amp_max_vrms` is `null` if the output of the
+`clip_limit` is the value for the limiter. `safety_margin_db` is the margin you asked for, also where 3.01 dB were kept.
+`amp_ceiling_dbfs` is 0 and `amp_max_vrms` is `null` if the output of the
 amplifier is not known. `spl` is `null` without a sensitivity; without a distance, it is for 1 m.
 
 | `excursion_risk` | Meaning |
@@ -362,7 +376,7 @@ amplifier is not known. `spl` is `null` without a sensitivity; without a distanc
 from garage_audio import limiter_advisor
 
 plan = limiter_advisor.design_limiter_plan('subwoofer', 300, 4, enclosure='ported', ported_tuning_hz=32,
-                                           amp_power_w=500, amp_gain_db=29, safety_margin_db=3.1)
+                                           amp_power_w=500, amp_gain_db=29)
 result = limiter_advisor.simulate_protection_margin(plan, digital_drive_dbfs=-3, test_frequencies_hz=[20, 40])
 report = limiter_advisor.audit_limiter_plan(plan, digital_drive_dbfs=-3)
 ```
