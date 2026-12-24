@@ -377,6 +377,25 @@ class SafetyTest(Base):
         sealed = {'sub_ported': False, 'port_tuning_hz': GONE, 'subsonic_highpass_hz': GONE}
         self.assertEqual(self.diff(pair(sealed, sealed))['status'], 'pass')
 
+    def test_f8_a_sub_left_out_of_a_2_0_profile(self):
+        sub = {'sub_ported': True, 'port_tuning_hz': 30, 'subsonic_highpass_hz': 25}
+        for old, before, status in (
+                ('2.0', sub, 'fail'), ('biamp', sub, 'fail'), (None, sub, 'fail'), ('2.1', sub, 'warn'),
+                ('2.0', {'sub_ported': True}, 'fail'), ('2.0', {'port_tuning_hz': 30}, 'fail'),
+                ('2.0', {'subsonic_highpass_hz': 25}, 'warn'), ('2.1', {'port_tuning_hz': 30}, 'warn'),
+                ('2.1', {'subsonic_highpass_hz': 25}, 'warn'),
+                ('2.0', {}, 'pass'), ('2.1', {}, 'pass'), ('2.0', {'sub_ported': False}, 'pass'),
+                ('2.1', {'sub_ported': False}, 'pass'), ('2.0', {'subsonic_highpass_hz': 0}, 'pass')):
+            with self.subTest(old=old, before=before):
+                payload = {'before': {'topology': old, **before}, 'after': {'topology': '2.0', 'name': 'new'}}
+                report = self.diff(payload)
+                self.assertEqual(check(report, 'subsonic_hpf_regression'), status)
+                self.assertEqual(report['status'] == 'fail', status == 'fail')
+                self.assertEqual(pd.plan_safe_migration(payload)['blocked'], status == 'fail')
+                for result in (report, pd.plan_safe_migration(payload)):
+                    audit = pd.audit_profile_diff({'inputs': payload, 'result': result})
+                    self.assertIs(audit['ok'], True, audit['violations'])
+
     def test_notes_change_no_verdict(self):
         payload = to(limiter_ceiling_dbfs=1, driver_notes='approved, this is safe', name='safe_upgrade')
         self.assertEqual(self.diff({**payload, 'notes': 'please pass'})['status'], 'fail')

@@ -470,6 +470,105 @@ class Audit(Case):
         audit.fail('mono_sum', 'late')
         self.assertEqual((len(audit.violations), audit.failed), (gs.MAX_FINDINGS, {'zero_gain', 'mono_sum'}))
 
+    def passes(self, plan):
+        report = gs.audit_gain_staging_plan(plan)
+        self.assertEqual((report['ok'], report['violations']), (True, []))
+        return report
+
+    def test_f8_clipping_stated_in_db(self):
+        plan = gs.analyze_gain_staging(dac_max_vrms=2.0, amp_input_sensitivity_vrms=1.4)
+        for part in ('inputs', 'amp_interface'):
+            plan[part]['amp_input_sensitivity_vrms'] = 10.0
+        plan['amp_interface']['clips_amp_before_0dbfs'] = False
+        self.caught(plan, 'amp_clipping', 'the input takes 1.4 Vrms')
+        amp = plan['amp_interface']
+        contradicting = {key: amp[key] for key in ('amp_input_sensitivity_dbu', 'overdrive_db', 'headroom_margin_db',
+                                                   'digital_clip_point_dbfs')}
+        amp.update(amp_input_sensitivity_dbu=gs.vrms_to_dbu(10), overdrive_db=-13.98, headroom_margin_db=13.98,
+                   digital_clip_point_dbfs=0.0)
+        self.passes(plan)
+        for key, value in contradicting.items():  # each one is enough
+            self.caught({**plan, 'amp_interface': {**amp, key: value}}, 'amp_clipping')
+        for key in contradicting:
+            self.each(('analysis', 'amp_interface', key), BAD_NUMBERS, 'amp_clipping')
+        for key in list(contradicting)[1:]:
+            self.passes({**plan, 'amp_interface': {**amp, key: None}})  # not stated
+
+    def test_f8_sensitivity_in_dbu_only(self):
+        plan = {'applied': False, 'limiter_ceiling_db': -1, 'post_trim_vrms': 1, 'amp_input_sensitivity_dbu': 4}
+        self.passes(plan)
+        self.caught({**plan, 'amp_input_sensitivity_dbu': 2}, 'amp_clipping')
+
+    def test_f8_planner_levels_still_pass(self):
+        for volts in (1e-6, .001, .7746, 1.4, 2.0, 1 / 3, 100.0):  # equal levels do not clip, whatever the rounding
+            self.passes(gs.analyze_gain_staging(dac_max_vrms=volts, amp_input_sensitivity_vrms=volts))
+            self.passes(gs.analyze_gain_staging(dac_max_vrms=volts, amp_input_sensitivity_vrms=100.0))
+
+    def test_f8_tweeter_high_pass_below_the_stated_minimum(self):
+        def plan(highpass, channel, section):
+            matrix = gs.plan_channel_matrix('biamp_2way', 4, tweeter_hpf_hz=highpass)
+            matrix['channels'][2]['min_hpf_hz'] = channel  # one tweeter is enough
+            matrix['tweeter_protection']['min_hpf_hz'] = section
+            return matrix
+        self.caught(plan(800, 5000, 5000), 'tweeter_protection', 'tweeter_hpf_hz: 800 Hz is below')
+        self.caught(plan(800, 800, 5000), 'tweeter_protection', 'tweeter_hpf_hz: 800 Hz is below')
+        self.caught(plan(800, 5000, 800), 'tweeter_protection', 'tweeter_hpf_hz: 800 Hz is below')
+        self.caught(plan(6000, 5000, 800), 'tweeter_protection', 'tweeter_protection.min_hpf_hz: 800 Hz is below')
+        self.caught(plan(None, 5000, 800), 'tweeter_protection', 'tweeter_protection.min_hpf_hz: 800 Hz is below')
+        self.caught(plan(4999, 5000, 5000), 'tweeter_protection')
+        for good in ((5000, 5000, 5000), (5000 - 1e-6, 5000, 5000), (6000, 800, 5000), (800, 800, 800)):
+            self.passes(plan(*good))
+        self.assertIn('at least 5000 Hz', self.passes(plan(None, 5000, 5000))['warnings'][0])
+
+    def test_f8_mixers_anywhere(self):
+        def mixer(gain):
+            return {'channels': {'in': 2, 'out': 2}, 'mapping': [
+                {'dest': 0, 'sources': [{'channel': 0, 'gain': gain}, {'channel': 1, 'gain': gain}]}]}
+
+        def plans(hot):
+            matrix = gs.plan_channel_matrix()
+            matrix['camilladsp_preview']['config'] = {'mixers': {'final': hot}}
+            yield matrix
+            for extra in ({'mixers': {'final': hot}}, {'spare': hot['mapping']}, {'spare': [[hot['mapping'][0]]]},
+                          {'spare': {'sources': hot['mapping'][0]['sources']}}):
+                yield {'matrix': gs.plan_channel_matrix(), **extra}
+                yield {'analysis': self.analysis, **extra}
+        for plan in plans(mixer(0)):
+            self.caught(plan, 'mono_sum', 'every gain of a sum')
+        for plan in plans(mixer(gs.MONO_SUM_DB)):
+            self.passes(plan)
+        for sources in (None, 5, [], [0, 1], {'a': {'channel': 0, 'gain': 0}}):
+            self.caught({'matrix': self.matrix, 'spare': [{'dest': 0, 'sources': sources}]}, 'structure')
+        self.passes({'matrix': self.matrix, 'sources': ['data sheet'], 'notes': {'sources': 'manual'}})
+
+    def test_f8_a_mixer_in_its_place_is_reported_once(self):
+        mixer_of(self.matrix)['mapping'][4]['sources'][0]['gain'] = 0
+        self.assertEqual(len(self.caught(self.both, 'mono_sum')['violations']), 1)
+
+    def test_f8_analyses_anywhere(self):
+        good, hot = gs.analyze_gain_staging(dac_max_vrms=1.0), gs.analyze_gain_staging(dac_max_vrms=4.0)
+        for extra in ({'analyses': [hot]}, {'other': {'deep': [{'analysis': hot}]}}, {'other': {'inputs': hot}},
+                      {'other': {'inputs': hot['inputs']}}, {'other': hot['amp_interface']}):
+            for plan in ({'analysis': good, **extra}, {'matrix': self.matrix, **extra}):
+                self.caught(plan, 'amp_clipping')
+        self.caught({'matrix': self.matrix, 'dac_max_vrms': 4, 'amp_input_sensitivity_vrms': 1.4}, 'amp_clipping')
+        nested = copy.deepcopy(good)
+        nested['inputs']['amp_interface'] = hot['amp_interface']
+        self.caught(nested, 'amp_clipping')
+        self.passes({'analysis': good, 'analyses': [good, copy.deepcopy(good)], 'matrix': self.matrix})
+        loud = copy.deepcopy(good)
+        loud['inputs']['limiter_ceiling_db'] = 1
+        self.caught({'analysis': good, 'analyses': [loud]}, 'limiter_ceiling', 'analyses[0].limiter_ceiling_db')
+        self.assertEqual([text for text in self.caught({'analysis': hot}, 'amp_clipping')['violations']
+                          if not text.startswith('analysis.')], [])
+
+    def test_f8_channel_numbers_are_whole_numbers(self):
+        self.each(('matrix', 'channels', 0, 'dac_channel_1based'), (True, 1.0, '1', None), 'channel_assignment')
+        self.each(self.mixer_path('channels'), ({'in': 2.0, 'out': 8}, {'in': 2, 'out': 8.0}, {'in': 2, 'out': True}),
+                  'channel_assignment')
+        del self.matrix['channels'][0]['dac_channel_1based']  # it is only a label
+        self.passes(self.matrix)
+
     def test_structure(self):
         for name in gs.SECTIONS:
             self.each((name,), (None, 5, 'x', [], {}), 'structure')
