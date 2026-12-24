@@ -4,17 +4,27 @@ Synthetic only: nothing here opens a sound device or a network socket, and all h
 PYTHONPATH=. python3 -B tests/bom_advisor.py.
 """
 import ast
+import contextlib
 import copy
+import io
 import json
 import math
 import re
+import socket
+import subprocess
 import sys
+import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from garage_audio import bom_advisor as bom
+from garage_audio import cli
+from garage_audio.agent_harness import OPERATION_SCHEMAS, SCHEMAS, AgentFailure, Store
+from garage_audio.ops_mcp.schema import check_schema
 
 MODULE, PAGE = ROOT / 'garage_audio/bom_advisor.py', ROOT / 'docs/bom-advisor.md'
 NAN, INF = math.nan, math.inf
@@ -961,6 +971,354 @@ class Documentation(Base):
     def test_the_synthetic_runner_has_this_suite_once(self):
         lines = (ROOT / 'scripts/run-synthetic-tests').read_text().splitlines()
         self.assertEqual(lines.count("    'bom_advisor.py',"), 1)
+
+
+# ---- command line --------------------------------------------------------------------------------
+class Command(unittest.TestCase):
+    CALLS = {'chain': (bom.validate_signal_chain, chain('biamp')), 'budget': (bom.evaluate_bom_budget, shopping()),
+             'audit': (bom.audit_bom_plan, plan(chain()))}
+    AUDITED = {'chain': 'signal_chain', 'budget': 'bom_budget'}     # action: the kind of its result
+    UNSAFE = (('chain', chain(dac={'channels': 1})), ('chain', chain(speakers=[speaker(nominal_ohm=2)] * 2)),
+              ('budget', shopping(budget_usd=100)), ('budget', shopping(without=('speakers',))),
+              ('audit', {**plan(chain()), 'kind': 'bom_budget'}), ('audit', plan(chain())['result']))
+    REFUSED = (*((action, value, 'invalid_argument') for action in ('chain', 'budget') for value in ([], None, '"x"', 1)),
+               ('chain', {}, 'missing_field'), ('budget', {}, 'missing_field'),
+               ('chain', {**chain(), 'dac': {}}, 'missing_field'), ('chain', chain(gain_db=1), 'unknown_field'),
+               ('chain', chain(dac={'gain_db': 1}), 'unknown_field'), ('chain', chain('2.0', amps=[]), 'invalid_argument'),
+               ('chain', {**chain(), 'topology': '5.1'}, 'invalid_argument'),
+               ('chain', chain(distance_m=NAN), 'invalid_argument'), ('chain', chain(distance_m=31), 'invalid_argument'),
+               ('budget', shopping(budget_usd=True), 'invalid_argument'), ('budget', shopping(x=1), 'unknown_field'),
+               ('budget', shopping(item('tools', 1)), 'invalid_argument'))
+    TEXTS = (('chain', chain('biamp'), 0, ('Topology: biamp, needs 4 channels', 'Protection capacitor for A tweeter: about '
+                                           '19.9 uF', 'Highest level: ', 'Compatible: yes', 'Status: PASS')),
+             ('chain', chain(amps=[amp(1)]), 1, ('A main (main): no amplifier channel', 'Compatible: no', 'Violation:',
+                                                 'Status: FAIL')),
+             ('budget', shopping(), 0, ('Total cost: 800.00 USD, 200.00 USD under the budget', 'speakers: 350.00 USD',
+                                        'Verdict: within budget')),
+             ('budget', shopping(budget_usd=100), 1, ('700.00 USD over the budget', 'Verdict: over budget', 'Status: FAIL')),
+             ('audit', plan(chain()), 0, ('figures', 'Status from the inputs: PASS')),
+             ('audit', {}, 1, ('Status from the inputs: NOT KNOWN', 'Violation:', 'Status: FAIL')))
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name).resolve()
+
+    def file(self, value):
+        path = self.directory / f'input-{len(list(self.directory.iterdir()))}.json'
+        path.write_text(value if isinstance(value, str) else json.dumps(value), encoding='utf-8')
+        return path
+
+    def run_one(self, *argv, status=0, stdin=b''):
+        """(stdout, stderr), run in this process because that is much faster. No file is written or changed."""
+        before = sorted((path, path.read_bytes()) for path in self.directory.iterdir())
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['garage-audio', 'bom', *map(str, argv)]), \
+                mock.patch.object(sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(stdin))), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = cli.main()
+            except SystemExit as stop:
+                code = stop.code
+        self.assertEqual(code, status, (argv, out.getvalue() + err.getvalue()))
+        self.assertEqual(sorted((path, path.read_bytes()) for path in self.directory.iterdir()), before)
+        return out.getvalue(), err.getvalue()
+
+    def json_one(self, *argv, **options):
+        return json.loads(self.run_one(*argv, '--json', **options)[0])
+
+    def test_as_a_process_that_writes_nothing(self):
+        work = self.directory / 'work'
+        work.mkdir()
+        action, (_, value) = next(iter(self.CALLS.items()))
+        for argv, expected in (((action, '-'), 0), (('audit', self.file({})), 1), ((action,), 2)):
+            done = subprocess.run(
+                [sys.executable, '-c', 'import sys; from garage_audio import cli; sys.exit(cli.main())', 'bom',
+                 *map(str, argv), '--json'], cwd=work, input=json.dumps(value), capture_output=True, text=True,
+                timeout=60, check=False,
+                env={'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': str(ROOT), 'HOME': str(work)})
+            self.assertEqual((done.returncode, done.stderr), (expected, ''), argv)
+            report = json.loads(done.stdout)
+            self.assertIs(report['ok'] if expected == 2 else report['ok'], expected == 0)
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_json_is_the_report_of_the_module(self):
+        for action, (function, value) in self.CALLS.items():
+            expected, path, data = json.loads(json.dumps(function(value))), self.file(value), json.dumps(value).encode()
+            for argv, stdin in (((path,), b''), (('--input', path), b''), (('-',), data), (('--input', '-'), data)):
+                with self.subTest(action=action, argv=argv):
+                    self.assertEqual(self.json_one(action, *argv, stdin=stdin), expected)
+
+    def test_help(self):
+        for argv in ((), *((action,) for action in self.CALLS)):
+            out, err = self.run_one(*argv, '--help')
+            self.assertEqual(err, '')
+            self.assertIn(' '.join(('usage: garage-audio bom', *argv)), out)
+        self.assertIn('Read-only: writes nothing', ' '.join(self.run_one('--help')[0].split()))
+
+    def test_unreadable_files_are_status_1(self):
+        broken = [(self.directory / 'gone.json', 'file_unreadable'), (self.directory, 'file_unreadable'),
+                  (self.file('not JSON'), 'invalid_file'), (self.file('[' * 100_000), 'invalid_file'),
+                  (self.file(' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)), 'invalid_file')]
+        for action in self.CALLS:
+            for path, code in broken:
+                with self.subTest(action=action, path=path.name):
+                    self.assertEqual(self.json_one(action, path, status=1)['error']['code'], code)
+            for data in (b'\xff{', b'', b' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)):
+                self.assertEqual(self.json_one(action, '-', stdin=data, status=1)['error']['code'], 'invalid_file')
+            out, err = self.run_one(action, self.directory / 'gone.json', status=1)
+            self.assertEqual(out, '')
+            self.assertIn('[file_unreadable]', err)
+
+    def test_usage_errors_are_status_2(self):
+        for action, (_, value) in self.CALLS.items():
+            path = self.file(value)
+            for argv in ((), (path, '--input', path)):
+                self.assertEqual(self.json_one(action, *argv, status=2)['error']['code'], 'missing_parameter')
+                out, err = self.run_one(action, *argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('[missing_parameter]', err)
+            for argv in ((action, path, path), (action, path, '--in', 'x'), (action, path, '--apply')):
+                out, err = self.run_one(*argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('usage:', err)
+        for argv in ((), ('apply',)):
+            out, err = self.run_one(*argv, status=2)
+            self.assertEqual(out, '')
+            self.assertIn('usage:', err)
+
+    def test_an_unsafe_result_is_status_1(self):
+        for action, value in self.UNSAFE:
+            with self.subTest(action=action, value=str(value)[:200]):
+                report = self.json_one(action, self.file(value), status=1)
+                self.assertIs(report['ok'], False)
+                self.assertNotIn('error', report)
+        for value in ([], {}, None, '"x"', 1):  # for an audit a refused value is a finding
+            self.assertIs(self.json_one('audit', self.file(value), status=1)['ok'], False)
+
+    def test_what_is_printed_can_be_audited(self):
+        for action, kind in self.AUDITED.items():
+            value = self.CALLS[action][1]
+            made = {'kind': kind, 'inputs': value, 'result': self.json_one(action, self.file(value))}
+            self.assertIs(self.json_one('audit', '-', stdin=json.dumps(made).encode())['ok'], True)
+            self.assertEqual(self.json_one('audit', self.file({'plan': made})), self.json_one('audit', self.file(made)))
+            for change in ({'applied': True}, {'live_sound_changed': True}, {'status': 'fine'}):
+                with self.subTest(action=action, change=change):
+                    self.json_one('audit', self.file({**made, 'result': {**made['result'], **change}}), status=1)
+
+    def test_an_honest_audit_of_a_failure_is_status_0(self):
+        for value, kind in ((chain(dac={'channels': 1}), 'signal_chain'), (shopping(budget_usd=100), 'bom_budget')):
+            report = self.json_one('audit', self.file(plan(value, kind)))
+            self.assertEqual((report['ok'], report['status'], report['recomputed_status']), (True, 'warn', 'fail'))
+
+    def test_null_is_not_given(self):
+        value = {**chain(), 'cables': None, 'distance_m': None}
+        self.assertEqual(self.json_one('chain', self.file(value)), bom.validate_signal_chain(value))
+
+    def test_a_name_cannot_control_the_terminal(self):
+        value = {**chain(), 'topology': '\x1b[2J'}
+        for text in self.run_one('chain', self.file(value), status=2):
+            self.assertNotIn('\x1b', text)
+
+    def test_refused_values_are_status_2(self):
+        for action, value, code in self.REFUSED:
+            with self.subTest(action=action, value=str(value)[:200]):
+                self.assertEqual(self.json_one(action, self.file(value), status=2)['error']['code'], code)
+                out, err = self.run_one(action, self.file(value), status=2)
+                self.assertEqual(out, '')
+                self.assertIn(f'[{code}]', err)
+
+    def test_text(self):
+        for action, value, status, parts in self.TEXTS:
+            with self.subTest(action=action, value=str(value)[:200]):
+                out, err = self.run_one(action, self.file(value), status=status)
+                self.assertEqual(err, '')
+                for part in (*parts, bom.SAFETY_NOTE):
+                    self.assertIn(part, out)
+
+
+# ---- agent harness -------------------------------------------------------------------------------
+def bounded(low, high, kind='number'):
+    return {'type': kind, 'minimum': low, 'maximum': high}
+
+
+def choice(*names, kind='string'):
+    return {'type': kind, 'enum': list(names)}
+
+
+OBJECT, OBJECTS, FLAG = {'type': 'object'}, {'type': 'array', 'items': {'type': 'object'}}, {'type': 'boolean'}
+TOPOLOGY = choice(*LAYOUTS)
+RULES = {   # operation: (required, optional), each with its schema
+    'bom.validate_signal_chain': ({'topology': TOPOLOGY, 'dac': OBJECT, 'amps': OBJECTS, 'speakers': OBJECTS}, {
+        'cables': OBJECT, 'bringup_accessories': OBJECT, 'distance_m': bounded(0.5, 30),
+        'f_protect_hz': bounded(100, 20_000)}),
+    'bom.evaluate_budget': ({'items': OBJECTS, 'budget_usd': bounded(1, 10_000_000), 'topology': TOPOLOGY},
+                            {'measurement_mic': FLAG, 'tweeter_protection_cap': FLAG}),
+    'bom.audit_plan': ({'plan': OBJECT}, {})}
+
+
+def not_valid(rule):
+    """Values that a schema like ``rule`` refuses."""
+    if 'enum' in rule:
+        return None, True, {}, [], '', 'x', 0, 1.5
+    if rule['type'] in ('number', 'integer'):
+        low, high = (rule.get(name, rule.get(other)) for name, other in (('minimum', 'exclusiveMinimum'),
+                                                                         ('maximum', 'exclusiveMaximum')))
+        return (None, 'x', True, {}, [], NAN, INF, -INF, 10 ** 400, low - 1, high + 1,
+                *(rule[name] for name in ('exclusiveMinimum', 'exclusiveMaximum') if name in rule),
+                *((1.5,) if rule['type'] == 'integer' else ()))
+    return {'object': (None, 'x', 1, True, [], [{}]), 'array': (None, 'x', 1, True, {}, [1], [None]),
+            'boolean': (None, 'x', 0, 1, {}, [])}[rule['type']]
+
+
+class Harness(unittest.TestCase):
+    ARGUMENTS = {'bom.validate_signal_chain': chain(), 'bom.evaluate_budget': shopping(),
+                 'bom.audit_plan': {'plan': plan(chain())}}
+    FUNCTIONS = {'bom.validate_signal_chain': 'validate_signal_chain', 'bom.evaluate_budget': 'evaluate_bom_budget',
+                 'bom.audit_plan': 'audit_bom_plan'}
+    CASES = (*(('bom.validate_signal_chain', chain(topology), True) for topology in LAYOUTS),
+             ('bom.validate_signal_chain', {key: chain()[key] for key in ('topology', 'dac', 'amps', 'speakers')}, True),
+             ('bom.validate_signal_chain', chain(dac={'channels': 1}), False),
+             ('bom.validate_signal_chain', chain(speakers=[speaker(nominal_ohm=2)] * 2), False),
+             ('bom.evaluate_budget', shopping(topology='biamp', measurement_mic=True, tweeter_protection_cap=False), True),
+             ('bom.evaluate_budget', shopping(budget_usd=100), False),
+             ('bom.evaluate_budget', shopping(without=('speakers',)), False),
+             ('bom.audit_plan', {'plan': plan(shopping(), 'bom_budget')}, True),
+             ('bom.audit_plan', {'plan': plan(chain(dac={'channels': 1}))}, True),  # genuine
+             ('bom.audit_plan', {'plan': {}}, False))
+    REFUSED = (*(('bom.validate_signal_chain', args) for args in (
+        {**chain(), 'dac': {}}, chain(dac={'x': 1}), chain(dac={'channels': True}), chain(dac={'max_output_vrms': NAN}),
+        chain(amps=[]), chain(amps=[amp()] * 17), chain(amps=[{}]), chain(speakers=[]), chain(speakers=[speaker()] * 33),
+        chain(speakers=[speaker('centre')]), chain(cables={'speaker_awg': 3}), chain(cables={'x': 1}),
+        chain(extras={'gfci_circuit': 1}))),
+               *(('bom.evaluate_budget', {**shopping(), 'items': items}) for items in (
+                   [], [{}], [item('speakers', 1)] * 101, [item('tools', 1)], [item('speakers', -1)],
+                   [item('speakers', 1, qty=1.5)], [item('speakers', 1, x=1)])))
+    BAD_PLANS = (plan(chain())['result'], {'plan': plan(chain())}, {**plan(chain()), 'kind': 'x'},
+                 {**plan(chain()), 'inputs': {}}, {**plan(chain()), 'inputs': chain('biamp')},
+                 {**plan(chain()), 'unknown': 1},
+                 *({**plan(chain()), 'result': {**plan(chain())['result'], **change}} for change in (
+                     {'applied': True}, {'live_sound_changed': True}, {'compatible': False}, {'unknown': 1},
+                     {'schema_version': NAN})))
+    NAMED = (*LAYOUTS, *bom._DAC_RULES, *bom._AMP_RULES, *bom._SPEAKER_RULES, *bom._CABLE_FIELDS, *bom._ACCESSORY_FIELDS,
+             *bom._ITEM_FIELDS, *bom.CATEGORIES, *bom.ROLES, *bom.CONNECTIONS, *bom.KINDS, 'inputs', 'result', 'pass',
+             'warn', 'fail', 'incomplete', 'over_budget', 'over_budget_optional', 'within_budget')
+
+    @staticmethod
+    def direct(operation, args):
+        return getattr(bom, Harness.FUNCTIONS[operation])(args['plan'] if operation == 'bom.audit_plan' else args)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / 'state'
+        self.root.mkdir(mode=0o700)
+        self.store = Store(self.root)
+        self.addCleanup(self.store.close)
+        network = mock.patch.object(socket.socket, 'connect', side_effect=AssertionError('Network forbidden'))
+        network.start()
+        self.addCleanup(network.stop)
+        self.stored = self.files()
+
+    def files(self):
+        return sorted((str(path.relative_to(self.root)), path.read_bytes() if path.is_file() else None)
+                      for path in self.root.rglob('*'))
+
+    def run_op(self, operation, **args):
+        """The result, without an application; nothing is stored, and the arguments stay as they are."""
+        before = repr(args)
+        result = self.store.execute(operation, args, None)
+        self.assertIs(result['applied'], False)
+        self.assertIs(result['live_sound_changed'], False)
+        self.assertEqual(repr(args), before)
+        self.assertEqual(self.files(), self.stored)
+        return result
+
+    def invalid(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(ValueError) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(str(caught.exception), 'Invalid agent operation arguments')
+
+    def failure(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(caught.exception.code, 'invalid_request')
+        self.assertEqual(self.files(), self.stored)
+
+    def unsafe(self, operation, report):
+        """A result of the module that is not safe is never returned."""
+        with self.subTest(operation=operation), \
+                mock.patch.object(bom, self.FUNCTIONS[operation], return_value=report), \
+                self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, self.ARGUMENTS[operation], None)
+        self.assertEqual(caught.exception.code, 'safety_violation')
+
+    def test_exactly_the_documented_operations(self):
+        for names in (SCHEMAS, OPERATION_SCHEMAS):
+            self.assertEqual({name for name in names if name.startswith('bom')}, set(RULES))
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        self.assertEqual(set(re.findall(r'^\| `(bom\.\w+)` \|', contract, re.MULTILINE)), set(RULES))
+        for name, (required, optional) in RULES.items():
+            with self.subTest(name):
+                schema = OPERATION_SCHEMAS[name]
+                check_schema(schema)
+                self.assertIs(schema['additionalProperties'], False)
+                self.assertEqual(set(schema['required']), set(required))
+                self.assertEqual(schema['properties'], {**required, **optional})
+                row, = [line for line in contract.splitlines() if line.startswith(f'| `{name}` |')]
+                _, _, needed, others, _, _ = row.split('|')
+                for arguments, cell in ((required, needed), (optional, others)):
+                    for argument, rule in arguments.items():
+                        self.assertIn(f'`{argument}`', cell)
+                        if 'minimum' in rule and argument != 'seed':  # its limit is that of any integer
+                            self.assertRegex(cell, rf"`{argument}` \({rule['minimum']:.10g} to {rule['maximum']:.10g}[,)]")
+                keys = re.search(r'`\{([\w,]+)\}` \|$', row)[1].split(',')
+                self.assertEqual(len(keys), len(set(keys)))
+                self.assertEqual(set(self.run_op(name, **self.ARGUMENTS[name])), set(keys))
+
+    def test_the_names_in_the_contract(self):
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        section = re.split(r'\n##+ ', contract.split('### BOM operations\n')[1])[0]
+        for name in self.NAMED:
+            self.assertIn(f'`{name}`', section)
+        self.assertIn('`garage-audio bom ', section)
+
+    def test_results_are_those_of_the_module(self):
+        for operation, args, passed in self.CASES:
+            with self.subTest(operation=operation, args=str(args)[:200]):
+                result = self.run_op(operation, **args)
+                self.assertEqual(result, self.direct(operation, args))
+                self.assertIs(result['ok'], passed)
+
+    def test_wrong_arguments_are_refused(self):
+        for name, args in self.ARGUMENTS.items():
+            required, optional = RULES[name]
+            self.invalid(name, **args, unknown=1)
+            self.invalid(name, **args, applied=True)
+            for field in required:
+                self.invalid(name, **{key: value for key, value in args.items() if key != field})
+            for field, rule in {**required, **optional}.items():
+                for value in not_valid(rule):
+                    self.invalid(name, **{**args, field: value})
+
+    def test_a_result_that_is_not_safe_is_never_returned(self):
+        for operation, args in self.ARGUMENTS.items():
+            honest = self.run_op(operation, **args)
+            for flag in ('applied', 'live_sound_changed'):
+                for value in (True, None, 0, 'no'):
+                    self.unsafe(operation, {**honest, flag: value})
+                self.unsafe(operation, {key: value for key, value in honest.items() if key != flag})
+
+    def test_refused_values(self):
+        for operation, args in self.REFUSED:
+            self.failure(operation, **args)
+
+    def test_bad_plans_are_results(self):
+        for made in ({}, {'x': 1}, *self.BAD_PLANS):
+            with self.subTest(str(made)[:200]):
+                result = self.run_op('bom.audit_plan', plan=made)
+                self.assertIs(result['ok'], False)
+                self.assertTrue(result['violations'])
 
 
 if __name__ == '__main__':

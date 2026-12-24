@@ -5,19 +5,29 @@ the Wilson interval comes from solving its defining equation, not from the formu
 """
 import ast
 from collections import Counter
+import contextlib
 import copy
 from fractions import Fraction
+import io
 import json
 import math
 from pathlib import Path
 import random
 import re
+import socket
 import statistics
+import subprocess
 import sys
+import tempfile
+import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from garage_audio import cli
 from garage_audio import listening_test_advisor as lt
+from garage_audio.agent_harness import OPERATION_SCHEMAS, SCHEMAS, AgentFailure, Store
+from garage_audio.ops_mcp.schema import check_schema
 
 ROOT = Path(__file__).resolve().parents[1]
 NAN, INF = math.nan, math.inf
@@ -765,6 +775,397 @@ class Repository(Case):
             path, _, anchor = target.partition('#')
             with self.subTest(target):
                 self.assertTrue((self.PAGE.parent / path).is_file() if path else anchor in anchors)
+
+
+# ---- command line --------------------------------------------------------------------------------
+class Command(unittest.TestCase):
+    CALLS = {'level-match': (lambda value: lt.compute_level_match(**value), {'configs': configs(80, 83), 'max_cut_db': 20}),
+             'plan': (lambda value: lt.plan_listening_test(**value), {'seed': 7, 'configs': configs(80, 83)}),
+             'evaluate': (lambda value: lt.evaluate_listening_results(**value), {'trials': 16, 'correct': 14}),
+             'audit': (lt.audit_listening_test, plan())}
+    AUDITED = ('level-match', 'plan', 'evaluate')
+    UNSAFE = (('level-match', {'configs': configs(60, 90)}), ('plan', {'listening_spl_dba': 101}),
+              ('plan', {'trials': 500}), ('audit', {**plan(), 'applied': True}),
+              ('audit', plan(listening_spl_dba=101)))   # unlike the audit of the BOM advisor, which passes a genuine one
+    REFUSED = (*((action, value, 'invalid_argument') for action in AUDITED for value in ([], None, '"x"', 1)),
+               ('level-match', {}, 'missing_field'), ('evaluate', {}, 'missing_field'),
+               ('evaluate', {'trials': None}, 'missing_field'),
+               *((action, {'gain_db': 1}, 'unknown_field') for action in AUDITED),
+               ('level-match', {'configs': configs(80)}, 'invalid_argument'),
+               ('level-match', {'configs': configs(80, NAN)}, 'invalid_argument'),
+               ('level-match', {'configs': configs(80, 83), 'tolerance_db': 4}, 'invalid_argument'),
+               ('plan', {'trials': 501}, 'invalid_argument'), ('plan', {'trials': True}, 'invalid_argument'),
+               ('plan', {'expected_accuracy': 0.5}, 'invalid_argument'), ('plan', {'test_type': 'x'}, 'invalid_argument'),
+               ('evaluate', {'trials': 16}, 'invalid_argument'), ('evaluate', {'trials': 16, 'correct': 17}, 'invalid_argument'),
+               ('evaluate', {'trials': 16, 'correct': 9, 'prefer_a': 9}, 'invalid_argument'))
+    TEXTS = (('level-match', {'configs': configs(80, 83)}, 0, ('Target level: 80 dB SPL', 'c1 (Config 1): 83 dB SPL, trim -3 dB',
+                                                               'Status: PASS')),
+             ('level-match', {'configs': configs(-20, -23, metric='measured_lufs')}, 0, ('Target level: -23 LUFS',)),
+             ('level-match', {'configs': configs(60, 90)}, 1, ('Violation:', 'Status: FAIL')),
+             ('plan', {}, 0, ('Test: abx, 16 trials', 'Significant from 12 right answers', 'Session: ', 'Worksheet: 16 times',
+                              'keep it from the listener', 'Status: WARN')),
+             ('plan', {'trials': 4}, 0, ('No score is significant at alpha 0.05',)),
+             ('plan', {'listening_spl_dba': 101}, 1, ('Status: FAIL',)),
+             ('evaluate', {'trials': 16, 'correct': 14}, 0, ('Verdict: statistically significant', 'p-value: 0.00209',
+                                                             'Right answers: 87.5 %', 'Recommended: ')),
+             ('evaluate', {'test_type': 'ab_preference', 'trials': 16, 'prefer_a': 7, 'prefer_b': 7}, 0,
+              ('Verdict: inconclusive', '14 counted trials, 2 ties', 'Preferred A: 50.0 %')),
+             ('audit', plan(), 0, ('hearing_safety', 'Status: PASS')), ('audit', {}, 1, ('Violation:', 'Status: FAIL')))
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name).resolve()
+
+    def file(self, value):
+        path = self.directory / f'input-{len(list(self.directory.iterdir()))}.json'
+        path.write_text(value if isinstance(value, str) else json.dumps(value), encoding='utf-8')
+        return path
+
+    def run_one(self, *argv, status=0, stdin=b''):
+        """(stdout, stderr), run in this process because that is much faster. No file is written or changed."""
+        before = sorted((path, path.read_bytes()) for path in self.directory.iterdir())
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['garage-audio', 'listening-test', *map(str, argv)]), \
+                mock.patch.object(sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(stdin))), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = cli.main()
+            except SystemExit as stop:
+                code = stop.code
+        self.assertEqual(code, status, (argv, out.getvalue() + err.getvalue()))
+        self.assertEqual(sorted((path, path.read_bytes()) for path in self.directory.iterdir()), before)
+        return out.getvalue(), err.getvalue()
+
+    def json_one(self, *argv, **options):
+        return json.loads(self.run_one(*argv, '--json', **options)[0])
+
+    def test_as_a_process_that_writes_nothing(self):
+        work = self.directory / 'work'
+        work.mkdir()
+        action, (_, value) = next(iter(self.CALLS.items()))
+        for argv, expected in (((action, '-'), 0), (('audit', self.file({})), 1), ((action,), 2)):
+            done = subprocess.run(
+                [sys.executable, '-c', 'import sys; from garage_audio import cli; sys.exit(cli.main())', 'listening-test',
+                 *map(str, argv), '--json'], cwd=work, input=json.dumps(value), capture_output=True, text=True,
+                timeout=60, check=False,
+                env={'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': str(ROOT), 'HOME': str(work)})
+            self.assertEqual((done.returncode, done.stderr), (expected, ''), argv)
+            report = json.loads(done.stdout)
+            self.assertIs(report['ok'] if expected == 2 else report['ok'], expected == 0)
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_json_is_the_report_of_the_module(self):
+        for action, (function, value) in self.CALLS.items():
+            expected, path, data = json.loads(json.dumps(function(value))), self.file(value), json.dumps(value).encode()
+            for argv, stdin in (((path,), b''), (('--input', path), b''), (('-',), data), (('--input', '-'), data)):
+                with self.subTest(action=action, argv=argv):
+                    self.assertEqual(self.json_one(action, *argv, stdin=stdin), expected)
+
+    def test_help(self):
+        for argv in ((), *((action,) for action in self.CALLS)):
+            out, err = self.run_one(*argv, '--help')
+            self.assertEqual(err, '')
+            self.assertIn(' '.join(('usage: garage-audio listening-test', *argv)), out)
+        self.assertIn('Read-only: writes nothing', ' '.join(self.run_one('--help')[0].split()))
+
+    def test_unreadable_files_are_status_1(self):
+        broken = [(self.directory / 'gone.json', 'file_unreadable'), (self.directory, 'file_unreadable'),
+                  (self.file('not JSON'), 'invalid_file'), (self.file('[' * 100_000), 'invalid_file'),
+                  (self.file(' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)), 'invalid_file')]
+        for action in self.CALLS:
+            for path, code in broken:
+                with self.subTest(action=action, path=path.name):
+                    self.assertEqual(self.json_one(action, path, status=1)['error']['code'], code)
+            for data in (b'\xff{', b'', b' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)):
+                self.assertEqual(self.json_one(action, '-', stdin=data, status=1)['error']['code'], 'invalid_file')
+            out, err = self.run_one(action, self.directory / 'gone.json', status=1)
+            self.assertEqual(out, '')
+            self.assertIn('[file_unreadable]', err)
+
+    def test_usage_errors_are_status_2(self):
+        for action, (_, value) in self.CALLS.items():
+            path = self.file(value)
+            for argv in ((), (path, '--input', path)):
+                self.assertEqual(self.json_one(action, *argv, status=2)['error']['code'], 'missing_parameter')
+                out, err = self.run_one(action, *argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('[missing_parameter]', err)
+            for argv in ((action, path, path), (action, path, '--in', 'x'), (action, path, '--apply')):
+                out, err = self.run_one(*argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('usage:', err)
+        for argv in ((), ('apply',)):
+            out, err = self.run_one(*argv, status=2)
+            self.assertEqual(out, '')
+            self.assertIn('usage:', err)
+
+    def test_an_unsafe_result_is_status_1(self):
+        for action, value in self.UNSAFE:
+            with self.subTest(action=action, value=str(value)[:200]):
+                report = self.json_one(action, self.file(value), status=1)
+                self.assertIs(report['ok'], False)
+                self.assertNotIn('error', report)
+        for value in ([], {}, None, '"x"', 1):  # for an audit a refused value is a finding
+            self.assertIs(self.json_one('audit', self.file(value), status=1)['ok'], False)
+
+    def test_what_is_printed_can_be_audited(self):
+        for action in self.AUDITED:
+            printed = self.run_one(action, self.file(self.CALLS[action][1]), '--json')[0]
+            self.assertIs(self.json_one('audit', '-', stdin=printed.encode())['ok'], True)
+            report = json.loads(printed)
+            self.assertIs(self.json_one('audit', self.file({'plan': report}))['ok'], True)
+            for change in ({'applied': True}, {'live_sound_changed': True}, {'status': 'fine'}):
+                with self.subTest(action=action, change=change):
+                    self.json_one('audit', self.file({**report, **change}), status=1)
+
+    def test_null_is_not_given(self):
+        value = {'trials': 16, 'correct': 14, 'prefer_a': None, 'alpha': None}
+        self.assertEqual(self.json_one('evaluate', self.file(value)), evaluate(16, 14))
+
+    def test_the_text_of_a_plan_does_not_reveal_the_schedule(self):
+        for test_type in lt.TEST_TYPES:
+            made = [plan(test_type=test_type, seed=seed) for seed in (7, 123_456_789)]
+            self.assertNotEqual(made[0]['schedule'], made[1]['schedule'])
+            texts = [self.run_one('plan', self.file({'test_type': test_type, 'seed': report['seed'],
+                                                     'configs': configs(80, 83)}))[0] for report in made]
+            self.assertEqual(texts[0], texts[1])    # so nothing in it depends on the answers
+            for part in ('hidden_assignment', '123456789'):
+                self.assertNotIn(part, texts[1])
+
+    def test_refused_values_are_status_2(self):
+        for action, value, code in self.REFUSED:
+            with self.subTest(action=action, value=str(value)[:200]):
+                self.assertEqual(self.json_one(action, self.file(value), status=2)['error']['code'], code)
+                out, err = self.run_one(action, self.file(value), status=2)
+                self.assertEqual(out, '')
+                self.assertIn(f'[{code}]', err)
+
+    def test_text(self):
+        for action, value, status, parts in self.TEXTS:
+            with self.subTest(action=action, value=str(value)[:200]):
+                out, err = self.run_one(action, self.file(value), status=status)
+                self.assertEqual(err, '')
+                for part in (*parts, lt.SAFETY_RULE):
+                    self.assertIn(part, out)
+
+
+# ---- agent harness -------------------------------------------------------------------------------
+def bounded(low, high, kind='number'):
+    return {'type': kind, 'minimum': low, 'maximum': high}
+
+
+def choice(*names, kind='string'):
+    return {'type': kind, 'enum': list(names)}
+
+
+OBJECT, OBJECTS = {'type': 'object'}, {'type': 'array', 'items': {'type': 'object'}}
+COUNT, TEST_TYPE = bounded(0, 100_000, 'integer'), choice('abx', 'ab_preference', 'abc_hr')
+ALPHA = {'type': 'number', 'exclusiveMinimum': 0, 'exclusiveMaximum': 0.5}
+RULES = {   # operation: (required, optional), each with its schema
+    'listening_test.level_match': ({'configs': OBJECTS}, {'tolerance_db': bounded(0, 3), 'max_cut_db': bounded(1, 60)}),
+    'listening_test.plan': ({}, {
+        'test_type': TEST_TYPE, 'trials': bounded(1, 500, 'integer'), 'alpha': ALPHA,
+        'target_power': {'type': 'number', 'exclusiveMinimum': 0, 'exclusiveMaximum': 1},
+        'expected_accuracy': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 1},
+        'seed': bounded(0, 2 ** 63 - 1, 'integer'), 'listening_spl_dba': bounded(30, 130),
+        'clip_seconds': bounded(1, 600), 'rest_seconds': bounded(0, 600), 'configs': OBJECTS}),
+    'listening_test.evaluate': ({'trials': bounded(1, 100_000, 'integer')}, {
+        'test_type': TEST_TYPE, 'correct': COUNT, 'prefer_a': COUNT, 'prefer_b': COUNT, 'alpha': ALPHA}),
+    'listening_test.audit': ({'plan': OBJECT}, {})}
+
+
+def not_valid(rule):
+    """Values that a schema like ``rule`` refuses."""
+    if 'enum' in rule:
+        return None, True, {}, [], '', 'x', 0, 1.5
+    if rule['type'] in ('number', 'integer'):
+        low, high = (rule.get(name, rule.get(other)) for name, other in (('minimum', 'exclusiveMinimum'),
+                                                                         ('maximum', 'exclusiveMaximum')))
+        return (None, 'x', True, {}, [], NAN, INF, -INF, 10 ** 400, low - 1, high + 1,
+                *(rule[name] for name in ('exclusiveMinimum', 'exclusiveMaximum') if name in rule),
+                *((1.5,) if rule['type'] == 'integer' else ()))
+    return {'object': (None, 'x', 1, True, [], [{}]), 'array': (None, 'x', 1, True, {}, [1], [None]),
+            'boolean': (None, 'x', 0, 1, {}, [])}[rule['type']]
+
+
+class Harness(unittest.TestCase):
+    ARGUMENTS = {'listening_test.level_match': {'configs': configs(80, 83)},
+                 'listening_test.plan': {'seed': 7, 'configs': configs(80, 83)},
+                 'listening_test.evaluate': {'trials': 16, 'correct': 14}, 'listening_test.audit': {'plan': plan()}}
+    FUNCTIONS = {'listening_test.level_match': 'compute_level_match', 'listening_test.plan': 'plan_listening_test',
+                 'listening_test.evaluate': 'evaluate_listening_results', 'listening_test.audit': 'audit_listening_test'}
+    CASES = (('listening_test.level_match', {'configs': configs(80, 83, 78), 'tolerance_db': 0.5, 'max_cut_db': 10}, True),
+             ('listening_test.level_match', {'configs': configs(-20, -23.5, metric='measured_lufs')}, True),
+             ('listening_test.level_match', {'configs': configs(60, 90)}, False),
+             ('listening_test.plan', {}, True),
+             ('listening_test.plan', {'test_type': 'abc_hr', 'trials': 24, 'alpha': 0.01, 'target_power': 0.9,
+                                      'expected_accuracy': 0.4, 'seed': 2 ** 53, 'listening_spl_dba': 70,
+                                      'clip_seconds': 10, 'rest_seconds': 0, 'configs': configs(70, 71)}, True),
+             ('listening_test.plan', {'listening_spl_dba': 101}, False),
+             ('listening_test.plan', {'trials': 500}, False),
+             ('listening_test.evaluate', {'trials': 100_000, 'correct': 50_000}, True),
+             ('listening_test.evaluate', {'test_type': 'ab_preference', 'trials': 16, 'prefer_a': 12, 'prefer_b': 2,
+                                          'alpha': 0.1}, True),
+             ('listening_test.audit', {'plan': evaluate(16, 9)}, True),
+             ('listening_test.audit', {'plan': lt.compute_level_match(configs(80, 83))}, True),
+             ('listening_test.audit', {'plan': plan(listening_spl_dba=101)}, False),
+             ('listening_test.audit', {'plan': {}}, False))
+    REFUSED = (*((operation, {'configs': value}) for operation in ('listening_test.level_match', 'listening_test.plan')
+                 for value in ([], [{}], configs(80), configs(*[80] * 7), configs(80, NAN), configs(80, True),
+                               configs(80, 141), [*configs(80), *configs(83)], [{**row, 'x': 1} for row in configs(80, 83)],
+                               [*configs(80, 83), {'id': 'c', 'label': 'C', 'measured_lufs': -20}])),
+               ('listening_test.plan', {'expected_accuracy': 0.5}),
+               ('listening_test.plan', {'test_type': 'abc_hr', 'expected_accuracy': 0.33}),
+               *(('listening_test.evaluate', args) for args in (
+                   {'trials': 16}, {'trials': 16, 'correct': 17}, {'trials': 16, 'correct': 9, 'prefer_a': 9},
+                   {'test_type': 'ab_preference', 'trials': 16, 'correct': 9},
+                   {'test_type': 'ab_preference', 'trials': 16, 'prefer_a': 9},
+                   {'test_type': 'ab_preference', 'trials': 16, 'prefer_a': 9, 'prefer_b': 8})))
+    NAMED = (*lt.TEST_TYPES, *lt.METRICS, 'id', 'label', 'trim_db', 'schedule', 'seed', 'inputs', 'worksheet', 'pass', 'warn',
+             'fail', 'statistically_significant', 'inconclusive', 'underpowered')
+
+    @staticmethod
+    def direct(operation, args):
+        return getattr(lt, Harness.FUNCTIONS[operation])(**args)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / 'state'
+        self.root.mkdir(mode=0o700)
+        self.store = Store(self.root)
+        self.addCleanup(self.store.close)
+        network = mock.patch.object(socket.socket, 'connect', side_effect=AssertionError('Network forbidden'))
+        network.start()
+        self.addCleanup(network.stop)
+        self.stored = self.files()
+
+    def files(self):
+        return sorted((str(path.relative_to(self.root)), path.read_bytes() if path.is_file() else None)
+                      for path in self.root.rglob('*'))
+
+    def run_op(self, operation, **args):
+        """The result, without an application; nothing is stored, and the arguments stay as they are."""
+        before = repr(args)
+        result = self.store.execute(operation, args, None)
+        self.assertIs(result['applied'], False)
+        self.assertIs(result['live_sound_changed'], False)
+        self.assertEqual(repr(args), before)
+        self.assertEqual(self.files(), self.stored)
+        return result
+
+    def invalid(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(ValueError) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(str(caught.exception), 'Invalid agent operation arguments')
+
+    def failure(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(caught.exception.code, 'invalid_request')
+        self.assertEqual(self.files(), self.stored)
+
+    def unsafe(self, operation, report):
+        """A result of the module that is not safe is never returned."""
+        with self.subTest(operation=operation), \
+                mock.patch.object(lt, self.FUNCTIONS[operation], return_value=report), \
+                self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, self.ARGUMENTS[operation], None)
+        self.assertEqual(caught.exception.code, 'safety_violation')
+
+    def test_exactly_the_documented_operations(self):
+        for names in (SCHEMAS, OPERATION_SCHEMAS):
+            self.assertEqual({name for name in names if name.startswith('listening_test')}, set(RULES))
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        self.assertEqual(set(re.findall(r'^\| `(listening_test\.\w+)` \|', contract, re.MULTILINE)), set(RULES))
+        for name, (required, optional) in RULES.items():
+            with self.subTest(name):
+                schema = OPERATION_SCHEMAS[name]
+                check_schema(schema)
+                self.assertIs(schema['additionalProperties'], False)
+                self.assertEqual(set(schema['required']), set(required))
+                self.assertEqual(schema['properties'], {**required, **optional})
+                row, = [line for line in contract.splitlines() if line.startswith(f'| `{name}` |')]
+                _, _, needed, others, _, _ = row.split('|')
+                for arguments, cell in ((required, needed), (optional, others)):
+                    for argument, rule in arguments.items():
+                        self.assertIn(f'`{argument}`', cell)
+                        if 'minimum' in rule and argument != 'seed':  # its limit is that of any integer
+                            self.assertRegex(cell, rf"`{argument}` \({rule['minimum']:.10g} to {rule['maximum']:.10g}[,)]")
+                keys = re.search(r'`\{([\w,]+)\}` \|$', row)[1].split(',')
+                self.assertEqual(len(keys), len(set(keys)))
+                self.assertEqual(set(self.run_op(name, **self.ARGUMENTS[name])), set(keys))
+
+    def test_the_names_in_the_contract(self):
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        section = re.split(r'\n##+ ', contract.split('### Listening test operations\n')[1])[0]
+        for name in self.NAMED:
+            self.assertIn(f'`{name}`', section)
+        self.assertIn('`garage-audio listening-test ', section)
+
+    def test_results_are_those_of_the_module(self):
+        for operation, args, passed in self.CASES:
+            with self.subTest(operation=operation, args=str(args)[:200]):
+                result = self.run_op(operation, **args)
+                self.assertEqual(result, self.direct(operation, args))
+                self.assertIs(result['ok'], passed)
+
+    def test_wrong_arguments_are_refused(self):
+        for name, args in self.ARGUMENTS.items():
+            required, optional = RULES[name]
+            self.invalid(name, **args, unknown=1)
+            self.invalid(name, **args, applied=True)
+            for field in required:
+                self.invalid(name, **{key: value for key, value in args.items() if key != field})
+            for field, rule in {**required, **optional}.items():
+                for value in not_valid(rule):
+                    self.invalid(name, **{**args, field: value})
+
+    def test_a_result_that_is_not_safe_is_never_returned(self):
+        for operation, args in self.ARGUMENTS.items():
+            honest = self.run_op(operation, **args)
+            for flag in ('applied', 'live_sound_changed'):
+                for value in (True, None, 0, 'no'):
+                    self.unsafe(operation, {**honest, flag: value})
+                self.unsafe(operation, {key: value for key, value in honest.items() if key != flag})
+
+    def test_a_boost_or_a_nested_flag_is_never_returned(self):
+        for operation in ('listening_test.level_match', 'listening_test.plan'):
+            honest = self.run_op(operation, **self.ARGUMENTS[operation])
+            for trim in (0.001, 3, NAN):
+                report = copy.deepcopy(honest)
+                (report.get('level_match') or report)['configs'][0]['trim_db'] = trim
+                self.unsafe(operation, report)
+            self.unsafe(operation, {**honest, 'extra': [{'deep': {'trim_db': 1}}]})
+        for flag in ('applied', 'live_sound_changed'):
+            report = copy.deepcopy(honest)
+            report['level_match'][flag] = True
+            self.unsafe('listening_test.plan', report)
+
+    def test_refused_values(self):
+        for operation, args in self.REFUSED:
+            self.failure(operation, **args)
+
+    def test_a_seed_that_json_cannot_hold_is_refused(self):
+        self.invalid('listening_test.plan', seed=2 ** 53 + 1)
+
+    def test_the_operations_of_the_group_do_not_collide_with_others(self):
+        """The dispatch goes by prefix, so no other operation may begin with this one or the other way round."""
+        groups = {name.split('.')[0] + '.' for name in SCHEMAS}
+        self.assertEqual([group for group in groups if group.startswith('listening')], ['listening_test.'])
+
+    def test_bad_plans_are_results(self):
+        made = plan()
+        boosted = copy.deepcopy(made)
+        boosted['level_match']['configs'][1]['trim_db'] = 3.0
+        for bad in ({}, {'x': 1}, {'inputs': None}, {**made, 'applied': True}, {**made, 'live_sound_changed': True},
+                    {**made, 'inputs': {}}, {**made, 'unknown': 1}, {**made, 'schema_version': NAN}, {**made, 'kind': 'x'},
+                    {'plan': made}, boosted, {**evaluate(16, 9), 'verdict': 'statistically_significant'}):
+            with self.subTest(str(bad)[:200]):
+                result = self.run_op('listening_test.audit', plan=bad)
+                self.assertIs(result['ok'], False)
+                self.assertTrue(result['violations'])
 
 
 if __name__ == '__main__':

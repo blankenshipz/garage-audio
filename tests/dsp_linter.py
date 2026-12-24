@@ -933,6 +933,186 @@ class Command(Case):
             self.assertIn('usage:', err)
 
 
+# ---- command line with JSON input ----------------------------------------------------------------
+class JsonCommand(unittest.TestCase):
+    """garage-audio dsp-linter: like lint-dsp, with the configuration and the options in one JSON object."""
+    GOOD, BAD, COVERED = limited(gain(-6)), limited(peaking(3)), limited(gain(-6), peaking(3))
+    OPTIONS = {'speaker_mode': 'biamp', 'tweeter_channels': [0, 'horn'], 'tweeter_hpf_floor_hz': 900,
+               'ported_sub_channels': [1], 'port_tuning_hz': 30, 'max_gain_db': -1, 'sample_rate_hz': 44_100}
+    CALLS = {'check': (lambda value: dl.lint_dsp_config(**value), {'config': GOOD}),
+             'response': (lambda value: dl.analyze_chain_response(**value), {'config': COVERED,
+                                                                              'frequencies_hz': [100, 1000]}),
+             'diff': (lambda value: dl.diff_dsp_configs(**value), {'before_config': GOOD, 'after_config': COVERED})}
+    OPERATIONS = {'check': 'dsp_lint.check', 'response': 'dsp_lint.chain_response', 'diff': 'dsp_lint.diff'}
+    UNSAFE = (('check', {'config': BAD}), ('check', {'config': GOOD, **OPTIONS}), ('check', {'config': {}}),
+              ('check', {'config': 'x'}), ('diff', {'before_config': GOOD, 'after_config': BAD}),
+              ('response', {'config': limited({'type': 'Volume', 'parameters': {}})}))
+    REFUSED = (*((action, value, 'invalid_argument') for action in CALLS for value in ([], None, '"x"', 1)),
+               *((action, {}, 'missing_field') for action in CALLS), ('diff', {'before_config': GOOD}, 'missing_field'),
+               ('check', {'config': None}, 'missing_field'), ('check', GOOD, 'unknown_field'),
+               ('check', {'config': GOOD, 'frequencies_hz': [100]}, 'unknown_field'),
+               ('response', {'config': GOOD, 'max_gain_db': 0}, 'unknown_field'),
+               ('check', {'config': GOOD, 'tweeter_hpf_floor_hz': 500}, 'invalid_argument'),
+               ('check', {'config': GOOD, 'sample_rate_hz': 48000.5}, 'invalid_argument'),
+               ('check', {'config': GOOD, 'max_gain_db': NAN}, 'invalid_argument'),
+               ('check', {'config': GOOD, 'speaker_mode': '5.1'}, 'invalid_argument'),
+               ('check', {'config': GOOD, 'tweeter_channels': [0], 'ported_sub_channels': [0]}, 'invalid_argument'),
+               ('response', {'config': GOOD, 'frequencies_hz': [30_000]}, 'invalid_argument'))
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name).resolve()
+
+    def file(self, value):
+        path = self.directory / f'input-{len(list(self.directory.iterdir()))}.json'
+        path.write_text(value if isinstance(value, str) else json.dumps(value), encoding='utf-8')
+        return path
+
+    def run_one(self, *argv, status=0, stdin=b''):
+        """(stdout, stderr), run in this process because that is much faster. No file is written or changed."""
+        before = sorted((path, path.read_bytes()) for path in self.directory.iterdir())
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['garage-audio', 'dsp-linter', *map(str, argv)]), \
+                mock.patch.object(sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(stdin))), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = cli.main()
+            except SystemExit as stop:
+                code = stop.code
+        self.assertEqual(code, status, (argv, out.getvalue() + err.getvalue()))
+        self.assertEqual(sorted((path, path.read_bytes()) for path in self.directory.iterdir()), before)
+        return out.getvalue(), err.getvalue()
+
+    def json_one(self, *argv, **options):
+        return json.loads(self.run_one(*argv, '--json', **options)[0])
+
+    def test_as_a_process_that_writes_nothing(self):
+        work = self.directory / 'work'
+        work.mkdir()
+        action, (_, value) = next(iter(self.CALLS.items()))
+        for argv, expected in (((action, '-'), 0), (('check', self.file({'config': self.BAD})), 1), ((action,), 2)):
+            done = subprocess.run(
+                [sys.executable, '-c', 'import sys; from garage_audio import cli; sys.exit(cli.main())', 'dsp-linter',
+                 *map(str, argv), '--json'], cwd=work, input=json.dumps(value), capture_output=True, text=True,
+                timeout=60, check=False,
+                env={'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': str(ROOT), 'HOME': str(work)})
+            self.assertEqual((done.returncode, done.stderr), (expected, ''), argv)
+            report = json.loads(done.stdout)
+            self.assertIs(report['ok'] if expected == 2 else report['ok'], expected == 0)
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_json_is_the_report_of_the_module(self):
+        for action, (function, value) in self.CALLS.items():
+            expected, path, data = json.loads(json.dumps(function(value))), self.file(value), json.dumps(value).encode()
+            for argv, stdin in (((path,), b''), (('--input', path), b''), (('-',), data), (('--input', '-'), data)):
+                with self.subTest(action=action, argv=argv):
+                    self.assertEqual(self.json_one(action, *argv, stdin=stdin), expected)
+
+    def test_help(self):
+        for argv in ((), *((action,) for action in self.CALLS)):
+            out, err = self.run_one(*argv, '--help')
+            self.assertEqual(err, '')
+            self.assertIn(' '.join(('usage: garage-audio dsp-linter', *argv)), out)
+        self.assertIn('Read-only: writes nothing', ' '.join(self.run_one('--help')[0].split()))
+
+    def test_unreadable_files_are_status_1(self):
+        broken = [(self.directory / 'gone.json', 'file_unreadable'), (self.directory, 'file_unreadable'),
+                  (self.file('not JSON'), 'invalid_file'), (self.file('[' * 100_000), 'invalid_file'),
+                  (self.file(' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)), 'invalid_file')]
+        for action in self.CALLS:
+            for path, code in broken:
+                with self.subTest(action=action, path=path.name):
+                    self.assertEqual(self.json_one(action, path, status=1)['error']['code'], code)
+            for data in (b'\xff{', b'', b' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)):
+                self.assertEqual(self.json_one(action, '-', stdin=data, status=1)['error']['code'], 'invalid_file')
+            out, err = self.run_one(action, self.directory / 'gone.json', status=1)
+            self.assertEqual(out, '')
+            self.assertIn('[file_unreadable]', err)
+
+    def test_usage_errors_are_status_2(self):
+        for action, (_, value) in self.CALLS.items():
+            path = self.file(value)
+            for argv in ((), (path, '--input', path)):
+                self.assertEqual(self.json_one(action, *argv, status=2)['error']['code'], 'missing_parameter')
+                out, err = self.run_one(action, *argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('[missing_parameter]', err)
+            for argv in ((action, path, path), (action, path, '--in', 'x'), (action, path, '--apply')):
+                out, err = self.run_one(*argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('usage:', err)
+        for argv in ((), ('apply',)):
+            out, err = self.run_one(*argv, status=2)
+            self.assertEqual(out, '')
+            self.assertIn('usage:', err)
+
+    def test_the_same_as_lint_dsp(self):
+        def lint(*argv):
+            out = io.StringIO()
+            with mock.patch.object(sys, 'argv', ['garage-audio', 'lint-dsp', *map(str, argv)]), \
+                    contextlib.redirect_stdout(out):
+                return cli.main(), out.getvalue()
+
+        for config in (self.GOOD, self.BAD, self.COVERED, {}):
+            path = self.file(config)
+            status = lint('check', path)[0]
+            for more in ((), ('--json',)):
+                for action, value, files in (('check', {'config': config}, (path,)), ('diff', {
+                        'before_config': config, 'after_config': config}, (path, path))):
+                    with self.subTest(action=action, config=str(config)[:200], more=more):
+                        self.assertEqual((status, self.run_one(action, self.file(value), *more, status=status)[0]),
+                                         lint(action, *files, *more))
+        path = self.file(self.COVERED)
+        self.assertEqual((0, self.run_one('response', self.file({'config': self.COVERED}))[0]), lint('response', path))
+        self.assertEqual((1, self.run_one('check', self.file({'config': self.GOOD, **self.OPTIONS}), status=1)[0]),
+                         lint('check', self.file(self.GOOD), '--speaker-mode', 'biamp', '--tweeter-channel', 0,
+                              '--tweeter-channel', 'horn', '--tweeter-hpf-floor', 900, '--ported-sub-channel', 1,
+                              '--port-tuning-hz', 30, '--max-gain-db', -1, '--sample-rate', 44_100))
+
+    def test_the_same_as_the_harness(self):
+        with tempfile.TemporaryDirectory(prefix='garage-automation-') as root:
+            store = Store(Path(root).resolve())
+            self.addCleanup(store.close)
+            for action, (_, value) in self.CALLS.items():
+                with self.subTest(action):
+                    self.assertEqual(self.json_one(action, self.file(value)),
+                                     store.execute(self.OPERATIONS[action], value, None))
+
+    def test_an_unsafe_result_is_status_1(self):
+        for action, value in self.UNSAFE:
+            with self.subTest(action=action, value=str(value)[:200]):
+                report = self.json_one(action, self.file(value), status=1)
+                self.assertIs(report['ok'], False)
+                self.assertNotIn('error', report)
+                self.assertEqual(report, self.CALLS[action][0](value))
+
+    def test_a_configuration_without_a_response_is_status_1(self):
+        path = self.file({'config': {}})
+        self.assertEqual(self.json_one('response', path, status=1)['error']['code'], 'invalid_config')
+        out, err = self.run_one('response', path, status=1)
+        self.assertEqual(out, '')
+        self.assertIn('[invalid_config]', err)
+
+    def test_null_is_not_given(self):
+        value = {'config': self.GOOD, 'max_gain_db': None, 'speaker_mode': None}
+        self.assertEqual(self.json_one('check', self.file(value)), dl.lint_dsp_config(self.GOOD))
+
+    def test_refused_values_are_status_2(self):
+        for action, value, code in self.REFUSED:
+            with self.subTest(action=action, value=str(value)[:200]):
+                self.assertEqual(self.json_one(action, self.file(value), status=2)['error']['code'], code)
+                out, err = self.run_one(action, self.file(value), status=2)
+                self.assertEqual(out, '')
+                self.assertIn(f'[{code}]', err)
+
+    def test_the_contract_describes_the_command(self):
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        section = re.split(r'\n##+ ', contract.split('### DSP configuration lint operations\n')[1])[0]
+        for part in ('`garage-audio dsp-linter check`', '`response`', '`diff`', 'lint-dsp`', 'read-only'):
+            self.assertIn(part, section)
+
+
 # ---- agent harness -------------------------------------------------------------------------------
 JUDGE = {'sample_rate_hz', 'speaker_mode', 'tweeter_channels', 'tweeter_hpf_floor_hz', 'ported_sub_channels',
          'port_tuning_hz', 'max_gain_db'}

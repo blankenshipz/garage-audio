@@ -17,9 +17,10 @@ import time
 import uuid
 from pathlib import Path
 
-from . import acoustic_history, agent_guard, agent_runtime, amp_matching, audit_report, coverage_advisor
-from . import crossover_advisor, dsp_linter, enclosure_advisor, fleet_profiles
-from . import gain_staging, imaging_advisor, listening_scenes, loudness_planner, measurement_qa, multisub_optimizer
+from . import acoustic_history, agent_guard, agent_runtime, amp_matching, audit_report, bom_advisor
+from . import coverage_advisor, crossover_advisor, dsp_linter, enclosure_advisor, fleet_profiles
+from . import gain_staging, imaging_advisor, listening_scenes, listening_test_advisor, loudness_planner
+from . import measurement_qa, multisub_optimizer
 from . import noise_floor_advisor, phase_advisor, playback_schedules, power_grounding_advisor, private_records
 from . import profile_bundles, profile_diff_advisor
 from . import room_acoustics, room_decay, source_routing, target_curves
@@ -172,6 +173,15 @@ SCHEMAS = {
     'enclosure.design': ([], list(enclosure_advisor.PLAN_FIELDS)),
     'enclosure.compare': (['candidates'], ['goal']),
     'enclosure.audit_plan': (['plan'], []),
+    'bom.validate_signal_chain': (['topology', 'dac', 'amps', 'speakers'], ['cables', 'bringup_accessories',
+                                                                            'distance_m', 'f_protect_hz']),
+    'bom.evaluate_budget': (['items', 'budget_usd', 'topology'], ['measurement_mic', 'tweeter_protection_cap']),
+    'bom.audit_plan': (['plan'], []),
+    'listening_test.level_match': (['configs'], ['tolerance_db', 'max_cut_db']),
+    'listening_test.plan': ([], ['test_type', 'trials', 'alpha', 'target_power', 'expected_accuracy', 'seed',
+                                 'listening_spl_dba', 'clip_seconds', 'rest_seconds', 'configs']),
+    'listening_test.evaluate': (['trials'], ['test_type', 'correct', 'prefer_a', 'prefer_b', 'alpha']),
+    'listening_test.audit': (['plan'], []),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
@@ -669,6 +679,36 @@ _GROUP_TYPES = {
         'goal': {'type': 'string', 'enum': list(enclosure_advisor.GOALS)},
         'plan': {'type': 'object'},  # enclosure_advisor.audit_enclosure_plan reports what is wrong with it
     },
+    'bom': {
+        'topology': {'type': 'string', 'enum': list(bom_advisor.TOPOLOGIES)},
+        # bom_advisor checks every field in the objects, and how many entries a list has.
+        **dict.fromkeys(('dac', 'cables', 'bringup_accessories'), {'type': 'object'}),
+        **dict.fromkeys(('amps', 'speakers', 'items'), {'type': 'array', 'items': {'type': 'object'}}),
+        'distance_m': _bounded('number', bom_advisor.DISTANCE_M),
+        'f_protect_hz': _bounded('number', bom_advisor.PROTECT_HZ),
+        'budget_usd': _bounded('number', bom_advisor.BUDGET_USD),
+        **dict.fromkeys(('measurement_mic', 'tweeter_protection_cap'), {'type': 'boolean'}),
+        'plan': {'type': 'object'},  # bom_advisor.audit_bom_plan reports what is wrong with it
+    },
+    'listening_test': {
+        # listening_test_advisor checks how many configurations there are and every field in them.
+        'configs': {'type': 'array', 'items': {'type': 'object'}},
+        'tolerance_db': _bounded('number', listening_test_advisor.TOLERANCE_DB),
+        'max_cut_db': _bounded('number', listening_test_advisor.MAX_CUT_DB),
+        'test_type': {'type': 'string', 'enum': list(listening_test_advisor.TEST_TYPES)},
+        'trials': _bounded('integer', (1, listening_test_advisor.MAX_TRIALS)),  # fewer for a plan, see below
+        **dict.fromkeys(('correct', 'prefer_a', 'prefer_b'),
+                        _bounded('integer', (0, listening_test_advisor.MAX_TRIALS))),
+        'alpha': {'type': 'number', 'exclusiveMinimum': 0, 'exclusiveMaximum': 0.5},
+        'target_power': {'type': 'number', 'exclusiveMinimum': 0, 'exclusiveMaximum': 1},
+        # Above chance, which depends on the test type: listening_test_advisor checks that.
+        'expected_accuracy': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 1},
+        'seed': _bounded('integer', (0, listening_test_advisor.MAX_SEED)),
+        'listening_spl_dba': _bounded('number', listening_test_advisor.LISTENING_SPL_DBA),
+        'clip_seconds': _bounded('number', listening_test_advisor.CLIP_SECONDS),
+        'rest_seconds': _bounded('number', listening_test_advisor.REST_SECONDS),
+        'plan': {'type': 'object'},  # listening_test_advisor.audit_listening_test reports what is wrong with it
+    },
 }
 
 
@@ -688,6 +728,9 @@ OPERATION_SCHEMAS['target.synthesize']['anyOf'] = [
 # The rollout log is longer than the acoustic history, whose limit has the same name.
 OPERATION_SCHEMAS['fleet.history']['properties']['limit'] = {
     'type': 'integer', 'minimum': 1, 'maximum': fleet_profiles.DEFAULT_MAX_EVENTS}
+# A plan lists every trial, so it has fewer than a finished test may have.
+OPERATION_SCHEMAS['listening_test.plan']['properties']['trials'] = _bounded(
+    'integer', (1, listening_test_advisor.MAX_PLAN_TRIALS))
 
 
 # Names given by a program, not by a person. The first message makes a better title.
@@ -827,6 +870,18 @@ def _matrix_cuts(matrix):
                                       for output in mixer['mapping'])]
     return [*(channel['trim_db'] for channel in matrix['channels']),
             *(source['gain'] for output in outputs for source in output['sources'])]
+
+
+def _values_of(value, name):
+    """Every value with this field name, at any depth."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == name:
+                yield item
+            yield from _values_of(item, name)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _values_of(item, name)
 
 
 def _audit_crossover(plan):
@@ -1725,6 +1780,39 @@ class Store:
                           for part in (report, *report.get('candidates', ())))
         return _verified(report, report.get('live_sound_changed') is False and not unprotected)
 
+    @staticmethod
+    def _bom(operation, args):
+        """Whether hardware fits together and what it costs. Nothing is stored, bought, played or applied.
+        Gear that does not fit or a budget that fails is a result with ok false, not a refusal."""
+        try:
+            if operation == 'bom.audit_plan':
+                report = bom_advisor.audit_bom_plan(args['plan'])
+            else:
+                report = {'bom.validate_signal_chain': bom_advisor.validate_signal_chain,
+                          'bom.evaluate_budget': bom_advisor.evaluate_bom_budget}[operation](args)
+        except bom_advisor.BomAdvisorError as error:
+            raise _refusal(error) from None
+        return _verified(report, report.get('applied') is False and report.get('live_sound_changed') is False)
+
+    @staticmethod
+    def _listening_test(operation, args):
+        """Blind listening tests: levels, plan and answers. Nothing is stored, played or applied.
+        Levels too far apart or an unsafe session is a result with ok false, not a refusal."""
+        try:
+            if operation == 'listening_test.audit':
+                report = listening_test_advisor.audit_listening_test(args['plan'])
+            else:
+                report = {'listening_test.level_match': listening_test_advisor.compute_level_match,
+                          'listening_test.plan': listening_test_advisor.plan_listening_test,
+                          'listening_test.evaluate': listening_test_advisor.evaluate_listening_results,
+                          }[operation](**args)
+        except listening_test_advisor.ListeningTestAdvisorError as error:
+            raise _refusal(error) from None
+        # A plan has a whole level match inside, whose flags and trims count as well.
+        parts = [part for part in (report, report.get('level_match')) if part is not None]
+        unchanged = all(part.get(flag) is False for part in parts for flag in ('applied', 'live_sound_changed'))
+        return _verified(report, unchanged, _values_of(report, 'trim_db'))
+
     def _schedule(self, operation, args, application):
         """Quiet hours and the stored sleep timer. A change is saved at once; no sound and no volume is changed."""
         # The same file as the schedule tools of the dashboard, which do not take the application lock: share the
@@ -1900,6 +1988,10 @@ class Store:
             return self._noise_floor(operation, args)
         if operation.startswith('enclosure.'):
             return self._enclosure(operation, args)
+        if operation.startswith('bom.'):
+            return self._bom(operation, args)
+        if operation.startswith('listening_test.'):
+            return self._listening_test(operation, args)
         if operation.startswith(('schedule.', 'sleep_timer.')):
             return self._schedule(operation, args, application)
         if operation.startswith('bundle.'):
