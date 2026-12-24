@@ -295,6 +295,19 @@ class ZoneTests(Case):
         self.has(report, 'NULL_BELOW_BAND', 'PASS')
         self.assertIn('129 Hz', report.findings[0].message)
 
+    def test_a_low_null_off_to_the_side_is_not_promised(self):
+        """A floor null that is far below the band by the formula is in the mid-bass at a normal seat."""
+        delta = math.hypot(3, 1.5 + 1.2) - math.hypot(3, 1.5 - 1.2)     # floor 1.5 m, ears 1.2 m, seat 3 m away
+        self.assertTrue(80 < C20 / 2 / delta < 300)
+        for name in ('side_wall_m', 'floor_m', 'ceiling_m'):
+            report = with_sub(**{name: 1.5})
+            self.has(report, 'NULL_BELOW_BAND', 'PASS')
+            self.assertIn('the real null is higher', report.findings[0].message)
+            self.assertIn('the real null is higher', with_sub(**{name: 0.85}).recommendations()[0])
+        self.assertNotIn('the real null', with_sub(front_wall_m=1.5).findings[0].message)
+        self.assertNotIn('the real null', with_sub(front_wall_m=0.85).recommendations()[0])
+        self.assertIn('can still be in it', sb.ASSUMPTIONS[0])
+
     def test_two_critical_boundaries_warn_twice(self):
         report = with_sub(front_wall_m=0.5, side_wall_m=0.8)
         self.assertEqual([severity for _, severity in self.codes(report)], ['WARN', 'WARN', 'PASS'])
@@ -424,6 +437,12 @@ class CoincidenceTests(Case):
     def test_exactly_15_percent(self):
         self.assertEqual(sb.coincident_groups({'a': 1.0, 'b': 0.85}), (('b', 'a'),))
 
+    def test_15_percent_is_inclusive_at_any_scale(self):
+        for hundredths in range(3, 3001):
+            far = hundredths / 100
+            self.assertEqual(len(sb.coincident_groups({'a': far, 'b': far * 0.85})), 1, far)
+            self.assertEqual(sb.coincident_groups({'a': far, 'b': far * 0.8499}), (), far)
+
     def test_just_over_15_percent(self):
         self.assertEqual(sb.coincident_groups({'a': 1.0, 'b': 0.8499}), ())
 
@@ -486,6 +505,16 @@ class CoincidenceTests(Case):
         report = with_sub(front_wall_m=2.0, side_wall_m=2.1)
         self.has(report, 'COINCIDENT_NULLS_BELOW_BAND', 'PASS')
         self.assertEqual(report.status, 'PASS')
+
+    def test_stacked_nulls_below_the_band_name_the_next_ones(self):
+        message = with_sub(front_wall_m=2.0, side_wall_m=2.1).findings[-1].message
+        self.assertIn(f'at {3 * C20 / 8.4:.0f} to {3 * C20 / 8:.0f} Hz', message)
+
+    def test_a_third_wall_that_is_not_critical_cannot_make_a_pair_fail(self):
+        """Only 1.35 m is critical; 1.5 and 1.55 m are pulled out."""
+        report = with_sub(front_wall_m=1.35, side_wall_m=1.5, floor_m=1.55)
+        self.assertEqual([group.severity for group in report.coincident_groups], ['WARN'])
+        self.assertEqual(report.status, 'WARN')
 
     def test_the_same_without_a_subwoofer_warns(self):
         self.has(audit(front_wall_m=2.0, side_wall_m=2.1), 'COINCIDENT_NULLS', 'WARN')
@@ -725,6 +754,22 @@ class EqualizerTests(Case):
     def test_shelf_corner_is_where_the_gain_is_3_db(self):
         phase = 2 * math.pi * self.cuts(front_wall_m=0.25)[0].freq_hz / C20 * 0.5
         self.assertAlmostEqual(20 * math.log10(math.hypot(1 + math.cos(phase), math.sin(phase))), 3.01, 2)
+
+    def test_no_shelf_below_the_crossover(self):
+        report = audit(front_wall_m=0.30, sub_crossover_hz=200)
+        self.assertEqual(report.eq.suggestions, ())
+        self.assertIn('143 Hz would only cut below 200 Hz', report.eq.skipped[0])
+        self.assertEqual(list(report.to_dict()['eq']['camilladsp_filters']), ['sbir_limiter'])
+        self.assertEqual(audit(front_wall_m=0.30, sub_crossover_hz=140).eq.suggestions[0].type, 'Lowshelf')
+
+    def test_every_cut_is_in_the_band_of_the_speaker(self):
+        for front, side, crossover, air in itertools.product((0.02, 0.2, 0.3, 0.7, 1.1), (0.25, 0.9, 1.6),
+                                                             (None, 40, 80, 150, 200), (-40, 20, 60)):
+            report = audit(front_wall_m=front, side_wall_m=side, sub_crossover_hz=crossover, temperature_c=air)
+            sb.assert_cut_only(report.eq.suggestions, report.eq.limiter_dbfs)
+            for cut in report.eq.suggestions:
+                self.assertLess(cut.gain_db, 0)
+                self.assertTrue(max(60, crossover or 0) - 0.1 <= cut.freq_hz <= 500, cut)
 
     def test_one_shelf_for_a_corner(self):
         cut, = self.cuts(front_wall_m=0.2, side_wall_m=0.3)

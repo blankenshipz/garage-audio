@@ -19,15 +19,16 @@ Boundaries, for a distance d from the acoustic center of the speaker to the surf
 * The reflection travels 2 d further than the direct sound. It cancels at (2k + 1) * c / (4 d), the quarter-wave null
   and its odd multiples, and adds up at k * c / (2 d), the half-wave peaks.
 * This holds for a listener straight away from the surface. For a side wall, floor or ceiling the real path difference
-  is smaller and the null higher, so measure before you build anything.
+  is smaller and the null higher, often by a factor of two or more. So ``pulled_out`` is not proven there, and the
+  finding says so: measure before you build anything.
 * The first null is judged. The 3rd and 5th are reported: they are narrower, and speakers beam and walls absorb more
   there. The critical band is 60 to 300 Hz, and with a subwoofer it begins at the crossover.
 * ``crossover_overlap``: the null is within 25 % of the crossover, where speaker and subwoofer both play. Warns.
 * ``mid_bass``: the null is in the critical band. Warns.
 * ``flush``: at most 0.30 m. The null is at the top of the mid-bass or higher (286 Hz for 0.30 m at 20 C), where the
   speaker begins to beam. Passes.
-* ``pulled_out``: the null is below the band that the speaker has to play. Passes. For an 80 Hz crossover this takes
-  1.43 m at 20 C, as the null has to be below 0.75 of the crossover.
+* ``pulled_out``: the null is below the crossover region, or below 60 Hz without a subwoofer. Passes. For an 80 Hz
+  crossover this takes 1.43 m at 20 C, as the null has to be below 0.75 of the crossover.
 * ``above_mid_bass``: the null is above 300 Hz although the distance is more than 0.30 m, in hot air. Passes.
 * Distances are coincident if |d1 - d2| / max(d1, d2) is at most 0.15. A group holds only surfaces that are all that
   close to each other. Two or more critical nulls in a group fail. A group with fewer warns, unless a subwoofer plays
@@ -54,9 +55,10 @@ Equalizer: only cuts. A null is a cancellation, and a boost feeds direct sound a
 the null and only costs headroom and excursion. There are two kinds of suggestions, to be used only where a
 measurement shows too much level:
 
-* A low shelf for surfaces at 0.30 m or less, at c / (8 d), where the gain of one full reflection is down to 3 dB.
-* A peaking cut at c / (2 d) between the start of the critical band and 500 Hz, but not within 10 % of a null of
-  another surface.
+* A low shelf for surfaces at 0.30 m or less, at c / (8 d), where the gain of one full reflection is down to 3 dB. It
+  is left out if that is not above the start of the critical band, as it would only cut what the subwoofer plays.
+* A peaking cut at c / (2 d) between the start of the critical band and 500 Hz, but not within 10 % of one of
+  the three reported nulls of another surface.
 
 Both take 3 dB for one surface, 4.5 dB for two and 6 dB for more. A limiter from -12.0 to -0.1 dBFS goes with them.
 
@@ -143,7 +145,8 @@ EQ_WARNINGS = (
     'crossover or absorb the reflection.',
     'Use a suggested cut only where a measurement at the seat shows too much level, and leave the limiter in place.')
 ASSUMPTIONS = (
-    'Every surface is large, flat and rigid, and the listener is straight away from it.',
+    'Every surface is large, flat and rigid, and the listener is straight away from it. For side walls, floor and '
+    'ceiling the real null is higher, so one that is judged to be below the band can still be in it.',
     'Distances are from the acoustic center of the woofer, which is near the front of the cabinet.',
     'Only the first null of a surface is judged; the higher ones are narrower and weaker.',
     'Room modes, the baffle step and the directivity of the speaker are not counted.',
@@ -623,8 +626,12 @@ def _eq(setup, boundaries):
     flush = [item for item in boundaries if item.zone == 'flush']
     if flush:
         corner = min(MAX_CUT_HZ, min(item.first_null_hz for item in flush) / 2)
-        suggestions.append(CutSuggestion('Lowshelf', _tidy(corner, 1), SHELF_Q, _cut_gain(len(flush)),
-                                         tuple(item.boundary for item in flush)))
+        names = tuple(item.boundary for item in flush)
+        if corner > setup.critical_band_hz[0]:
+            suggestions.append(CutSuggestion('Lowshelf', _tidy(corner, 1), SHELF_Q, _cut_gain(len(flush)), names))
+        else:
+            skipped.append(f'{_names(names)}: a low shelf at {corner:.0f} Hz would only cut below '
+                           f'{setup.critical_band_hz[0]:g} Hz, where the subwoofer plays.')
     for item in sorted(boundaries, key=lambda item: item.peaks_hz[0]):
         peak, name = item.peaks_hz[0], item.boundary.replace('_', ' ')
         if item.zone == 'flush':
@@ -663,11 +670,20 @@ class _Findings:
         return max((item.severity for item in self.items), key=SEVERITIES.index, default='PASS')
 
 
+def _oblique(item):
+    """What to add to a judgement that relies on a low null: only the front wall is behind the speaker."""
+    if item.boundary == 'front_wall':
+        return ''
+    return (f" At a seat that is not straight away from the {item.boundary.replace('_', ' ')} the real null is higher, "
+            'so measure it.')
+
+
 def _null_advice(setup, item):
     """Placement first, then crossover, then absorption."""
     name = item.boundary.replace('_', ' ')
     move = 'Move the speaker' if item.boundary.endswith('wall') else 'Change the height of the speaker'
     advice = f'{move} to {FLUSH_M:.2f} m or less from the {name}, or to {item.pullout_distance_m:.2f} m or more.'
+    advice += _oblique(item)
     crossover = _above(item.first_null_hz / (1 - CROSSOVER_OVERLAP), 1.0)
     if crossover <= MAX_ADVISED_CROSSOVER_HZ:
         change = ('add a subwoofer with a crossover at' if setup.sub_crossover_hz is None else
@@ -699,7 +715,7 @@ def _judge_boundary(found, setup, item):
     elif item.zone == 'pulled_out':
         found.add('boundary', 'PASS', 'NULL_BELOW_BAND',
                   f'{text}, below the critical band from {low:g} Hz. The next, narrower one is at '
-                  f'{item.nulls_hz[1]:.0f} Hz.')
+                  f'{item.nulls_hz[1]:.0f} Hz.{_oblique(item)}')
     elif item.zone == 'flush':
         found.add('boundary', 'PASS', 'FLUSH_PLACEMENT',
                   f'{text}. At {FLUSH_M:.2f} m or less that is at the top of the mid-bass or higher.')
@@ -717,7 +733,9 @@ def _judge_groups(found, setup, groups):
         text = (f'{_names(group.boundaries).capitalize()} are within {100 * group.spread:.1f} % of the same distance, '
                 f'so {len(group.boundaries)} nulls stack up at {nulls}')
         if group.severity == 'PASS':
-            found.add('coincidence', 'PASS', 'COINCIDENT_NULLS_BELOW_BAND', f'{text}, which the subwoofer plays.')
+            found.add('coincidence', 'PASS', 'COINCIDENT_NULLS_BELOW_BAND',
+                      f'{text}, which the subwoofer plays. Their next, narrower nulls stack up too, at '
+                      f'{3 * min(group.first_nulls_hz):.0f} to {3 * max(group.first_nulls_hz):.0f} Hz.')
             continue
         fail = group.severity == 'FAIL'
         found.add('coincidence', group.severity, 'COINCIDENT_MID_BASS_NULLS' if fail else 'COINCIDENT_NULLS',
