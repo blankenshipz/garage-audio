@@ -28,12 +28,13 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from .. import audit_report, crossover_advisor, fleet_profiles, room_acoustics, source_routing, target_curves
+from .. import (acoustic_history, audit_report, crossover_advisor, fleet_profiles, room_acoustics, source_routing,
+               target_curves)
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
 from . import (acoustics_ops, approval, automation_ops, bundles, diagnostics, discovery, dsp, guided_tuning, health,
-               measure, measure_cal, measure_session, music, recovery, room, room_model, scenes, worker_dsp)
+               history_ops, measure, measure_cal, measure_session, music, recovery, room, room_model, scenes, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -281,6 +282,15 @@ def _driver(role):
 PLAN_NOTE = ' Only a plan: applies nothing, plays nothing and contacts nothing.'
 CURVE_NOTE = (' Curves are stored data in the state directory of this server: nothing plays and the live sound does not '
               'change.')
+HISTORY_NOTE = (' Snapshots are stored data in the state directory of this server: nothing plays and the live sound does not '
+                'change.')
+HISTORY_ID = {'type': 'string', 'minLength': 1, 'maxLength': 64}  # the handler checks the form and says what it should be
+
+
+def _short(limit, text=''):
+    return {'type': 'string', 'minLength': 1, 'maxLength': limit, **({'description': text} if text else {})}
+
+
 ASK, ANALYZE, REMEDIATE = (REGISTRY.get(name) for name in ('agent_ask', 'diagnostics_analyze', 'diagnostics_remediate'))
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
@@ -832,7 +842,55 @@ TOOLS = [
               'peak_threshold_db': _within(room_acoustics.PEAK_DB, 'dB', ' Default 3.'),
               'dip_threshold_db': _within(room_acoustics.DIP_DB, 'dB', ' Default -4.')}),
          acoustics_ops.response_classify),
-    # 14 Delegation -------------------------------------------------------------------
+    # 14 Measurement history ----------------------------------------------------------
+    Tool('acoustic_history_list', READ, 'Recorded measurement snapshots, newest first, with their metrics but without the '
+         'frequency response. total counts the whole history, matching those that fit the filters.' + HISTORY_NOTE,
+         obj({'tag': _short(acoustic_history.MAX_TAG_CHARS, 'Only snapshots with this tag.'),
+              'source': _short(acoustic_history.MAX_FIELD_CHARS, 'Only snapshots with this source; case is ignored.'),
+              'limit': {'type': 'integer', 'minimum': 1, 'maximum': acoustic_history.DEFAULT_MAX_SNAPSHOTS,
+                        'description': f'Default {history_ops.DEFAULT_LIMIT}.'}}), history_ops.history_list),
+    Tool('acoustic_history_get', READ, 'One measurement snapshot with every band of its frequency response, its metrics '
+         'and its notes.' + HISTORY_NOTE,
+         obj({'snapshot_id': {**HISTORY_ID, 'description': 'id from acoustic_history_list.'}}, ['snapshot_id']),
+         history_ops.history_get),
+    Tool('acoustic_history_record', WRITE, 'Record a measurement that was already made as a new snapshot. Applies at once; '
+         'it does not measure. Addresses, host names, paths and secrets are refused in every text and in dsp_summary. A '
+         'full history drops the snapshot recorded first, see dropped_snapshot_ids.' + HISTORY_NOTE,
+         obj({'label': _short(acoustic_history.MAX_LABEL_CHARS),
+              'bands': {'type': 'array', 'minItems': 1, 'items': obj({'freq_hz': NUM, 'db': NUM}, ['freq_hz', 'db']),
+                        'description': f'The measured response, 1 to {acoustic_history.MAX_BANDS} bands. freq_hz above 0, '
+                                       f'db within +/-{acoustic_history.MAX_ABS_DB:g}.'},
+              'tags': {'type': 'array', 'maxItems': acoustic_history.MAX_TAGS,
+                       'items': _short(acoustic_history.MAX_TAG_CHARS), 'description': 'Stored in lower case.'},
+              'notes': {'type': 'string', 'maxLength': acoustic_history.MAX_NOTES_CHARS},
+              'source': _short(acoustic_history.MAX_FIELD_CHARS, 'Where the numbers come from. Default manual.'),
+              'topology': _short(acoustic_history.MAX_FIELD_CHARS, 'Speaker layout. Default 2.0.'),
+              'active_scene': _short(acoustic_history.MAX_SCENE_CHARS, 'Listening scene during the measurement.'),
+              'metrics': {**obj({name: NUM for name in acoustic_history.METRICS}),
+                          'description': 'Known values. Missing ones are calculated from the bands, except '
+                                         + ', '.join(acoustic_history.OPTIONAL_METRICS) + '.'},
+              'dsp_summary': {'type': 'object', 'description': 'The DSP settings during the measurement, at most '
+                                                               f'{acoustic_history.MAX_SUMMARY_BYTES} bytes of JSON.'},
+              'recorded_at': _short(40, 'ISO 8601 time of the measurement, UTC without an offset. Default now.')},
+             ['label', 'bands']), history_ops.history_record),
+    Tool('acoustic_history_compare', READ, 'What changed from one snapshot to another: the level difference at each '
+         'frequency, aligned on a logarithmic frequency scale, smoothness, balance, headroom and a verdict. Every delta is '
+         'after minus before. Guidance is a cut or repositioning, never a boost.' + HISTORY_NOTE,
+         obj({'before_id': {**HISTORY_ID, 'description': 'id of the earlier snapshot.'},
+              'after_id': {**HISTORY_ID, 'description': 'id of the later snapshot.'}}, ['before_id', 'after_id']),
+         history_ops.history_compare),
+    Tool('acoustic_history_drift', READ, 'Whether the room or the system has moved away from a reference measurement, with '
+         'severity, findings, affected bands and guidance. Guidance is a cut, repositioning or a check of the setup, never '
+         'a boost.' + HISTORY_NOTE,
+         obj({'snapshot_id': {**HISTORY_ID, 'description': 'Snapshot to check. Default: the newest.'},
+              'reference_id': {**HISTORY_ID, 'description': 'Snapshot to check against. Default: the pinned reference, or '
+                                                            'else the earliest.'},
+              'thresholds': {**obj({name: {'type': 'number', 'exclusiveMinimum': 0, 'maximum': acoustic_history.MAX_ABS_DB,
+                                           'description': f'Default {value:g}.'}
+                                    for name, value in acoustic_history.DEFAULT_THRESHOLDS.items()}),
+                             'description': 'Smallest changes that count, for this call only.'}}),
+         history_ops.history_drift),
+    # 15 Delegation -------------------------------------------------------------------
     Tool(ASK.name, DELEGATE, ASK.full_description, ASK.input_schema, agent_ask),
 ]
 BY_NAME = {tool.name: tool for tool in TOOLS}

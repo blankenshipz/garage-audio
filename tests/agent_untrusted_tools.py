@@ -25,7 +25,10 @@ OPS_AUTOMATION_TOOLS = frozenset({
 OPS_ACOUSTICS_TOOLS = frozenset({
     'target_curves_list', 'target_curve_save', 'target_curve_delete', 'target_peq_synthesize',
     'crossover_plan_generate', 'crossover_plan_audit', 'room_response_classify'})
-OPS_ONLY_TOOLS = OPS_BUNDLE_TOOLS | OPS_AUTOMATION_TOOLS | OPS_ACOUSTICS_TOOLS
+OPS_HISTORY_TOOLS = frozenset({
+    'acoustic_history_list', 'acoustic_history_get', 'acoustic_history_record', 'acoustic_history_compare',
+    'acoustic_history_drift'})
+OPS_ONLY_TOOLS = OPS_BUNDLE_TOOLS | OPS_AUTOMATION_TOOLS | OPS_ACOUSTICS_TOOLS | OPS_HISTORY_TOOLS
 
 # Every other tool of the agent, and why its result needs no label. A new tool fails the test below until
 # someone has read its handler and put it here or in STORED_TEXT_TOOLS.
@@ -102,6 +105,11 @@ class SetTests(unittest.TestCase):
         self.assertLessEqual(OPS_ACOUSTICS_TOOLS, STORED_TEXT_TOOLS)
         self.assertLessEqual(OPS_ACOUSTICS_TOOLS, set(TOOL_NAMES))
         self.assertEqual(OPS_ACOUSTICS_TOOLS & {spec.name for spec in REGISTRY.select('agent')}, set())
+
+    def test_ops_history_tools_are_stored_text_of_the_ops_server_only(self):
+        self.assertLessEqual(OPS_HISTORY_TOOLS, STORED_TEXT_TOOLS)
+        self.assertLessEqual(OPS_HISTORY_TOOLS, set(TOOL_NAMES))
+        self.assertEqual(OPS_HISTORY_TOOLS & {spec.name for spec in REGISTRY.select('agent')}, set())
 
     def test_scene_tools_are_stored_text(self):
         self.assertLessEqual(SCENE_TOOLS, STORED_TEXT_TOOLS)
