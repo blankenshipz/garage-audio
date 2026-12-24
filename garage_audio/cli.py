@@ -13,9 +13,12 @@ file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds some
 not redact, `status-page` cannot listen on its address, `tune` refuses a step, `bundle` refuses
 a bundle, a file or a state directory, `routing` refuses a rule, a value or a file, `target`
 cannot use a file or the state directory, `room-modes`, `decay`, `multisub`, `sync`, `gain-staging`,
-`mic-check`, `limiter`, `treatment`, `lint-dsp` or `coverage` cannot read an input file, `multisub audit`, `sync audit`,
+`mic-check`, `limiter`, `treatment`, `lint-dsp`, `coverage`, `imaging`, `phase` or `profile-diff` cannot read an
+input file, `multisub audit`, `sync audit`,
 `gain-staging audit`, `limiter audit`, `treatment audit` or `treatment plan` finds an unsafe plan,
 `lint-dsp` finds an unsafe configuration or one it cannot calculate, `coverage` finds an unsafe or unsuitable layout,
+`imaging audit` or `phase audit` cannot confirm a plan, `phase` cannot use a value, `profile-diff` finds a lost
+protection or a result it cannot confirm,
 `loudness plan` gives one that fails its safety audit or
 `mic-check` fails a calibration, a sweep or a session,
 2 on a usage error or an invalid value, 130 when interrupted.
@@ -453,6 +456,202 @@ def run_coverage(args, host):
         return 1 if payload['code'] in coverage_advisor.RUNTIME_CODES else 2
     print(json.dumps(report, indent=2) if args.json else coverage_advisor.format_report(action, report))
     return 0 if report['ok'] else 1
+
+
+class AdvisorInputError(ValueError):
+    """A refusal of the input file of an advisor with a stable ``code``."""
+
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+
+
+MAX_ADVISOR_INPUT_BYTES = 1024 * 1024
+ADVISOR_RUNTIME_CODES = frozenset({'file_unreadable', 'invalid_file'})
+PHASE_SAFETY_NOTE = ('Advice only: nothing was applied, played or recorded. Never fill a cancellation with an EQ '
+                     'boost, and measure again before keeping a change.')
+
+
+def _read_advisor_input(args):
+    """The JSON value in the one input file, a regular file of limited size, or on the standard input for ``-``."""
+    from .target_curves import TargetCurveError, read_json_file
+    if (args.input_file is None) == (args.input is None):
+        raise AdvisorInputError('INPUT: give one file, either as INPUT or with --input; - is the standard input',
+                                'missing_parameter')
+    path = args.input if args.input_file is None else args.input_file
+    if path != '-':
+        try:
+            return read_json_file(path, 'INPUT', MAX_ADVISOR_INPUT_BYTES)
+        except TargetCurveError as error:
+            raise AdvisorInputError(str(error), error.code) from None
+    try:
+        data = sys.stdin.buffer.read(MAX_ADVISOR_INPUT_BYTES + 1)
+    except OSError as error:
+        raise AdvisorInputError(f'INPUT: {error.strerror or "cannot be read"}', 'file_unreadable') from None
+    if len(data) > MAX_ADVISOR_INPUT_BYTES:
+        raise AdvisorInputError(f'INPUT: larger than {MAX_ADVISOR_INPUT_BYTES} bytes', 'invalid_file')
+    try:
+        return json.loads(data)
+    except (ValueError, RecursionError):
+        raise AdvisorInputError('INPUT: not valid JSON', 'invalid_file') from None
+
+
+def _printable(text):
+    """The text on one line. A name from the input file must not control the terminal or stop the output."""
+    return ''.join(char if char.isprintable() else char.encode('unicode_escape').decode() for char in text)
+
+
+def _run_advisor(group, action, call, format_report, args, refusals=()):
+    """Read the input, print what ``call`` makes of it and return the exit status."""
+    try:
+        report = call(_read_advisor_input(args))
+    except (AdvisorInputError, *refusals) as error:
+        if args.json:
+            print(json.dumps({'ok': False, 'error': {'code': error.code, 'message': error.message}}, indent=2))
+        else:
+            print(f'garage-audio {group} {action}: {_printable(error.message)} [{error.code}]', file=sys.stderr)
+        return 1 if error.code in ADVISOR_RUNTIME_CODES else 2
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print('\n'.join(_printable(line) for line in format_report(action, report)))
+    return 0 if report.get('ok', True) else 1  # the analyses of imaging_advisor have no ok: they cannot fail
+
+
+def _advice_lines(report):
+    """The violations, warnings, recommendations and notes, where the report has them."""
+    yield from (f'Violation: {text}' for text in report.get('violations', ()))
+    yield from (f'Warning: {text}' for text in report.get('warnings', ()))
+    if report.get('recommendations'):
+        yield 'Recommended:'
+        yield from (f'  - {text}' for text in report['recommendations'])
+    yield from (f'Note: {text}' for text in report.get('notes', ()))
+
+
+def _format_imaging(action, report):
+    from .imaging_advisor import SAFETY_RULE
+    if action == 'reflections':
+        yield 'First reflections, by delay after and level against the direct sound; * is worth treating'
+        for item in report['reflections']:
+            level = 'absorbed' if item['fully_absorbed'] else f"{item['relative_level_db']:+.1f} dB"
+            null = '' if item['f_null_1_hz'] is None else f", first null {item['f_null_1_hz']:.0f} Hz"
+            yield (f"{'*' if item['prioritized'] else ' '} {item['speaker']} speaker, "
+                   f"{item['surface'].replace('_', ' ')}: {item['delay_ms']:.2f} ms, {level}{null}, "
+                   f"{item['haas_zone']}")
+        for item in report['prioritized']:
+            yield f"{item['rank']}. {item['speaker']} speaker, {item['surface'].replace('_', ' ')}:"
+            yield from (f'  - {text}' for text in item['recommendations'])
+    elif action == 'symmetry':
+        paths, centre = report['direct_paths_m'], report['phantom_center']
+        yield (f"Direct paths: left {paths['left']:.2f} m, right {paths['right']:.2f} m; "
+               f"stereo angle {report['stereo_angle_deg']:.0f} degrees")
+        yield f"Left minus right: arrival {report['itd_ms']:+.2f} ms, level {report['ild_db']:+.1f} dB"
+        yield f"Side wall reflections: {report['delta_t_sidewall_diff_ms']:+.2f} ms apart"
+        yield f"Phantom centre: {centre['shift_direction']}, shift {centre['severity']}"
+    else:
+        yield from (f"  {'pass' if check['ok'] else 'fail':<8} {name}" for name, check in report['checks'].items())
+    yield from _advice_lines(report)
+    yield 'Verdict: ' + (('PASS' if report['ok'] else 'FAIL') if action == 'audit' else report['verdict'])
+    yield SAFETY_RULE
+
+
+def run_imaging(args, host):
+    from . import imaging_advisor
+    action = args.imaging_command
+    call = {'reflections': imaging_advisor.analyze_early_reflections,
+            'symmetry': imaging_advisor.evaluate_stereo_symmetry, 'audit': imaging_advisor.audit_imaging_plan}[action]
+    return _run_advisor('imaging', action, call, _format_imaging, args, (imaging_advisor.ImagingAdvisorError,))
+
+
+def _format_summation(report):
+    names, best = report['channels'], report['recommended']
+    yield (f"Sum of {names['a']} and {names['b']} at {report['reference_hz']:g} Hz: "
+           f"{report['sum_at_crossover_db']:+.1f} dB, {report['null_depth_db']:.1f} dB below an in-phase sum, "
+           f"{report['phase_difference_deg']:+.0f} degrees apart")
+    if best['change_needed']:
+        yield (f"With the recommended change: {best['sum_at_crossover_db']:+.1f} dB, "
+               f"{best['null_depth_db']:.1f} dB below an in-phase sum")
+
+
+def _format_group_delay(report):
+    result = report['group_delay']
+    if result:
+        for name in ('peak', 'worst'):
+            row = result[name]
+            yield (f"{'Highest group delay' if name == 'peak' else 'Closest to or most above the threshold'}: "
+                   f"{row['group_delay_ms']:.2f} ms at {row['freq_hz']:g} Hz (threshold {row['threshold_ms']:.2f} ms)")
+        yield from (f"Audible from {item['from_hz']:g} to {item['to_hz']:g} Hz" for item in result['audible_ranges'])
+    yield from (f"Dip of {dip['depth_db']:.1f} dB at {dip['freq_hz']:g} Hz: {dip['classification']}, {dip['reason']}"
+                for dip in report['measured_dips'] or ())
+
+
+def _format_phase(action, report):
+    if 'errors' in report:
+        yield from (f'Error: {text}' for text in report['errors'])
+    elif action != 'audit':
+        yield from {'summation': _format_summation, 'group-delay': _format_group_delay}[action](report)
+    yield from _advice_lines(report)
+    yield 'Verdict: ' + (report['verdict'] if 'verdict' in report else 'PASS' if report['ok'] else 'FAIL')
+    yield PHASE_SAFETY_NOTE
+
+
+def run_phase(args, host):
+    from . import phase_advisor
+    action = args.phase_command
+    call = {'summation': phase_advisor.evaluate_polarity_and_summation,
+            'group-delay': phase_advisor.analyze_group_delay, 'audit': phase_advisor.audit_phase_plan}[action]
+    return _run_advisor('phase', action, call, _format_phase, args)
+
+
+def _profile_value(value):
+    if value is None:
+        return 'not stated'
+    if isinstance(value, bool):
+        return 'yes' if value else 'no'
+    if isinstance(value, float):
+        return f'{value:g}'
+    if isinstance(value, dict):
+        return ', '.join(f'{name} {item:g}' for name, item in value.items()) or 'none'
+    if isinstance(value, list):
+        bands = [f"{band['gain_db']:+g} dB at {band['freq_hz']:g} Hz (Q {band['q']:g})" for band in value]
+        return ', '.join(bands) or 'none'
+    return value
+
+
+def _format_profile_diff(action, report):
+    def change(field, before, after):
+        return f'{field}: {_profile_value(before)} -> {_profile_value(after)}'
+
+    if action == 'diff':
+        yield f"Changed fields: {len(report['changed_fields'])}"
+        yield from ('  ' + change(field, report['inputs']['before'][field], report['inputs']['after'][field])
+                    for field in report['changed_fields'])
+    elif action == 'plan':
+        for step in report['steps']:
+            yield f"{step['step']}. {step['action']}{'' if step['required'] else ' (not needed here)'}. {step['why']}"
+            yield from (f"   {item['order']}) {change(item['field'], item['before'], item['after'])}. "
+                        f"{item['instruction']}" for item in step['changes'])
+        if report['blocked']:
+            yield 'Blocked: there are no steps until every violation is fixed'
+    yield from (f"  {check['status']:<8} {check['name']}" for check in report['checks'])
+    yield from _advice_lines(report)
+    if action == 'audit':
+        yield f"Migration verdict from the inputs: {report['recomputed_migration_verdict'] or 'not known'}"
+        yield f"Status: {report['status'].upper()}"
+    else:
+        name = 'verdict' if action == 'plan' else 'status'
+        yield f"{name.capitalize()}: {report[name].upper()} ({report['migration_verdict']})"
+    yield report['safety_note']
+
+
+def run_profile_diff(args, host):
+    from . import profile_diff_advisor
+    action = args.profile_diff_command
+    call = {'diff': profile_diff_advisor.diff_audio_profiles, 'plan': profile_diff_advisor.plan_safe_migration,
+            'audit': profile_diff_advisor.audit_profile_diff}[action]
+    return _run_advisor('profile-diff', action, call, _format_profile_diff, args,
+                        (profile_diff_advisor.ProfileDiffAdvisorError,))
 
 
 class RefuseToken(argparse.Action):
@@ -1209,6 +1408,62 @@ def add_coverage(commands):
         action.set_defaults(run=run_coverage)
 
 
+def _add_advisor_actions(command, dest, run, names):
+    """The actions of an advisor that reads one JSON file."""
+    actions = command.add_subparsers(dest=dest, required=True, metavar='ACTION')
+    for name, text in names:
+        action = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False)
+        action.add_argument('input_file', metavar='INPUT', nargs='?', help='the JSON file, or - for standard input')
+        action.add_argument('--input', metavar='PATH', help='the same as INPUT')
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal')
+        action.set_defaults(run=run)
+
+
+def add_imaging(commands):
+    command = commands.add_parser(
+        'imaging', help='check early reflections and stereo symmetry at the seat', allow_abbrev=False,
+        description='Find the early reflections of two speakers in a rectangular room and what to treat, compare both '
+                    'channels at the seat, or audit such a report. Read-only: writes nothing, plays nothing, applies '
+                    'nothing, and never suggests a boost.',
+        epilog='The input is a JSON object with room, speakers and listener; for `audit` it is a report. Exit status: '
+               '0 for a computed report, whatever its verdict, 1 if the audit fails or a file cannot be read or is not '
+               'JSON, 2 on a usage error or a refused value.')
+    _add_advisor_actions(command, 'imaging_command', run_imaging, (
+        ('reflections', 'delay, level and comb filtering of the first reflections, and where to treat them'),
+        ('symmetry', 'compare arrival, level and side walls of the left and right speaker at the seat'),
+        ('audit', 'compute a report again from its inputs and check it')))
+
+
+def add_phase(commands):
+    command = commands.add_parser(
+        'phase', help='check polarity, crossover summation and group delay', allow_abbrev=False,
+        description='Estimate how two channels add up around a crossover, compare the group delay of a filter chain '
+                    'with what is audible, or audit such a plan. Read-only: writes nothing, plays nothing, applies '
+                    'nothing, and never suggests a boost.',
+        epilog='The input is a JSON object. Exit status: 0 for a computed report, whatever its verdict, 1 if the '
+               'report has ok false, which includes a refused value, or if a file cannot be read or is not JSON, 2 on '
+               'a usage error.')
+    _add_advisor_actions(command, 'phase_command', run_phase, (
+        ('summation', 'how two channels add up, and the best delay and polarity'),
+        ('group-delay', 'group delay of a filter chain, and the nature of measured dips'),
+        ('audit', 'compute a report or plan again from its inputs and check it')))
+
+
+def add_profile_diff(commands):
+    command = commands.add_parser(
+        'profile-diff', help='compare two audio profiles and plan a safe change', allow_abbrev=False,
+        description='Show what differs between two audio profiles and whether a protection is lost, make an ordered '
+                    'checklist for the change, or audit such a result. Read-only: writes nothing, plays nothing and '
+                    'applies nothing.',
+        epilog='The input is a JSON object with before and after; for `audit` it has inputs and result. Exit status: 0 '
+               'for the status pass or warn, 1 for the status fail, a blocked plan, or if a file cannot be read or is '
+               'not JSON, 2 on a usage error or a refused value.')
+    _add_advisor_actions(command, 'profile_diff_command', run_profile_diff, (
+        ('diff', 'what changes from before to after, and which protections get weaker'),
+        ('plan', 'an ordered checklist for the change with a way back, or why it is blocked'),
+        ('audit', 'compute a diff or plan again from its inputs and check it')))
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -1278,6 +1533,9 @@ def build_parser():
     add_treatment(commands)
     add_lint_dsp(commands)
     add_coverage(commands)
+    add_imaging(commands)
+    add_phase(commands)
+    add_profile_diff(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')

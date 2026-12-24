@@ -786,6 +786,148 @@ Errors: `invalid_arguments` (schema, which includes the numbers above that are a
 object), `invalid_request` (a refused value inside one, except in `plan`), `safety_violation` (a result marked as
 applied; none is returned).
 
+### Stereo imaging operations
+
+Three agent harness operations find the early reflections of two speakers in a rectangular room, compare both channels
+at the seat, and check such a report. They compute only: nothing is stored, applied or played, and they always return
+`applied: false` and `live_sound_changed: false`. They need an operator session; MCP uses `garage_operation`.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `imaging.early_reflections` | `room`, `speakers`, `listener` | `workbench_height_m` (0.05 to 12), `absorption`, `speed_of_sound_mps` (300 to 400, default 343) | `{applied,live_sound_changed,schema_version,report_type,inputs,speed_of_sound_mps,absorption_used,reflections,prioritized,verdict,summary,warnings,notes,safety_rule}` |
+| `imaging.stereo_symmetry` | `room`, `speakers`, `listener` | `absorption`, `speed_of_sound_mps` | `{applied,live_sound_changed,schema_version,report_type,inputs,speed_of_sound_mps,direct_paths_m,delta_d_lr_m,itd_ms,ild_db,earlier_speaker,louder_speaker,stereo_angle_deg,ideal_angle_deg,angle_ok,sidewall_delays_ms,delta_t_sidewall_diff_ms,sidewall_levels_db,sidewall_level_diff_db,phantom_center,recommended_delay_ms,recommended_trim_db,seat_offset_cm,verdict,warnings,recommendations,safety_rule}` |
+| `imaging.audit_plan` | `plan` | | `{applied,live_sound_changed,schema_version,ok,safe,checks,violations,warnings}` |
+
+The argument schemas are flat: `room`, `speakers`, `listener`, `absorption` and `plan` are `{"type": "object"}`. What is
+inside is checked by the operation, which refuses unknown fields, booleans as numbers and numbers that are not finite:
+
+| Object | Required | Optional |
+|---|---|---|
+| `room` | `length_m`, `width_m` (1.5 to 30), `height_m` (1.8 to 12) | |
+| `speakers` | `left`, `right`, each with `x_m`, `y_m`, `z_m` | |
+| `listener` | `x_m`, `y_m`, `z_m` | |
+| `absorption` | | `left_wall`, `right_wall`, `front_wall`, `back_wall`, `floor`, `ceiling`, `workbench` (each 0 to 1) |
+
+- Positions are metres: x along the width from the left wall, y along the length from the front wall behind the
+  speakers, z up. They are at least 0.05 m from every surface, and speakers and seat are more than 0.3 m apart. The left
+  speaker has the smaller x and the listener the largest y. `workbench_height_m` must also be 0.05 m below the ceiling.
+- An entry of `reflections` is the first reflection of one speaker at one surface: `delay_ms` after the direct sound,
+  `relative_level_db` (null if fully absorbed), `mirror_point`, `f_null_1_hz`, `haas_zone` and more. `prioritized` lists
+  those within 20 ms and at -15 dB or more, the loudest first, each with `recommendations` for treatment.
+- `itd_ms` is positive if the right speaker arrives first, `ild_db` if the left one is louder, and `seat_offset_cm`
+  towards the right wall; it is null if no seat at this distance is equally far from both speakers.
+- `recommended_delay_ms` (0 or more) and `recommended_trim_db` (0 or less), by speaker, replace moving the seat. Do not
+  combine the two. A comb filter null is never boosted.
+- These two reports have no `ok`: they describe and cannot fail. `verdict` is `comb_filtering_risk`,
+  `early_reflections_present` or `well_controlled` for the reflections, and `symmetric`, `slightly_asymmetric` or
+  `asymmetric` for the symmetry.
+- `imaging.audit_plan` takes a report of the other two, or an object that holds it as `report`, `analysis`, `evaluation`,
+  `early_reflections` or `stereo_symmetry`, and calculates it again from its `inputs`. `checks` maps each check to
+  `{ok,message}`. Whatever is missing, malformed, unsafe or different is a violation with `ok: false`, not an error.
+
+Errors: `invalid_arguments` (schema, which includes the ranges of the two numbers), `invalid_request` (a refused value
+inside an object, or a workbench too high for the room; never for what is in `plan`), `safety_violation` (a result that
+is marked as applied or suggests a boost or a negative delay; none is returned).
+
+### Phase and polarity operations
+
+Three agent harness operations estimate how two channels add up around a crossover, compare the group delay of a filter
+chain with what is audible, and check such a plan. They compute only: nothing is stored, applied or played, and they
+always return `applied: false` and `live_sound_changed: false`. They need an operator session; MCP uses
+`garage_operation`.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `phase.polarity_summation` | `pair` (`stereo`, `sub_main` or `biamp`) | `crossover_topology` (`LR2`, `LR4`, `BW2`, `BW4` or `none`), `crossover_hz` (20 to 20000), `delay_ms` (0 to 200, default 0), `polarity_a` and `polarity_b` (`normal`, the default, or `inverted`), `level_a_db` and `level_b_db` (-60 to 0, default 0), `tweeter_hpf_hz` (800 to 20000), `measured_phase_difference` | `{applied,live_sound_changed,schema_version,kind,ok,verdict,inputs,channels,reference_hz,sum_at_crossover_db,null_depth_db,summed_ripple_db,max_sum_db,min_sum_db,phase_difference_deg,polarity_inversion_present,out_of_phase_at_crossover,recommended,curve,warnings,recommendations}` |
+| `phase.group_delay` | | `sections`, `measured` (at least one of the two), `freq_min_hz` and `freq_max_hz` (1 to 100000, default 20 and 20000), `points` (8 to 512, default 121) | `{applied,live_sound_changed,schema_version,kind,ok,verdict,inputs,group_delay,measured_dips,max_eq_gain_db,warnings,recommendations}` |
+| `phase.audit_plan` | `plan` | | `{applied,live_sound_changed,ok,safe,violations,warnings}` |
+
+The argument schemas are flat: `plan` is `{"type": "object"}`, and `measured_phase_difference`, `sections` and `measured`
+are `{"type": "array", "items": {"type": "object"}}`. How many there are and what is inside is checked by the operation,
+which refuses unknown fields, booleans as numbers and numbers that are not finite:
+
+| Entry of | Fields |
+|---|---|
+| `measured_phase_difference` (1 to 512) | `freq_hz`, `phase_deg`: phase of b minus phase of a |
+| `sections` (up to 32), `highpass` or `lowpass` | `type`, `topology` (`LR2`, `LR4`, `BW2` or `BW4`), `freq_hz` |
+| `sections`, `sealed` | `type`, `fc_hz` (5 to 500), `qtc` (0.1 to 5) |
+| `sections`, `ported` | `type`, `fb_hz` (5 to 500), and optionally `ql` (1 to 1000) |
+| `sections`, `allpass` | `type`, `order` (1 or 2), `freq_hz`, and only for order 2 `q` (0.1 to 20) |
+| `measured` (8 to 512) | `freq_hz`, `magnitude_db`, and the same one of `phase_deg` and `excess_phase_deg` in every entry |
+
+- Channel a is the left speaker, the sub or the woofer, and gets the low-pass; b is the right speaker, the main or the
+  tweeter, and gets the high-pass. `delay_ms` is how much later b arrives. Measured frequencies must ascend.
+- `sub_main` and `biamp` need `crossover_topology`, and `crossover_hz` unless that is `none`. `tweeter_hpf_hz` is only for
+  `biamp`; without it `crossover_hz` is the corner of the tweeter high-pass and must be 800 Hz or more.
+- `null_depth_db` is how far the sum is below an in-phase sum at `reference_hz`. `verdict` is `aligned`, `partial_loss`
+  (more than 1 dB) or `cancellation` (more than 6 dB).
+- `recommended` has the best delay and polarity: `change_needed`, `delay_channel` and `flip_channel` (`a`, `b` or null),
+  `delay_adjust_ms` (0 to 20), `polarity_a`, `polarity_b`, the expected sums, and `max_eq_gain_db`, which is always 0.
+- `group_delay` is null without `sections`, and `measured_dips` is null without `measured`. The threshold is one cycle in
+  the bass and 1.6 ms from 625 Hz up. `verdict` is `below_threshold`, `bass_overhang`, `transient_smear`,
+  `bass_overhang_and_transient_smear` or `not_evaluated`. A dip is `minimum_phase`, `non_minimum_phase` or
+  `inconclusive`; none of them justifies a boost.
+- Both reports have `ok: true` whatever the `verdict`. Input that cannot be evaluated is refused, not returned.
+- `phase.audit_plan` takes a complete report, an object with `inputs` and any report fields as claims, or an object with
+  `summation`, `group_delay` or both, and optionally `eq` (`{freq_hz,gain_db,q}`, cuts only). It calculates everything
+  again. A wrong claim, a boost, a negative delay, a biamp without a tweeter high-pass or a cancellation of more than 6 dB
+  is a violation with `ok: false`, not an error. A cancellation is judged with the `recommended` change if the plan
+  states one.
+
+Errors: `invalid_arguments` (schema, which includes the numbers and choices that are arguments), `invalid_request` (input
+that the calculation refuses, such as a missing crossover frequency or a bad section; never for what is in `plan`),
+`safety_violation` (a result that is marked as applied or suggests a boost or a delay out of range; none is returned).
+
+### Profile diff operations
+
+Three agent harness operations show what differs between two audio profiles and whether a protection is lost, make a
+checklist for the change, and check such a result. They compute only: nothing is stored, applied or played, and they
+always return `applied: false` and `live_sound_changed: false`. They need an operator session; MCP uses
+`garage_operation`. The profiles are taken as stated; no stored or active profile is read.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `profile_diff.diff` | `before`, `after` | `max_safe_ceiling_dbfs` (-120 to 0), `notes` (up to 500 characters) | `{applied,live_sound_changed,schema_version,kind,ok,status,migration_verdict,requires_rollback_snapshot,changed_fields,deltas,blocking_regressions,inputs,checks,recommendations,warnings,violations,safety_note}` |
+| `profile_diff.migration_plan` | `before`, `after` | `max_safe_ceiling_dbfs`, `notes` | `{applied,live_sound_changed,schema_version,kind,ok,status,verdict,blocked,migration_verdict,requires_rollback_snapshot,changed_fields,blocking_regressions,steps,inputs,checks,recommendations,warnings,violations,safety_note}` |
+| `profile_diff.audit` | `inputs`, `result` | | `{applied,live_sound_changed,schema_version,kind,ok,status,audited_kind,recomputed_status,recomputed_migration_verdict,checks,recommendations,warnings,violations,safety_note}` |
+
+The argument schemas are flat: `before`, `after`, `inputs` and `result` are `{"type": "object"}`. What is inside is
+checked by the operation, which refuses unknown fields, booleans as numbers and numbers that are not finite. Every field
+of a profile is optional, null means not stated, and `after` must state at least one:
+
+| Field of a profile | Value |
+|---|---|
+| `name`, `driver_notes`, `room_notes` | text of up to 64, 500 and 500 characters; never changes a check |
+| `topology` | `2.0`, `2.1` or `biamp` |
+| `limiter_ceiling_dbfs`, `measurement_ceiling_dbfs` | dBFS |
+| `tweeter_highpass_hz`, `tweeter_highpass_slope_db_per_oct`, `subsonic_highpass_hz` | Hz and dB per octave; 0 or less is off |
+| `sub_ported`, `port_tuning_hz` | true or false; 5 to 200 Hz |
+| `peq_bands` | up to 32 of `{freq_hz,gain_db,q}` |
+| `delays_ms` | milliseconds by channel name, up to 16 channels |
+| `playback_cap_minutes` | minutes |
+| `target_curve_tilt_db_per_oct` | -24 to 24 |
+
+- A dangerous but well-formed value is reported, not refused. These fail: a tweeter high-pass that is missing where one
+  is needed, below 800 Hz or more than 1/3 octave lower; its slope off or lowered to less than 12 dB per octave; a ported
+  sub without a subsonic high-pass of at least 0.65 times the port tuning; an EQ band above 0 dB; a limiter ceiling above
+  0 dBFS or `max_safe_ceiling_dbfs`, or no longer stated; a playback cap that is not above 0 and up to 240 minutes; a
+  measurement ceiling above -12 dBFS; a negative delay.
+- `status` is `pass`, `warn` or `fail`, and `ok` is false only for `fail`. `migration_verdict` is `safe_upgrade`,
+  `review_changes` or `safety_regression_blocked` accordingly. `blocking_regressions` has `{check,message,fix}`.
+- `deltas` has `{before,after,delta,change}` for each field, and for each channel of `delays_ms`; `change` is `added`,
+  `removed`, `modified` or `unchanged`. `deltas.peq_bands` pairs the bands and compares both EQ curves.
+- `steps` of a plan are `{step,id,action,required,why,changes}`: `snapshot`, `mute`, `apply`, `validate`, `measure`,
+  `listen` and `keep_rollback`. They are for a person; no operation carries them out. If a check fails, `verdict` is
+  `fail`, `blocked` is true and `steps` is empty; otherwise `verdict` is `pass` or `review`.
+- `profile_diff.audit` takes the arguments of one of the other two as `inputs` and what it returned as `result`, and works
+  it out again. Any difference fails, and so does text that tells to weaken a protection or to play louder.
+- **`ok` of `profile_diff.audit` says that the result is genuine, not that the migration is safe.** An honest result that
+  blocks the migration has `ok: true` with warnings; read `recomputed_status` and `recomputed_migration_verdict`, which
+  are null if they could not be worked out.
+
+Errors: `invalid_arguments` (schema), `invalid_request` (a refused value inside a profile; never for what is in `inputs`
+or `result`), `safety_violation` (a result that is marked as applied, or a plan with an EQ boost; none is returned).
+
 ## Executable file/null measurement jobs (next journey)
 
 Implemented additive manifest revision2: disposable pinned CamillaDSP4.1.3 FILE route,

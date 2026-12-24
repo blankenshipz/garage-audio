@@ -19,8 +19,9 @@ from pathlib import Path
 
 from . import acoustic_history, agent_guard, agent_runtime, amp_matching, audit_report, coverage_advisor
 from . import crossover_advisor, dsp_linter, fleet_profiles
-from . import gain_staging, listening_scenes, loudness_planner, measurement_qa, multisub_optimizer, playback_schedules
-from . import private_records, profile_bundles, room_acoustics, room_decay, source_routing, target_curves
+from . import gain_staging, imaging_advisor, listening_scenes, loudness_planner, measurement_qa, multisub_optimizer
+from . import phase_advisor, playback_schedules, private_records, profile_bundles, profile_diff_advisor
+from . import room_acoustics, room_decay, source_routing, target_curves
 from . import treatment_planner, zone_sync
 from .agent_runtime import MAX_TIMEOUT, MAX_TURNS, PROVIDERS, AgentFailure, Cancelled
 from .capability_registry import CapabilityError
@@ -149,6 +150,16 @@ SCHEMAS = {
     'coverage.coverage_map': (['room', 'speakers'], [name for name in coverage_advisor.MAP_FIELDS
                                                      if name not in ('room', 'speakers')]),
     'coverage.audit_plan': (['plan'], []),
+    'imaging.early_reflections': (['room', 'speakers', 'listener'], ['workbench_height_m', 'absorption',
+                                                                     'speed_of_sound_mps']),
+    'imaging.stereo_symmetry': (['room', 'speakers', 'listener'], ['absorption', 'speed_of_sound_mps']),
+    'imaging.audit_plan': (['plan'], []),
+    'phase.polarity_summation': (['pair'], [name for name in phase_advisor.SUM_FIELDS if name != 'pair']),
+    'phase.group_delay': ([], list(phase_advisor.DELAY_FIELDS)),
+    'phase.audit_plan': (['plan'], []),
+    **dict.fromkeys(('profile_diff.diff', 'profile_diff.migration_plan'),
+                    (['before', 'after'], ['max_safe_ceiling_dbfs', 'notes'])),
+    'profile_diff.audit': (['inputs', 'result'], []),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
@@ -568,6 +579,35 @@ _GROUP_TYPES = {
         **dict.fromkeys(('grid_x', 'grid_y'), _bounded('integer', coverage_advisor.GRID_CELLS)),
         'listener_height_m': _bounded('number', coverage_advisor.EAR_HEIGHT_M),
         'plan': {'type': 'object'},  # coverage_advisor.audit_coverage_plan reports what is wrong with it
+    },
+    'imaging': {
+        # imaging_advisor checks every field in the objects.
+        **dict.fromkeys(('room', 'speakers', 'listener', 'absorption'), {'type': 'object'}),
+        # The height of the room given is the real limit.
+        'workbench_height_m': _bounded('number', (imaging_advisor.MIN_BOUNDARY_M, imaging_advisor.HEIGHT_M[1])),
+        'speed_of_sound_mps': _bounded('number', room_acoustics.SPEED_MPS),
+        'plan': {'type': 'object'},  # imaging_advisor.audit_imaging_plan reports what is wrong with it
+    },
+    'phase': {
+        'pair': {'type': 'string', 'enum': list(phase_advisor.PAIRS)},
+        'crossover_topology': {'type': 'string', 'enum': list(phase_advisor.TOPOLOGIES)},
+        'crossover_hz': _bounded('number', phase_advisor.CROSSOVER_LIMITS),
+        'delay_ms': _bounded('number', phase_advisor.DELAY_LIMITS),
+        **dict.fromkeys(('polarity_a', 'polarity_b'), {'type': 'string', 'enum': list(phase_advisor.POLARITIES)}),
+        **dict.fromkeys(('level_a_db', 'level_b_db'), _bounded('number', phase_advisor.LEVEL_LIMITS)),
+        'tweeter_hpf_hz': _bounded('number', (phase_advisor.TWEETER_HPF_FLOOR_HZ, phase_advisor.CROSSOVER_LIMITS[1])),
+        **dict.fromkeys(('freq_min_hz', 'freq_max_hz'), _bounded('number', phase_advisor.FREQ_LIMITS)),
+        'points': _bounded('integer', phase_advisor.POINT_LIMITS),
+        # phase_advisor checks how many there are and every field in them.
+        **dict.fromkeys(('measured_phase_difference', 'sections', 'measured'),
+                        {'type': 'array', 'items': {'type': 'object'}}),
+        'plan': {'type': 'object'},  # phase_advisor.audit_phase_plan reports what is wrong with it
+    },
+    'profile_diff': {
+        # profile_diff_advisor checks both profiles, and its audit reports what is wrong with inputs and result.
+        **dict.fromkeys(('before', 'after', 'inputs', 'result'), {'type': 'object'}),
+        'max_safe_ceiling_dbfs': _bounded('number', profile_diff_advisor.SAFE_CEILING_DBFS),
+        'notes': _string(profile_diff_advisor.MAX_NOTES),
     },
 }
 
@@ -1529,6 +1569,56 @@ class Store:
         return _verified(report, report.get('live_sound_changed') is False, [report.get('max_recommended_gain_db', 0)],
                          delays, coverage_advisor.DELAY_MS[1])
 
+    @staticmethod
+    def _imaging(operation, args):
+        """Early reflections and stereo symmetry at the seat. Nothing is stored, played or applied.
+        A plan that the audit cannot confirm is a result with ok false, not a refusal."""
+        try:
+            if operation == 'imaging.audit_plan':
+                report = imaging_advisor.audit_imaging_plan(args['plan'])
+            else:
+                report = {'imaging.early_reflections': imaging_advisor.analyze_early_reflections,
+                          'imaging.stereo_symmetry': imaging_advisor.evaluate_stereo_symmetry}[operation](args)
+        except imaging_advisor.ImagingAdvisorError as error:
+            raise _refusal(error) from None
+        # The size of the room is the only limit of a delay.
+        return _verified(report, report.get('live_sound_changed') is False,
+                         report.get('recommended_trim_db', {}).values(),
+                         report.get('recommended_delay_ms', {}).values(), float('inf'))
+
+    @staticmethod
+    def _phase(operation, args):
+        """Polarity, summation and group delay. Nothing is stored, played or applied.
+        Bad input is refused; a plan that the audit cannot confirm is a result with ok false."""
+        if operation == 'phase.audit_plan':
+            report = phase_advisor.audit_phase_plan(args['plan'])
+        else:
+            report = {'phase.polarity_summation': phase_advisor.evaluate_polarity_and_summation,
+                      'phase.group_delay': phase_advisor.analyze_group_delay}[operation](args)
+            if report.get('ok') is not True:
+                raise AgentFailure('invalid_request',
+                                   '; '.join(report.get('errors') or ['The input was not evaluated']))
+        advice = report.get('recommended', {})
+        return _verified(report, report.get('live_sound_changed') is False,
+                         [part.get('max_eq_gain_db', 0) for part in (report, advice)],
+                         [advice.get('delay_adjust_ms', 0)], phase_advisor.MAX_ADJUST_MS)
+
+    @staticmethod
+    def _profile_diff(operation, args):
+        """What differs between two profiles and how to change over. Nothing is stored, played or applied.
+        A lost protection is a result with the status fail, not a refusal."""
+        call = {'profile_diff.diff': profile_diff_advisor.diff_audio_profiles,
+                'profile_diff.migration_plan': profile_diff_advisor.plan_safe_migration,
+                'profile_diff.audit': profile_diff_advisor.audit_profile_diff}[operation]
+        try:
+            report = call(args)
+        except profile_diff_advisor.ProfileDiffAdvisorError as error:
+            raise _refusal(error) from None
+        # Only the steps are advice: a diff also shows the boosts of the profiles it was given.
+        bands = [band['gain_db'] for step in report.get('steps', ()) for change in step['changes']
+                 if change['field'] == 'peq_bands' for band in change['after'] or ()]
+        return _verified(report, report.get('live_sound_changed') is False, bands)
+
     def _schedule(self, operation, args, application):
         """Quiet hours and the stored sleep timer. A change is saved at once; no sound and no volume is changed."""
         # The same file as the schedule tools of the dashboard, which do not take the application lock: share the
@@ -1692,6 +1782,12 @@ class Store:
             return self._dsp_lint(operation, args)
         if operation.startswith('coverage.'):
             return self._coverage(operation, args)
+        if operation.startswith('imaging.'):
+            return self._imaging(operation, args)
+        if operation.startswith('phase.'):
+            return self._phase(operation, args)
+        if operation.startswith('profile_diff.'):
+            return self._profile_diff(operation, args)
         if operation.startswith(('schedule.', 'sleep_timer.')):
             return self._schedule(operation, args, application)
         if operation.startswith('bundle.'):

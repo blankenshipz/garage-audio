@@ -4,14 +4,24 @@ Standard library only. No device, sound, file output or network.
 """
 import ast
 import cmath
+import contextlib
 import copy
+import io
 import json
 import math
 from pathlib import Path
 import re
+import socket
+import subprocess
+import sys
+import tempfile
+import types
 import unittest
+from unittest import mock
 
-from garage_audio import crossover_advisor, phase_advisor as pa
+from garage_audio import cli, crossover_advisor, phase_advisor as pa
+from garage_audio.agent_harness import OPERATION_SCHEMAS, SCHEMAS, AgentFailure, Store
+from garage_audio.ops_mcp.schema import check_schema
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE, DOC = ROOT / 'garage_audio/phase_advisor.py', ROOT / 'docs/phase-advisor.md'
@@ -668,6 +678,352 @@ class Documentation(unittest.TestCase):
     def test_the_synthetic_runner_has_this_suite_once(self):
         lines = (ROOT / 'scripts/run-synthetic-tests').read_text().splitlines()
         self.assertEqual(lines.count("    'phase_advisor.py',"), 1)
+
+
+# ---- command line --------------------------------------------------------------------------------
+class Command(unittest.TestCase):
+    SUM = {'pair': 'sub_main', 'crossover_topology': 'LR4', 'crossover_hz': 80}
+    CHAIN = {'sections': [section('highpass', 'LR4'), {'type': 'sealed', 'fc_hz': 45, 'qtc': 0.7}], 'points': 30}
+    CALLS = {'summation': (pa.evaluate_polarity_and_summation, {**SUM, 'delay_ms': 3.3, 'polarity_b': 'inverted'}),
+             'group-delay': (pa.analyze_group_delay, {**CHAIN, 'measured': measurement(comb(1))}),
+             'audit': (pa.audit_phase_plan, {'summation': {'inputs': SUM}, 'group_delay': {'inputs': CHAIN}})}
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name).resolve()
+
+    def file(self, value):
+        path = self.directory / f'input-{len(list(self.directory.iterdir()))}.json'
+        path.write_text(value if isinstance(value, str) else json.dumps(value), encoding='utf-8')
+        return path
+
+    def run_one(self, *argv, status=0, stdin=b''):
+        """(stdout, stderr), run in this process because that is much faster. No file is written or changed."""
+        before = sorted((path, path.read_bytes()) for path in self.directory.iterdir())
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['garage-audio', 'phase', *map(str, argv)]), \
+                mock.patch.object(sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(stdin))), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = cli.main()
+            except SystemExit as stop:
+                code = stop.code
+        self.assertEqual(code, status, (argv, out.getvalue() + err.getvalue()))
+        self.assertEqual(sorted((path, path.read_bytes()) for path in self.directory.iterdir()), before)
+        return out.getvalue(), err.getvalue()
+
+    def json_one(self, *argv, **options):
+        return json.loads(self.run_one(*argv, '--json', **options)[0])
+
+    def test_as_a_process_that_writes_nothing(self):
+        work = self.directory / 'work'
+        work.mkdir()
+        action, (_, value) = next(iter(self.CALLS.items()))
+        for argv, expected in (((action, '-'), 0), (('audit', self.file({})), 1), ((action,), 2)):
+            done = subprocess.run(
+                [sys.executable, '-c', 'import sys; from garage_audio import cli; sys.exit(cli.main())', 'phase',
+                 *map(str, argv), '--json'], cwd=work, input=json.dumps(value), capture_output=True, text=True,
+                timeout=60, check=False,
+                env={'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': str(ROOT), 'HOME': str(work)})
+            self.assertEqual((done.returncode, done.stderr), (expected, ''), argv)
+            self.assertIs(json.loads(done.stdout).get('ok', True), expected == 0)
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_json_is_the_report_of_the_module(self):
+        for action, (function, value) in self.CALLS.items():
+            expected, path, data = json.loads(json.dumps(function(value))), self.file(value), json.dumps(value).encode()
+            for argv, stdin in (((path,), b''), (('--input', path), b''), (('-',), data), (('--input', '-'), data)):
+                with self.subTest(action=action, argv=argv):
+                    self.assertEqual(self.json_one(action, *argv, stdin=stdin), expected)
+
+    def test_help(self):
+        for argv in ((), *((action,) for action in self.CALLS)):
+            out, err = self.run_one(*argv, '--help')
+            self.assertEqual(err, '')
+            self.assertIn(' '.join(('usage: garage-audio phase', *argv)), out)
+        self.assertIn('writes nothing, plays nothing', ' '.join(self.run_one('--help')[0].split()))
+
+    def test_unreadable_files_are_status_1(self):
+        broken = [(self.directory / 'gone.json', 'file_unreadable'), (self.directory, 'file_unreadable'),
+                  (self.file('not JSON'), 'invalid_file'), (self.file('[' * 100_000), 'invalid_file'),
+                  (self.file(' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)), 'invalid_file')]
+        for action in self.CALLS:
+            for path, code in broken:
+                with self.subTest(action=action, path=path.name):
+                    self.assertEqual(self.json_one(action, path, status=1)['error']['code'], code)
+            for data in (b'\xff{', b'', b' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)):
+                self.assertEqual(self.json_one(action, '-', stdin=data, status=1)['error']['code'], 'invalid_file')
+            out, err = self.run_one(action, self.directory / 'gone.json', status=1)
+            self.assertEqual(out, '')
+            self.assertIn('[file_unreadable]', err)
+
+    def test_usage_errors_are_status_2(self):
+        for action, (_, value) in self.CALLS.items():
+            path = self.file(value)
+            for argv in ((), (path, '--input', path)):
+                self.assertEqual(self.json_one(action, *argv, status=2)['error']['code'], 'missing_parameter')
+                out, err = self.run_one(action, *argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('[missing_parameter]', err)
+            for argv in ((action, path, path), (action, path, '--in', 'x'), (action, path, '--apply')):
+                out, err = self.run_one(*argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('usage:', err)
+        for argv in ((), ('apply',)):
+            out, err = self.run_one(*argv, status=2)
+            self.assertEqual(out, '')
+            self.assertIn('usage:', err)
+
+    def test_exit_status(self):
+        # A computed report is status 0 whatever its verdict.
+        rumble = {'sections': [{'type': 'ported', 'fb_hz': 30}, section('highpass', 'BW4', 25)]}
+        for action, value, verdict in (('summation', self.SUM, 'aligned'),
+                                       ('summation', {**self.SUM, 'polarity_b': 'inverted'}, 'cancellation'),
+                                       ('group-delay', self.CHAIN, 'below_threshold'),
+                                       ('group-delay', rumble, 'bass_overhang')):
+            report = self.json_one(action, self.file(value))
+            self.assertEqual((report['ok'], report['verdict']), (True, verdict))
+            # What is printed can be audited, and does not pass once it is changed.
+            printed = self.run_one(action, self.file(value), '--json')[0]
+            self.assertIs(self.json_one('audit', '-', stdin=printed.encode())['ok'], True)
+            for change in ({'applied': True}, {'verdict': 'fine'}, {'live_sound_changed': True}):
+                self.assertIs(self.json_one('audit', self.file({**report, **change}), status=1)['ok'], False)
+        lost = {'summation': {'inputs': {**self.SUM, 'polarity_b': 'inverted'}}}
+        for value in ([], {}, None, 'x', 1, lost, {'summation': {'inputs': self.SUM}, 'eq': [
+                {'freq_hz': 80, 'gain_db': 6, 'q': 1}]}):
+            self.assertIs(self.json_one('audit', self.file(value), status=1)['ok'], False)
+
+    def test_refused_values_are_a_report_with_status_1(self):
+        for action, function, values in (
+                ('summation', pa.evaluate_polarity_and_summation, (
+                    [], {}, None, {'pair': 'sub_main'}, {**self.SUM, 'delay_ms': -1}, {**self.SUM, 'level_a_db': 1},
+                    {**self.SUM, 'crossover_hz': True}, {**self.SUM, 'gain_db': 1})),
+                ('group-delay', pa.analyze_group_delay, ([], {}, None, {'sections': []}, {'sections': [{}]},
+                                                         {**self.CHAIN, 'points': 7}))):
+            for value in values:
+                report = self.json_one(action, self.file(value), status=1)
+                self.assertEqual(report, function(value))
+                self.assertIs(report['ok'], False)
+                self.assertTrue(report['errors'])
+            out, err = self.run_one(action, self.file({}), status=1)
+            self.assertEqual(err, '')
+            for part in ('Error: ', 'Verdict: FAIL', cli.PHASE_SAFETY_NOTE):
+                self.assertIn(part, out)
+
+    def test_text(self):
+        flipped = {**self.SUM, 'polarity_b': 'inverted'}
+        for action, value, status, parts in (
+                ('summation', self.SUM, 0, ('Sum of sub and main at 80 Hz', 'Verdict: aligned')),
+                ('summation', flipped, 0, ('With the recommended change', 'Set the main polarity to normal',
+                                           'Verdict: cancellation')),
+                ('group-delay', self.CHAIN, 0, ('Highest group delay', 'Verdict: below_threshold')),
+                ('group-delay', {'measured': measurement(comb(1))}, 0, ('Dip of', 'non_minimum_phase',
+                                                                      'Verdict: not_evaluated')),
+                ('audit', {'summation': {'inputs': self.SUM}}, 0, ('Verdict: PASS',)),
+                ('audit', {'summation': {'inputs': flipped}}, 1, ('Violation:', 'cancellation', 'Verdict: FAIL'))):
+            out, err = self.run_one(action, self.file(value), status=status)
+            self.assertEqual(err, '')
+            for part in (*parts, cli.PHASE_SAFETY_NOTE):
+                self.assertIn(part, out)
+
+    def test_text_from_the_file_does_not_control_the_terminal(self):
+        out, _ = self.run_one('audit', self.file({'\x1b[2J\nVerdict: PASS': 1}), status=1)
+        self.assertNotIn('\x1b', out)
+        self.assertNotIn('\nVerdict: PASS', out)
+
+
+# ---- agent harness -------------------------------------------------------------------------------
+REQUIRED = {'phase.polarity_summation': {'pair'}, 'phase.group_delay': set(), 'phase.audit_plan': {'plan'}}
+OPTIONAL = {'phase.polarity_summation': {
+                'crossover_topology', 'crossover_hz', 'delay_ms', 'polarity_a', 'polarity_b', 'level_a_db', 'level_b_db',
+                'tweeter_hpf_hz', 'measured_phase_difference'},
+            'phase.group_delay': {'sections', 'freq_min_hz', 'freq_max_hz', 'points', 'measured'},
+            'phase.audit_plan': set()}
+LIMITS = {'crossover_hz': (20, 20000), 'delay_ms': (0, 200), 'level_a_db': (-60, 0), 'level_b_db': (-60, 0),
+          'tweeter_hpf_hz': (800, 20000), 'freq_min_hz': (1, 100000), 'freq_max_hz': (1, 100000), 'points': (8, 512)}
+CHOICES = {'pair': ('stereo', 'sub_main', 'biamp'), 'crossover_topology': ('LR2', 'LR4', 'BW2', 'BW4', 'none'),
+           'polarity_a': ('normal', 'inverted'), 'polarity_b': ('normal', 'inverted')}
+ARRAYS = ('measured_phase_difference', 'sections', 'measured')
+
+
+class Harness(unittest.TestCase):
+    SUM, CHAIN = Command.SUM, Command.CHAIN
+    ARGUMENTS = {'phase.polarity_summation': SUM, 'phase.group_delay': CHAIN,
+                 'phase.audit_plan': {'plan': {'summation': {'inputs': SUM}}}}
+    FUNCTIONS = {'phase.polarity_summation': pa.evaluate_polarity_and_summation,
+                 'phase.group_delay': pa.analyze_group_delay, 'phase.audit_plan': pa.audit_phase_plan}
+    CASES = [('phase.polarity_summation', pa.evaluate_polarity_and_summation, {'pair': 'stereo', 'delay_ms': 0.5}),
+             ('phase.polarity_summation', pa.evaluate_polarity_and_summation, {
+                 **SUM, 'crossover_topology': 'LR2', 'level_b_db': -3, 'measured_phase_difference': [
+                     {'freq_hz': 60, 'phase_deg': 70}, {'freq_hz': 100, 'phase_deg': 110}]}),
+             ('phase.polarity_summation', pa.evaluate_polarity_and_summation, {
+                 'pair': 'biamp', 'crossover_topology': 'BW4', 'crossover_hz': 2000, 'tweeter_hpf_hz': 2500}),
+             ('phase.group_delay', pa.analyze_group_delay, {**CHAIN, 'freq_min_hz': 30, 'freq_max_hz': 300}),
+             ('phase.group_delay', pa.analyze_group_delay, {'measured': measurement(comb(0.5))}),
+             ('phase.audit_plan', pa.audit_phase_plan, {'plan': summed('LR2')}),
+             ('phase.audit_plan', pa.audit_phase_plan, {'plan': {}})]
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / 'state'
+        self.root.mkdir(mode=0o700)
+        self.store = Store(self.root)
+        self.addCleanup(self.store.close)
+        network = mock.patch.object(socket.socket, 'connect', side_effect=AssertionError('Network forbidden'))
+        network.start()
+        self.addCleanup(network.stop)
+        self.stored = self.files()
+
+    def files(self):
+        return sorted((str(path.relative_to(self.root)), path.read_bytes() if path.is_file() else None)
+                      for path in self.root.rglob('*'))
+
+    def run_op(self, operation, **args):
+        """The result, without an application; nothing is stored, and the arguments stay as they are."""
+        before = repr(args)
+        result = self.store.execute(operation, args, None)
+        self.assertIs(result['applied'], False)
+        self.assertIs(result['live_sound_changed'], False)
+        self.assertEqual(repr(args), before)
+        self.assertEqual(self.files(), self.stored)
+        return result
+
+    def invalid(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(ValueError) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(str(caught.exception), 'Invalid agent operation arguments')
+
+    def failure(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(caught.exception.code, 'invalid_request')
+        self.assertEqual(self.files(), self.stored)
+
+    def unsafe(self, operation, function, report):
+        """A result of the module that is not safe is never returned."""
+        with self.subTest(operation=operation), mock.patch.object(pa, function.__name__, return_value=report), \
+                self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, self.ARGUMENTS[operation], None)
+        self.assertEqual(caught.exception.code, 'safety_violation')
+
+    def test_exactly_the_documented_operations(self):
+        for names in (SCHEMAS, OPERATION_SCHEMAS):
+            self.assertEqual({name for name in names if name.startswith('phase.')}, set(REQUIRED))
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        self.assertEqual(set(re.findall(r'^\| `(phase\.\w+)` \|', contract, re.MULTILINE)), set(REQUIRED))
+        for name, required in REQUIRED.items():
+            with self.subTest(name):
+                schema = OPERATION_SCHEMAS[name]
+                check_schema(schema)
+                self.assertIs(schema['additionalProperties'], False)
+                self.assertEqual(set(schema['required']), required)
+                self.assertEqual(set(schema['properties']), required | OPTIONAL[name])
+                row, = [line for line in contract.splitlines() if line.startswith(f'| `{name}` |')]
+                _, _, needed, optional, _, _ = row.split('|')
+                for arguments, cell in ((required, needed), (OPTIONAL[name], optional)):
+                    for argument in arguments:
+                        self.assertIn(f'`{argument}`', cell)
+                keys = re.search(r'`\{([\w,]+)\}` \|$', row)[1].split(',')
+                self.assertEqual(len(keys), len(set(keys)))
+                self.assertEqual(set(self.run_op(name, **self.ARGUMENTS[name])), set(keys))
+
+    def test_the_schemas_are_flat(self):
+        """As the contract says: plain objects, checked by the operation."""
+        for name in REQUIRED:
+            for argument, rule in OPERATION_SCHEMAS[name]['properties'].items():
+                with self.subTest(name=name, argument=argument):
+                    if argument in LIMITS:
+                        self.assertEqual((rule['minimum'], rule['maximum']), LIMITS[argument])
+                    elif argument in CHOICES:
+                        self.assertEqual(rule, {'type': 'string', 'enum': list(CHOICES[argument])})
+                    elif argument in ARRAYS:
+                        self.assertEqual(rule, {'type': 'array', 'items': {'type': 'object'}})
+                    elif argument == 'notes':
+                        self.assertEqual((rule['type'], rule['maxLength']), ('string', 500))
+                    else:
+                        self.assertEqual(rule, {'type': 'object'})
+
+    def test_the_fields_in_the_contract(self):
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        section = re.split(r'\n##+ ', contract.split('### Phase and polarity operations\n')[1])[0]
+        for field in (*(f'`{name}`' for name in (
+                *pa.SUM_FIELDS, *pa.DELAY_FIELDS, *pa.SECTION_FIELDS, *pa.PAIRS, *pa.TOPOLOGIES, *pa.POLARITIES,
+                *(name for names in pa.SECTION_FIELDS.values() for name in names), 'aligned', 'partial_loss', 'cancellation',
+                'below_threshold', 'bass_overhang', 'transient_smear', 'bass_overhang_and_transient_smear',
+                'not_evaluated', *pa._DIP_ADVICE)), '{' + ','.join(pa.EQ_FIELDS) + '}'):
+            self.assertIn(field, section)
+
+    def test_results_are_those_of_the_module(self):
+        for operation, function, args in self.CASES:
+            payload = args['plan'] if set(args) == {'plan'} else args
+            with self.subTest(operation=operation, args=str(args)[:200]):
+                self.assertEqual(self.run_op(operation, **args), function(payload))
+
+    def test_wrong_arguments_are_refused(self):
+        for name, args in self.ARGUMENTS.items():
+            self.invalid(name, **args, unknown=1)
+            self.invalid(name, **args, applied=True)
+            for field in REQUIRED[name]:
+                self.invalid(name, **{key: value for key, value in args.items() if key != field})
+            for field in REQUIRED[name] | OPTIONAL[name]:
+                if field in LIMITS:
+                    low, high = LIMITS[field]
+                    wrong = (None, 'x', True, {}, [], NAN, INF, -INF, 10 ** 400, low - 1, high + 1)
+                elif field in CHOICES or field == 'notes':
+                    wrong = (None, 1, True, {}, [], '', 'x' * 501)
+                elif field in ARRAYS:
+                    wrong = (None, 'x', 1, True, {}, [1], [None])
+                else:
+                    wrong = (None, 'x', 1, True, [], [{}])
+                for value in wrong:
+                    self.invalid(name, **{**args, field: value})
+
+    def test_a_result_that_is_not_safe_is_never_returned(self):
+        for operation, function in self.FUNCTIONS.items():
+            honest = self.run_op(operation, **self.ARGUMENTS[operation])
+            for flag in ('applied', 'live_sound_changed'):
+                for value in (True, None, 0, 'no'):
+                    self.unsafe(operation, function, {**honest, flag: value})
+            self.unsafe(operation, function, {key: value for key, value in honest.items()
+                                              if key != 'live_sound_changed'})
+        name, function = 'phase.polarity_summation', pa.evaluate_polarity_and_summation
+        honest = function(self.SUM)
+        for change in ({'max_eq_gain_db': 1}, {'delay_adjust_ms': -0.1}, {'delay_adjust_ms': 20.1},
+                       {'delay_adjust_ms': NAN}):
+            self.unsafe(name, function, {**honest, 'recommended': {**honest['recommended'], **change}})
+        self.unsafe('phase.group_delay', pa.analyze_group_delay,
+                    {**pa.analyze_group_delay(self.CHAIN), 'max_eq_gain_db': 1})
+
+    def test_refused_values(self):
+        for args in ({'pair': 'sub_main'}, {'pair': 'sub_main', 'crossover_topology': 'LR4'},
+                     {**self.SUM, 'tweeter_hpf_hz': 2000}, {**self.SUM, 'pair': 'biamp'},
+                     *({**self.SUM, 'measured_phase_difference': rows} for rows in (
+                         [], [{}], [{'freq_hz': 80, 'phase_deg': True}], [{'freq_hz': 80, 'phase_deg': NAN}],
+                         [{'freq_hz': 80, 'phase_deg': 1, 'x': 1}], [{'freq_hz': 80, 'phase_deg': 1}] * 2))):
+            self.failure('phase.polarity_summation', **args)
+        for args in ({}, {'sections': []}, {'sections': [{}]}, {'sections': [{'type': 'comb'}]}, {'points': 10},
+                     {'sections': [{**section('highpass', 'LR4'), 'gain_db': 1}]},
+                     {'sections': [section('highpass', 'LR4')] * 33},
+                     {'sections': [section('highpass', 'LR4', True)]}, {'measured': measurement(comb(1), points=7)},
+                     {**self.CHAIN, 'freq_min_hz': 300, 'freq_max_hz': 30}):
+            self.failure('phase.group_delay', **args)
+
+    def test_bad_plans_are_results(self):
+        report = summed()
+        for plan in ({}, {'x': 1}, {'summation': None}, {**report, 'applied': True},
+                     {**report, 'live_sound_changed': True}, {**report, 'verdict': 'cancellation'},
+                     {**report, 'null_depth_db': NAN}, {'summation': {'inputs': {**self.SUM, 'polarity_b': 'inverted'}}},
+                     {'summation': {'inputs': self.SUM}, 'eq': [{'freq_hz': 80, 'gain_db': 6, 'q': 1}]},
+                     {'summation': {'inputs': {**self.SUM, 'delay_ms': -1}}}):
+            result = self.run_op('phase.audit_plan', plan=plan)
+            self.assertIs(result['ok'], False)
+            self.assertTrue(result['violations'])
+        lost = self.run_op('phase.polarity_summation', **{**self.SUM, 'polarity_b': 'inverted'})
+        self.assertEqual((lost['ok'], lost['verdict']), (True, 'cancellation'))
+        for result in (lost, self.run_op('phase.group_delay', **self.CHAIN)):
+            self.assertIs(self.run_op('phase.audit_plan', plan=result)['ok'], True)
 
 
 if __name__ == '__main__':
