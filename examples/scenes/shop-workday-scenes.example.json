@@ -1,0 +1,177 @@
+{
+  "schema": 1,
+  "name": "Shop workday scenes",
+  "description": "Five listening scenes and five quiet-hours rules for a garage that is a workshop by day and a listening room in the evening. Example values, not measured ones.",
+  "protection": {
+    "limiter_db": -1.0
+  },
+  "scenes": [
+    {
+      "scene": {
+        "id": "morning-coffee-low-level",
+        "name": "Morning Coffee",
+        "description": "Low-level listening: midrange and treble cut so that the bass does not vanish",
+        "filters": {
+          "mains": [
+            {"freq": 190, "q": 0.5, "gain": -3.4},
+            {"freq": 930, "q": 0.5, "gain": -5.8},
+            {"type": "Highshelf", "freq": 1800, "q": 0.7, "gain": -5.8}
+          ],
+          "sub": []
+        },
+        "sub_trim_db": -1.5,
+        "max_volume_pct": 35,
+        "duration_minutes": 90
+      },
+      "notes": "The mains filters follow the loudness curve of the settings below from 80 Hz up. The subwoofer trim stands for the part below that.",
+      "loudness": {
+        "listening_spl_db": 55,
+        "reference_spl_db": 80,
+        "strength": 0.5,
+        "max_cut_db": -12
+      }
+    },
+    {
+      "scene": {
+        "id": "woodworking-shop-focus",
+        "name": "Woodworking Shop Focus",
+        "description": "Background music for hand work, with less rumble and less treble",
+        "filters": {
+          "mains": [
+            {"type": "Lowshelf", "freq": 100, "q": 0.7, "gain": -3},
+            {"freq": 400, "q": 0.7, "gain": -2},
+            {"type": "Highshelf", "freq": 4000, "q": 0.7, "gain": -3}
+          ],
+          "sub": [
+            {"type": "Lowshelf", "freq": 50, "q": 0.7, "gain": -3}
+          ]
+        },
+        "sub_trim_db": -4,
+        "max_volume_pct": 45,
+        "duration_minutes": 120
+      },
+      "notes": "For sanding by hand, layout and glue-up. Pause the music while power tools or the dust collector run, and wear hearing protection."
+    },
+    {
+      "scene": {
+        "id": "evening-critical-listening",
+        "name": "Evening Critical Listening",
+        "description": "Light loudness compensation for sitting down at about 75 dB",
+        "filters": {
+          "mains": [
+            {"freq": 190, "q": 0.5, "gain": -1.6},
+            {"freq": 930, "q": 0.5, "gain": -2.8},
+            {"type": "Highshelf", "freq": 1800, "q": 0.7, "gain": -2.8}
+          ],
+          "sub": []
+        },
+        "sub_trim_db": -0.5,
+        "max_volume_pct": 70,
+        "duration_minutes": 180
+      },
+      "notes": "A scene replaces a measured room correction. If you have one, use it instead of this scene.",
+      "loudness": {
+        "listening_spl_db": 75,
+        "reference_spl_db": 83,
+        "strength": 0.75,
+        "max_cut_db": -12
+      }
+    },
+    {
+      "scene": {
+        "id": "open-door-driveway",
+        "name": "Open Door Driveway",
+        "description": "Bay door open: less bass for the neighbors and a volume ceiling",
+        "filters": {
+          "mains": [
+            {"type": "Lowshelf", "freq": 120, "q": 0.7, "gain": -4}
+          ],
+          "sub": [
+            {"type": "Lowshelf", "freq": 60, "q": 0.7, "gain": -4}
+          ]
+        },
+        "sub_trim_db": -6,
+        "max_volume_pct": 55,
+        "duration_minutes": 180
+      },
+      "notes": "Aim the speakers at the open bay before you turn anything up. Do not boost the bass that the open door loses."
+    },
+    {
+      "scene": {
+        "id": "quiet-hours-neighbor-safe",
+        "name": "Quiet Hours Neighbor Safe",
+        "description": "Deep bass cut and a low volume ceiling for late hours",
+        "filters": {
+          "mains": [
+            {"type": "Lowshelf", "freq": 150, "q": 0.7, "gain": -8},
+            {"type": "Highshelf", "freq": 5000, "q": 0.7, "gain": -2}
+          ],
+          "sub": [
+            {"type": "Lowshelf", "freq": 80, "q": 0.7, "gain": -8}
+          ]
+        },
+        "sub_trim_db": -12,
+        "max_volume_pct": 25,
+        "duration_minutes": 90
+      },
+      "notes": "No loudness compensation on purpose: it keeps the bass, and bass is what passes through walls."
+    }
+  ],
+  "quiet_hours": [
+    {
+      "id": "weekday-morning",
+      "name": "Weekday morning",
+      "enabled": true,
+      "days": ["mon", "tue", "wed", "thu", "fri"],
+      "start_hhmm": "07:00",
+      "end_hhmm": "09:00",
+      "max_volume_pct": 35,
+      "scene_id": "morning-coffee-low-level",
+      "action": "cap_and_scene"
+    },
+    {
+      "id": "weeknight-wind-down",
+      "name": "Weeknight wind-down",
+      "enabled": true,
+      "days": ["mon", "tue", "wed", "thu", "sun"],
+      "start_hhmm": "21:00",
+      "end_hhmm": "22:30",
+      "max_volume_pct": 25,
+      "scene_id": "quiet-hours-neighbor-safe",
+      "action": "cap_and_scene"
+    },
+    {
+      "id": "weeknight-cutoff",
+      "name": "Weeknight cutoff",
+      "enabled": true,
+      "days": ["mon", "tue", "wed", "thu", "sun"],
+      "start_hhmm": "22:30",
+      "end_hhmm": "07:00",
+      "max_volume_pct": 25,
+      "scene_id": null,
+      "action": "stop_playback"
+    },
+    {
+      "id": "weekend-wind-down",
+      "name": "Weekend wind-down",
+      "enabled": true,
+      "days": ["fri", "sat"],
+      "start_hhmm": "22:00",
+      "end_hhmm": "23:30",
+      "max_volume_pct": 25,
+      "scene_id": "quiet-hours-neighbor-safe",
+      "action": "cap_and_scene"
+    },
+    {
+      "id": "weekend-cutoff",
+      "name": "Weekend cutoff",
+      "enabled": true,
+      "days": ["fri", "sat"],
+      "start_hhmm": "23:30",
+      "end_hhmm": "08:00",
+      "max_volume_pct": 25,
+      "scene_id": null,
+      "action": "stop_playback"
+    }
+  ]
+}
