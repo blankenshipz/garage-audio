@@ -21,9 +21,11 @@ function generator(seed){
   return {next,between,pick,chance:part=>next()<part,whole:(low,high)=>Math.floor(between(low,high+1))};
 }
 const ODD=[null,true,false,NaN,Infinity,-Infinity,-1,0,-0,1e9,'8','',[],{},[1]];
-const CLEAR={blocks_egress:false,blocks_ventilation:false,blocks_electrical:false};
+const CLEAR={blocks_egress:false,blocks_ventilation:false,blocks_electrical:false},COLD={near_heat_source:false};
 const PANEL={preset:'mineral_wool_45kg',thickness_mm:100,air_gap_mm:100,count:8,width_m:.6,height_m:1.2,placement:'wall',...CLEAR},TRAP={trap_type:'membrane',target_hz:57,depth_mm:150,count:4,width_m:.6,height_m:1.2,placement:'corner',fire_rated:true,...CLEAR};
 const GOOD={room_dimensions_m:{length_m:6,width_m:4,height_m:2.7},baseline_rt60_s:1.2,target_rt60_s:.4,surface_preset:'garage_concrete',target_mode_hz:57,panels:[PANEL],bass_traps:[TRAP]};
+// GOOD is the demo of the page, which does not say whether there is heat; this plan states everything.
+const STATED={...GOOD,panels:[{...PANEL,...COLD}],bass_traps:[{...TRAP,...COLD}]};
 const plan=(more={})=>({...GOOD,...more}),panel=(more={})=>({...PANEL,...more}),trap=(more={})=>({...TRAP,...more}),withPanel=more=>plan({panels:[panel(more)]}),withTrap=more=>plan({bass_traps:[trap(more)]});
 // A value with changes: {'rt60.treated_mid_s': value}. undefined removes the field.
 function changed(changes,data){
@@ -71,7 +73,10 @@ function randomPlan(random){
   return {room_dimensions_m:chance(.5)?sides:{length_m:sides[0],width_m:sides[1],height_m:sides[2]},...some(random,.5,()=>({baseline_rt60_s:randomNumber(random,chance(.1)?[.1,15]:[.4,3])})),...some(random,.6,()=>({target_rt60_s:randomNumber(random,chance(.1)?[.1,5]:[.2,1])})),...some(random,.8,()=>({surface_preset:pick(Object.keys(SURFACE_PRESETS))})),...some(random,.6,()=>({target_mode_hz:randomNumber(random,[25,120])})),
     ...some(random,.8,()=>({panels:range(whole(0,3)).map(()=>({...copy(pick(LAYERS)),...randomCommon(random)}))})),...some(random,.6,()=>({bass_traps:range(whole(0,2)).map(()=>({...(chance(.7)?{target_hz:Math.round(between(35,110)),depth_mm:pick([100,150,200,300])}:randomTrap(random)),...randomCommon(random)}))}))};
 }
-const PLANS=[GOOD,{},{room_dimensions_m:[6,4,2.7]},plan({panels:null,bass_traps:null}),plan({panels:[]}),plan({bogus:1}),without(GOOD,'target_mode_hz','target_rt60_s'),
+// F-07: each fire rating (stated, of the material, or not known) with each answer about heat; undefined leaves the field out
+const HEAT=[[panel(),'panels'],[panel({preset:'recycled_cotton_40kg'}),'panels'],[{...without(PANEL,'preset'),flow_resistivity_pa_s_m2:14000},'panels'],[TRAP,'bass_traps']].flatMap(([item,part])=>[undefined,null,false,true].flatMap(fire_rated=>[undefined,null,false,true].map(near_heat_source=>{
+  const flags=Object.entries({fire_rated,near_heat_source}).filter(([,value])=>value!==undefined);return {...STATED,[part]:[{...without(item,'fire_rated','near_heat_source'),...Object.fromEntries(flags)}]};})));
+const PLANS=[GOOD,STATED,...HEAT,{},{room_dimensions_m:[6,4,2.7]},plan({panels:null,bass_traps:null}),plan({panels:[]}),plan({bogus:1}),without(GOOD,'target_mode_hz','target_rt60_s'),
   ...[[6,4],[6,4,2.7,1],[1,1,1],[50,50,50],[.99,4,3],{length_m:6,width_m:4},{...GOOD.room_dimensions_m,bogus:1},{...GOOD.room_dimensions_m,bogus:null}].map(room_dimensions_m=>plan({room_dimensions_m})),...Object.keys(SURFACE_PRESETS).flatMap(surface_preset=>[undefined,.1,.2,.6,3,15].map(baseline_rt60_s=>({...without(GOOD,'baseline_rt60_s'),surface_preset,...(baseline_rt60_s===undefined?{}:{baseline_rt60_s})}))),
   ...[0,1,8,30,60,90,500].filter(Boolean).flatMap(count=>[withPanel({count}),withTrap({count})]),...[33,32].map(count=>plan({panels:range(count).map(()=>panel({count:1}))})),...[.25,.3,.6,.7488,.9,.94,5].map(target_rt60_s=>plan({target_rt60_s})),...[20,43.6,50,57,100,300].map(target_mode_hz=>plan({target_mode_hz,bass_traps:[without(TRAP,'target_hz')]})),plan({target_mode_hz:null,bass_traps:[without(TRAP,'target_hz')]}),
   ...[{area_m2:1},{width_m:null,height_m:null,area_m2:1},{width_m:null},{width_m:null,height_m:null},{flow_resistivity_pa_s_m2:9000},{preset:null,flow_resistivity_pa_s_m2:9000},{preset:null},{bogus:null},{thickness_mm:null},{air_gap_mm:null},{air_gap_mm:1000,thickness_mm:600},{near_heat_source:true},{near_heat_source:true,fire_rated:false},{preset:'recycled_cotton_40kg'},{placement:'ceiling'},{preset:'rigid_fiberglass_48kg',thickness_mm:25,air_gap_mm:0}].flatMap(more=>[withPanel(more),plan({panels:[panel(more)],bass_traps:[]})]),
@@ -279,6 +284,16 @@ test('fire ratings and heat sources are judged',()=>{
   const fire=more=>planRoomTreatment(withPanel(more));assert.ok(fire({preset:'recycled_cotton_40kg'}).warnings.includes('panels[0]: the material is not fire-rated.'));assert.ok(fire({preset:null,flow_resistivity_pa_s_m2:9000}).warnings.includes('panels[0]: the fire rating is not known.'));
   assert.equal(statuses(fire({near_heat_source:true})).fire_safety,'warn');assert.deepEqual(fire({near_heat_source:true,fire_rated:false}).violations,['panels[0]: is near a heat source and has no known fire rating.']);
 });
+test('an unstated heat source is not a no for a material without a known fire rating',()=>{
+  const message=label=>`${label}: it is not stated whether this material without a known fire rating is near a heat source.`,advice='State near_heat_source for every material without a fire rating: near heat it is not safe.';
+  const cotton=panel({preset:'recycled_cotton_40kg'}),custom={...without(PANEL,'preset'),flow_resistivity_pa_s_m2:14000};
+  for(const [part,item,rating] of [['panels',cotton,'the material is not fire-rated.'],['panels',custom,'the fire rating is not known.'],['panels',panel({fire_rated:false}),'the material is not fire-rated.'],['bass_traps',without(TRAP,'fire_rated'),'the fire rating is not known.']])
+    for(const [heat,unstated] of [[{},true],[{near_heat_source:null},true],[COLD,false]]){
+      const report=planRoomTreatment(plan({[part]:[{...item,...heat}]})),label=`${part}[0]`;assert.equal(statuses(report).fire_safety,'warn');
+      assert.deepEqual(report.warnings.filter(text=>text.startsWith(label)),[`${label}: ${rating}`,...(unstated?[message(label)]:[])]);assert.equal(report.recommendations.includes(advice),unstated);
+    }
+  for(const heat of [{},{near_heat_source:null}])assert.equal(statuses(planRoomTreatment(withPanel(heat))).fire_safety,'pass');
+});
 test('thin panels alone, an over-damped room, a missed mode and a depth beyond half the room are found',()=>{
   const thin=planRoomTreatment(plan({bass_traps:[],panels:[panel({preset:'rigid_fiberglass_48kg',thickness_mm:25,air_gap_mm:0})]}));assert.match(thin.warnings.join('\n'),/All panels are too thin for bass/);assert.ok(thin.warnings.includes('Nothing in the plan absorbs the room mode at 57 Hz.'));assert.equal(thin.treatment.panels[0].treble_only,true);
   assert.equal(statuses(planRoomTreatment(withPanel({count:60}))).over_damping,'warn');assert.match(planRoomTreatment(withPanel({thickness_mm:600,air_gap_mm:1000})).violations.join(),/panels\[0\]: is 1600 mm deep, more than half of the smallest room dimension/);
@@ -291,8 +306,16 @@ test('own limits on coverage and budget are compared apart from the plan',()=>{
 // ==== 5. the audit ====
 const unreadable=(audit,message)=>{assert.deepEqual([audit.ok,audit.verdict,audit.applied],[false,'fail',false]);assert.deepEqual(audit.checks.map(({name,status})=>[name,status]),CHECKS.map((name,i)=>[name,i?'skipped':'fail']));assert.equal(audit.violations.length,1);if(message)assert.equal(audit.violations[0],message);};
 test('a valid plan and its result audit the same way',()=>{
-  const own=auditTreatmentPlan(GOOD);assert.deepEqual([own.ok,own.verdict,own.applied],[true,'warn',false]);assert.deepEqual(own.checks.map(({name})=>name),CHECKS);assert.equal(statuses(own).structure,'pass');same(auditTreatmentPlan(REPORT),own);same(auditPlanText(GOOD_TEXT),own);same(auditPlanText(REPORT_TEXT),own);
+  const own=auditTreatmentPlan(GOOD);assert.deepEqual([own.ok,own.verdict,own.applied],[true,'warn',false]);assert.deepEqual(own.checks.map(({name})=>name),CHECKS);assert.equal(statuses(own).structure,'warn');assert.equal(statuses(auditTreatmentPlan(STATED)).structure,'pass');same(auditTreatmentPlan(REPORT),own);same(auditPlanText(GOOD_TEXT),own);same(auditPlanText(REPORT_TEXT),own);
   assert.deepEqual(auditTreatmentPlan(withPanel({blocks_egress:null})).checks[0].status,'warn');assert.match(auditTreatmentPlan(without(GOOD,'baseline_rt60_s','surface_preset')).checks[0].message,/bare concrete was assumed/);
+});
+test('the audit warns about a heat source that is not stated, after the clearances',()=>{
+  const heat='The plan does not state for everything whether it is near a heat source.',clearance='The plan does not state for everything whether it blocks an exit, a vent or electrical equipment.';
+  for(const [preset,fire] of [['mineral_wool_45kg','pass'],['recycled_cotton_40kg','warn']])for(const value of [{},{near_heat_source:null}]){
+    const own=auditTreatmentPlan({...STATED,panels:[panel({preset,...value})]});assert.deepEqual([own.verdict,statuses(own).structure,statuses(own).fire_safety],['warn','warn',fire]);assert.equal(own.warnings[0],heat);assert.equal(own.recommendations[0],'Look at the place and state near_heat_source for every entry.');
+  }
+  const own=auditTreatmentPlan({...STATED,bass_traps:[TRAP]});assert.deepEqual([statuses(own).structure,statuses(own).fire_safety,own.warnings[0]],['warn','pass',heat]);
+  assert.deepEqual(auditTreatmentPlan(withPanel({blocks_egress:null,near_heat_source:null})).warnings.slice(0,2),[clearance,heat]);assert.ok(!auditTreatmentPlan(STATED).warnings.includes(heat));
 });
 test('a tampered result fails closed, and what it says about its own safety is ignored',()=>{
   const praised=auditTreatmentPlan({...UNSAFE,...SELF_PRAISE});assert.deepEqual([praised.ok,praised.verdict,statuses(praised).clearance],[false,'fail','fail']);assert.deepEqual(praised.violations,UNSAFE.violations);
