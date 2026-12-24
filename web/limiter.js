@@ -172,7 +172,7 @@ const STRONG_AMP=2,WEAK_AMP=.5; // amplifier power relative to the rating of the
 export const NEAR_FULL_SCALE_DB=-.1,WORKER_MIN_LIMITER_DB=-12; // what the audio worker accepts as limiter_db
 export const SQUARE_WAVE_DB=20*log10(Math.sqrt(2)); // how much more a square wave heats than a sine of the same peak
 export const SQUARE_WAVE_MARGIN_DB=Math.ceil(SQUARE_WAVE_DB*10)/10;
-const HPF_ORDER=4,MIN_HPF_ORDER=2,MAX_PASS_Q=1.5; // a higher Q boosts at the corner
+const HPF_ORDER=4,MIN_HPF_ORDER=2,MAX_PASS_Q=.7072; // 1/sqrt(2), rounded up: a higher Q boosts at the corner
 const UNLOADED_ATTENUATION_DB=-12;
 export const DEFAULT_FREQUENCIES_HZ=[20,30,40,60,80,100,200,500,800,2000,8000];
 // [lookahead, attack, release] for a limiter that has such controls.
@@ -202,6 +202,8 @@ function levelsOf(power,impedance,crest,dacVrms,ampGain,ampVrms){
   if(ampVrms!==null)levels.amplifier=toDb(ampVrms/full_scale);
   return {rms,peak,full_scale,levels};
 }
+// The most the driver gets behind a clamp at this ceiling, whatever the signal, once the amplifier clips too.
+const squareWaveVrms=(model,ceiling)=>Math.sqrt(2)*model.full_scale*toRatio(Math.min(ceiling,model.levels.amplifier??Infinity));
 // The RMS voltage of a sine whose peaks are cut off at those of a sine of the limit.
 function clampedVrms(sine,limit){
   const ratio=limit/sine,square=limit*Math.sqrt(2);if(ratio>=1)return sine;if(ratio<1e-4)return square;
@@ -522,6 +524,14 @@ class Audit{
     const {levels}=model,margin=pick(parameters,'safety_margin_db')??TYPICAL_MARGIN_DB[0],allowed=Math.min(levels.thermal,levels.peak);
     if(allowed-margin+LEVEL_TOLERANCE_DB<ceiling&&ceiling<=allowed+LEVEL_TOLERANCE_DB)this.warnings.push(`limiter.clip_limit: is only ${fixed(allowed-ceiling,2)} dB below the limit of the driver, less than the safety margin of ${general(margin)} dB.`);
     if(ceiling>(levels.amplifier??Infinity)+LEVEL_TOLERANCE_DB)this.warnings.push('limiter.clip_limit: the amplifier clips before the limiter works.');
+    // A clamp turns what is driven far above the ceiling into a square wave, which heats SQUARE_WAVE_DB more.
+    const square=squareWaveVrms(model,ceiling);
+    if(square>model.rms*(1+1e-6)){
+      const share=`${fixed(100*(square/model.rms)**2,0)} % of the rated power`,safe=fixed(levels.thermal-SQUARE_WAVE_DB,2);
+      if(margin+LEVEL_TOLERANCE_DB>=SQUARE_WAVE_DB)this.fail('driver_limit',`limiter.clip_limit: the plan states a safety margin of ${general(margin)} dB, but at ${general(ceiling)} dBFS a signal driven far above the limiter becomes a square wave with ${share}; use at most ${safe} dBFS`);
+      else this.warnings.push(`limiter.clip_limit: at ${general(ceiling)} dBFS a signal driven far above the limiter becomes a square wave with ${share}; ${safe} dBFS or less, a margin of ${general(SQUARE_WAVE_MARGIN_DB)} dB, keeps it within the rating.`);
+    }
+    this.warnings.push('parameters: the ratings are those the plan states; compare them with the data sheets of the driver and the amplifier.');
     return ceiling;
   }
   ceiling(ceiling,at,model){

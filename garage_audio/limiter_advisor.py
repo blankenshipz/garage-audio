@@ -66,7 +66,8 @@ ASSUMED_AMP_GAIN_DB = 32.0
 STRONG_AMP, WEAK_AMP = 2.0, 0.5             # amplifier power relative to the rating of the driver
 NEAR_FULL_SCALE_DB, WORKER_MIN_LIMITER_DB = -0.1, -12.0  # what the audio worker accepts as limiter_db
 SQUARE_WAVE_DB = 20 * math.log10(math.sqrt(2))  # how much more a square wave heats than a sine of the same peak
-HPF_ORDER, MIN_HPF_ORDER, MAX_PASS_Q = 4, 2, 1.5  # a higher Q boosts at the corner
+HPF_ORDER, MIN_HPF_ORDER = 4, 2
+MAX_PASS_Q = 0.7072                         # 1 / sqrt(2), rounded up: a higher Q boosts at the corner
 UNLOADED_ATTENUATION_DB = -12.0
 DEFAULT_FREQUENCIES_HZ = (20.0, 30.0, 40.0, 60.0, 80.0, 100.0, 200.0, 500.0, 800.0, 2000.0, 8000.0)
 # For a limiter that has such controls: a few periods of the lowest frequencies, so that it does not distort them.
@@ -168,6 +169,12 @@ def _levels(rms_power_w, impedance_ohms, crest_factor_db, dac_max_vrms, amp_gain
     if amp_max_vrms is not None:
         levels['amplifier'] = _db(amp_max_vrms / full_scale)
     return {'rms': rms, 'peak': peak, 'full_scale': full_scale, 'levels': levels}
+
+
+def _square_wave_vrms(model, ceiling_db):
+    """The most the driver gets behind a clamp at this ceiling, whatever the signal, once the amplifier clips too."""
+    level = min(ceiling_db, model['levels'].get('amplifier', math.inf))
+    return math.sqrt(2) * model['full_scale'] * _ratio(level)
 
 
 def _clamped_vrms(sine_vrms, limit_vrms):
@@ -802,6 +809,21 @@ class _Audit:
                                  f'driver, less than the safety margin of {margin:g} dB.')
         if ceiling > levels.get('amplifier', math.inf) + LEVEL_TOLERANCE_DB:
             self.warnings.append('limiter.clip_limit: the amplifier clips before the limiter works.')
+        # A clamp turns what is driven far above the ceiling into a square wave, which heats SQUARE_WAVE_DB more.
+        square = _square_wave_vrms(model, ceiling)
+        if square > model['rms'] * (1 + 1e-6):
+            share = f"{100 * (square / model['rms']) ** 2:.0f} % of the rated power"
+            safe = model['levels']['thermal'] - SQUARE_WAVE_DB
+            if margin + LEVEL_TOLERANCE_DB >= SQUARE_WAVE_DB:
+                self.fail('driver_limit', f'limiter.clip_limit: the plan states a safety margin of {margin:g} dB, but at '
+                                          f'{ceiling:g} dBFS a signal driven far above the limiter becomes a square wave '
+                                          f'with {share}; use at most {safe:.2f} dBFS')
+            else:
+                self.warnings.append(f'limiter.clip_limit: at {ceiling:g} dBFS a signal driven far above the limiter '
+                                     f'becomes a square wave with {share}; {safe:.2f} dBFS or less, a margin of '
+                                     f'{math.ceil(SQUARE_WAVE_DB * 10) / 10:g} dB, keeps it within the rating.')
+        self.warnings.append('parameters: the ratings are those the plan states; compare them with the data sheets of '
+                             'the driver and the amplifier.')
         return ceiling
 
     def ceiling(self, ceiling, at, model):

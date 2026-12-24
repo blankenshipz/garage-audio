@@ -70,6 +70,7 @@ const SPREAD_DB=[1.5,3]; // standard deviation, and distance of one sweep from t
 export const SWEEP_COUNT=[2,16];
 const MAX_MAGNITUDE=1e6; // beyond this no input value makes sense
 const MAX_LABEL_LENGTH=64;
+const MAX_TEXTS=20,MAX_TEXT_LENGTH=200; // of a calibration report from elsewhere
 export const SAFETY_RULE='Read-only: nothing was played, recorded or applied. Keep sweep playback at or below -12 dBFS.';
 // A refusal with a stable code.
 export class MeasurementQAError extends RangeError{constructor(message,code='invalid_argument'){super(message);this.name='MeasurementQAError';this.code=code;}}
@@ -108,7 +109,7 @@ const SENS_HEADER=pattern(`${anyCase('sens')}(?:${anyCase('itivity')})?[${SPACE}
 const SENS_VALUE=String.raw`(${NUMBER})[\t-\r ]*(?:dB\b|(?=[\t-\r ,;"']|$))(?!,\d)`;
 const degrees=angle=>`(?<![\\p{Nd}.])${angle}[${SPACE}_\\-]*(?:${anyCase('deg')}|\u00b0)`;
 const ORIENTATION={'0deg':pattern(`${degrees('0')}|(?<![\\p{L}\\p{N}_])${anyCase('on')}[${SPACE}_\\-]*${anyCase('axis')}`),'90deg':pattern(`${degrees('90')}|(?<![\\p{L}\\p{N}_])${anyCase('vertical')}`)};
-const COLUMNS=pattern(`[${SPACE}]*,[${SPACE}]*|[${SPACE}]+`),LINE_ENDS=/\r\n|[\n-\r\x1c-\x1e\x85\u2028\u2029]/,ONE_SPACE=pattern(`[${SPACE}]`),TWO_LETTERS=/[\p{L}\p{Nl}\p{No}]{2}/u;
+const COLUMNS=pattern(`[${SPACE}]*,[${SPACE}]+|[${SPACE}]+`),LINE_ENDS=/\r\n|[\n-\r\x1c-\x1e\x85\u2028\u2029]/,ONE_SPACE=pattern(`[${SPACE}]`),TWO_LETTERS=/[\p{L}\p{Nl}\p{No}]{2}/u;
 const COMMENTS=['*','#','//',';'],BAD_FILE='Download the calibration file of this microphone again';
 function strip(text){let start=0,end=text.length;while(start<end&&ONE_SPACE.test(text[start]))start++;while(end>start&&ONE_SPACE.test(text[end-1]))end--;return text.slice(start,end);}
 
@@ -117,6 +118,9 @@ function expectedOrientationOf(value){
   if(typeof value==='string'){const name=strip(value).toLowerCase(),found=ORIENTATIONS.find(orientation=>name===orientation||name===orientation.slice(0,-3));if(found)return found;}
   return refuse("expected_orientation: must be '0deg' or '90deg'");
 }
+// The columns of a text line. In a line with white space, a comma inside a number separates nothing: it is a decimal comma or
+// groups thousands. Nobody knows which, so it stays in its column, which is then malformed.
+const columnsOf=line=>line.split(ONE_SPACE.test(line)?COLUMNS:',');
 // [freq_hz, offset_db] of the columns of a text line, or null if they are malformed.
 function textRow(tokens){
   if(tokens.length!==2&&tokens.length!==3||!tokens.every(token=>NUMBER_ONLY.test(token)))return null;
@@ -125,17 +129,19 @@ function textRow(tokens){
 // Whether a line without a comment sign is a heading rather than a damaged row.
 function isHeader(line,tokens,hasRows){
   if(SENS_HEADER.test(line)||ORIENTATIONS.some(name=>ORIENTATION[name].test(line)))return true;
-  if(hasRows||NON_FINITE.test(tokens[0])||NUMBER_ONLY.test(tokens[0])&&tokens.length<=3)return false;
+  if(hasRows||NON_FINITE.test(tokens[0])||NUMBER_ONLY.test(tokens[0].replaceAll(',','.'))&&tokens.length<=3)return false;
   return TWO_LETTERS.test(line);
 }
 function parseText(text){
-  const rows=[],malformed=[],headers=[];
+  const rows=[],malformed=[],headers=[],unclear=[];let points=false;
   text.replace(/^\ufeff+/,'').split(LINE_ENDS).forEach((raw,index)=>{
     const line=strip(raw);if(!line)return;if(COMMENTS.some(sign=>line.startsWith(sign))){headers.push(line);return;}
-    const tokens=line.split(COLUMNS),row=textRow(tokens);
-    if(row)rows.push(row);else if(isHeader(line,tokens,rows.length>0))headers.push(line);else malformed.push(index+1);
+    const tokens=columnsOf(line),row=textRow(tokens);
+    if(row){rows.push(row);points||=line.includes('.');if(tokens.length===3&&!ONE_SPACE.test(line))unclear.push(index+1);}
+    else if(isHeader(line,tokens,rows.length>0))headers.push(line);else malformed.push(index+1);
   });
-  return {rows,malformed,headers};
+  // 1000,0,5 is an offset of 0 and a phase of 5, or an offset of 0,5: without a decimal point anywhere nobody knows.
+  return {rows,malformed:points?malformed:[...malformed,...unclear].sort((a,b)=>a-b),headers};
 }
 function parseRows(rows){
   return rows.map((row,index)=>{
@@ -247,26 +253,62 @@ export function auditSweepQuality(sweep){
 
 // ==== a session of sweeps ====
 const sweepName=(index,label)=>`Sweep ${index+1}${label?` (${label})`:''}`;
-// [band, [[sweep index, level]]]; also the broadband peak if a sweep could otherwise escape the comparison.
+// {levels: [band, [[sweep index, level]]], covered: whether the bands cover every sweep}. The broadband peak is always one of them.
 function sessionLevels(reports){
   const levels=[];
   for(const name of BANDS){const found=reports.flatMap(({metrics},index)=>has(metrics.band_level_db,name)?[[index,metrics.band_level_db[name]]]:[]);if(found.length>=2)levels.push([name,found]);}
-  if(!levels.length||levels.some(([,found])=>found.length<reports.length))levels.push(['broadband',reports.map((report,index)=>[index,report.metrics.peak_input_dbfs])]);
-  return levels;
+  const covered=levels.length>0&&levels.every(([,found])=>found.length===reports.length);
+  levels.push(['broadband',reports.map((report,index)=>[index,report.metrics.peak_input_dbfs])]);return {levels,covered};
 }
-// The verdict of the calibration, whose findings become those of the session.
+const UNVERIFIED='unverified';
+const CALIBRATION_FIELDS=['schema_version','ok','applied','verdict','summary','checks','violations','warnings','recommendations'];
+const SUMMARY_NUMBERS=['freq_min_hz','freq_max_hz','max_abs_offset_db','max_step_db'],SUMMARY_FIELDS=['row_count',...SUMMARY_NUMBERS,'sens_factor_db','detected_orientation','expected_orientation'];
+const hasOnly=(data,fields)=>fields.every(name=>has(data,name))&&Object.keys(data).every(name=>!has(data,name)||fields.includes(name));
+// [[check, possible statuses]], worked out again from the summary, or null if it is not one of this module. JavaScript cannot tell
+// 31 from 31.0, so a row_count of 31.0 is taken here, while Python does not believe it. The same goes for the schema_version.
+function expectedStatuses(summary){
+  const {row_count:count,sens_factor_db:sens,detected_orientation:detected,expected_orientation:expected}=summary,values=SUMMARY_NUMBERS.map(name=>summary[name]);
+  if(!Number.isInteger(count)||count<0||Object.is(count,-0)||[detected,expected].some(value=>value!==null&&!ORIENTATIONS.includes(value)))return null;
+  if(values.some(value=>(value===null)!==(count===0))||[...values,sens].some(value=>value!==null&&!(finite(value)&&Math.abs(value)<=MAX_MAGNITUDE)))return null;
+  const found=[['sens_factor',sens===null?['skipped','fail']:[above(Math.abs(sens),SENS_FACTOR_DB)]],['orientation',[expected===null?'skipped':detected===null?'warn':detected===expected?'pass':'fail']],['row_format',['pass','fail']],['row_count',[below(count,MIN_ROWS)]]];
+  if(count){
+    const [low,high,offset,step]=values,rising=low>0&&(high>low||count===1);
+    found.push(['coverage_low',[above(low,COVERAGE_LOW_HZ)]],['coverage_high',[below(high,COVERAGE_HIGH_HZ)]],['monotonic',rising?['pass','fail']:['fail']],['offset_bounds',[above(Math.abs(offset),OFFSET_DB)]],['offset_steps',[above(Math.abs(step),OFFSET_STEP_DB)]]);
+  }
+  return found;
+}
+// Whether this is a complete report of auditCalibrationFile that agrees with its own summary. The lists of texts were checked before.
+function isCalibrationReport(report){
+  const {schema_version,ok,applied,verdict,summary,checks,violations,warnings}=report;
+  if(!hasOnly(report,CALIBRATION_FIELDS)||!record(summary)||!hasOnly(summary,SUMMARY_FIELDS)||applied!==false||schema_version!==SCHEMA_VERSION)return false;
+  const expected=expectedStatuses(summary);
+  if(!expected||!Array.isArray(checks)||checks.length!==expected.length||!expected.every(([name,statuses],index)=>record(checks[index])&&pick(checks[index],'name')===name&&statuses.includes(pick(checks[index],'status'))))return false;
+  const agrees=(texts,status)=>{const found=checks.filter(check=>check.status===status);return found.length===texts.length&&found.every((check,index)=>pick(check,'message')===texts[index]);};
+  return verdict===(violations.length?'fail':warnings.length?'warn':'pass')&&ok===(verdict!=='fail')&&agrees(violations,'fail')&&agrees(warnings,'warn');
+}
+// A text of a report from elsewhere on one line, without control characters and of limited length.
+function printable(text){
+  const letters=[...[...text].slice(0,4*MAX_TEXT_LENGTH).map(letter=>PRINTABLE.test(letter)?letter:' ').join('').split(' ').filter(Boolean).join(' ')];
+  return letters.length<=MAX_TEXT_LENGTH?letters.join(''):`${letters.slice(0,MAX_TEXT_LENGTH-3).join('')}...`;
+}
+// The verdict of the calibration, whose findings become those of the session. A report that is incomplete or contradicts itself is
+// unverified, unless it says itself that it failed.
 function addCalibration(calibration,findings){
   if(calibration===null||calibration===undefined)return null;
   if(typeof calibration==='string')calibration=auditCalibrationFile(calibration);
   if(!record(calibration)||!['pass','warn','fail'].includes(pick(calibration,'verdict')))refuse('calibration_report: must be a report of audit_calibration_file or calibration text');
-  const verdict=pick(calibration,'ok')===false?'fail':calibration.verdict,texts={};if(verdict==='pass')return verdict;
+  const texts={};
   for(const key of ['violations','warnings','recommendations']){
-    texts[key]=has(calibration,key)?calibration[key]:[];
-    if(!Array.isArray(texts[key])||!texts[key].every(text=>typeof text==='string'))refuse(`calibration_report.${key}: must be a list of texts`);
+    const value=has(calibration,key)?calibration[key]:[];
+    if(!Array.isArray(value)||!value.every(text=>typeof text==='string'))refuse(`calibration_report.${key}: must be a list of texts`);
+    texts[key]=value.slice(0,MAX_TEXTS).map(printable).filter(Boolean);
   }
+  const verdict=pick(calibration,'ok')===false||pick(calibration,'violations')?.length?'fail':calibration.verdict;
   for(const [key,status] of [['violations','fail'],['warnings','warn']])for(const text of texts[key].length?texts[key]:status===verdict?[`the audit gave ${verdict}`]:[])findings.note(status,`Calibration: ${text}`);
   for(const text of texts.recommendations)findings.recommend(text);
-  return verdict;
+  if(verdict==='fail'||isCalibrationReport(calibration))return verdict;
+  findings.note('warn','Calibration: the report is incomplete or contradicts itself, so its verdict does not count','Give the text of the calibration file, or the complete report of its audit');
+  return UNVERIFIED;
 }
 // Checks 2 to 16 sweeps of the same setup, one by one and against each other. calibrationReport: a report or calibration text.
 export function auditMeasurementSession(sweeps,{calibrationReport=null}={}){
@@ -277,11 +319,13 @@ export function auditMeasurementSession(sweeps,{calibrationReport=null}={}){
     for(const [status,key] of [['fail','violations'],['warn','warnings']])for(const text of report[key])findings.note(status,`${names[index]}: ${text}`);
     for(const text of report.recommendations)findings.recommend(text);
   });
-  const repeatability={},worst=new Map();
-  for(const [band,levels] of sessionLevels(reports)){
-    const values=levels.map(([,level])=>level),middle=median(values),spread=tidy(stdev(values)),status=above(spread,SPREAD_DB);
+  const repeatability={},worst=new Map(),{levels:compared,covered}=sessionLevels(reports);
+  for(const [band,levels] of compared){
+    const values=levels.map(([,level])=>level),middle=median(values),spread=tidy(stdev(values));
+    // The deviation of two sweeps, and the distance from their median, are smaller than what lies between them.
+    const apart=values.length===2?tidy(Math.abs(values[0]-values[1])):null,status=above(apart??spread,SPREAD_DB);
     repeatability[band]={std_dev_db:spread,median_db:tidy(middle),sweep_count:levels.length,status};
-    findings.note(status,`Sweeps differ by a standard deviation of ${general(spread)} dB (${band})`,'Repeat the sweeps without moving the microphone or changing any level');
+    findings.note(status,apart===null?`Sweeps differ by a standard deviation of ${general(spread)} dB (${band})`:`Two sweeps are ${general(apart)} dB apart (${band})`,'Repeat the sweeps without moving the microphone or changing any level');
     for(const [index,level] of levels){const deviation=tidy(level-middle);if(!worst.has(index)||Math.abs(deviation)>Math.abs(worst.get(index).deviation))worst.set(index,{band,deviation});}
   }
   const outliers=[];
@@ -290,8 +334,10 @@ export function auditMeasurementSession(sweeps,{calibrationReport=null}={}){
     outliers.push({index,label:reports[index].label,band,deviation_db:deviation,status});
     findings.note(status,`${names[index]}: ${signedGeneral(deviation)} dB from the median of the session (${band})`,'Repeat the outlier sweeps');
   }
+  // Without a finding, the bands say more than the broadband peak.
+  if(covered&&repeatability.broadband.status==='pass'&&outliers.every(entry=>entry.band!=='broadband'))delete repeatability.broadband;
   const unsafe=reports.some(report=>report.safety_violation),{verdict,violations,warnings,recommendations}=findings,ok=verdict!=='fail';
-  return {schema_version:SCHEMA_VERSION,ok,applied:false,ready_for_peq:ok&&!unsafe,verdict,safety_violation:unsafe,sweep_count:reports.length,repeatability,outlier_sweeps:outliers,sweep_reports:reports,calibration_verdict:calibrationVerdict,violations,warnings,recommendations};
+  return {schema_version:SCHEMA_VERSION,ok,applied:false,ready_for_peq:ok&&!unsafe&&calibrationVerdict!==UNVERIFIED,verdict,safety_violation:unsafe,sweep_count:reports.length,repeatability,outlier_sweeps:outliers,sweep_reports:reports,calibration_verdict:calibrationVerdict,violations,warnings,recommendations};
 }
 
 // ==== demo data ====
@@ -342,7 +388,7 @@ const LOCKED='Unlock with the access token to ask the agent. All calculations wo
 const READ_ONLY='Read-only. Unlock with the access token to ask the agent. All calculations work without it.';
 const BUSY_CHAT='Chat cannot take a message now. The agent may still be working; open Chat to see.';
 const NONE='none',FROM_AUDIT='audit',FROM_TEXT='text',MAX_TEXT=4*1024*1024;
-const VERDICT_LABELS={pass:'PASS',warn:'WARN',fail:'FAIL'},STATUS_CLASS={pass:'ok',warn:'unknown',fail:'warn',skipped:''};
+const VERDICT_LABELS={pass:'PASS',warn:'WARN',fail:'FAIL',unverified:'NOT VERIFIED'},STATUS_CLASS={pass:'ok',warn:'unknown',fail:'warn',skipped:'',unverified:'warn'};
 const BAND_LABELS={sub_bass:'Sub-bass',bass:'Bass',mid:'Mid',treble:'Treble',broadband:'Broadband (input peak)'};
 const CHECK_WORDS={snr:'SNR',thd:'THD',sens:'Sens'};
 const checkLabel=name=>capital(name.split('_').map(word=>CHECK_WORDS[word]??word).join(' '));

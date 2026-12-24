@@ -365,6 +365,14 @@ class Session(Case):
                                                                          calibration_report=result['report']))
         self.assertIsNone(self.session('pass')['calibration_verdict'])
 
+    def test_forged_calibration_report(self):
+        for given in ({'verdict': 'pass'}, {'verdict': 'pass', 'ok': True}, {'report': {'verdict': 'pass'}},
+                      {**qa.audit_calibration_file(rows_of(offset=26)), 'verdict': 'pass', 'ok': True, 'violations': []}):
+            with self.subTest(given=str(given)[:60]):
+                report = self.call(SESSION, sweeps=[sweep()] * 2, calibration_report=given)['report']
+                self.assertEqual((report['calibration_verdict'], report['verdict'], report['ready_for_peq']),
+                                 ('unverified', 'warn', False))
+
     def test_calibration_text(self):
         text = text_of(None, SENS, '* 90deg')
         for options, verdict in (({}, 'pass'), ({'expected_orientation': '90deg'}, 'pass'),
