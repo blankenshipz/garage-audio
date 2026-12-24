@@ -251,7 +251,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss), the [room treatment planner](#room-treatment-planner) and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss), the [room treatment planner](#room-treatment-planner), the [speaker and seat placement optimizer](#speaker--seat-placement-optimizer) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -939,6 +939,68 @@ reported as violations. The design helper and your own limits are not operations
 holds the calculated result and the limits, never the edited plan of part 3, and tells the agent to advise first and not to
 apply or play anything. Names you typed are marked as labels and not instructions, with recognized secrets masked. The panel
 shows all text as plain text and never as HTML (it does not use `innerHTML`).
+
+All three parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready,
+which includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel
+calls no operation of the server. If the server lists related ones, it only names them. It is hidden in native mode.
+
+### Speaker & seat placement optimizer
+
+**Speaker & listening seat placement optimizer** on **Measure** · Measurements (`#placement`) shows how good a layout of two
+speakers and the seat is, searches for a better one, and checks an edited plan. It is read-only: everything is calculated in
+the browser from what you enter, every result is marked `applied: false`, and nothing is saved, applied or sent to a device.
+It never plays sound. **Never boost a null: move the speaker, the subwoofer or the seat.**
+
+**Evaluate layout.** Enter the inside of the room and the places of both speakers and the seat, in metres from the left wall,
+the front wall (the one behind the speakers) and the floor. Up to 4 subwoofers, the toe-in, the cabinet depth, the RT60 and a
+preferred stereo angle are optional. An empty height counts as 1.1 m, except for a subwoofer. **Load demo** fills in an
+example. The page shows:
+
+- **Verdict.** A score from 0 to 100 with its parts, the rating (*good* from 80, *fair* from 60, otherwise *poor*), the issues
+  and what to move. Subwoofers do not change the score.
+- **Floor plan.** The room from above, to scale, with the front wall at the top, both speakers, the subwoofers, the seat and the
+  stereo triangle. Dashed lines show where the speakers point if you gave a toe-in. Drag a marker to move it; a place that is
+  refused is taken back. The number fields do the same without a pointer, and screen readers get the places as text.
+- **Stereo triangle and toe-in.** The angle at the seat, the distances, the difference in arrival time, and the toe-in that aims
+  each speaker at the seat.
+- **Boundary nulls (SBIR).** The first null of the front wall, the nearest side wall, the floor and the ceiling for each speaker
+  and subwoofer, and which nulls fall together. For subwoofers, a second table lists the nulls below 120 Hz.
+- **Seat and room modes.** Where the seat is in the room, whether it is in a centre null, and how strongly the first two axial
+  modes of each dimension are heard there. With an RT60, also the critical distance.
+
+**Optimize placement.** Enter the room and, if you like, the least distance to a wall, the heights, the preferred angle and how
+many placements to compare (up to 1000) and to show (up to 20). The page compares symmetric placements on a fixed grid, so the
+same input always gives the same result, and lists the best ones with setup notes for the tape measure. **Load placement 1**
+copies that one into the first part. The search does not place subwoofers. **Load search demo** fills in an example.
+
+**Audit plan (fail-closed).** Press **Audit the current layout** or **Audit the search result**, or paste a plan as JSON, and
+change it. The audit checks the places again and ignores what a plan says about its own quality: a changed score or rating
+neither helps nor harms it. What is missing, unknown, unreadable or larger than 1 MiB fails. A plan that is sound but poor
+passes with warnings.
+
+These limits always hold:
+
+| Value | Evaluation | Audit |
+|---|---|---|
+| Two speakers or subwoofers, or one of them and the seat | Refused at 0.3 m or less | Fails at 0.3 m or less |
+| Speaker to a wall, the floor or the ceiling | Refused below 0.05 m | Fails below 0.1 m |
+| Seat to a wall, the floor or the ceiling | Refused below 0.05 m | Fails below 0.2 m |
+| Subwoofer to a wall, the floor or the ceiling | Refused below 0.05 m | Fails below 0.05 m |
+| `applied` | Always `false` | Fails if it is missing or anything but `false` |
+| A gain, boost or volume above 0, or a field that asks to play, apply or write | Not an input | Fails |
+
+The results are estimates for an empty rectangular room, and the scores are rules of thumb to compare placements. Measure
+afterwards. The panel does not know where doors, vents or heaters are, so keep those clear yourself.
+
+The rules, messages and rounding are those of `garage_audio/placement_advisor.py`, which is also behind the `placement_evaluate`,
+`placement_optimize` and `placement_audit` tools; `web/tests/placement-panel.test.js` compares both with fixed, random and
+tampered inputs. Pasted JSON is read as Python reads it: of equal names the last one counts, and `NaN` and `Infinity` are read
+and then reported as violations. [Placement advisor](placement-advisor.md) explains the calculation, every check and the
+limitations.
+
+**Ask the agent about this layout** and **Ask the agent about these placements** open Chat and send a ready-made message at
+once. It holds the calculated result and the limits, never the edited plan of part 3, and tells the agent to advise first and
+not to apply or play anything. The panel shows all text as plain text and never as HTML (it does not use `innerHTML`).
 
 All three parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready,
 which includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel

@@ -53,6 +53,7 @@ TESTS = (
     'enclosure_advisor.py',
     'dsp_linter.py',
     'coverage_advisor.py',
+    'listening_test_advisor.py',
     'measurement_qa.py',
     'limiter_advisor.py',
     'placement_advisor.py',

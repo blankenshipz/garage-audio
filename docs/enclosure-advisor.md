@@ -59,7 +59,7 @@ A 15 inch subwoofer in a ported cabinet, at 100 W. Volume, tuning, port and filt
       "quiet_power_watts": 132.48
     },
     "subsonic_filter": {"frequency_hz": 19.0, "type": "butterworth_24", "recommended_range_hz": [17.85, 20.23]},
-    "excursion": {"xmax_mm": 14.0, "peak_mm": 5.5916, "peak_without_hpf_mm": 19.4086},
+    "excursion": {"xmax_mm": 14.0, "peak_mm": 5.5916, "peak_without_hpf_mm": 24.3738},
     "power": {"max_safe_power_watts": 286.5, "limited_by": "port_velocity"},
     "max_spl_db": 113.57,
     "cabinet": {"width_mm": 538.0, "height_mm": 688.7, "depth_mm": 430.4, "gross_volume_liters": 159.5026},
@@ -154,12 +154,13 @@ A plan with a port that is too small, and without a filter:
   "audit": {
     "verdict": "fail",
     "violations": [
+      "At 200 W the cone moves 32.2 mm at 7 Hz, below its tuning, above the 14 mm of xmax.",
       "The ported cabinet has no subsonic high-pass filter, and below the tuning nothing holds the cone.",
       "At 200 W the air in the port reaches 66.5 m/s, above 25 m/s: it chuffs loudly and compresses the bass."
     ],
-    "warnings": ["At 200 W the cone moves 27.4 mm at 10 Hz, below its tuning, above the 14 mm of xmax."],
+    "warnings": [],
     "recommendations": [
-      "Limit the input power to 52.2 W, or use a driver with more excursion.",
+      "Limit the input power to 37.6 W, or use a driver with more excursion.",
       "Set a subsonic high-pass filter of 24 dB per octave at 19.2 Hz.",
       "Use at least 173 cm2 of port area, which needs a longer port, or at most 13.0 W."
     ]
@@ -188,6 +189,10 @@ Without a preset, `driver` needs all six values of the table, `re_ohm` and `sens
 `name`, `qes`, `qms` and `le_mh` (voice coil inductance) are optional; without `qes` and `qms`, a `qms` of 5 is assumed.
 Values that contradict each other are refused, and a sensitivity that is more than 4 dB from the calculated one gives a
 warning.
+
+`qes` must be from 0.1 to 10 and `qms` from 0.2 to 50. **One that is worked out from the other Q values has the same limits.**
+A `qms` just above `qts` would mean a motor with almost no force, whose cone and port hardly move at any power, so that an
+unsafe cabinet would look safe. With a `qts` of 0.35, for example, a `qms` of 0.36 gives a `qes` of 12.6 and is refused.
 
 `alignment` is `sealed` or `ported`. The default is that of the preset, otherwise `sealed`.
 
@@ -256,7 +261,16 @@ Without `port`, one or two tubes of 50 to 200 mm are chosen that stay quiet and 
 
 A port that is longer than the cabinet is deep, shorter than 20 mm or impossible fails. Less free space behind it than its
 radius gives a warning. A stated length that misses the stated tuning by more than 5 % gives a warning, and by more than
-15 % it fails. The other figures are those for the **stated** tuning, so correct the length or the tuning first.
+15 % it fails.
+
+**The length that is built decides the tuning, not `fb_hz`.** With both, the response, the subsonic filter, the excursion and the
+port velocity are worked out for the tuning that the length gives. `fb_hz` in the result is still the stated one;
+`port.actual_tuning_hz` is the real one, and `port.required_length_mm` is the length for `fb_hz`.
+
+An example: `garage_two_way_8in` in 40 liters, with `fb_hz` 40 and a 75 mm tube of 105.6 mm. The tube really tunes the cabinet to
+45.28 Hz. A subsonic filter at 26.1 Hz would just do for 40 Hz, but fails here, because it must be at least 29.4 Hz. Without a
+stated filter, a design still uses 0.8 times the **stated** tuning, here 32 Hz, and warns that this is low. Leave out `fb_hz` to
+get the filter for the real tuning.
 
 ### Port air velocity
 
@@ -272,6 +286,8 @@ the power at 17 m/s. Flaring makes a port quieter in practice, but the limits st
 
 ### Subsonic filter
 
+The tuning is the real one, from `port_length_mm` if that is stated.
+
 | Filter over tuning | Result |
 |---|---|
 | Missing, or below 0.65 | Failure |
@@ -280,7 +296,7 @@ the power at 17 m/s. Flaring makes a port quieter in practice, but the limits st
 | Above 0.85 | Warning: it takes away bass that the cabinet can play |
 
 The filter falls by 24 dB per octave. `subsonic_hpf_type` is `butterworth_24` (default) or `linkwitz_riley_24`. In the
-design above, the cone moves 5.6 mm with the filter and 19.4 mm without it, more than its 14 mm of `xmax`.
+design above, the cone moves 5.6 mm with the filter and 24.4 mm without it, more than its 14 mm of `xmax`.
 
 **The design does not set the filter.** Set it in the DSP before the cabinet gets any power.
 
@@ -292,8 +308,16 @@ that gives this power in `re_ohm`.
 | Check | Warning | Failure |
 |---|---|---|
 | `thermal_power` | | Above `pe_watts` |
-| `cone_excursion` | Above `xmax_mm` only below f3 (sealed) or below the tuning (ported) | Above `xmax_mm` at or above that frequency |
+| `cone_excursion` | | Above `xmax_mm` at any frequency, also below the tuning (ported) or f3 (sealed) |
 | `port_velocity` | Above 17 m/s | Above 25 m/s |
+
+**Too much excursion fails at any frequency**, because music has bass below the tuning and below f3 too. A subsonic filter that you
+state is counted. An example: `garage_two_way_8in` in a sealed cabinet of 12 liters at 70 W moves 7.2 mm at 28 Hz, far below its f3
+of 71 Hz, and fails, although it stays below its 6.5 mm of `xmax` from f3 up. `peak_in_usable_range_mm` has that part alone, and is
+only for information.
+
+The peak is searched from 10 to 500 Hz at least. The range goes further down, to 1 Hz at the lowest, for a low filter, tuning or
+resonance, and further up for a high resonance. There are more points around sharp peaks.
 
 `max_safe_power_watts` is the lowest of the thermal, excursion and port limits, rounded down, and `limited_by` names it. It
 can still give a warning for the port, because the port limit is the one at 25 m/s. `max_spl_db` is the level at 1 m with
