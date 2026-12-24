@@ -87,13 +87,13 @@ means passed. `ok` and `safe` are `false` only for `fail`.
 
 | Check | Warning | Failure |
 |---|---|---|
-| `structure` | The pipeline ends with another number of channels than the playback device has | The configuration, a mixer or a pipeline step is not valid, is too large, or feeds no output |
+| `structure` | The pipeline ends with another number of channels than the playback device has | The configuration, a mixer or a pipeline step is not valid, is too large, has too many filters on one way to an output, or feeds no output |
 | `filters` | Unknown fields, a filter name that CamillaDSP does not have, or an unused filter that cannot be evaluated | A filter is not valid, not finite or unstable, even if it is not used |
 | `delays` | | A negative delay |
 | `cut_only` | Something boosts on its own, but the gain before or after it covers that | An output gets above the limit, or its level cannot be verified |
 | `limiter` | Filters follow the limiter without raising its ceiling above 0 dBFS | No limiter, a `clip_limit` above 0, or something after the limiter that raises its ceiling above 0 dBFS or cannot be evaluated |
-| `tweeter_highpass` | The tweeters had to be guessed | A tweeter without a high-pass, or with one below the floor |
-| `subsonic_highpass` | | A ported subwoofer without a high-pass at 0.65 times the port tuning or higher, or no port tuning given |
+| `tweeter_highpass` | The tweeters had to be guessed | A tweeter without a high-pass, with one below the floor, or with one that the rest of the chain undoes. With `biamp` and no `--tweeter-channel`, also an output that [could be an unprotected tweeter](#high-pass-filters) |
+| `subsonic_highpass` | | A ported subwoofer without a high-pass at 0.65 times the port tuning or higher, or with one that the rest of the chain undoes, or no port tuning given |
 
 If the configuration cannot be evaluated at all, the other checks are `skipped` and the verdict is `fail`.
 
@@ -114,10 +114,42 @@ If the configuration cannot be evaluated at all, the other checks are `skipped` 
 
 ### High-pass filters
 
-A high-pass counts only if every way to the output passes one. The highest corner frequency on a way counts. With
-`biamp` and no `--tweeter-channel`, the outputs without a low-pass, and those with a high-pass at the floor or higher, are
-taken for the tweeters. A tweeter with only a low-pass can be missed that way, so the verdict is at best `warn`: name the
-tweeters.
+A high-pass counts only if every way to the output passes one. The highest corner frequency on a way counts.
+
+**The rest of the chain must not undo it.** A low shelf, a Linkwitz transform or another boost can lift again what the
+high-pass takes away. So the level below the floor is checked too, for tweeters and for ported subwoofers:
+
+- The floor is that of the check: `--tweeter-hpf-floor`, or 0.65 times the port tuning.
+- Below it, the level must fall at least like a first-order high-pass at the floor, with a tolerance of 4 dB. It is
+  compared with the highest level above the floor.
+- Levels below -120 dB always pass.
+
+This fails even if headroom covers the boost and no output gets above 0 dB. An example is a first-order high-pass at
+800 Hz, followed by a gain of -40 dB and a low shelf of +40 dB at 800 Hz:
+
+```text
+Violation: Output 1 feeds a tweeter, and its high-pass is undone by the rest of the chain: at 236.4 Hz the level is +6.68 dB relative to the highest one above 800 Hz.
+```
+
+The advice is: "Remove the low shelf, Linkwitz transform or other boost below the high-pass."
+
+**Without `--tweeter-channel`, `biamp` has to guess.** The outputs without a low-pass, and those with a high-pass at the
+floor or higher, are taken for the tweeters. The verdict is then at best `warn`.
+
+Any other output has a low-pass, and no high-pass or one below the floor. It is taken for a woofer only if one of these is
+true:
+
+- The low-pass is at the floor or below.
+- The low-pass is at most 1.41 times (half an octave) above the highest high-pass of the guessed tweeters.
+- It is named with `--ported-sub-channel`.
+
+Otherwise it fails, because a tweeter can have a low-pass too:
+
+```text
+Violation: Output 0 has no high-pass and a low-pass at 2900 Hz, which is no crossover to a tweeter, so it could feed one without protection.
+```
+
+Name the tweeters, and nothing is guessed.
 
 ### Supported filters
 
@@ -512,8 +544,10 @@ configuration without a response in `analyze_chain_response`.
 - **The volume.** The volume faders of CamillaDSP are not in a configuration. A volume above 0 dB boosts what passed here.
 - **The speakers.** Whether a limiter is low enough, or a high-pass high enough, for a certain driver is not checked. The
   800 Hz are a lowest limit, not a recommendation; use the data sheet and the [limiter advisor](limiter-advisor.md).
-- **Only the corner frequency of a high-pass counts**, not its slope: a first-order filter passes too. A shelf that lifts
-  the bass again after the high-pass gives only the warning about a boost, if the headroom covers it.
+- **The slope of a high-pass.** A first-order filter at the floor passes too, although most tweeters need a steeper one. A
+  boost below the floor that stays within the [tolerance](#high-pass-filters) gives only the warning about a boost, if the
+  headroom covers it.
+- **Outputs you do not name.** With `--tweeter-channel`, only the named outputs are checked as tweeters.
 - **Peaks of music.** The gain is that of steady tones. A filter can raise the peak of a waveform above that, also without
   a boost; that is what the limiter is for, and why it belongs last.
 - **Coefficients in files** are not read, so such a configuration fails. Volume, loudness, compressors and other

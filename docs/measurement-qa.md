@@ -45,6 +45,10 @@ contents count, not the file extension.
   number and is otherwise ignored.
 - Lines that start with `*`, `#`, `//` or `;` are comments, and headings before the first row are allowed. Both are
   searched for the Sens Factor and the orientation.
+- A line that starts with a number is a row, not a heading, also before the first valid row. If it is not a valid row, it
+  is malformed. Only a line with the Sens Factor or an orientation, such as `90 deg`, may start with a number.
+- A line with `nan` or `inf` as a column is never a heading, unless it has the Sens Factor. It is a non-finite row and
+  fails `row_format`.
 - Numbers need a decimal point. Rows with decimal commas are malformed or misread.
 - The file must be plain text of at most 4 MiB, in UTF-8 or Latin-1.
 
@@ -92,6 +96,7 @@ without a noise floor or bands the signal-to-noise ratio is unknown.
 | `loopback_drift` | More than 0.5 ms either way | More than 2 ms | Use a loopback reference, and one clock for playback and capture |
 | `timing_jitter` | More than 0.5 ms either way | More than 2 ms | The same |
 | `thd` | More than 2 % | More than 5 % | Lower the playback level, look for rattles or an overdriven stage |
+| `unknown_fields` | The sweep or a band has a field that nothing reads. Missing from the report if there is none | | Correct or remove the unknown fields |
 
 If the input is too quiet, raise the preamp gain or move the microphone. **Never raise the sweep above -12 dBFS.**
 
@@ -136,8 +141,16 @@ and has at least one of these:
 }
 ```
 
-A label is printable text of at most 64 characters; `sweep_id` is used if there is none. Other unknown fields of the sweep
-are ignored, but an unknown band is refused.
+A label is printable text of at most 64 characters; `sweep_id` is used if there is none.
+
+Unknown fields of the sweep or of a band are not used, but they give a warning, because they are often misspelled
+measurements. With `noise_floor_db` instead of `noise_floor_dbfs`, and `snr` in the band `mid`:
+
+```text
+  [warn] 2 unknown fields were not used: 'bands.mid.snr', 'noise_floor_db'
+```
+
+The warning names at most 8 of them. An unknown band is refused.
 
 ## Session repeatability
 
@@ -150,10 +163,14 @@ Every sweep is checked on its own first, and its findings become those of the se
 | Check | Warning | Failure |
 |---|---|---|
 | Sample standard deviation of a band | More than 1.5 dB | More than 3 dB |
+| Range of a band: from its lowest to its highest sweep | More than 1.5 dB | More than 3 dB |
 | Distance of one sweep from the median of a band | More than 1.5 dB | More than 3 dB |
 
+- The range counts for any number of sweeps. It is never smaller than the standard deviation, so it decides the `status`
+  of the band. More sweeps do not hide two groups that are far apart.
 - A band is compared if at least two sweeps have a level for it, from `level_db` or `signal_db`.
-- `broadband` compares the input peaks. It is used if no band can be compared, or if a compared band is missing in a sweep.
+- `broadband` compares the input peaks. It is always checked, but left out of the report if it agrees and the compared
+  bands cover every sweep.
 - `outlier_sweeps` names each sweep that is too far from the median, once, with its worst band. `index` counts from 0,
   the text output from 1.
 - With two sweeps, both are equally far from the median, so the audit cannot tell which one is wrong. Take three or more.
@@ -162,9 +179,23 @@ With `--calibration-file`, the findings of the calibration count as well: a fail
 
 ### Ready for PEQ
 
-`ready_for_peq` is `true` if nothing failed: no sweep, no comparison and no calibration, if one was given. **Warnings do
-not prevent it**, and neither does a missing calibration file, for which `calibration_verdict` is `null`. Read the warnings
-before you build a correction.
+`ready_for_peq` is `true` if nothing failed (no sweep, no comparison and no calibration, if one was given) and at least
+one sweep has a signal-to-noise ratio, broadband or of a band.
+
+Without any ratio, nobody knows whether the sweeps are above the noise. The session is then not ready, with a warning. It
+is not a failure, so `ok` stays `true` and the exit status is 0:
+
+```text
+Measurement session: WARN
+  Ready for PEQ: NO, 3 sweeps, calibration not given
+  broadband: standard deviation 0 dB over 3 sweeps [pass]
+Warning: No sweep has a signal-to-noise ratio, so the session is not ready for PEQ
+Recommended: Measure the noise floor and give it as noise_floor_dbfs, or a ratio per band
+```
+
+**Other warnings do not prevent it**, and neither does a missing calibration file, for which `calibration_verdict` is
+`null`. The one exception is a calibration report, given from Python or by an agent, that is incomplete or contradicts
+itself: its verdict is `unverified`, and the session is not ready. Read the warnings before you build a correction.
 
 It says that the measurement is good enough, not that a correction is safe. For the way from there to a filter, see
 [guided room tuning](guided-room-tuning.md).
@@ -254,7 +285,7 @@ The input peak appears twice because it is checked for being too high and for be
 
 ### Session
 
-Three sweeps, of which the last has 3.7 dB more bass than the median:
+Three sweeps, of which the last has 3.7 dB more bass than the median. The exit status is 1:
 
 ```sh
 garage-audio mic-check session --session-json session.json --calibration-file umik-90deg.txt \
@@ -264,16 +295,16 @@ garage-audio mic-check session --session-json session.json --calibration-file um
 ```text
 Measurement session: FAIL
   Ready for PEQ: NO, 3 sweeps, calibration pass
-  bass: standard deviation 2.22785 dB over 3 sweeps [warn]
+  bass: standard deviation 2.22785 dB over 3 sweeps [fail]
   mid: standard deviation 0.1 dB over 3 sweeps [pass]
+Violation: Sweeps are up to 4 dB apart, with a standard deviation of 2.22785 dB (bass)
 Violation: Sweep 3 (take-3): +3.7 dB from the median of the session (bass)
-Warning: Sweeps differ by a standard deviation of 2.22785 dB (bass)
 Recommended: Repeat the sweeps without moving the microphone or changing any level
 Recommended: Repeat the outlier sweeps
 Read-only: nothing was played, recorded or applied. Keep sweep playback at or below -12 dBFS.
 ```
 
-To let a script stop at an unusable session and keep the report:
+To let a script stop at a failed session and keep the report (for one that is only not ready, read `ready_for_peq`):
 
 ```sh
 garage-audio mic-check session --session-json session.json --json > report.json || exit 1
@@ -306,6 +337,9 @@ garage-audio mic-check session --session-json session.json --json > report.json 
 | `session` | `ready_for_peq`, `safety_violation`, `sweep_count`, `repeatability`, `outlier_sweeps`, `sweep_reports`, `calibration_verdict` |
 | Each band of `repeatability` | `std_dev_db`, `median_db`, `sweep_count`, `status` |
 | Each of `outlier_sweeps` | `index`, `label`, `band`, `deviation_db`, `status` |
+
+The `status` of a band is the worse one of its standard deviation and its range. The range itself has no field; it is in
+the text of the violation or warning.
 
 ## From Python
 
