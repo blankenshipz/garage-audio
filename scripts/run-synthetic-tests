@@ -108,6 +108,7 @@ TESTS = (
     'ops_mcp_room_multisub.py',
     'ops_mcp_loudness.py',
     'ops_mcp_sync_gain_staging.py',
+    'ops_mcp_measurement_qa.py',
     'test_inventory.py',
     'measurement_signal.py',
     'trusted_lan.py',

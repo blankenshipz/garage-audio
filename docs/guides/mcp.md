@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (72)**
+**Read-only (75)**
 
 | Area | Tools |
 |---|---|
@@ -495,7 +495,7 @@ Do not run it as root.
 | Guided room tuning | `guided_tuning_status` |
 | Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
 | Routing, fleet and audit | `routing_rules_list`, `routing_simulate`, `fleet_targets_list`, `fleet_sync_plan`, `audit_report_generate` |
-| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit` |
+| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit` |
 | Measurement history | `acoustic_history_list`, `acoustic_history_get`, `acoustic_history_compare`, `acoustic_history_drift` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
@@ -834,6 +834,39 @@ they store nothing, play nothing, contact no other system and never change the l
   object with both `analysis` and `matrix`.
 * **Refusals.** A value out of range or of the wrong type, an unknown field, preset or role, a DAC with too few channels, a
   channel used twice, and a missing required argument are refused with `invalid_argument`.
+
+The Garage Audio MCP server and the on-platform agent do not have these tools.
+
+#### Measurement quality
+
+These tools use the checks of [measurement QA](../measurement-qa.md): whether a microphone calibration is usable, whether a
+sweep is clean enough, and whether repeated sweeps agree well enough to build a PEQ on them. All three are read-only and work
+the same in both modes. They use only their arguments: they store nothing, play nothing, contact no other system and never
+change the live sound. They measure nothing themselves. `system_capabilities` lists them in the domain `acoustics`.
+
+| Tools | Needs | Key arguments | Returns |
+|---|---|---|---|
+| `mic_calibration_audit` | A calibration | exactly one of `calibration_text: "..."` (the full text of a REW, UMIK-1 or generic file) and `points: [[20, 0.5], ...]` (or objects with `freq_hz`, `offset_db` and optional `phase_deg`); optional `expected_orientation: "0deg"` or `"90deg"`, `source_name` (a label of up to 64 characters, only repeated in the result) | `safe`, and `report`: `verdict` (`pass`, `warn` or `fail`), `summary` with `row_count`, `freq_min_hz`, `freq_max_hz`, `sens_factor_db` and `detected_orientation`, `checks`, `violations`, `warnings` and `recommendations` |
+| `sweep_quality_audit` | Levels you measured | either `sweep: {...}` or the same values as single arguments: `playback_level_dbfs: -18` and `peak_input_dbfs: -14` (both required), optional `noise_floor_dbfs`, `loopback_drift_ms`, `timing_jitter_ms`, `thd_pct`, `label`, `bands: {"bass": {"signal_db": 74, "noise_db": 38}}` ([bands](../measurement-qa.md#bands)) | `safe`, and `report`: `verdict`, `safety_violation`, `metrics`, `band_snr_db`, `checks`, `violations`, `warnings` and `recommendations` |
+| `measurement_session_audit` | Levels you measured | `sweeps: [{...}, {...}]` (2 to 16 [sweep objects](../measurement-qa.md#sweep-object) of one setup); optional `calibration_report: {...}` or `calibration_text: "..."`, not both; `expected_orientation`, only with the text | `safe`, `limits`, and `report`: `verdict`, `ready_for_peq`, `safety_violation`, `repeatability` with `std_dev_db` for each band, `outlier_sweeps`, sweep_reports, calibration_verdict, `violations`, `warnings` and `recommendations` |
+
+* **Only a check.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. `ready_for_peq`
+  says that the measurement is good enough, not that a correction is safe.
+* **Inline data only.** The tools open no file. Pass the text of the calibration file with its line breaks. A path or a file
+  name such as `umik-90deg.txt` in its place is refused.
+* **The −12 dBFS ceiling is a result.** A sweep played above it is not refused: `ok` is true, `safe` is false and
+  `safety_violation` is true, and in a session `ready_for_peq` is false. Exactly −12 dBFS passes. No argument raises the
+  ceiling. The tools see a sweep only afterwards, so they cannot stop one that is too loud.
+* **Failed audits are results.** Damaged calibration rows, the wrong orientation, clipping, noise, drift, distortion and
+  outliers also give `ok` true and `safe` false, and `violations` says why. A warning leaves `safe` true. A check without a
+  value is `skipped`, not passed.
+* **Fixed session limits.** The standard deviation of a band and the distance of a sweep from the median give a warning above
+  1.5 dB and fail above 3 dB. `limits` repeats these values. `max_std_db` and `outlier_db` accept only 3.
+* **Calibration in a session.** calibration_report takes the whole result of `mic_calibration_audit` or the `report` in it. A
+  failed calibration fails the session. Without a calibration, calibration_verdict is null and does not count.
+* **Refusals.** A value of the wrong type, a number that is not finite, an unknown argument or band, a missing required value,
+  fewer than 2 or more than 16 sweeps, and a report of another tool as calibration_report are refused with
+  `invalid_argument`. Other unknown fields inside a sweep object are ignored, so check their spelling.
 
 The Garage Audio MCP server and the on-platform agent do not have these tools.
 
