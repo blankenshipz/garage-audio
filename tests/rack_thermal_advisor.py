@@ -9,13 +9,21 @@ import io
 import json
 import math
 import re
+import socket
+import subprocess
 import sys
+import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from garage_audio import cli
 from garage_audio import rack_thermal_advisor as rt
+from garage_audio.agent_harness import OPERATION_SCHEMAS, SCHEMAS, AgentFailure, Store
+from garage_audio.ops_mcp.schema import check_schema
 
 PAGE = ROOT / 'docs/rack-thermal-advisor.md'
 NAN, INF = math.nan, math.inf
@@ -904,6 +912,380 @@ class DocumentationTests(unittest.TestCase):
     def test_the_synthetic_runner_has_this_suite_once(self):
         text = (ROOT / 'scripts/run-synthetic-tests').read_text(encoding='utf-8')
         self.assertEqual(text.count('rack_thermal_advisor.py'), 1)
+
+
+HOT = {**SEALED, 'total_heat_w': 400, 'ambient_c': 40}
+
+
+def forged(made, **changes):
+    return {**made, 'result': {**made['result'], **changes}}
+
+
+def audited(kind, payload):
+    """What the audit takes for this payload."""
+    return {'inputs': copy.deepcopy(payload), 'result': make(kind, payload)}
+
+
+# ---- command line --------------------------------------------------------------------------------
+class Command(unittest.TestCase):
+    CALLS = {'heat-load': (rt.evaluate_rack_heat_load, LOAD), 'ventilation': (rt.plan_cabinet_ventilation, FAN),
+             'audit': (rt.audit_rack_thermal_plan, plan(0))}
+    AUDITED = {'heat-load': 'rack_heat_load', 'ventilation': 'cabinet_ventilation'}     # action: the kind of its result
+    FAILING = (('heat-load', {**LOAD, 'ambient_c': 50}), ('ventilation', HOT), ('ventilation', {**FAN, 'fan_cfm': 1}))
+    UNSAFE = (*FAILING, ('audit', plan(0)['result']), ('audit', forged(plan(0), verdict='improve')))
+    REFUSED = (*((action, value, 'invalid_argument') for action in AUDITED for value in ([], None, '"x"', 1)),
+               ('heat-load', {}, 'missing_field'), ('ventilation', {}, 'missing_field'),
+               ('ventilation', {'devices': [AMP], 'total_heat_w': 10}, 'invalid_argument'),
+               ('heat-load', {'devices': [{'kind': 'amp_class_d'}]}, 'missing_field'),
+               ('heat-load', {**LOAD, 'fan_cfm': 1}, 'unknown_field'), ('ventilation', {**FAN, 'x': 1}, 'unknown_field'),
+               ('heat-load', {'devices': []}, 'invalid_argument'),
+               ('heat-load', {'devices': [{**AMP, 'name': '\x1b[2J'}]}, 'invalid_argument'),
+               ('ventilation', {**FAN, 'total_heat_w': NAN}, 'invalid_argument'),
+               ('ventilation', {**FAN, 'target_max_internal_c': 51}, 'invalid_argument'),
+               ('ventilation', {**FAN, 'fan_count': True}, 'invalid_argument'))
+    TEXTS = (('heat-load', LOAD, 0, ('W in a room of 25.0 C', 'amp_class_d: ', 'The closed cabinet loses up to ',
+                                     'Heat density: ', 'Cooling needed: passive', 'Verdict: suitable', 'Status: PASS')),
+             ('heat-load', {'devices': [{'kind': 'custom', 'name': 'Radio', 'count': 2, 'heat_w': 12.5}]}, 0,
+              ('Heat: 25.0 W', 'Radio x 2: 25.0 W (measured)', 'Cooling needed: unknown', 'Status: WARN')),
+             ('heat-load', {**LOAD, 'ambient_c': 50}, 1, ('Verdict: do not use as is', 'Violation:', 'Status: FAIL')),
+             ('ventilation', {**FAN, 'fan_dba_at_1m': 25}, 0,
+              ('Ventilation: active exhaust, filter none', 'Airflow needed: 11.7 CFM', 'Airflow planned: 50.0 CFM',
+               'Temperature inside: 33.5 C, target 45 C', 'Fan noise: 25.0 dBA at 1 m', 'Status: PASS')),
+             ('ventilation', {'total_heat_w': 60}, 0, ('Airflow planned: not known', 'Temperature inside: not known')),
+             ('ventilation', HOT, 1, ('Ventilation: sealed', 'Violation:', 'Status: FAIL')),
+             ('audit', plan(0), 0, ('figures', 'Verdict from the inputs: suitable', 'Status: PASS')),
+             ('audit', {}, 1, ('Verdict from the inputs: not known', 'Violation:', 'Status: FAIL')))
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name).resolve()
+
+    def file(self, value):
+        path = self.directory / f'input-{len(list(self.directory.iterdir()))}.json'
+        path.write_text(value if isinstance(value, str) else json.dumps(value), encoding='utf-8')
+        return path
+
+    def run_one(self, *argv, status=0, stdin=b''):
+        """(stdout, stderr), run in this process because that is much faster. No file is written or changed."""
+        before = sorted((path, path.read_bytes()) for path in self.directory.iterdir())
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['garage-audio', 'rack-thermal', *map(str, argv)]), \
+                mock.patch.object(sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(stdin))), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = cli.main()
+            except SystemExit as stop:
+                code = stop.code
+        self.assertEqual(code, status, (argv, out.getvalue() + err.getvalue()))
+        self.assertEqual(sorted((path, path.read_bytes()) for path in self.directory.iterdir()), before)
+        return out.getvalue(), err.getvalue()
+
+    def json_one(self, *argv, **options):
+        return json.loads(self.run_one(*argv, '--json', **options)[0])
+
+    def test_as_a_process_that_writes_nothing(self):
+        work = self.directory / 'work'
+        work.mkdir()
+        action, (_, value) = next(iter(self.CALLS.items()))
+        for argv, expected in (((action, '-'), 0), (('audit', self.file({})), 1), ((action,), 2)):
+            done = subprocess.run(
+                [sys.executable, '-c', 'import sys; from garage_audio import cli; sys.exit(cli.main())', 'rack-thermal',
+                 *map(str, argv), '--json'], cwd=work, input=json.dumps(value), capture_output=True, text=True,
+                timeout=60, check=False,
+                env={'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': str(ROOT), 'HOME': str(work)})
+            self.assertEqual((done.returncode, done.stderr), (expected, ''), argv)
+            report = json.loads(done.stdout)
+            self.assertIs(report['ok'], expected == 0)
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_json_is_the_report_of_the_module(self):
+        for action, (function, value) in self.CALLS.items():
+            expected, path, data = json.loads(json.dumps(function(value))), self.file(value), json.dumps(value).encode()
+            for argv, stdin in (((path,), b''), (('--input', path), b''), (('-',), data), (('--input', '-'), data)):
+                with self.subTest(action=action, argv=argv):
+                    self.assertEqual(self.json_one(action, *argv, stdin=stdin), expected)
+
+    def test_help(self):
+        for argv in ((), *((action,) for action in self.CALLS)):
+            out, err = self.run_one(*argv, '--help')
+            self.assertEqual(err, '')
+            self.assertIn(' '.join(('usage: garage-audio rack-thermal', *argv)), out)
+        self.assertIn('Read-only: writes nothing', ' '.join(self.run_one('--help')[0].split()))
+
+    def test_unreadable_files_are_status_1(self):
+        broken = [(self.directory / 'gone.json', 'file_unreadable'), (self.directory, 'file_unreadable'),
+                  (self.file('not JSON'), 'invalid_file'), (self.file('[' * 100_000), 'invalid_file'),
+                  (self.file(' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)), 'invalid_file')]
+        for action in self.CALLS:
+            for path, code in broken:
+                with self.subTest(action=action, path=path.name):
+                    self.assertEqual(self.json_one(action, path, status=1)['error']['code'], code)
+            for data in (b'\xff{', b'', b' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)):
+                self.assertEqual(self.json_one(action, '-', stdin=data, status=1)['error']['code'], 'invalid_file')
+            out, err = self.run_one(action, self.directory / 'gone.json', status=1)
+            self.assertEqual(out, '')
+            self.assertIn('[file_unreadable]', err)
+
+    def test_usage_errors_are_status_2(self):
+        for action, (_, value) in self.CALLS.items():
+            path = self.file(value)
+            for argv in ((), (path, '--input', path)):
+                self.assertEqual(self.json_one(action, *argv, status=2)['error']['code'], 'missing_parameter')
+                out, err = self.run_one(action, *argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('[missing_parameter]', err)
+            for argv in ((action, path, path), (action, path, '--in', 'x'), (action, path, '--apply')):
+                out, err = self.run_one(*argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('usage:', err)
+        for argv in ((), ('apply',)):
+            out, err = self.run_one(*argv, status=2)
+            self.assertEqual(out, '')
+            self.assertIn('usage:', err)
+
+    def test_an_unsafe_result_is_status_1(self):
+        for action, value in self.UNSAFE:
+            with self.subTest(action=action, value=str(value)[:200]):
+                report = self.json_one(action, self.file(value), status=1)
+                self.assertIs(report['ok'], False)
+                self.assertNotIn('error', report)
+        for value in ([], {}, None, '"x"', 1):  # for an audit a refused value is a finding
+            self.assertIs(self.json_one('audit', self.file(value), status=1)['ok'], False)
+
+    def test_what_is_printed_can_be_audited(self):
+        for action, kind in self.AUDITED.items():
+            value = self.CALLS[action][1]
+            made = audited(kind, value)
+            self.assertEqual(self.json_one(action, self.file(value)), json.loads(json.dumps(make(kind, value))))
+            self.assertIs(self.json_one('audit', '-', stdin=json.dumps(made).encode())['ok'], True)
+            self.assertEqual(self.json_one('audit', self.file({'plan': made})), self.json_one('audit', self.file(made)))
+            for changes in ({'applied': True}, {'live_sound_changed': True}, {'status': 'fine'}):
+                with self.subTest(action=action, changes=changes):
+                    self.json_one('audit', self.file(forged(made, **changes)), status=1)
+
+    def test_an_honest_audit_of_a_failure_is_status_0(self):
+        for action, value in self.FAILING:
+            with self.subTest(action=action, value=str(value)[:200]):
+                report = self.json_one('audit', self.file(audited(self.AUDITED[action], value)))
+                self.assertEqual((report['ok'], report['status']), (True, 'warn'))
+                self.assertIn(report['recomputed_verdict'], ('do_not_use_as_is',))
+
+    def test_null_is_not_given(self):
+        action, value = ('ventilation', {**FAN, 'ambient_f': None, 'devices': None})
+        self.assertEqual(self.json_one(action, self.file(value)), json.loads(json.dumps(self.CALLS[action][0](value))))
+
+    def test_a_field_name_cannot_control_the_terminal(self):
+        for action in self.AUDITED:
+            for text in self.run_one(action, self.file({'\x1b[2J': 1}), status=2):
+                self.assertNotIn('\x1b', text)
+
+    def test_refused_values_are_status_2(self):
+        for action, value, code in self.REFUSED:
+            with self.subTest(action=action, value=str(value)[:200]):
+                self.assertEqual(self.json_one(action, self.file(value), status=2)['error']['code'], code)
+                out, err = self.run_one(action, self.file(value), status=2)
+                self.assertEqual(out, '')
+                self.assertIn(f'[{code}]', err)
+
+    def test_text(self):
+        for action, value, status, parts in self.TEXTS:
+            with self.subTest(action=action, value=str(value)[:200]):
+                out, err = self.run_one(action, self.file(value), status=status)
+                self.assertEqual(err, '')
+                for part in (*parts, rt.SAFETY_NOTE):
+                    self.assertIn(part, out)
+
+
+# ---- agent harness -------------------------------------------------------------------------------
+def bounded(low, high, kind='number'):
+    return {'type': kind, 'minimum': low, 'maximum': high}
+
+
+def choice(*names, kind='string'):
+    return {'type': kind, 'enum': list(names)}
+
+
+OBJECT, OBJECTS = {'type': 'object'}, {'type': 'array', 'items': {'type': 'object'}}
+PLACE = {'ambient_c': bounded(-20, 60), 'ambient_f': bounded(-4, 140), **dict.fromkeys(DIMENSIONS, bounded(10, 10_000)),
+         'cabinet_volume_l': bounded(0.1, 1_000_000), 'cabinet_surface_m2': bounded(0.001, 1000),
+         'cabinet_material': choice(*SURFACE_H)}
+RULES = {   # operation: (required, optional), each with its schema
+    'rack_thermal.evaluate_heat_load': ({'devices': OBJECTS}, PLACE),
+    'rack_thermal.plan_ventilation': ({}, {
+        'devices': OBJECTS, 'total_heat_w': bounded(0, 1_000_000), **PLACE, 'target_max_internal_c': bounded(25, 50),
+        'dust_filter_class': choice(*FILTERS), 'intake_exhaust_layout': choice(*LAYOUTS),
+        'vent_area_cm2': bounded(0.1, 100_000), 'fan_cfm': bounded(0.1, 100_000), 'fan_count': bounded(1, 64, 'integer'),
+        'fan_dba_at_1m': bounded(0, 120)}),
+    'rack_thermal.audit_plan': ({'plan': OBJECT}, {})}
+CHOICES = {'rack_thermal.plan_ventilation': {('devices',), ('total_heat_w',)}}      # one of them is needed
+
+
+def not_valid(rule):
+    """Values that a schema like ``rule`` refuses."""
+    if 'enum' in rule:
+        return None, True, {}, [], '', 'x', 0, 1.5
+    if rule['type'] in ('number', 'integer'):
+        low, high = (rule.get(name, rule.get(other)) for name, other in (('minimum', 'exclusiveMinimum'),
+                                                                         ('maximum', 'exclusiveMaximum')))
+        return (None, 'x', True, {}, [], NAN, INF, -INF, 10 ** 400, low - 1, high + 1,
+                *(rule[name] for name in ('exclusiveMinimum', 'exclusiveMaximum') if name in rule),
+                *((1.5,) if rule['type'] == 'integer' else ()))
+    return {'object': (None, 'x', 1, True, [], [{}]), 'array': (None, 'x', 1, True, {}, [1], [None])}[rule['type']]
+
+
+OPERATIONS = {'rack_heat_load': 'rack_thermal.evaluate_heat_load',
+              'cabinet_ventilation': 'rack_thermal.plan_ventilation'}
+
+
+class Harness(unittest.TestCase):
+    ARGUMENTS = {'rack_thermal.evaluate_heat_load': LOAD, 'rack_thermal.plan_ventilation': FAN,
+                 'rack_thermal.audit_plan': {'plan': plan(0)}}
+    FUNCTIONS = {'rack_thermal.evaluate_heat_load': 'evaluate_rack_heat_load',
+                 'rack_thermal.plan_ventilation': 'plan_cabinet_ventilation',
+                 'rack_thermal.audit_plan': 'audit_rack_thermal_plan'}
+    CASES = (*((OPERATIONS[kind], payload, make(kind, payload)['ok']) for kind, payload in PAYLOADS),
+             ('rack_thermal.evaluate_heat_load', LOAD, True),
+             ('rack_thermal.evaluate_heat_load', {**LOAD, 'ambient_c': 50}, False),
+             ('rack_thermal.plan_ventilation', {'devices': [AMP]}, True), ('rack_thermal.plan_ventilation', HOT, False),
+             *(('rack_thermal.audit_plan', {'plan': plan(index)}, True) for index in range(len(PAYLOADS))),  # all genuine
+             ('rack_thermal.audit_plan', {'plan': {}}, False))
+    REFUSED = (*((operation, {'devices': devices}) for operation in OPERATIONS.values() for devices in (
+        [], [{}], [AMP] * 65, [{**AMP, 'x': 1}], [{**AMP, 'kind': 'heater'}], [{'kind': 'amp_class_d'}],
+        [{**AMP, 'rated_output_w': NAN}], [{**AMP, 'rated_output_w': True}], [{**AMP, 'count': 33}],
+        [{**AMP, 'load_w': 5}], [{'kind': 'custom'}])),
+               ('rack_thermal.plan_ventilation', {'devices': [AMP], 'total_heat_w': 10}),
+               *(('rack_thermal.plan_ventilation', {**FAN, **more}) for more in (
+                   {'ambient_f': 80}, {'cabinet_width_mm': 600}, {**BOX, 'cabinet_volume_l': 90})))
+    BAD_PLANS = (plan(0)['result'], {'plan': plan(0)}, {**plan(0), 'inputs': {}},
+                 {**plan(0), 'inputs': {**LOAD, 'ambient_c': 30}}, {**plan(0), 'unknown': 1}, {'inputs': LOAD},
+                 {**plan(0), 'result': None},
+                 *(forged(plan(0), **change) for change in (
+                     {'applied': True}, {'live_sound_changed': True}, {'severity': 'warn'}, {'unknown': 1}, {'kind': 'x'},
+                     {'total_heat_w': 1.0}, {'schema_version': NAN})),
+                 forged(plan(7), ok=True, status='pass', severity='ok'))
+    NAMED = (*DEVICE_FIELDS, *PLAN_FIELDS, *KINDS, *FILTERS, *SURFACE_H, *LAYOUTS, *FLAGS, *VERDICTS, *VERDICTS.values(),
+             'class_ab', 'class_d', 'passive', 'active', 'unknown', 'inputs', 'result', *RANK)
+
+    @staticmethod
+    def direct(operation, args):
+        return getattr(rt, Harness.FUNCTIONS[operation])(args['plan'] if operation == 'rack_thermal.audit_plan' else args)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / 'state'
+        self.root.mkdir(mode=0o700)
+        self.store = Store(self.root)
+        self.addCleanup(self.store.close)
+        network = mock.patch.object(socket.socket, 'connect', side_effect=AssertionError('Network forbidden'))
+        network.start()
+        self.addCleanup(network.stop)
+        self.stored = self.files()
+
+    def files(self):
+        return sorted((str(path.relative_to(self.root)), path.read_bytes() if path.is_file() else None)
+                      for path in self.root.rglob('*'))
+
+    def run_op(self, operation, **args):
+        """The result, without an application; nothing is stored, and the arguments stay as they are."""
+        before = repr(args)
+        result = self.store.execute(operation, args, None)
+        self.assertIs(result['applied'], False)
+        self.assertIs(result['live_sound_changed'], False)
+        self.assertEqual(repr(args), before)
+        self.assertEqual(self.files(), self.stored)
+        return result
+
+    def invalid(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(ValueError) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(str(caught.exception), 'Invalid agent operation arguments')
+
+    def failure(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(caught.exception.code, 'invalid_request')
+        self.assertEqual(self.files(), self.stored)
+
+    def unsafe(self, operation, report):
+        """A result of the module that is not safe is never returned."""
+        with self.subTest(operation=operation), \
+                mock.patch.object(rt, self.FUNCTIONS[operation], return_value=report), \
+                self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, self.ARGUMENTS[operation], None)
+        self.assertEqual(caught.exception.code, 'safety_violation')
+
+    def test_exactly_the_documented_operations(self):
+        for names in (SCHEMAS, OPERATION_SCHEMAS):
+            self.assertEqual({name for name in names if name.startswith('rack_thermal')}, set(RULES))
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        self.assertEqual(set(re.findall(r'^\| `(rack_thermal\.\w+)` \|', contract, re.MULTILINE)), set(RULES))
+        for name, (required, optional) in RULES.items():
+            with self.subTest(name):
+                schema = OPERATION_SCHEMAS[name]
+                check_schema(schema)
+                self.assertIs(schema['additionalProperties'], False)
+                self.assertEqual(set(schema['required']), set(required))
+                self.assertEqual(schema['properties'], {**required, **optional})
+                self.assertEqual({tuple(item['required']) for item in schema.get('anyOf', ())}, CHOICES.get(name, set()))
+                row, = [line for line in contract.splitlines() if line.startswith(f'| `{name}` |')]
+                _, _, needed, others, _, _ = row.split('|')
+                for arguments, cell in ((required, needed), (optional, others)):
+                    for argument, rule in arguments.items():
+                        self.assertIn(f'`{argument}`', cell)
+                        if 'minimum' in rule:
+                            self.assertRegex(cell, rf"`{argument}` \({rule['minimum']:.10g} to {rule['maximum']:.10g}[,)]")
+                keys = re.search(r'`\{([\w,]+)\}` \|$', row)[1].split(',')
+                self.assertEqual(len(keys), len(set(keys)))
+                self.assertEqual(set(self.run_op(name, **self.ARGUMENTS[name])), set(keys))
+
+    def test_the_names_in_the_contract(self):
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        section = re.split(r'\n##+ ', contract.split('### Rack thermal operations\n')[1])[0]
+        for name in self.NAMED:
+            self.assertIn(f'`{name}`', section)
+        self.assertIn('`garage-audio rack-thermal ', section)
+
+    def test_results_are_those_of_the_module(self):
+        for operation, args, passed in self.CASES:
+            with self.subTest(operation=operation, args=str(args)[:200]):
+                result = self.run_op(operation, **args)
+                self.assertEqual(result, self.direct(operation, args))
+                self.assertIs(result['ok'], passed)
+
+    def test_wrong_arguments_are_refused(self):
+        for name, args in self.ARGUMENTS.items():
+            required, optional = RULES[name]
+            self.invalid(name, **args, unknown=1)
+            self.invalid(name, **args, applied=True)
+            for field in required:
+                self.invalid(name, **{key: value for key, value in args.items() if key != field})
+            if name in CHOICES:
+                needed = {field for names in CHOICES[name] for field in names}
+                self.invalid(name, **{key: value for key, value in args.items() if key not in needed})
+            for field, rule in {**required, **optional}.items():
+                for value in not_valid(rule):
+                    self.invalid(name, **{**args, field: value})
+
+    def test_a_result_that_is_not_safe_is_never_returned(self):
+        for operation, args in self.ARGUMENTS.items():
+            honest = self.run_op(operation, **args)
+            for flag in ('applied', 'live_sound_changed'):
+                for value in (True, None, 0, 'no'):
+                    self.unsafe(operation, {**honest, flag: value})
+                self.unsafe(operation, {key: value for key, value in honest.items() if key != flag})
+
+    def test_refused_values(self):
+        for operation, args in self.REFUSED:
+            self.failure(operation, **args)
+
+    def test_bad_plans_are_results(self):
+        for made in ({}, {'x': 1}, *self.BAD_PLANS):
+            with self.subTest(str(made)[:200]):
+                result = self.run_op('rack_thermal.audit_plan', plan=made)
+                self.assertIs(result['ok'], False)
+                self.assertTrue(result['violations'])
 
 
 if __name__ == '__main__':

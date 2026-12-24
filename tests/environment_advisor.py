@@ -4,19 +4,29 @@ Synthetic only: nothing here opens a sound device or a network socket. Run it wi
 PYTHONPATH=. python3 -B tests/environment_advisor.py.
 """
 import ast
+import contextlib
 import copy
+import io
 import itertools
 import json
 import math
 import re
+import socket
+import subprocess
 import sys
+import tempfile
+import types
 import unittest
 from decimal import Decimal
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from garage_audio import cli
 from garage_audio import environment_advisor as ea
+from garage_audio.agent_harness import OPERATION_SCHEMAS, SCHEMAS, AgentFailure, Store
+from garage_audio.ops_mcp.schema import check_schema
 
 PAGE = ROOT / 'docs/environment-advisor.md'
 NAN, INF = math.nan, math.inf
@@ -798,6 +808,407 @@ class RepositoryTest(Base):
             path, _, anchor = target.partition('#')
             with self.subTest(target):
                 self.assertTrue((PAGE.parent / path).is_file() if path else anchor in anchors)
+
+
+MILD, WET, FROZEN = climate(20), climate(20, 90, equipment_surface_temp_c=5), climate(-30, 60)
+YEAR = {'winter': climate(0, 70), 'summer': climate(34)}
+
+
+def forged(made, **changes):
+    return {**made, **changes}
+
+
+def make(kind, payload):
+    return {'air_acoustics': ea.compute_air_acoustics, 'environment': ea.evaluate_environment,
+            'season_comparison': ea.compare_seasons}[kind](payload)
+
+
+audited = make      # the audit takes the whole result, which has the inputs inside
+
+
+# ---- command line --------------------------------------------------------------------------------
+class Command(unittest.TestCase):
+    CALLS = {'air': (ea.compute_air_acoustics, climate(5, 60, room_modes_hz=[40, 62.5], port_tuning_hz=35)),
+             'evaluate': (ea.evaluate_environment, MILD), 'seasons': (ea.compare_seasons, YEAR),
+             'audit': (ea.audit_environment_plan, env())}
+    AUDITED = {'air': 'air_acoustics', 'evaluate': 'environment', 'seasons': 'season_comparison'}   # kind of its result
+    FAILING = (('evaluate', WET), ('evaluate', FROZEN), ('seasons', {**YEAR, 'winter': FROZEN}))
+    UNSAFE = (*FAILING, ('audit', {'inputs': MILD, 'result': env()}), ('audit', forged(env(), recommended_trim_db=3.0)))
+    REFUSED = (*((action, value, 'invalid_argument') for action in AUDITED for value in ([], None, '"x"', 1)),
+               ('air', {}, 'missing_field'), ('evaluate', {'ambient_temp_c': 20}, 'missing_field'),
+               ('seasons', {}, 'invalid_argument'), ('seasons', {'winter': MILD}, 'invalid_argument'),
+               ('seasons', {**YEAR, 'baseline': MILD, 'current': MILD}, 'invalid_argument'),
+               ('seasons', {**YEAR, 'winter': {}}, 'missing_field'),
+               ('air', climate(20, dust_class='clean'), 'unknown_field'), ('evaluate', climate(20, x=1), 'unknown_field'),
+               ('air', climate(NAN), 'invalid_argument'), ('air', climate(True), 'invalid_argument'),
+               ('evaluate', climate(20, 0), 'invalid_argument'), ('evaluate', climate(20, 101), 'invalid_argument'),
+               ('evaluate', climate(20, equipment_ip_rating='IP99'), 'invalid_argument'))
+    TEXTS = (('air', CALLS['air'][1], 0, ('Speed of sound: ', 'Room mode: 40 Hz moves to ', 'Port tuning: 35 Hz moves to ',
+                                          'Absorption over 3 m', '16000 Hz: ', 'Status: PASS')),
+             ('evaluate', MILD, 0, ('Climate: 20 C at 50 % relative humidity', 'Power on allowed: yes', 'Dew point: ',
+                                    'Recommended trim: 0 dB', 'Inspect and clean every 90 days', 'Status: PASS')),
+             ('evaluate', climate(0), 0, ('Recommended trim: -5 dB', 'Warm-up: 30 minutes', 'Status: WARN')),
+             ('evaluate', WET, 1, ('Power on allowed: no', 'Violation: Condensation', 'Status: FAIL')),
+             ('seasons', YEAR, 0, ('Winter:', 'Summer:', 'from winter to summer', 'Seasonal profile: ', 'Status: WARN')),
+             ('seasons', {**YEAR, 'winter': FROZEN}, 1, ('Power on allowed: no', 'Power on allowed: yes', 'Status: FAIL')),
+             ('audit', env(), 0, ('physics', 'Status from the inputs: PASS', 'Power on allowed: yes')),
+             ('audit', {}, 1, ('Status from the inputs: NOT KNOWN', 'Violation:', 'Status: FAIL')))
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name).resolve()
+
+    def file(self, value):
+        path = self.directory / f'input-{len(list(self.directory.iterdir()))}.json'
+        path.write_text(value if isinstance(value, str) else json.dumps(value), encoding='utf-8')
+        return path
+
+    def run_one(self, *argv, status=0, stdin=b''):
+        """(stdout, stderr), run in this process because that is much faster. No file is written or changed."""
+        before = sorted((path, path.read_bytes()) for path in self.directory.iterdir())
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['garage-audio', 'environment', *map(str, argv)]), \
+                mock.patch.object(sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(stdin))), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = cli.main()
+            except SystemExit as stop:
+                code = stop.code
+        self.assertEqual(code, status, (argv, out.getvalue() + err.getvalue()))
+        self.assertEqual(sorted((path, path.read_bytes()) for path in self.directory.iterdir()), before)
+        return out.getvalue(), err.getvalue()
+
+    def json_one(self, *argv, **options):
+        return json.loads(self.run_one(*argv, '--json', **options)[0])
+
+    def test_as_a_process_that_writes_nothing(self):
+        work = self.directory / 'work'
+        work.mkdir()
+        action, (_, value) = next(iter(self.CALLS.items()))
+        for argv, expected in (((action, '-'), 0), (('audit', self.file({})), 1), ((action,), 2)):
+            done = subprocess.run(
+                [sys.executable, '-c', 'import sys; from garage_audio import cli; sys.exit(cli.main())', 'environment',
+                 *map(str, argv), '--json'], cwd=work, input=json.dumps(value), capture_output=True, text=True,
+                timeout=60, check=False,
+                env={'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': str(ROOT), 'HOME': str(work)})
+            self.assertEqual((done.returncode, done.stderr), (expected, ''), argv)
+            report = json.loads(done.stdout)
+            self.assertIs(report['ok'], expected == 0)
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_json_is_the_report_of_the_module(self):
+        for action, (function, value) in self.CALLS.items():
+            expected, path, data = json.loads(json.dumps(function(value))), self.file(value), json.dumps(value).encode()
+            for argv, stdin in (((path,), b''), (('--input', path), b''), (('-',), data), (('--input', '-'), data)):
+                with self.subTest(action=action, argv=argv):
+                    self.assertEqual(self.json_one(action, *argv, stdin=stdin), expected)
+
+    def test_help(self):
+        for argv in ((), *((action,) for action in self.CALLS)):
+            out, err = self.run_one(*argv, '--help')
+            self.assertEqual(err, '')
+            self.assertIn(' '.join(('usage: garage-audio environment', *argv)), out)
+        self.assertIn('Read-only: writes nothing', ' '.join(self.run_one('--help')[0].split()))
+
+    def test_unreadable_files_are_status_1(self):
+        broken = [(self.directory / 'gone.json', 'file_unreadable'), (self.directory, 'file_unreadable'),
+                  (self.file('not JSON'), 'invalid_file'), (self.file('[' * 100_000), 'invalid_file'),
+                  (self.file(' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)), 'invalid_file')]
+        for action in self.CALLS:
+            for path, code in broken:
+                with self.subTest(action=action, path=path.name):
+                    self.assertEqual(self.json_one(action, path, status=1)['error']['code'], code)
+            for data in (b'\xff{', b'', b' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)):
+                self.assertEqual(self.json_one(action, '-', stdin=data, status=1)['error']['code'], 'invalid_file')
+            out, err = self.run_one(action, self.directory / 'gone.json', status=1)
+            self.assertEqual(out, '')
+            self.assertIn('[file_unreadable]', err)
+
+    def test_usage_errors_are_status_2(self):
+        for action, (_, value) in self.CALLS.items():
+            path = self.file(value)
+            for argv in ((), (path, '--input', path)):
+                self.assertEqual(self.json_one(action, *argv, status=2)['error']['code'], 'missing_parameter')
+                out, err = self.run_one(action, *argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('[missing_parameter]', err)
+            for argv in ((action, path, path), (action, path, '--in', 'x'), (action, path, '--apply')):
+                out, err = self.run_one(*argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('usage:', err)
+        for argv in ((), ('apply',)):
+            out, err = self.run_one(*argv, status=2)
+            self.assertEqual(out, '')
+            self.assertIn('usage:', err)
+
+    def test_an_unsafe_result_is_status_1(self):
+        for action, value in self.UNSAFE:
+            with self.subTest(action=action, value=str(value)[:200]):
+                report = self.json_one(action, self.file(value), status=1)
+                self.assertIs(report['ok'], False)
+                self.assertNotIn('error', report)
+        for value in ([], {}, None, '"x"', 1):  # for an audit a refused value is a finding
+            self.assertIs(self.json_one('audit', self.file(value), status=1)['ok'], False)
+
+    def test_what_is_printed_can_be_audited(self):
+        for action, kind in self.AUDITED.items():
+            value = self.CALLS[action][1]
+            made = audited(kind, value)
+            self.assertEqual(self.json_one(action, self.file(value)), json.loads(json.dumps(make(kind, value))))
+            self.assertIs(self.json_one('audit', '-', stdin=json.dumps(made).encode())['ok'], True)
+            self.assertEqual(self.json_one('audit', self.file({'plan': made})), self.json_one('audit', self.file(made)))
+            for changes in ({'applied': True}, {'live_sound_changed': True}, {'status': 'fine'}):
+                with self.subTest(action=action, changes=changes):
+                    self.json_one('audit', self.file(forged(made, **changes)), status=1)
+
+    def test_an_honest_audit_of_a_failure_is_status_0(self):
+        for action, value in self.FAILING:
+            with self.subTest(action=action, value=str(value)[:200]):
+                report = self.json_one('audit', self.file(audited(self.AUDITED[action], value)))
+                self.assertEqual((report['ok'], report['status']), (True, 'warn'))
+                self.assertIn(report['recomputed_status'], ('fail',))
+
+    def test_null_is_not_given(self):
+        action, value = ('evaluate', {**MILD, 'amp_topology': None, 'distance_m': None})
+        self.assertEqual(self.json_one(action, self.file(value)), json.loads(json.dumps(self.CALLS[action][0](value))))
+
+    def test_a_field_name_cannot_control_the_terminal(self):
+        for action in self.AUDITED:
+            for text in self.run_one(action, self.file({'\x1b[2J': 1}), status=2):
+                self.assertNotIn('\x1b', text)
+
+    def test_refused_values_are_status_2(self):
+        for action, value, code in self.REFUSED:
+            with self.subTest(action=action, value=str(value)[:200]):
+                self.assertEqual(self.json_one(action, self.file(value), status=2)['error']['code'], code)
+                out, err = self.run_one(action, self.file(value), status=2)
+                self.assertEqual(out, '')
+                self.assertIn(f'[{code}]', err)
+
+    def test_text(self):
+        for action, value, status, parts in self.TEXTS:
+            with self.subTest(action=action, value=str(value)[:200]):
+                out, err = self.run_one(action, self.file(value), status=status)
+                self.assertEqual(err, '')
+                for part in (*parts, ea.SAFETY_NOTE):
+                    self.assertIn(part, out)
+
+
+# ---- agent harness -------------------------------------------------------------------------------
+def bounded(low, high, kind='number'):
+    return {'type': kind, 'minimum': low, 'maximum': high}
+
+
+def choice(*names, kind='string'):
+    return {'type': kind, 'enum': list(names)}
+
+
+OBJECT, TEMPERATURE, HUMIDITY, HZ = {'type': 'object'}, bounded(-60, 80), bounded(0, 100), bounded(1, 20_000)
+CLIMATE = {'ambient_temp_c': TEMPERATURE, 'relative_humidity_pct': HUMIDITY}
+AIR = {'baseline_temp_c': TEMPERATURE, 'baseline_humidity_pct': HUMIDITY, 'pressure_kpa': bounded(30, 110),
+       'distance_m': bounded(0, 1000)}
+TUNING = {'room_modes_hz': {'type': 'array', 'items': HZ}, 'port_tuning_hz': HZ}
+EQUIPMENT = {
+    'amp_max_ambient_c': bounded(25, 80), 'amp_min_operating_c': bounded(-60, 60),
+    'amp_topology': choice('class_ab', 'class_d', 'class_a', 'class_h'),
+    'enclosure_type': choice('sealed', 'ported', 'passive_radiator', 'open_baffle'),
+    'surround_material': choice('rubber', 'butyl', 'santoprene', 'cloth', 'foam'),
+    'dust_class': choice('clean', 'woodshop', 'metalshop', 'auto_bay'),
+    'equipment_ip_rating': {'anyOf': [{'type': 'string', 'minLength': 1, 'maxLength': 4}, bounded(0, 69, 'integer')]},
+    'has_fan_or_filter': {'type': 'boolean'}, 'ventilation_clearance_cm': bounded(0, 1000), 'duty_hours': bounded(0, 24)}
+RULES = {   # operation: (required, optional), each with its schema
+    'environment.compute_air_acoustics': (CLIMATE, {**AIR, **TUNING}),
+    'environment.evaluate': (CLIMATE, {**AIR, 'equipment_surface_temp_c': TEMPERATURE, **EQUIPMENT}),
+    'environment.compare_seasons': ({}, {**dict.fromkeys(('winter', 'summer', 'baseline', 'current'), OBJECT), **AIR,
+                                         **TUNING, **EQUIPMENT}),
+    'environment.audit_plan': ({'plan': OBJECT}, {})}
+CHOICES = {'environment.compare_seasons': {('winter', 'summer'), ('baseline', 'current')}}  # one whole pair is needed
+
+
+def not_valid(rule):
+    """Values that a schema like ``rule`` refuses."""
+    if 'anyOf' in rule:     # the rating
+        return None, True, {}, [], '', 'IP540', -1, 70, 1.5
+    if 'enum' in rule:
+        return None, True, {}, [], '', 'x', 0, 1.5
+    if rule['type'] in ('number', 'integer'):
+        low, high = (rule.get(name, rule.get(other)) for name, other in (('minimum', 'exclusiveMinimum'),
+                                                                         ('maximum', 'exclusiveMaximum')))
+        return (None, 'x', True, {}, [], NAN, INF, -INF, 10 ** 400, low - 1, high + 1,
+                *(rule[name] for name in ('exclusiveMinimum', 'exclusiveMaximum') if name in rule),
+                *((1.5,) if rule['type'] == 'integer' else ()))
+    return {'object': (None, 'x', 1, True, [], [{}]), 'array': (None, 'x', 1, True, {}, [0], [None], [True], ['x'], [NAN]),
+            'boolean': (None, 'x', 0, 1, {}, [])}[rule['type']]
+
+
+class Harness(unittest.TestCase):
+    ARGUMENTS = {'environment.compute_air_acoustics': MILD, 'environment.evaluate': MILD,
+                 'environment.compare_seasons': YEAR, 'environment.audit_plan': {'plan': env()}}
+    FUNCTIONS = {'environment.compute_air_acoustics': 'compute_air_acoustics',
+                 'environment.evaluate': 'evaluate_environment', 'environment.compare_seasons': 'compare_seasons',
+                 'environment.audit_plan': 'audit_environment_plan'}
+    SHARED = {'amp_max_ambient_c': 45, 'amp_min_operating_c': -15, 'amp_topology': 'class_a', 'enclosure_type': 'ported',
+              'surround_material': 'foam', 'dust_class': 'woodshop', 'equipment_ip_rating': 'IP5X',
+              'has_fan_or_filter': True, 'ventilation_clearance_cm': 20, 'duty_hours': 9, 'baseline_temp_c': 18,
+              'baseline_humidity_pct': 40, 'pressure_kpa': 95, 'distance_m': 5}
+    TUNED = {'room_modes_hz': [40, 62.5], 'port_tuning_hz': 35}
+    CASES = (('environment.compute_air_acoustics', climate(-30, 0, **TUNED, distance_m=0), True),
+             ('environment.evaluate', climate(34, 60, **SHARED, equipment_surface_temp_c=33), True),
+             ('environment.evaluate', climate(20, equipment_ip_rating=54), True),
+             ('environment.evaluate', WET, False), ('environment.evaluate', FROZEN, False),
+             ('environment.compare_seasons', {'baseline': MILD, 'current': climate(30), **SHARED, **TUNED}, True),
+             ('environment.compare_seasons', {**YEAR, 'winter': FROZEN}, False),
+             *(('environment.audit_plan', {'plan': made}, True) for made in (air(), env(), seasons())),
+             ('environment.audit_plan', {'plan': ea.evaluate_environment(WET)}, True),     # genuine
+             ('environment.audit_plan', {'plan': {}}, False))
+    REFUSED = (('environment.evaluate', climate(20, 0)), ('environment.compute_air_acoustics', climate(80, 100, pressure_kpa=30)),
+               *(('environment.compute_air_acoustics', climate(20, room_modes_hz=modes)) for modes in ([], [40] * 33)),
+               *(('environment.evaluate', climate(20, equipment_ip_rating=rating)) for rating in ('IP7X', 'X', 5)),
+               ('environment.evaluate', climate(20, amp_max_ambient_c=30, amp_min_operating_c=30)),
+               *(('environment.compare_seasons', {**YEAR, **more}) for more in (
+                   {'baseline': MILD}, {'baseline': MILD, 'current': MILD}, {'winter': {}}, {'winter': climate(NAN)},
+                   {'winter': climate(True)}, {'winter': climate(81)}, {'winter': climate(0, x=1)},
+                   {'winter': climate(0, distance_m=4)})))
+    BAD_PLANS = ({'plan': env()}, {'inputs': MILD, 'result': env()}, forged(env(), inputs={}),
+                 forged(env(), inputs=climate(21)), forged(seasons(), seasons={}),
+                 *(forged(env(), **change) for change in (
+                     {'applied': True}, {'live_sound_changed': True}, {'status': 'warn'}, {'unknown': 1}, {'kind': 'x'},
+                     {'dew_point_c': 1.0}, {'recommended_trim_db': 3.0}, {'schema_version': NAN})),
+                 forged(ea.evaluate_environment(WET), power_on_allowed=True))
+    NAMED = (*ea.AMP_TOPOLOGIES, *ea.ENCLOSURE_TYPES, *ea.SURROUNDS, *ea.DUST_CLASSES, 'power_on_allowed', 'seasons',
+             'recommended_trim_db', 'cold_trim_db', 'thermal_trim_db', 'recomputed_status', 'inputs', 'result', 'pass',
+             'warn', 'fail')
+
+    @staticmethod
+    def direct(operation, args):
+        return getattr(ea, Harness.FUNCTIONS[operation])(args['plan'] if operation == 'environment.audit_plan' else args)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / 'state'
+        self.root.mkdir(mode=0o700)
+        self.store = Store(self.root)
+        self.addCleanup(self.store.close)
+        network = mock.patch.object(socket.socket, 'connect', side_effect=AssertionError('Network forbidden'))
+        network.start()
+        self.addCleanup(network.stop)
+        self.stored = self.files()
+
+    def files(self):
+        return sorted((str(path.relative_to(self.root)), path.read_bytes() if path.is_file() else None)
+                      for path in self.root.rglob('*'))
+
+    def run_op(self, operation, **args):
+        """The result, without an application; nothing is stored, and the arguments stay as they are."""
+        before = repr(args)
+        result = self.store.execute(operation, args, None)
+        self.assertIs(result['applied'], False)
+        self.assertIs(result['live_sound_changed'], False)
+        self.assertEqual(repr(args), before)
+        self.assertEqual(self.files(), self.stored)
+        return result
+
+    def invalid(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(ValueError) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(str(caught.exception), 'Invalid agent operation arguments')
+
+    def failure(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(caught.exception.code, 'invalid_request')
+        self.assertEqual(self.files(), self.stored)
+
+    def unsafe(self, operation, report):
+        """A result of the module that is not safe is never returned."""
+        with self.subTest(operation=operation), \
+                mock.patch.object(ea, self.FUNCTIONS[operation], return_value=report), \
+                self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, self.ARGUMENTS[operation], None)
+        self.assertEqual(caught.exception.code, 'safety_violation')
+
+    def test_exactly_the_documented_operations(self):
+        for names in (SCHEMAS, OPERATION_SCHEMAS):
+            self.assertEqual({name for name in names if name.startswith('environment')}, set(RULES))
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        self.assertEqual(set(re.findall(r'^\| `(environment\.\w+)` \|', contract, re.MULTILINE)), set(RULES))
+        for name, (required, optional) in RULES.items():
+            with self.subTest(name):
+                schema = OPERATION_SCHEMAS[name]
+                check_schema(schema)
+                self.assertIs(schema['additionalProperties'], False)
+                self.assertEqual(set(schema['required']), set(required))
+                self.assertEqual(schema['properties'], {**required, **optional})
+                self.assertEqual({tuple(item['required']) for item in schema.get('anyOf', ())}, CHOICES.get(name, set()))
+                row, = [line for line in contract.splitlines() if line.startswith(f'| `{name}` |')]
+                _, _, needed, others, _, _ = row.split('|')
+                for arguments, cell in ((required, needed), (optional, others)):
+                    for argument, rule in arguments.items():
+                        self.assertIn(f'`{argument}`', cell)
+                        if 'minimum' in rule:
+                            self.assertRegex(cell, rf"`{argument}` \({rule['minimum']:.10g} to {rule['maximum']:.10g}[,)]")
+                keys = re.search(r'`\{([\w,]+)\}` \|$', row)[1].split(',')
+                self.assertEqual(len(keys), len(set(keys)))
+                self.assertEqual(set(self.run_op(name, **self.ARGUMENTS[name])), set(keys))
+
+    def test_the_names_in_the_contract(self):
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        section = re.split(r'\n##+ ', contract.split('### Environment operations\n')[1])[0]
+        for name in self.NAMED:
+            self.assertIn(f'`{name}`', section)
+        self.assertIn('`garage-audio environment ', section)
+
+    def test_results_are_those_of_the_module(self):
+        for operation, args, passed in self.CASES:
+            with self.subTest(operation=operation, args=str(args)[:200]):
+                result = self.run_op(operation, **args)
+                self.assertEqual(result, self.direct(operation, args))
+                self.assertIs(result['ok'], passed)
+
+    def test_wrong_arguments_are_refused(self):
+        for name, args in self.ARGUMENTS.items():
+            required, optional = RULES[name]
+            self.invalid(name, **args, unknown=1)
+            self.invalid(name, **args, applied=True)
+            for field in required:
+                self.invalid(name, **{key: value for key, value in args.items() if key != field})
+            if name in CHOICES:
+                needed = {field for names in CHOICES[name] for field in names}
+                self.invalid(name, **{key: value for key, value in args.items() if key not in needed})
+            for names in CHOICES.get(name, ()):
+                if len(names) > 1:     # half of it is not enough
+                    self.invalid(name, **{names[0]: {}})
+            for field, rule in {**required, **optional}.items():
+                for value in not_valid(rule):
+                    self.invalid(name, **{**args, field: value})
+
+    def test_a_result_that_is_not_safe_is_never_returned(self):
+        for operation, args in self.ARGUMENTS.items():
+            honest = self.run_op(operation, **args)
+            for flag in ('applied', 'live_sound_changed'):
+                for value in (True, None, 0, 'no'):
+                    self.unsafe(operation, {**honest, flag: value})
+                self.unsafe(operation, {key: value for key, value in honest.items() if key != flag})
+
+    def test_refused_values(self):
+        for operation, args in self.REFUSED:
+            self.failure(operation, **args)
+
+    def test_bad_plans_are_results(self):
+        for made in ({}, {'x': 1}, *self.BAD_PLANS):
+            with self.subTest(str(made)[:200]):
+                result = self.run_op('environment.audit_plan', plan=made)
+                self.assertIs(result['ok'], False)
+                self.assertTrue(result['violations'])
+
+    def test_a_boost_is_never_returned(self):
+        for field in ('recommended_trim_db', 'cold_trim_db', 'thermal_trim_db'):
+            for trim in (0.001, 3, NAN):
+                self.unsafe('environment.evaluate', {**env(), field: trim})
+                self.unsafe('environment.compare_seasons', change(seasons(), ('seasons', 'summer', field), trim))
+                self.unsafe('environment.audit_plan', {**self.run_op('environment.audit_plan', plan=env()), field: trim})
 
 
 if __name__ == '__main__':
