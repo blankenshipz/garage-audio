@@ -64,7 +64,10 @@ python3 examples/rack-power/audit_garage_rack.py --json
 python3 examples/rack-power/audit_garage_rack.py --help
 ```
 
-The loads are presets with typical values. Compare them with your nameplates; for your own watts, use the
+The loads start from presets with typical values. `--amp-rated-w`, `--sub-rated-w` (only with `--sub-in-rack`) and `--extra-heat-w` feed
+directly into the circuit breaker load: the first two raise the amplifier and the subwoofer to the mains power that their rating draws at
+the average output, never below the preset, and the third is added on top as a continuous load. The computer, the DAC and the shared loads
+stay presets. Compare them with your nameplates; for other watts of your own, use the
 [power advisor](../power-grounding-advisor.md#loads) directly.
 
 ## Circuit: dedicated or shared
