@@ -5,20 +5,28 @@ Nothing here opens a sound device or a network socket. The expected numbers are 
 taken from the module. Run it with PYTHONPATH=. python3 -B tests/enclosure_advisor.py.
 """
 import ast
+import contextlib
 import copy
 import importlib.util
 import inspect
+import io
 import json
 import math
 import re
+import socket
+import subprocess
 import sys
+import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from garage_audio import cli
 from garage_audio import enclosure_advisor as ea
+from garage_audio.agent_harness import OPERATION_SCHEMAS, SCHEMAS, AgentFailure, Store
 from garage_audio.capability_registry import REGISTRY
 from garage_audio.ops_mcp import discovery, enclosure_ops, tools
 from garage_audio.ops_mcp.errors import OpsError
@@ -980,6 +988,344 @@ class Repository(ToolCase):
     def test_the_synthetic_runner_has_this_file(self):
         names = re.findall(r"^    '(\w+\.py)',$", (ROOT / 'scripts/run-synthetic-tests').read_text(encoding='utf-8'), re.M)
         self.assertEqual(names.count(Path(__file__).name), 1)
+
+
+# ---- command line --------------------------------------------------------------------------------
+class Command(unittest.TestCase):
+    LOUD = without(OVERDRIVEN, 'name')
+    CALLS = {'design': (lambda value: ea.design_enclosure(**value), PORTED),
+             'compare': (lambda value: ea.compare_enclosures(**value), {'candidates': PAIR, 'goal': 'compact'}),
+             'audit': (ea.audit_enclosure_plan, PORTED)}
+    AUDITED = ('design',)
+    UNSAFE = (('design', LOUD), ('compare', {'candidates': [LOUD, LOUD]}), ('audit', without(PORTED, 'subsonic_hpf_hz')),
+              ('audit', {'plan': without(SEALED, 'vb_liters')}), ('audit', ea.design_enclosure(**LOUD)))
+    REFUSED = (*((action, value, 'invalid_argument') for action in ('design', 'compare') for value in ([], None, '"x"', 1)),
+               ('design', {}, 'invalid_argument'), ('compare', {}, 'missing_field'),
+               ('compare', {'candidates': None}, 'missing_field'), ('design', {**SEALED, 'gain_db': 1}, 'unknown_field'),
+               ('compare', {'candidates': PAIR, 'x': 1}, 'unknown_field'),
+               ('compare', {'candidates': [{'x': 1}, *PAIR]}, 'unknown_field'),
+               ('compare', {'candidates': PAIR[:1]}, 'invalid_argument'),
+               ('compare', {'candidates': PAIR, 'goal': 'x'}, 'invalid_argument'),
+               ('design', {**SEALED, 'vb_liters': NAN}, 'invalid_argument'),
+               ('design', {**SEALED, 'vb_liters': True}, 'invalid_argument'),
+               ('design', {**SEALED, 'fb_hz': 30}, 'invalid_argument'),
+               ('design', {'driver': {**DRIVER, 'qts': 1}, 'target_qtc': 0.7}, 'infeasible'))
+    TEXTS = (('design', PORTED, 0, ('Driver: ported_sub_15in', 'Cabinet: ported, 150.0 liters, tuned to 24 Hz',
+                                    'Subsonic high-pass filter: 19.2 Hz', 'Port: 1 x circular, 125 mm wide')),
+             ('design', SEALED, 0, ('Cabinet: sealed, 41.0 liters', 'Highest safe power:', 'Cone excursion:')),
+             ('design', LOUD, 1, ('Violation:', 'Verdict: FAIL')),
+             ('compare', {'candidates': [OVERDRIVEN, *PAIR]}, 0, ('Ranking for balanced:', '3. overdriven: FAIL')),
+             ('compare', {'candidates': [LOUD, LOUD]}, 1, ('Best safe candidate: none',)),
+             ('audit', PORTED, 0, ('subsonic_filter', 'Cabinet: ported')), ('audit', {}, 1, ('Violation:', 'Verdict: FAIL')))
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name).resolve()
+
+    def file(self, value):
+        path = self.directory / f'input-{len(list(self.directory.iterdir()))}.json'
+        path.write_text(value if isinstance(value, str) else json.dumps(value), encoding='utf-8')
+        return path
+
+    def run_one(self, *argv, status=0, stdin=b''):
+        """(stdout, stderr), run in this process because that is much faster. No file is written or changed."""
+        before = sorted((path, path.read_bytes()) for path in self.directory.iterdir())
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['garage-audio', 'enclosure', *map(str, argv)]), \
+                mock.patch.object(sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(stdin))), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = cli.main()
+            except SystemExit as stop:
+                code = stop.code
+        self.assertEqual(code, status, (argv, out.getvalue() + err.getvalue()))
+        self.assertEqual(sorted((path, path.read_bytes()) for path in self.directory.iterdir()), before)
+        return out.getvalue(), err.getvalue()
+
+    def json_one(self, *argv, **options):
+        return json.loads(self.run_one(*argv, '--json', **options)[0])
+
+    def test_as_a_process_that_writes_nothing(self):
+        work = self.directory / 'work'
+        work.mkdir()
+        action, (_, value) = next(iter(self.CALLS.items()))
+        for argv, expected in (((action, '-'), 0), (('audit', self.file({})), 1), ((action,), 2)):
+            done = subprocess.run(
+                [sys.executable, '-c', 'import sys; from garage_audio import cli; sys.exit(cli.main())', 'enclosure',
+                 *map(str, argv), '--json'], cwd=work, input=json.dumps(value), capture_output=True, text=True,
+                timeout=60, check=False,
+                env={'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': str(ROOT), 'HOME': str(work)})
+            self.assertEqual((done.returncode, done.stderr), (expected, ''), argv)
+            report = json.loads(done.stdout)
+            self.assertIs(report['ok'] if expected == 2 else report['safe'], expected == 0)
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_json_is_the_report_of_the_module(self):
+        for action, (function, value) in self.CALLS.items():
+            expected, path, data = json.loads(json.dumps(function(value))), self.file(value), json.dumps(value).encode()
+            for argv, stdin in (((path,), b''), (('--input', path), b''), (('-',), data), (('--input', '-'), data)):
+                with self.subTest(action=action, argv=argv):
+                    self.assertEqual(self.json_one(action, *argv, stdin=stdin), expected)
+
+    def test_help(self):
+        for argv in ((), *((action,) for action in self.CALLS)):
+            out, err = self.run_one(*argv, '--help')
+            self.assertEqual(err, '')
+            self.assertIn(' '.join(('usage: garage-audio enclosure', *argv)), out)
+        self.assertIn('Read-only: writes nothing', ' '.join(self.run_one('--help')[0].split()))
+
+    def test_unreadable_files_are_status_1(self):
+        broken = [(self.directory / 'gone.json', 'file_unreadable'), (self.directory, 'file_unreadable'),
+                  (self.file('not JSON'), 'invalid_file'), (self.file('[' * 100_000), 'invalid_file'),
+                  (self.file(' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)), 'invalid_file')]
+        for action in self.CALLS:
+            for path, code in broken:
+                with self.subTest(action=action, path=path.name):
+                    self.assertEqual(self.json_one(action, path, status=1)['error']['code'], code)
+            for data in (b'\xff{', b'', b' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)):
+                self.assertEqual(self.json_one(action, '-', stdin=data, status=1)['error']['code'], 'invalid_file')
+            out, err = self.run_one(action, self.directory / 'gone.json', status=1)
+            self.assertEqual(out, '')
+            self.assertIn('[file_unreadable]', err)
+
+    def test_usage_errors_are_status_2(self):
+        for action, (_, value) in self.CALLS.items():
+            path = self.file(value)
+            for argv in ((), (path, '--input', path)):
+                self.assertEqual(self.json_one(action, *argv, status=2)['error']['code'], 'missing_parameter')
+                out, err = self.run_one(action, *argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('[missing_parameter]', err)
+            for argv in ((action, path, path), (action, path, '--in', 'x'), (action, path, '--apply')):
+                out, err = self.run_one(*argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('usage:', err)
+        for argv in ((), ('apply',)):
+            out, err = self.run_one(*argv, status=2)
+            self.assertEqual(out, '')
+            self.assertIn('usage:', err)
+
+    def test_an_unsafe_result_is_status_1(self):
+        for action, value in self.UNSAFE:
+            with self.subTest(action=action, value=str(value)[:200]):
+                report = self.json_one(action, self.file(value), status=1)
+                self.assertIs(report['safe'], False)
+                self.assertNotIn('error', report)
+        for value in ([], {}, None, '"x"', 1):  # for an audit a refused value is a finding
+            self.assertIs(self.json_one('audit', self.file(value), status=1)['safe'], False)
+
+    def test_what_is_printed_can_be_audited(self):
+        for action in self.AUDITED:
+            printed = self.run_one(action, self.file(self.CALLS[action][1]), '--json')[0]
+            self.assertIs(self.json_one('audit', '-', stdin=printed.encode())['safe'], True)
+            report = json.loads(printed)
+            for change in ({'applied': True}, {'live_sound_changed': True}, {'verdict': 'fine'}):
+                with self.subTest(action=action, change=change):
+                    self.json_one('audit', self.file({**report, **change}), status=1)
+
+    def test_a_plan_may_be_wrapped_and_null_is_not_given(self):
+        self.assertEqual(self.json_one('audit', self.file({'plan': PORTED})), self.json_one('audit', self.file(PORTED)))
+        self.assertEqual(self.json_one('design', self.file({**SEALED, 'port': None})), ea.design_enclosure(**SEALED))
+
+    def test_one_safe_candidate_is_enough(self):
+        report = self.json_one('compare', self.file({'candidates': [OVERDRIVEN, *PAIR]}))
+        self.assertEqual((report['safe'], report['ranking'][-1]), (True, 'overdriven'))
+
+    def test_refused_values_are_status_2(self):
+        for action, value, code in self.REFUSED:
+            with self.subTest(action=action, value=str(value)[:200]):
+                self.assertEqual(self.json_one(action, self.file(value), status=2)['error']['code'], code)
+                out, err = self.run_one(action, self.file(value), status=2)
+                self.assertEqual(out, '')
+                self.assertIn(f'[{code}]', err)
+
+    def test_text(self):
+        for action, value, status, parts in self.TEXTS:
+            with self.subTest(action=action, value=str(value)[:200]):
+                out, err = self.run_one(action, self.file(value), status=status)
+                self.assertEqual(err, '')
+                for part in (*parts, ea.SAFETY_NOTE):
+                    self.assertIn(part, out)
+
+
+# ---- agent harness -------------------------------------------------------------------------------
+def bounded(low, high, kind='number'):
+    return {'type': kind, 'minimum': low, 'maximum': high}
+
+
+def choice(*names, kind='string'):
+    return {'type': kind, 'enum': list(names)}
+
+
+OBJECT, OBJECTS, FLAG = {'type': 'object'}, {'type': 'array', 'items': {'type': 'object'}}, {'type': 'boolean'}
+RULES = {   # operation: (required, optional), each with its schema
+    'enclosure.design': ({}, {
+        'preset': choice(*PRESETS), 'driver': OBJECT, 'alignment': choice('sealed', 'ported'),
+        'vb_liters': bounded(0.5, 3000), 'fb_hz': bounded(10, 200), 'port': OBJECT, 'input_power_watts': bounded(0.1, 10000),
+        'subsonic_hpf_hz': bounded(5, 200), 'subsonic_hpf_type': choice('butterworth_24', 'linkwitz_riley_24'),
+        'target_qtc': bounded(0.5, 1.2)}),
+    'enclosure.compare': ({'candidates': OBJECTS}, {'goal': choice('deepest_bass', 'compact', 'max_spl', 'balanced')}),
+    'enclosure.audit_plan': ({'plan': OBJECT}, {})}
+
+
+def not_valid(rule):
+    """Values that a schema like ``rule`` refuses."""
+    if 'enum' in rule:
+        return None, True, {}, [], '', 'x', 0, 1.5
+    if 'minimum' in rule:
+        return (None, 'x', True, {}, [], NAN, INF, -INF, 10 ** 400, rule['minimum'] - 1, rule['maximum'] + 1,
+                *((1.5,) if rule['type'] == 'integer' else ()))
+    return {'object': (None, 'x', 1, True, [], [{}]), 'array': (None, 'x', 1, True, {}, [1], [None]),
+            'boolean': (None, 'x', 0, 1, {}, [])}.get(str(rule['type']), (None, 'x', 1, True, [None], ['x'], [NAN], [141]))
+
+
+class Harness(unittest.TestCase):
+    ARGUMENTS = {'enclosure.design': PORTED, 'enclosure.compare': {'candidates': PAIR}, 'enclosure.audit_plan': {'plan': PORTED}}
+    FUNCTIONS = {'enclosure.design': 'design_enclosure', 'enclosure.compare': 'compare_enclosures',
+                 'enclosure.audit_plan': 'audit_enclosure_plan'}
+    LOUD = without(OVERDRIVEN, 'name')
+    CASES = (('enclosure.design', {'driver': DRIVER, 'target_qtc': 0.8}, True),
+             ('enclosure.design', {**PORTED, 'subsonic_hpf_type': 'linkwitz_riley_24'}, True),
+             ('enclosure.design', LOUD, False),
+             ('enclosure.compare', {'candidates': [OVERDRIVEN, *PAIR], 'goal': 'deepest_bass'}, True),
+             ('enclosure.compare', {'candidates': [LOUD, LOUD]}, False),
+             ('enclosure.audit_plan', {'plan': ea.design_enclosure(**PORTED)}, True),
+             ('enclosure.audit_plan', {'plan': SEALED}, True), ('enclosure.audit_plan', {'plan': {}}, False))
+    REFUSED = (*(('enclosure.design', args) for args in (
+        {}, {'driver': {}}, {'driver': without(DRIVER, 'qts')}, {'driver': {**DRIVER, 'x': 1}},
+        {'driver': {**DRIVER, 'fs_hz': NAN}}, {'driver': {**DRIVER, 'fs_hz': True}}, {**SEALED, 'port': TUBE},
+        {**SEALED, 'fb_hz': 30}, {**SEALED, 'target_qtc': 0.7}, {**PORTED, 'port': {}}, {**PORTED, 'port': {**TUBE, **SLOT}},
+        {**PORTED, 'target_qtc': 0.7}, {'driver': {**DRIVER, 'qts': 1}, 'target_qtc': 0.7})),
+               *(('enclosure.compare', {'candidates': candidates}) for candidates in (
+                   [], PAIR[:1], [SEALED] * 7, [{}, {}], [PAIR[0], PAIR[0]], [{**SEALED, 'x': 1}, PORTED])))
+    AUDITED = 'enclosure.design'
+    BAD_PLANS = (without(PORTED, 'subsonic_hpf_hz'), without(SEALED, 'vb_liters'), LOUD, {'design': None}, nested(3000),
+                 {**ea.design_enclosure(**PORTED), 'max_safe_power_watts': 9999})
+    NAMED = (*PRESETS, *ea.DRIVER_FIELDS, *ea.PORT_FIELDS, 'pass', 'warn', 'fail')
+
+    @staticmethod
+    def direct(operation, args):
+        return getattr(ea, Harness.FUNCTIONS[operation])(**args)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / 'state'
+        self.root.mkdir(mode=0o700)
+        self.store = Store(self.root)
+        self.addCleanup(self.store.close)
+        network = mock.patch.object(socket.socket, 'connect', side_effect=AssertionError('Network forbidden'))
+        network.start()
+        self.addCleanup(network.stop)
+        self.stored = self.files()
+
+    def files(self):
+        return sorted((str(path.relative_to(self.root)), path.read_bytes() if path.is_file() else None)
+                      for path in self.root.rglob('*'))
+
+    def run_op(self, operation, **args):
+        """The result, without an application; nothing is stored, and the arguments stay as they are."""
+        before = repr(args)
+        result = self.store.execute(operation, args, None)
+        self.assertIs(result['applied'], False)
+        self.assertIs(result['live_sound_changed'], False)
+        self.assertEqual(repr(args), before)
+        self.assertEqual(self.files(), self.stored)
+        return result
+
+    def invalid(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(ValueError) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(str(caught.exception), 'Invalid agent operation arguments')
+
+    def failure(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(caught.exception.code, 'invalid_request')
+        self.assertEqual(self.files(), self.stored)
+
+    def unsafe(self, operation, report):
+        """A result of the module that is not safe is never returned."""
+        with self.subTest(operation=operation), \
+                mock.patch.object(ea, self.FUNCTIONS[operation], return_value=report), \
+                self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, self.ARGUMENTS[operation], None)
+        self.assertEqual(caught.exception.code, 'safety_violation')
+
+    def test_exactly_the_documented_operations(self):
+        for names in (SCHEMAS, OPERATION_SCHEMAS):
+            self.assertEqual({name for name in names if name.startswith('enclosure.')}, set(RULES))
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        self.assertEqual(set(re.findall(r'^\| `(enclosure\.\w+)` \|', contract, re.MULTILINE)), set(RULES))
+        for name, (required, optional) in RULES.items():
+            with self.subTest(name):
+                schema = OPERATION_SCHEMAS[name]
+                check_schema(schema)
+                self.assertIs(schema['additionalProperties'], False)
+                self.assertEqual(set(schema['required']), set(required))
+                self.assertEqual(schema['properties'], {**required, **optional})
+                row, = [line for line in contract.splitlines() if line.startswith(f'| `{name}` |')]
+                _, _, needed, others, _, _ = row.split('|')
+                for arguments, cell in ((required, needed), (optional, others)):
+                    for argument, rule in arguments.items():
+                        self.assertIn(f'`{argument}`', cell)
+                        if 'minimum' in rule:
+                            self.assertRegex(cell, rf"`{argument}` \({rule['minimum']:.7g} to {rule['maximum']:.7g}[,)]")
+                keys = re.search(r'`\{([\w,]+)\}` \|$', row)[1].split(',')
+                self.assertEqual(len(keys), len(set(keys)))
+                self.assertEqual(set(self.run_op(name, **self.ARGUMENTS[name])), set(keys))
+
+    def test_the_names_in_the_contract(self):
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        section = re.split(r'\n##+ ', contract.split('### Enclosure operations\n')[1])[0]
+        for name in self.NAMED:
+            self.assertIn(f'`{name}`', section)
+        self.assertIn('`garage-audio enclosure ', section)
+
+    def test_results_are_those_of_the_module(self):
+        for operation, args, passed in self.CASES:
+            with self.subTest(operation=operation, args=str(args)[:200]):
+                result = self.run_op(operation, **args)
+                self.assertEqual(result, self.direct(operation, args))
+                self.assertIs(result['safe'], passed)
+
+    def test_wrong_arguments_are_refused(self):
+        for name, args in self.ARGUMENTS.items():
+            required, optional = RULES[name]
+            self.invalid(name, **args, unknown=1)
+            self.invalid(name, **args, applied=True)
+            for field in required:
+                self.invalid(name, **{key: value for key, value in args.items() if key != field})
+            for field, rule in {**required, **optional}.items():
+                for value in not_valid(rule):
+                    self.invalid(name, **{**args, field: value})
+
+    def test_a_result_that_is_not_safe_is_never_returned(self):
+        for operation, args in self.ARGUMENTS.items():
+            honest = self.run_op(operation, **args)
+            for flag in ('applied', 'live_sound_changed'):
+                for value in (True, None, 0, 'no'):
+                    self.unsafe(operation, {**honest, flag: value})
+            self.unsafe(operation, {key: value for key, value in honest.items() if key != 'live_sound_changed'})
+        self.unsafe('enclosure.design', {**self.run_op('enclosure.design', **PORTED), 'subsonic_hpf_hz': None})
+        honest = self.run_op('enclosure.compare', candidates=PAIR)
+        self.unsafe('enclosure.compare', replaced(honest, ('candidates', 1, 'subsonic_hpf_hz'), None))
+
+    def test_refused_values(self):
+        for operation, args in self.REFUSED:
+            self.failure(operation, **args)
+
+    def test_bad_plans_are_results(self):
+        report = self.run_op(self.AUDITED, **self.ARGUMENTS[self.AUDITED])
+        audit = 'enclosure.audit_plan'
+        self.assertIs(self.run_op(audit, plan=report)['safe'], True)
+        for plan in ({}, {'x': 1}, {'inputs': None}, {**report, 'applied': True}, {**report, 'live_sound_changed': True},
+                     {**report, 'inputs': {}}, {**report, 'unknown': 1}, {**report, 'schema_version': NAN}, *self.BAD_PLANS):
+            with self.subTest(str(plan)[:200]):
+                result = self.run_op(audit, plan=plan)
+                self.assertIs(result['safe'], False)
+                self.assertTrue(result['violations'])
 
 
 if __name__ == '__main__':

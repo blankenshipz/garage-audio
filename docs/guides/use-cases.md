@@ -1,6 +1,6 @@
 # Real-world use-case cookbook
 
-Fourteen recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
+Fifteen recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
 risk. Each one has a goal, a situation, commands you can copy, what the agent does, what stays with you, and safety notes.
 
 These are intended uses, not reports of results. Most of this has been tested with fakes and synthetic data only
@@ -26,6 +26,7 @@ A file such as `plan.json` below exists only because the shell saves the output 
 | [12. Garage Climate Endurance & Off-Axis Workbench Coverage](#12-garage-climate-endurance--off-axis-workbench-coverage) | Equipment that survives the seasons, and treble at the bench without a boost |
 | [13. Compare Two DSP Profiles & Plan a Rollback-Safe Migration](#13-compare-two-dsp-profiles--plan-a-rollback-safe-migration) | No lost tweeter protection, no hidden boost, and a way back |
 | [14. Stereo Imaging & Sub/Main Phase Alignment Check](#14-stereo-imaging--submain-phase-alignment-check) | A centred voice, and a sub that adds instead of cancelling |
+| [15. Winter Garage Checkup — Hardware BOM Safety, Frost-Point Condensation Guard & Acoustic Drift Check](#15-winter-garage-checkup--hardware-bom-safety-frost-point-condensation-guard--acoustic-drift-check) | No unprotected tweeter, no power on frost, and drift found before it grows |
 
 [Rules that hold in every recipe](#rules-that-hold-in-every-recipe) are at the end.
 
@@ -1972,6 +1973,212 @@ To look at the curves yourself, open the dashboard at `#phase` (**Measure** · M
   measurement. This recipe has been tested with synthetic data only.
 
 More: [imaging advisor](../imaging-advisor.md), [phase advisor](../phase-advisor.md), [crossover advisor](../crossover-advisor.md).
+
+## 15. Winter Garage Checkup — Hardware BOM Safety, Frost-Point Condensation Guard & Acoustic Drift Check
+
+**Goal:** buy no bi-amp kit without tweeter protection, leave frosted equipment off, and find out what the winter did to the sound.
+
+**Situation:** an unheated garage. You plan a bi-amp system for spring, and the parts list has "end caps" for the cable raceway but
+maybe no capacitors for the tweeters. The present system stands in freezing fog. A checkup from autumn is the baseline.
+
+The [BOM advisor](../bom-advisor.md) and the [maintenance advisor](../maintenance-advisor.md) are available from Python only. The
+[environment advisor](../environment-advisor.md) also has ops MCP tools.
+
+### Are the tweeters protected?
+
+The same list three times: with end caps only, with capacitors that you state are not there, and with capacitors:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.bom_advisor import audit_bom_plan, evaluate_bom_budget
+
+parts = [
+    {'category': 'host_dac', 'name': 'Small computer and four-channel DAC', 'qty': 1, 'unit_price_usd': 280},
+    {'category': 'amplification', 'name': 'Four-channel amplifier', 'qty': 1, 'unit_price_usd': 380},
+    {'category': 'speakers', 'name': 'Two-way cabinet', 'qty': 2, 'unit_price_usd': 240},
+    {'category': 'cables_wiring', 'name': 'Speaker cable and interconnects', 'qty': 1, 'unit_price_usd': 90},
+    {'category': 'cables_wiring', 'name': 'Cable raceway with end caps', 'qty': 4, 'unit_price_usd': 6},
+    {'category': 'measurement_calibration', 'name': 'Measurement microphone', 'qty': 1, 'unit_price_usd': 75},
+]
+capacitors = {'category': 'cables_wiring', 'name': 'Tweeter capacitor 33 uF', 'qty': 2, 'unit_price_usd': 8}
+plans = {
+    'end caps only': {'items': parts},
+    'capacitors listed, but stated as absent': {'items': parts + [capacitors], 'tweeter_protection_cap': False},
+    'capacitors listed': {'items': parts + [capacitors]},
+}
+for name, plan in plans.items():
+    inputs = {'topology': 'biamp', 'budget_usd': 1500, **plan}
+    report = evaluate_bom_budget(inputs)
+    audit = audit_bom_plan({'kind': 'bom_budget', 'inputs': inputs, 'result': report})
+    print(f"{name}: {report['status']}, {report['verdict']}, {report['total_cost_usd']:g} USD, "
+          f"tweeters protected: {report['tweeter_protection_planned']}, genuine: {audit['ok']}")
+    for message in report['violations'] + report['warnings']:
+        print('  ', message)
+EOF
+```
+
+```text
+end caps only: warn, within_budget, 1329 USD, tweeters protected: False, genuine: True
+   No tweeter protection capacitors are planned; biamp needs them before the first power-up.
+capacitors listed, but stated as absent: warn, within_budget, 1345 USD, tweeters protected: False, genuine: True
+   tweeter_protection_cap is false, so Tweeter capacitor 33 uF in the list does not count; biamp needs tweeter protection capacitors before the first power-up.
+capacitors listed: pass, within_budget, 1345 USD, tweeters protected: True, genuine: True
+```
+
+**End caps are not capacitors**, and an explicit `tweeter_protection_cap: false` wins over every name in the list. Before the safety
+review of PR #128, a name such as "end caps" could count as protection. `within_budget` is only about the money: do not switch on a
+bi-amp system before the warning is gone and a capacitor is in series with every tweeter. **Only the name is looked at**, so check the
+parts themselves.
+
+### May the equipment be switched on?
+
+A day with freezing fog, and a mild one. No surface temperature is given, so the equipment counts as warm as the air:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.environment_advisor import audit_environment_plan, evaluate_environment
+
+days = {
+    'freezing fog': {'ambient_temp_c': -8, 'relative_humidity_pct': 94},
+    'mild day': {'ambient_temp_c': 6, 'relative_humidity_pct': 55},
+}
+for name, climate in days.items():
+    report = evaluate_environment({**climate, 'surround_material': 'rubber'})
+    frost = report['frost_point_c']
+    print(f"{name}: {report['status']}, switch on: {report['power_on_allowed']}, dew point {report['dew_point_c']:.2f}, "
+          f"frost point {frost:.2f}, margin {report['dew_point_margin_c']:.2f} degrees C, "
+          f"trim {report['recommended_trim_db']} dB, warm-up {report['warm_up_minutes']:g} min, "
+          f"genuine: {audit_environment_plan(report)['ok']}")
+    for message in report['violations'] + report['warnings']:
+        print('  ', message)
+EOF
+```
+
+```text
+freezing fog: fail, switch on: False, dew point -8.80, frost point -7.80, margin -0.20 degrees C, trim -9.0 dB, warm-up 46 min, genuine: True
+   Condensation: the coldest surface, at -8.0 degrees C, is not above the frost point of -7.8 degrees C. Do not switch the equipment on.
+   At -8 degrees C the surrounds are stiff.
+   A relative humidity of 94 % corrodes contacts and circuit boards.
+mild day: warn, switch on: True, dew point -2.37, frost point -2.09, margin 8.09 degrees C, trim -2.0 dB, warm-up 18 min, genuine: True
+   At 6 degrees C the surrounds are stiff.
+```
+
+In the fog the air is 0.8 degrees C above the dew point, but below the frost point: frost forms on the equipment. **That is a lockout.**
+Leave everything off and unplugged until it is at least 3 degrees C above the frost point and dry, inside and outside. The trim does not
+make it safe; it is for later. On the mild day, hold the level 2 dB back until the surrounds are warm.
+
+### What is due?
+
+Nobody wrote down when the amplifier was last cleaned:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.maintenance_advisor import plan_maintenance_schedule
+
+report = plan_maintenance_schedule({
+    'days_since_gfci_test': 33, 'days_since_config_backup': 75, 'days_since_terminal_check': 140,
+    'days_since_baseline_sweep': 90, 'environment_class': 'unconditioned_mild',
+})
+print(report['verdict'], report['severity'], 'no record:', report['not_recorded'])
+for state in ('due_now', 'due_soon', 'up_to_date'):
+    for row in report[state]:
+        print(row['priority'], row['task'], row['status'], row['reason'], row['days_since'], 'of', row['interval_days'])
+EOF
+```
+
+```text
+safety_task_due action_required no record: ['amp_dust_clean']
+1 gfci_test due_now interval_reached 33.0 of 30.0
+2 terminal_check due_now interval_reached 140.0 of 135.0
+3 amp_dust_clean due_now not_recorded None of 135.0
+4 config_backup due_soon interval_almost_reached 75.0 of 90.0
+5 baseline_sweep up_to_date within_interval 90.0 of 273.75
+```
+
+The GFCI test comes first because it is a safety task. **A task without a record is due now**, and its `days_since` is `None`. The
+unheated garage shortens the interval of the terminal check from 180 to 135 days. Shut the system down before the GFCI test, because the
+test cuts the power.
+
+### Did the sound drift over the winter?
+
+Repeat the checkup on a mild, dry day, with the microphone position, level and profile of the baseline. The end of the block audits the
+result, and then an edited copy that hides the drift:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.maintenance_advisor import assess_acoustic_drift, audit_maintenance_plan
+
+inputs = {
+    'baseline': {'spl_db': 85, 'thd_pct': 0.4, 'noise_floor_dbfs': -78, 'channel_balance_db': 0.2,
+                 'crossover_phase_shift_deg': 5, 'usb_xruns_per_hour': 0},
+    'current': {'spl_db': 84.2, 'thd_pct': 0.5, 'noise_floor_dbfs': -77, 'channel_balance_db': -1.3,
+                'crossover_phase_shift_deg': 17, 'usb_xruns_per_hour': 0},
+}
+report = assess_acoustic_drift(inputs)
+print(report['verdict'], report['severity'])
+for name, row in report['metrics'].items():
+    print(' ', name, row['delta'], row['severity'])
+for cause in report['likely_causes']:
+    print('*', cause)
+for step in report['inspection_checklist'][:3]:
+    print(step['priority'], 'power off:', step['power_off'], '-', step['action'])
+
+audit = audit_maintenance_plan({'inputs': inputs, 'result': report})
+print('as calculated:', audit['ok'], audit['status'], audit['recomputed_verdict'])
+report['metrics']['channel_balance_db']['delta'] = -0.5
+audit = audit_maintenance_plan({'inputs': inputs, 'result': report})
+print('edited:', audit['ok'], audit['status'], audit['violations'])
+EOF
+```
+
+```text
+monitor warn
+  spl_db -0.8 ok
+  thd_pct 0.1 ok
+  noise_floor_dbfs 1.0 ok
+  channel_balance_db -1.5 warn
+  crossover_phase_shift_deg 12.0 warn
+  usb_xruns_per_hour 0.0 ok
+* Oxidized binding posts or corroded connectors, a loose speaker cable or a failed driver on one side: the left channel lost level against the other one.
+* A replaced driver or a swapped polarity, changed crossover settings or another DSP profile, or a loose tweeter connection: the phase at the crossover moved.
+1 power off: True - Turn the whole system off, unplug it from the outlet and wait a few minutes before any wiring is touched.
+2 power off: True - Check every speaker cable and binding post for looseness, corrosion and stray strands, at the amplifier and at the speaker.
+3 power off: True - Check the polarity of every driver, red to red and black to black, and the connection of the tweeter.
+as calculated: True warn monitor
+edited: False fail ['metrics.channel_balance_db.delta: does not match the recomputed -1.5.']
+```
+
+The left channel is 1.5 dB weaker against the right one than in autumn, and the phase at the crossover moved by 12 degrees. The causes are
+hints, not a diagnosis. **Look for the loose connection; do not make up for it with EQ or gain**, and do not take the new values as the
+baseline. `True` in the audit only means that the result is genuine. Its `warn` and `monitor` still say that something drifted.
+
+### The same with an agent
+
+On the ops MCP server, `environment_endurance_assess` takes the climate:
+
+```json
+{"name": "environment_endurance_assess", "arguments": {"ambient_temp_c": -8, "relative_humidity_pct": 94, "surround_material": "rubber"}}
+```
+
+The parts list and the maintenance have no tool and no command. An agent with a shell can run the Python functions.
+
+### Who does what
+
+| | |
+|---|---|
+| **The agent** | Ops MCP: `environment_endurance_assess` and `environment_plan_audit`, both read-only. With a shell, also the Python functions of all three advisors. It should ask whether the capacitors are really there, treat `power_on_allowed: false` as final, and never invent a date for a task |
+| **You** | Check the parts, measure temperature and humidity, test the GFCI outlet, tighten terminals with the plug pulled, measure the checkup, and write down the baseline and the date of each task |
+| **Safety** | No tweeter without its capacitor, no power at or below the dew point or frost point, and no wiring work before the system is off, unplugged and has stood for a few minutes |
+
+- **If the GFCI outlet does not trip in its test, stop using it** and call an electrician. Never lift a safety ground.
+- **The capacitor does not replace the high-pass in the DSP.** A bi-amped tweeter needs both.
+- **`healthy`, `up_to_date` and `within_budget` do not mean safe.** Stop at any scraping, burnt smell or heat.
+- **All three advisors calculate from the values you enter** and have been tested with synthetic data only. They play, measure and
+  apply nothing, and nothing reminds you of a date.
+
+More: [BOM advisor](../bom-advisor.md), [environment advisor](../environment-advisor.md),
+[maintenance advisor](../maintenance-advisor.md), [hardware wiring and safety](hardware-wiring-and-safety.md),
+[recipe 12](#12-garage-climate-endurance--off-axis-workbench-coverage) for summer heat and dust.
 
 ## Rules that hold in every recipe
 

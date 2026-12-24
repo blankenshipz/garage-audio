@@ -527,7 +527,7 @@ in `state_dir`.
 | `measure_session_finish` | local | Average across positions and store the result |
 | `measure_session_cancel` | local | Cancel a session (aborts its running measurement) |
 
-The server has 163 tools, 102 of them read-only. The ones below came later, and a few more planners are only in the
+The server has 172 tools, 111 of them read-only. The ones below came later, and a few more planners are only in the
 MCP guide, which [lists every ops tool](guides/mcp.md#ops-tools) with its arguments and the
 differences between the modes:
 
@@ -559,6 +559,9 @@ differences between the modes:
 | `enclosure_design`, `enclosure_compare`, `enclosure_audit` | read | [Speaker enclosures](enclosure-advisor.md), port tuning and excursion |
 | `treatment_porous`, `treatment_plan`, `treatment_audit` | read | [Treatment planner](treatment-planner.md): porous panels, bass traps and the RT60 before and after |
 | `power_circuit_budget`, `ground_loop_diagnose`, `power_plan_audit` | read | [Power and grounding](power-grounding-advisor.md): the load on one mains circuit, the switching order, and safe cures for hum |
+| `coverage_evaluate`, `coverage_map`, `coverage_plan_audit` | read | [Speaker coverage](coverage-advisor.md): where aimed speakers can be heard clearly ([arguments](guides/mcp.md#speaker-coverage-stereo-imaging-and-phase)) |
+| `imaging_mirror_points`, `imaging_comb_filter`, `imaging_plan_audit` | read | [Stereo imaging](imaging-advisor.md): early reflections, and how alike both channels are at the seat |
+| `phase_crossover_align`, `phase_group_delay`, `phase_plan_audit` | read | [Phase](phase-advisor.md): polarity and summation at a crossover, and group delay |
 
 The server also exposes seven read-only resources and four prompts:
 

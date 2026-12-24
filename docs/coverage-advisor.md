@@ -599,6 +599,17 @@ An unsafe or unsuitable layout is a result with the verdict `fail`, not an error
 | `invalid_request` | A value inside `room`, a speaker or a zone cannot be used. In `plan` this is a violation instead |
 | `safety_violation` | A result that is marked as applied or has a gain above 0 dB. None is returned |
 
+## Ops MCP
+
+| Tool | What it does |
+|---|---|
+| `coverage_evaluate` | The same as `evaluate` |
+| `coverage_map` | The same as `map` |
+| `coverage_plan_audit` | The same as `audit`, with the plan in `plan` |
+
+All three are read-only and store nothing. They add `safe`, which is false if the verdict is `fail`. The
+[MCP guide](guides/mcp.md#speaker-coverage-stereo-imaging-and-phase) lists the arguments and results.
+
 ## From Python
 
 ```python

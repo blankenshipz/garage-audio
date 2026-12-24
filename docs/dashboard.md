@@ -251,7 +251,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss), the [room treatment planner](#room-treatment-planner), the [speaker and seat placement optimizer](#speaker--seat-placement-optimizer), the [speaker enclosure and port tuning advisor](#speaker-enclosure--port-tuning), the [phase, polarity and group delay panel](#phase-polarity--crossover-group-delay) and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss), the [room treatment planner](#room-treatment-planner), the [speaker and seat placement optimizer](#speaker--seat-placement-optimizer), the [speaker enclosure and port tuning advisor](#speaker-enclosure--port-tuning), the [phase, polarity and group delay panel](#phase-polarity--crossover-group-delay), the [stereo imaging, early reflections and comb filtering panel](#stereo-imaging-early-reflections--comb-filtering) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -1135,6 +1135,79 @@ or play anything. The panel shows all text as plain text and never as HTML (it d
 All three parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready,
 which includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel
 calls no operation of the server. If the server lists related ones, it only names them. It is hidden in native mode.
+
+### Stereo imaging, early reflections & comb filtering
+
+**Stereo imaging, early reflections & comb filtering** on **Measure** · Measurements (`#imaging`) shows where the first
+reflections of two speakers come from, which frequencies they cancel at the seat, whether both channels are alike there, and
+checks an edited plan. It is strictly read-only: everything is calculated in the browser from what you enter, every report is
+marked `applied: false` and `live_sound_changed: false`, and nothing is saved, applied or sent to a device. It never plays sound.
+**Never boost a null: the reflection grows with the direct sound, so move the speaker or the seat, or treat the surface.**
+
+**Room, speakers and seat.** Choose an example, or enter your own values in metres, seen from the seat, facing the speakers:
+
+- **Room.** Length, width and height.
+- **Left speaker, right speaker, and seat at ear height.** Each from the left wall, from the front wall (the wall behind the
+  speakers) and above the floor. A speaker is measured at its acoustic centre.
+- **Optional.** The height of a workbench, the speed of sound (343 m/s if empty) and the absorption of each surface, from 0
+  (reflects everything) to 1 (absorbs everything). An empty absorption counts as a bare garage.
+
+Press **Calculate imaging**. After that, every change is calculated at once. A value that is refused shows its reason instead of a
+result.
+
+**Early reflections and comb filtering.** The page shows:
+
+- **Verdict.** *COMB FILTERING RISK* (a strong reflection arrives within less than 5 ms), *early reflections present* (only later
+  ones, up to 20 ms) or *well controlled*. A reflection is strong from -15 dB against the direct sound.
+- **Speakers, seat and side wall reflections from above.** The room with both speakers, the seat and the side wall reflection of
+  each speaker, also as a straight line from its mirror image behind the wall. A dashed ring marks the seat with equal paths if
+  yours is off centre.
+- **Comb filter nulls of every reflection.** One row per reflection on a logarithmic axis from 20 Hz to 20 kHz. The longest mark
+  is the first null, the others are its odd multiples. Weak or late reflections are faint, and a solid bar has more nulls than can
+  be drawn.
+- **What to treat, the loudest first.** For each strong reflection, the mirror point and what to do there.
+- **Values of every reflection** in a table: extra path, delay, level, first null and peak, zone and mirror point.
+
+**Reflection to inspect** chooses a reflection in both drawings, and **Read its comb filter at one frequency** reads its level and
+the nearest null. Both work with the keyboard. On the drawing of the nulls you can also move the pointer to read a frequency and
+press a row to choose it.
+
+**Stereo triangle and symmetry.** The verdict is *symmetric*, *slightly asymmetric* or *ASYMMETRIC*. The page shows the stereo
+angle (55 to 65° is good), the differences in arrival time and level, the shift of the phantom centre and the side wall reflections
+of both channels. To correct it, move the seat by the distance shown. If nothing can be moved, use the delay and trim shown for the
+nearer speaker, but not both corrections together. The workbench does not count here.
+
+The plan and both reports are shown as JSON with a copy button. Without HTTPS the browser may not allow copying; the text is then
+selected instead.
+
+**Audit a plan (fail-closed).** Press **Use the results above**, or paste a plan or a whole report as JSON, and change it. The audit
+works everything out again from the inputs and lists all its checks. A value that the inputs do not give fails, and so does what is
+missing, unknown, unreadable, nested too deeply or larger than 1 MiB.
+
+These limits always hold:
+
+| Value | Limit |
+|---|---|
+| Suggested delay | Never negative, and only on the speaker that arrives first |
+| Suggested trim | 0 dB or less, and only on the louder speaker |
+| Gain, boost or trim in an audited plan | Above 0 dB fails |
+| Delay in an audited plan | Below 0 fails |
+| Audited plan or report | Must be marked `applied: false` and `live_sound_changed: false`; a field that says it plays, applies or writes something fails |
+
+The model has flat walls and first reflections only, so the results are a starting point. Measure before and after every change.
+
+The rules, messages and rounding are those of `garage_audio/imaging_advisor.py`; `web/tests/imaging-panel.test.js` compares both
+with fixed, random, tampered and hostile inputs. Pasted JSON is read as Python reads it: of equal names the last one counts, and
+`NaN` and `Infinity` are read and then refused. [Imaging advisor](imaging-advisor.md) explains the formulas, the audit and the
+limitations.
+
+**Ask the agent about these reflections** and **Ask the agent about this stereo image** open Chat and send a ready-made message at
+once. It holds the calculated result and the limits, never the edited plan of part 4, and tells the agent to advise first and not
+to apply or play anything. The panel shows all text as plain text and never as HTML (it does not use `innerHTML`).
+
+All four parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready, which
+includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel calls no
+operation of the server. If the server lists related ones, it only names them. It is hidden in native mode.
 
 ### Listening scenes and source routing
 

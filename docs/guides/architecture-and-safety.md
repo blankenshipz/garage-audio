@@ -30,7 +30,7 @@ flowchart TB
     BRIDGE["Control bridge<br/>LIMITS: first check"]
   end
 
-  OPS["Ops MCP server (host)<br/>163 tools, 102 read-only"]
+  OPS["Ops MCP server (host)<br/>172 tools, 111 read-only"]
   PLAN["Offline planners and audits<br/>LIMITS: plans only"]
 
   subgraph sources["Sources"]
@@ -174,6 +174,20 @@ for the amplifier. Several of these rules were added or made stricter after a sa
 | **Minimum impedance** | One above the nominal impedance is refused, because it would hide an overload | [Minimum impedance](../amp-matching.md#minimum-impedance) |
 | **Clearance** | Treatment that is stated to block an exit, a vent or electrical equipment fails | [Safety](../treatment-planner.md#safety) |
 | **Fire and heat** | Material without a known fire rating fails near a heat source, and gives a warning if that is not stated. The audit warns for every material without a statement. The [dashboard panel](../dashboard.md#room-treatment-planner) gives the same warnings | [Verdicts](../treatment-planner.md#verdicts) |
+
+### Parts list, climate and listening tests
+
+These read-only advisors judge only what you enter. They switch nothing, and the worker checks none of it. The rules below were added or
+made stricter after a safety review (PR #128).
+
+| Rule | What holds | More |
+|---|---|---|
+| **No tweeter capacitor means none** | In the budget of a bi-amp system, `tweeter_protection_cap: false` wins over every item name and gives a warning. Without that field the names decide: end caps, dust caps and cap screws do not count, nor do names that state a lack, such as "no capacitors" | [BOM budget](../bom-advisor.md#budget) |
+| **A capacitor needs a tweeter to be checked** | If a bi-amp signal chain states a capacitor but lists no tweeter, the `tweeter_protection` check warns instead of passing | [Signal chain checks](../bom-advisor.md#checks) |
+| **Frost counts as condensation** | With a dew point below 0 degrees C, the margin counts from the higher of the dew point and the frost point (`frost_point_c`). At a margin of 0 or below, `power_on_allowed` is `false`: leave the equipment off | [Formulas](../environment-advisor.md#formulas), [thresholds](../environment-advisor.md#thresholds) |
+| **The level that is really played** | In a listening test plan, a matched level from `measured_spl_db` more than 3 dB above the planned `listening_spl_dba` gives a warning. If it is also above 100 dB, the plan fails. The audit names this check `hearing_safety`. Levels in LUFS cannot be checked this way | [Hearing safety](../listening-test-advisor.md#hearing-safety) |
+
+A warning does not make a result `fail`, so read the `warnings` too. An item name can still mislead the BOM advisor: check the parts.
 
 ### A CamillaDSP configuration of your own
 

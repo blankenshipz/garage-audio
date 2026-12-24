@@ -2,7 +2,20 @@
 
 The imaging advisor answers three questions about two speakers and a seat in a rectangular room: which early reflections
 colour the sound and where to treat them, how alike both channels are at the seat, and whether a finished report can be
-trusted. The code is in `garage_audio/imaging_advisor.py` (standard library only) and is used [from Python](#from-python).
+trusted. The code is in `garage_audio/imaging_advisor.py` (standard library only). There are four ways to use it:
+
+- **Command:** `garage-audio imaging reflections`, `garage-audio imaging symmetry` and `garage-audio imaging audit`. Each
+  reads one JSON object from a file, or from standard input with `-`, and prints a summary, or with `--json` the whole
+  result. The exit status is 0 for a calculated report, whatever its verdict; 1 if the audit fails, or if the file cannot be
+  read or is not JSON; and 2 for a usage error or a refused value.
+- **Agent harness operations:** `imaging.early_reflections`, `imaging.stereo_symmetry` and `imaging.audit_plan`. MCP
+  clients call them through `garage_operation`, with the name as `operation` and the arguments as `args`. They need an
+  operator session. The [API contract](../API_CONTRACT.md#stereo-imaging-operations) lists the arguments and results.
+- **Ops MCP tools:** `imaging_mirror_points` for the early reflections, `imaging_comb_filter` for the stereo symmetry, and
+  `imaging_plan_audit` ([MCP guide](guides/mcp.md#speaker-coverage-stereo-imaging-and-phase)).
+- **Python:** see [below](#from-python).
+
+All of them are read-only.
 
 To choose the positions in the first place, use the [placement advisor](placement-advisor.md); for treating the whole room,
 the [treatment planner](treatment-planner.md); for room modes, [room acoustics](room-acoustics.md).
