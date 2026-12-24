@@ -14,6 +14,7 @@ enter the token to do more ([view-only and operator sessions](#view-only-and-ope
 - [Acoustic history and drift](#acoustic-history-and-drift): saved measurements, before/after and room drift
 - [Target curves and audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report): reference curves, cut-only filter preview and a report you can share
 - [Room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench): room modes, boundary nulls, bi-amp crossover and subwoofer delay
+- [Room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment): RT60 against a target, what to treat, and 2 to 4 subwoofers for 1 to 6 seats
 - [Chat](#chat): ask the on-platform agent, once a provider is configured
 
 The rest of this page is for the person who runs the server: [releases](#release-preparation),
@@ -248,7 +249,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench) and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -468,9 +469,9 @@ clipboard; then select the Markdown on the page or download it.
 message at once. It holds the curve ID and the limits, never names or descriptions. Both need a configured AI provider.
 
 The panel uses `target.list`, `target.synthesize`, `target.upsert`, `target.delete`, `audit.generate` and
-`audit.export`, each only if the server lists it. The dashboard server does not have them yet. Until then the panel
-says so and offers the built-in curves and the agent; the `garage-audio target` command and the Python API of the audit
-report do the same work. Plans, custom curves and reports need an operator session.
+`audit.export`, each only if the server lists it. The current dashboard server has all of them. With an older server the
+panel says so and offers the built-in curves and the agent; the `garage-audio target` command and the Python API of the
+audit report do the same work. Plans, custom curves and reports need an operator session.
 
 ### Room modes, SBIR placement and bi-amp crossover workbench
 
@@ -516,11 +517,74 @@ message at once. It holds the numbers from the form and the limits, and tells th
 Both need a configured AI provider; the first also needs a valid room size.
 
 The panel uses `room.modes`, `room.sbir`, `room.classify`, `crossover.topologies`, `crossover.design` and
-`crossover.audit`, each only if the server lists it. The dashboard server does not have them yet. Until then the panel
-says so and calculates everything in the browser with the same rules, also in a view-only session. With them, an
-operator session can calculate on the server, explain the peaks and dips of a saved measurement, and design and audit a
-crossover. The page checks a server design again and labels every null itself, whatever the server says of it. If a
+`crossover.audit`, each only if the server lists it. The current dashboard server has all of them: an operator session can
+calculate on the server, explain the peaks and dips of a saved measurement, and design and audit a crossover. In a
+view-only session, or with an older server, the page calculates the modes, nulls and crossover checks in the browser
+with the same rules; only the explanation of a measurement needs the server. The page checks a server design again and labels every null itself, whatever the server says of it. If a
 request fails, the results of the page stay. Locking the session removes the server's answers and keeps what you typed.
+
+### RT60 room decay, treatment and multi-subwoofer alignment
+
+**Room decay & subwoofer alignment** on **Measure** · Measurements (`#decay-multisub`) shows how long the room rings and
+what to treat, and makes the bass of several subwoofers alike at every seat. The results are calculated, not measured. It
+never plays sound and has no control that applies a filter.
+
+**RT60 room decay & acoustic treatment.** Choose where the RT60 comes from: the size of the room and a surface preset
+(bare concrete garage; drywall with a hard floor; furnished; treated studio), or your own values per octave band. 63 Hz and
+8 kHz are optional. Then choose the target:
+
+| Target | Broadband RT60 | Lowest C50 | Lowest C80 | Room type of `garage-audio decay` |
+|---|---|---|---|---|
+| Garage | 0.30 to 0.70 s | 2 dB | 5 dB | `garage` |
+| Music listening | 0.30 to 0.60 s | 3 dB | 6 dB | `living_room` |
+| Voice & film dialogue | 0.20 to 0.40 s | 6 dB | 10 dB | `home_theater` |
+
+- **Chart.** The RT60 of every octave band over the shaded target range. An estimate uses Eyring; the dashed line is
+  Sabine. Point at it to read a band; the table below holds the same values.
+- **Facts.** Broadband RT60 (mean of 500 Hz and 1 kHz), C50, C80 and D50 for a perfectly even decay, bass and treble
+  ratio, and the target score.
+- **Echo risk.** Two facing surfaces that both absorb less than 20% at 1 kHz can flutter; from 25 ms there and back they
+  can also give a slap echo. This is a prediction from the room size: clap once and listen.
+- **Treatment plan.** Bass traps, broadband panels, ceiling cloud and diffusion, the most serious problem first. With the
+  room size, each has an area and an estimated effect on the RT60.
+- **Remember as "before"** keeps the current values until you reload the page and compares what you enter next with them.
+
+*With DSP* is a list of its own, because EQ does not shorten a decay: the highest suggested EQ gain is always 0 dB, and only
+a narrow bass peak that a measurement shows may be cut. [Room decay](room-decay.md) explains the formulas.
+
+**Multi-subwoofer bass alignment.** Start from a placement preset or enter the room, 2 to 4 subwoofers and 1 to 6 seats.
+**Use the room above** copies the room and its RT60, and moves the subs and seats in proportion. The chart shows the level
+from 30 (or 20) to 120 Hz at every seat, *Before* with nothing set and *After* with your settings. The shaded range runs
+from the quietest to the loudest seat. **Optimize alignment** searches delay, polarity and trim in the browser and fills
+them in; the same input always gives the same result. The page checks every change at once:
+
+| Check | Rule |
+|---|---|
+| Delay | 0 to 25 ms, never negative |
+| Trim and EQ | Cut-only, -12 to 0 dB |
+| Polarity | Normal or inverted |
+| Ported subwoofer | Always a subsonic high-pass, at 15 Hz or higher and at 0.7 times the port tuning (5% tolerance) |
+
+The high-pass is filled in from the port tuning. A broken rule is a **Safety violation**: a red box names it, and *After* is
+not drawn. *Not stated* as the enclosure gives a warning, because a ported subwoofer needs that protection. The room is
+an empty rectangle, so measure every subwoofer at every seat before you use the values; see the
+[multi-subwoofer optimizer](multisub-optimizer.md).
+
+**Ask agent for a room treatment plan** and **Ask agent to optimize my subwoofers** open Chat and send a ready-made message
+at once. It holds the numbers from the form and the limits, never the names you typed, and tells the agent not to apply or
+play anything. Both need a configured AI provider.
+
+The panel can use `decay.estimate`, `decay.analyze`, `decay.recommend`, `decay.compare`, `multisub.simulate`,
+`multisub.optimize` and `multisub.audit`, each only if the server lists it. The dashboard server does not have these yet.
+Until then the panel says so and calculates everything in the browser with the same rules, also in a view-only session.
+With them, an operator session gets buttons to calculate on the server. The page checks a server plan again, and does not
+show treatment advice that contains a boost. If a request fails, the results of the page stay. Locking the session removes
+the server's answers and keeps what you typed.
+
+| Operations | On the current dashboard server |
+|---|---|
+| `routing.*`, `target.*`, `audit.*`, `crossover.*`, `room.*` | Yes |
+| `decay.*`, `multisub.*` | Not yet: calculated in the browser |
 
 ### Listening scenes and source routing
 
@@ -554,9 +618,10 @@ scene and state. Windows that run past midnight are marked *Overnight*. No rule 
   the scene, the limits, what the strictest limit tightened, and conflicts. It is read-only: the page calculates
   it without asking the server, and nothing is changed or played.
 
-The dashboard has no operation for routing rules yet; the `garage-audio routing` command keeps them. Until a
-server supplies them, this part says that they are not available, and **Ask agent to set up routing** sends a
-fixed message to Chat.
+The rules and conflicts come from `routing.list` and `routing.conflicts`, which the current dashboard server has. This
+part only reads: add or change a rule with the `garage-audio routing` command, or press **Ask agent to set up routing**,
+which sends a fixed message to Chat. With a server that does not list these operations, this part says that the rules are
+not available.
 
 Reading and changing scenes needs an operator session, so a view-only session sees a note instead of data. Press
 **Refresh scenes and rules** after a change made elsewhere. A server without `scene_list` shows "Not available";
