@@ -84,6 +84,7 @@ TESTS = (
     'hearing_safety_advisor.py',
     'phono_cartridge_advisor.py',
     'sbir_reflection_advisor.py',
+    'feedback_margin_advisor.py',
     'room_diagnostics.py',
     'audio_device_identity.py',
     'audio_device_policy.py',
