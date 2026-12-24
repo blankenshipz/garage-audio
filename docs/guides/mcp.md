@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (56)**
+**Read-only (62)**
 
 | Area | Tools |
 |---|---|
@@ -495,7 +495,7 @@ Do not run it as root.
 | Guided room tuning | `guided_tuning_status` |
 | Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
 | Routing, fleet and audit | `routing_rules_list`, `routing_simulate`, `fleet_targets_list`, `fleet_sync_plan`, `audit_report_generate` |
-| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify` |
+| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit` |
 | Measurement history | `acoustic_history_list`, `acoustic_history_get`, `acoustic_history_compare`, `acoustic_history_drift` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
@@ -542,6 +542,7 @@ Which DSP tools apply depends on the mode:
 | Profile bundles | The five [bundle tools](#profile-bundles), on this server's own records | The same |
 | Routing, fleet and audit | The eight [automation tools](#source-routing-fleet-sync-and-audit-reports), on this server's own records | The same, and routing rules are also checked for unknown scenes |
 | Acoustics | The nine [acoustics tools](#target-curves-crossover-plans-and-room-acoustics), on their arguments and this server's own curves | The same |
+| Room decay and multiple subwoofers | The six [room decay and multi-sub tools](#room-decay-treatment-and-multiple-subwoofers), on their arguments only | The same |
 | Measurement history | The five [history tools](#acoustic-measurement-history-comparison-and-drift), on this server's own snapshots | The same |
 | Keep (only with `require_approval`; otherwise a change just stays) | `room_confirm_correction` | `dsp_confirm_change` |
 | Undo | `room_revert_correction` | `dsp_restore_backup` |
@@ -721,6 +722,44 @@ else is a plan or a prediction: to use one, apply it with the DSP tools, which c
   `cut_only_peq_candidate`. Without room dimensions and boundary distances nothing can be matched.
 * **Similar tools.** `room_modes` uses the stored room profile and axial modes only. `room_propose_peq` makes a proposal
   from a stored measurement that `room_apply_correction` can apply; `target_peq_synthesize` only returns a plan.
+
+The Garage Audio MCP server and the on-platform agent do not have these tools.
+
+#### Room decay, treatment and multiple subwoofers
+
+These tools use the [room decay](../room-decay.md) and [multi-subwoofer](../multisub-optimizer.md) calculations. All six
+are read-only and work the same in both modes. They use only their arguments: they store nothing, play nothing, contact
+no other system and never change the live sound. `system_capabilities` lists them in the domain `acoustics`.
+
+| Tools | Needs | Key arguments | Returns |
+|---|---|---|---|
+| `room_decay_analyze` | Nothing | One kind of input: `samples` with `sample_rate_hz`; or `bands: {"125": 0.6, ...}` with optional `broadband`; or `length_m`, `width_m`, `height_m` with optional `surface`. Optional `room_type: "..."` | `input` (the kind) and `profile`: `broadband` and `bands` with `edt_s`, `t20_s`, `t30_s`, `rt60_s`, `c50_db`, `c80_db` and `d50_pct`, `echoes` (slap and flutter), and `target` with the limits, `compliance_score` and `compliant` |
+| `room_decay_compare` | Nothing | `before: {...}`, `after: {...}`; optional `room_type: "..."` | `comparison`: `verdict`, RT60 change per band, clarity, bass and treble ratio, and target score |
+| `room_decay_treatment` | Nothing | `profile: {...}`, or `length_m`, `width_m`, `height_m`, or both; optional `surface` (with the dimensions), `room_type: "..."` | `advice`: `diagnoses`, `treatments` in order of priority, `estimated_result` (Sabine and Eyring), narrow cuts that may ease a ringing bass peak, and `physical_treatment_required` |
+| `multisub_optimize` | Nothing | `responses: {...}` or a room; optional `max_peq` (0 to 6, default 0), `ported_tuning_hz`, `sample_rate_hz` | `plan`: `subwoofers` with `delay_ms`, `polarity`, `trim_db` and `subsonic_hpf`, `shared_peq`, `before` and `after`, a `camilladsp` preview, and `safety`, the result of the audit |
+| `multisub_simulate` | Nothing | `responses: {...}` or a room; optional `alignment`, `shared_peq: [...]`, `sample_rate_hz` | `aligned`, and `simulation`: the level at each seat, `seat_std_db`, `flatness_std_db`, `spread_db` and `headroom_delta_db` |
+| `multisub_audit` | Nothing | `plan: {...}`; optional `ported_tuning_hz` | `safe`, `violations`, `warnings`, `checked_subwoofers` and `checked_peq_bands` |
+
+* **Never a boost.** The first five results have `eq_policy` `cut_only` and `do_not_boost` true. The three decay results also
+  have `max_recommended_eq_gain_db` 0. Decay, echoes and nulls are fixed in the room or by moving something.
+* **Only a plan.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. To use a plan, apply it with
+  the DSP tools, which check their own limits again.
+* **One kind of decay input.** `room_decay_analyze` refuses a mixture or an incomplete input with `invalid_argument`. Without
+  an impulse response there are no measured echoes, so `echoes` is null. The values of the room dimensions are a rough estimate.
+* **Decay objects.** `before`, `after` and `profile` take a `profile` from `room_decay_analyze`, or an object with `bands`, or
+  with `samples` and `sample_rate_hz`. `before` and `after` also take an object with `length_m`, `width_m` and `height_m`. Both
+  sides are judged for one room type: the given one, or else that of `before`.
+* **Responses or a room.** `responses` has `freqs_hz`, `responses` (for each sub, for each seat, an object with `mag_db` and
+  `phase_deg`, or `re` and `im`) and optional `sub_names` and `seat_names`. Phase must keep the arrival time. A room is a
+  `preset` with optional `dimensions_m`, or `dimensions_m`, `subs_m` and `seats_m`; `rt60_s` and `freqs_hz` are optional. Give
+  one or the other. 2 to 4 subs and 1 to 6 seats are supported.
+* **Subwoofer limits.** Delays are 0 to 25 ms, trims and EQ gains −12 to 0 dB, and polarity is `normal` or `inverted`.
+  `multisub_simulate` refuses an alignment outside them with `unsafe_parameter` and `safety_limit: true` in the details. For
+  `multisub_audit` an unsafe plan is a normal result: `ok` is true and `safe` is false.
+* **Ported subs.** Give `ported_tuning_hz` (10 to 80 Hz) for every ported sub: one value, a list with one value or null per
+  sub, or an object by sub name. The plan then has a subsonic high-pass of 15 Hz or higher. Without it there is only a warning,
+  because the tools cannot know that a sub is ported.
+* **Time.** `multisub_optimize` can take several seconds, most with four subs.
 
 The Garage Audio MCP server and the on-platform agent do not have these tools.
 

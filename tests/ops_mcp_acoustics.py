@@ -502,14 +502,15 @@ class Gates(Case):
         self.assertEqual(self.tree(h), {})
 
     def test_system_capabilities(self):
-        self.assertEqual(set(discovery.DOMAINS['acoustics'][1]), set(ACOUSTICS))
+        self.assertLessEqual(set(ACOUSTICS), set(discovery.DOMAINS['acoustics'][1]))
         for worker, mode in ((None, 'local'), (fakes.FakeWorker(), 'worker')):
             for overrides in (None, fakes.READ_ONLY):
                 with self.subTest(mode=mode, read_only=overrides is not None):
                     h = fakes.Harness(self, overrides, worker=worker)
                     result = tools.call(h.ctx, 'system_capabilities', {'domain': 'acoustics'})
                     listed = {tool['name']: tool for tool in result['domains']['acoustics']['tools']}
-                    self.assertEqual((result['mode'], set(listed)), (mode, set(ACOUSTICS)))
+                    self.assertEqual(result['mode'], mode)
+                    self.assertLessEqual(set(ACOUSTICS), set(listed))
                     for name, access in ACOUSTICS.items():
                         self.assertEqual(sum(name in names for _, names in discovery.DOMAINS.values()), 1)
                         self.assertEqual((listed[name]['access'], listed[name]['available_in_current_mode'],

@@ -28,13 +28,14 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from .. import (acoustic_history, audit_report, crossover_advisor, fleet_profiles, room_acoustics, source_routing,
-               target_curves)
+from .. import (acoustic_history, audit_report, crossover_advisor, fleet_profiles, multisub_optimizer, room_acoustics,
+               room_decay, source_routing, target_curves)
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
 from . import (acoustics_ops, approval, automation_ops, bundles, diagnostics, discovery, dsp, guided_tuning, health,
-               history_ops, measure, measure_cal, measure_session, music, recovery, room, room_model, scenes, worker_dsp)
+               history_ops, measure, measure_cal, measure_session, music, recovery, room, room_model, room_multisub_ops, scenes,
+               worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -289,6 +290,61 @@ HISTORY_ID = {'type': 'string', 'minLength': 1, 'maxLength': 64}  # the handler 
 
 def _short(limit, text=''):
     return {'type': 'string', 'minLength': 1, 'maxLength': limit, **({'description': text} if text else {})}
+
+
+# Room decay. The engine checks the values inside the open objects and says what is wrong.
+ROOM_TYPE = {'type': 'string', 'enum': list(room_decay.ROOM_TYPES),
+             'description': f'Sets the target limits. Default {room_decay.DEFAULT_ROOM_TYPE}.'}
+SURFACE = {'anyOf': [{'type': 'string', 'enum': list(room_decay.SURFACES)},
+                     {'type': 'number', 'minimum': room_decay.UNIFORM_ABSORPTION[0],
+                      'maximum': room_decay.UNIFORM_ABSORPTION[1]}],
+           'description': 'Surfaces of the room, or one absorption coefficient for all of them. Default: typical for '
+                          'room_type. Only with the room dimensions.'}
+BAND_DECAY = {'anyOf': [NUM, {'type': 'object'}]}
+DECAY_FIELDS = ('RT60 in seconds, or an object with rt60_s and optional ' + ', '.join(
+    name for name in (*room_decay.BAND_FIELDS, *room_decay.CLARITY_FIELDS) if name != 'rt60_s') + '.')
+DECAY_SIDE = ('profile from room_decay_analyze, or its input as an object: bands with optional broadband, samples with '
+              'sample_rate_hz, or length_m, width_m and height_m with optional surface.')
+# Multiple subwoofers. Safety limits are only text, so that a value outside them is refused as unsafe.
+METRES_3 = {'type': 'array', 'items': NUM, 'minItems': 3, 'maxItems': 3}
+SUB_RATE = {'type': 'integer', 'minimum': multisub_optimizer.SAMPLE_RATE_HZ[0],
+            'maximum': multisub_optimizer.SAMPLE_RATE_HZ[1],
+            'description': f'Default {multisub_optimizer.DEFAULT_SAMPLE_RATE_HZ}.'}
+SUB_TUNING = {'anyOf': [NUM, {'type': 'array', 'items': {'type': ['number', 'null']},
+                              'minItems': multisub_optimizer.SUB_COUNT[0], 'maxItems': multisub_optimizer.SUB_COUNT[1]},
+                        {'type': 'object'}],
+              'description': 'Port tuning of the ported subs: ' + _range(multisub_optimizer.PORT_TUNING_HZ, 'Hz')
+                             + ' One value for all subs, a list with one value or null per sub, or an object by sub name. '
+                             'Always give it for a ported sub: it needs a subsonic high-pass.'}
+SUB_SYSTEM = {
+    'responses': {**obj({
+        'freqs_hz': {**LEVELS, 'description': 'Strictly increasing; the points from 20 to 120 Hz are used.'},
+        'responses': {'type': 'array', 'minItems': multisub_optimizer.SUB_COUNT[0],
+                      'maxItems': multisub_optimizer.SUB_COUNT[1],
+                      'items': {'type': 'array', 'minItems': multisub_optimizer.SEAT_COUNT[0],
+                                'maxItems': multisub_optimizer.SEAT_COUNT[1], 'items': {'type': 'object'}},
+                      'description': 'For each sub, for each seat: an object with the lists mag_db and phase_deg, or re '
+                                     'and im, one value per frequency.'},
+        'sub_names': {'type': 'array', 'items': _short(multisub_optimizer.MAX_NAME)},
+        'seat_names': {'type': 'array', 'items': _short(multisub_optimizer.MAX_NAME)}}, ['freqs_hz', 'responses']),
+        'description': 'Measured responses, each sub alone at each seat, with one shared timing reference. Instead of a '
+                       'room.'},
+    'preset': {'type': 'string', 'enum': list(multisub_optimizer.ROOM_PRESETS),
+               'description': 'Calculate a room with these positions; dimensions_m may change its size.'},
+    'dimensions_m': {**METRES_3, 'description': 'Length, width and height of the room to calculate.'},
+    'subs_m': {'type': 'array', 'items': METRES_3, 'minItems': multisub_optimizer.SUB_COUNT[0],
+               'maxItems': multisub_optimizer.SUB_COUNT[1],
+               'description': 'Position [x, y, z] of each sub from one floor corner. Not with preset.'},
+    'seats_m': {'type': 'array', 'items': METRES_3, 'minItems': multisub_optimizer.SEAT_COUNT[0],
+                'maxItems': multisub_optimizer.SEAT_COUNT[1],
+                'description': 'Position [x, y, z] of each seat, at ear height. Not with preset.'},
+    'rt60_s': _within(multisub_optimizer.RT60_S, 's', f' Decay of the calculated room. Default '
+                                                      f'{multisub_optimizer.DEFAULT_RT60_S:g}.'),
+    'freqs_hz': {**LEVELS, 'description': 'Frequencies for the calculated room, 20 to 120 Hz. Default: 24 per octave.'}}
+SUB_LIMITS = (f'delay_ms {_range(multisub_optimizer.DELAY_MS, "ms")[:-1]}, trim_db '
+              f'{_range(multisub_optimizer.TRIM_DB, "dB")[:-1]}, polarity normal or inverted')
+SUB_PEQ = (f'At most {multisub_optimizer.MAX_PEQ} bands with freq_hz, gain_db ('
+           f'{_range(multisub_optimizer.PEQ_GAIN_DB, "dB")[:-1]}) and q.')
 
 
 ASK, ANALYZE, REMEDIATE = (REGISTRY.get(name) for name in ('agent_ask', 'diagnostics_analyze', 'diagnostics_remediate'))
@@ -842,6 +898,60 @@ TOOLS = [
               'peak_threshold_db': _within(room_acoustics.PEAK_DB, 'dB', ' Default 3.'),
               'dip_threshold_db': _within(room_acoustics.DIP_DB, 'dB', ' Default -4.')}),
          acoustics_ops.response_classify),
+    Tool('room_decay_analyze', READ, 'How long the room keeps a sound: EDT, T20, T30 and RT60, clarity (C50, C80, D50), '
+         'slap and flutter echoes, and how each octave band fits the target of the room type. Give one kind of input: an '
+         'impulse response (samples with sample_rate_hz), known RT60 values (bands), or the room dimensions for a Sabine and '
+         'Eyring estimate. Only an impulse response shows echoes. Decay is fixed in the room, never with an EQ boost.'
+         + PLAN_NOTE,
+         obj({'samples': {'type': 'array', 'items': NUM, 'minItems': 1,
+                          'description': f'Impulse response, at most {room_decay.MAX_SAMPLES} samples.'},
+              'sample_rate_hz': _within(room_decay.SAMPLE_RATE_HZ, 'Hz', ' Required with samples.'),
+              'bands': {**obj({str(center): BAND_DECAY for center in room_decay.OCTAVE_BANDS_HZ}, minProperties=1),
+                        'description': 'For each octave band in Hz: ' + DECAY_FIELDS},
+              'broadband': {**BAND_DECAY, 'description': 'With bands: ' + DECAY_FIELDS + ' Default: the mean of 500 and '
+                                                         '1000 Hz.'},
+              **ROOM_SIZE, 'surface': SURFACE, 'room_type': ROOM_TYPE}), room_multisub_ops.decay_analyze),
+    Tool('room_decay_compare', READ, 'What a treatment changed: RT60 per octave band, clarity, bass and treble ratio and '
+         'target score before and after, with a verdict. Every change is after minus before.' + PLAN_NOTE,
+         obj({'before': {'type': 'object', 'description': DECAY_SIDE}, 'after': {'type': 'object', 'description': DECAY_SIDE},
+              'room_type': {**ROOM_TYPE, 'description': 'Judge both for this type. Default: that of before, or else '
+                                                        f'{room_decay.DEFAULT_ROOM_TYPE}.'}}, ['before', 'after']),
+         room_multisub_ops.decay_compare),
+    Tool('room_decay_treatment', READ, 'What to change in the room, the most serious first: bass traps, panels, ceiling cloud, '
+         'diffusion, with placement. The room dimensions add areas and the estimated Sabine and Eyring RT60 after each step. '
+         'What EQ may do is listed apart and is only ever a cut. Give profile, the room dimensions or both.' + PLAN_NOTE,
+         obj({'profile': {'type': 'object', 'description': 'profile from room_decay_analyze, or an object with bands, or '
+                                                           'with samples and sample_rate_hz.'},
+              **ROOM_SIZE, 'surface': SURFACE, 'room_type': {**ROOM_TYPE, 'description': 'Sets the target limits. Default: '
+                                                             f'that of profile, or else {room_decay.DEFAULT_ROOM_TYPE}.'}}),
+         room_multisub_ops.decay_treatment),
+    Tool('multisub_optimize', READ, 'Find the delay, polarity and trim of 2 to 4 subwoofers that make the bass most alike at 1 '
+         'to 6 seats, with optional shared EQ cuts and a CamillaDSP preview. Never a boost, a negative delay or one above 25 '
+         'ms. Every sub with a port tuning gets a subsonic high-pass at 15 Hz or higher. Can take several seconds. Give '
+         'responses, or a room: preset, or dimensions_m with subs_m and seats_m.' + PLAN_NOTE,
+         obj({**SUB_SYSTEM,
+              'max_peq': {'type': 'integer', 'minimum': 0, 'maximum': multisub_optimizer.MAX_PEQ,
+                          'description': 'Most EQ cuts, the same for all subs. Default 0.'},
+              'ported_tuning_hz': SUB_TUNING, 'sample_rate_hz': SUB_RATE}), room_multisub_ops.multisub_optimize),
+    Tool('multisub_simulate', READ, 'The summed level of 2 to 4 subwoofers at each seat from 20 to 120 Hz and how even it is, '
+         'with or without an alignment. An alignment outside the safety limits is refused. Give responses, or a room: preset, '
+         'or dimensions_m with subs_m and seats_m.' + PLAN_NOTE,
+         obj({**SUB_SYSTEM,
+              'alignment': {'anyOf': [{'type': 'array', 'items': {'type': 'object'}}, {'type': 'object'}],
+                            'description': 'plan from multisub_optimize, or a list with one object per sub: '
+                                           f'{SUB_LIMITS}, optional subsonic_hpf and peq. What is left out is neutral. '
+                                           'Default: nothing aligned.'},
+              'shared_peq': {'type': 'array', 'items': {'type': 'object'},
+                             'description': 'EQ cuts for all subs, not together with a whole plan. ' + SUB_PEQ},
+              'sample_rate_hz': SUB_RATE}), room_multisub_ops.multisub_simulate),
+    Tool('multisub_audit', READ, 'Check any multi-subwoofer plan, also a hand-made one: delays, cut-only trims and EQ, '
+         'polarity, the subsonic high-pass of ported subs, and whether the CamillaDSP preview matches. An unsafe plan is a '
+         'normal result with safe false and the violations.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': 'plan from multisub_optimize, or an object with subwoofers and '
+                                                        f'optional shared_peq. Each sub: {SUB_LIMITS}, optional subsonic_hpf '
+                                                        'and peq.'},
+              'ported_tuning_hz': {**SUB_TUNING, 'description': SUB_TUNING['description'] + ' Counts whatever the plan '
+                                                                'says.'}}, ['plan']), room_multisub_ops.multisub_audit),
     # 14 Measurement history ----------------------------------------------------------
     Tool('acoustic_history_list', READ, 'Recorded measurement snapshots, newest first, with their metrics but without the '
          'frequency response. total counts the whole history, matching those that fit the filters.' + HISTORY_NOTE,
