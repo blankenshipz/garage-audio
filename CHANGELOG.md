@@ -28,6 +28,17 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Changed: guides for the power, noise floor and enclosure commands, and a pre-flight recipe
+
+- The [power and grounding](docs/power-grounding-advisor.md), [noise floor](docs/noise-floor-advisor.md) and
+  [enclosure](docs/enclosure-advisor.md) pages describe the commands, exit statuses and agent operations of PR #131. The
+  [environment](docs/environment-advisor.md) page names its three ops MCP tools.
+- The README and the [documentation index](docs/README.md) list the new commands and the `#imaging` panel of PR #132.
+- The [use-case cookbook](docs/guides/use-cases.md#16-stereo-imaging-power-circuit--subwoofer-enclosure-pre-flight-check)
+  has a recipe that checks stereo imaging, the mains circuit and a subwoofer cabinet before anything is built (16), with output
+  from live runs.
+- This changelog has the entries for PRs #131 and #132. Documentation only.
+
 ### Changed: a winter checkup recipe, and the safety rules of the read-only advisors
 
 - The [use-case cookbook](docs/guides/use-cases.md#15-winter-garage-checkup--hardware-bom-safety-frost-point-condensation-guard--acoustic-drift-check)
@@ -35,7 +46,26 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   acoustic drift, with output from live runs.
 - The [architecture and safety guide](docs/guides/architecture-and-safety.md#parts-list-climate-and-listening-tests) describes the rules
   of PR #128. The README and the [documentation index](docs/README.md) list the maintenance advisor.
-- This changelog has the entries for PRs #126, #128 and #129. Documentation only.
+- This changelog has the entries for PRs #126, #128 and #129. Documentation only (PR #134).
+
+### Added: commands and agent operations for the power, noise floor and enclosure advisors
+
+- `garage-audio power` (`budget`, `ground-loop`, `audit`), `garage-audio noise-floor` (`floor`, `exposure`, `audit`) and
+  `garage-audio enclosure` (`design`, `compare`, `audit`) read JSON and print a summary, or the whole result with `--json`. An
+  unsafe result exits with 1.
+- Nine read-only operations for agents: `power.circuit_budget`, `power.ground_loop`, `power.audit_plan`, `noise_floor.evaluate`,
+  `noise_floor.session_exposure`, `noise_floor.audit_plan`, `enclosure.design`, `enclosure.compare` and `enclosure.audit_plan`
+  ([API contract](API_CONTRACT.md)).
+- They store, switch, play and apply nothing. Tested with synthetic data only (PR #131).
+
+### Added: stereo imaging, early reflections and comb filtering in the dashboard
+
+- **Stereo imaging, early reflections & comb filtering** (`#imaging`) on **Measure** shows where the first reflections of two
+  speakers come from, which frequencies they cancel at the seat and whether both channels are alike there, and audits an edited plan
+  ([dashboard](docs/dashboard.md#stereo-imaging-early-reflections--comb-filtering)). It calculates in the browser with the rules of
+  `garage_audio/imaging_advisor.py`; tests compare the two.
+- The panel is read-only: it plays, saves and applies nothing. What the audit cannot confirm fails. Tested with synthetic data only
+  (PR #132).
 
 ### Changed: ops MCP tool counts, advisor access and quickstart
 
