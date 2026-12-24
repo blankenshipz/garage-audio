@@ -65,7 +65,7 @@ def sweep(**changes):
 
 def plain(peak=-12, **changes):
     """A sweep with only its levels, so that the peaks are compared."""
-    return {'playback_level_dbfs': -20, 'peak_input_dbfs': peak, **changes}
+    return {'playback_level_dbfs': -20, 'peak_input_dbfs': peak, 'noise_floor_dbfs': -60, **changes}
 
 
 ARGUMENTS = {'gain_staging.analyze': {}, 'gain_staging.matrix': {}, 'gain_staging.audit': {'plan': {}},
@@ -676,7 +676,7 @@ class Sweep(Case):
         self.assertEqual(report['band_snr_db'], {'bass': 40, 'mid': 40})
         self.assertEqual(report['metrics']['band_level_db'], {'bass': -20, 'mid': -18})
         # Only the two levels: what was not measured is skipped, not passed.
-        report = self.run_op('mic_check.sweep', sweep=plain())
+        report = self.run_op('mic_check.sweep', sweep=without(plain(), 'noise_floor_dbfs'))
         self.assertEqual({name for name, status in statuses(report).items() if status == 'skipped'},
                          {'snr', 'loopback_drift', 'timing_jitter', 'thd'})
 

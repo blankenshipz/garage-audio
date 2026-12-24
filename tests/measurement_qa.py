@@ -150,8 +150,18 @@ class CalibrationFormat(Case):
                 self.assertEqual(report['summary']['row_count'], POINTS)
 
     def test_non_finite_first_row_is_not_a_heading(self):
-        for bad in ('nan 0', 'inf 0', '10 nan'):
-            self.assertEqual(statuses(self.calibration(text_of(None, bad)))['row_format'], 'fail')
+        for bad in ('nan 0', 'inf 0', '10 nan', '10 nan 0', '10 nan 0 0', '10 inf 0 0', '16 -inf 0 0', '10,nan,0,0',
+                    '10 0 0 NaN 0', '10 1 2 abc', 'x nan 0 0', '10 nan 0 deg'):
+            with self.subTest(bad):
+                self.only(self.calibration(text_of(None, bad)), 'row_format', 'fail')
+        report = self.calibration(text_of(None, '10 inf 0 0', '12.5 nan 0 0', '16 -inf 0 0'))
+        self.assertIn('3 malformed or non-finite rows (line 1, 2, 3)', report['violations'][0])
+
+    def test_headings_are_still_headings(self):
+        for heading in ('Freq(Hz) SPL(dB) Phase(degrees)', 'Frequency Offset', 'UMIK-1 90 deg', '0 deg', '90 degrees on a stand',
+                        SENS, 'Measured 2024 with 3 averages'):
+            with self.subTest(heading):
+                self.assertEqual(self.calibration(text_of(None, heading))['verdict'], 'pass')
 
     def test_many_malformed_rows_are_shortened(self):
         text = self.calibration(text_of() + 'x\n' * 9)['violations'][0]
@@ -428,6 +438,30 @@ class SweepQuality(Case):
         self.assertEqual(given, sweep())
 
 
+class UnknownFields(Case):
+    def test_misspelled_measurements(self):
+        report = self.sweep(noise_floor_dbfs=None, thd_pct=None, bands=None, thd=40, thd_percent=40, noise_floor_db=-11)
+        self.only(report, 'unknown_fields', 'warn')
+        self.assertEqual(report['warnings'], ["3 unknown fields were not used: 'noise_floor_db', 'thd', 'thd_percent'"])
+        self.assertIn('noise_floor_dbfs', report['recommendations'][0])
+        self.assertEqual((statuses(report)['snr'], statuses(report)['thd']), ('skipped', 'skipped'))
+
+    def test_also_without_a_value_and_in_a_band(self):
+        self.only(self.consistent(qa.audit_sweep_quality({**sweep(), 'thd': None})), 'unknown_fields', 'warn')
+        report = self.sweep(bands={'mid': {'snr_db': 40, 'snr': 3}})
+        self.assertEqual(report['warnings'], ["1 unknown fields were not used: 'bands.mid.snr'"])
+
+    def test_the_known_ones(self):
+        self.assertNotIn('unknown_fields', statuses(self.sweep(label='a', sweep_id='b')))
+
+    def test_names_are_printable_short_and_few(self):
+        report = self.consistent(qa.audit_sweep_quality(
+            {**sweep(), **{f'{index:03}\n\x1b' + 'x' * 5000: 1 for index in range(100)}, 5: 1}))
+        text, = report['warnings']
+        self.assertTrue(text.startswith('101 unknown fields') and text.endswith(', ...') and text.isprintable())
+        self.assertLess(len(text), 2000)
+
+
 class Session(Case):
     def test_number_of_sweeps(self):
         for count in (2, 16):
@@ -448,12 +482,44 @@ class Session(Case):
             name: {'std_dev_db': .2, 'median_db': -20.0, 'sweep_count': 3, 'status': 'pass'} for name in qa.BANDS})
 
     def test_standard_deviation(self):
-        for delta, status in ((1.5, 'pass'), (1.6, 'warn'), (3.0, 'warn'), (3.1, 'fail')):
+        for delta, status in ((.75, 'pass'), (.8, 'warn'), (1.5, 'warn'), (1.6, 'fail')):  # they are 2 d apart
             with self.subTest(delta):  # the sample standard deviation of -d, 0 and d is d
                 report = self.session([sweep(-delta), sweep(), sweep(delta)])
                 self.assertEqual({(entry['std_dev_db'], entry['status']) for entry in report['repeatability'].values()},
                                  {(delta, status)})
                 self.assertEqual((report['verdict'], report['ready_for_peq']), (status, status != 'fail'))
+
+    def test_more_sweeps_do_not_hide_how_far_they_are_apart(self):
+        for levels, status in (((-20, -15), 'fail'), ((-20, -20, -15, -15), 'fail'), ((-20,) * 8 + (-14.2,) * 8, 'fail'),
+                               ((-20, -20, -17, -17), 'warn'), ((-20, -20, -18.5, -18.5), 'pass')):
+            with self.subTest(levels):
+                report = self.session([sweep(peak_input_dbfs=level, bands=None) for level in levels])
+                self.assertEqual((report['repeatability']['broadband']['status'], report['verdict']), (status, status))
+                self.assertIs(report['ready_for_peq'], status != 'fail')
+        report = self.session([sweep(peak_input_dbfs=level, bands=None) for level in (-20, -20, -15, -15)])
+        self.assertIn('Sweeps are up to 5 dB apart, with a standard deviation of 2.88675 dB (broadband)',
+                      report['violations'])
+
+    def test_without_any_noise_figure_it_is_not_ready(self):
+        bare = {'playback_level_dbfs': -12, 'peak_input_dbfs': -10}
+        level_only = {**bare, 'bands': {'mid': {'level_db': -20}}}
+        for sweeps in ([bare] * 2, [bare] * 16, [level_only] * 2):
+            report = self.session(sweeps)
+            self.assertEqual((report['ok'], report['verdict'], report['ready_for_peq']), (True, 'warn', False))
+            self.assertEqual(report['warnings'],
+                             ['No sweep has a signal-to-noise ratio, so the session is not ready for PEQ'])
+            self.assertIn('noise_floor_dbfs', report['recommendations'][0])
+        for known in ({**bare, 'noise_floor_dbfs': -70}, {**bare, 'bands': {'mid': {'snr_db': 40}}},
+                      {**bare, 'bands': {'mid': {'signal_db': -20, 'noise_db': -70}}}):
+            report = self.session([bare, known])
+            self.assertEqual((report['verdict'], report['ready_for_peq']), ('pass', True))
+
+    def test_a_misspelled_field_is_a_warning_of_the_session(self):
+        report = self.session([sweep(), sweep(thd=40)])
+        self.assertEqual((report['verdict'], report['warnings']),
+                         ('warn', ["Sweep 2: 1 unknown fields were not used: 'thd'"]))
+        report = self.session([sweep(noise_floor_dbfs=None, noise_floor_db=-70, bands=None)] * 2)
+        self.assertIs(report['ready_for_peq'], False)
 
     def test_one_band_is_enough(self):
         for band in qa.BANDS:
@@ -469,7 +535,7 @@ class Session(Case):
         report = self.session([sweep(), sweep(), sweep(4, label='moved'), sweep(), sweep()])
         self.assertEqual(report['outlier_sweeps'], [
             {'index': 2, 'label': 'moved', 'band': 'sub_bass', 'deviation_db': 4.0, 'status': 'fail'}])
-        self.assertEqual({entry['status'] for entry in report['repeatability'].values()}, {'warn'})
+        self.assertEqual({entry['status'] for entry in report['repeatability'].values()}, {'fail'})
         self.assertIs(report['ready_for_peq'], False)
         self.assertTrue(any(text.startswith('Sweep 3 (moved)') for text in report['violations']))
         self.assertIn('Repeat the outlier sweeps', report['recommendations'])

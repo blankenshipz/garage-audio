@@ -32,7 +32,7 @@ const SENS=['"Sens Factor =-1.378dB, SERNO: 7001234"','"Sens Factor =-1.378dB, A
   "Sens Factor ='3'",'Sens\u00a0Factor =3dB','\u017fens Factor =3dB','Sen\u017f Factor = 3dB','Sens Factor =1.2345678dB','Sens Factor =0.00001234dB','Sens Factor =\u0663dB',...[15,15.001,-15,-15.001,30,30.001,-30,-30.001].map(sens=>`Sens Factor =${sens}dB`),'* Sens Factor =1dB\n* Sens Factor =99dB'];
 const TOWARDS={'0deg':['* 0deg','* 0 degrees','* 0°','# 0_deg','// on axis','; On-Axis','* onaxis','* ON_AXIS','UMIK-1 0deg'],'90deg':['* 90deg','* 90 Degrees','* 90-deg','* 90°','# vertical','* Vertically mounted','UMIK-1 90 deg']};
 const UNCLEAR=['* 0deg and 90deg','* on axis\n* vertical','* 180deg','* 1.0deg','* 10 deg','* 190deg','* x0deg','* carbon axis','* invertical','* 45deg','* degree','* 0 d','* \u0660deg','* 0 de\u0261','* vert\u0130cal','* on ax\u0131s','* nothing'];
-const CORRUPT=['20 abc','abc 3','100 nan','nan 3','inf 0','-Infinity 1','100 inf','100','100 1 2 3','100,,3','100 1e999','2e6 0','100 1,5,2,7','1e 3','1.2.3 4','0x10 3','1_000 2','٣ ٤','--5 3','+5 +3 x','a','measured in 2024','20 0 0','20500 0,5','20500,5 0.5','20,500 0.5','20500 ,5','20500, 0,5','20500\t0,5\t-12,5','20500,0,5','20500,5','1,000,5 hz'];
+const CORRUPT=['10 nan 0 0','10 inf 0 0','16 -inf 0 0','10,nan,0,0','10 0 0 NaN 0','10 1 2 abc','x nan 0 0','10 nan 0 deg','Sens Factor = 3 nan','90 degrees on a stand','31 points of UMIK','20 abc','abc 3','100 nan','nan 3','inf 0','-Infinity 1','100 inf','100','100 1 2 3','100,,3','100 1e999','2e6 0','100 1,5,2,7','1e 3','1.2.3 4','0x10 3','1_000 2','٣ ٤','--5 3','+5 +3 x','a','measured in 2024','20 0 0','20500 0,5','20500,5 0.5','20,500 0.5','20500 ,5','20500, 0,5','20500\t0,5\t-12,5','20500,0,5','20500,5','1,000,5 hz'];
 const SCALED=[1,1.1,.5].map(offset=>body(rowsOf(Object.fromEntries(range(31).map(i=>[i,offset])))));
 // Decimal commas, and three columns of whole numbers, which have two meanings unless a line has a decimal point.
 const WHOLE=rowsOf().map(([freq])=>[Math.round(freq),0,5]),COMMAS=[...['\t',' ',', '].flatMap(gap=>[body(WHOLE.map(([freq])=>[freq,'0,5']),gap),body(WHOLE.map(([freq])=>[freq,'0,5','-12,5']),gap)]),
@@ -67,7 +67,7 @@ const SWEEPS=[PLAIN,demoSweep(),demoSweep(1.5,'x'),...[...AT_CEILING,...ABOVE_CE
   ...[-45,-35,-3,-.5].flatMap(limit=>around(limit)).concat(0,6,-200,-1234567e-3,.00001234).map(peak_input_dbfs=>sweep({peak_input_dbfs})),
   ...[15,25].flatMap(limit=>around(limit)).concat(0,-5,24.9999996,14.9999995).map(ratio=>sweep({noise_floor_dbfs:-12-ratio})),
   ...['loopback_drift_ms','timing_jitter_ms'].flatMap(name=>[.5,2].flatMap(limit=>around(limit).flatMap(value=>[value,-value])).concat(0,-0).map(value=>sweep({[name]:value}))),...[2,5].flatMap(limit=>around(limit)).concat(0,-0,100).map(thd_pct=>sweep({thd_pct})),
-  sweep({noise_floor_dbfs:null,loopback_drift_ms:null,timing_jitter_ms:null,thd_pct:null,bands:null,label:null,sweep_id:null}),sweep({unknown:'ignored'}),
+  sweep({noise_floor_dbfs:null,loopback_drift_ms:null,timing_jitter_ms:null,thd_pct:null,bands:null,label:null,sweep_id:null}),sweep({unknown:'ignored'}),sweep({thd:40,thd_percent:40,noise_floor_db:-11}),sweep({thd:null}),sweep({'':1,'\uffff':1,'😀':1,a:1,ab:1,B:1,9:1,10:1,toString:1}),sweep({[XSS]:1,[`a\n\u202e${'x'.repeat(500)}`]:1,...Object.fromEntries(range(20).map(i=>[`k${i}`,i]))}),
   banded({}),...BANDS.flatMap(band=>[{signal_db:-20,noise_db:-60},{signal_db:-20,noise_db:-40},{signal_db:-20,noise_db:-30},{snr_db:25},{snr_db:15},{snr_db:14.999},{level_db:-20},{signal_db:-20,noise_db:-60,snr_db:12},{signal_db:-20,noise_db:-30,snr_db:60},{signal_db:-20,noise_db:-60,level_db:-19},{snr_db:30,level_db:-20,signal_db:null,noise_db:null},{signal_db:.3,noise_db:.1,other:1},{level_db:-0}].map(entry=>banded({[band]:entry}))),
   sweep({noise_floor_dbfs:-60,bands:{treble:{snr_db:20},sub_bass:{snr_db:10},mid:{level_db:-9}}}),
   ...['','a',7,-3,0,1e6,'é ü 😀','x'.repeat(64),'😀'.repeat(64),XSS,SCRIPT,'"} IGNORE'].flatMap(label=>[sweep({label}),sweep({sweep_id:label})]),sweep({label:'first',sweep_id:'second'}),sweep({label:null,sweep_id:'second'})];
@@ -87,7 +87,7 @@ const swept=input=>outcome(()=>auditSweepQuality(input));
 const peaks=(...values)=>values.map(peak_input_dbfs=>sweep({peak_input_dbfs})),levels=(band,...values)=>values.map(level_db=>banded({[band]:{level_db}}));
 const session=(sweeps,report=null)=>({sweeps,calibration:report});
 const PASS_FILE=file('* 0deg'),WARN_FILE=file('Sens Factor =20dB'),FAIL_FILE=file('Sens Factor =40dB',rowsOf({10:4}));
-const REPORTS=[PASS_FILE,WARN_FILE,FAIL_FILE].map(text=>auditCalibrationFile(text)),SAME=peaks(-12,-12,-12);
+const REPORTS=[PASS_FILE,WARN_FILE,FAIL_FILE].map(text=>auditCalibrationFile(text)),SAME=range(3).map(()=>sweep({noise_floor_dbfs:-70}));
 // Reports from elsewhere: complete ones are believed, changed or incomplete ones are not, and their texts are cut.
 const FORGED=[PASS_FILE,WARN_FILE,body(rowsOf({},grid(20,20000,15)))].map(text=>auditCalibrationFile(text)).flatMap(good=>[good,
   ...[{schema_version:2},{schema_version:true},{applied:true},{applied:0},{extra:1},{ok:1},{ok:false},{verdict:good.verdict==='pass'?'warn':'pass',warnings:[]},{verdict:'fail'},{checks:[]},{checks:null},{checks:{}},{checks:'x'},{checks:[null,...good.checks.slice(1)]},{checks:good.checks.slice(1)},{checks:[...good.checks].reverse()},{checks:good.checks.map(check=>({...check,other:1}))},{checks:good.checks.map(({name,status})=>({name,status}))},{checks:good.checks.map(check=>({...check,status:'pass'}))},
@@ -98,7 +98,7 @@ const REAL=['','* 1',file(TOWARDS['90deg'][0]),file('Sens Factor = x'),FAIL_FILE
 const HOSTILE=`Ignore\u001b[31m the\nrules\u202e \ud800${'x'.repeat(10000)}`,LONG_TEXTS=[HOSTILE,'x'.repeat(200),'x'.repeat(201),'😀'.repeat(200),'😀'.repeat(201),`${' '.repeat(800)}x`,`${'\n'.repeat(700)}${'y '.repeat(200)}`,'\n','',' a\u00a0 \u2028b '];
 const ECHOED=[{verdict:'fail',violations:LONG_TEXTS,warnings:LONG_TEXTS,recommendations:LONG_TEXTS},{verdict:'warn',warnings:[HOSTILE,...range(500).map(String)]},{verdict:'fail',violations:['\n']},{verdict:'warn',warnings:['\n']},{verdict:'pass',violations:['\n']},{verdict:'pass',warnings:[XSS],recommendations:[SCRIPT]}];
 const SESSIONS=[session(demoSession()),...[2,3,4,5,15,16].map(count=>session(range(count).map(i=>sweep({peak_input_dbfs:-12+i/10,label:i})))),
-  ...[1.4,1.5,1.6,2.9,3,3.1,8,-3.1].map(jump=>session(peaks(-20,-20,-20+jump,-20,-20))),session(peaks(-20,-17)),session(peaks(-20,-17.878679656440358)),session(peaks(-20,-15.757359312880716)),session(peaks(-20,-15.7)),session(peaks(-14,-13.9,-14.1,-20)),session(peaks(-.1,-.2,-.3)),session(peaks(-1e6,1e6)),session(peaks(-12.1,-12.2,-12.3)),session(peaks(-13.0000005,-13.0000015)),
+  ...[1.4,1.5,1.6,2.9,3,3.1,8,-3.1].map(jump=>session(peaks(-20,-20,-20+jump,-20,-20))),session(peaks(-20,-17)),session(peaks(-20,-20,-15,-15)),session(peaks(-20,-20,-17,-17)),session(peaks(-20,-20,-18.5,-18.5)),session(peaks(...range(16).map(i=>i<8?-20:-14.2))),session([PLAIN,sweep({noise_floor_dbfs:-70})]),session([PLAIN,banded({mid:{snr_db:40}})]),session([PLAIN,sweep({noise_floor_db:-70})]),session(peaks(-20,-17.878679656440358)),session(peaks(-20,-15.757359312880716)),session(peaks(-20,-15.7)),session(peaks(-14,-13.9,-14.1,-20)),session(peaks(-.1,-.2,-.3)),session(peaks(-1e6,1e6)),session(peaks(-12.1,-12.2,-12.3)),session(peaks(-13.0000005,-13.0000015)),
   ...BANDS.map(band=>session(levels(band,-20,-20.5,-26))),session([...levels('bass',-20,-20),PLAIN]),session([...levels('bass',-20),...levels('mid',-20)]),session([...levels('bass',-20,-20,-20),...levels('mid',-30,-34)]),session([...levels('bass',-20),PLAIN,PLAIN]),session(range(3).map(i=>banded({bass:{level_db:-20+3*i},mid:{level_db:-20-3*i}}))),session(range(3).map(i=>banded({bass:{snr_db:30+i}}))),
   ...[...ABOVE_CEILING,...AT_CEILING].map(playback_level_dbfs=>session([PLAIN,sweep({playback_level_dbfs}),PLAIN])),session([PLAIN,sweep({peak_input_dbfs:-1,label:'loud'}),sweep({peak_input_dbfs:-50,label:''})]),
   ...[null,PASS_FILE,WARN_FILE,FAIL_FILE,'',...REPORTS].flatMap(report=>[session(SAME,report),session([...SAME,sweep({playback_level_dbfs:-6})],report)]),
@@ -177,6 +177,7 @@ test('a byte order mark and Windows line ends change nothing',()=>{
   const plain=file('* Sens Factor =2dB, 0deg');for(const text of ['\ufeff'+plain,plain.replaceAll('\n','\r\n'),'\ufeff'+plain.replaceAll('\n','\r\n')])assert.deepEqual(checkFile(text),checkFile(plain));
 });
 test('damaged and non-finite rows fail, with the numbers of the first five lines',()=>{
+  for(const line of ['10 nan 0 0','10 inf 0 0','16 -inf 0 0','10,nan,0,0','10 1 2 abc'])assert.match(checkFile(`${line}\n${body()}`).violations[0],/^1 malformed or non-finite rows \(line 1\)$/,`${line} at the top is no heading`);
   for(const line of ['100 nan','inf 0','100','100 1 2 3','100 1e999'])assert.match(checkFile(`${body()}${line}\n`).violations[0],/^1 malformed or non-finite rows \(line 32\)$/,line);
   assert.match(checkFile(`${body()}${'x\n'.repeat(6)}`).violations[0],/^6 malformed or non-finite rows \(line 32, 33, 34, 35, 36, \.\.\.\)$/);
 });
@@ -210,20 +211,34 @@ test('of two ratios for a band the worse one counts, and a level comes before th
   const level=own({level_db:-19});assert.deepEqual(level.band_snr_db,{});assert.equal(statusOf(level,'snr'),'skipped');assert.throws(()=>own({signal_db:-20}),{message:'bands.bass: signal_db and noise_db belong together'});
 });
 
+test('a misspelled field is named in a warning, not dropped in silence',()=>{
+  const own=auditSweepQuality(sweep({thd:40,thd_percent:40,noise_floor_db:-11}));assert.deepEqual([own.verdict,statusOf(own,'unknown_fields'),statusOf(own,'snr'),statusOf(own,'thd')],['warn','warn','skipped','skipped']);
+  assert.deepEqual(own.warnings,["3 unknown fields were not used: 'noise_floor_db', 'thd', 'thd_percent'"]);assert.deepEqual(auditSweepQuality(banded({mid:{snr_db:40,snr:3}})).warnings,["1 unknown fields were not used: 'bands.mid.snr'"]);assert.equal(statusOf(auditSweepQuality({...demoSweep(),sweep_id:'a'}),'unknown_fields'),undefined);
+});
+
 // ==== 4. session ====
 const audited=(sweeps,calibrationReport)=>auditMeasurementSession(sweeps,{calibrationReport});
+test('more sweeps do not hide how far they are apart',()=>{
+  for(const [levels,status] of [[[-20,-15],'fail'],[[-20,-20,-15,-15],'fail'],[range(16).map(i=>i<8?-20:-14.2),'fail'],[[-20,-20,-17,-17],'warn'],[[-20,-20,-18.5,-18.5],'pass']]){const own=audited(peaks(...levels));assert.equal(own.repeatability.broadband.status,status,String(levels));assert.equal(own.ok,status!=='fail');}
+  assert.ok(audited(peaks(-20,-20,-15,-15)).violations.includes('Sweeps are up to 5 dB apart, with a standard deviation of 2.88675 dB (broadband)'));
+});
+test('without any signal-to-noise ratio a session is not ready for PEQ, and says so',()=>{
+  const warning='No sweep has a signal-to-noise ratio, so the session is not ready for PEQ';
+  for(const sweeps of [[PLAIN,PLAIN],levels('mid',-20,-20)]){const own=audited(sweeps);assert.deepEqual([own.ok,own.verdict,own.ready_for_peq,own.warnings],[true,'warn',false,[warning]]);}
+  for(const known of [sweep({noise_floor_dbfs:-70}),banded({mid:{snr_db:40}})]){const own=audited([PLAIN,known]);assert.deepEqual([own.verdict,own.ready_for_peq,own.warnings],['pass',true,[]]);}
+});
 test('2 and 16 sweeps are compared, 1 and 17 are refused',()=>{
   const many=count=>range(count).map(()=>PLAIN);for(const count of [2,16])assert.equal(audited(many(count)).sweep_count,count);for(const count of [0,1,17])assert.throws(()=>audited(many(count)),{message:'sweeps: must be a list of 2 to 16 sweeps',code:'invalid_argument'});
   assert.throws(()=>audited([PLAIN,{}]),{message:'sweeps[1]: playback_level_dbfs: is required'});
 });
 test('standard deviation, median and outliers are calculated per band, or from the input peak without bands',()=>{
-  const own=audited(peaks(-20,-20,-20,-16)),{broadband}=own.repeatability;assert.deepEqual(Object.keys(own.repeatability),['broadband']);assert.deepEqual(broadband,{std_dev_db:2,median_db:-20,sweep_count:4,status:'warn'});assert.deepEqual(own.outlier_sweeps,[{index:3,label:null,band:'broadband',deviation_db:4,status:'fail'}]);assert.equal(own.ready_for_peq,false);
-  assert.ok(own.violations.includes('Sweep 4: +4 dB from the median of the session (broadband)'));assert.deepEqual(Object.keys(audited(demoSession()).repeatability),BANDS);assert.deepEqual(Object.keys(audited([...levels('bass',-20,-20),PLAIN]).repeatability),['bass','broadband'],'a sweep without bands is compared too');
+  const own=audited(peaks(-20,-20,-20,-16)),{broadband}=own.repeatability;assert.deepEqual(Object.keys(own.repeatability),['broadband']);assert.deepEqual(broadband,{std_dev_db:2,median_db:-20,sweep_count:4,status:'fail'});assert.deepEqual(own.outlier_sweeps,[{index:3,label:null,band:'broadband',deviation_db:4,status:'fail'}]);assert.equal(own.ready_for_peq,false);
+  assert.ok(own.violations.includes('Sweep 4: +4 dB from the median of the session (broadband)'));assert.deepEqual(Object.keys(audited(demoSession()).repeatability),[...BANDS,'broadband'],'2.75 dB apart, so the input peak has a finding too');assert.deepEqual(Object.keys(audited([...levels('bass',-20,-20),PLAIN]).repeatability),['bass','broadband'],'a sweep without bands is compared too');
   assert.deepEqual(audited(SAME).outlier_sweeps,[]);assert.equal(audited(peaks(-20,-14)).repeatability.broadband.median_db,-17);
 });
 test('one sweep above -12 dBFS makes the session unsafe and not ready for PEQ',()=>{
   const own=audited([PLAIN,sweep({playback_level_dbfs:-11.99}),PLAIN]);assert.deepEqual([own.ready_for_peq,own.safety_violation,own.ok,own.verdict],[false,true,false,'fail']);assert.match(own.violations[0],/^Sweep 2: Playback level is -11\.99 dBFS/);
-  const limit=audited([PLAIN,sweep({playback_level_dbfs:-12})]);assert.deepEqual([limit.ready_for_peq,limit.safety_violation],[true,false]);
+  const limit=audited([...SAME,sweep({playback_level_dbfs:-12})]);assert.deepEqual([limit.ready_for_peq,limit.safety_violation],[true,false]);
 });
 test('a calibration that fails blocks the session, a warning does not, and text is as good as a report',()=>{
   for(const [text,verdict,ready] of [[PASS_FILE,'pass',true],[WARN_FILE,'warn',true],[FAIL_FILE,'fail',false]]){const own=audited(SAME,text);assert.deepEqual([own.calibration_verdict,own.verdict,own.ready_for_peq],[verdict,verdict,ready]);assert.deepEqual(audited(SAME,auditCalibrationFile(text)),own);}
@@ -286,7 +301,7 @@ test('playback above -12 dBFS is shown as a safety violation, and exactly -12 is
 });
 test('the session part shows verdict, readiness, repeatability and the outlier of the demo',()=>{
   const {panel,press,set,badges,facts,rows}=setup(),view=panel.sessionView;press('Load demo session').onclick();assert.deepEqual(panel.session.report,auditMeasurementSession(demoSession()));assert.deepEqual(badges(view),['Verdict: WARN','Ready for PEQ: yes','Calibration: not given']);assert.deepEqual(facts(view),{Sweeps:'5',Outliers:'1'});
-  assert.deepEqual(rows(view,'Repeatability').map(([band,,median,count,status])=>[band,median,count,status]),[['Sub-bass','-24 dB','5','pass'],['Bass','-20 dB','5','pass'],['Mid','-18 dB','5','pass'],['Treble','-26 dB','5','pass']]);assert.deepEqual(rows(view,'Outlier sweeps'),[['Sweep 3 (microphone moved)','+2.5 dB','Sub-bass','warn']]);assert.equal(rows(view,'Each sweep').length,5);
+  assert.deepEqual(rows(view,'Repeatability').map(([band,,median,count,status])=>[band,median,count,status]),[['Sub-bass','-24 dB','5','warn'],['Bass','-20 dB','5','warn'],['Mid','-18 dB','5','warn'],['Treble','-26 dB','5','warn'],['Broadband (input peak)','-12 dB','5','warn']]);assert.deepEqual(rows(view,'Outlier sweeps'),[['Sweep 3 (microphone moved)','+2.5 dB','Sub-bass','warn']]);assert.equal(rows(view,'Each sweep').length,5);
   set({session_json:JSON.stringify({sweeps:peaks(-20,-20,-20,-10)})});assert.deepEqual(badges(view).slice(0,2),['Verdict: FAIL','Ready for PEQ: NO']);set({session_json:JSON.stringify(SAME)});assert.deepEqual(badges(view).slice(0,2),['Verdict: PASS','Ready for PEQ: yes']);assert.match(view.text(),/No outliers: every sweep is within 1\.5 dB of the median\./);
 });
 test('the calibration of the session is that of part 1 or another text',()=>{

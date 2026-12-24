@@ -909,7 +909,7 @@ class Tools(ToolCase):
 
     def test_registration_and_schemas(self):
         listed, order = {item['name']: item for item in tools.registry()}, list(tools.TOOL_NAMES)
-        self.assertEqual((len(tools.TOOLS), len(set(order))), (154, 154))
+        self.assertEqual((len(tools.TOOLS), len(set(order))), (163, 163))
         first = order.index('amp_match_audit') + 1
         self.assertEqual(tuple(order[first:first + 3]), NAMES)
         for name, fields in FIELDS.items():
