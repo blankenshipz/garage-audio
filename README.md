@@ -682,7 +682,9 @@ Many older documents are records: follow their stated scope and do not replay th
 commands against a live system.
 
 For worked examples with an AI agent and the command line, see the
-[Real-world use-case cookbook](docs/guides/use-cases.md).
+[Real-world use-case cookbook](docs/guides/use-cases.md). To choose parts, see the
+[hardware blueprints](docs/guides/hardware-setups.md). To try the project without hardware or connect your own MCP client, see the
+[adoption and integration guide](docs/guides/open-source-adoption.md).
 
 Background reading moved out of this file:
 [why this project exists and how it compares to an AVR](docs/guides/why-not-an-avr.md),
