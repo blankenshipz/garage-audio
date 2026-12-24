@@ -1,10 +1,10 @@
 # The `garage-audio` command
 
 It checks a host, says how far its setup is, writes configuration candidates for you to
-review, backs up the host's records, and collects diagnostics for a bug report. Ten more commands
+review, backs up the host's records, and collects diagnostics for a bug report. Eleven more commands
 [plan and keep records offline](#offline-planners-and-records): room tuning, bundles, routing rules, target
-curves, room modes, decay, multiple subwoofers, loudness, zone sync and gain staging. It needs only
-Python 3.13 or newer, without the project's dependencies. It does not install, start or stop the audio stack: that is the
+curves, room modes, decay, multiple subwoofers, loudness, zone sync, gain staging and measurement QA (microphone and
+sweeps). It needs only Python 3.13 or newer, without the project's dependencies. It does not install, start or stop the audio stack: that is the
 [install procedure](../operations/install.md).
 
 | Command | What it does | Writes |
@@ -28,6 +28,7 @@ Python 3.13 or newer, without the project's dependencies. It does not install, s
 | [`garage-audio loudness`](#loudness) | Cut-only loudness compensation (ISO 226) and the headroom of amplifier and speakers | Nothing |
 | [`garage-audio sync`](#sync) | Delays that line up 2 to 16 zones | Nothing |
 | [`garage-audio gain-staging`](#gain-staging) | Matches a DAC to an amplifier and lays out its channels | Nothing |
+| [`garage-audio mic-check`](#mic-check) | Checks a microphone calibration file, a sweep, and how well repeated sweeps agree | Nothing |
 | `garage-audio mcp-config` | Prints the entry that connects an MCP client | Nothing |
 
 Every command has `--help`.
@@ -233,13 +234,13 @@ the file belongs to root. `--json` prints JSON about the written file, not its c
 
 ## Offline planners and records
 
-These ten commands calculate, or change stored records. **None of them plays sound, sets a volume or changes the
+These eleven commands calculate, or change stored records. **None of them plays sound, sets a volume or changes the
 sound configuration in use**, and EQ they propose only cuts. They measure nothing: you supply the
 values or a file with a measurement. Results are predictions, tested with synthetic data only; measure again to see what
 the room really does.
 
 `tune`, `bundle`, `routing` and `target` take `--state-dir DIR`. The default is `GARAGE_DASHBOARD_DATA_DIR` if it is
-set, otherwise `./state`. Every action of all ten takes `--json`.
+set, otherwise `./state`. Every action of all eleven takes `--json`.
 
 ### `tune`
 
@@ -422,6 +423,24 @@ preview has no crossover, high-pass or limiter:** every tweeter channel needs a 
 set yourself before you play anything. The results come from data sheet values, not from a measurement. DAC presets,
 topologies and calculation: [gain staging planner](../gain-staging.md).
 
+### `mic-check`
+
+```sh
+garage-audio mic-check calibration --file ./umik-90deg.txt --expected-orientation 90deg
+garage-audio mic-check sweep --playback-level-dbfs -18 --peak-input-dbfs -14 --noise-floor-dbfs -58
+garage-audio mic-check session --session-json ./session.json --calibration-file ./umik-90deg.txt
+```
+
+| Action | Effect |
+|---|---|
+| `calibration --file PATH` | Checks a microphone calibration file: format, range, offsets and orientation (0° or 90°) |
+| `sweep` | Checks the levels, noise and timing of one sweep. Needs `--sweep-json`, or `--playback-level-dbfs` and `--peak-input-dbfs` |
+| `session --session-json JSON_OR_PATH` | Checks 2 to 16 sweeps of the same setup, and whether they agree well enough for an EQ plan |
+
+Read-only: it plays, records, writes and applies nothing. **A sweep played above -12 dBFS always fails**, and no option
+raises that ceiling. It judges the numbers you give it; a value you leave out is reported as `skipped`, not as passed.
+Input files, checks and limits: [measurement QA](../measurement-qa.md).
+
 ## `mcp-config`
 
 ```sh
@@ -485,11 +504,11 @@ candidates written.
 | 1 | The step is refused | The bundle or the change is refused | A rule, value or file is refused or not found | A file or the state directory cannot be used | An input file cannot be read or is not JSON |
 | 2 | Usage error or invalid value | Usage error or a file it cannot open | Usage error | Usage error or refused value, including an unknown curve | Usage error or refused value |
 
-| Status | `multisub` | `loudness` | `sync` | `gain-staging` |
-|---|---|---|---|---|
-| 0 | Done; for `audit`, the plan is safe, possibly with warnings | Done; `budget` also when it finds a risk | Done, possibly with warnings | Done, possibly with warnings; `analyze` also when it finds clipping |
-| 1 | `audit` finds a violation, or an input file cannot be read or is not JSON | The plan of `plan` fails its safety audit | A plan fails the safety audit, or an input file cannot be read or is not JSON | `audit` finds a violation, or an input file cannot be read or is not JSON |
-| 2 | Usage error or refused value | Usage error or refused value | Usage error or refused value, including invalid JSON on the command line | Usage error or refused value, including invalid JSON on the command line |
+| Status | `multisub` | `loudness` | `sync` | `gain-staging` | `mic-check` |
+|---|---|---|---|---|---|
+| 0 | Done; for `audit`, the plan is safe, possibly with warnings | Done; `budget` also when it finds a risk | Done, possibly with warnings | Done, possibly with warnings; `analyze` also when it finds clipping | Done, also with warnings |
+| 1 | `audit` finds a violation, or an input file cannot be read or is not JSON | The plan of `plan` fails its safety audit | A plan fails the safety audit, or an input file cannot be read or is not JSON | `audit` finds a violation, or an input file cannot be read or is not JSON | A check fails, a file cannot be read, or the JSON is invalid, also on the command line |
+| 2 | Usage error or refused value | Usage error or refused value | Usage error or refused value, including invalid JSON on the command line | Usage error or refused value, including invalid JSON on the command line | Usage error or refused value |
 
 Any command exits with 130 when interrupted and 141 when its output is cut off by a closed
 pipe.

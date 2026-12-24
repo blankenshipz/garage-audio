@@ -462,10 +462,11 @@ and the on-platform agent does not have.
 | [Crossover advisor and audit](../crossover-advisor.md) | No, returns a plan or a list of violations | `crossover.*` operations, ops MCP, Python |
 | [Room modes, SBIR and placement](../room-acoustics.md) | No | `room.modes`, `room.sbir` and `room.classify` operations, ops MCP, `garage-audio room-modes` |
 | [Room decay and treatment](../room-decay.md) | No | `decay.*` operations, ops MCP, `garage-audio decay` |
-| [Multi-subwoofer optimizer](../multisub-optimizer.md) | No, returns a plan | Ops MCP, `garage-audio multisub` |
-| [Loudness and headroom planner](../loudness-planner.md) | No, returns a plan | Ops MCP, `garage-audio loudness` |
-| [Zone sync planner](../zone-sync.md) | No, returns a plan | `garage-audio sync` |
-| [Gain staging planner](../gain-staging.md) | No, returns a plan | `garage-audio gain-staging` |
+| [Multi-subwoofer optimizer](../multisub-optimizer.md) | No, returns a plan | `multisub.*` operations, ops MCP, `garage-audio multisub` |
+| [Loudness and headroom planner](../loudness-planner.md) | No, returns a plan | `loudness.*` operations, ops MCP, `garage-audio loudness` |
+| [Zone sync planner](../zone-sync.md) | No, returns a plan | `sync.*` operations, ops MCP, `garage-audio sync` |
+| [Gain staging planner](../gain-staging.md) | No, returns a plan | Ops MCP, `garage-audio gain-staging` |
+| [Measurement QA](../measurement-qa.md) | No | `garage-audio mic-check` |
 | [Acoustic history and drift](../acoustic-history.md) | No | `acoustic.*` operations, ops MCP |
 | [Profile bundles](../profile-bundles.md) | No, changes stored records | `bundle.*` operations, ops MCP, `garage-audio bundle` |
 | [Fleet planner](../fleet-profiles.md) | No, and contacts no target | `fleet.*` operations, ops MCP |
