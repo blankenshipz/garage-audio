@@ -15,8 +15,10 @@ Heat of a device, times ``count``:
 * Everything else turns all it draws into heat: idle_w + (load_w - idle_w) * duty_cycle.
 * A measured ``heat_w`` of one device replaces the model.
 * The efficiency counts at the average output, not at full power. A class AB output stage at the fraction d of its rated
-  power reaches at best about pi / 4 * sqrt(d), which is 0.28 at 1/8. The default of 0.55 can therefore understate the
-  heat of class AB amplifiers at music levels; a report that rests on more than that limit says so in its advice.
+  power reaches at best about pi / 4 * sqrt(d), which is 0.28 at 1/8. The default for class AB is therefore that limit
+  at the duty cycle of the device, and never more than 0.55: about 0.278 at 1/8 and 0.45 at 1/3. A fixed 0.55 would
+  state only about a third of the heat at music levels. A stated ``efficiency`` is taken as it is; a report that
+  rests on one above the limit says so in its advice.
 
 Cabinet:
 
@@ -66,7 +68,7 @@ VENT_CM2, FAN_CFM, FAN_COUNT, FAN_DBA = (0.1, 100_000.0), (0.1, 100_000.0), (1, 
 # Defaults.
 DEFAULT_AMBIENT_C, DEFAULT_TARGET_C = 25.0, 45.0
 DEFAULT_AMP_DUTY, DEFAULT_LOAD_DUTY = 0.125, 1.0
-CLASS_EFFICIENCY, SUPPLY_EFFICIENCY = {'class_ab': 0.55, 'class_d': 0.85}, 0.85
+CLASS_EFFICIENCY, SUPPLY_EFFICIENCY = {'class_ab': 0.55, 'class_d': 0.85}, 0.85     # class AB: at most, see below
 DEFAULT_IDLE_W = {'amp_class_ab': 15.0, 'amp_class_d': 8.0, 'sub_plate_amp': 10.0}     # 0 for the others
 
 # Physics.
@@ -272,7 +274,8 @@ def _device_inputs(value, field):
     if amplifier:
         _required(given, 'rated_output_w', field)
         amp_class = device['sub_class'] or kind.removeprefix('amp_')
-        defaults = {'duty_cycle': DEFAULT_AMP_DUTY, 'efficiency': CLASS_EFFICIENCY[amp_class],
+        duty = DEFAULT_AMP_DUTY if device['duty_cycle'] is None else device['duty_cycle']
+        defaults = {'duty_cycle': duty, 'efficiency': _default_efficiency(amp_class, duty),
                     'idle_w': DEFAULT_IDLE_W[kind]}
     else:
         if device['idle_w'] is None:
@@ -286,6 +289,19 @@ def _device_inputs(value, field):
     if not amplifier and not supply and device['load_w'] < device['idle_w']:
         raise RackThermalAdvisorError(f'{field}.load_w: must not be below idle_w')
     return device
+
+
+def _class_ab_limit(duty_cycle):
+    """The most that an ideal class B output stage reaches at this fraction of its rated power."""
+    return math.pi / 4 * math.sqrt(duty_cycle)
+
+
+def _default_efficiency(amp_class, duty_cycle):
+    """The efficiency of an amplifier that states none. That of class AB falls with the output; it is rounded down."""
+    efficiency = CLASS_EFFICIENCY[amp_class]
+    if amp_class == 'class_ab':
+        efficiency = min(efficiency, math.floor(_class_ab_limit(duty_cycle) * 1e6) / 1e6)
+    return max(efficiency, EFFICIENCY[0])   # without output there are no losses to scale, whatever this is
 
 
 def _devices_inputs(value):
@@ -315,7 +331,7 @@ def _heat(device):
 
 def _advise_devices(devices, findings):
     if any(device['heat_w'] is None and 'class_ab' in (device['sub_class'], device['kind'].removeprefix('amp_'))
-           and device['efficiency'] > math.pi / 4 * math.sqrt(device['duty_cycle']) for device in devices):
+           and device['efficiency'] > _class_ab_limit(device['duty_cycle']) for device in devices):
         findings.advise('The efficiency assumed for a class AB amplifier is higher than such an output '
                         'stage reaches at this average power, so its heat may be understated: measure it and give '
                         'heat_w, or give a lower efficiency (about 0.28 at 1/8 of the rated power).')
@@ -379,7 +395,8 @@ def evaluate_rack_heat_load(payload):
     Required is ``devices``, a list of 1 to 64 objects. Each has a ``kind`` and optionally ``name`` and ``count`` (1).
 
     * ``amp_class_ab``, ``amp_class_d`` and ``sub_plate_amp`` need ``rated_output_w``, all channels together. Optional
-      are ``duty_cycle`` (0.125), ``efficiency`` (0.55 for class AB, 0.85 for class D) and ``idle_w`` (15, 8 and 10 W).
+      are ``duty_cycle`` (0.125), ``efficiency`` (0.85 for class D; for class AB pi / 4 * sqrt(duty_cycle) and at most
+      0.55, which is 0.278 at 0.125) and ``idle_w`` (15, 8 and 10 W).
       A ``sub_plate_amp`` may have the ``sub_class`` ``class_ab`` or ``class_d`` (``class_d``).
     * ``dsp_dac``, ``sbc_host``, ``custom`` and ``power_supply`` need ``load_w`` or ``idle_w``. ``duty_cycle`` is 1 and
       ``idle_w`` 0 unless given. A ``power_supply`` may have an ``efficiency`` (0.85).
