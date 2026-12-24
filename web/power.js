@@ -688,7 +688,7 @@ export function groundLoopPrompt(report){
   return message('Help me find the hum or noise in my audio system.',[{...brief,proposed_fixes,screened_fixes:screened_fixes.map(({index,status})=>({index,status})),remediation:steps,violations,warnings},{...brief,remediation:steps,warnings},{...brief,remediation:steps.slice(0,3)}],'Say what to test first and how, which safe remedy to try, and why any proposed fix in critical_violations must not be done.');
 }
 // Operations of the server for this subject. This page never calls them; it only says that the agent may have them.
-export const relatedOperations=capabilities=>record(capabilities?.operations)?Object.keys(capabilities.operations).filter(name=>/^(?:power_circuit|power_plan|ground_loop)[._]/.test(name)).sort():[];
+export const relatedOperations=capabilities=>record(capabilities?.operations)?Object.keys(capabilities.operations).filter(name=>/^(?:power\.|(?:power_circuit|power_plan|ground_loop)[._])/.test(name)).sort():[];
 
 // ==== charts ====
 const WIDTH=520,LEFT=128,RIGHT=WIDTH-66,INK={fill:'#a1a49b','font-size':10.5},LANE=30,STATUS_WORDS={pass:'pass',warn:'warning',fail:'FAIL',skipped:'not checked'};
