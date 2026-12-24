@@ -476,6 +476,22 @@ class Plan(Case):
         self.assertNotIn('turn the volume down', advice(81, 83))
         self.assertIn('turn the volume down', advice(81.1, 83))
 
+    def test_f04_a_matched_level_far_above_the_plan(self):
+        for levels, planned, status in (((112.0, 112.1), 78, 'fail'), ((100.1, 101), 78, 'fail'),
+                                        ((100, 101), 78, 'warn'), ((81.1, 83), 78, 'warn'), ((81, 120), 78, None), ((81.1, 83), 78.1, 'pass'),
+                                        ((84, 85), 84, 'pass')):
+            with self.subTest(levels=levels, planned=planned):
+                report = plan(configs=configs(*levels), listening_spl_dba=planned)
+                troubles = [text for text in report['violations'] + report['warnings'] if 'matched level' in text]
+                self.assertEqual(len(troubles), status in ('warn', 'fail'))
+                if status:
+                    self.consistent(report, status)
+                if status == 'fail':
+                    self.assertIn('112' if levels[0] == 112 else '100.1', report['violations'][0])
+
+    def test_f04_lufs_are_no_level_at_the_ears(self):
+        self.consistent(plan(configs=configs(112.0, 112.1, metric='measured_lufs')), 'pass')
+
 
 # ---- audit ---------------------------------------------------------------------------------------
 class Audit(Case):
@@ -594,6 +610,16 @@ class Audit(Case):
     def test_a_wrong_exposure(self):
         for name, value in (('niosh_dose', 0.001), ('listening_spl_dba', 70), ('total_minutes', 1)):
             self.tampered(plan(), lambda data: data['session'].update({name: value}), 'hearing_safety')
+
+    def test_f04_the_audit_of_a_matched_level_far_above_the_plan(self):
+        for levels, status in (((112.0, 112.1), 'fail'), ((90, 91), 'warn')):
+            source = plan(configs=configs(*levels))
+            for value in (source, through_json(source)):
+                report = self.audit(value, status)
+                self.assertEqual(statuses(report)['hearing_safety'], status)
+                self.assertNotIn('fail', {statuses(report)[name] for name in lt.CHECKS if name != 'hearing_safety'})
+            self.tampered(source, lambda value: value.update(ok=True, status='pass', violations=[], warnings=[]),
+                          'structure')
 
     def test_a_hidden_failure(self):
         """A failed result does not pass by saying that it is fine."""

@@ -375,6 +375,17 @@ def _plan(test_type='abx', trials=16, alpha=DEFAULT_ALPHA, target_power=DEFAULT_
     findings.add('statistics', found, 'The number of trials suits the expected accuracy.')
 
     session, found = _session(test_type, trials, spl, clip, rest)
+    # LUFS say nothing about the level at the ears, so only a measured SPL can contradict the planned one.
+    if match is not None and match['metric'] == 'spl_db':
+        matched = match['target_level_db']
+        if _tidy(matched - spl) > NIOSH_EXCHANGE_DB:
+            above = matched > MAX_LISTENING_SPL_DBA
+            found.append(('fail' if above else 'warn',
+                          f'The matched level of {matched:g} dB is {matched - spl:.1f} dB above the planned {spl:g} dBA'
+                          + (f' and above the limit of {MAX_LISTENING_SPL_DBA:g} dBA' if above else '')
+                          + '; the noise dose counts the planned level only.',
+                          f'Before the test, turn the volume down to the planned {spl:g} dBA and check it with a sound '
+                          'level meter, or plan with the level that is really played.'))
     findings.add('hearing_safety', found, 'The level and the length of the session are safe.')
 
     findings.advise('Give the listener only the worksheet; schedule, seed and inputs reveal the answers.')
@@ -386,9 +397,6 @@ def _plan(test_type='abx', trials=16, alpha=DEFAULT_ALPHA, target_power=DEFAULT_
         findings.advise('Apply every trim as a cut, then measure the levels again before the test.')
         if len(match['configs']) > 2:
             findings.advise('One test compares two configurations: plan a separate one for every other pair.')
-        if match['metric'] == 'spl_db' and match['target_level_db'] > spl + NIOSH_EXCHANGE_DB:
-            findings.advise(f"The matched level of {match['target_level_db']:g} dB is above the planned {spl:g} dBA: "
-                            'turn the volume down and check it with a sound level meter.')
 
     prompt, choices = PROMPTS[test_type]
     return _report(
@@ -424,7 +432,8 @@ def plan_listening_test(*, test_type='abx', trials=16, alpha=DEFAULT_ALPHA, targ
     A trial has 3 clips for ``abx`` (A, B, X), 2 for ``ab_preference`` and 4 for ``abc_hr`` (A, B, C and the hidden
     reference), and a rest. NIOSH permits 8 h / 2 ^ ((level - 85) / 3); ``niosh_dose`` is the share of that, with the
     rests counted as if they were loud. Above 85 dBA or 45 minutes the status is ``warn``; above 100 dBA, a dose of 1 or
-    240 minutes it is ``fail``.
+    240 minutes it is ``fail``. The dose follows ``listening_spl_dba``; if the matched level of ``measured_spl_db`` is
+    more than 3 dB above that, the status is at least ``warn``, and ``fail`` if the matched level is above 100 dB.
 
     ``configs`` are those of ``compute_level_match``, whose result is ``level_match``. Without them the status is at
     least ``warn``. ``inputs`` repeats the arguments.
