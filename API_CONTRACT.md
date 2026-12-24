@@ -642,6 +642,54 @@ Errors: `invalid_arguments` (schema, which includes the numbers above that are a
 `amplifier`, a speaker, `cable` or `plan`), `invalid_request` (an unusable value in one of the first three, or values
 that contradict each other), `safety_violation` (a result marked as applied; none is returned).
 
+### Room treatment operations
+
+Three agent harness operations estimate what acoustic panels and bass traps do to a room, and check a proposed
+treatment. They compute only: nothing is stored, applied or played, and they always return `applied: false`. They need
+an operator session; MCP uses `garage_operation`.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `treatment.porous` | `thickness_mm` (5 to 600), and one of: `preset`; `flow_resistivity_pa_s_m2` (1000 to 200000) | `air_gap_mm` (0 to 1000, default 0), `frequencies_hz` (1 to 64 numbers of 20 to 20000) | `{applied,schema_version,ok,verdict,inputs,material,model,quarter_wave_hz,nrc,octave_bands,absorption,checks,violations,warnings,recommendations}` |
+| `treatment.plan` | `room_dimensions_m` | `baseline_rt60_s` (0.1 to 15), `target_rt60_s` (0.1 to 5), `surface_preset` (default `garage_concrete`), `panels` (at most 32), `bass_traps` (at most 32), `target_mode_hz` (20 to 300) | `{applied,schema_version,ok,verdict,inputs,room,rt60,treatment,target,checks,violations,warnings,recommendations}` |
+| `treatment.audit` | `plan` | | `{applied,schema_version,ok,verdict,checks,violations,warnings,recommendations}` |
+
+- `preset` is `mineral_wool_45kg`, `mineral_wool_60kg`, `rigid_fiberglass_48kg`, `rigid_fiberglass_96kg`,
+  `recycled_cotton_40kg` or `melamine_foam_10kg`. `material` in the result is its description, or null without a preset.
+- `octave_bands` (63 to 4000 Hz) and `absorption` (at `frequencies_hz`, by default 21 from 50 to 5000 Hz) have
+  `{frequency_hz,alpha_normal,alpha_random,in_delany_bazley_range}`. Both alphas are 0 to 1, from the model of Miki
+  for a panel in front of a hard wall. `nrc` is the mean of `alpha_random` at 250 to 2000 Hz, rounded to 0.05.
+- `room_dimensions_m` is `[length, width, height]` or an object with `length_m`, `width_m` and `height_m`, each 1 to 50.
+- `surface_preset` is `garage_concrete`, `drywall_workshop` or `treated_studio`. `baseline_rt60_s` is a measured RT60 at
+  500 and 1000 Hz; the preset then only gives the shape over the bands.
+- A panel has `thickness_mm`, either `preset` or `flow_resistivity_pa_s_m2`, and optionally `air_gap_mm`. A bass trap has
+  `trap_type` (`membrane`, the default, or `helmholtz`), `target_hz` (20 to 300, default `target_mode_hz`), `depth_mm`
+  (10 to 1000), and `panel_mass_kg_m2` (0.5 to 50) for a membrane or `perforation_pct` (0.05 to 30), `hole_diameter_mm`
+  and `panel_thickness_mm` (each 1 to 50) for a Helmholtz trap. A missing size is worked out from the target.
+- Panels and traps both have either `area_m2` (0.01 to 100) or `width_m` and `height_m` (0.05 to 20), for one piece.
+  Optional are `count` (1 to 500, default 1), `name`, `placement` (`wall`, the default, `ceiling` or `corner`), and true
+  or false for `fire_rated` (default: that of the preset), `blocks_egress`, `blocks_ventilation`, `blocks_electrical`
+  and `near_heat_source`.
+- `rt60.bands` has the Sabine and Eyring RT60 of every octave band from 63 to 4000 Hz, before and after. The Eyring
+  values are judged. `treatment.coverage_pct` is the share of the walls and the ceiling that is covered.
+- `treatment.audit` takes any object: the arguments of `treatment.plan`, or its result. Everything is calculated again,
+  and a result that differs from its own `inputs` fails. A plan that cannot be read, or without panels and traps, fails
+  too.
+- An unsafe treatment is a result, not an error: `verdict` is `pass`, `warn` or `fail`, `ok` is false only for `fail`,
+  and `violations` and `recommendations` say why and what to do. A check without its value is `skipped`, never passed;
+  the audit warns if the clearance is not stated for every panel and trap.
+- `fail`: something blocks an exit, a vent or electrical equipment; a material without a known fire rating is near a
+  heat source; more than 100 % coverage; an absorber deeper than half of the smallest room dimension.
+- `warn`: a material that is not fire-rated or whose rating is not known, or anything near a heat source; an RT60 below
+  0.20 s in any band; an RT60 at 125 and 250 Hz of more than 1.5 times that at 500 to 2000 Hz; only panels that are too
+  thin for bass; more than 60 % coverage; an RT60 more than 20 % from the target; a room mode that nothing absorbs; an
+  unusual thickness or a trap that misses its target.
+
+Errors: `invalid_arguments` (schema, which includes the numbers above that are arguments, but not what is inside
+`room_dimensions_m`, a panel, a bass trap or `plan`), `invalid_request` (an unusable value in one of the first three, not
+exactly one of `preset` and `flow_resistivity_pa_s_m2`, or a trap size that cannot reach its target), `safety_violation`
+(a result marked as applied; none is returned).
+
 ## Executable file/null measurement jobs (next journey)
 
 Implemented additive manifest revision2: disposable pinned CamillaDSP4.1.3 FILE route,
