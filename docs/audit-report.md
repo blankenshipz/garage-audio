@@ -4,7 +4,13 @@ An audit report answers three questions about a state directory: does every stor
 limits, has the room drifted from its reference, and do scenes and routing rules get in each other's way? The report is
 made to be shared: paste it into a public issue or give it to an AI agent.
 
-The code is in `garage_audio/audit_report.py` (standard library only). It is a Python API; there is no command.
+The code is in `garage_audio/audit_report.py` (standard library only). There is no command. Besides the Python API below,
+two surfaces make the report:
+
+- the dashboard operations `audit.generate` and `audit.export` ([contract](../API_CONTRACT.md#audit-report-operations)),
+  also through the MCP tool `garage_operation`, for the dashboard's state directory;
+- the ops MCP tool `audit_report_generate`, for that server's own state directory
+  ([details](guides/mcp.md#source-routing-fleet-sync-and-audit-reports)).
 
 What it does not do:
 

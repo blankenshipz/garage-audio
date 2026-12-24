@@ -195,6 +195,9 @@ plan = room_acoustics.recommend_placement(6, 4, 3, front_wall_m=0.6, side_wall_m
 Lengths are in metres; `feet_to_meters` and `meters_to_feet` convert. The measurement is one object, or two lists of
 frequencies and levels. Refusals are `RoomAcousticsError`, a `ValueError` with a `code`.
 
+The ops MCP server offers the same calculations to agents as `room_modes_analyze`, `room_sbir_analyze` and
+`room_response_classify` ([details](guides/mcp.md#target-curves-crossover-plans-and-room-acoustics)).
+
 ## Limitations
 
 - **Predictions are estimates. Confirm them by measurement**, and measure again after every move.

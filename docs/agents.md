@@ -15,9 +15,37 @@ the setup and every tool.
 5. `ok: false` is a failure: act on `error.requirements`. On `version_conflict`, read again and
    reapply; never overwrite newer state.
 6. Fixed limits, which no tool can raise: cut-only EQ, the limiter always on, measurement at
-   −12 dBFS or lower, and playback stops after 4 hours.
+   −12 dBFS or lower, a bi-amp tweeter high-pass of at least 800 Hz, and playback stops after 4 hours.
 7. Never put a token in a prompt, a tool argument or evidence. Never claim an acoustic result
    that was not measured.
+
+### More than playback and EQ
+
+Call these directly, like any other tool. Exact schemas come from the tool list and `garage_capabilities`.
+
+| For | Use | Good to know |
+|---|---|---|
+| A sound for an occasion | `scene_list`, `scene_preview`, `scene_apply`, `scene_revert` | Replaces the correction EQ, also a measured one. [Scenes](listening-scenes.md) |
+| "No sound" | `diagnostics_analyze`, then `diagnostics_remediate` | Applies only known-safe fixes. [Diagnostics](smart-diagnostics.md) |
+| Quiet hours and sleep timers | `schedule_save`, `schedule_evaluate`, `playback_sleep_timer_set` | Rules act only when `schedule_evaluate` is called with `apply: true`. [Schedules](playback-schedules.md) |
+| Rules by source and time | Operations `routing.*` | Stored and simulated; nothing applies them yet. [Routing](source-routing.md) |
+| Target curves and an EQ plan | Operations `target.*` | Cut-only. Returns a plan and applies nothing. [Target curves](target-curves.md) |
+| Did the room change? | Operations `acoustic.*` | Compares measurements you record. [Acoustic history](acoustic-history.md) |
+| Are the stored settings safe, and can I share them? | Operations `audit.*` | Read a report before publishing it. [Audit report](audit-report.md) |
+| Which systems suit a bundle? | Operations `fleet.*` | Dry run; contacts no system. [Fleet](fleet-profiles.md) |
+
+**Operations** go through `garage_operation`. The on-platform agent has the tools of the first three rows,
+but not `garage_operation`. The [ops MCP server](ops-mcp.md) has tools for all rows except schedules and
+acoustic history, and adds [guided tuning](guided-room-tuning.md), [bundles](profile-bundles.md), the
+[crossover advisor](crossover-advisor.md) and [room acoustics](room-acoustics.md). It keeps
+[its own records](guides/mcp.md#tools-by-mode) for most of them.
+[Room decay](room-decay.md) is only in the command line, `garage-audio decay`.
+
+**What changed, and undo.** Each turn of the on-platform agent reports its changes in `changes_made`; Chat
+shows them with an undo for the last DSP change ([fields](agent-sdk.md#what-a-turn-changed)). Other clients
+use `activity_list` and `dsp_revert`.
+
+### Reading the rest of this page
 
 **The rest of this page describes the dashboard operations**, which the legacy tool names and
 `garage_operation` use. Approval text below applies only to the parts that name it:

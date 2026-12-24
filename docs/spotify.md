@@ -1,5 +1,11 @@
 # Spotify — user-owned account/consent; topology follow-up required
 
+> **Dated note, from before the current stack.** It describes an early staging setup on a Docker bridge. On the
+> supported Docker stack, Music Assistant has its own address on the LAN and Spotify Connect stereo playback has been
+> reported working on the reference host ([architecture](design/architecture.md#3-audio-path),
+> [status](../README.md#status)). The notes on accounts and consent are still useful; the "Material deployment
+> decision" below is history. For daily use, see [everyday Spotify playback](spotify-only-quickstart.md).
+
 Official docs checked 2026-10-06:
 - https://www.music-assistant.io/plugins/spotify-connect/
 - https://www.music-assistant.io/music-providers/spotify/

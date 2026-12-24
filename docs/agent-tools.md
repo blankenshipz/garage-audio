@@ -125,6 +125,17 @@ A swap also works when more differs. Levels are not loudness-matched, so the lou
 seem better. In the dashboard this is the
 [Sound card](dashboard.md#sound-listening-presets-and-ab-compare).
 
+## Scenes, diagnostics and quiet hours
+
+| Tools | What they do | Reference |
+| --- | --- | --- |
+| `scene_list`, `scene_preview`, `scene_save`, `scene_delete`, `scene_apply`, `scene_revert` | Named sound settings with EQ, sub trim and a volume ceiling | [Listening scenes](listening-scenes.md) |
+| `diagnostics_analyze`, `diagnostics_remediate` | Find why there is no sound, and apply only known-safe fixes | [Smart diagnostics](smart-diagnostics.md) |
+| `schedule_list`, `schedule_save`, `schedule_delete`, `schedule_evaluate`, `sleep_timer_set`, `sleep_timer_cancel` | Quiet-hours rules and a stored sleep timer. They act only when `schedule_evaluate` is called with `apply: true` | [Playback schedules](playback-schedules.md) |
+
+Routing rules, target curves, acoustic history, audit reports and the fleet planner are not in this registry. See
+[where agents reach them](agents.md#more-than-playback-and-eq).
+
 ## Speaker alignment and snapshots
 
 | Tool | What it does |

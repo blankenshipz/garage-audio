@@ -28,6 +28,11 @@ features of the dashboard's chat tab:
 | "Apply the correction, and tell me how to undo it." | `room_correction_apply`, then the readback and `dsp_revert`. Guide remeasurement, verification and rollback rather than claiming success from a saved setting. |
 | "Turn it down to 20 and cut 60 Hz a little on both mains." | `audio_volume_set` and `dsp_eq_set`, applied at once, with the readback. |
 | "Set up my bi-amped speakers, then play a tone on the left tweeter." | `audio_layout_apply` with the tweeter high-pass you give, then `speaker_identify`. See [below](#set-up-bi-amped-speakers). |
+| "Switch to the late-night scene, and go back tomorrow." | `scene_apply`, and `scene_revert` when you ask for it; nothing reverts by itself. [Scenes](../listening-scenes.md) |
+| "Spotify shows playing but I hear nothing. Find out why." | `diagnostics_analyze` names the failing layer; `diagnostics_remediate` applies only known-safe fixes. [Diagnostics](../smart-diagnostics.md) |
+| "Has the room changed since we tuned it?" | `acoustic.record` for a new measurement, then `acoustic.drift` against the pinned one, both through `garage_operation`. [Acoustic history](../acoustic-history.md) |
+| "Make a report of my settings that I can post in an issue." | `audit.generate` through `garage_operation`, or `audit_report_generate` on the ops server. Read it before you post it. [Audit report](../audit-report.md) |
+| "Plan cuts that bring this measurement to the harman-garage curve." | `target.synthesize` through `garage_operation`, or `target_peq_synthesize` on the ops server. A plan only; nothing is applied. [Target curves](../target-curves.md) |
 | "Check what tuning is allowed right now." (ops MCP) | `tuning_status`: mode, owner switches, protection and any pending trial. |
 | "Measure left, right and sub at my seat and fix the worst peaks." (ops MCP) | Guided session, sweeps with the correction bypassed, a cut-only proposal, the apply, and a verification sweep. |
 
@@ -116,6 +121,12 @@ Example: "Play in the kitchen too, and stop in 30 minutes."
 
 The 4-hour play cap of the garage speakers stays as it is.
 
+## Plan without a running system
+
+The planner commands need only Python and a measurement file or the room dimensions. They play and
+apply nothing: [`tune`, `bundle`, `routing`, `target`, `room-modes` and `decay`](cli.md#offline-planners-and-records).
+An agent with a shell can run them with `--json`; the ops MCP server has tools for all of them except `decay`.
+
 ## What stays with you
 
 The agent coordinates the workflow; **you wire the system, place and calibrate the
@@ -129,7 +140,9 @@ unproven. The useful planning, import and analysis work does not depend on it.
 ## The built-in agent
 
 The Chat page has its own agent. It needs an AI provider key or a local OpenAI-compatible
-server; see [the on-platform agent](../agent-sdk.md). An external MCP client works without it.
+server; see [the on-platform agent](../agent-sdk.md). An external MCP client works without it. It applies
+changes directly, lists them under each reply and offers an undo for the last DSP change. It has the shared
+[agent tools](../agent-tools.md), but not `garage_operation` or the ops server's tools.
 
 ## Agent instructions shipped with the repository
 

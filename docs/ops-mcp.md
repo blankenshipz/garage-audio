@@ -32,7 +32,7 @@ chosen by configuration:
 | Measurement signal | Rendered and played by the device worker | `measurement.play_argv` into the stack sink |
 | Microphone capture | This server, on the host (`measurement.record_argv`) | The same |
 | Who enforces the limits | The worker, and this server before it | This server |
-| Tools for a correction | `room_apply_correction`, `room_revert_correction` | `room_apply_correction`, the `dsp_*` write tools, `dsp_restore_backup` |
+| Tools for a change | `room_apply_correction`, `room_revert_correction`, and the `dsp_*` tools for EQ, delay, gain, crossover, snapshots, presets and A/B | `room_apply_correction`, the websocket `dsp_*` write tools, `dsp_restore_backup` |
 
 Worker mode is one path:
 
@@ -43,8 +43,9 @@ agent -> ops MCP (host) -> dashboard /api/operations (loopback HTTP, automation 
 
 The device worker is the only process that opens the DAC, so it is the only DSP writer
 and the only sound source. **The websocket path is retired on the Docker stack:** with
-`worker.url` set, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`,
-`dsp_set_main_volume`, `dsp_set_mute` and `dsp_restore_backup` are refused with
+`worker.url` set, `dsp_update_peq`, `dsp_set_channel_delay` and `dsp_set_channel_gain` go through
+the worker instead ([DSP tools in worker mode](guides/mcp.md#dsp-tools-in-worker-mode)), and
+`dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change` and `dsp_restore_backup` are refused with
 `not_available_worker_mode` and a pointer to the worker tools. The `dsp_get_*` read
 tools do not fail; they return the worker's accepted configuration or status with
 `dsp_evidence: "private_by_design"`. Do not publish or proxy CamillaDSP's websocket
@@ -397,7 +398,7 @@ With `require_approval`, every configuration write, unmute and volume increase f
 valid `dsp` approval record (`approval_required` otherwise), and every configuration write
 is a trial until `dsp_confirm_change` ([dead-man](#trial-and-automatic-revert-dead-man)).
 
-Every DSP write (`dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`,
+In legacy mode every DSP write (`dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`,
 `dsp_set_main_volume`, `dsp_set_mute`, `dsp_restore_backup`, `room_apply_correction`)
 runs under one lock (in-process plus a `flock` in `state_dir`) and follows these steps:
 
@@ -479,9 +480,9 @@ in `state_dir`.
 | `dsp_set_main_volume` | write | Legacy only. Main volume in dB, never above the ceiling; an increase needs a `dsp` record |
 | `dsp_set_mute` | write | Legacy only. Mute (unmute additionally needs `allow_playback` and a `dsp` record) |
 | `dsp_confirm_change` | write | Legacy only. Keep the unconfirmed DSP change(s); without it they are restored after `limits.confirm_seconds` |
-| `dsp_update_peq` | write | Legacy only. Change or create a Peaking filter on a mapped channel |
-| `dsp_set_channel_delay` | write | Legacy only. Per-channel delay via an `ops_<channel>_delay` filter |
-| `dsp_set_channel_gain` | write | Legacy only. Per-channel trim via an `ops_<channel>_gain` filter |
+| `dsp_update_peq` | write | Change or create a filter on a channel. Worker mode: edits the correction EQ, cut-only. Legacy: a Peaking filter on a mapped channel |
+| `dsp_set_channel_delay` | write | Per-channel delay. Legacy: via an `ops_<channel>_delay` filter |
+| `dsp_set_channel_gain` | write | Per-channel trim. Worker mode: −24 to 0 dB. Legacy: via an `ops_<channel>_gain` filter |
 | `dsp_list_backups` | read | Automatic DSP backups (legacy path) |
 | `dsp_restore_backup` | write | Legacy only. Restore a backup (validated and backed up) |
 | `room_import_measurement` | local | Import a REW text frequency-response export |
@@ -519,9 +520,35 @@ in `state_dir`.
 | `measure_session_finish` | local | Average across positions and store the result |
 | `measure_session_cancel` | local | Cancel a session (aborts its running measurement) |
 
-The server also exposes six read-only resources and four prompts:
+These came later. Arguments and the differences between the modes are in the MCP guide, which
+[lists every ops tool](guides/mcp.md#ops-tools):
 
-* Resources: `garage-audio://status`, `garage-audio://dsp/config`,
+| Tools | Access | Purpose |
+|---|---|---|
+| `diagnostics_analyze`, `system_capabilities` | read | [Root cause of "no sound"](smart-diagnostics.md); every tool by domain, with what is enabled |
+| `diagnostics_remediate` | write | Apply only the known-safe fixes |
+| `dsp_snapshot_list`, `dsp_preset_list` | read | Worker mode only. Saved DSP snapshots; listening presets |
+| `dsp_set_crossover`, `dsp_snapshot_save`, `dsp_snapshot_restore`, `dsp_snapshot_delete`, `dsp_preset_apply`, `dsp_ab_compare` | write | Worker mode only ([details](guides/mcp.md#dsp-tools-in-worker-mode)) |
+| `dsp_identify_speaker` | measure | Worker mode only. **Audible**: three short tones on one speaker |
+| `scene_list`, `scene_preview` | read | [Listening scenes](listening-scenes.md). Preview needs worker mode |
+| `scene_save`, `scene_delete`, `scene_apply`, `scene_revert` | write | Change, apply and revert scenes. The last two need worker mode |
+| `guided_tuning_status` | read | [Guided room tuning](guided-room-tuning.md), offline |
+| `guided_tuning_start`, `guided_tuning_next`, `guided_tuning_ab`, `guided_tuning_commit`, `guided_tuning_rollback`, `guided_tuning_cancel` | write | Run a guided session. Does not change the live sound |
+| `bundle_export`, `bundle_validate`, `bundle_diff` | read | [Profile bundles](profile-bundles.md) |
+| `bundle_import`, `bundle_rollback` | write | Store the records of a bundle, or put the previous ones back |
+| `routing_rules_list`, `routing_simulate` | read | [Source routing rules](source-routing.md) |
+| `routing_rule_save`, `routing_rule_delete` | write | Change the stored rules |
+| `fleet_targets_list`, `fleet_sync_plan` | read | [Fleet registry](fleet-profiles.md), and a dry-run plan for a bundle |
+| `fleet_target_upsert` | write | Register or change a system |
+| `audit_report_generate` | read | [Share-safe audit](audit-report.md) of this server's records |
+| `target_curves_list`, `target_peq_synthesize` | read | [Target curves](target-curves.md), and a cut-only EQ plan |
+| `target_curve_save`, `target_curve_delete` | write | Change the custom curves |
+| `crossover_plan_generate`, `crossover_plan_audit` | read | [Crossover advisor](crossover-advisor.md) |
+| `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify` | read | [Room acoustics](room-acoustics.md) |
+
+The server also exposes seven read-only resources and four prompts:
+
+* Resources: `garage-audio://status`, `garage-audio://dsp/config`, `garage-audio://tuning/status`,
   `garage-audio://measurements`, `garage-audio://room/profile`,
   `garage-audio://measure/plan` and `garage-audio://measure/session`.
 * Prompts: diagnose a problem, a room-correction session, play something, and

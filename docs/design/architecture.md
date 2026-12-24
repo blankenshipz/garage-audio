@@ -165,6 +165,15 @@ resume after a reconnect also counts. The worker enforces a 3 s watchdog, a 4 h 
 play time and a 10 min maximum pause (`audio_container.py`: `WATCHDOG`, `MAX_PLAY`,
 `MAX_PAUSE`).
 
+**Who starts the audio processes.** One thread, which lives as long as the worker, creates every
+owned audio child: the capture and CamillaDSP, also for a measurement (`audio_container.py`:
+`Spawner`). The children are set to die with their parent (`PR_SET_PDEATHSIG` in
+`audio_child.py`), and Linux applies that to the parent *thread*. Before this, the thread that
+answered the Play request started them, so they were killed as soon as it had answered: Spotify
+showed "playing" without sound, and `audio.status` said `owned_child_exited`. They still die at once
+if the worker process dies. The fix is newer than v0.1.0 and tested with synthetic children only
+(`tests/audio_child_spawner.py`).
+
 **Device identity.** `garage_audio/audio_device.py` admits exactly one device:
 
 * The policy file (`/etc/garage-audio/docker-device.json`) must be a root-owned regular
@@ -336,6 +345,9 @@ starting (`CAPTURE_STARTUP_WINDOW`) is reported as `capture_connect_failed`
 
 Tests: `tests/audio_transport_socket.py`, `tests/audio_capture_failure.py`.
 
+The same symptom with the reason `owned_child_exited` had another cause, the thread that started the
+processes: see "Who starts the audio processes" in [section 4](#4-control-and-admission-path).
+
 `garage_audio/spotify_socket_guard.py` is unrelated to this. It is a cgroup connect gate
 for Soloist's loopback control ports from generation A.
 
@@ -379,7 +391,19 @@ plain-JavaScript UI in `web/` and a typed JSON API (`API_CONTRACT.md`,
   It has only the public control socket described above.
 * **On-platform agent.** The Chat page runs an agent once a provider is configured. The
   dashboard then sends messages and tool results to that provider
-  (`garage_audio/agent_runtime.py`).
+  (`garage_audio/agent_runtime.py`). The agent has every registry tool except `agent_ask` and
+  applies changes directly: there is no approval or confirmation step, only the fixed limits.
+* **What a turn changed.** The last message of a turn that called a changing tool lists those
+  calls in `changes_made`, with target, status and duration; `change_summary` sums them up
+  (`garage_audio/agent_harness.py`). Chat shows them as a card. If the turn changed the DSP, the
+  card offers one step of undo, `dsp_revert`, as long as nothing else has changed the DSP since.
+  Volume, playback and room changes have no undo. See
+  [agent-sdk.md](../agent-sdk.md#what-a-turn-changed).
+* **Panels on stored records.** Listen has [scenes and source
+  routing](../dashboard.md#listening-scenes-and-source-routing); Measure has [acoustic history and
+  drift](../dashboard.md#acoustic-history-and-drift) and [target curves and the audit
+  report](../dashboard.md#target-curves-cut-only-auto-peq-and-share-safe-audit-report). They use
+  the operations in [section 8](#feature-layers).
 
 ## 8. MCP servers
 
@@ -403,16 +427,47 @@ Two properties of the ops MCP server matter for the architecture:
   the standard library. Only `ops_mcp/transport.py` imports the MCP SDK
   ([ops-mcp.md](../ops-mcp.md), "Running it").
 * On generation B it runs in **worker mode** (`worker.url` set). `room_apply_correction` and the
-  measurement tools then go through the dashboard to the device worker, the `dsp_get_*` tools
-  answer `private_by_design`, and the `dsp_*` write tools are refused with
-  `not_available_worker_mode`. CamillaDSP's websocket exists only inside the network-less
+  measurement tools then go through the dashboard to the device worker, and so do the tools for EQ,
+  delay, gain, crossover, snapshots, presets, A/B compare, speaker identification and scenes. The
+  `dsp_get_*` tools answer `private_by_design`. Only `dsp_set_main_volume`, `dsp_set_mute`,
+  `dsp_confirm_change` and `dsp_restore_backup` are refused with `not_available_worker_mode`
+  ([tools by mode](../guides/mcp.md#tools-by-mode)). CamillaDSP's websocket exists only inside the network-less
   `audio-device` container. Only without `worker.url` do the `dsp_*` tools and
   `room_apply_correction` report `camilladsp_unreachable`. Do not publish the websocket to work
   around that ([two modes](../ops-mcp.md#two-modes-worker-docker-stack-and-legacy)).
 
+### Feature layers
+
+These features sit on top of the control path. Most are standard-library modules that calculate or
+keep private records. "Registry" means a tool of the Garage Audio MCP server and the on-platform
+agent; "operations" are dashboard operations, which an MCP client reaches with `garage_operation`
+and the on-platform agent does not have.
+
+| Feature | Changes the sound? | Where |
+|---|---|---|
+| [Listening scenes](../listening-scenes.md) | Yes, `scene_apply`; `scene_revert` goes back | Registry, ops MCP |
+| [Smart diagnostics](../smart-diagnostics.md) | Only known-safe fixes, with `diagnostics_remediate` | Registry, ops MCP |
+| [Quiet hours and sleep timers](../playback-schedules.md) | Rules and the stored timer only when `schedule_evaluate` is called with `apply`; `playback_sleep_timer_set` stops playback by itself | Registry |
+| [Source routing rules](../source-routing.md) | No. Nothing applies the rules yet | `routing.*` operations, ops MCP, `garage-audio routing` |
+| [Guided room tuning](../guided-room-tuning.md) | No, unless a program supplies a live adapter; none is included | Ops MCP, `garage-audio tune` |
+| [Target curves and cut-only auto-PEQ](../target-curves.md) | No, returns a plan | `target.*` operations, ops MCP, `garage-audio target` |
+| [Crossover advisor](../crossover-advisor.md) | No, returns a plan | Ops MCP, Python |
+| [Room modes, SBIR and placement](../room-acoustics.md) | No | Ops MCP, `garage-audio room-modes` |
+| [Room decay and treatment](../room-decay.md) | No | `garage-audio decay` |
+| [Acoustic history and drift](../acoustic-history.md) | No | `acoustic.*` operations |
+| [Profile bundles](../profile-bundles.md) | No, changes stored records | Ops MCP, `garage-audio bundle` |
+| [Fleet planner](../fleet-profiles.md) | No, and contacts no target | `fleet.*` operations, ops MCP |
+| [Audit report](../audit-report.md) | No | `audit.*` operations, ops MCP, Python |
+
+The ops MCP server keeps its own records in its `state_dir`, apart from those of the dashboard. The
+exceptions, in worker mode, are scenes and snapshots, which are the dashboard's. All of this is
+tested with fakes and synthetic data only.
+
 ## 9. Measurement, room correction and microphone calibration
 
-There are two independent implementations. Neither has been verified acoustically.
+There are two independent implementations. Neither has been verified acoustically. The offline
+planners (guided tuning, target curves, room modes, decay, acoustic history) are separate from both:
+see [feature layers](#feature-layers).
 
 **In the dashboard application** (reachable through the HTTP API and the dashboard MCP):
 
@@ -442,7 +497,8 @@ There are two independent implementations. Neither has been verified acousticall
 
 Properties checked in the code:
 
-* Proposals are cut-biased. The example configuration sets `room_correction.max_boost_db`
+* In worker mode proposals are cut-only: at most 6 filters per channel, -12 to 0 dB. In legacy mode
+  they are cut-biased. The example configuration sets `room_correction.max_boost_db`
   to `0.0` (`config/ops-mcp.example.json`; `room.py` docstring).
 * In worker mode the device worker renders and plays the sweep, and the ops server only records
   the microphone. Without `worker.url` the sweep engine plays through the stack's own sink, the

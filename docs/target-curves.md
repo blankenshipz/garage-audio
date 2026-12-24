@@ -221,6 +221,13 @@ plan = target_curves.synthesize_cut_only_peq(freqs, levels, 'harman-garage', max
 `target_curve` is a curve dict, a built-in id or, with `state_dir`, the id of a custom curve. `evaluate_target_curve`
 gives the level of a curve at any frequencies. Refusals are `TargetCurveError`, a `ValueError` with a `code`.
 
+## For agents
+
+Agents reach the curves and the plan through the dashboard operations `target.*`
+([contract](../API_CONTRACT.md#target-curve-operations)), also with the MCP tool `garage_operation`, or through four tools
+of the ops MCP server ([details](guides/mcp.md#target-curves-crossover-plans-and-room-acoustics)), which keeps its own
+custom curves. Both only return a plan; applying filters is a separate step.
+
 ## Not the same as the tilt of the offline fit
 
 `garage_audio/target_curve.py` (singular) is a different, older part: one straight tilt over a band, used by the offline

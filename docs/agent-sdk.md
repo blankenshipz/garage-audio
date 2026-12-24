@@ -2,7 +2,8 @@
 
 The dashboard has its own agent. It answers in the Chat page, runs every tool in
 [agent tools](agent-tools.md) except `agent_ask`, and applies changes directly: no host
-approval and no confirmation step. The speaker-safety limits stay (limiter, cut-only EQ,
+approval and no confirmation step. Each turn lists [what it changed](#what-a-turn-changed), and the last DSP
+change can be undone. The speaker-safety limits stay (limiter, cut-only EQ,
 -12 dBFS measurement ceiling, 4-hour play cap). The code uses only the Python standard
 library (`garage_audio/agent_runtime.py`, `garage_audio/agent_harness.py`,
 `garage_audio/agent_guard.py`).
@@ -138,9 +139,14 @@ model answers.
 | `agent.session.clear` | id, expected_version | the same conversation without messages, tool calls and runs |
 | `agent.session.export` | id | the transcript and the tool log as one [JSON document](#export) |
 | `agent.session.delete` | id, expected_version | `{deleted: true, id}`; the conversation is gone for good |
-| `agent.run` | id, expected_version, message | the conversation after the reply; waits for the whole run |
+| `agent.context` | | the fixed limits, quick actions, tool count and readiness; also without a provider ([fields](../API_CONTRACT.md#agent-context-and-tool-timeline)) |
+| `agent.run` | id, expected_version, message, optional timeline | the conversation after the reply; waits for the whole run |
 | `agent.cancel` | id, expected_version | stops the active run |
 | `agent_ask` | message, optional session_id | `{session_id, state, reply, tool_calls}` |
+
+The same module serves the `acoustic.*`, `fleet.*`, `routing.*`, `target.*` and `audit.*` operations
+([contract](../API_CONTRACT.md)). They need no provider and are not tools of this agent: an MCP client calls them with
+`garage_operation`.
 
 `agent.run` without a provider answers `agent_not_configured` and saves nothing. A run that fails
 later keeps the message and the finished tool calls, and `last_error` says why.

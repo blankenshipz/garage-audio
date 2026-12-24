@@ -228,8 +228,8 @@ Both FILE and hardware startup compile accepted routing/correction. Before devic
 admission, `hardware_graph` requires the compiled route to equal the device policy's
 `outputs` exactly; any other route is rejected, not silently truncated. FILE state
 cannot migrate to hardware because binding differs.
-Hardware apply and rollback need the root policy switch and a root-held approval record
-([Hardware apply](#hardware-apply)); nothing here opens a device. All sound still requires fresh receiver admission and
+On hardware, `.apply` and `.rollback` need the root policy switch and a root-held approval record;
+`audio.config.apply_direct` does not ([Hardware apply](#hardware-apply)). Nothing here opens a device. All sound still requires fresh receiver admission and
 existing network/device/watchdog safeguards. No acoustic verification is implied.
 
 Acceptance is **for next Play**, not a playback command. Desired/accepted state,
@@ -254,7 +254,7 @@ The root-owned policy mounted at `/device-policy.json` (host
 | `[3, 4]` | Stereo, full range on OUT3/4. |
 | `[3, 4, 5]` | `powered-sub-2.1`: OUT3/4 LR4 high-pass at 80 Hz; OUT5 gets L+R at −6.02 dB each, LR4 low-pass at 80 Hz. |
 
-Headroom stays −6 dB in both. Until an approved apply, the worker's hardware
+Headroom stays −6 dB in both. Until a configuration is applied, the worker's hardware
 configuration starts from the policy (`audio_config.default_configuration`), not from
 a proposal. Status `outputs` reports the loaded route.
 

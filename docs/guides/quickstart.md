@@ -97,7 +97,7 @@ Expected: `fail 0`. A few browser tests are skipped unless you set them up.
 
 | Kind | Examples | What it needs |
 |---|---|---|
-| Standard library only | The files in `python3 scripts/run-synthetic-tests --list`: the eight above; `ops_mcp_health.py`, `ops_mcp_dsp.py`, `ops_mcp_music.py`, `ops_mcp_room.py`, `audio_device_identity.py`, `audio_device_policy.py`, `hardware_profiles.py`, `host_config_pins.py`, `audio_tuning.py`, `audio_config_protection.py`, `audio_config_hardware_apply.py`, `dsp_model.py`, `dsp_topologies.py`, `dsp_shelves.py`, `measurement_fit_refine.py`, `listening_presets.py`, `worker_guard_faults.py`, `audio_child_spawner.py`, `ops_mcp_worker.py`, `unified_mcp.py` (its MCP SDK part is skipped without the SDK), `capability_registry.py`, `agent_tuning_tools.py`, `agent_layout_tools.py`, `speaker_identify.py`, `agent_harness.py`, `agent_runtime.py`, `agent_guard.py`, `agent_scenarios.py`, `measurement_stimulus.py`, `audio_measure.py`, `ops_mcp_measure_metrics.py`, `dashboard_packaging.py`, `cli_doctor.py`, `cli_init.py`, `version_consistency.py` (its MCP SDK part is skipped without the SDK), `cli_mcp_config.py`, `cli_backup.py`, `cli_support_bundle.py`, `host_status.py`, `carrier_network.py`, `recovery_notify.py`, `packaging_hygiene.py` | Python 3.13 |
+| Standard library only | `python3 scripts/run-synthetic-tests --list` names all of them. Among them: the eight above; `ops_mcp_health.py`, `ops_mcp_dsp.py`, `ops_mcp_music.py`, `ops_mcp_room.py`, `audio_device_identity.py`, `audio_device_policy.py`, `hardware_profiles.py`, `host_config_pins.py`, `audio_tuning.py`, `audio_config_protection.py`, `audio_config_hardware_apply.py`, `dsp_model.py`, `dsp_topologies.py`, `dsp_shelves.py`, `measurement_fit_refine.py`, `listening_presets.py`, `worker_guard_faults.py`, `audio_child_spawner.py`, `ops_mcp_worker.py`, `unified_mcp.py` (its MCP SDK part is skipped without the SDK), `capability_registry.py`, `agent_tuning_tools.py`, `agent_layout_tools.py`, `speaker_identify.py`, `agent_harness.py`, `agent_runtime.py`, `agent_guard.py`, `agent_scenarios.py`, `measurement_stimulus.py`, `audio_measure.py`, `ops_mcp_measure_metrics.py`, `dashboard_packaging.py`, `cli_doctor.py`, `cli_init.py`, `version_consistency.py` (its MCP SDK part is skipped without the SDK), `cli_mcp_config.py`, `cli_backup.py`, `cli_support_bundle.py`, `host_status.py`, `carrier_network.py`, `recovery_notify.py`, `packaging_hygiene.py` | Python 3.13 |
 | Needs the pinned dependencies | `application.py`, `remote_mcp.py`, `remote_oauth.py`, `mcp_client.py`, most `measurement_*.py` and `room_*.py` | `pip install -r requirements.lock` (see path 2). Not run while writing this page |
 | Needs `numpy` | `ops_mcp_measure_engine.py`, `ops_mcp_measure_metrics.py` (listed above too; most of it is skipped without `numpy`), `ops_mcp_measure_safety.py`, `ops_mcp_measure_session.py`, `ops_mcp_measure_calibration.py`, `test_active_control.py` | The `measurement` extra. These passed here with a newer numpy than the pinned 2.2.6 |
 | Needs a CamillaDSP binary, Docker, or root | `measurement_camilla.py`, `audio_config_render.py`, `spotify_socket_guard.py`, `policy_namespace.py`, `run_audio_container_file.py`, `audio_container_journey.py` | Varies. Classified by reading, not by running |
@@ -118,13 +118,27 @@ Of the tests, CI runs only the `scripts/run-synthetic-tests` list, the web tests
 dependencies, `numpy` and the vendored CamillaDSP, the five `ops_mcp_measure_*.py` files,
 `ops_mcp_http.py`, `unified_mcp.py`, `capability_registry.py`, `application.py`, `audio_public.py`,
 `room_integration.py`, `calibration_lifecycle.py`, `calibration_lifecycle_transport.py`,
-`measurement_hardware.py` and `version_consistency.py`. The `python-dependency-tests` job in
+`measurement_hardware.py`, `version_consistency.py` and `schema_validator_reference.py`. The `python-dependency-tests` job in
 `.github/workflows/ci.yml` has the current list.
 Everything else in `tests/` is not run in CI.
 
 CI also runs checks that are not tests, among them `python scripts/check-mcp-docs.py`, which
 compares the tool tables in [the MCP guide](mcp.md) with the code. The full list is in
 [CONTRIBUTING](../../CONTRIBUTING.md#what-ci-checks).
+
+### Try the offline planners
+
+These commands calculate from numbers you give them. They play nothing, apply nothing and need no
+audio hardware:
+
+```sh
+PYTHONPATH=. python3 -B -m garage_audio.cli room-modes analyze --length 6 --width 4 --height 3
+PYTHONPATH=. python3 -B -m garage_audio.cli decay analyze --length 6 --width 4 --height 3
+PYTHONPATH=. python3 -B -m garage_audio.cli target show harman-garage
+```
+
+The results are estimates, not measurements. There are six such commands, also for guided tuning,
+bundles and routing rules: [offline planners and records](cli.md#offline-planners-and-records).
 
 ### Read the recovery status command
 
@@ -242,6 +256,9 @@ Good first calls: `get_ops_config`, `get_status`, `diagnose`, `check_music_assis
   `room_import_measurement`, `room_compare_to_target`, `room_propose_peq`,
   `room_propose_alignment`, `room_preview_yaml`.
   See [ops MCP room correction](../ops-mcp-room-correction.md).
+* Plan without storing anything: `target_peq_synthesize`, `crossover_plan_generate`,
+  `room_modes_analyze`, `room_sbir_analyze`, `routing_simulate`, `audit_report_generate`.
+  See [the ops tools](mcp.md#ops-tools).
 
 The second and third groups write only to `state_dir`.
 
