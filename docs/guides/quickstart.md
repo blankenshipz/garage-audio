@@ -9,6 +9,10 @@ do with it depends on what you have:
 | [2. Ops MCP](#path-2-the-ops-mcp-server-against-your-own-music-assistant-or-camilladsp) | Python 3.13, a virtual environment, optionally an existing Music Assistant or CamillaDSP | An MCP server your agent can use to inspect, and to do room-correction math | Under an hour |
 | [3. Full audio stack](#path-3-the-full-audio-stack-is-a-porting-job) | A Linux amd64 host with root, a USB DAC that a [device policy](../hardware-profiles.md) can describe (only the Behringer UMC1820 is verified on real hardware), root-owned configuration files | A port of the reference installation | Days, not verified by anyone but the author |
 
+**First 5 minutes?** Take [path 1](#path-1-look-dont-touch): clone the repository, then
+[try the offline planners](#try-the-offline-planners). That needs only Python 3.13, with no
+installation, no audio hardware and no root.
+
 Nothing on this page plays sound, opens an audio device or connects to another machine,
 except where a step says so explicitly.
 
@@ -93,7 +97,7 @@ Expected: `fail 0`. A few browser tests are skipped unless you set them up.
 
 ### Do not run the whole `tests/` directory blindly
 
-`tests/` holds well over a hundred Python files and a few Playwright `.cjs` files. They are not one suite:
+`tests/` holds more than 200 Python files and a few Playwright `.cjs` files. They are not one suite:
 
 | Kind | Examples | What it needs |
 |---|---|---|
@@ -149,8 +153,12 @@ The four from `multisub` to `gain-staging` align [several subwoofers](../multisu
 The last one checks the levels and noise of a sweep before you tune from it
 ([measurement QA](../measurement-qa.md)).
 
-The results are estimates, not measurements. There are eleven such commands, also for guided tuning,
-bundles and routing rules: [offline planners and records](cli.md#offline-planners-and-records).
+The results are estimates, not measurements. `garage-audio` has 18 such offline commands. The
+[CLI guide](cli.md#offline-planners-and-records) describes eleven, also for guided tuning, bundles
+and routing rules. The other seven have guides of their own: [`limiter`](../limiter-advisor.md),
+[`treatment`](../treatment-planner.md), [`lint-dsp`](../dsp-linter.md),
+[`coverage`](../coverage-advisor.md), [`imaging`](../imaging-advisor.md),
+[`phase`](../phase-advisor.md) and [`profile-diff`](../profile-diff-advisor.md).
 
 ### Read the recovery status command
 
@@ -160,7 +168,7 @@ This command is read-only. On a machine without the stack it reports that nothin
 PYTHONPATH=. python3 -B -m garage_audio.audio_recovery status --root /tmp/no-such-directory
 ```
 
-Expected output: `status root not found: /tmp/no-such-directory`.
+Expected output: `status root not found: /tmp/no-such-directory`, with exit status 2.
 
 ## Path 2: the ops MCP server against your own Music Assistant or CamillaDSP
 
