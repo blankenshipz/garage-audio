@@ -1157,6 +1157,151 @@ for the standard input: an object with these arguments, and for `audit` the plan
 text output of `plan` leaves out the schedule and the seed; only `--json` has them. Exit status: 0 if `ok`, 1 if not or if
 the input cannot be read, 2 on a usage error or a refused value.
 
+### Maintenance operations
+
+Three agent harness operations compare a checkup of today with the baseline, say which maintenance task is due, and check
+such a report. They compute only: nothing is measured, stored, applied or played, and they always return `applied: false`
+and `live_sound_changed: false`. They need an operator session; MCP uses `garage_operation`. The values are taken as
+stated; the causes are likely ones, not a diagnosis.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `maintenance.evaluate_drift` | `baseline`, `current` | | `{applied,live_sound_changed,schema_version,kind,ok,status,severity,verdict,metrics,metrics_not_compared,likely_causes,inspection_checklist,inputs,checks,recommendations,warnings,violations,safety_note}` |
+| `maintenance.plan_schedule` | | at least one of `days_since_amp_dust_clean` (0 to 36500), `days_since_terminal_check` (0 to 36500), `days_since_gfci_test` (0 to 36500), `days_since_baseline_sweep` (0 to 36500), `days_since_config_backup` (0 to 36500), `environment_class` (`conditioned`, the default, `unconditioned_mild` or `unconditioned_dusty_humid`) | `{applied,live_sound_changed,schema_version,kind,ok,status,severity,verdict,due_now,due_soon,up_to_date,not_recorded,inputs,checks,recommendations,warnings,violations,safety_note}` |
+| `maintenance.audit_plan` | `plan` | | `{applied,live_sound_changed,schema_version,kind,ok,status,audited_kind,recomputed_severity,recomputed_verdict,checks,recommendations,warnings,violations,safety_note}` |
+
+The argument schemas are flat: `baseline`, `current` and `plan` are `{"type": "object"}`. What is inside is checked by the
+operation, which refuses unknown fields, booleans as numbers and numbers that are not finite:
+
+| Object | Fields |
+|---|---|
+| `baseline` and `current`, all optional, but at least one metric in both | `spl_db` (0 to 160), `thd_pct` (0 to 100), `noise_floor_dbfs` (-200 to 0), `channel_balance_db` (-60 to 60, left minus right), `crossover_phase_shift_deg` (-360 to 360), `usb_xruns_per_hour` (0 to 1000000) |
+| `plan` | `inputs`, `result` |
+
+- `metrics` has `baseline`, `current`, `delta`, `severity` and `compared` for each metric. `delta` is `current` minus
+  `baseline`. One that is not in both checkups is not judged and is listed in `metrics_not_compared`.
+- `severity` is `ok`, `warn` or `action_required`, and `status` is `pass`, `warn` or `fail` to match. `ok` is false only for
+  `fail`: a drift that needs action or a safety task that is due now is such a result, not an error.
+- `verdict` of a drift is `healthy`, `monitor` or `inspect_now`. `inspection_checklist` is in the order of the work, with the
+  power off first.
+- `verdict` of a schedule is `up_to_date`, `maintenance_due_soon`, `maintenance_due` or `safety_task_due`. The tasks are
+  `gfci_test` and `config_backup`, which are the safety tasks, `terminal_check`, `amp_dust_clean` and `baseline_sweep`.
+- A task without a record is due now and listed in `not_recorded`, so a schedule without `days_since_gfci_test` or
+  `days_since_config_backup` always has `ok: false`.
+- `maintenance.audit_plan` takes the arguments of one of the other two as `inputs` and its whole result as `result`, and
+  works it out again. Whatever is missing, malformed, different or marked as applied is a violation with `ok: false`, not an
+  error.
+- **`ok` of `maintenance.audit_plan` says that the result is genuine, not that the system is healthy.** An honest result with
+  the status `fail` has `ok: true` with warnings; read `recomputed_severity` and `recomputed_verdict`, which are null if they
+  could not be worked out.
+
+Errors: `invalid_arguments` (schema, which includes the days, the environment and a schedule without any argument),
+`invalid_request` (a refused value inside `baseline` or `current`, or no metric that is in both; never for what is in
+`plan`), `safety_violation` (a result that is not marked as not applied; none is returned).
+
+The commands `garage-audio maintenance drift`, `schedule` and `audit` do the same with one JSON file, `--input` with a file, or
+`-` for the standard input: an object with these arguments, and for `audit` the plan itself (`inputs` and `result`) or an
+object with only `plan`. `--json` prints the result as it is here, or `ok: false` with an `error`. Exit status: 0 if `ok`, 1 if
+not or if the input cannot be read, 2 on a usage error or a refused value.
+
+### Rack thermal operations
+
+Three agent harness operations add up the heat of the devices in a rack, say how much air its cabinet needs and how warm it
+gets, and check such a report. They compute only: nothing is measured, stored, applied or played, no fan is switched, and they
+always return `applied: false` and `live_sound_changed: false`. They need an operator session; MCP uses `garage_operation`.
+The figures are for planning and do not replace a thermometer in the rack.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `rack_thermal.evaluate_heat_load` | `devices` | `ambient_c` (-20 to 60, default 25) or `ambient_f` (-4 to 140), `cabinet_width_mm` (10 to 10000), `cabinet_height_mm` (10 to 10000), `cabinet_depth_mm` (10 to 10000), `cabinet_volume_l` (0.1 to 1000000), `cabinet_surface_m2` (0.001 to 1000), `cabinet_material` (`steel_sheet`, the default, `wood` or `plastic`) | `{applied,live_sound_changed,schema_version,kind,ok,status,severity,verdict,flags,total_heat_w,devices,heat_by_kind_w,ambient_c,ambient_f,cabinet_volume_l,cabinet_surface_m2,heat_density_w_per_l,passive_capacity_w,passive_sufficient,cooling_needed,inputs,checks,recommendations,warnings,violations,safety_note}` |
+| `rack_thermal.plan_ventilation` | | `devices` or `total_heat_w` (0 to 1000000), exactly one of the two; `ambient_c` (-20 to 60, default 25) or `ambient_f` (-4 to 140), `cabinet_width_mm` (10 to 10000), `cabinet_height_mm` (10 to 10000), `cabinet_depth_mm` (10 to 10000), `cabinet_volume_l` (0.1 to 1000000), `cabinet_surface_m2` (0.001 to 1000), `cabinet_material` (as above), `target_max_internal_c` (25 to 50, default 45), `dust_filter_class` (`none`, the default, `coarse_mesh`, `merv8`, `merv11` or `hepa`), `intake_exhaust_layout` (`sealed`, `passive_vents`, the default, `active_exhaust` or `push_pull`), `vent_area_cm2` (0.1 to 100000), `fan_cfm` (0.1 to 100000), `fan_count` (1 to 64, default 1), `fan_dba_at_1m` (0 to 120) | `{applied,live_sound_changed,schema_version,kind,ok,status,severity,verdict,flags,total_heat_w,ambient_c,ambient_f,cabinet_volume_l,cabinet_surface_m2,target_max_internal_c,delta_t_c,required_cfm,required_m3_per_hr,required_free_air_cfm,filter_derating,effective_cfm,surface_capacity_w,internal_c,thermal_headroom_c,fan_noise_dba,inputs,checks,recommendations,warnings,violations,safety_note}` |
+| `rack_thermal.audit_plan` | `plan` | | `{applied,live_sound_changed,schema_version,kind,ok,status,audited_kind,recomputed_severity,recomputed_verdict,checks,recommendations,warnings,violations,safety_note}` |
+
+The argument schemas are flat: `plan` is `{"type": "object"}` and `devices` is
+`{"type": "array", "items": {"type": "object"}}`. What is inside is checked by the operation, which refuses unknown fields,
+booleans as numbers and numbers that are not finite:
+
+| Object | Fields |
+|---|---|
+| entry of `devices` (1 to 64) | `kind`, and optionally `name`, `count` (1 to 32, default 1), `duty_cycle` (0 to 1), `idle_w` and `heat_w`, the measured heat of one device, which replaces the model |
+| of the kind `amp_class_ab`, `amp_class_d` or `sub_plate_amp` | also `rated_output_w`, all channels together, needed without `heat_w`; optionally `efficiency` (0.01 to 0.99), and only for `sub_plate_amp` `sub_class` (`class_ab` or `class_d`, the default) |
+| of the kind `dsp_dac`, `sbc_host`, `power_supply` or `custom` | also `load_w`, needed without `idle_w` and `heat_w`; optionally, only for `power_supply`, `efficiency` |
+| `plan` | `inputs`, `result` |
+
+- Give the size of the cabinet as all three dimensions or as `cabinet_volume_l`. `cabinet_surface_m2` replaces the surface
+  that follows from it.
+- `fan_cfm` is the rating of one fan in free air. With `push_pull`, `fan_count` is the number of fans of one side.
+  `vent_area_cm2` is intake and exhaust together, and counts only for `passive_vents`.
+- `severity` is `ok`, `warn` or `action_required`, `verdict` is `suitable`, `improve` or `do_not_use_as_is`, and `status` is
+  `pass`, `warn` or `fail` to match. `ok` is false only for `fail`: a rack that gets too hot is such a result, not an error.
+- `flags` of a heat load may have `ambient_too_hot`, `passive_insufficient` and, as a warning, `high_heat_density`.
+  `cooling_needed` is `passive`, `active` or, without a cabinet, `unknown`, which is a warning.
+- `flags` of a ventilation may have `ambient_exceeds_target`, `insufficient_airflow`, `sealed_enclosure_overheat` and
+  `thermal_shutdown_risk`, which make `ok` false, and `filter_choke_risk` and `fan_noise_high`, which are warnings.
+- An airflow or a temperature that is not known is null and a warning, but a sealed cabinet of unknown size fails.
+- `rack_thermal.audit_plan` takes the arguments of one of the other two as `inputs` and its whole result as `result`, and
+  works it out again. Whatever is missing, malformed, different or marked as applied is a violation with `ok: false`, not an
+  error.
+- **`ok` of `rack_thermal.audit_plan` says that the result is genuine, not that the rack stays cool.** An honest result with
+  the status `fail` has `ok: true` with warnings; read `recomputed_severity` and `recomputed_verdict`, which are null if they
+  could not be worked out.
+
+Errors: `invalid_arguments` (schema, which includes the numbers and choices that are arguments, and a ventilation without
+`devices` and `total_heat_w`), `invalid_request` (a refused value inside `devices`, both `devices` and `total_heat_w`, both
+`ambient_c` and `ambient_f`, or a cabinet with only some of its dimensions or with dimensions and a volume; never for what is
+in `plan`), `safety_violation` (a result that is not marked as not applied; none is returned).
+
+The commands `garage-audio rack-thermal heat-load`, `ventilation` and `audit` do the same with one JSON file, `--input` with a
+file, or `-` for the standard input: an object with these arguments, and for `audit` the plan itself (`inputs` and `result`)
+or an object with only `plan`. `--json` prints the result as it is here, or `ok: false` with an `error`. Exit status: 0 if
+`ok`, 1 if not or if the input cannot be read, 2 on a usage error or a refused value.
+
+### Environment operations
+
+Four agent harness operations say how temperature and humidity move the sound, whether the equipment may be switched on in a
+climate, what changes between two seasons, and check such a report. They compute only: nothing is measured, stored, applied or
+played, and they always return `applied: false` and `live_sound_changed: false`. They need an operator session; MCP uses
+`garage_operation`. The climate is taken as stated, and the data sheet of the equipment comes first where it is stricter.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `environment.compute_air_acoustics` | `ambient_temp_c` (-60 to 80), `relative_humidity_pct` (0 to 100) | `baseline_temp_c` (-60 to 80, default 20), `baseline_humidity_pct` (0 to 100, default 50), `pressure_kpa` (30 to 110, default 101.325), `distance_m` (0 to 1000, default 3), `room_modes_hz` (1 to 32 frequencies from 1 to 20000), `port_tuning_hz` (1 to 20000) | `{applied,live_sound_changed,schema_version,kind,ok,status,current,baseline,speed_of_sound_shift_pct,room_mode_shift_pct,port_tuning_shift_pct,room_modes,port_tuning,absorption,within_iso_9613_range,inputs,checks,recommendations,warnings,violations,safety_note}` |
+| `environment.evaluate` | `ambient_temp_c` (-60 to 80), `relative_humidity_pct` (0 to 100, but not 0) | `baseline_temp_c` (-60 to 80, default 20), `baseline_humidity_pct` (0 to 100, default 50), `pressure_kpa` (30 to 110, default 101.325), `distance_m` (0 to 1000, default 3), `equipment_surface_temp_c` (-60 to 80), `amp_max_ambient_c` (25 to 80, default 40), `amp_min_operating_c` (-60 to 60, default -10), `amp_topology` (`class_ab`, `class_d`, `class_a` or `class_h`), `enclosure_type` (`sealed`, `ported`, `passive_radiator` or `open_baffle`), `surround_material` (`rubber`, `butyl`, `santoprene`, `cloth` or `foam`), `dust_class` (`clean`, the default, `woodshop`, `metalshop` or `auto_bay`), `equipment_ip_rating`, `has_fan_or_filter`, `ventilation_clearance_cm` (0 to 1000), `duty_hours` (0 to 24) | `{applied,live_sound_changed,schema_version,kind,ok,status,power_on_allowed,recommended_trim_db,dew_point_c,frost_point_c,dew_point_margin_c,cold_trim_db,warm_up_minutes,thermal_derating_factor,thermal_trim_db,electronics_sealed,inspection_interval_days,air_acoustics,inputs,checks,recommendations,warnings,violations,safety_note}` |
+| `environment.compare_seasons` | | `winter` and `summer`, or `baseline` and `current`, exactly one of the two pairs; for both seasons `baseline_temp_c` (-60 to 80), `baseline_humidity_pct` (0 to 100), `pressure_kpa` (30 to 110), `distance_m` (0 to 1000), `amp_max_ambient_c` (25 to 80), `amp_min_operating_c` (-60 to 60), `amp_topology`, `enclosure_type`, `surround_material`, `dust_class`, `equipment_ip_rating`, `has_fan_or_filter`, `ventilation_clearance_cm` (0 to 1000), `duty_hours` (0 to 24), all as above; `room_modes_hz` and `port_tuning_hz` (1 to 20000) in the first season | `{applied,live_sound_changed,schema_version,kind,ok,status,compared,seasons,speed_of_sound_shift_pct,room_mode_shift_pct,port_tuning_shift_pct,room_modes,port_tuning,absorption,seasonal_profile,inputs,checks,recommendations,warnings,violations,safety_note}` |
+| `environment.audit_plan` | `plan` | | `{applied,live_sound_changed,schema_version,kind,ok,status,audited_kind,recomputed_status,power_on_allowed,checks,recommendations,warnings,violations,safety_note}` |
+
+The argument schemas are flat: `winter`, `summer`, `baseline`, `current` and `plan` are `{"type": "object"}`, and
+`room_modes_hz` is a list of numbers. A season has the arguments of `environment.evaluate`, and what it has itself wins over
+what stands beside it. What is inside is checked by the operation, which refuses unknown fields, booleans as numbers and
+numbers that are not finite.
+
+- `equipment_ip_rating` is a text like `IP54` or `IP5X`, or a number like 54. What is not stated never counts as safe: an
+  unknown rating is an unsealed device.
+- **`power_on_allowed` is false if any check fails: keep the equipment off then.** `environment.compare_seasons` states it for
+  each entry of `seasons`, and `environment.compute_air_acoustics` does not judge it.
+- `recommended_trim_db` is the deeper of `cold_trim_db` and `thermal_trim_db`. Each is 0 or a cut, never a boost.
+- `status` is `pass`, `warn` or `fail`, and `ok` is false only for `fail`: condensation, cold, heat or dust in which the
+  equipment must stay off is such a result, not an error. For two seasons it is that of the worse one.
+- Deltas are the current state minus the baseline, or the second season minus the first. Both seasons need the same
+  `distance_m`.
+- `environment.audit_plan` takes the whole result of one of the other three, **not** an object with `inputs` and `result`,
+  and works it out again from the `inputs` in it. Whatever is missing, malformed, different, marked as applied or a boost is a
+  violation with `ok: false`, not an error.
+- **`ok` of `environment.audit_plan` says that the result is genuine, not that the climate is safe.** An honest result with
+  the status `fail` has `ok: true` with warnings; read `recomputed_status`, which is null if it could not be worked out.
+  `power_on_allowed` is true only for a genuine result of `environment.evaluate` without a failed check.
+
+Errors: `invalid_arguments` (schema, which includes the numbers and choices that are arguments, and a comparison without a
+whole pair of seasons), `invalid_request` (a refused value inside a season, a humidity that is 0 or impossible, a refused
+rating, no or more than 32 room modes, an `amp_max_ambient_c` not above `amp_min_operating_c`, seasons of both pairs or with
+different distances; never for what is in `plan`), `safety_violation` (a result that is not marked as not applied, or has a
+trim above 0; none is returned).
+
+The commands `garage-audio environment air`, `evaluate`, `seasons` and `audit` do the same with one JSON file, `--input` with a
+file, or `-` for the standard input: an object with these arguments, and for `audit` the whole result itself or an object with
+only `plan`. `--json` prints the result as it is here, or `ok: false` with an `error`. Exit status: 0 if `ok`, 1 if not or if
+the input cannot be read, 2 on a usage error or a refused value.
+
 ## Executable file/null measurement jobs (next journey)
 
 Implemented additive manifest revision2: disposable pinned CamillaDSP4.1.3 FILE route,

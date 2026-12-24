@@ -18,11 +18,11 @@ import uuid
 from pathlib import Path
 
 from . import acoustic_history, agent_guard, agent_runtime, amp_matching, audit_report, bom_advisor
-from . import coverage_advisor, crossover_advisor, dsp_linter, enclosure_advisor, fleet_profiles
+from . import coverage_advisor, crossover_advisor, dsp_linter, enclosure_advisor, environment_advisor, fleet_profiles
 from . import gain_staging, imaging_advisor, listening_scenes, listening_test_advisor, loudness_planner
-from . import measurement_qa, multisub_optimizer
+from . import maintenance_advisor, measurement_qa, multisub_optimizer
 from . import noise_floor_advisor, phase_advisor, playback_schedules, power_grounding_advisor, private_records
-from . import profile_bundles, profile_diff_advisor
+from . import profile_bundles, profile_diff_advisor, rack_thermal_advisor
 from . import room_acoustics, room_decay, source_routing, target_curves
 from . import treatment_planner, zone_sync
 from .agent_runtime import MAX_TIMEOUT, MAX_TURNS, PROVIDERS, AgentFailure, Cancelled
@@ -38,6 +38,15 @@ MAX_ITEMS = 512
 FULL_BYTES, FULL_ITEMS = 1024 * 1024, MAX_ITEMS - 128
 MAX_RUN_HISTORY = 50
 MAX_ACTIVE_RUNS = 4
+_MAINTENANCE_FIELDS = ['days_since_amp_dust_clean', 'days_since_terminal_check', 'days_since_gfci_test',
+                       'days_since_baseline_sweep', 'days_since_config_backup', 'environment_class']
+_RACK_PLACE_FIELDS = ['ambient_c', 'ambient_f', 'cabinet_width_mm', 'cabinet_height_mm', 'cabinet_depth_mm',
+                      'cabinet_volume_l', 'cabinet_surface_m2', 'cabinet_material']
+_CLIMATE_FIELDS = ['ambient_temp_c', 'relative_humidity_pct']
+_AIR_FIELDS = ['baseline_temp_c', 'baseline_humidity_pct', 'pressure_kpa', 'distance_m']
+_TUNING_FIELDS = ['room_modes_hz', 'port_tuning_hz']
+_EQUIPMENT_FIELDS = ['amp_max_ambient_c', 'amp_min_operating_c', 'amp_topology', 'enclosure_type', 'surround_material',
+                     'dust_class', 'equipment_ip_rating', 'has_fan_or_filter', 'ventilation_clearance_cm', 'duty_hours']
 SCHEMAS = {
     'agent.status': ([], []),
     'agent.context': ([], []),
@@ -182,6 +191,19 @@ SCHEMAS = {
                                  'listening_spl_dba', 'clip_seconds', 'rest_seconds', 'configs']),
     'listening_test.evaluate': (['trials'], ['test_type', 'correct', 'prefer_a', 'prefer_b', 'alpha']),
     'listening_test.audit': (['plan'], []),
+    'maintenance.evaluate_drift': (['baseline', 'current'], []),
+    'maintenance.plan_schedule': ([], _MAINTENANCE_FIELDS),
+    'maintenance.audit_plan': (['plan'], []),
+    'rack_thermal.evaluate_heat_load': (['devices'], _RACK_PLACE_FIELDS),
+    'rack_thermal.plan_ventilation': ([], ['devices', 'total_heat_w', *_RACK_PLACE_FIELDS, 'target_max_internal_c',
+                                           'dust_filter_class', 'intake_exhaust_layout', 'vent_area_cm2', 'fan_cfm',
+                                           'fan_count', 'fan_dba_at_1m']),
+    'rack_thermal.audit_plan': (['plan'], []),
+    'environment.compute_air_acoustics': (_CLIMATE_FIELDS, [*_AIR_FIELDS, *_TUNING_FIELDS]),
+    'environment.evaluate': (_CLIMATE_FIELDS, [*_AIR_FIELDS, 'equipment_surface_temp_c', *_EQUIPMENT_FIELDS]),
+    'environment.compare_seasons': ([], ['winter', 'summer', 'baseline', 'current', *_AIR_FIELDS, *_TUNING_FIELDS,
+                                         *_EQUIPMENT_FIELDS]),
+    'environment.audit_plan': (['plan'], []),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
@@ -709,6 +731,58 @@ _GROUP_TYPES = {
         'rest_seconds': _bounded('number', listening_test_advisor.REST_SECONDS),
         'plan': {'type': 'object'},  # listening_test_advisor.audit_listening_test reports what is wrong with it
     },
+    'maintenance': {
+        # maintenance_advisor checks every metric in the two checkups.
+        **dict.fromkeys(('baseline', 'current'), {'type': 'object'}),
+        **dict.fromkeys(_MAINTENANCE_FIELDS[:-1], _bounded('number', (0, maintenance_advisor.MAX_DAYS))),
+        'environment_class': {'type': 'string', 'enum': list(maintenance_advisor.ENVIRONMENTS)},
+        'plan': {'type': 'object'},  # maintenance_advisor.audit_maintenance_plan reports what is wrong with it
+    },
+    'rack_thermal': {
+        # rack_thermal_advisor checks how many devices there are and every field in them.
+        'devices': {'type': 'array', 'items': {'type': 'object'}},
+        'total_heat_w': _bounded('number', rack_thermal_advisor.TOTAL_HEAT_W),
+        'ambient_c': _bounded('number', rack_thermal_advisor.AMBIENT_C),
+        'ambient_f': _bounded('number', rack_thermal_advisor.AMBIENT_F),
+        **dict.fromkeys(('cabinet_width_mm', 'cabinet_height_mm', 'cabinet_depth_mm'),
+                        _bounded('number', rack_thermal_advisor.CABINET_MM)),
+        'cabinet_volume_l': _bounded('number', rack_thermal_advisor.CABINET_L),
+        'cabinet_surface_m2': _bounded('number', rack_thermal_advisor.CABINET_M2),
+        'cabinet_material': {'type': 'string', 'enum': list(rack_thermal_advisor.SURFACE_W_PER_M2K)},
+        'target_max_internal_c': _bounded('number', rack_thermal_advisor.TARGET_C),
+        'dust_filter_class': {'type': 'string', 'enum': list(rack_thermal_advisor.FILTER_FACTORS)},
+        'intake_exhaust_layout': {'type': 'string', 'enum': list(rack_thermal_advisor.LAYOUTS)},
+        'vent_area_cm2': _bounded('number', rack_thermal_advisor.VENT_CM2),
+        'fan_cfm': _bounded('number', rack_thermal_advisor.FAN_CFM),
+        'fan_count': _bounded('integer', rack_thermal_advisor.FAN_COUNT),
+        'fan_dba_at_1m': _bounded('number', rack_thermal_advisor.FAN_DBA),
+        'plan': {'type': 'object'},  # rack_thermal_advisor.audit_rack_thermal_plan reports what is wrong with it
+    },
+    'environment': {
+        # environment_advisor checks every field in a season.
+        **dict.fromkeys(('winter', 'summer', 'baseline', 'current'), {'type': 'object'}),
+        **dict.fromkeys(('ambient_temp_c', 'baseline_temp_c', 'equipment_surface_temp_c'),
+                        _bounded('number', environment_advisor.TEMPERATURE_C)),
+        **dict.fromkeys(('relative_humidity_pct', 'baseline_humidity_pct'),
+                        _bounded('number', environment_advisor.HUMIDITY_PCT)),
+        'pressure_kpa': _bounded('number', environment_advisor.PRESSURE_KPA),
+        'distance_m': _bounded('number', environment_advisor.DISTANCE_M),
+        # environment_advisor checks how many there are.
+        'room_modes_hz': {'type': 'array', 'items': _bounded('number', environment_advisor.FREQUENCY_HZ)},
+        'port_tuning_hz': _bounded('number', environment_advisor.FREQUENCY_HZ),
+        'amp_max_ambient_c': _bounded('number', environment_advisor.AMP_MAX_AMBIENT_C),
+        'amp_min_operating_c': _bounded('number', environment_advisor.AMP_MIN_OPERATING_C),
+        'amp_topology': {'type': 'string', 'enum': list(environment_advisor.AMP_TOPOLOGIES)},
+        'enclosure_type': {'type': 'string', 'enum': list(environment_advisor.ENCLOSURE_TYPES)},
+        'surround_material': {'type': 'string', 'enum': list(environment_advisor.SURROUNDS)},
+        'dust_class': {'type': 'string', 'enum': list(environment_advisor.DUST_CLASSES)},
+        # Like IP54, IP5X or 54. environment_advisor checks the digits.
+        'equipment_ip_rating': {'anyOf': [_string(4), _bounded('integer', (0, 69))]},
+        'has_fan_or_filter': {'type': 'boolean'},
+        'ventilation_clearance_cm': _bounded('number', environment_advisor.CLEARANCE_CM),
+        'duty_hours': _bounded('number', environment_advisor.DUTY_HOURS),
+        'plan': {'type': 'object'},  # environment_advisor.audit_environment_plan reports what is wrong with it
+    },
 }
 
 
@@ -725,6 +799,11 @@ for _operation, _names in (('routing.get', ('rule_id', 'id')), ('routing.delete'
 # At least one of the two. _target_plan refuses both together.
 OPERATION_SCHEMAS['target.synthesize']['anyOf'] = [
     {'type': 'object', 'required': [name]} for name in ('target_curve', 'target_id')]
+# At least one value, one source of the heat (rack_thermal_advisor refuses both), and a whole pair of seasons.
+for _operation, _choices in (('maintenance.plan_schedule', [[name] for name in _MAINTENANCE_FIELDS]),
+                             ('rack_thermal.plan_ventilation', [['devices'], ['total_heat_w']]),
+                             ('environment.compare_seasons', [['winter', 'summer'], ['baseline', 'current']])):
+    OPERATION_SCHEMAS[_operation]['anyOf'] = [{'type': 'object', 'required': names} for names in _choices]
 # The rollout log is longer than the acoustic history, whose limit has the same name.
 OPERATION_SCHEMAS['fleet.history']['properties']['limit'] = {
     'type': 'integer', 'minimum': 1, 'maximum': fleet_profiles.DEFAULT_MAX_EVENTS}
@@ -1813,6 +1892,53 @@ class Store:
         unchanged = all(part.get(flag) is False for part in parts for flag in ('applied', 'live_sound_changed'))
         return _verified(report, unchanged, _values_of(report, 'trim_db'))
 
+    @staticmethod
+    def _maintenance(operation, args):
+        """What drifted from the baseline and which maintenance task is due. Nothing is stored, played or applied.
+        A drift or a safety task that needs action is a result with ok false, not a refusal."""
+        try:
+            if operation == 'maintenance.audit_plan':
+                report = maintenance_advisor.audit_maintenance_plan(args['plan'])
+            else:
+                report = {'maintenance.evaluate_drift': maintenance_advisor.assess_acoustic_drift,
+                          'maintenance.plan_schedule': maintenance_advisor.plan_maintenance_schedule}[operation](args)
+        except maintenance_advisor.MaintenanceAdvisorError as error:
+            raise _refusal(error) from None
+        return _verified(report, report.get('applied') is False and report.get('live_sound_changed') is False)
+
+    @staticmethod
+    def _rack_thermal(operation, args):
+        """The heat of a rack and the ventilation of its cabinet. Nothing is stored, played or applied, and no fan is
+        switched. A rack that gets too hot is a result with ok false, not a refusal."""
+        try:
+            if operation == 'rack_thermal.audit_plan':
+                report = rack_thermal_advisor.audit_rack_thermal_plan(args['plan'])
+            else:
+                report = {'rack_thermal.evaluate_heat_load': rack_thermal_advisor.evaluate_rack_heat_load,
+                          'rack_thermal.plan_ventilation': rack_thermal_advisor.plan_cabinet_ventilation,
+                          }[operation](args)
+        except rack_thermal_advisor.RackThermalAdvisorError as error:
+            raise _refusal(error) from None
+        return _verified(report, report.get('applied') is False and report.get('live_sound_changed') is False)
+
+    @staticmethod
+    def _environment(operation, args):
+        """What the climate does to sound and equipment. Nothing is stored, played or applied.
+        A climate in which the equipment must stay off is a result with ok false, not a refusal."""
+        try:
+            if operation == 'environment.audit_plan':
+                report = environment_advisor.audit_environment_plan(args['plan'])
+            else:
+                report = {'environment.compute_air_acoustics': environment_advisor.compute_air_acoustics,
+                          'environment.evaluate': environment_advisor.evaluate_environment,
+                          'environment.compare_seasons': environment_advisor.compare_seasons}[operation](args)
+        except environment_advisor.EnvironmentAdvisorError as error:
+            raise _refusal(error) from None
+        # A comparison has the trims of each season inside.
+        trims = [trim for name in ('recommended_trim_db', 'cold_trim_db', 'thermal_trim_db')
+                 for trim in _values_of(report, name)]
+        return _verified(report, report.get('applied') is False and report.get('live_sound_changed') is False, trims)
+
     def _schedule(self, operation, args, application):
         """Quiet hours and the stored sleep timer. A change is saved at once; no sound and no volume is changed."""
         # The same file as the schedule tools of the dashboard, which do not take the application lock: share the
@@ -1992,6 +2118,12 @@ class Store:
             return self._bom(operation, args)
         if operation.startswith('listening_test.'):
             return self._listening_test(operation, args)
+        if operation.startswith('maintenance.'):
+            return self._maintenance(operation, args)
+        if operation.startswith('rack_thermal.'):
+            return self._rack_thermal(operation, args)
+        if operation.startswith('environment.'):
+            return self._environment(operation, args)
         if operation.startswith(('schedule.', 'sleep_timer.')):
             return self._schedule(operation, args, application)
         if operation.startswith('bundle.'):
