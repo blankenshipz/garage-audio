@@ -990,6 +990,99 @@ class RecommendationTests(Case):
             self.assertTrue(report['recommendations'], report['checks'])
 
 
+class ReviewTests(Case):
+    """One test for each finding of the review, and for the edges that it looked at."""
+
+    def test_twa_of_the_smallest_dose(self):
+        for function in (hs.niosh_twa_dba, hs.osha_pel_twa_dba, hs.osha_al_twa_dba):
+            for dose in (5e-324, 1e-300, 1e-30, 1e-9):
+                self.assertEqual(function(dose), 0)
+
+    def test_twa_never_falls_with_the_dose(self):
+        found = [hs.niosh_twa_dba(dose) for dose in (0, 1e-12, 1e-6, 1e-3, 1, 50, 100, 1e6, 1e100)]
+        self.assertEqual(found, sorted(found))
+
+    def test_very_quiet_days(self):
+        for level, minutes in itertools.product((0, 20), (0.01, 480, 1440)):
+            with self.subTest(level=level, minutes=minutes):
+                report = audit(music_spl_dba=level, duration_min=minutes)
+                self.assertLess(report['totals']['niosh_dose_pct'], 1e-3)
+                self.assertTrue(0 <= report['totals']['niosh_twa_dba'] <= level + 5)
+                self.assertEqual(report['status'], 'warn' if minutes > 240 else 'pass')
+
+    def test_a_segment_without_time(self):
+        for minutes in (0, -0.0):
+            self.refused('segments[1].duration_min', day, MUSIC, {**TOOLS, 'duration_min': minutes})
+            self.refused('duration_min', hs.NoiseSegment, minutes, music_spl_dba=80)
+
+    def test_gain_is_validated(self):
+        for segment in (hs.make_segment(**MUSIC), hs.make_segment(**TOOLS)):
+            self.refuses_all('gain_db', segment.ear_dba, (*NOT_NUMBERS, None, 140.1, -140.1))
+            self.refuses_all('gain_db', segment.combined_dba, (*NOT_NUMBERS, None))
+
+    def test_rounding_never_raises_the_limiter(self):
+        for current in (-5.0000004, -0.1000004, -11.9999996):
+            for cut in (0, -1e-9):
+                plan = hs.plan_limiter(current, cut)
+                self.assertLessEqual(plan['recommended_dbfs'], current)
+                self.assertLessEqual(plan['wanted_dbfs'], current)
+
+    def test_the_cap_text_is_on_the_same_side(self):
+        report = audit(music_spl_dba=60, duration_min=240.0001)
+        self.assertEqual(check(report, 'play_cap'), 'warn')
+        self.assertIn('240.0001 min of playback is over', message(report, 'play_cap'))
+
+    def test_the_printed_dose_is_on_the_same_side(self):
+        out = run('--ambient-spl', '85', '--duration', '479.99')[1]
+        self.assertTrue(out.startswith('Hearing safety: WARN'))
+        self.assertNotIn('100.0 %', out)
+        self.assertNotIn('100.0 %', run('--ambient-spl', '90', '--duration', '479.99')[1].split('OSHA PEL dose')[1]
+                         .splitlines()[0])
+
+    def test_no_label_is_the_default(self):
+        self.assertEqual(hs.make_segment(duration_min=5, music_spl_dba=80, label=None).label, 'session')
+
+    def test_no_playback_if_the_tools_are_too_much(self):
+        for minutes in (180, 300):
+            report = day({**TOOLS, 'duration_min': 61}, {**MUSIC, 'duration_min': minutes})
+            with self.subTest(minutes=minutes):
+                self.assertEqual(report['playback']['recommended_duration_min'], 0)
+                self.assertIn('Leave the music off until then, and never play for more than 240 min.', advice(report))
+                for part in ('Stop playback', 'Turn the volume', 'instead', 'Keep the volume'):
+                    self.assertNotIn(part, advice(report))
+
+    def test_noise_above_100_dba_is_named_as_the_reason(self):
+        report = audit(music_spl_dba=120, ambient_spl_dba=104, duration_min=1)
+        self.assertLess(report['playback']['dose_without_music_pct'], 50)
+        self.assertGreater(report['totals']['niosh_dose_pct'], 100)
+        self.assertNotIn('below 100 %', advice(report))
+        self.assertIn('No volume cut brings the level at the ear down to 100 dBA', advice(report))
+
+    def test_dual_protection_is_not_told_to_use_dual_protection(self):
+        for kind, told in (('dual', False), ('earmuff', True)):
+            text = advice(audit(ambient_spl_dba=115, duration_min=5, nrr=25, hpd_type=kind))
+            self.assertIn('protection still leaves', text)
+            self.assertEqual('wear earplugs under earmuffs' in text, told)
+
+    def test_low_ratings(self):
+        for nrr, osha, muff, formable, premolded in ((0, 0, 0, 0, 0), (5, 0, 3.75, 2.5, 1.5), (7, 0, 5.25, 3.5, 2.1)):
+            self.assertEqual(hs.derate_nrr(nrr), osha)
+            for kind, expected in (('earmuff', muff), ('formable_earplug', formable), ('premolded_earplug', premolded)):
+                self.close(hs.derate_nrr(nrr, 'niosh', kind), expected)
+            for plug in (0, 5, 7):
+                self.assertEqual(hs.derate_nrr(nrr, 'osha', 'dual', plug), 0)
+        self.close(hs.derate_nrr(5, 'niosh', 'dual', 7), 8.75)
+
+    def test_values_of_the_command_line_as_json_errors(self):
+        for argv in (('--segment', 'music=abc,duration=5'), ('--segment', 'music=80,duration=0'),
+                     ('--segment', 'music=80,duration=5', '--peak', '120'), ('--music-spl', 'nan', '--duration', '5')):
+            with self.subTest(argv=argv):
+                code, out, err = run(*argv, '--json')
+                self.assertEqual((code, err), (2, f"error: {json.loads(out)['message']}\n"))
+        code, out, err = run('--music-spl', 'abc', '--json')        # refused by argparse, before any JSON
+        self.assertEqual((code, out, err.count('\n')), (2, '', 1))
+
+
 class InputTests(Case):
     def test_music_level(self):
         self.refuses_all('music_spl_dba', lambda value: audit(music_spl_dba=value, duration_min=1),

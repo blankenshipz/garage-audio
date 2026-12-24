@@ -11,7 +11,8 @@ parameter. Bools, NaN, infinities and texts are no numbers.
 
 Dose, with the level L in dBA at the ear and T in hours. Dose = 100 * T / T_max, and the segments add up:
 
-* NIOSH REL: T_max = 8 / 2^((L - 85) / 3). TWA-8h = 85 + 3 log2(dose / 100), or 0 for no dose.
+* NIOSH REL: T_max = 8 / 2^((L - 85) / 3). TWA-8h = 85 + 3 log2(dose / 100), and never below
+  0 dBA, which is also the value for no dose.
 * OSHA PEL (29 CFR 1910.95): T_max = 8 / 2^((L - 90) / 5) from 90 dBA; below 90 dBA nothing counts.
 * OSHA action level: T_max = 8 / 2^((L - 85) / 5) from 80 dBA; below 80 dBA nothing counts.
 * WHO recreational listening: 80 dBA for 40 hours a week, 3 dB exchange rate. It is only reported, never judged.
@@ -68,7 +69,7 @@ LIMITS = {
     'music_spl_dba': (0.0, 140.0, 'dBA'), 'ambient_spl_dba': (0.0, 140.0, 'dBA'), 'peak_spl_db': (0.0, 194.0, 'dB'),
     'level_dba': (-300.0, 300.0, 'dBA'), 'duration_min': (0.01, 1440.0, 'min'), 'hours': (0.0, 168.0, 'h'),
     'dose_pct': (0.0, 1e100, '%'), 'nrr': (0.0, 40.0, 'dB'), 'nrr_earplug': (0.0, 40.0, 'dB'),
-    'limiter_dbfs': (-12.0, -0.1, 'dBFS'), 'cut_db': (-300.0, 0.0, 'dB')}
+    'limiter_dbfs': (-12.0, -0.1, 'dBFS'), 'cut_db': (-300.0, 0.0, 'dB'), 'gain_db': (-140.0, 140.0, 'dB')}
 MAX_SEGMENTS, MAX_DAY_MIN, MAX_LABEL = 100, 1440.0, 80
 
 SHIFT_HOURS = 8.0
@@ -179,6 +180,11 @@ def _shown(value, limit):
     return text
 
 
+def _shown_dose(dose):
+    """A NIOSH dose on the right side of the limit next to it."""
+    return _shown(dose, DOSE_WARN_PCT if dose < 75 else DOSE_FAIL_PCT)
+
+
 # ---- dose ----------------------------------------------------------------------------------------
 def _allowed(level, criterion, exchange, hours=SHIFT_HOURS):
     return hours / 2.0 ** ((level - criterion) / exchange)
@@ -227,22 +233,22 @@ def who_weekly_pct(level_dba, hours):
 
 
 def _twa(dose_pct, criterion, exchange):
-    dose = _number(dose_pct, 'dose_pct')
-    return criterion + exchange * math.log2(dose / 100.0) if dose > 0 else 0.0
+    share = _number(dose_pct, 'dose_pct') / 100.0       # 0 for the smallest floats too
+    return max(0.0, criterion + exchange * math.log2(share)) if share > 0 else 0.0
 
 
 def niosh_twa_dba(dose_pct):
-    """The steady level over 8 hours with this NIOSH dose, 85 + 3 log2(dose / 100), or 0 for no dose."""
+    """The steady level over 8 hours with this NIOSH dose, 85 + 3 log2(dose / 100), at least 0."""
     return _twa(dose_pct, NIOSH_LEVEL_DBA, NIOSH_EXCHANGE_DB)
 
 
 def osha_pel_twa_dba(dose_pct):
-    """The steady level over 8 hours with this OSHA PEL dose, 90 + 5 log2(dose / 100), or 0 for no dose."""
+    """The steady level over 8 hours with this OSHA PEL dose, 90 + 5 log2(dose / 100), at least 0."""
     return _twa(dose_pct, OSHA_PEL_LEVEL_DBA, OSHA_EXCHANGE_DB)
 
 
 def osha_al_twa_dba(dose_pct):
-    """The steady level over 8 hours with this action level dose, 85 + 5 log2(dose / 100), or 0 for no dose."""
+    """The steady level over 8 hours with this action level dose, 85 + 5 log2(dose / 100), at least 0."""
     return _twa(dose_pct, OSHA_AL_LEVEL_DBA, OSHA_EXCHANGE_DB)
 
 
@@ -349,7 +355,8 @@ class NoiseSegment:
         return AMBIENT_PRESETS[self.ambient_preset]['peak_spl_db']
 
     def combined_dba(self, gain_db=0.0, music=True):
-        """The level of music and ambient noise without protection, or None for silence."""
+        """The level without protection if the music is changed by gain_db, or None for silence."""
+        gain_db = _number(gain_db, 'gain_db')
         levels = [] if self.ambient_dba is None else [self.ambient_dba]
         if music and self.music_spl_dba is not None:
             levels.append(self.music_spl_dba + gain_db)
@@ -386,6 +393,7 @@ SEGMENT_FIELDS = ('label', 'duration_min', 'music_spl_dba', 'ambient_spl_dba', '
 def make_segment(*, duration_min=None, label='session', music_spl_dba=None, ambient_spl_dba=None, ambient_preset=None,
                  peak_spl_db=None, nrr=None, hpd_type=None, derating=None, nrr_earplug=None):
     """A NoiseSegment from flat values, as the command line and JSON have them. None is a value that is not given."""
+    label = 'session' if label is None else label
     protection = None
     if nrr is not None:
         protection = HearingProtection(nrr, hpd_type, DEFAULT_DERATING if derating is None else derating, nrr_earplug)
@@ -435,7 +443,7 @@ def clamp_limiter(limiter_dbfs):
 def plan_limiter(limiter_dbfs, cut_db):
     """The ceiling that follows a cut. ``remaining_cut_db`` is the part that does not fit above -12.0 dBFS."""
     current = _number(limiter_dbfs, 'limiter_dbfs')
-    wanted = _tidy(current + assert_cut_only(cut_db))
+    wanted = min(current, _tidy(current + assert_cut_only(cut_db)))     # rounding must not raise it
     ceiling = clamp_limiter(wanted)
     return {'current_dbfs': current, 'wanted_dbfs': wanted, 'recommended_dbfs': ceiling,
             'sufficient': wanted >= LIMITER_MIN_DBFS, 'remaining_cut_db': _tidy(min(0.0, wanted - ceiling))}
@@ -580,9 +588,8 @@ def _judge(findings, totals, day):
     """Judged as reported, so that a rounding error does not decide."""
     dose, pel, action = (totals[name] for name in ('niosh_dose_pct', 'osha_pel_dose_pct', 'osha_al_dose_pct'))
     level = 'fail' if dose >= DOSE_FAIL_PCT else 'warn' if dose >= DOSE_WARN_PCT else 'pass'
-    text = _shown(dose, DOSE_WARN_PCT if dose < 75 else DOSE_FAIL_PCT)
-    findings.judge('niosh_dose', level, f"The NIOSH dose of the day is {text} %, or {totals['niosh_twa_dba']:.1f} dBA "
-                   'over 8 hours.')
+    findings.judge('niosh_dose', level, f"The NIOSH dose of the day is {_shown_dose(dose)} %, or "
+                   f"{totals['niosh_twa_dba']:.1f} dBA over 8 hours.")
     findings.judge('osha_pel', 'fail' if pel >= DOSE_FAIL_PCT else 'pass',
                    f'The OSHA permissible exposure is used to {_shown(pel, DOSE_FAIL_PCT)} %.')
     findings.judge('osha_action_level', 'warn' if action >= DOSE_FAIL_PCT else 'pass',
@@ -604,7 +611,7 @@ def _judge(findings, totals, day):
                        f"{PEAK_FAIL_DB:g} dB.{' The peaks of the music were not given.' if unknown else ''}")
     if day.playing:
         over = day.play_min > MAX_PLAYBACK_DURATION_MIN
-        findings.judge('play_cap', 'warn' if over else 'pass', f'{day.play_min:g} min of playback is '
+        findings.judge('play_cap', 'warn' if over else 'pass', f'{day.play_min:.10g} min of playback is '
                        f"{'over' if over else 'inside'} the 4-hour play cap of Garage Audio "
                        f'({MAX_PLAYBACK_DURATION_MIN:g} min).')
 
@@ -622,11 +629,11 @@ def _noise_advice(segments, quiet_dose):
     if bare:
         advice.append(f'Wear hearing protection during: {_names(bare)}.')
     if covered:
+        all_dual = all(item.protection.hpd_type == 'dual' for item in covered)
         advice.append(f'The protection still leaves more than {LEVEL_WARN_DBA:g} dBA during: {_names(covered)}. Check '
-                      'the fit, wear earplugs under earmuffs, or keep further away.')
+                      f"the fit{'' if all_dual else ', wear earplugs under earmuffs'}, or keep further away.")
     if quiet_dose >= DOSE_WARN_PCT:
-        limit = DOSE_WARN_PCT if quiet_dose < DOSE_FAIL_PCT else DOSE_FAIL_PCT
-        advice.append(f'The noise without any music already makes {_shown(quiet_dose, limit)} % of the daily NIOSH '
+        advice.append(f'The noise without any music already makes {_shown_dose(quiet_dose)} % of the daily NIOSH '
                       'dose. Shorten it, quieten its source or wear hearing protection; do not drown it out with music.')
     return advice
 
@@ -634,12 +641,20 @@ def _noise_advice(segments, quiet_dose):
 def _music_advice(status, dose, day, playback):
     """What to do about the music: only ever less of it."""
     advice, over = [], playback['play_cap_exceeded']
-    if over:
+    full, half = playback['dose_100'], playback['dose_50']
+    if over and full['achievable']:
         advice.append(f'Stop playback after {MAX_PLAYBACK_DURATION_MIN:g} min; that is the 4-hour play cap of Garage '
                       'Audio.')
-    full, half = playback['dose_100'], playback['dose_50']
     plan = full if full['cut_db'] != 0 else half
-    if not plan['achievable']:
+    if not full['achievable']:
+        if playback['dose_without_music_pct'] >= DOSE_FAIL_PCT:
+            reason = f'No volume cut brings the day below {DOSE_FAIL_PCT:g} %.'
+        else:
+            reason = (f'No volume cut brings the level at the ear down to {LEVEL_FAIL_DBA:g} dBA: the noise alone is '
+                      'above that while the music plays.')
+        advice.append(f'{reason} Less noise has to come first. Leave the music off until then, and never play for more '
+                      f'than {MAX_PLAYBACK_DURATION_MIN:g} min.')
+    elif not plan['achievable']:
         if dose >= plan['target_dose_pct']:
             advice.append(f"No volume cut brings the day below {plan['target_dose_pct']:g} %. Less noise has to come "
                           'first.')
@@ -696,11 +711,14 @@ def audit_hearing_safety(*, segments=None, limiter_dbfs=DEFAULT_LIMITER_DBFS, **
     quiet_dose = _tidy(day.outcome(0.0, 0.0)[0])
     playback = None
     if day.playing:
-        playback = {'duration_min': day.play_min, 'recommended_duration_min': day.cap_min,
+        full, half = day.limit(DOSE_FAIL_PCT, limiter), day.limit(DOSE_WARN_PCT, limiter)
+        # The time after the cut of dose_100. Without a cut that is enough, music has no place in this day.
+        playback = {'duration_min': day.play_min,
+                    'recommended_duration_min': day.cap_min if full['achievable'] else 0.0,
                     'play_cap_min': MAX_PLAYBACK_DURATION_MIN,
                     'play_cap_exceeded': day.play_min > MAX_PLAYBACK_DURATION_MIN,
                     'loudest_music_spl_dba': day.loudest, 'dose_without_music_pct': quiet_dose,
-                    'dose_100': day.limit(DOSE_FAIL_PCT, limiter), 'dose_50': day.limit(DOSE_WARN_PCT, limiter)}
+                    'dose_100': full, 'dose_50': half}
 
     advice = []
     if (totals['max_peak_spl_db'] or 0.0) >= PEAK_WARN_DB:
@@ -756,7 +774,7 @@ def _presets_text():
 
 
 def _playback_lines(playback):
-    lines = [f"  Playback           {playback['duration_min']:g} min, at most {playback['play_cap_min']:g} min"]
+    lines = [f"  Playback           {playback['duration_min']:.10g} min, at most {playback['play_cap_min']:g} min"]
     for name in ('dose_100', 'dose_50'):
         part = playback[name]
         text = 'not possible, the noise alone is too much'
@@ -771,12 +789,14 @@ def _report_text(report):
     totals, who = report['totals'], report['who']
     lines = [f"Hearing safety: {report['status'].upper()}", 'Segments:']
     for item in report['segments']:
-        lines.append(f"  {item['label']}: {item['duration_min']:g} min, {item['combined_spl_dba']:.1f} dBA, "
-                     f"{item['effective_spl_dba']:.1f} dBA at the ear, NIOSH dose {item['niosh_dose_pct']:.1f} %")
+        lines.append(f"  {item['label']}: {item['duration_min']:.10g} min, {item['combined_spl_dba']:.1f} dBA, "
+                     f"{item['effective_spl_dba']:.1f} dBA at the ear, NIOSH dose "
+                     f"{_shown_dose(item['niosh_dose_pct'])} %")
     lines += ['Day:',
-              f"  NIOSH dose         {totals['niosh_dose_pct']:.1f} %, TWA-8h {totals['niosh_twa_dba']:.1f} dBA",
-              f"  OSHA PEL dose      {totals['osha_pel_dose_pct']:.1f} %",
-              f"  OSHA action level  {totals['osha_al_dose_pct']:.1f} %",
+              f"  NIOSH dose         {_shown_dose(totals['niosh_dose_pct'])} %, TWA-8h "
+              f"{totals['niosh_twa_dba']:.1f} dBA",
+              f"  OSHA PEL dose      {_shown(totals['osha_pel_dose_pct'], DOSE_FAIL_PCT)} %",
+              f"  OSHA action level  {_shown(totals['osha_al_dose_pct'], DOSE_FAIL_PCT)} %",
               f"  WHO week           {who['weekly_pct']:.1f} % per day like this, {who['sessions_per_week']:.1f} of them "
               'fit into a week\'s allowance']
     if report['playback'] is not None:
