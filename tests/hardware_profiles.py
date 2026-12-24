@@ -14,13 +14,13 @@ ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = {
     'behringer-umc1820': ('verified', '1397', '0514', 'UMC1820', None,
                           12, 'S24_3LE', (3, 4), (3, 4, 5), False),
-    'focusrite-scarlett-2i2': ('community', '1235', None, None, '^Scarlett.*',
+    'focusrite-scarlett-2i2': ('community', '1235', None, None, '^(Scarlett_?|S)?2i2(_|$)',
                                2, 'S32_LE', (1, 2), None, True),
     'generic-usb-multichannel': ('generic', None, None, None, None,
                                  8, 'S32_LE', (1, 2), (1, 2, 3), True),
     'generic-usb-stereo': ('generic', None, None, None, None,
                            2, 'S32_LE', (1, 2), None, True),
-    'minidsp-flex': ('community', '2752', None, None, '^(Flex|miniDSP).*',
+    'minidsp-flex': ('community', '2752', None, None, '^(miniDSP_?)?Flex(_|$)',
                      4, 'S32_LE', (1, 2), (1, 2, 3), True),
     'motu-ultralite-mk5': ('community', '07fd', '000b', 'UltraLitemk5', None,
                            10, 'S24_3LE', (1, 2), (1, 2, 3), True),
@@ -125,7 +125,90 @@ class MatchTests(TemporaryDirectoryCase):
     def test_vendor_and_card_pattern(self):
         self.assertMatch('focusrite-scarlett-2i2', vendor='1235', product='8210', alsa_card='Scarlett')
         self.assertMatch('minidsp-flex', vendor='2752', alsa_card='Flex')
-        self.assertMatch('minidsp-flex', vendor='2752', alsa_card='miniDSP')
+        self.assertMatch('generic-usb-stereo', vendor='2752', alsa_card='miniDSP')
+
+    def assertGeneric(self, **arguments):
+        for channels, expected in ((None, 'generic-usb-stereo'), (2, 'generic-usb-stereo'),
+                                   (4, 'generic-usb-multichannel'), (20, 'generic-usb-multichannel')):
+            with self.subTest(channels=channels, **arguments):
+                self.assertMatch(expected, channels=channels, **arguments)
+
+    def test_builtin_product_lists(self):
+        listed = {p.id: p.match.products for p in hp.list_profiles() if p.match.products}
+        self.assertEqual(listed, {'focusrite-scarlett-2i2': ('8006', '8016', '8202', '8210', '8219')})
+
+    def test_every_scarlett_2i2_generation(self):
+        for product in ('8006', '8016', '8202', '8210', '8219'):
+            for card in ('Scarlett', 'USB', 'Gen', None):
+                with self.subTest(product=product, card=card):
+                    self.assertMatch('focusrite-scarlett-2i2', vendor='1235', product=product,
+                                     alsa_card=card, channels=2)
+
+    def test_scarlett_2i2_card_names_without_a_product_id(self):
+        for card in ('Scarlett2i2', 'Scarlett_2i2', 'Scarlett2i2_1', 'Scarlett_2i2_USB', 'S2i2', '2i2'):
+            for vendor in ('1235', None):
+                with self.subTest(card=card, vendor=vendor):
+                    self.assertMatch('focusrite-scarlett-2i2', vendor=vendor, alsa_card=card)
+
+    def test_other_focusrite_devices_are_not_a_2i2(self):
+        # 1st to 4th generation Scarletts, then Clarett (8206, 820c) and Vocaster (8216, 8217).
+        for product in ('8000', '8002', '800a', '800c', '8012', '8014', '8201', '8203', '8204', '8211',
+                        '8212', '8213', '8214', '8215', '8218', '821a', '8206', '820c', '8216', '8217'):
+            for card in ('Scarlett', 'Scarlett4i4', 'Scarlett18i20', 'USB', 'Gen', 'Scarlett2i2'):
+                self.assertGeneric(vendor='1235', product=product, alsa_card=card)
+
+    def test_ambiguous_scarlett_names_are_not_a_2i2(self):
+        for card in ('Scarlett', 'Scarlett_1', 'Scarlett2i4', 'S2i4', 'Scarlett4i4', 'Scarlett18i20',
+                     'Scarlett12i2', 'Scarlett2i20', 'ScarlettSolo', 'USB', 'Gen'):
+            for vendor in ('1235', None):
+                self.assertGeneric(vendor=vendor, alsa_card=card)
+        for model in ('4i4_4th_Gen', '4i4_USB', '18i20_USB', '2i4_USB', 'Solo_USB'):
+            self.assertGeneric(pipewire_node=f'alsa_output.usb-Focusrite_Scarlett_{model}-00.pro-output-0')
+        # A contradicting product id also rules out a node name that fits.
+        self.assertGeneric(vendor='1235', product='8212',
+                           pipewire_node='alsa_output.usb-Focusrite_Scarlett_2i2_USB-00.analog-stereo')
+
+    def test_minidsp_flex(self):
+        for facts in ({'product': '0044', 'alsa_card': 'Flex'}, {'alsa_card': 'Flex'},
+                      {'alsa_card': 'Flex_1'}, {'alsa_card': 'miniDSPFlex'}):
+            with self.subTest(facts):
+                self.assertMatch('minidsp-flex', vendor='2752', **facts)
+
+    def test_other_minidsp_devices_are_not_a_flex(self):
+        for product, cards in (('0007', ('U36dB', 'U18dB')), ('002b', ('UMIK2', 'UMIK-2')),
+                               ('0011', ('m2x4HD', 'miniDSP2x4HD')), ('0016', ('USBStreamer',)),
+                               ('0029', ('DSP',))):
+            for card in (*cards, 'miniDSP'):
+                self.assertGeneric(vendor='2752', product=product, alsa_card=card)
+        for card in ('miniDSP', 'miniDSP_1', 'miniDSP2x4HD', 'm2x4HD', 'U36dB', 'FlexHT', 'Flex8'):
+            self.assertGeneric(vendor='2752', alsa_card=card)
+
+    def test_other_behringer_and_motu_devices(self):
+        # Synthetic product ids: only a difference from the profile matters.
+        for card in ('UMC204HD', 'UMC404HD', 'U192k'):
+            self.assertGeneric(vendor='1397', product='0001', alsa_card=card)
+            self.assertGeneric(vendor='1397', alsa_card=card)
+        for card in ('M2', 'M4', 'UltraLitemk5'):
+            self.assertGeneric(vendor='07fd', product='0001', alsa_card=card)
+
+    def test_product_list_semantics(self):
+        self.write(sample(id='listed', match={'vendor': 'abcd', 'products': ['1234', 'abce'],
+                                              'alsa_card': 'CardX', 'pipewire_node_pattern': 'usb-Thing'}))
+        node = 'alsa_output.usb-Thing-00'
+        for facts, rank in (({'vendor': 'abcd', 'product': 'abce'}, 4),
+                            ({'vendor': 'abcd', 'product': '9999', 'alsa_card': 'CardX',
+                              'pipewire_node': node}, 0),
+                            ({'product': '1234'}, 0), ({'vendor': 'abcd'}, 0),
+                            ({'vendor': 'abcd', 'alsa_card': 'CardX'}, 3),
+                            ({'alsa_card': 'CardX'}, 2), ({'pipewire_node': node}, 1)):
+            with self.subTest(facts):
+                match = hp.load_profile('listed', self.directory).match
+                self.assertEqual(match.rank(**facts), rank)
+        self.assertMatch('listed', vendor='ABCD', product='ABCE', extra_dirs=self.directory)
+
+    def test_reported_channels_do_not_veto_an_exact_usb_id(self):
+        # Profiles hold defaults, not limits: a device may report a wider mode than its profile.
+        self.assertMatch('motu-ultralite-mk5', vendor='07fd', product='000b', channels=22)
 
     def test_card_name_alone(self):
         self.assertMatch('behringer-umc1820', alsa_card='UMC1820')
@@ -244,6 +327,16 @@ class ValidationTests(unittest.TestCase):
             'unknown keys surprise': [{'surprise': 1}],
             'match.vendor': [{'match': {'vendor': '1397X'}}, {'match': {'vendor': 'ABCD'}}],
             'match.product': [{'match': {'product': '0514'}}],
+            'match.products: non-empty list': [
+                {'match': {'vendor': 'abcd', 'products': value}} for value in ([], '1234', 1234, {'1234': 1})],
+            'match.products: non-empty string': [
+                {'match': {'vendor': 'abcd', 'products': value}} for value in ([1234], [None], ['1234', ''])],
+            'match.products: malformed': [
+                {'match': {'vendor': 'abcd', 'products': [value]}} for value in ('ABCD', '123', '12345', 'wxyz')],
+            'match.products: duplicate': [{'match': {'vendor': 'abcd', 'products': ['1234', '1234']}}],
+            'match.products: requires match.vendor': [{'match': {'products': ['1234']}}],
+            'match.products: excludes match.product': [
+                {'match': {'vendor': 'abcd', 'product': '1234', 'products': ['1234']}}],
             'match.alsa_card': [{'match': {'alsa_card': 'a,DEV=1'}}],
             'match.alsa_card_pattern': [{'match': {'alsa_card_pattern': '('}}],
             'match.pcm': [{'match': {'pcm': -1}}],

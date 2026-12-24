@@ -3,10 +3,14 @@
   "id": "minidsp-flex",
   "name": "miniDSP Flex",
   "status": "community",
-  "match": {"vendor": "2752", "alsa_card_pattern": "^(Flex|miniDSP).*", "pcm": 0},
+  "match": {
+    "vendor": "2752",
+    "alsa_card_pattern": "^(miniDSP_?)?Flex(_|$)",
+    "pcm": 0
+  },
   "playback": {"channels": 4, "format": "S32_LE", "rate": 48000},
   "outputs": [1, 2],
   "sub_outputs": [1, 2, 3],
   "capture_optional": true,
-  "notes": "Not tested by the maintainers. The Flex applies its own DSP and output routing after USB; confirm which USB channels it uses."
+  "notes": "Not tested by the maintainers. Matches a card name Flex or miniDSPFlex; other miniDSP devices, such as a UMIK-1 or a 2x4 HD, do not match. The Flex applies its own DSP and output routing after USB; confirm which USB channels it uses."
 }

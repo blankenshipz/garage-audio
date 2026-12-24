@@ -17,10 +17,10 @@ profile, then run `python3 scripts/gen-hardware-compat.py --write`.
 | Name | Profile id | Status | USB id | Channels | Format | Rate (Hz) | Default outputs | With subwoofer | Layouts the channel count allows | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Behringer UMC1820 | `behringer-umc1820` | verified | `1397:0514` | 12 | `S24_3LE` | 48000 | 3, 4 | 3, 4, 5 | 2.0, 2.1, 2.2, bi-amp | Reference interface. Main speakers on OUT3/4, optional powered subwoofer on OUT5. |
-| Focusrite Scarlett 2i2 | `focusrite-scarlett-2i2` | community | `1235:*` | 2 | `S32_LE` | 48000 | 1, 2 | none | 2.0 | Not tested by the maintainers. The USB product id varies by generation, so it is not pinned. |
+| Focusrite Scarlett 2i2 | `focusrite-scarlett-2i2` | community | `1235:*` | 2 | `S32_LE` | 48000 | 1, 2 | none | 2.0 | Not tested by the maintainers. Matches the USB product ids of the 2i2 generations, or a card name that contains 2i2. A card named only Scarlett, without a product id, gets a generic profile. |
 | Generic multichannel USB DAC | `generic-usb-multichannel` | generic | any | 8 (or 4, 6) | `S32_LE` | 48000 | 1, 2 | 1, 2, 3 | 2.0, 2.1, 2.2, bi-amp | Fallback for USB DACs with 4, 6 or 8 channels. Confirm the channel count, format and output wiring against the device. |
 | Generic stereo USB DAC | `generic-usb-stereo` | generic | any | 2 | `S32_LE` | 48000 | 1, 2 | none | 2.0 | Fallback for ordinary two-channel USB DACs (Schiit, Topping, JDS Labs, SMSL, Apple USB-C). Confirm the format against the device's USB descriptor. |
-| miniDSP Flex | `minidsp-flex` | community | `2752:*` | 4 | `S32_LE` | 48000 | 1, 2 | 1, 2, 3 | 2.0, 2.1, 2.2, bi-amp | Not tested by the maintainers. The Flex applies its own DSP and output routing after USB; confirm which USB channels it uses. |
+| miniDSP Flex | `minidsp-flex` | community | `2752:*` | 4 | `S32_LE` | 48000 | 1, 2 | 1, 2, 3 | 2.0, 2.1, 2.2, bi-amp | Not tested by the maintainers. Matches a card name Flex or miniDSPFlex; other miniDSP devices, such as a UMIK-1 or a 2x4 HD, do not match. The Flex applies its own DSP and output routing after USB; confirm which USB channels it uses. |
 | MOTU UltraLite-mk5 | `motu-ultralite-mk5` | community | `07fd:000b` | 10 | `S24_3LE` | 48000 | 1, 2 | 1, 2, 3 | 2.0, 2.1, 2.2, bi-amp | Not tested by the maintainers. Confirm the channel count, format and output wiring before use. |
 <!-- END GENERATED: profiles -->
 
