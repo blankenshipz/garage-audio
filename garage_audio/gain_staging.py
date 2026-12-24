@@ -47,7 +47,7 @@ HISS_LEVELS, HISS_WORST = ((10.0, 'inaudible'), (20.0, 'low'), (30.0, 'moderate'
 DAC_CHANNELS, MIN_ZONES = (2, 18), 2
 INPUTS = ('left', 'right')
 MONO_SUM_DB = -6.0206                       # -20 * log10(2), rounded down: two full-scale inputs stay below 0 dBFS
-MONO_SUM_LIMIT_DB, SUM_TOLERANCE_DB = -6.0, 0.03
+MONO_SUM_LIMIT_DB, SUM_TOLERANCE = -6.0, 1e-9  # the tolerance is for the last digit of a float
 TWEETER_HPF_HZ = (800.0, 20000.0)
 # Roles in the order of the default channels. The tweeters are not on the first two channels, because a player without
 # a configuration sends the full range there.
@@ -144,7 +144,7 @@ def vrms_to_dbu(vrms):
 
 def dbu_to_vrms(dbu):
     """dBu as volts RMS."""
-    return DBU_REFERENCE_VRMS * _ratio(_number(dbu, 'dbu', (-1000.0, 1000.0), ' dBu'))
+    return DBU_REFERENCE_VRMS * _ratio(_number(dbu, 'dbu', DBU_RANGE, ' dBu'))
 
 
 # ---- gain staging --------------------------------------------------------------------------------
@@ -378,6 +378,7 @@ def _listed(channels):
 
 # ---- audit ---------------------------------------------------------------------------------------
 MAX_DEPTH, MAX_NODES, MAX_FINDINGS = 32, 100_000, 100
+MAX_PATH, SAFE_KEY = 160, re.compile(r'[A-Za-z0-9_]{1,40}')  # what a message may repeat of a plan
 STATED_TOLERANCE = 1e-6                     # relative; the voltages in a report are rounded
 CHECKS = ('structure', 'finite_numbers', 'not_applied', 'zero_gain', 'limiter_ceiling', 'amp_clipping',
           'channel_assignment', 'mono_sum', 'tweeter_protection')
@@ -390,6 +391,9 @@ ANALYSIS_PARTS = ('inputs', 'dac_output', 'amp_interface')
 ANALYSIS_KEYS = (*ANALYSIS_PARTS, 'digital_trim_db', 'limiter_ceiling_db', 'analog_pad_db', 'post_trim_vrms',
                  'clips_amp_before_0dbfs')
 MATRIX_KEYS = ('channels', 'camilladsp_preview', 'topology', 'dac_channels', 'tweeter_protection')
+KNOWN_ROLES = frozenset(role for roles in TOPOLOGY_ROLES.values() if roles for role in roles)
+ZONE_ROLE = re.compile(r'zone[1-9]_(left|right)')
+DBU_RANGE = (-1000.0, 1000.0)              # what dbu_to_vrms converts
 
 
 def _is_cut(value):
@@ -397,7 +401,16 @@ def _is_cut(value):
 
 
 def _is_tweeter_hpf(value):
-    return _is_number(value) and value >= TWEETER_HPF_HZ[0]
+    return _within(value, TWEETER_HPF_HZ)
+
+
+def _at(where, key):
+    """The place of ``key`` for a message. The plan may come from a stranger: a key that is not a plain name is not
+    repeated, and a long path is cut."""
+    at = f'{where}.{key}' if where else key
+    if not isinstance(key, str) or not SAFE_KEY.fullmatch(key):
+        at = f'{where}.<key>' if where else '<key>'
+    return at if len(at) <= MAX_PATH else f'{at[:MAX_PATH - 3]}...'
 
 
 class _Audit:
@@ -407,7 +420,8 @@ class _Audit:
 
     def fail(self, check, message):
         self.failed.add(check)
-        self.violations.append(message)
+        if len(self.violations) < MAX_FINDINGS and message not in self.violations:
+            self.violations.append(message)
 
     def cut(self, value, at):
         if not _is_cut(value):
@@ -420,19 +434,20 @@ class _Audit:
             raise ValueError('too deep or too large')
         if isinstance(value, dict):
             for key, item in value.items():
-                at = f'{where}.{str(key)[:40]}' if where else str(key)[:40]
+                at = _at(where, key)
                 if key in CUT_KEYS:
                     self.cut(item, at)
                 elif key in TRIM_DICTS and item is not None:
                     for role, trim in item.items() if isinstance(item, dict) else [('', None)]:
-                        self.cut(trim, f'{at}.{str(role)[:40]}')
+                        self.cut(trim, _at(at, role))
                 elif key == 'scale' and item not in (None, 'dB'):
                     self.fail('zero_gain', f'{at}: must be dB; a linear gain cannot be compared with 0 dB')
                 elif key == 'applied' and item is not False:
                     self.fail('not_applied', f'{at}: must be false; a plan is only a preview')
                 elif key == 'tweeter_hpf_hz' and item is not None and not _is_tweeter_hpf(item):
                     self.applicable.add('tweeter_protection')
-                    self.fail('tweeter_protection', f'{at}: must be a number of at least {TWEETER_HPF_HZ[0]:g} Hz')
+                    self.fail('tweeter_protection', '{}: must be a number from {:g} to {:g} Hz'.format(
+                        at, *TWEETER_HPF_HZ))
                 self.sweep(item, at, depth + 1)
         elif isinstance(value, (list, tuple)):
             for index, item in enumerate(value):
@@ -475,10 +490,16 @@ class _Audit:
             self.fail('amp_clipping', f'{at}clips_amp_before_0dbfs: must be false; use an analog pad or a digital trim')
         limits, levels = stated('amp_input_sensitivity_vrms'), stated('post_trim_vrms')
         peaks = stated('dac_max_vrms', 'peak_0dbfs_vrms')
+        peaks_dbu, levels_dbu = stated('dac_max_dbu', 'peak_0dbfs_dbu'), stated('post_trim_dbu')
         cuts = [stated(key) for key in ('digital_trim_db', 'analog_pad_db')]
         if not all(_is_number(volts) and volts > 0 for volts in limits + levels + peaks):
             self.fail('amp_clipping', f'{at}voltages: must be finite numbers above 0')
             return
+        if not all(_within(level, DBU_RANGE) for level in peaks_dbu + levels_dbu):
+            self.fail('amp_clipping', '{}levels in dBu: must be numbers from {:g} to {:g}'.format(at, *DBU_RANGE))
+            return
+        peaks += map(dbu_to_vrms, peaks_dbu)
+        levels += map(dbu_to_vrms, levels_dbu)
         if peaks and all(_is_cut(value) for values in cuts for value in values):
             levels.append(max(peaks) * _ratio(sum(max(values, default=0.0) for values in cuts)))
         if not limits or not levels:
@@ -506,7 +527,7 @@ class _Audit:
         else:
             self.not_applied(preview, f'{at}camilladsp_preview.')
             for name, mixer in preview['mixers'].items():
-                self.mixer(mixer, f'{at}camilladsp_preview.mixers.{str(name)[:40]}', count, used)
+                self.mixer(mixer, _at(f'{at}camilladsp_preview.mixers', name), count, used)
 
     def channels(self, section, at, count):
         """The DAC channels in use, or None if they cannot be told."""
@@ -515,7 +536,7 @@ class _Audit:
             self.fail('structure', f'{at}channels: must be a list of channels')
             self.fail('tweeter_protection', f'{at}channels: without them, the tweeters are not known')
             return None
-        used, roles, tweeters, good = set(), set(), set(), True
+        used, roles, tweeters, unknown, good = set(), set(), set(), False, True
         for index, entry in enumerate(channels):
             where = f'{at}channels[{index}]'
             if not isinstance(entry, dict):
@@ -536,22 +557,27 @@ class _Audit:
                 tweeters.add(channel if _is_index(channel, count) else None)
                 if entry.get('tweeter_protection_required') is not True or not _is_tweeter_hpf(entry.get('min_hpf_hz')):
                     self.fail('tweeter_protection', f'{where}: a tweeter must have tweeter_protection_required and a '
-                                                    f'min_hpf_hz of at least {TWEETER_HPF_HZ[0]:g}')
+                                                    'min_hpf_hz from {:g} to {:g}'.format(*TWEETER_HPF_HZ))
+            elif role not in KNOWN_ROLES and not ZONE_ROLE.fullmatch(role):
+                unknown = True
             if 'sources' in entry:
                 self.sources(entry['sources'], f'{where}.sources', len(INPUTS))
-        self.topology(section, at, roles)
+        self.topology(section, at, roles, unknown)
         self.protection(section, at, tweeters)
         return used if good else None
 
-    def topology(self, section, at, roles):
+    def topology(self, section, at, roles, unknown):
         topology = section.get('topology')
         if topology is None:
+            if unknown:  # it could be a horn or another name for a tweeter
+                self.fail('tweeter_protection', f'{at}channels: without a topology, every role must be one the planner '
+                                                'uses, or be marked with is_tweeter')
             return
         if not isinstance(topology, str) or topology not in TOPOLOGIES:
             self.fail('structure', f"{at}topology: must be one of {', '.join(TOPOLOGIES)}")
         elif TOPOLOGY_ROLES[topology] and roles != set(TOPOLOGY_ROLES[topology]):
             self.fail('structure', f"{at}channels: {topology} has the roles {', '.join(TOPOLOGY_ROLES[topology])}")
-        elif topology == 'multi_zone' and not all(re.fullmatch(r'zone[1-9]_(left|right)', role) for role in roles):
+        elif topology == 'multi_zone' and not all(map(ZONE_ROLE.fullmatch, roles)):
             self.fail('structure', f'{at}channels: multi_zone has the roles zone1_left, zone1_right and so on')
 
     def protection(self, section, at, tweeters):
@@ -560,9 +586,9 @@ class _Audit:
             listed = protection.get('tweeter_channels') if isinstance(protection, dict) else None
             if not isinstance(listed, (list, tuple)) or protection.get('required') is not True \
                     or not _is_tweeter_hpf(protection.get('min_hpf_hz')) \
-                    or any(channel not in listed for channel in tweeters):
+                    or not tweeters <= {channel for channel in listed if _is_index(channel, DAC_CHANNELS[1])}:
                 self.fail('tweeter_protection', f'{at}tweeter_protection: must be required for every tweeter channel, '
-                                                f'with a min_hpf_hz of at least {TWEETER_HPF_HZ[0]:g}')
+                                                'with a min_hpf_hz from {:g} to {:g}'.format(*TWEETER_HPF_HZ))
         if tweeters and section.get('tweeter_hpf_hz') is None:
             self.warnings.append(f'{at}tweeter_hpf_hz: is not stated. Set a high-pass of at least '
                                  f'{TWEETER_HPF_HZ[0]:g} Hz for the tweeters before anything is played.')
@@ -607,8 +633,9 @@ class _Audit:
             return
         if not all(_is_number(gain) and gain <= MONO_SUM_LIMIT_DB for gain in gains):
             self.fail('mono_sum', f'{at}: every gain of a sum must be at most {MONO_SUM_LIMIT_DB:g} dB')
-        elif math.fsum(map(_ratio, gains)) > _ratio(SUM_TOLERANCE_DB):
-            self.fail('mono_sum', f'{at}: together the sources can exceed 0 dBFS')
+        elif math.fsum(map(_ratio, gains)) > 1 + SUM_TOLERANCE:
+            self.fail('mono_sum', f'{at}: together the sources can exceed 0 dBFS; two equal ones need '
+                                  f'{MONO_SUM_DB:g} dB each')
 
     def plan(self, plan):
         self.sweep(plan)

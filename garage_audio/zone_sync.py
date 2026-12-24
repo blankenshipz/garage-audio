@@ -19,6 +19,7 @@ instead of ``chunksize``; if a zone has both, both must be valid and ``camillads
 import copy
 import json
 import math
+import re
 import statistics
 
 from .target_curves import TargetCurveError, read_json_file
@@ -446,11 +447,26 @@ def calibrate_zone_offsets(reference_zone, measurements, *, unit='ms', sample_ra
 
 # ---- audit ---------------------------------------------------------------------------------------
 MAX_DEPTH, MAX_NODES, MAX_FINDINGS = 32, 100_000, 100
+MAX_PATH, SAFE_KEY = 160, re.compile(r'[A-Za-z0-9_]{1,40}')  # what a message may repeat of a plan
 ANCHOR_TOLERANCE_MS, ARRIVAL_TOLERANCE_MS = 1e-6, 0.01
 CHECKS = ('structure', 'finite_numbers', 'not_applied', 'zone_ids', 'sample_rates', 'delay_bounds', 'anchoring',
           'zero_gain', 'preview')
 GAIN_KEYS = ('gain', 'gain_db', 'max_gain_db', 'trim_db', 'volume_db')
+# Settings somebody could copy into CamillaDSP or Snapcast. They may stand only in the previews of a zone, which are
+# compared with its delay.
+PREVIEWS = ('camilladsp_preview', 'snapcast_preview')
+BLOCK_KEYS = (*PREVIEWS, 'filters', 'mixers', 'pipeline', 'processors', 'parameters', 'delay', 'added_delay_ms',
+              'client_latency_change_ms')
 WRAPPERS = ('plan', 'calibration')          # as printed with --json
+
+
+def _at(where, key):
+    """The place of ``key`` for a message. The plan may come from a stranger: a key that is not a plain name is not
+    repeated, and a long path is cut."""
+    at = f'{where}.{key}' if where else key
+    if not isinstance(key, str) or not SAFE_KEY.fullmatch(key):
+        at = f'{where}.<key>' if where else '<key>'
+    return at if len(at) <= MAX_PATH else f'{at[:MAX_PATH - 3]}...'
 
 
 class _Audit:
@@ -459,24 +475,33 @@ class _Audit:
 
     def fail(self, check, message):
         self.failed.add(check)
-        self.errors.append(message)
+        if len(self.errors) < MAX_FINDINGS and message not in self.errors:
+            self.errors.append(message)
 
-    def sweep(self, value, where='', depth=0):
+    def warn(self, message):
+        if message and len(self.warnings) < MAX_FINDINGS and message not in self.warnings:
+            self.warnings.append(message)
+
+    def sweep(self, value, where='', path=()):
         """Check every gain, every ``applied`` and every number, wherever it is: somebody may copy it."""
         self.nodes += 1
-        if depth > MAX_DEPTH or self.nodes > MAX_NODES:
+        if len(path) > MAX_DEPTH or self.nodes > MAX_NODES:
             raise ValueError('too deep or too large')
         if isinstance(value, dict):
             for key, item in value.items():
-                at = f'{where}.{str(key)[:40]}' if where else str(key)[:40]
+                at, here = _at(where, key), (*path, key)
+                if key in BLOCK_KEYS and not (here[0] == 'zones' and len(here) > 2 and here[2] in PREVIEWS):
+                    self.fail('preview', f'{at}: only the previews of a zone may hold DSP or player settings')
                 if key in GAIN_KEYS and not (_is_number(item) and item <= 0):
                     self.fail('zero_gain', f'{at}: must be a finite number of at most 0 dB')
+                elif key == 'scale' and item not in (None, 'dB'):
+                    self.fail('zero_gain', f'{at}: must be dB; a linear gain cannot be compared with 0 dB')
                 elif key == 'applied' and item is not False:
                     self.fail('not_applied', f'{at}: must be false; a plan is only a preview')
-                self.sweep(item, at, depth + 1)
+                self.sweep(item, at, here)
         elif isinstance(value, (list, tuple)):
             for index, item in enumerate(value):
-                self.sweep(item, f'{where}[{index}]', depth + 1)
+                self.sweep(item, f'{where}[{index}]', (*path, index))
         elif type(value) in (int, float) and not _is_number(value):
             self.fail('finite_numbers', f'{where}: is not a finite number')
 
@@ -491,8 +516,9 @@ class _Audit:
                                       f'{MAX_DELAY_MS:g} ms')
         if not _within(rate, SAMPLE_RATE_HZ) or not _within(delay, (0.0, MAX_DELAY_MS)):
             return False
-        samples = zone.get('compensation_samples', round(delay * rate / 1000.0))
-        if type(samples) is not int or not _is_number(samples) or abs(samples - delay * rate / 1000.0) > 1:
+        exact, most = delay * rate / 1000.0, round(MAX_DELAY_MS * rate / 1000.0)
+        samples = zone.get('compensation_samples', round(exact))
+        if type(samples) is not int or not 0 <= samples <= most or abs(samples - exact) > 0.5:
             self.fail('delay_bounds', f'{at}.compensation_samples: does not match compensation_delay_ms')
             return False
         for name, expected in _previews(delay, samples).items():  # these settings are what somebody would copy
@@ -523,18 +549,21 @@ class _Audit:
         totals = [zone['total_latency_ms'] for zone in zones if _is_number(zone.get('total_latency_ms'))]
         latency = max(totals) if totals else plan.get('anchor_latency_ms')
         if _is_number(latency):
-            self.warnings.append(_latency_warning(latency, mode))
+            self.warn(_latency_warning(latency, mode))
         errors = {zone['zone_id']: zone.get('compensation_samples', zone['compensation_delay_ms'] *
                                             zone['sample_rate_hz'] / 1000.0) / zone['sample_rate_hz'] * 1000.0
                   - zone['compensation_delay_ms'] for zone in zones}
+        shown = {zone['zone_id']: zone['zone_id'] if SAFE_KEY.fullmatch(zone['zone_id']) else f'zones[{index}]'
+                 for index, zone in enumerate(zones)}
         bleeds = plan.get('bleed_assessments')
         for index, bleed in enumerate([] if bleeds is None else bleeds if isinstance(bleeds, (list, tuple)) else [0]):
             pair = (bleed.get('zone_a'), bleed.get('zone_b')) if isinstance(bleed, dict) else (None, None)
             if not all(isinstance(name, str) and name in errors for name in pair) or pair[0] == pair[1] \
                     or not _within(bleed.get('doorway_distance_m'), DISTANCE_M):
-                self.warnings.append(f'bleed_assessments[{index}]: could not be read, so this doorway was not checked.')
+                self.warn(f'bleed_assessments[{index}]: could not be read, so this doorway was not checked.')
                 continue
-            self.warnings.append(_bleed_warning(_assess_bleed(pair, bleed['doorway_distance_m'], errors, mode)))
+            found = _assess_bleed(pair, bleed['doorway_distance_m'], errors, mode)
+            self.warn(_bleed_warning({**found, 'zone_a': shown[pair[0]], 'zone_b': shown[pair[1]]}))
 
     def plan(self, plan):
         self.sweep(plan)
@@ -597,7 +626,7 @@ def audit_zone_sync_plan(plan):
         audit.errors.append(f'the plan could not be read completely ({type(error).__name__})')
     passed = not audit.errors
     return {'ok': passed, 'passed': passed, 'errors': list(dict.fromkeys(audit.errors))[:MAX_FINDINGS],
-            'warnings': list(dict.fromkeys(filter(None, audit.warnings)))[:MAX_FINDINGS],
+            'warnings': audit.warnings,
             'checks': {name: name not in audit.failed for name in CHECKS}, 'applied': False}
 
 
