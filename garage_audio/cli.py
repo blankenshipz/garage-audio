@@ -13,8 +13,9 @@ file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds some
 not redact, `status-page` cannot listen on its address, `tune` refuses a step, `bundle` refuses
 a bundle, a file or a state directory, `routing` refuses a rule, a value or a file, `target`
 cannot use a file or the state directory, `room-modes`, `decay`, `multisub`, `sync`, `gain-staging`,
-`mic-check` or `limiter` cannot read an input file, `multisub audit`, `sync audit`, `gain-staging audit`
-or `limiter audit` finds an unsafe plan, `loudness plan` gives one that fails its safety audit or
+`mic-check`, `limiter` or `treatment` cannot read an input file, `multisub audit`, `sync audit`,
+`gain-staging audit`, `limiter audit`, `treatment audit` or `treatment plan` finds an unsafe plan,
+`loudness plan` gives one that fails its safety audit or
 `mic-check` fails a calibration, a sweep or a session,
 2 on a usage error or an invalid value, 130 when interrupted.
 """
@@ -402,6 +403,22 @@ def run_limiter(args, host):
             print(f"garage-audio limiter {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
         return 1 if payload['code'] in limiter_advisor.RUNTIME_CODES else 2
     print(json.dumps(report, indent=2) if args.json else limiter_advisor.format_report(action, report))
+    return 0 if report['ok'] else 1
+
+
+def run_treatment(args, host):
+    from . import treatment_planner
+    action = args.treatment_command
+    try:
+        report = treatment_planner.run_action(action, args)
+    except treatment_planner.TreatmentPlannerError as error:
+        payload = treatment_planner.error_payload(error)
+        if args.json:
+            print(json.dumps({'ok': False, 'error': payload}, indent=2))
+        else:
+            print(f"garage-audio treatment {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
+        return 1 if payload['code'] in treatment_planner.RUNTIME_CODES else 2
+    print(json.dumps(report, indent=2) if args.json else treatment_planner.format_report(action, report))
     return 0 if report['ok'] else 1
 
 
@@ -1042,6 +1059,61 @@ def add_limiter(commands):
         action.set_defaults(run=run_limiter)
 
 
+def add_treatment(commands):
+    command = commands.add_parser(
+        'treatment', help='work out acoustic panels, bass traps and room treatment', allow_abbrev=False,
+        description='Estimate what a porous panel absorbs, size a bass trap for one frequency, compare the RT60 of a '
+                    'room before and after a treatment, or audit such a plan. Read-only: writes nothing, plays '
+                    'nothing, applies nothing. These are estimates; fire rating and clearance count only as stated.',
+        epilog='The JSON options take a file or the JSON itself. Exit status: 0 on success, 1 if `plan` or `audit` has '
+               'the verdict fail or an input file cannot be read or is not JSON, 2 on a usage error or a refused '
+               'value.')
+    actions = command.add_subparsers(dest='treatment_command', required=True, metavar='ACTION')
+
+    def add(name, text):
+        return actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False)
+
+    porous = add('porous', 'absorption of a porous panel in front of a hard wall')
+    porous.add_argument('--preset', choices=(
+        'mineral_wool_45kg', 'mineral_wool_60kg', 'rigid_fiberglass_48kg', 'rigid_fiberglass_96kg',
+        'recycled_cotton_40kg', 'melamine_foam_10kg'), help='material of the panel')
+    trap = add('trap', 'size of a membrane or Helmholtz bass trap for one frequency')
+    trap.add_argument('--target-hz', metavar='HZ', type=float, required=True, help='frequency to absorb, 20 to 300')
+    trap.add_argument('--trap-type', choices=('membrane', 'helmholtz'), help='kind of trap (default: membrane)')
+    plan = add('plan', 'RT60 of a room before and after a treatment')
+    plan.add_argument('--room', metavar=('LENGTH', 'WIDTH', 'HEIGHT'), nargs=3, type=float,
+                      help='size of the room in metres; required unless --plan-json has it')
+    plan.add_argument('--surface', choices=('garage_concrete', 'drywall_workshop', 'treated_studio'),
+                      help='surfaces of the room without the treatment (default: garage_concrete)')
+    for action, options in (
+            (porous, (('--flow-resistivity', 'PA_S_M2', 'instead of a preset, the flow resistivity, 1000 to 200000'),
+                      ('--thickness-mm', 'MM', 'thickness of the panel, 5 to 600; required'),
+                      ('--air-gap-mm', 'MM', 'air gap between the panel and the wall (default: 0)'))),
+            (trap, (('--depth-mm', 'MM', 'depth of the cavity, 10 to 1000'),
+                    ('--panel-mass-kg-m2', 'KG_M2', 'membrane: mass of the panel, 0.5 to 50'),
+                    ('--perforation-pct', 'PCT', 'helmholtz: open area of the panel, 0.05 to 30'),
+                    ('--hole-diameter-mm', 'MM', 'helmholtz: diameter of a hole, 1 to 50'),
+                    ('--panel-thickness-mm', 'MM', 'helmholtz: thickness of the panel, 1 to 50'))),
+            (plan, (('--baseline-rt60', 'S', 'measured RT60 at 500 and 1000 Hz (default: follows from --surface)'),
+                    ('--target-rt60', 'S', 'RT60 wanted at 500 and 1000 Hz'),
+                    ('--target-mode-hz', 'HZ', 'room mode to absorb, 20 to 300')))):
+        for option, metavar, text in options:
+            action.add_argument(option, metavar=metavar, type=float, help=text)
+    porous.add_argument('--frequency-hz', metavar='HZ', type=float, action='append',
+                        help='frequency to work out; can be repeated (default: 21 from 50 to 5000)')
+    porous.add_argument('--list-presets', action='store_true', help='only list the material presets')
+    plan.add_argument('--panels-json', metavar='JSON_OR_PATH', help='list of panels')
+    plan.add_argument('--traps-json', metavar='JSON_OR_PATH', help='list of bass traps')
+    plan.add_argument('--plan-json', metavar='JSON_OR_PATH',
+                      help='object with all the values of a plan; the other options win over it')
+    audit = add('audit', 'check a plan for safety and for its sound')
+    audit.add_argument('--plan-json', metavar='JSON_OR_PATH', required=True,
+                       help='the plan, also as printed by `plan --json`')
+    for action in (porous, trap, plan, audit):
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal')
+        action.set_defaults(run=run_treatment)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -1108,6 +1180,7 @@ def build_parser():
     add_gain_staging(commands)
     add_mic_check(commands)
     add_limiter(commands)
+    add_treatment(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')

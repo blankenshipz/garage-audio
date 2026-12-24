@@ -49,6 +49,7 @@ TESTS = (
     'zone_sync.py',
     'gain_staging.py',
     'amp_matching.py',
+    'treatment_planner.py',
     'measurement_qa.py',
     'limiter_advisor.py',
     'placement_advisor.py',
