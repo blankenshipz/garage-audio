@@ -342,7 +342,11 @@ def check_sample_rate(inputs):
                       f'{capture} Hz: the input stays closed, or the pitch is wrong.',
                       f'Set capture_samplerate to {rate}.', name)
         else:
-            _judge_resampler(found, name, capture, inputs, advice['conversion'], advice['resampler'])
+            needed = advice['resampler']
+            if needed is None and clock['clock_domains'] == 2 and not clock['clock_tunable']:                # Two clocks: the asynchronous resampler is needed once rate adjust follows the source clock.
+                needed = rates.recommend_resampler({'capture_rate_hz': capture, 'dac_rate_hz': dac,
+                                                    'rate_adjust': True, 'clock_tunable': False})['resampler']
+            _judge_resampler(found, name, capture, inputs, advice['conversion'], needed)
         judged = clock['checks'][0]
         if judged['status'] == 'fail':
             found.add('FAIL', 'CLOCK_DRIFT', f"{name}: {judged['message']}", clock['issues'][0]['recommendation'], name)
@@ -383,7 +387,8 @@ def _judge_delay(found, inputs, total):
         found.add('WARN', 'LATENCY_HIGH', f'{text}, more than the recommended {warns:g} ms for {use}.', remedy)
     else:
         found.add('PASS', 'LATENCY_OK', f'{text}, within the {warns:g} ms for {use}.',
-                  None if use == 'music' else 'Line up what is left with the audio delay setting of the TV.')
+                  None if use == 'music' else 'A delay setting can only make sound later. If the sound is late, make the buffers '
+                  'smaller instead.')
     transport = SOURCES[name]['transport']
     nominal = latency.TRANSPORT_LATENCY_MS[transport] if transport else None
     if use != 'music' and nominal:

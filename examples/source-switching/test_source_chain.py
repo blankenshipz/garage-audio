@@ -264,6 +264,12 @@ class SampleRateTest(Case):
     def test_needless_resampler_warns(self):
         self.assertEqual(codes(data('--preset', MA, '--resampler', 'AsyncSinc')), {'RESAMPLER_NEEDLESS'})
 
+    def test_second_clock_without_rate_adjust_keeps_the_resampler(self):
+        result = data('--source', 'optical', '--rate-adjust', 'no')
+        self.assertIn('CLOCK_DRIFT', codes(result))
+        self.assertNotIn('RESAMPLER_NEEDLESS', codes(result))
+        self.assertIn('RESAMPLER_OK', codes(result, 'PASS'))
+
     def test_a_second_clock_needs_the_resampler(self):
         self.assertEqual(data('--preset', BLUETOOTH, '--input-trim-db', -6)['status'], 'PASS')
         self.assertIn('RESAMPLER_NEEDED_FOR_CLOCK', codes(data('--preset', BLUETOOTH, '--resampler', 'disabled')))
