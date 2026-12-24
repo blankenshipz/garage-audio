@@ -313,6 +313,14 @@ class Overrides(Case):
         self.report(PROTECTED, '--port-area', 300, '--nominal-diameter', 15)
         self.assertEqual(verifier.PRESETS, before)
 
+    def test_stale_power_note_when_level_or_driver_overridden_without_power(self):
+        self.assertNotIn(verifier.STALE_POWER_NOTE, self.report(SEALED)['notes'])
+        for args in (('--spl', 104, '--frequency', 40), ('--nominal-diameter', 6.5), ('--loading', 'free_field')):
+            with self.subTest(args):
+                self.assertIn(verifier.STALE_POWER_NOTE, self.report(SEALED, *args)['notes'])
+        self.assertNotIn(verifier.STALE_POWER_NOTE,
+                         self.report(SEALED, '--spl', 104, '--frequency', 40, '--power', 240)['notes'])
+
     def test_equals_sign_form(self):
         self.assertEqual(call('--ambient=-10'), call('--ambient', '-10'))
 
