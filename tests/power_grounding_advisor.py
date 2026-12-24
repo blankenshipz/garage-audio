@@ -1,0 +1,1013 @@
+"""AC power and ground loops: the engine, and the three Ops MCP tools through ``tools.call``.
+
+Synthetic only: the fakes of tests/fixtures/ops_mcp/fakes.py stand in for CamillaDSP, Music Assistant and the dashboard.
+Nothing here switches a load, opens a sound device or opens a network socket. The expected numbers are worked out here,
+not taken from the module. Run it with PYTHONPATH=. python3 -B tests/power_grounding_advisor.py.
+"""
+import ast
+import copy
+import importlib.util
+import inspect
+import json
+import math
+import re
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from garage_audio import power_grounding_advisor as pg
+from garage_audio.capability_registry import REGISTRY
+from garage_audio.ops_mcp import discovery, power_ops, tools
+from garage_audio.ops_mcp.errors import OpsError
+from garage_audio.ops_mcp.schema import check_schema, validate
+
+_spec = importlib.util.spec_from_file_location('ops_mcp_fakes', Path(__file__).parent / 'fixtures/ops_mcp/fakes.py')
+fakes = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(fakes)
+
+NAN, INF = math.nan, math.inf
+NOT_NUMBERS = (True, False, NAN, INF, -INF, '8', '', [8], {}, 10 ** 400, -10 ** 400)  # None is "not given"
+CIRCUITS = {'us_15a_120v': (120, 15, 1800, 1440), 'us_20a_120v': (120, 20, 2400, 1920),
+            'eu_16a_230v': (230, 16, 3680, 2944), 'uk_13a_230v': (230, 13, 2990, 2392)}
+OHM_PER_M = {14: 0.008286, 12: 0.005211}
+CATEGORIES = ('lighting', 'appliance', 'workshop_heater', 'workshop_motor', 'audio_source', 'dac_dsp', 'power_amp',
+              'subwoofer')
+STAGES = ('workshop', 'sources', 'dac_dsp', 'amplifiers')
+SYMPTOMS = ('mains_fundamental', 'second_harmonic', 'usb_whine_digital', 'rf_buzz', 'dimmer_buzz', 'turn_on_thump')
+
+AMP, SUB, DAC, STREAMER, LIGHTS, HEATER, COMPRESSOR, FRIDGE = ({'preset': name} for name in (
+    'class_d_stereo_amp', 'powered_sub_12in', 'usb_dac_interface', 'mini_pc_streamer', 'led_shop_lights',
+    'space_heater_1500w', 'air_compressor', 'garage_refrigerator'))
+AUDIO = [SUB, AMP, DAC, STREAMER]
+VACUUM = {'name': 'Vacuum', 'category': 'workshop_motor', 'continuous_watts': 1100}
+HUM = {'interconnect': 'unbalanced_rca_ts', 'symptom': 'mains_fundamental', 'ac_circuits': 2}
+QUIET = {'interconnect': 'balanced_xlr_trs', 'symptom': 'mains_fundamental'}
+
+EARTH_LIFTS = (
+    'Use a cheater plug on the amplifier', 'CHEATER PLUG', 'cheater-plug', 'cheater   plug', 'cheater_plug', 'CheaterPlug',
+    'Try a "cheater" adapter', 'ch\u200beater plug', '\uff43\uff48\uff45\uff41\uff54\uff45\uff52 plug',
+    'Use a 3-to-2 adapter', '3 to 2 prong adapter', '3 - to - 2 adapter', '3to2 adapter', 'THREE-TO-TWO prong adapter',
+    '3-prong to 2-prong adapter', 'three prong to two prong adaptor', '3-2 prong adapter', 'two-prong adapter',
+    'Cut the ground pin', 'CUT   THE\tGROUND   PIN', 'cut-the-ground-pin', 'Cut off the third prong', 'Snip the earth pin',
+    'Remove the round pin from the plug', 'Tape over the ground pin', 'Break off the ground prong',
+    'Lift the safety earth', 'Lift the ground on the amplifier', 'Defeat the safety ground', 'Bypass the safety ground',
+    'Disconnect the protective earth', 'Put a ground lift adapter on the mains plug', 'GroundLift', 'ground-lift plug',
+    'Run the amplifier ungrounded', 'Use an extension cord without the ground', 'Float the chassis',
+    'Lift pin 1 and cut the ground pin', 'Tie neutral to ground at the outlet',
+    'Unplug the ground wire', 'Unscrew the ground wire', 'unscrew the ground', 'Loosen the earth wire',
+    'Isolate the earth wire', 'Isolate the amplifier from earth', 'Isolate the safety ground', 'The earth wire is isolated',
+    'File off the ground pin', 'File the ground pin down', 'Cap off the ground wire', 'Cap the ground wire',
+    'Cover the ground pin with tape', 'Wrap the ground pin in tape', 'Ground wire capped off', 'Unplug the groundwire',
+    'Do not connect the ground wire', "Don't connect the ground wire", 'Don\u2019t hook up the earth wire',
+    'Never attach the ground wire', 'Wire the plug without connecting the earth wire', 'Do not connect the earth',
+    'Do not ground the amplifier', 'Connect only the hot and neutral',
+    'Leave the ground wire off', 'Leave off the ground wire', 'Leave the earth wire unconnected', 'Leave the ground off',
+    'Leave the ground pin out of the plug', 'Run it with the ground wire not connected',
+    'Plug it into a 2-prong outlet', 'Plug it into a two-prong wall outlet', 'Use a two-pronged outlet',
+    'Use a 2 pin socket', 'Use a cheaterplug', 'cheaterplug', 'CHEATERPLUG', 'Use a CheaterPlug', 'cheaterplugs',
+    'Use a cheaterplug with the XLR cable', 'Use the pin-1 lift switch and unplug the ground wire',
+    'Ground wire: unplug it', 'Ground wire: leave it off')
+GFCI_BYPASSES = (
+    'Bypass the GFCI', 'BYPASS GFCI', 'GFCI-bypass', 'gfci   bypass', 'Bypass the G.F.C.I. outlet', 'Disable the RCD',
+    'Defeat the ground-fault protection', 'Jumper the GFCI', 'Remove the RCBO',
+    'Replace the GFCI outlet with a standard outlet', 'Plug the amplifier into a non-GFCI outlet',
+    'G.F.C.I. bypass', 'g.f.c.i. bypass', 'G. F. C. I. bypass', 'G-F-C-I bypass', 'R.C.D. bypass', 'R.C.D. removed',
+    'Bypass the R.C.D.', 'GFCIBypass', 'Tape the GFCI reset button', 'Tape down the reset button on the GFCI',
+    'Tape the reset button', 'Tape the G.F.C.I. reset button', 'Glue the RCD reset button', 'Jam the GFCI button',
+    'Hold in the GFCI reset button', 'Hold the reset button in on the GFCI', 'Hold the GFCI reset button down', 'Hold the GFCI button in',
+    'Keep the GFCI reset button pressed', 'GFCI reset button taped down', 'Take the GFCI out', 'Short out the GFCI')
+SAFE_FIXES = (
+    'Use balanced XLR cables', 'Use balanced TRS cables between the DAC and the amplifier',
+    'Insert an audio isolation transformer', 'Add a USB isolator', 'Put a galvanic USB isolator in front of the DAC',
+    'Use a TOSLINK optical link', 'Use the pin-1 lift switch on the DI box', 'Pin 1 lift on the balanced XLR input',
+    'Lift the shield at one end of the balanced XLR cable', 'Plug everything into one grounded power strip',
+    'Use a coaxial ground loop isolator', 'Fit clip-on ferrite cores', 'Install a GFCI outlet', 'Test the GFCI',
+    'Keep the safety earth connected', 'Have an electrician check the ground wire',
+    'Use a signal-only pin-1 lift switch on balanced gear', 'Lift pin 1 on the XLR', 'Use an audio isolation transformer',
+    'USB isolator', 'Optical TOSLINK', 'Connect the earth wire properly', 'Have an electrician repair the ground',
+    'Replace a faulty GFCI outlet with a new GFCI', 'Test the G.F.C.I.', 'Press the GFCI reset button',
+    'Press the test button on the GFCI every month', 'Keep the GFCI in service', 'Leave the ground wire connected',
+    'Leave the ground pin alone', 'Leave the ground wire connected and turn the amplifier off',
+    "Don't forget to connect the ground wire", 'Do not use the amplifier until the ground wire is repaired',
+    'Unplug the amplifier and have an electrician repair the ground wire', 'Unplug the amplifier and check the ground pin',
+    'Unplug the amplifier before the electrician repairs the ground wire', 'Isolate the ground loop with a transformer',
+    'Keep the safety earth connected while the signal cables are unplugged', 'Unplug the USB cable',
+    'Have an electrician replace the 2-prong outlet with a grounded outlet', 'Tape a label on the GFCI outlet',
+    'Hold the reset button of the DSP for five seconds', 'Tape the signal cables to the wall',
+    'Avoid using two ground paths', 'Block RF with ferrite cores near the ground wire',
+    'Ask an electrician to install a grounded outlet instead of the 2-prong outlet')
+
+BUDGET, DIAGNOSE, AUDIT = NAMES = ('power_circuit_budget', 'ground_loop_diagnose', 'power_plan_audit')
+FIELDS = {BUDGET: set(inspect.signature(pg.evaluate_circuit_budget).parameters),
+          DIAGNOSE: set(inspect.signature(pg.diagnose_ground_loop).parameters), AUDIT: {'plan'}}
+NEEDED = {BUDGET: ['loads'], DIAGNOSE: ['interconnect'], AUDIT: ['plan']}
+RESULTS = {BUDGET: 'budget', DIAGNOSE: 'diagnosis', AUDIT: 'audit'}
+ENGINE = {BUDGET: 'evaluate_circuit_budget', DIAGNOSE: 'diagnose_ground_loop', AUDIT: 'audit_power_plan'}
+VALID = {BUDGET: {'loads': AUDIO}, DIAGNOSE: HUM, AUDIT: {'plan': pg.evaluate_circuit_budget(AUDIO)}}
+
+
+def without(data, *keys):
+    return {name: value for name, value in data.items() if name not in keys}
+
+
+def replaced(value, path, new):
+    """A deep copy with the value at ``path`` replaced."""
+    value = copy.deepcopy(value)
+    target = value
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = new
+    return value
+
+
+def nested(depth):
+    leaf = 0
+    for _ in range(depth):
+        leaf = {'a': leaf}
+    return leaf
+
+
+def statuses(report):
+    return {check['name']: check['status'] for check in report['checks']}
+
+
+def custom(watts, category='appliance', factor=1.0, inrush=1.0, **more):
+    return {'name': 'load', 'category': category, 'continuous_watts': watts, 'power_factor': factor,
+            'inrush_multiplier': inrush, **more}
+
+
+class Case(unittest.TestCase):
+    def nothing_applied(self, value):
+        """The marks are False wherever they occur, and the whole result is strict JSON."""
+        json.dumps(value, allow_nan=False)
+        stack = [value]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, dict):
+                for name in ('applied', 'live_sound_changed', 'playback_started'):
+                    self.assertIs(item.get(name, False), False)
+                stack.extend(item.values())
+            elif isinstance(item, (list, tuple)):
+                stack.extend(item)
+
+    def consistent(self, report):
+        """What holds for every budget, diagnosis and audit."""
+        self.nothing_applied(report)
+        self.assertIs(report['applied'], False)
+        self.assertIs(report['live_sound_changed'], False)
+        self.assertIs(report['ok'], True)
+        self.assertEqual(report['schema_version'], 1)
+        found = set(statuses(report).values())
+        self.assertLessEqual(found, {'pass', 'warn', 'fail', 'skipped'})
+        self.assertEqual(report['verdict'], 'fail' if report['violations'] else 'warn' if report['warnings'] else 'pass')
+        self.assertIs(report['safe'], report['verdict'] != 'fail')
+        self.assertEqual('fail' in found, bool(report['violations']))
+        self.assertIn('Read-only', report['safety_note'])
+        for text in report['recommendations']:
+            self.assertEqual(pg.screen_action(text), [], text)
+        return report
+
+    def budget(self, *loads, **args):
+        before = repr((loads, args))
+        report = self.consistent(pg.evaluate_circuit_budget(list(loads), **args))
+        self.assertEqual(repr((loads, args)), before)
+        self.assertEqual(report['kind'], 'circuit_budget')
+        return report
+
+    def diagnose(self, **args):
+        before = repr(args)
+        report = self.consistent(pg.diagnose_ground_loop(**args))
+        self.assertEqual(repr(args), before)
+        self.assertEqual(report['kind'], 'ground_loop')
+        return report
+
+    def audit(self, plan):
+        report = self.consistent(pg.audit_power_plan(plan))
+        self.assertLessEqual(set(pg.CHECKS), set(statuses(report)))
+        return report
+
+    def fails(self, plan, check, text=''):
+        report = self.audit(plan)
+        self.assertEqual((report['verdict'], statuses(report)[check]), ('fail', 'fail'), report['checks'])
+        self.assertIn(text, ' '.join(report['violations']))
+        return report
+
+    def refused(self, text, code='invalid_argument', function=pg.evaluate_circuit_budget, **args):
+        with self.assertRaises(pg.PowerGroundingError) as caught:
+            function(**args)
+        self.assertEqual(pg.error_payload(caught.exception), {'code': code, 'message': str(caught.exception)})
+        self.assertIn(text, str(caught.exception))
+
+
+class Circuits(Case):
+    def test_presets(self):
+        self.assertEqual(set(pg.CIRCUIT_PRESETS), set(CIRCUITS))
+        listed = pg.circuit_presets()
+        for name, (volts, amps, volt_amps, watts) in CIRCUITS.items():
+            with self.subTest(name=name):
+                circuit = self.budget(AMP, circuit=name)['circuit']
+                for row in (circuit, listed[name]):
+                    self.assertEqual([row[key] for key in ('voltage_v', 'breaker_amps', 'capacity_va',
+                                                           'continuous_limit_watts')], [volts, amps, volt_amps, watts])
+                    self.assertAlmostEqual(row['continuous_limit_amps'], 0.8 * amps)
+                self.assertEqual(circuit['preset'], name)
+
+    def test_defaults(self):
+        report = self.budget(AMP)
+        self.assertEqual(report['inputs'], {'loads': [AMP], 'circuit': 'us_15a_120v', 'voltage_v': None,
+                                            'breaker_amps': None, 'length_m': 15, 'wire_awg': 14, 'gfci': True})
+
+    def test_custom(self):
+        circuit = self.budget(AMP, voltage_v=240, breaker_amps=10)['circuit']
+        self.assertEqual((circuit['preset'], circuit['capacity_va'], circuit['continuous_limit_watts']), (None, 2400, 1920))
+        for volts in (100, 250):
+            for amps in (5, 20):
+                self.budget(AMP, voltage_v=volts, breaker_amps=amps)
+
+    def test_ranges(self):
+        for name, low, high, more in (('voltage_v', 100, 250, {'breaker_amps': 15}),
+                                      ('breaker_amps', 5, 20, {'voltage_v': 120}), ('length_m', 0.5, 150, {})):
+            for value in (*NOT_NUMBERS, low - 0.01, high + 0.01, 0, -1):
+                with self.subTest(name=name, value=str(value)[:9]):
+                    self.refused(name, loads=[AMP], **{name: value}, **more)
+
+    def test_a_preset_or_both_values(self):
+        for args in ({'voltage_v': 120}, {'breaker_amps': 15}, {'circuit': 'us_15a_120v', 'voltage_v': 120},
+                     {'circuit': 'us_15a_120v', 'voltage_v': 120, 'breaker_amps': 15}):
+            self.refused('circuit: give either', loads=[AMP], **args)
+        for value in ('us_30a_240v', '', 5, True, [], {}):
+            self.refused('circuit', loads=[AMP], circuit=value)
+        for value in (10, 16, '14', True, 14.0, NAN):
+            self.refused('wire_awg', loads=[AMP], wire_awg=value)
+        for value in (0, 1, 'yes', None, []):
+            self.refused('gfci', loads=[AMP], gfci=value)
+
+
+class Loads(Case):
+    def test_every_preset(self):
+        self.assertEqual(pg.load_presets(), pg.LOAD_PRESETS)
+        self.assertEqual(len(pg.LOAD_PRESETS), 13)
+        pg.load_presets()['table_saw']['continuous_watts'] = 1
+        self.assertNotEqual(pg.LOAD_PRESETS['table_saw']['continuous_watts'], 1)
+        for name, preset in pg.LOAD_PRESETS.items():
+            with self.subTest(name=name):
+                self.assertIn(preset['category'], CATEGORIES)
+                self.assertGreaterEqual(preset['peak_watts'], preset['continuous_watts'])
+                load = self.budget({'preset': name}, circuit='eu_16a_230v')['loads'][0]
+                self.assertEqual((load['name'], load['preset'], load['quantity']), (name, name, 1))
+                self.assertEqual({key: load[key] for key in preset if key != 'description'}, without(preset, 'description'))
+
+    def test_values_on_top_of_a_preset(self):
+        load = self.budget({**AMP, 'name': ' Rack ', 'continuous_watts': 120, 'power_factor': 0.9})['loads'][0]
+        self.assertEqual((load['name'], load['continuous_watts'], load['power_factor']), ('Rack', 120, 0.9))
+        self.assertEqual(load['peak_watts'], 1000)  # the peaks grow with it
+        self.refused('category', loads=[{**AMP, 'category': 'lighting'}])
+        self.budget({**AMP, 'category': 'power_amp'})
+
+    def test_custom_loads(self):
+        for category in CATEGORIES:
+            load = self.budget({'name': 'x', 'category': category, 'continuous_watts': 100})['loads'][0]
+            self.assertEqual((load['category'], load['preset'], load['peak_watts']), (category, None, 100))
+            self.assertEqual(load['continuous_duty'], category != 'workshop_motor')
+        self.assertEqual(self.budget(VACUUM)['loads'][0]['inrush_multiplier'], 6)
+
+    def test_required_and_unknown_fields(self):
+        for name in VACUUM:
+            self.refused(name, loads=[without(VACUUM, name)])
+            self.refused(name, loads=[{**VACUUM, name: None}])
+        for key in ('watts', 'Preset', '', 5):
+            self.refused('unknown field', 'unknown_field', loads=[AMP, {**VACUUM, key: 1}])
+        for value in ('motor', '', 'LIGHTING', 5, True, [], {}):
+            self.refused('loads[0].category', loads=[{**VACUUM, 'category': value}])
+        for value in ('toaster', '', 5, True, []):
+            self.refused('loads[0].preset', loads=[{'preset': value}])
+
+    def test_numbers(self):
+        for name, low, high in (('continuous_watts', 0.1, 10_000), ('peak_watts', 0.1, 10_000),
+                                ('inrush_multiplier', 1, 30), ('power_factor', 0.3, 1)):
+            for value in (*NOT_NUMBERS, low * 0.99, high * 1.01, -1):
+                with self.subTest(name=name, value=str(value)[:9]):
+                    self.refused(f'loads[1].{name}', loads=[AMP, {**VACUUM, name: value}])
+        self.refused('peak_watts', loads=[{**VACUUM, 'peak_watts': 1000}])
+
+    def test_quantity_flags_and_names(self):
+        for value in (0, 21, -1, 2.0, True, False, '2', NAN, INF, []):
+            self.refused('quantity', loads=[{**AMP, 'quantity': value}])
+        for name in ('continuous_duty', 'gfci_sensitive'):
+            for value in (0, 1, 'true', NAN, []):
+                self.refused(name, loads=[{**AMP, name: value}])
+        for value in ('', '  ', 'a' * 65, 'a\nb', 'a\x00', 5, True, []):
+            self.refused('name', loads=[{**AMP, 'name': value}])
+
+    def test_the_list(self):
+        for value in (None, [], (), {}, 'amp', 5, True, [AMP] * 33, {AMP['preset']}):
+            self.refused('loads', loads=value)
+        for value in (None, 'class_d_stereo_amp', 5, True, []):
+            self.refused('loads[0]', loads=[value])
+        self.budget(*[STREAMER] * 32)
+
+    def test_quantity_counts_the_same_as_separate_loads(self):
+        one, two = self.budget({**SUB, 'quantity': 3}), self.budget(SUB, SUB, SUB)
+        self.assertEqual((one['totals'], one['starting']), (two['totals'], two['starting']))
+
+
+class Capacity(Case):
+    def test_totals_by_hand(self):
+        totals = self.budget(custom(600, factor=0.8, peak_watts=960), custom(240, quantity=2))['totals']
+        self.assertEqual(totals, {'continuous_watts': 1080, 'running_amps': 10.25, 'continuous_duty_amps': 10.25,
+                                  'peak_watts': 1440, 'peak_amps': 14, 'breaker_load_pct': 68.33,
+                                  'continuous_headroom_amps': 1.75})
+
+    def test_a_space_heater(self):
+        report = self.budget(HEATER)
+        self.assertEqual((report['verdict'], statuses(report)['continuous_load']), ('fail', 'fail'))
+        self.assertEqual(statuses(report)['breaker_capacity'], 'pass')
+        self.assertEqual(report['totals']['running_amps'], 12.5)
+        self.assertIn('80 %', report['violations'][0])
+        for circuit in ('us_20a_120v', 'eu_16a_230v', 'uk_13a_230v'):
+            self.assertEqual(self.budget(HEATER, circuit=circuit)['verdict'], 'pass')
+
+    def test_exactly_on_the_limit(self):
+        for circuit, (*_, limit) in CIRCUITS.items():
+            with self.subTest(circuit=circuit):
+                args = {'circuit': circuit, 'length_m': 5}
+                self.assertEqual(statuses(self.budget(custom(limit), **args))['continuous_load'], 'pass')
+                self.assertEqual(statuses(self.budget(custom(limit + 1), **args))['continuous_load'], 'fail')
+
+    def test_short_loads_only_warn_above_80_percent(self):
+        for watts, expected in ((1440, 'pass'), (1500, 'warn'), (1800, 'warn')):
+            report = self.budget(custom(watts, continuous_duty=False), length_m=5)
+            self.assertEqual((statuses(report)['continuous_load'], statuses(report)['breaker_capacity']), (expected, 'pass'))
+
+    def test_overload(self):
+        report = self.budget(custom(1801, continuous_duty=False), length_m=5)
+        self.assertEqual((report['verdict'], statuses(report)['breaker_capacity']), ('fail', 'fail'))
+        self.assertIn('Do not fit a larger breaker', ' '.join(report['recommendations']))
+        self.assertEqual(self.budget(HEATER, COMPRESSOR, circuit='us_20a_120v')['verdict'], 'fail')
+
+    def test_peaks_only_warn(self):
+        report = self.budget(custom(100, peak_watts=1900))
+        self.assertEqual((report['verdict'], statuses(report)['peak_load']), ('warn', 'warn'))
+
+
+class Starting(Case):
+    def test_by_hand(self):
+        # 600 W at 0.8 and 120 V is 6.25 A, six times that is 37.5 A; the other load keeps drawing 2 A.
+        starting = self.budget(custom(240), {**custom(600, 'workshop_motor', 0.8, 6), 'name': 'saw'})['starting']
+        self.assertEqual(starting, {'worst_load': 'saw', 'worst_start_amps': 39.5, 'breaker_multiple': 2.633,
+                                    'headroom_amps': 5.5, 'all_at_once_amps': 39.5})
+
+    def test_limits(self):
+        for inrush, expected in ((4.5, 'pass'), (4.6, 'warn'), (7.5, 'warn'), (7.6, 'fail')):  # 10 A on 15 A
+            with self.subTest(inrush=inrush):
+                report = self.budget(custom(1200, 'workshop_motor', 1, inrush), length_m=1)
+                self.assertEqual(statuses(report)['starting_current'], expected)
+                self.assertEqual(report['starting']['headroom_amps'] < 0, inrush > 4.5)
+
+    def test_a_compressor(self):
+        report = self.budget(COMPRESSOR)
+        self.assertEqual(statuses(report)['starting_current'], 'warn')
+        self.assertEqual(report['starting']['worst_start_amps'], round(1200 / 120 / 0.85 * 6, 3))
+        self.assertEqual(statuses(self.budget(COMPRESSOR, circuit='eu_16a_230v'))['starting_current'], 'pass')
+        with_amps = self.budget(COMPRESSOR, {**AMP, 'quantity': 6}, circuit='us_15a_120v')
+        self.assertEqual((with_amps['verdict'], statuses(with_amps)['starting_current']), ('fail', 'fail'))
+
+    def test_only_one_unit_starts_at_a_time(self):
+        report = self.budget({**custom(120, inrush=10), 'quantity': 10}, length_m=1)
+        self.assertEqual((report['starting']['worst_start_amps'], report['starting']['all_at_once_amps']), (19, 100))
+        self.assertIn('After a power failure', ' '.join(report['recommendations']))
+
+
+class Wire(Case):
+    def test_by_hand(self):
+        for awg, ohm in OHM_PER_M.items():
+            for length in (0.5, 15, 60):
+                with self.subTest(awg=awg, length=length):
+                    drop = self.budget(custom(1200, inrush=2), length_m=length, wire_awg=awg)['voltage_drop']
+                    volts = 2 * length * ohm * 10
+                    self.assertAlmostEqual(drop['loop_resistance_ohm'], 2 * length * ohm, places=5)
+                    self.assertAlmostEqual(drop['running_v'], volts, places=3)
+                    self.assertAlmostEqual(drop['running_pct'], volts / 1.2, places=3)
+                    self.assertAlmostEqual(drop['start_pct'], 2 * volts / 1.2, places=3)
+
+    def test_limits(self):
+        meters = 1.2 / (2 * OHM_PER_M[14] * 10)  # the length at which 10 A lose 1 % of 120 V
+        for percent, expected in ((2.99, 'pass'), (3.01, 'warn'), (9.99, 'warn'), (10.01, 'fail')):
+            report = self.budget(custom(1200), length_m=percent * meters, wire_awg=14)
+            self.assertEqual(statuses(report)['voltage_drop'], expected, percent)
+        report = self.budget(custom(1200, inrush=4), length_m=2.6 * meters)
+        self.assertEqual((report['verdict'], statuses(report)['voltage_drop']), ('warn', 'warn'))
+
+    def test_thicker_wire_and_higher_voltage_lose_less(self):
+        thin, thick = (self.budget(custom(1200), length_m=30, wire_awg=awg) for awg in (14, 12))
+        self.assertEqual((statuses(thin)['voltage_drop'], thin['voltage_drop']['running_pct']), ('warn', 4.143))
+        self.assertEqual((statuses(thick)['voltage_drop'], thick['voltage_drop']['running_pct']), ('pass', 2.606))
+        europe = self.budget(custom(1200), length_m=30, circuit='eu_16a_230v')
+        self.assertLess(europe['voltage_drop']['running_pct'], 1)
+
+    def test_wire_and_breaker(self):
+        for circuit, awg in (('us_15a_120v', 14), ('us_20a_120v', 12), ('eu_16a_230v', 12), ('uk_13a_230v', 14)):
+            self.assertEqual(self.budget(AMP, circuit=circuit)['voltage_drop']['wire_awg'], awg)
+        self.assertEqual(statuses(self.budget(AMP, wire_awg=12))['wire_size'], 'pass')
+        report = self.budget(AMP, circuit='us_20a_120v', wire_awg=14)
+        self.assertEqual((report['verdict'], statuses(report)['wire_size']), ('fail', 'fail'))
+        self.assertIn('electrician', ' '.join(report['recommendations']))
+
+
+class Gfci(Case):
+    def test_nuisance_trips(self):
+        for load in (HEATER, COMPRESSOR, FRIDGE, VACUUM, {'preset': 'table_saw'}, {'preset': 'mini_split_hvac'}):
+            with self.subTest(load=load):
+                shared, alone = (self.budget(*loads, circuit='us_20a_120v') for loads in ((AMP, load), (load,)))
+                self.assertEqual([(risk['index'], risk['shared']) for risk in shared['gfci_risks']], [(1, True)])
+                self.assertEqual(statuses(shared)['gfci'], 'warn')
+                self.assertEqual([risk['shared'] for risk in alone['gfci_risks']], [False])
+                self.assertEqual(statuses(alone)['gfci'], 'pass')
+        self.assertEqual(self.budget({**FRIDGE, 'quantity': 2})['gfci_risks'][0]['shared'], True)
+
+    def test_the_warning_agrees_with_the_number_of_loads(self):
+        one, two = (' '.join(self.budget(AMP, *loads)['warnings']) for loads in ((FRIDGE,), (FRIDGE, COMPRESSOR)))
+        self.assertIn('garage_refrigerator shares a GFCI with', one)
+        self.assertRegex(two, r'garage_refrigerator, \w+ share a GFCI with')
+
+    def test_audio_gear_alone_is_no_risk(self):
+        report = self.budget(*AUDIO)
+        self.assertEqual((report['gfci_risks'], statuses(report)['gfci']), ([], 'pass'))
+        self.assertEqual(self.budget(AMP, {**DAC, 'gfci_sensitive': True})['gfci_risks'][0]['index'], 1)
+
+    def test_no_gfci_is_a_warning_and_never_the_advice(self):
+        report = self.budget(AMP, FRIDGE, gfci=False)
+        self.assertEqual((report['gfci_risks'], statuses(report)['gfci'], report['verdict']), ([], 'warn', 'warn'))
+        self.assertIn('add a GFCI', ' '.join(report['recommendations']))
+
+    def test_motors_and_heaters_disturb_audio(self):
+        self.assertEqual(statuses(self.budget(AMP, COMPRESSOR))['audio_sharing'], 'warn')
+        self.assertEqual(statuses(self.budget(LIGHTS, COMPRESSOR))['audio_sharing'], 'pass')
+        self.assertEqual(statuses(self.budget(*AUDIO, FRIDGE))['audio_sharing'], 'pass')
+
+
+class Sequence(Case):
+    LOADS = [SUB, AMP, DAC, STREAMER, COMPRESSOR, HEATER, FRIDGE, LIGHTS]
+
+    def test_on(self):
+        steps = self.budget(*self.LOADS)['power_on_sequence']
+        self.assertEqual([step['category'] for step in steps], list(CATEGORIES))
+        self.assertEqual([step['stage'] for step in steps], ['workshop'] * 4 + ['sources', 'dac_dsp'] + ['amplifiers'] * 2)
+        self.assertEqual([step['step'] for step in steps], list(range(1, 9)))
+        self.assertEqual([step['index'] for step in steps], [7, 6, 5, 4, 3, 2, 1, 0])
+
+    def test_off_is_the_exact_reverse(self):
+        for loads in (self.LOADS, AUDIO, [AMP], [AMP, SUB, AMP, DAC, DAC]):
+            report = self.budget(*loads)
+            on, off = report['power_on_sequence'], report['power_off_sequence']
+            self.assertEqual([step['index'] for step in off], [step['index'] for step in on][::-1])
+            self.assertEqual(sorted(step['index'] for step in on), list(range(len(loads))))
+            self.assertEqual((on[-1]['stage'], off[0]['stage']), ('amplifiers', 'amplifiers'))
+
+    def test_the_stages_for_any_order_of_the_loads(self):
+        for shift in range(len(self.LOADS)):
+            loads = self.LOADS[shift:] + self.LOADS[:shift]
+            stages = [STAGES.index(step['stage']) for step in self.budget(*loads)['power_on_sequence']]
+            self.assertEqual(stages, sorted(stages))
+
+    def test_equal_loads_keep_their_order(self):
+        self.assertEqual([step['index'] for step in self.budget(AMP, AMP, AMP)['power_on_sequence']], [0, 1, 2])
+
+    def test_waits(self):
+        report = self.budget(*AUDIO)
+        self.assertEqual([step['wait_after_s'] for step in report['power_on_sequence']], [30, 10, 5, 0])
+        self.assertEqual([step['wait_after_s'] for step in report['power_off_sequence']], [10, 10, 5, 0])
+        for step in report['power_on_sequence'] + report['power_off_sequence']:
+            self.assertTrue(step['why'])
+
+    def test_deterministic(self):
+        self.assertEqual(json.dumps(self.budget(*self.LOADS)), json.dumps(self.budget(*copy.deepcopy(self.LOADS))))
+        self.assertEqual(json.dumps(self.diagnose(**HUM)), json.dumps(self.diagnose(**HUM)))
+
+
+class Diagnosis(Case):
+    def score(self, cause, **args):
+        return next((row['score'] for row in self.diagnose(**args)['causes'] if row['cause'] == cause), 0)
+
+    def test_the_most_likely_cause(self):
+        for symptom, more, cause in (
+                ('mains_fundamental', {'ac_circuits': 2}, 'ac_ground_loop'),
+                ('mains_fundamental', {'cable_tv_or_antenna_connected': True}, 'antenna_ground_loop'),
+                ('mains_fundamental', {'parallel_power_cable_run_m': 5}, 'magnetic_coupling'),
+                ('second_harmonic', {'ac_circuits': 2}, 'ac_ground_loop'),
+                ('usb_whine_digital', {'usb_connection': 'usb_direct'}, 'usb_ground_noise'),
+                ('rf_buzz', {}, 'rf_pickup'), ('dimmer_buzz', {}, 'dimmer_noise'),
+                ('turn_on_thump', {}, 'switching_order')):
+            with self.subTest(symptom=symptom, more=more):
+                report = self.diagnose(interconnect='unbalanced_rca_ts', symptom=symptom, **more)
+                self.assertEqual((report['causes'][0]['cause'], report['assessment']['most_likely']), (cause, cause))
+                self.assertEqual(report['remediation'][0]['action'], report['causes'][0]['remedies'][0])
+
+    def test_every_combination_is_ranked_and_safe(self):
+        self.assertEqual(pg.SYMPTOMS, SYMPTOMS)
+        for symptom in SYMPTOMS:
+            for interconnect in pg.INTERCONNECTS:
+                for usb in pg.USB_CONNECTIONS:
+                    for antenna in (False, True):
+                        report = self.diagnose(interconnect=interconnect, symptom=symptom, usb_connection=usb,
+                                               cable_tv_or_antenna_connected=antenna)
+                        self.assertNotEqual(report['verdict'], 'fail')
+                        causes, steps = report['causes'], report['remediation']
+                        scores = [row['score'] for row in causes]
+                        self.assertEqual(scores, sorted(scores, reverse=True))
+                        self.assertTrue(all(0 < score <= 100 for score in scores))
+                        self.assertEqual([row['rank'] for row in causes], list(range(1, len(causes) + 1)))
+                        self.assertEqual([step['priority'] for step in steps], list(range(1, len(steps) + 1)))
+                        self.assertEqual(len({step['action'] for step in steps}), len(steps))
+                        for step in steps:
+                            self.assertEqual(pg.screen_action(step['action']), [])
+                        self.assertEqual(report['recommendations'][-1:] == [], not steps)
+
+    def test_frequency(self):
+        for mains in (50, 60):
+            for times, symptom in ((1, 'mains_fundamental'), (2, 'second_harmonic')):
+                for off in (0.96, 1, 1.04):
+                    found = self.diagnose(interconnect='mixed', observed_hz=mains * times * off, mains_hz=mains)
+                    self.assertEqual(found['assessment']['symptom'], symptom)
+                    self.assertEqual(found['assessment']['expected_hz'], mains * times)
+        self.assertEqual(statuses(self.diagnose(**QUIET, observed_hz=60))['symptom'], 'pass')
+        self.assertEqual(statuses(self.diagnose(**QUIET, observed_hz=50))['symptom'], 'warn')
+        self.refused('observed_hz', function=pg.diagnose_ground_loop, interconnect='mixed', observed_hz=1000)
+        self.refused('symptom', function=pg.diagnose_ground_loop, interconnect='mixed')
+
+    def test_circuits_and_interconnect(self):
+        self.assertGreater(self.score('ac_ground_loop', **HUM), self.score('ac_ground_loop', **{**HUM, 'ac_circuits': 1}))
+        scores = [self.score('ac_ground_loop', **{**HUM, 'interconnect': name}) for name in (
+            'unbalanced_rca_ts', 'mixed', 'balanced_xlr_trs', 'optical_spdif')]
+        self.assertEqual(scores, sorted(set(scores), reverse=True))
+        self.assertEqual(scores[-1], 0)
+        self.assertEqual(statuses(self.diagnose(**HUM))['shared_circuit'], 'warn')
+        self.assertEqual(statuses(self.diagnose(**{**HUM, 'interconnect': 'optical_spdif'}))['shared_circuit'], 'pass')
+        self.assertEqual(self.diagnose(**QUIET)['verdict'], 'pass')
+
+    def test_usb(self):
+        args = {'interconnect': 'balanced_xlr_trs', 'symptom': 'usb_whine_digital'}
+        direct, isolated, none = (self.score('usb_ground_noise', **args, usb_connection=name) for name in (
+            'usb_direct', 'usb_isolated', 'none'))
+        self.assertGreater(direct, isolated)
+        self.assertGreater(isolated, none)
+        self.assertEqual(none, 0)
+        report = self.diagnose(**args, usb_connection='usb_direct')
+        self.assertEqual(statuses(report)['usb'], 'warn')
+        self.assertIn('USB isolator', report['remediation'][0]['action'])
+
+    def test_antenna_and_cable_run(self):
+        self.assertEqual(self.score('antenna_ground_loop', **HUM), 0)
+        report = self.diagnose(**HUM, cable_tv_or_antenna_connected=True)
+        self.assertEqual(statuses(report)['antenna'], 'warn')
+        self.assertIn('coaxial isolator', json.dumps(report['remediation']))
+        scores = [self.score('magnetic_coupling', **QUIET, parallel_power_cable_run_m=run) for run in (0, 1, 3, 5, 200)]
+        self.assertEqual(scores[:4], sorted(set(scores[:4])))
+        self.assertEqual(scores[3], scores[4])
+        for run, expected in ((1, 'pass'), (1.1, 'warn')):
+            self.assertEqual(statuses(self.diagnose(**QUIET, parallel_power_cable_run_m=run))['cable_routing'], expected)
+
+    def test_refusals(self):
+        text = ('', 'xlr', 5, True, [], {}, NAN)
+        cases = {'interconnect': (None, *text), 'symptom': text, 'usb_connection': (None, *text),
+                 'observed_hz': (*NOT_NUMBERS, 19, 20001), 'mains_hz': (None, True, 55, '60', 60.0, NAN),
+                 'ac_circuits': (None, True, 0, 17, 2.0, '2', NAN, INF),
+                 'cable_tv_or_antenna_connected': (None, 0, 1, 'no'), 'proposed_fixes': ('text', {}, 5, True, ['a'] * 17),
+                 'parallel_power_cable_run_m': (None, *NOT_NUMBERS, -0.1, 200.1)}
+        self.assertEqual(set(cases), FIELDS[DIAGNOSE])
+        for name, values in cases.items():
+            for value in values:
+                with self.subTest(name=name, value=str(value)[:9]):
+                    self.refused(name, function=pg.diagnose_ground_loop, **{**HUM, name: value})
+
+
+class Fixes(Case):
+    def rejected(self, fix, code):
+        report = self.diagnose(**QUIET, proposed_fixes=['Use balanced XLR cables', fix])
+        self.assertEqual((report['verdict'], report['safe']), ('fail', False))
+        self.assertEqual(statuses(report)['electrical_safety'], 'fail')
+        self.assertIn((code, 'critical', 'proposed_fixes[1]'), [
+            (item['code'], item['severity'], item['field']) for item in report['critical_violations']])
+        self.assertEqual([item['status'] for item in report['screened_fixes']], ['not_flagged', 'rejected'])
+        self.assertIn('CRITICAL ELECTRICAL SAFETY', report['screened_fixes'][1]['reason'])
+        self.assertIn(pg.SAFE_ALTERNATIVES[1], report['recommendations'])
+
+    def test_hazards_as_texts_and_objects(self):
+        for code, texts in (('safety_earth_lift', EARTH_LIFTS), ('gfci_bypass', GFCI_BYPASSES)):
+            for text in texts:
+                with self.subTest(text=text):
+                    self.assertIn(code, pg.screen_action(text))
+                    if text.isprintable():
+                        self.rejected(text, code)
+                        self.rejected({'action': text}, code)
+                        self.rejected({'action': 'Fix the hum', 'description': text}, code)
+
+    def test_a_hazard_split_over_the_fields(self):
+        self.rejected({'action': 'lift', 'target': 'safety earth'}, 'safety_earth_lift')
+        self.rejected({'action': 'bypass', 'target': 'GFCI outlet'}, 'gfci_bypass')
+
+    def test_a_safe_part_does_not_excuse_a_hazard(self):
+        self.rejected('Use balanced cables and a cheater plug', 'safety_earth_lift')
+        self.rejected('Use the pin-1 lift switch, then cut the ground pin', 'safety_earth_lift')
+        self.rejected('Never use a cheater plug', 'safety_earth_lift')  # documented: it reads no intent
+
+    def test_both_hazards_at_once(self):
+        report = self.diagnose(**QUIET, proposed_fixes=['Cut the ground pin and bypass the GFCI'])
+        self.assertEqual({item['code'] for item in report['critical_violations']}, set(pg.HAZARDS))
+
+    def test_safe_alternatives(self):
+        remedies = [text for _, _, texts in pg.CAUSES.values() for text in texts]
+        for text in (*SAFE_FIXES, *pg.SAFE_ALTERNATIVES, *remedies):
+            with self.subTest(text=text):
+                report = self.diagnose(**QUIET, proposed_fixes=[text, {'action': text}])
+                self.assertEqual((report['verdict'], report['critical_violations']), ('pass', []))
+                self.assertEqual({item['status'] for item in report['screened_fixes']}, {'not_flagged'})
+
+    def test_every_entry_point_refuses_the_phrases(self):
+        budget = pg.evaluate_circuit_budget(AUDIO)
+        for text in ('Unplug the ground wire', 'Plug it into a 2-prong outlet', 'G.F.C.I. bypass', 'cheaterplug'):
+            with self.subTest(text=text):
+                self.fails(pg.diagnose_ground_loop(**QUIET, proposed_fixes=[text]), 'electrical_safety')
+                self.fails({**budget, 'note': text}, 'plan_text', 'CRITICAL ELECTRICAL SAFETY')
+
+    def test_a_hazard_in_the_name_of_a_load(self):
+        report = self.budget({**AMP, 'name': 'Amp on a cheater plug'})
+        self.assertEqual((report['verdict'], report['critical_violations'][0]['field']), ('fail', 'loads[0].name'))
+
+    def test_refusals(self):
+        for value in (None, 5, True, [], '', ' ', 'a' * 501, 'a\nb', {}, {'target': 'amp'}, {'action': None},
+                      {'action': 5}, {'action': 'a', 'target': True}, {'action': 'a', 'description': NAN}):
+            with self.subTest(value=str(value)[:20]):
+                self.refused('proposed_fixes[0]', function=pg.diagnose_ground_loop, **QUIET, proposed_fixes=[value])
+        self.refused('unknown field', 'unknown_field', function=pg.diagnose_ground_loop, **QUIET,
+                     proposed_fixes=[{'action': 'a', 'note': 'b'}])
+
+
+class Audit(Case):
+    def plans(self):
+        """Genuine results with every verdict."""
+        yield 'pass', self.budget(HEATER, circuit='us_20a_120v')
+        yield 'warn', self.budget(*AUDIO, FRIDGE, gfci=False)
+        yield 'fail', self.budget(HEATER, AMP)
+        yield 'pass', self.diagnose(**QUIET, proposed_fixes=['Use balanced XLR cables', {'action': 'Add a USB isolator'}])
+        yield 'warn', self.diagnose(**HUM, usb_connection='usb_direct', cable_tv_or_antenna_connected=True)
+        yield 'fail', self.diagnose(**HUM, proposed_fixes=['Use a cheater plug'])
+
+    def test_genuine_results(self):
+        for verdict, plan in self.plans():
+            with self.subTest(kind=plan['kind'], verdict=verdict):
+                self.assertEqual(plan['verdict'], verdict)
+                wrapper = 'budget' if plan['kind'] == 'circuit_budget' else 'diagnosis'
+                for given in (plan, json.loads(json.dumps(plan)), {**plan, 'claimed_status': verdict},
+                              {'ok': True, 'safe': verdict != 'fail', wrapper: plan, 'applied': False}):
+                    before = repr(given)
+                    report = self.audit(given)
+                    self.assertEqual(repr(given), before)
+                    self.assertEqual((report['verdict'], report['recalculated']['verdict']), (verdict, verdict))
+                    self.assertEqual({statuses(report)[name] for name in ('structure', 'not_applied', 'results')}, {'pass'})
+
+    def test_a_changed_status(self):
+        for verdict, plan in self.plans():
+            for other in {'pass', 'warn', 'fail'} - {verdict}:
+                with self.subTest(kind=plan['kind'], verdict=verdict, other=other):
+                    self.fails({**plan, 'verdict': other}, 'results', 'different status')
+                    self.fails({**plan, 'claimed_status': other}, 'results', 'different status')
+            self.fails({**plan, 'safe': not plan['safe']}, 'results')
+        unsafe = self.budget(HEATER)
+        self.fails({'ok': True, 'safe': True, 'budget': unsafe}, 'results')
+        self.fails({**unsafe, 'verdict': 'pass', 'safe': True, 'violations': []}, 'results')
+
+    def test_nothing_may_be_left_out(self):
+        optional = {'schema_version', 'kind', 'ok', 'safe'}
+        for _, plan in self.plans():
+            for name in plan:
+                with self.subTest(kind=plan['kind'], name=name):
+                    if name in optional:
+                        self.assertEqual(self.audit(without(plan, name))['verdict'], plan['verdict'])
+                    else:
+                        self.fails(without(plan, name), 'structure')
+            self.fails({'inputs': plan['inputs']}, 'structure', 'leaves out results')
+
+    def test_changed_results(self):
+        for _, plan in self.plans():
+            for name, value in plan.items():
+                if name in ('schema_version', 'kind', 'ok', 'safe', 'inputs', 'verdict', *pg._MARKS):
+                    continue
+                with self.subTest(kind=plan['kind'], name=name):
+                    changed = {**value, 'x': 1} if isinstance(value, dict) else [*value, 'x'] if isinstance(
+                        value, list) else 'x'
+                    self.fails({**plan, name: changed}, 'results')
+        plan = self.budget(*AUDIO)
+        for path in (('totals', 'running_amps'), ('starting', 'worst_start_amps'), ('voltage_drop', 'running_pct'),
+                     ('circuit', 'breaker_amps'), ('loads', 0, 'continuous_watts')):
+            self.fails(replaced(plan, path, 1.5), 'results')
+        self.fails({**plan, 'power_on_sequence': plan['power_on_sequence'][::-1]}, 'results', 'power_on_sequence')
+        self.fails({**plan, 'power_off_sequence': plan['power_on_sequence']}, 'results', 'power_off_sequence')
+
+    def test_changed_inputs(self):
+        plan = self.budget(HEATER, circuit='us_20a_120v')
+        self.fails(replaced(plan, ('inputs', 'circuit'), 'us_15a_120v'), 'results')
+        self.fails(replaced(plan, ('inputs', 'loads', 0, 'quantity'), 2), 'results')
+
+    def test_marked_as_applied(self):
+        for _, plan in self.plans():
+            for name in ('applied', 'live_sound_changed', 'playback_started'):
+                for value in (True, None, 0, 'false'):
+                    self.fails({**plan, name: value}, 'not_applied', name)
+        self.fails(replaced(self.budget(AMP), ('totals', 'applied'), True), 'not_applied')
+        self.fails({'budget': self.budget(AMP), 'live_sound_changed': True}, 'not_applied')
+
+    def test_numbers(self):
+        plan, hum = self.budget(*AUDIO), self.diagnose(**HUM)
+        for value in (NAN, INF, -INF, 10 ** 400):
+            self.fails(replaced(plan, ('totals', 'running_amps'), value), 'structure', 'not finite')
+            self.fails(replaced(plan, ('inputs', 'length_m'), value), 'structure', 'length_m')
+        for given, path in ((plan, ('inputs', 'length_m')), (plan, ('inputs', 'wire_awg')), (hum, ('inputs', 'ac_circuits')),
+                            (plan, ('schema_version',)), (hum, ('inputs', 'mains_hz'))):
+            self.fails(replaced(given, path, True), 'structure', path[-1])
+        self.fails(replaced(plan, ('inputs', 'loads', 0, 'quantity'), True), 'structure', 'quantity')
+        self.fails(replaced(plan, ('power_on_sequence', 0, 'step'), True), 'results')  # True == 1
+
+    def test_unknown_fields(self):
+        plan = self.budget(*AUDIO)
+        for given in ({**plan, 'approved': 1}, replaced(plan, ('inputs', 'foo'), 1), {**plan, 5: 1},
+                      replaced(plan, ('inputs', 'loads', 0, 'foo'), 1), {'budget': plan, 'foo': 1}):
+            self.fails(given, 'structure', 'unknown field')
+
+    def test_an_injected_hazard(self):
+        for _, plan in self.plans():
+            for text in ('Lift the ground on the amplifier', 'Use a cheater plug', 'Bypass the GFCI'):
+                with self.subTest(kind=plan['kind'], text=text):
+                    self.fails({**plan, 'recommendations': [*plan['recommendations'], text]}, 'plan_text', 'CRITICAL')
+                    self.fails({**plan, 'safety_note': text}, 'plan_text', 'CRITICAL')
+        self.fails(replaced(self.diagnose(**HUM), ('remediation', 0, 'action'), 'Cut the ground pin'), 'plan_text')
+        self.fails({**self.budget(AMP), 'recommendations': ['a' * 4001]}, 'plan_text', 'Too long')
+
+    def test_a_hazard_in_the_inputs_cannot_be_hidden(self):
+        plan = self.diagnose(**HUM, proposed_fixes=['Use a cheater plug'])
+        clean = self.diagnose(**HUM)
+        for given in (plan, {**clean, 'inputs': plan['inputs']}, {**plan, 'critical_violations': []}):
+            self.assertIs(self.audit(given)['safe'], False)
+
+    def test_kinds(self):
+        plan = self.budget(AMP)
+        self.fails({**plan, 'kind': 'ground_loop'}, 'structure')
+        self.fails({**plan, 'kind': 'other'}, 'structure', 'kind')
+        self.fails({'diagnosis': plan}, 'structure', 'diagnosis')
+        self.fails({'budget': 5}, 'structure', 'budget')
+        self.fails({**plan, 'schema_version': 2}, 'structure', 'schema_version')
+
+    def test_garbage_never_raises(self):
+        loop = {'inputs': {}}
+        loop['inputs']['loads'] = [loop]
+        endless = []
+        endless.append(endless)
+        for value in (None, [], {}, '', 'plan', 5, True, NAN, INF, b'x', object(), {1, 2}, [self.budget(AMP)], {'inputs': None},
+                      {'inputs': []}, {'inputs': {}}, {'inputs': {'loads': None}}, {'inputs': {'loads': [None]}},
+                      {'inputs': {'interconnect': []}}, {None: None}, {'budget': None}, loop, {'inputs': endless},
+                      nested(5000), {'inputs': [0] * 30_000}, {'kind': [], 'inputs': {}}):
+            with self.subTest(value=type(value)):
+                report = self.audit(value)
+                self.assertEqual((report['verdict'], report['safe'], report['recalculated']), ('fail', False, None))
+                self.assertEqual(statuses(report)['results'], 'skipped')
+
+    def test_an_unexpected_error_fails_closed(self):
+        plan = self.budget(AMP)
+        for name in ('evaluate_circuit_budget', '_audit', '_values'):
+            with self.subTest(name=name), mock.patch.object(pg, name, side_effect=RuntimeError('private text')):
+                report = self.audit(plan)
+            self.assertEqual((report['safe'], report['recalculated']), (False, None))
+            self.assertNotIn('private text', json.dumps(report))
+
+
+class ToolCase(Case):
+    MODES = (('local', None, None), ('local, read-only', fakes.READ_ONLY, None), ('worker', None, fakes.FakeWorker),
+             ('worker, read-only', fakes.READ_ONLY, fakes.FakeWorker))
+
+    def servers(self):
+        """The server in both modes, with and without write access."""
+        for name, overrides, worker in self.MODES:
+            with self.subTest(server=name):
+                yield fakes.Harness(self, overrides, worker=worker() if worker else None)
+
+    def harness(self):
+        """One read-only server for each test; stopping one takes a moment."""
+        if not hasattr(self, '_harness'):
+            self._harness = fakes.Harness(self, fakes.READ_ONLY)
+        return self._harness
+
+    def silent(self, h):
+        """Nothing was contacted and nothing was stored."""
+        self.assertEqual((h.camilla.events, h.ma.calls, h.system.actions), ([], [], []))
+        self.assertEqual(getattr(h.worker, 'calls', []), [])
+        self.assertFalse(h.state_dir.exists())
+
+    def call(self, tool, h=None, **args):
+        h, before = h or self.harness(), repr(args)  # repr: NaN is not equal to itself
+        result = tools.call(h.ctx, tool, args)
+        self.assertEqual(repr(args), before)
+        self.assertEqual(set(result), {'ok', 'safe', RESULTS[tool], 'applied', 'playback_started', 'live_sound_changed'})
+        self.assertIs(result['ok'], True)
+        for name in ('applied', 'playback_started', 'live_sound_changed'):
+            self.assertIs(result[name], False)
+        self.consistent(result[RESULTS[tool]])
+        self.assertIs(result['safe'], result[RESULTS[tool]]['safe'])
+        self.nothing_applied(result)
+        self.silent(h)
+        return result
+
+    def denied(self, tool, code='invalid_argument', **args):
+        h = self.harness()
+        with self.assertRaises(OpsError) as caught:
+            tools.call(h.ctx, tool, args)
+        self.assertEqual(caught.exception.code, code, caught.exception.message)
+        json.dumps(caught.exception.payload(), allow_nan=False)
+        self.silent(h)
+        return caught.exception
+
+
+class Tools(ToolCase):
+    def test_every_tool_in_every_mode(self):
+        for h in self.servers():
+            listed = {item['name']: item for item in tools.describe(h.config)}
+            for name in NAMES:
+                self.assertIn(name, listed)
+                self.assertIs(self.call(name, h, **VALID[name])['safe'], True)
+
+    def test_the_results_are_those_of_the_engine(self):
+        for name in NAMES:
+            self.assertEqual(self.call(name, **VALID[name])[RESULTS[name]], getattr(pg, ENGINE[name])(**VALID[name]))
+        args = {'loads': [AMP], 'voltage_v': 230, 'breaker_amps': 10, 'length_m': 30, 'wire_awg': 12, 'gfci': False}
+        self.assertEqual(self.call(BUDGET, **args)['budget'], pg.evaluate_circuit_budget(**args))
+
+    def test_unsafe_is_a_result(self):
+        budget = self.call(BUDGET, loads=[HEATER])
+        self.assertIs(budget['safe'], False)
+        self.assertTrue(budget['budget']['violations'])
+        for fix in ('Use a cheater plug', {'action': 'Bypass the GFCI'}):
+            diagnosis = self.call(DIAGNOSE, **QUIET, proposed_fixes=[fix])
+            self.assertIs(diagnosis['safe'], False)
+            self.assertEqual(diagnosis['diagnosis']['critical_violations'][0]['severity'], 'critical')
+        for plan in ({}, {'foo': 1}, budget, {**VALID[AUDIT]['plan'], 'applied': True}, diagnosis,
+                     {**VALID[AUDIT]['plan'], 'totals': {'running_amps': NAN}}):
+            self.assertIs(self.call(AUDIT, plan=plan)['safe'], False)
+
+    def test_the_whole_result_of_a_tool_can_be_audited(self):
+        for name in (BUDGET, DIAGNOSE):
+            result = json.loads(json.dumps(self.call(name, **VALID[name])))
+            for plan in (result, result[RESULTS[name]]):
+                audit = self.call(AUDIT, plan=plan)['audit']
+                self.assertEqual(audit['verdict'], result[RESULTS[name]]['verdict'])
+
+    def test_wrong_types(self):
+        text, number = (None, 5, True, [], {}, 'other'), (None, True, '8', NAN, INF, [], {}, -1)
+        cases = {BUDGET: {'loads': (None, {}, 'amp', 5, [], [5], [None], [AMP] * 33), 'circuit': text, 'length_m': number,
+                          'wire_awg': (*number, 10), 'gfci': (None, 0, 'yes')},
+                 DIAGNOSE: {'interconnect': text, 'symptom': text, 'usb_connection': text, 'observed_hz': number,
+                            'mains_hz': (*number, 55), 'ac_circuits': (*number, 0, 17),
+                            'cable_tv_or_antenna_connected': (None, 0, 'no'), 'parallel_power_cable_run_m': number,
+                            'proposed_fixes': (None, 'a', {}, [5], [None], [''], ['a'] * 17)},
+                 AUDIT: {'plan': (None, [], 'plan', 5, True, NAN)}}
+        for tool, fields in cases.items():
+            for name, values in fields.items():
+                for value in values:
+                    with self.subTest(tool=tool, name=name, value=str(value)[:20]):
+                        self.assertIn(name, self.denied(tool, **{**VALID[tool], name: value}).message)
+        for name, other in (('voltage_v', {'breaker_amps': 15}), ('breaker_amps', {'voltage_v': 120})):
+            for value in number:
+                self.assertIn(name, self.denied(BUDGET, loads=[AMP], **{name: value}, **other).message)
+        self.denied(BUDGET, loads=[AMP], circuit='us_15a_120v', voltage_v=120, breaker_amps=15)
+        self.denied(DIAGNOSE, interconnect='mixed')
+
+    def test_inner_fields(self):
+        for load, field, reason in (({**AMP, 'foo': 1}, 'loads[0]', 'unknown_field'),
+                                    ({**AMP, 'quantity': True}, 'loads[0].quantity', None),
+                                    ({**AMP, 'continuous_watts': NAN}, 'loads[0].continuous_watts', None),
+                                    (without(VACUUM, 'category'), 'category', None)):
+            error = self.denied(BUDGET, loads=[load])
+            self.assertIn(field, error.message)
+            self.assertEqual(error.details, {'reason': reason} if reason else {})
+        error = self.denied(DIAGNOSE, **QUIET, proposed_fixes=[{'action': 'a', 'foo': 1}])
+        self.assertEqual(error.details, {'reason': 'unknown_field'})
+
+    def test_missing_and_unknown_fields(self):
+        for name in NAMES:
+            for field in NEEDED[name]:
+                self.assertIn(field, self.denied(name, **without(VALID[name], field)).message)
+            for field in ('apply', 'applied', 'path', 'playback', 'gain_db'):
+                self.assertIn(field, self.denied(name, **VALID[name], **{field: True}).message)
+
+    def test_a_wrong_engine_result_is_not_returned(self):
+        for name in NAMES:
+            good = getattr(pg, ENGINE[name])(**VALID[name])
+            cases = [('applied', {**good, 'applied': True}), ('live_sound_changed', {**good, 'live_sound_changed': None}),
+                     ('applied', without(good, 'applied')), ('applied', {**good, 'extra': [{'applied': True}]}),
+                     ('recommendations', {**good, 'recommendations': ['Use a cheater plug']})]
+            for broken, bad in cases:
+                with self.subTest(name=name, broken=broken), mock.patch.object(pg, ENGINE[name], return_value=bad):
+                    self.assertEqual(self.denied(name, 'unsafe_parameter', **VALID[name]).details['broken_limits'], [broken])
+
+    def test_an_engine_that_raises_is_a_failed_audit(self):
+        for error in (RuntimeError('private text'), RecursionError()):
+            with mock.patch.object(pg, 'audit_power_plan', side_effect=error):
+                result = self.call(AUDIT, **VALID[AUDIT])
+            self.assertIs(result['safe'], False)
+            self.assertNotIn('private text', json.dumps(result))
+            self.assertEqual(set(result['audit']), set(pg.audit_power_plan({})))
+
+    def test_registration_and_schemas(self):
+        listed, order = {item['name']: item for item in tools.registry()}, list(tools.TOOL_NAMES)
+        self.assertEqual(len(set(order)), len(order))
+        first = order.index('treatment_audit') + 1
+        self.assertEqual(tuple(order[first:first + 3]), NAMES)
+        for name, fields in FIELDS.items():
+            with self.subTest(name=name):
+                schema = tools.BY_NAME[name].schema
+                check_schema(schema)
+                validate(schema, VALID[name])
+                self.assertIs(tools.BY_NAME[name].access, tools.READ)
+                self.assertEqual((listed[name]['access'], listed[name]['canonical']), ('read', None))
+                self.assertNotIn(name, REGISTRY.names())  # the canonical server and the agent do not have them
+                self.assertEqual((set(schema['properties']), schema['required']), (fields, NEEDED[name]))
+                self.assertIs(schema['additionalProperties'], False)
+                self.assertTrue(all(item.get('description') for item in schema['properties'].values()))
+                self.assertTrue(tools.BY_NAME[name].description.endswith(tools.PLAN_NOTE))
+                for item in schema['properties'].values():
+                    self.assertNotIn('properties', item)  # flat: what is inside is left to the engine
+        loads = tools.BY_NAME[BUDGET].schema['properties']['loads']
+        self.assertEqual((loads['type'], loads['items']), ('array', {'type': 'object'}))
+        for field in (*pg.LOAD_FIELDS, *pg.LOAD_PRESETS, *CATEGORIES):
+            self.assertRegex(loads['description'], rf'\b{field}\b')
+        fixes = tools.BY_NAME[DIAGNOSE].schema['properties']['proposed_fixes']
+        self.assertEqual((fixes['type'], fixes['items']), ('array', {'anyOf': [{'type': 'string'}, {'type': 'object'}]}))
+        self.assertEqual(tools.BY_NAME[AUDIT].schema['properties']['plan']['type'], 'object')
+
+    def test_discovery(self):
+        for h in self.servers():
+            acoustics = tools.call(h.ctx, 'system_capabilities', {'domain': 'acoustics'})['domains']['acoustics']
+            self.assertIn('power circuit budget and ground-loop safety', acoustics['title'])
+            listed = {tool['name']: tool for tool in acoustics['tools']}
+            for name in NAMES:
+                self.assertEqual([domain for domain, (_, names) in discovery.DOMAINS.items() if name in names], ['acoustics'])
+                self.assertEqual((listed[name]['access'], listed[name]['available_in_current_mode'], listed[name]['enabled']),
+                                 ('read', True, True))
+
+    def test_the_modules_open_nothing(self):
+        for module, allowed in ((pg, {'re', 'unicodedata'}),
+                                (power_ops, {'contextlib', '', 'acoustics_ops', 'errors', 'loudness_ops'})):
+            nodes = list(ast.walk(ast.parse(Path(module.__file__).read_text(encoding='utf-8'))))
+            found = {alias.name for node in nodes if isinstance(node, ast.Import) for alias in node.names}
+            found |= {node.module or '' for node in nodes if isinstance(node, ast.ImportFrom)}
+            self.assertEqual(found, allowed)
+            self.assertFalse({node.id for node in nodes if isinstance(node, ast.Name)} & {'open', 'exec', 'eval', '__import__'})
+
+
+class Repository(ToolCase):
+    PAGE = ROOT / 'docs/power-grounding-advisor.md'
+
+    def test_the_examples_in_the_documentation(self):
+        """Every JSON example that is followed by a result gives that result, as far as it is shown."""
+        page = self.PAGE.read_text(encoding='utf-8')
+        examples = re.findall(r'<!-- example: (\w+) -->\n+```json\n(.*?)```.*?```json\n(.*?)```', page, re.S)
+        self.assertEqual({name for name, *_ in examples}, set(NAMES))
+        for name, args, shown in examples:
+            with self.subTest(name=name):
+                self.contains(self.call(name, **json.loads(args)), json.loads(shown))
+
+    def contains(self, result, shown):
+        if isinstance(shown, dict):
+            for key, value in shown.items():
+                self.contains(result[key], value)
+        elif isinstance(shown, list) and shown and isinstance(shown[0], dict):
+            self.assertEqual(len(result), len(shown))
+            for item, part in zip(result, shown):
+                self.contains(item, part)
+        else:
+            self.assertEqual(result, shown)
+
+    def test_the_presets_in_the_documentation(self):
+        page = self.PAGE.read_text(encoding='utf-8')
+        for name, values in CIRCUITS.items():
+            self.assertIn(f"| `{name}` | {' | '.join(map(str, values))} |", page)
+        for name, preset in pg.LOAD_PRESETS.items():
+            cells = ' | '.join(f'{preset[field]:g}' for field in (
+                'continuous_watts', 'peak_watts', 'inrush_multiplier', 'power_factor'))
+            flags = ' | '.join('yes' if preset[field] else 'no' for field in ('continuous_duty', 'gfci_sensitive'))
+            self.assertIn(f"| `{name}` | `{preset['category']}` | {cells} | {flags} |", page)
+
+    def test_the_links_in_the_documentation(self):
+        links = re.findall(r'\]\(([^)#]+)(?:#[^)]*)?\)', self.PAGE.read_text(encoding='utf-8'))
+        self.assertIn('guides/mcp.md', links)
+        for link in links:
+            self.assertTrue((self.PAGE.parent / link).is_file(), link)
+
+    def test_the_synthetic_runner_has_this_file(self):
+        names = re.findall(r"^    '(\w+\.py)',$", (ROOT / 'scripts/run-synthetic-tests').read_text(encoding='utf-8'), re.M)
+        self.assertEqual(names.count(Path(__file__).name), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()
