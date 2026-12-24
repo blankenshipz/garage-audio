@@ -134,6 +134,7 @@ a violation.
 | **Measurement signals** | Peak at -12 dBFS or lower. The owner's policy can only lower that; without a policy file the worker stops at -18 dBFS. In [measurement QA](../measurement-qa.md#sweep-quality), a sweep played above -12 dBFS fails | Both | [Worker-run signals](../audio-configuration.md#worker-run-measurement-signal) |
 | **Speaker-identify tones** | -20 dBFS or lower. The worker chooses the frequency, so that a tweeter gets no low tone | Live DSP | [Agent tools](../agent-tools.md) |
 | **Play time** | Music stops after 4 hours (240 minutes). No timer, scene or rule extends it, and none can be set to more than 240 minutes. A new Play after a stop starts a new 4 hours | Both | [Quiet hours](../playback-schedules.md#safety), [routing](../source-routing.md) |
+| **Shop noise** | From 80 dBA of noise the noise floor advisor says to pause the music (`pause_music_recommended`). `remaining_playback_minutes` is then 0, and it gives no advice to use a limiter. It calculates from the levels you enter and stops nothing | Planners | [Noise floor advisor](../noise-floor-advisor.md#thresholds) |
 
 ### Amplifier and cable
 
@@ -152,8 +153,10 @@ The worker knows nothing about the mains. Only the read-only ops tools `power_ci
 
 | Rule | What holds | More |
 |---|---|---|
-| **Safety earth and GFCI** | A proposed fix that is recognized as lifting the earth or bypassing a GFCI fails. The check looks for English phrases, so a text that is not flagged is not thereby safe | [Proposed fixes](../power-grounding-advisor.md#proposed-fixes) |
-| **Circuit load** | More current than the breaker rating fails, and so do loads that run for hours above 80% of it | [Budget](../power-grounding-advisor.md#how-the-budget-works) |
+| **Safety earth, GFCI and breaker size** | A proposed fix that is recognized as lifting the earth (`safety_earth_lift`), bypassing a GFCI (`gfci_bypass`) or fitting a larger breaker or fuse (`oversized_breaker`) fails. The check looks for English phrases, so a text that is not flagged is not thereby safe | [Proposed fixes](../power-grounding-advisor.md#proposed-fixes) |
+| **Signal ground** | Lifting it is not rejected if the text names it as what is lifted, such as pin 1 of an XLR cable. A signal that is only the purpose excuses nothing: "lift the amplifier ground so the signal is clean" fails | [Proposed fixes](../power-grounding-advisor.md#proposed-fixes) |
+| **Circuit load** | More current than the breaker rating fails. So does a circuit where 125% of the loads that run for hours plus 100% of all others exceed the rating (NEC 210.19(A) and 210.20(A)) | [Budget](../power-grounding-advisor.md#how-the-budget-works) |
+| **Too much text to screen** | The plan audit fails closed: a text of over 4000 characters, or over 50,000 in all texts together, is a violation | [Auditing](../power-grounding-advisor.md#auditing) |
 
 ### Cabinet and room treatment
 

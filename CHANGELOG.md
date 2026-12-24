@@ -28,6 +28,49 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Changed: limiter, DSP linter and measurement guides follow the safety review, and a guide for new advisors
+
+- The [limiter](docs/limiter-advisor.md), [DSP linter](docs/dsp-linter.md) and [measurement QA](docs/measurement-qa.md) guides describe
+  the stricter rules of PR #114, with example output from the current code. The default limiter ceiling in the example is now
+  -8.99 dBFS.
+- New: a [contributor guide for advisors](docs/guides/contributing-advisors.md) on building, testing and exposing read-only advisors
+  that use only the standard library.
+- Documentation only (PR #120).
+
+### Fixed: safety of the power, noise and coverage advisors
+
+Five findings of a safety review. Plans that passed before can now fail (PR #119).
+
+- **Power:** 125 % of the continuous loads plus all other loads must fit the breaker. More wordings that lift the safety earth or
+  bypass a GFCI are rejected, and so are larger breakers or fuses. Naming a signal as the purpose no longer excuses lifting the earth.
+  The audit fails a plan with too much text to screen. The check still looks for English phrases and can miss others.
+- **Noise:** while the music has to pause, the remaining playback time is 0 and there is no advice to use a limiter.
+- The review covered the coverage advisor too; its code did not change. Tested with synthetic data only.
+
+### Added: speaker enclosure and port tuning in the dashboard
+
+- **Speaker enclosure & port tuning** (`#enclosure`) on **Measure** designs a sealed or ported cabinet, compares 2 to 6 of them and
+  audits an edited plan, with curves for the response, the port air velocity and the cone excursion
+  ([dashboard](docs/dashboard.md#speaker-enclosure--port-tuning)). It calculates in the browser with the rules of
+  `garage_audio/enclosure_advisor.py`; tests compare the two.
+- The panel is read-only: it plays, saves and applies nothing. It names the subsonic high-pass a ported cabinet needs, but does not
+  set it. What the audit cannot read fails.
+- Tested with synthetic data only (PR #118).
+
+### Added: profile diff, preset comparison and safe migration advisor
+
+- `garage_audio/profile_diff_advisor.py` shows what differs between two audio profiles, blocks a new one that protects the speakers
+  less, such as with a lowered tweeter high-pass or an EQ boost, and gives an ordered checklist that starts with a snapshot and ends
+  with keeping it ([profile diff advisor](docs/profile-diff-advisor.md)). A blocked change gets no steps.
+- Python only, with no command and no MCP tool. Read-only, and tested with synthetic data only (PR #117).
+
+### Changed: complete documentation index and more use cases
+
+- The [documentation index](docs/README.md) lists every page, and the guides give the current number of ops MCP tools.
+- The [use-case cookbook](docs/guides/use-cases.md) has new recipes for the power circuit, hum and hearing safety (11) and for garage
+  climate and workbench coverage (12). Recipe 9, the ported subwoofer, shows the output after the safety review of PR #102.
+- This changelog has the entries for PRs #103 to #114. Documentation only (PR #115).
+
 ### Added: blind listening test, garage climate and shop noise tools in the ops MCP server
 
 - Nine read-only tools give agents the listening test, environment and noise floor advisors: `abx_test_plan`, `abx_test_score`,

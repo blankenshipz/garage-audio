@@ -1,6 +1,6 @@
 # Real-world use-case cookbook
 
-Twelve recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
+Thirteen recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
 risk. Each one has a goal, a situation, commands you can copy, what the agent does, what stays with you, and safety notes.
 
 These are intended uses, not reports of results. Most of this has been tested with fakes and synthetic data only
@@ -24,6 +24,7 @@ A file such as `plan.json` below exists only because the shell saves the output 
 | [10. Calm the echo of a concrete garage](#10-calm-the-echo-of-a-concrete-garage) | Panels and bass traps that suit the room, and block nothing |
 | [11. Shop AC Power Circuit Budget, Ground-Loop Triage & NIOSH Hearing Safety](#11-shop-ac-power-circuit-budget-ground-loop-triage--niosh-hearing-safety) | No overloaded circuit, no lifted earth, no damaged ears |
 | [12. Garage Climate Endurance & Off-Axis Workbench Coverage](#12-garage-climate-endurance--off-axis-workbench-coverage) | Equipment that survives the seasons, and treble at the bench without a boost |
+| [13. Compare Two DSP Profiles & Plan a Rollback-Safe Migration](#13-compare-two-dsp-profiles--plan-a-rollback-safe-migration) | No lost tweeter protection, no hidden boost, and a way back |
 
 [Rules that hold in every recipe](#rules-that-hold-in-every-recipe) are at the end.
 
@@ -1630,6 +1631,169 @@ On the Garage Audio MCP server, `garage_operation` takes the layout as arguments
 
 More: [environment advisor](../environment-advisor.md), [coverage advisor](../coverage-advisor.md),
 [placement advisor](../placement-advisor.md), [recipe 10](#10-calm-the-echo-of-a-concrete-garage) for a room that echoes.
+
+## 13. Compare Two DSP Profiles & Plan a Rollback-Safe Migration
+
+**Goal:** know what a new profile changes and whether it protects the speakers less, and make the change in an order that has a
+way back.
+
+**Situation:** a bi-amp system in the garage with a ported sub plays well with the profile "garage v1". The tweeter has a high-pass
+at 2500 Hz. There are three proposals for a "garage v2": one moves the tweeter high-pass down by an octave, one fills a dip at 120 Hz
+with a boost, and one makes an existing cut deeper and lowers the limiter.
+
+The [profile diff advisor](../profile-diff-advisor.md) is available from Python only: there is no command and no MCP tool for it. It
+compares the values you type in and does not read the real settings.
+
+### Compare the proposals
+
+Each proposal is the current profile with a few values replaced. State all you know: a check can only judge what is there.
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.profile_diff_advisor import diff_audio_profiles
+
+current = {
+    'name': 'garage v1', 'topology': 'biamp', 'limiter_ceiling_dbfs': -3,
+    'tweeter_highpass_hz': 2500, 'tweeter_highpass_slope_db_per_oct': 24,
+    'sub_ported': True, 'port_tuning_hz': 30, 'subsonic_highpass_hz': 25,
+    'peq_bands': [{'freq_hz': 48, 'gain_db': -4, 'q': 5}],
+    'delays_ms': {'left': 0, 'right': 0.5}, 'playback_cap_minutes': 240, 'measurement_ceiling_dbfs': -12,
+}
+proposals = {
+    'lower tweeter high-pass': {'tweeter_highpass_hz': 1250},
+    'boost at 120 Hz': {'peq_bands': [*current['peq_bands'], {'freq_hz': 120, 'gain_db': 4, 'q': 2}]},
+    'deeper cut, lower limiter': {'peq_bands': [{'freq_hz': 48, 'gain_db': -6, 'q': 5}], 'limiter_ceiling_dbfs': -4},
+}
+for title, values in proposals.items():
+    report = diff_audio_profiles({'before': current, 'after': {**current, 'name': 'garage v2', **values}})
+    print(f"{title}: {report['status']}, {report['migration_verdict']}")
+    print('   changed:', ', '.join(report['changed_fields']))
+    for item in report['blocking_regressions']:
+        print(f"   {item['check']}: {item['message']}")
+        print('   fix:', item['fix'])
+EOF
+```
+
+```text
+lower tweeter high-pass: fail, safety_regression_blocked
+   changed: tweeter_highpass_hz, name
+   tweeter_hpf_regression: The tweeter high-pass goes down from 2500 to 1250 Hz, by 1.00 octaves, more than the 1/3 octave allowed.
+   fix: Keep the tweeter high-pass on, at 800 Hz or more and not lower than before.
+boost at 120 Hz: fail, safety_regression_blocked
+   changed: name, peq_bands
+   positive_peq_boost: The EQ has a boost: +4 dB at 120 Hz.
+   fix: Use cuts only: set these bands to 0 dB or less, or cut the other frequencies instead.
+deeper cut, lower limiter: pass, safe_upgrade
+   changed: limiter_ceiling_dbfs, name, peq_bands
+```
+
+`safety_regression_blocked` means: do not use this profile.
+
+- **The tweeter high-pass:** 1250 Hz is above the floor of 800 Hz, and still it is refused. The tweeter was set up for 2500 Hz and
+  would get an octave more of the band that moves and heats it most. Up to 1/3 octave lower gives a warning instead.
+- **The boost:** any band above 0 dB blocks the change, however small. A dip that comes from the room is not filled by more power.
+  Move a speaker or the seat, or cut what is too loud around it.
+
+### Get the checklist for the safe change
+
+`plan_safe_migration` takes the same input and returns ordered steps:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.profile_diff_advisor import plan_safe_migration
+
+current = {
+    'name': 'garage v1', 'topology': 'biamp', 'limiter_ceiling_dbfs': -3,
+    'tweeter_highpass_hz': 2500, 'tweeter_highpass_slope_db_per_oct': 24,
+    'sub_ported': True, 'port_tuning_hz': 30, 'subsonic_highpass_hz': 25,
+    'peq_bands': [{'freq_hz': 48, 'gain_db': -4, 'q': 5}],
+    'delays_ms': {'left': 0, 'right': 0.5}, 'playback_cap_minutes': 240, 'measurement_ceiling_dbfs': -12,
+}
+proposed = {**current, 'name': 'garage v2', 'limiter_ceiling_dbfs': -4,
+            'peq_bands': [{'freq_hz': 48, 'gain_db': -6, 'q': 5}]}
+plan = plan_safe_migration({'before': current, 'after': proposed})
+print('verdict:', plan['verdict'], '- blocked:', plan['blocked'], '- applied:', plan['applied'])
+for step in plan['steps']:
+    print(f"{step['step']}. {step['id']} ({'required' if step['required'] else 'optional'}): {step['action']}")
+    for change in step['changes']:
+        print(f"     {change['order']}. {change['field']}: {change['instruction']}")
+EOF
+```
+
+```text
+verdict: pass - blocked: False - applied: False
+1. snapshot (required): Export the current profile as a snapshot, read the snapshot back and compare it
+2. mute (optional): Mute the outputs or turn the amplifiers down before the change
+3. apply (required): Apply the changes one by one in the listed order, and stop at the first surprise
+     1. limiter_ceiling_dbfs: Set the limiter ceiling.
+     2. peq_bands: Set the EQ bands one at a time; cuts only.
+     3. name: Update this text; it changes no sound.
+4. validate (required): Run the DSP linter and the profile validation on the new profile
+5. measure (required): Verify with a measurement at a low level, at -12 dBFS or less, and check its quality
+6. listen (required): Listen at a low volume first, one channel at a time
+7. keep_rollback (required): Keep the snapshot until the new profile is verified, and go back to it at any doubt
+```
+
+**The first step makes the way back, and the last one keeps it.** In between, the lower limiter comes before the EQ, so that
+protection is in place first; a raised limiter would come last. Muting is optional here because no high-pass changes and nothing gets
+louder. It does no harm to mute anyway.
+
+### See the plan refuse, and check the result
+
+The same call with the lowered tweeter high-pass. The audit then works everything out again, once for the honest result and once for
+a copy in which somebody changed the verdict:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.profile_diff_advisor import audit_profile_diff, plan_safe_migration
+
+inputs = {
+    'before': {'topology': 'biamp', 'tweeter_highpass_hz': 2500, 'tweeter_highpass_slope_db_per_oct': 24},
+    'after': {'topology': 'biamp', 'tweeter_highpass_hz': 1250, 'tweeter_highpass_slope_db_per_oct': 24},
+}
+plan = plan_safe_migration(inputs)
+print('verdict:', plan['verdict'], '- blocked:', plan['blocked'], '- steps:', plan['steps'])
+edited = {**plan, 'ok': True, 'status': 'pass', 'verdict': 'pass', 'blocked': False}
+for title, result in {'honest': plan, 'edited': edited}.items():
+    audit = audit_profile_diff({'inputs': inputs, 'result': result})
+    print(f"{title}: genuine: {audit['ok']}, the change itself: {audit['recomputed_migration_verdict']}")
+EOF
+```
+
+```text
+verdict: fail - blocked: True - steps: []
+honest: genuine: True, the change itself: safety_regression_blocked
+edited: genuine: False, the change itself: safety_regression_blocked
+```
+
+A refused plan has no steps, so there is nothing to follow by mistake. **`ok` in the audit means that the result is genuine, not that
+the change is safe:** the honest refusal passes. For the change itself, look at `recomputed_migration_verdict`.
+
+### The same with an agent
+
+There is no tool call to copy. Give an agent with a shell both profiles and ask for the Python functions, for example:
+
+> Compare my current profile with the proposed one using `diff_audio_profiles`. Show me every blocking regression and warning. Only if
+> nothing is blocked, show me the steps of `plan_safe_migration`. Do not apply anything.
+
+### Who does what
+
+| | |
+|---|---|
+| **The agent** | An agent with a shell can run the Python functions. There is no MCP tool and no command, so an agent without a shell cannot use this advisor. It should ask for values it does not know instead of guessing them, report the warnings too, and never change a proposal only to get past a check |
+| **You** | Read both profiles from the real system, decide on the warnings, make the snapshot, carry out the steps, measure and listen |
+| **Safety** | A tweeter high-pass is never removed, never below 800 Hz and never more than 1/3 octave lower than before. No EQ band is above 0 dB. A blocked change has no steps |
+
+- **The steps are a checklist, not a script.** Nothing carries them out, and the advisor makes no snapshot itself.
+  [Recipe 6](#6-move-settings-between-rooms-or-shops) shows a backup and a rollback of stored settings.
+- **Compare with the original profile too.** The advisor knows only `before`. Several small steps down, each within 1/3 octave, add up.
+- **A protection that is left out counts as lost** if the current profile states it. What neither profile states is not checked.
+- **`safe_upgrade` means that no stated protection got weaker**, not that the profile sounds good or suits your drivers. The data sheet
+  of the tweeter may ask for far more than 800 Hz.
+- **Tested with synthetic data only.** Start quietly, one channel at a time, and go back to the snapshot at any doubt.
+
+More: [profile diff advisor](../profile-diff-advisor.md), [DSP linter](../dsp-linter.md), [crossover advisor](../crossover-advisor.md),
+[limiter advisor](../limiter-advisor.md).
 
 ## Rules that hold in every recipe
 
