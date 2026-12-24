@@ -443,7 +443,8 @@ Rules the code enforces (`audio_boot.load_config`):
 * It is strict JSON (duplicate keys and `NaN` refused) with **exactly** the eleven keys
   `project`, `compose`, `environment`, `images`, `hook`, `receiver_binary_sha256`,
   `ma_settings`, `install_root`, `parent_interface`, `carrier_mac`, `carrier_image`, plus
-  the optional `ma_enrollment`. The example file contains no comment keys for this reason: a
+  up to three optional ones: `ma_enrollment`, `carrier_network` and `notify_hook`. The example
+  file sets all three to their defaults. It contains no comment keys for this reason: a
   missing or unknown key is rejected, and the error lists the key names.
 * `project` is `garage-audio-next`.
 * `compose` is a list of `{"path", "sha256"}` in overlay order; `environment` and `hook`
@@ -458,6 +459,15 @@ Rules the code enforces (`audio_boot.load_config`):
   the usual choice.
 * `ma_enrollment` is `"disabled"` (the default) or `"enabled"`. Leave it disabled unless
   you have installed the enrollment units ([step 8](#8-owner-unit-and-drop-ins)).
+* `carrier_network` is `{"mode": "dhcp"}` with an optional `hostname` (one label of 1 to 63
+  characters `a-z`, `0-9` and `-`, no `-` at either end), or
+  `{"mode": "static", "address": "a.b.c.d/nn"}` with an optional `gateway`. A static address
+  is RFC1918 private with a prefix length of 16 to 30 and is not the network or broadcast
+  address; the gateway is another host address in the same subnet. The default is DHCP with
+  the hostname `garage-audio`. See [porting](porting.md#carrier-address-carrier_network).
+* `notify_hook` is `"disabled"` (the default) or an object with exactly `path` (absolute) and
+  `sha256` (64 lowercase hexadecimal characters). See
+  [notification hook](../audio-recovery.md#notification-hook-optional).
 * `ma_settings` equals `install_root` + `/state/ma/settings.json`.
 * `receiver_binary_sha256` is 64 lowercase hexadecimal characters.
 
@@ -514,12 +524,14 @@ Everything the recovery, troubleshooting and ops MCP documentation describes is 
   (`ROOT=pathlib.Path(__file__).parent` in `scripts/audio-lifecycle.py`).
 * `audio-lifecycle.py` imports `garage_audio.audio_boot`, `audio_network`,
   `audio_receiver` and `audio_recovery` (and, through `audio_boot`, `audio_device` and
-  `host_config`). The
+  `host_config`; `audio_device` in turn imports `hardware_profile`, which needs only
+  `host_config`). The built-in profiles in `config/hardware-profiles/` are not read at
+  runtime, so they are not needed here. The
   shipped drop-in sets neither `WorkingDirectory` nor `PYTHONPATH`, while
   `docs/audio-recovery.md` says to "Retain WorkingDirectory/PYTHONPATH", which implies the
   unit on the reference host has settings the shipped files do not.
 * Python puts the script's own directory first on `sys.path`. So placing a `garage_audio/`
-  package directory containing `__init__.py` and those five modules next to
+  package directory containing `__init__.py` and those seven modules next to
   `audio-lifecycle.py` in the release directory should satisfy the imports without any
   `PYTHONPATH`. **[UNVERIFIED]** This is an inference, not the reference layout. It does
   not cover the guard, which the owner starts as a separate
@@ -533,7 +545,7 @@ A layout consistent with all of the above:
   audio-lifecycle.py                         from scripts/
   audio-lifecycle-policy.py                  from scripts/
   garage_audio/__init__.py  audio_boot.py  audio_network.py  audio_receiver.py
-               audio_recovery.py  audio_device.py  host_config.py
+               audio_recovery.py  audio_device.py  hardware_profile.py  host_config.py
   compose*.yaml  deployment.env              the frozen inputs from step 7
 ```
 

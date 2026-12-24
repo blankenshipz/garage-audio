@@ -40,13 +40,15 @@ The most specific match wins:
 | Order | What matches |
 |---|---|
 | 1 | An explicit choice, `--profile <ID>`. An unknown id is an error, never a fallback |
-| 2 | USB vendor and product id (VID:PID) |
+| 2 | USB vendor and product id (VID:PID). A profile can list several product ids for one model |
 | 3 | USB vendor id plus the ALSA card name or pattern |
 | 4 | ALSA card name or pattern alone |
 | 5 | PipeWire node name pattern |
 | 6 | Fallback: `generic-usb-multichannel` for more than 2 channels, otherwise `generic-usb-stereo` |
 
 * A USB id that contradicts a profile rules that profile out, even if the card name fits.
+  For example, `focusrite-scarlett-2i2` lists the product ids of the 2i2 generations, so a
+  Scarlett 4i4 with its own product id gets a generic profile.
 * The bootstrap script matches on USB ids and card name. PipeWire patterns are available
   through the Python function `hardware_profile.match_profile(pipewire_node=...)`; the script
   does not look up PipeWire nodes.
@@ -247,6 +249,7 @@ JSON has no comments, so here is what each field means:
 | `status` | yes | Use `community`. `generic` profiles are never matched automatically by device |
 | `match` | yes | How to recognise the model. Every field in it is optional |
 | `match.vendor`, `match.product` | no | USB ids, four lower-case hex digits. `product` needs `vendor` |
+| `match.products` | no | Instead of `match.product`, for one model sold under several USB product ids: a non-empty list of ids, each four lower-case hex digits, without duplicates, for example `["8006", "8016"]`. Needs `vendor` and cannot be combined with `product`. Any id in the list matches; a device with another product id is ruled out |
 | `match.alsa_card` | no | Exact ALSA card id |
 | `match.alsa_card_pattern`, `match.pipewire_node_pattern` | no | Regular expressions; they match anywhere in the name unless you add `^` and `$` |
 | `match.pcm` | no | ALSA playback device number, default `0` (the key under `playback` in `--inspect`) |
