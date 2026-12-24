@@ -13,7 +13,8 @@ file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds some
 not redact, `status-page` cannot listen on its address, `tune` refuses a step, `bundle` refuses
 a bundle, a file or a state directory, `routing` refuses a rule, a value or a file, `target`
 cannot use a file or the state directory, `room-modes`, `decay` or `multisub` cannot read an input
-file or `multisub audit` finds an unsafe plan, 2 on a usage error or an invalid value, 130 when interrupted.
+file, `multisub audit` finds an unsafe plan or `loudness plan` gives one that fails its safety audit,
+2 on a usage error or an invalid value, 130 when interrupted.
 """
 import argparse
 import importlib.metadata  # noqa: F401 - callers patch it through this module
@@ -319,6 +320,22 @@ def run_multisub(args, host):
             print(f"garage-audio multisub {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
         return 1 if payload['code'] in multisub.RUNTIME_CODES else 2
     print(json.dumps(report, indent=2) if args.json else multisub.format_report(action, report))
+    return 0 if report['ok'] else 1
+
+
+def run_loudness(args, host):
+    from . import loudness_planner as loudness
+    action = args.loudness_command
+    try:
+        report = loudness.run_action(action, args)
+    except loudness.LoudnessError as error:
+        payload = loudness.error_payload(error)
+        if args.json:
+            print(json.dumps({'ok': False, 'error': payload}, indent=2))
+        else:
+            print(f"garage-audio loudness {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2) if args.json else loudness.format_report(action, report))
     return 0 if report['ok'] else 1
 
 
@@ -725,6 +742,47 @@ def add_multisub(commands):
         action.set_defaults(run=run_multisub)
 
 
+def add_loudness(commands):
+    command = commands.add_parser(
+        'loudness', help='cut-only loudness compensation and a safe SPL budget', allow_abbrev=False,
+        description='Work out loudness compensation for quiet listening (ISO 226:2003), whether the amplifier and the '
+                    'speakers reach a level with headroom to spare, or both as one audited plan. Read-only: writes '
+                    'nothing, plays nothing, applies nothing. Nothing is ever boosted.',
+        epilog='Exit status: 0 on success, 1 if the plan of `plan` fails its safety audit, 2 on a usage error or a '
+               'refused value.')
+    actions = command.add_subparsers(dest='loudness_command', required=True, metavar='ACTION')
+    contour = (('--listening-spl', 'DB', 'average level at the seat, 45 to 85 dB SPL', '65'),
+               ('--reference-spl', 'DB', 'level whose tonal balance is kept, 70 to 85 dB SPL', '80'),
+               ('--strength', 'SHARE', 'share of the compensation, 0 to 1', '0.75'),
+               ('--max-cut-db', 'DB', 'deepest cut, -24 to 0 dB', '-12'))
+    budget = (('--sensitivity', 'DB', 'sensitivity of one speaker, 70 to 115 dB at 1 W and 1 m', '88'),
+              ('--amp-watts', 'WATTS', 'rated amplifier power per speaker', '100'),
+              ('--distance-m', 'METRES', 'distance from the speakers to the seat', '3'),
+              ('--speaker-count', None, 'speakers that play together', '2'),
+              ('--boundary-db', None, 'gain from walls close to the speakers, in dB', '0'),
+              ('--crest-db', 'DB', 'peaks above the average level, 6 to 20 dB', '12'),
+              ('--target-spl', 'DB', 'average level wanted at the seat, 40 to 120 dB SPL', '78'),
+              ('--thermal-watts', 'WATTS', 'power one speaker takes continuously', 'not checked'),
+              ('--pre-attenuation-db', 'DB', 'digital attenuation before the amplifier, -60 to 0 dB', '0'))
+    whole = {'--speaker-count': (1, 2), '--boundary-db': (0, 3, 6)}
+    for name, text, options in (
+            ('contour', 'the loudness cuts for a listening level, as a curve and as filters', contour),
+            ('budget', 'how loud the system gets at the seat, and with how much headroom', budget),
+            ('plan', 'loudness cuts, headroom budget and safety audit in one plan', contour + budget)):
+        action = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False)
+        if name == 'plan':
+            action.add_argument('--preset', choices=('late_night', 'garage_background', 'focused_listening',
+                                                     'workshop_moderate'),
+                                help='start from these settings; other options win over them')
+        for option, metavar, meaning, default in options:
+            if name == 'plan' and option == '--target-spl':
+                default = 'that of the preset, otherwise the listening level'
+            kind = {'type': int, 'choices': whole[option]} if option in whole else {'type': float, 'metavar': metavar}
+            action.add_argument(option, help=f'{meaning} (default: {default})', **kind)
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal')
+        action.set_defaults(run=run_loudness)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -786,6 +844,7 @@ def build_parser():
     add_room_modes(commands)
     add_decay(commands)
     add_multisub(commands)
+    add_loudness(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')
