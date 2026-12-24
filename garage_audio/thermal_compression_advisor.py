@@ -719,6 +719,8 @@ def _safe_drive(setup, nominal_w, cold_w):
     # Where a cut is needed, the ceiling goes to the level at which the peaks have the safe peak power.
     change = min(0.0, _db(power / nominal_w)) if derating < 0 else 0.0
     trim, ceiling = _floor(setup.trim_db + derating), recommend_limiter(setup.limiter_dbfs, change)
+    if derating < 0 and nominal_w * 10 ** (trim / 10) > power:
+        trim = _floor(trim - 0.1)           # a trim right on the safe power can end a float above it
     return SafeDrive(power, power * 10 ** (setup.crest_factor_db / 10), rms_voltage(power, setup.re_cold_ohm), reason,
                      derating, trim, ceiling, setup.limiter_dbfs + change >= LIMITS['limiter_dbfs'][0],
                      render_camilladsp_yaml(trim, ceiling))
@@ -910,7 +912,8 @@ def _parser():
     parser = _Parser(
         prog='python3 -m garage_audio.thermal_compression_advisor', allow_abbrev=False,
         description='Calculate how hot a voice coil gets and what that costs in level. Read-only.',
-        epilog='Exit status: 0 pass or warn, 1 fail (with --all: any fail), 2 invalid values or wrong arguments.')
+        epilog='Exit status: 0 pass or warn, 1 fail (with --all: any fail), 2 invalid values or wrong arguments, '
+               '141 the reader of the output left early.')
     which = parser.add_mutually_exclusive_group()
     which.add_argument('--preset', metavar='NAME', help=f"{', '.join(PRESETS)}; other options replace its values")
     which.add_argument('--all', action='store_true', help='audit every preset; other options replace their values')
@@ -959,7 +962,10 @@ def _run(argv):
 
 
 def main(argv=None):
-    """Audit the given values and print the report. 0 is pass or warn, 1 fail, 2 invalid values."""
+    """Audit the given values and print the report. 0 is pass or warn, 1 fail, 2 invalid values.
+
+    141 means that the reader of the output left early.
+    """
     try:
         try:
             return _run(argv)
@@ -970,7 +976,7 @@ def main(argv=None):
         null = os.open(os.devnull, os.O_WRONLY)
         os.dup2(null, sys.stdout.fileno())
         os.close(null)
-        return 0
+        return 141  # as if ended by SIGPIPE, so that a cut-off report never looks like success
 
 
 if __name__ == '__main__':

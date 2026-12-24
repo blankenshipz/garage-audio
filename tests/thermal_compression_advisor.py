@@ -619,6 +619,17 @@ class SafeDriveTests(Case):
                         again = audit(**values, trim_db=safe.recommended_trim_db)
                         self.assertEqual((again.status, again.safe_drive.derating_db), ('PASS', 0), values)
 
+    def test_the_recommended_trim_passes_right_on_a_tenth_of_a_db(self):
+        """The cut is a whole number of 0.1 dB here, where rounding alone ended a float above the rating."""
+        for rated in (30, 100, 150):
+            for tenths in range(1, 101):
+                values = {'aes_power_w': rated, 'peak_drive_w': rated * 10 ** (tenths / 100), 'crest_factor_db': 0,
+                          'thermal_resistance_c_per_w': 0.1}
+                safe = audit(**values).safe_drive
+                self.assertTrue(-0.100001 <= safe.recommended_trim_db + tenths / 10 <= 1e-6, values)
+                again = audit(**values, trim_db=safe.recommended_trim_db)
+                self.assertEqual((again.status, again.safe_drive.derating_db), ('PASS', 0), values)
+
     def test_every_warning_and_failure_comes_with_a_cut(self):
         for preset, status in STATUS.items():
             if status != 'PASS':
@@ -1042,14 +1053,25 @@ class CommandLineTests(Case):
 
     def test_a_reader_that_left(self):
         for argv in (('--all', '--json'), ('--list-presets',), ('--help',),
-                     ('--preset', 'compressed_sine_3db_overload')):
+                     ('--preset', 'compressed_sine_3db_overload'), ('--preset', 'mild_shop_20c_rock')):
             read, write = os.pipe()
             os.close(read)
             try:
                 done = self.module(*argv, capture_output=False, stdout=write, stderr=subprocess.PIPE)
             finally:
                 os.close(write)
-            self.assertEqual((done.returncode, done.stderr), (0, ''))
+            self.assertEqual((done.returncode, done.stderr), (141, ''))
+
+    def test_a_reader_that_left_does_not_hide_a_refusal(self):
+        read, write = os.pipe()
+        os.close(read)
+        try:
+            done = self.module(*self.ARGS, '--qms', '0', '--json', capture_output=False, stdout=write,
+                               stderr=subprocess.PIPE)
+        finally:
+            os.close(write)
+        self.assertEqual((done.returncode, done.stderr.count('\n')), (141, 1))
+        self.assertTrue(done.stderr.startswith('error: qms:'))
 
     def test_a_closed_stdout(self):
         for name, code in (('mild_shop_20c_rock', 0), ('compressed_sine_3db_overload', 1)):
@@ -1059,7 +1081,7 @@ class CommandLineTests(Case):
     def test_broken_pipe_while_printing(self):
         with open(os.devnull, 'w') as target, mock.patch.object(tc.sys, 'stdout', target), \
                 mock.patch.object(tc, '_run', side_effect=BrokenPipeError):
-            self.assertEqual(tc.main([]), 0)
+            self.assertEqual(tc.main([]), 141)
 
 
 def _add_command_line_tests():
