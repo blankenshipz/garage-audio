@@ -52,8 +52,8 @@ acoustic result.
 | [Even bass from 2 to 4 subs](multisub-optimizer.md) at 1 to 6 seats | `multisub_optimize`, `multisub_simulate`, `multisub_audit` | `multisub.optimize`, `multisub.simulate`, `multisub.audit` | `garage-audio multisub` |
 | [Quiet listening and amplifier headroom](loudness-planner.md) | `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit` | `loudness.contour`, `loudness.budget`, `loudness.plan` | `garage-audio loudness` |
 | [Delays between zones](zone-sync.md) | `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit` | `sync.plan`, `sync.calibrate`, `sync.audit` | `garage-audio sync` |
-| [DAC level, hiss and channel layout](gain-staging.md) | `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit` | None | `garage-audio gain-staging` |
-| [Microphone calibration and sweep checks](measurement-qa.md) | `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit` | None | `garage-audio mic-check` |
+| [DAC level, hiss and channel layout](gain-staging.md) | `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit` | `gain_staging.analyze`, `gain_staging.matrix`, `gain_staging.audit` | `garage-audio gain-staging` |
+| [Microphone calibration and sweep checks](measurement-qa.md) | `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit` | `mic_check.calibration`, `mic_check.sweep`, `mic_check.session` | `garage-audio mic-check` |
 
 **Audit a crossover plan before you use it**, also one you wrote yourself. `crossover_plan_audit` and
 `crossover.audit` report a violation for:

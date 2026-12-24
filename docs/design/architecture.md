@@ -465,8 +465,8 @@ and the on-platform agent does not have.
 | [Multi-subwoofer optimizer](../multisub-optimizer.md) | No, returns a plan | `multisub.*` operations, ops MCP, `garage-audio multisub` |
 | [Loudness and headroom planner](../loudness-planner.md) | No, returns a plan | `loudness.*` operations, ops MCP, `garage-audio loudness` |
 | [Zone sync planner](../zone-sync.md) | No, returns a plan | `sync.*` operations, ops MCP, `garage-audio sync` |
-| [Gain staging planner](../gain-staging.md) | No, returns a plan | Ops MCP, `garage-audio gain-staging` |
-| [Measurement QA](../measurement-qa.md) | No | Ops MCP, `garage-audio mic-check` |
+| [Gain staging planner](../gain-staging.md) | No, returns a plan | `gain_staging.*` operations, ops MCP, `garage-audio gain-staging` |
+| [Measurement QA](../measurement-qa.md) | No | `mic_check.*` operations, ops MCP, `garage-audio mic-check` |
 | [Acoustic history and drift](../acoustic-history.md) | No | `acoustic.*` operations, ops MCP |
 | [Profile bundles](../profile-bundles.md) | No, changes stored records | `bundle.*` operations, ops MCP, `garage-audio bundle` |
 | [Fleet planner](../fleet-profiles.md) | No, and contacts no target | `fleet.*` operations, ops MCP |

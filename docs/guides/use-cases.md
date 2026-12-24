@@ -161,7 +161,7 @@ offline too, so you hear no difference during its A/B comparison.
 
 | | |
 |---|---|
-| **The agent** | Garage Audio MCP: `crossover.design`, `crossover.audit` and `target.synthesize`. Ops MCP: `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `crossover_plan_generate`, `crossover_plan_audit`, `target_peq_synthesize` and the `guided_tuning_*` tools. The Garage Audio MCP server has no gain staging. Applying is a separate step: `audio_layout_apply` for the layout of the owner's device policy, `dsp_eq_set` for cuts, `dsp_revert` to undo |
+| **The agent** | Garage Audio MCP: `gain_staging.analyze`, `gain_staging.matrix`, `gain_staging.audit`, `crossover.design`, `crossover.audit` and `target.synthesize`. Ops MCP: `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `crossover_plan_generate`, `crossover_plan_audit`, `target_peq_synthesize` and the `guided_tuning_*` tools. Applying is a separate step: `audio_layout_apply` for the layout of the owner's device policy, `dsp_eq_set` for cuts, `dsp_revert` to undo |
 | **You** | Read the data sheets, fit the pad, wire the outputs, start with the volume down, place the microphone, and listen |
 | **Safety** | A dip is never filled with a boost: move the speaker or the seat. A passed audit says that the plan is within the limits, not that the wiring is right |
 
@@ -499,7 +499,7 @@ safe or that the microphone was in the right place.
 
 | | |
 |---|---|
-| **The agent** | The ops MCP server has `mic_calibration_audit`, `sweep_quality_audit` and `measurement_session_audit`, which take the text and the values but open no file. The Garage Audio MCP server has no such tool. From a shell it runs the checks with `--json`, reads `ready_for_peq`, and only then plans with `target.synthesize` or, on the ops server, `target_peq_synthesize` |
+| **The agent** | The ops MCP server has `mic_calibration_audit`, `sweep_quality_audit` and `measurement_session_audit`, which take the text and the values but open no file. The Garage Audio MCP server has `mic_check.calibration`, `mic_check.sweep` and `mic_check.session` through `garage_operation`. From a shell it runs the checks with `--json`, reads `ready_for_peq`, and only then plans with `target.synthesize` or, on the ops server, `target_peq_synthesize` |
 | **You** | Place the microphone and leave it there, keep the room quiet, stay in the room during sweeps, and enter the true playback level |
 | **Safety** | Sweeps at or below -12 dBFS, always. The measuring tools of this project have the same ceiling |
 
