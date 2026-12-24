@@ -446,6 +446,30 @@ class YamlTests(unittest.TestCase):
             text = path.read_text(encoding='utf-8')
             self.assertEqual(check.load_yaml(text), yaml.safe_load(text))
 
+    def test_line_break_hidden_in_a_comment_line(self):
+        # CR, NEL, LS and PS end a comment for other YAML readers, so what follows them is live YAML.
+        for br in ('\r', '\x85', '\u2028', '\u2029'):
+            with self.subTest(repr(br)), self.assertRaisesRegex(check.YamlError, 'control character'):
+                check.load_yaml('a: 1\n  # note' + br + '  b: 2\n')
+        self.assertEqual(check.load_yaml('a: 1\n  #\tnote\n'), {'a': 1})   # a tab in a comment stays allowed
+
+
+class HiddenLineBreakTests(Case):
+    """A profile that hides a +20 dB gain after the limiter behind a line break in a comment."""
+
+    def test_preflight_refuses_it(self):
+        base = SEALED.read_text(encoding='utf-8')
+        policy, boot = self.write('policy.json', real_policy()), self.write('boot.json', real_boot())
+        self.assert_pass(self.report(policy, boot, self.write('plain.yml', base)))
+        for br in ('\r', '\x85', '\u2028', '\u2029'):
+            text = base.replace('filters:\n', 'filters:\n  # note' + br
+                                + '  post_boost: {type: Gain, parameters: {gain: 20.0}}\n', 1)
+            text = text.rstrip('\n') + ('\n  # note' + br + '  - type: Filter' + br + '    channels: [0, 1, 2]'
+                                           + br + '    names: [post_boost]\n')
+            with self.subTest(repr(br)):
+                self.assert_fail(self.report(policy, boot, self.write('hidden.yml', text)), 'dsp profile',
+                                 'control character')
+
 
 class CommandTests(Case):
     """The script as a command, from the root and from another directory."""
