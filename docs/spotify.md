@@ -5,6 +5,10 @@
 > reported working on the reference host ([architecture](design/architecture.md#3-audio-path),
 > [status](../README.md#status)). The notes on accounts and consent are still useful; the "Material deployment
 > decision" below is history. For daily use, see [everyday Spotify playback](spotify-only-quickstart.md).
+>
+> **Where Spotify Connect fits:** the phone sends music to a receiver inside Music Assistant, which plays it to the
+> garage player and on through the DSP. It is a source, not a multi-room system. Other rooms are other Music Assistant
+> players; [`garage-audio sync`](zone-sync.md) plans the delays between zones, read-only.
 
 Official docs checked 2026-10-06:
 - https://www.music-assistant.io/plugins/spotify-connect/

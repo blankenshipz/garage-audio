@@ -135,9 +135,18 @@ audio hardware:
 PYTHONPATH=. python3 -B -m garage_audio.cli room-modes analyze --length 6 --width 4 --height 3
 PYTHONPATH=. python3 -B -m garage_audio.cli decay analyze --length 6 --width 4 --height 3
 PYTHONPATH=. python3 -B -m garage_audio.cli target show harman-garage
+PYTHONPATH=. python3 -B -m garage_audio.cli multisub optimize --preset garage_dual_corners
+PYTHONPATH=. python3 -B -m garage_audio.cli loudness plan --preset late_night
+PYTHONPATH=. python3 -B -m garage_audio.cli sync plan --preset-demo
+PYTHONPATH=. python3 -B -m garage_audio.cli gain-staging analyze --dac-preset consumer_2vrms
 ```
 
-The results are estimates, not measurements. There are six such commands, also for guided tuning,
+The last four align [several subwoofers](../multisub-optimizer.md), work out
+[cuts for quiet listening and the headroom](../loudness-planner.md),
+[line up zones](../zone-sync.md), and check whether
+[a DAC overdrives the amplifier](../gain-staging.md). Here they use built-in example values.
+
+The results are estimates, not measurements. There are ten such commands, also for guided tuning,
 bundles and routing rules: [offline planners and records](cli.md#offline-planners-and-records).
 
 ### Read the recovery status command
@@ -257,7 +266,8 @@ Good first calls: `get_ops_config`, `get_status`, `diagnose`, `check_music_assis
   `room_propose_alignment`, `room_preview_yaml`.
   See [ops MCP room correction](../ops-mcp-room-correction.md).
 * Plan without storing anything: `target_peq_synthesize`, `crossover_plan_generate`,
-  `room_modes_analyze`, `room_sbir_analyze`, `routing_simulate`, `audit_report_generate`.
+  `room_modes_analyze`, `room_sbir_analyze`, `room_decay_analyze`, `room_decay_treatment`,
+  `multisub_optimize`, `safe_listening_plan`, `routing_simulate`, `audit_report_generate`.
   See [the ops tools](mcp.md#ops-tools).
 
 The second and third groups write only to `state_dir`.

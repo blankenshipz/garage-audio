@@ -1,10 +1,10 @@
 # The `garage-audio` command
 
 It checks a host, says how far its setup is, writes configuration candidates for you to
-review, backs up the host's records, and collects diagnostics for a bug report. Six more commands
+review, backs up the host's records, and collects diagnostics for a bug report. Ten more commands
 [plan and keep records offline](#offline-planners-and-records): room tuning, bundles, routing rules, target
-curves, room modes and decay. It needs only Python 3.13 or newer, without the project's dependencies. It does not
-install, start or stop the audio stack: that is the
+curves, room modes, decay, multiple subwoofers, loudness, zone sync and gain staging. It needs only
+Python 3.13 or newer, without the project's dependencies. It does not install, start or stop the audio stack: that is the
 [install procedure](../operations/install.md).
 
 | Command | What it does | Writes |
@@ -24,6 +24,10 @@ install, start or stop the audio stack: that is the
 | [`garage-audio target`](#target) | Target curves, and a cut-only EQ plan from a measurement | `save`, `delete`: the custom curves |
 | [`garage-audio room-modes`](#room-modes) | Room modes, boundary nulls and placement | Nothing |
 | [`garage-audio decay`](#decay) | Reverberation time, clarity and acoustic treatment | Nothing |
+| [`garage-audio multisub`](#multisub) | Aligns 2 to 4 subwoofers for 1 to 6 seats | Nothing |
+| [`garage-audio loudness`](#loudness) | Cut-only loudness compensation (ISO 226) and the headroom of amplifier and speakers | Nothing |
+| [`garage-audio sync`](#sync) | Delays that line up 2 to 16 zones | Nothing |
+| [`garage-audio gain-staging`](#gain-staging) | Matches a DAC to an amplifier and lays out its channels | Nothing |
 | `garage-audio mcp-config` | Prints the entry that connects an MCP client | Nothing |
 
 Every command has `--help`.
@@ -229,12 +233,13 @@ the file belongs to root. `--json` prints JSON about the written file, not its c
 
 ## Offline planners and records
 
-These six commands calculate, or change stored records. **None of them plays sound, sets a volume or changes the
-sound configuration in use**, and EQ they propose only cuts. They measure nothing: you supply a measurement as a
-file. Results are predictions, tested with synthetic data only; measure again to see what the room really does.
+These ten commands calculate, or change stored records. **None of them plays sound, sets a volume or changes the
+sound configuration in use**, and EQ they propose only cuts. They measure nothing: you supply the
+values or a file with a measurement. Results are predictions, tested with synthetic data only; measure again to see what
+the room really does.
 
 `tune`, `bundle`, `routing` and `target` take `--state-dir DIR`. The default is `GARAGE_DASHBOARD_DATA_DIR` if it is
-set, otherwise `./state`. Every action of all six takes `--json`.
+set, otherwise `./state`. Every action of all ten takes `--json`.
 
 ### `tune`
 
@@ -344,6 +349,79 @@ garage-audio decay compare --before ./before.json --after ./after.json
 
 Read-only. Input files, targets per room type and advice: [room decay](../room-decay.md).
 
+### `multisub`
+
+```sh
+garage-audio multisub optimize --preset garage_dual_corners
+garage-audio multisub optimize --file ./responses.json --ported-tuning-hz 30 --json > plan.json
+garage-audio multisub audit --file plan.json --ported-tuning-hz 30
+```
+
+| Action | Effect |
+|---|---|
+| `optimize` | Finds a delay, polarity and trim per sub that make the bass from 20 to 120 Hz more alike at the seats. Needs `--file`, `--preset` or `--room` |
+| `simulate` | Shows how even the bass is at the seats, with `--plan` or without one |
+| `audit --file PATH` | Checks a plan against the safety limits |
+
+Read-only: it writes nothing and applies nothing. **Give `--ported-tuning-hz` for every ported sub:** without it, the
+plan has no subsonic high-pass and the audit only warns. A preset calculates a room; for a real alignment, supply
+measured responses with phase. Input files, limits and metrics: [multi-subwoofer optimizer](../multisub-optimizer.md).
+
+### `loudness`
+
+```sh
+garage-audio loudness contour --listening-spl 60
+garage-audio loudness budget --sensitivity 88 --amp-watts 100 --distance-m 3
+garage-audio loudness plan --preset late_night
+```
+
+| Action | Effect |
+|---|---|
+| `contour` | The cuts that keep the tonal balance at a low listening level (ISO 226:2003), as a curve and as filters |
+| `budget` | How loud the system gets at the seat, and with how much headroom |
+| `plan` | Both in one plan, with a safety audit |
+
+Read-only: it writes nothing and applies nothing. No filter is above 0 dB: the bass stays and the rest comes down, so
+turning the volume up again sends more bass to the speakers. The levels are estimates, and a passed audit does not
+protect your hearing. Presets, calculation and limits: [loudness planner](../loudness-planner.md).
+
+### `sync`
+
+```sh
+garage-audio sync plan --preset-demo
+garage-audio sync calibrate --measurements-json ./offsets.json
+garage-audio sync audit --plan-json ./plan.json
+```
+
+| Action | Effect |
+|---|---|
+| `plan` | Delays from the latency of every zone. Needs `--zones-json` or `--preset-demo` |
+| `calibrate --measurements-json PATH_OR_JSON` | Delays from arrival times that you measured |
+| `audit --plan-json PATH_OR_JSON` | Checks a plan or a calibration against the safety limits |
+
+Read-only: it writes nothing and applies nothing. The slowest zone gets 0 ms and the others wait for it, at most
+1000 ms. A fixed delay does not correct clocks that drift apart. Zone files, transport presets and sound through
+doorways: [zone sync planner](../zone-sync.md).
+
+### `gain-staging`
+
+```sh
+garage-audio gain-staging analyze --dac-preset consumer_2vrms --amp-sensitivity 1.4
+garage-audio gain-staging matrix --topology 2.1 --dac-channels 4 --json > matrix.json
+garage-audio gain-staging audit --plan-json matrix.json
+```
+
+| Action | Effect |
+|---|---|
+| `analyze` | Whether the DAC overdrives the amplifier, the headroom, and how loud the hiss is at the seat |
+| `matrix` | Which DAC channel plays what, as a CamillaDSP mixer preview |
+| `audit --plan-json PATH_OR_JSON` | Checks an analysis, a matrix or both against the safety limits |
+
+Read-only: it writes nothing and applies nothing. No trim, pad, limiter ceiling or mixer gain is above 0 dB. **The mixer
+preview has no crossover, high-pass or limiter:** every tweeter channel needs a high-pass of at least 800 Hz, which you
+set yourself before you play anything. The results come from data sheet values, not from a measurement. DAC presets,
+topologies and calculation: [gain staging planner](../gain-staging.md).
+
 ## `mcp-config`
 
 ```sh
@@ -406,6 +484,12 @@ candidates written.
 | 0 | Done | Done; for `validate`, the bundle is valid | Done, also with conflicts or when no rule matches | Done, also for a plan without cuts | Done, whatever the result says |
 | 1 | The step is refused | The bundle or the change is refused | A rule, value or file is refused or not found | A file or the state directory cannot be used | An input file cannot be read or is not JSON |
 | 2 | Usage error or invalid value | Usage error or a file it cannot open | Usage error | Usage error or refused value, including an unknown curve | Usage error or refused value |
+
+| Status | `multisub` | `loudness` | `sync` | `gain-staging` |
+|---|---|---|---|---|
+| 0 | Done; for `audit`, the plan is safe, possibly with warnings | Done; `budget` also when it finds a risk | Done, possibly with warnings | Done, possibly with warnings; `analyze` also when it finds clipping |
+| 1 | `audit` finds a violation, or an input file cannot be read or is not JSON | The plan of `plan` fails its safety audit | A plan fails the safety audit, or an input file cannot be read or is not JSON | `audit` finds a violation, or an input file cannot be read or is not JSON |
+| 2 | Usage error or refused value | Usage error or refused value | Usage error or refused value, including invalid JSON on the command line | Usage error or refused value, including invalid JSON on the command line |
 
 Any command exits with 130 when interrupted and 141 when its output is cut off by a closed
 pipe.

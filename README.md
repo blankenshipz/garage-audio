@@ -3,24 +3,35 @@
 **An open-source, self-hosted audio platform for Linux and Docker that an AI agent can operate, with
 the speaker-safety limits enforced in code.**
 
-Connect an MCP client, or use the optional on-platform agent, and ask in plain words. The agent can
-play music, measure the room, tune the EQ, set crossovers and delays, and find out why there is no
-sound. Its changes apply directly, without an approval step. What it cannot do is boost the EQ, remove
-the limiter or play a loud test signal: see [the limits](#hard-speaker-safety-guarantees).
+Tune your room by asking. Connect an MCP client, or use the optional on-platform agent, and it can play
+music, measure the room, tune the EQ, set crossovers and delays, and find out why there is no sound. Its
+changes apply directly, without an approval step. What it cannot do is boost the EQ, remove the limiter or
+play a loud test signal: see [the limits](#hard-speaker-safety-guarantees). It runs on your own hardware and
+is MIT licensed.
+
+**Start here**, from a checkout and without audio hardware:
+
+| Goal | Path |
+|---|---|
+| Run the tests and the acoustic planners in minutes, with only Python 3.13 | [Tests](#1-look-dont-touch), [planners](#3-check-a-host-and-prepare-its-configuration) |
+| Give an agent tools for your own Music Assistant or CamillaDSP | [Ops MCP server](#2-use-the-ops-mcp-server-with-your-own-music-assistant-or-camilladsp) |
+| Build the dashboard image with `docker build` | [Quickstart, building without hardware](docs/guides/quickstart.md#what-you-can-build-today-without-hardware) |
+
+There is no one-command install of the full stack: that is still [a porting job](#4-the-full-stack-is-a-porting-job).
+If the project is useful to you, [star it or contribute](#contributing).
 
 * **The audio stack:** Music Assistant with its Spotify Connect plugin, a Squeezelite player, a private
   PipeWire graph and CamillaDSP, driving a USB DAC (a Behringer UMC1820 on the reference host). A
   supervisor stops it on faults and recovers it within limits.
 * **The agent tools:** the Garage Audio MCP server (116 tools) controls the whole system. The
-  [ops MCP server](docs/ops-mcp.md) (112 tools) runs on the audio host and adds microphone capture,
+  [ops MCP server](docs/ops-mcp.md) (127 tools) runs on the audio host and adds microphone capture,
   guided measurement and acoustic planning.
 * **For people:** a web dashboard without third-party frontend code, and the `garage-audio` command.
 
 It started as one person's working garage stereo and is still an early, single-installation
 integration. It is **not** a plug-and-play receiver. The per-install values (install root, DAC identity
 and outputs, network interface, carrier MAC, carrier image) are configuration in root-owned files, but
-nobody has installed it on a second machine and no images are published. You can
-[try the tests, the planners and the ops MCP server](#what-you-can-do-today) today without audio hardware.
+nobody has installed it on a second machine and no images are published.
 
 ## Status
 
@@ -58,9 +69,21 @@ raise them.
 | **Bi-amp tweeter high-pass** | Mandatory, at 800 Hz or higher; the owner's policy can raise that floor. Without one a bi-amp system does not play |
 | **Music playback** | Stops after 4 hours (240 minutes). No timer, scene or rule extends it |
 
-The worker does not know your driver. The [crossover advisor](docs/crossover-advisor.md) does the stricter
-check: at least 800 Hz **and** at least twice the tweeter's resonance (`fs`), if you give it that figure.
-Set the floor in the owner policy to match.
+**Stricter checks for crossover plans.** The worker does not know your drivers. The
+[crossover advisor](docs/crossover-advisor.md) does, if you describe them. It proposes plans and audits them; it
+applies nothing, and the worker does not run this audit.
+
+| Check | Rule |
+|---|---|
+| **Tweeter floor, `fs_hz` given** | At least 800 Hz **and** at least twice the tweeter's resonance, in the advisor and in the audit. Set the floor in the owner policy to match |
+| **Tweeter floor, `fs_hz` missing** | The advisor uses the higher of 800 Hz and the start of the tweeter's usable range (`f_low_hz`). The audit checks only the 800 Hz floor, and warns |
+| **Filter types** | The audit accepts only types it can show to be cut-only: `Gain`; `Delay`; `Biquad` `Highpass`, `Lowpass`, `HighpassFO`, `LowpassFO` and `Peaking`; `BiquadCombo` Linkwitz-Riley and Butterworth high-pass and low-pass. Any other, such as `Biquad` `Free`, `Loudness` or `LinkwitzTransform`, is a violation, and so is a gain above 0 dB |
+| **Filter Q** | Above 0 and at most 1.5 for `Biquad` `Highpass` and `Lowpass`: a higher Q boosts at the corner |
+| **Ported sub** | Needs a subsonic high-pass of order 2 or higher, with its corner no more than 5% below 0.7 × the port tuning. A missing or weaker one is a violation. Without `port_tuning_hz` the audit can check only a minimal corner, and warns |
+
+The [multi-sub](docs/multisub-optimizer.md), [loudness](docs/loudness-planner.md) and
+[gain staging](docs/gain-staging.md) planners only cut as well: no trim, filter gain or volume in
+their plans is above 0 dB. The [sync planner](docs/zone-sync.md) only delays.
 
 **Undo.** `dsp_revert` goes back one DSP change. The chat page lists what the agent changed in each turn
 (`changes_made`) and offers **Undo DSP change**. Volume, playback and room changes have no undo button.
@@ -73,7 +96,7 @@ real hardware. The ops server's legacy mode, for a native CamillaDSP without the
 
 ## Use cases
 
-These show what the tools are for. They are not reports of results: most of this has run only with fakes and
+These are intended uses, not reports of results: most of this has run only with fakes and
 synthetic data ([status](#status)).
 
 ### Tune a reflective garage
@@ -97,7 +120,71 @@ garage-audio target synthesize --measurement ./measurement.json --target harman-
 A null is never filled with a boost: that costs amplifier power and driver travel, and the null stays. The three
 commands play nothing and apply nothing. Applying the filters is a separate step, inside the limits above.
 
-### Ask an agent
+### Even out the bass with several subs
+
+One sub is loud at one seat and weak at the next, and EQ cannot fix a difference between seats. The
+[multi-subwoofer optimizer](docs/multisub-optimizer.md) works out delay, polarity and trim for 2 to 4 subs at up to 6
+seats. Try it on a calculated room, then use your own measurements:
+
+```sh
+garage-audio multisub optimize --preset garage_dual_corners
+garage-audio multisub optimize --file ./responses.json --ported-tuning-hz 30 --json > plan.json
+garage-audio multisub simulate --file ./responses.json --plan plan.json
+garage-audio multisub audit --file plan.json --ported-tuning-hz 30
+```
+
+Give the port tuning of every ported sub. Without it the plan has no subsonic high-pass, only a warning.
+
+### Play the garage and the patio in step
+
+Two zones with different buffers sound like an echo. The [zone sync planner](docs/zone-sync.md) delays the faster
+zones to match the slowest, first from their settings, then from arrival times you measured:
+
+```sh
+garage-audio sync plan --zones-json ./zones.json --mode open_doorway --json > plan.json
+garage-audio sync calibrate --measurements-json ./offsets.json
+garage-audio sync audit --plan-json plan.json
+```
+
+At an open door the two zones can still be heard apart, because sound from the next one travels further. No delay
+fixes that for both sides.
+
+### Listen late at night
+
+Quiet music sounds thin, because the ear loses bass first. The [loudness planner](docs/loudness-planner.md) follows
+ISO 226:2003, but lowers everything else instead of boosting the bass:
+
+```sh
+garage-audio loudness contour --listening-spl 55
+garage-audio loudness budget --sensitivity 88 --amp-watts 50 --distance-m 3 --target-spl 55
+```
+
+Turning the volume back up undoes the cut: the bass then gets that extra level too. The budget shows how much headroom
+the amplifier has for the level you want.
+
+### Stop a DAC from overdriving the amplifier
+
+A DAC with a hot output clips the input of the amplifier long before the volume is high, and its hiss can be heard at
+the seat. The [gain staging planner](docs/gain-staging.md) says whether that happens, recommends a cut-only trim or pad,
+and lays out which DAC channel plays which speaker:
+
+```sh
+garage-audio gain-staging analyze --dac-preset consumer_2vrms --amp-sensitivity 1.4
+garage-audio gain-staging matrix --topology 2.1 --dac-channels 4 --json > matrix.json
+garage-audio gain-staging audit --plan-json matrix.json
+```
+
+The results come from data sheet values, not from a measurement. The mixer preview has no crossover, high-pass or
+limiter: every tweeter channel still needs a high-pass of at least 800 Hz, which you set yourself before you play
+anything.
+
+### Let an agent tune the room or find a fault
+
+> Measure the garage, propose a correction, show me what it changes, and apply it.
+
+The agent can measure, propose and apply on its own, but only [inside the limits](#hard-speaker-safety-guarantees): it
+cannot boost, remove the limiter or lower the tweeter floor, whatever the prompt says. `dsp_revert` undoes the last
+DSP change. How it works and what is untested: [agent tuning](#agent-tuning).
 
 > Switch to the late-night scene, set a 45-minute sleep timer, and check why Spotify Connect has no sound.
 
@@ -143,7 +230,7 @@ use.
 | **Speakers** | [2.0, 2.1, 2.2 and bi-amp layouts](docs/audio-configuration.md#role-based-topologies) with crossovers, and trim and delay per speaker; a [crossover, polarity and sub alignment advisor](docs/crossover-advisor.md) (planner) |
 | **DACs** | A root-owned [device policy and six built-in USB DAC profiles](docs/hardware-profiles.md) |
 | **Measuring and tuning** | [Sweeps, decay and distortion](docs/ops-mcp-measurement.md), a measurement report viewer in the [dashboard](docs/dashboard.md), [cut-only room correction](docs/ops-mcp-room-correction.md), [named DSP snapshots](docs/agent-tools.md#speaker-alignment-and-snapshots) |
-| **Acoustic planners** | [Guided room tuning](docs/guided-room-tuning.md) (`garage-audio tune`), [target curves and cut-only auto-PEQ](docs/target-curves.md) (`target`), [room modes and SBIR](docs/room-acoustics.md) (`room-modes`), [RT60, clarity and treatment](docs/room-decay.md) (`decay`) |
+| **Acoustic planners** | [Guided room tuning](docs/guided-room-tuning.md) (`garage-audio tune`), [target curves and cut-only auto-PEQ](docs/target-curves.md) (`target`), [room modes and SBIR](docs/room-acoustics.md) (`room-modes`), [RT60, clarity and treatment](docs/room-decay.md) (`decay`), [multi-sub alignment](docs/multisub-optimizer.md) (`multisub`), [loudness and headroom](docs/loudness-planner.md) (`loudness`), [zone sync](docs/zone-sync.md) (`sync`), [DAC-to-amplifier gain staging and channel matrix](docs/gain-staging.md) (`gain-staging`) |
 | **Keeping it that way** | [Acoustic history and drift detection](docs/acoustic-history.md) against a pinned reference; [share-safe audit reports](docs/audit-report.md) |
 | **Several systems** | [Portable profile bundles](docs/profile-bundles.md) (`garage-audio bundle`); a [fleet sync planner](docs/fleet-profiles.md) that knows each system's speaker layout |
 | **Agents** | [MCP](docs/guides/mcp.md) over stdio or HTTP, an optional [on-platform agent](docs/agent-sdk.md) with a chat page, [smart diagnostics](docs/smart-diagnostics.md), and an [activity log](docs/agent-tools.md#activity-log) of what the tools changed |
@@ -243,6 +330,10 @@ measurements as files:
 | `target` | List, show, save and delete target curves; work out a cut-only EQ plan from a measurement ([guide](docs/target-curves.md)) | Custom curves |
 | `room-modes` | Room modes, boundary nulls and placement; what the peaks and dips of a measurement probably are ([guide](docs/room-acoustics.md)) | Nothing |
 | `decay` | Reverberation time and clarity, before/after comparison, treatment advice ([guide](docs/room-decay.md)) | Nothing |
+| `multisub` | Delay, polarity and cut-only trim for 2 to 4 subs, so that the bass is alike at up to 6 seats; simulate or audit a plan ([guide](docs/multisub-optimizer.md)) | Nothing |
+| `loudness` | Cut-only ISO 226 loudness compensation for quiet listening, and the amplifier and speaker headroom at a level ([guide](docs/loudness-planner.md)) | Nothing |
+| `sync` | Delays that line up 2 to 16 zones, from their settings or measured arrival times; audit a plan ([guide](docs/zone-sync.md)) | Nothing |
+| `gain-staging` | Whether a DAC overdrives the amplifier and how loud its hiss is at the seat; which DAC channel plays what; audit a plan ([guide](docs/gain-staging.md)) | Nothing |
 | `routing` | Rules that choose a scene and limits by source and time; simulate them and find conflicts ([guide](docs/source-routing.md)) | The stored rules |
 | `bundle` | Export scenes, snapshots and room profiles without host values; check, compare, import and roll back ([guide](docs/profile-bundles.md)) | The bundle file, or the stored records after a backup |
 
@@ -422,7 +513,7 @@ Two more entrypoints exist for special cases:
 
 * **Ops MCP** (`python -m garage_audio.ops_mcp`; stdio, or HTTP on `127.0.0.1:8766`) runs on the
   audio host. It adds microphone capture, guided measurement, a legacy native CamillaDSP, and tools for
-  target curves, crossover plans, room modes, bundles, routing rules, fleet planning and audit reports.
+  target curves, crossover plans, room modes, room decay, multiple subs, loudness, bundles, routing rules, fleet planning and audit reports.
   See [ops-mcp.md](docs/ops-mcp.md).
 * **Remote MCP** offers the same tools to a hosted assistant over OAuth. It is not deployed
   ("source only, unactivated"). See [remote-mcp.md](docs/remote-mcp.md) and

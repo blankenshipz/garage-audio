@@ -30,9 +30,12 @@ features of the dashboard's chat tab:
 | "Set up my bi-amped speakers, then play a tone on the left tweeter." | `audio_layout_apply` with the tweeter high-pass you give, then `speaker_identify`. See [below](#set-up-bi-amped-speakers). |
 | "Switch to the late-night scene, and go back tomorrow." | `scene_apply`, and `scene_revert` when you ask for it; nothing reverts by itself. [Scenes](../listening-scenes.md) |
 | "Spotify shows playing but I hear nothing. Find out why." | `diagnostics_analyze` names the failing layer; `diagnostics_remediate` applies only known-safe fixes. [Diagnostics](../smart-diagnostics.md) |
-| "Has the room changed since we tuned it?" | `acoustic.record` for a new measurement, then `acoustic.drift` against the pinned one, both through `garage_operation`. [Acoustic history](../acoustic-history.md) |
+| "Has the room changed since we tuned it?" | `acoustic.record` for a new measurement, then `acoustic.drift` against the pinned one, both through `garage_operation`; or `acoustic_history_record` and `acoustic_history_drift` on the ops server, which has its own history. [Acoustic history](../acoustic-history.md) |
 | "Make a report of my settings that I can post in an issue." | `audit.generate` through `garage_operation`, or `audit_report_generate` on the ops server. Read it before you post it. [Audit report](../audit-report.md) |
 | "Plan cuts that bring this measurement to the harman-garage curve." | `target.synthesize` through `garage_operation`, or `target_peq_synthesize` on the ops server. A plan only; nothing is applied. [Target curves](../target-curves.md) |
+| "Design a crossover for these drivers, and check it." | `crossover.design`, then `crossover.audit`, both through `garage_operation`; or `crossover_plan_generate` and `crossover_plan_audit` on the ops server. The agent should ask for the tweeter resonance and the port tuning of a ported sub, because the protection depends on them. A plan only. [Crossover advisor](../crossover-advisor.md) |
+| "The room sounds boomy. What should I change in it?" (ops MCP) | `room_decay_analyze` and `room_decay_treatment`. Decay is treated in the room, never with a boost. [Room decay](../room-decay.md) |
+| "Make the bass of my two subs alike at all four seats." (ops MCP) | `multisub_optimize` on a measurement of each sub at each seat, then `multisub_audit`. [Below](#align-two-or-more-subs) |
 | "Check what tuning is allowed right now." (ops MCP) | `tuning_status`: mode, owner switches, protection and any pending trial. |
 | "Measure left, right and sub at my seat and fix the worst peaks." (ops MCP) | Guided session, sweeps with the correction bypassed, a cut-only proposal, the apply, and a verification sweep. |
 
@@ -88,6 +91,23 @@ wrong output.
 A 2.2 system goes the same way with `main_left`, `main_right`, `sub_1` and `sub_2`. It needs no tweeter
 high-pass; the agent can set `crossover_hz` and `sub_feed` in step 2. Tested with fakes only, not on real hardware.
 
+## Align two or more subs
+
+Example: "Make the bass of my two subs alike at all four seats."
+
+1. **You:** measure every sub alone at every seat, with one timing reference and at a moderate level. Say for each sub
+   whether it is ported, and the port tuning. The tool cannot find this out.
+2. **Agent:** `multisub_optimize` with the responses and `ported_tuning_hz`, then `multisub_audit` with the same tuning.
+   Without the tuning the plan has no subsonic high-pass, only a warning.
+3. **Agent:** compares before and after, and says so if the gain is small. Moving a sub can then help more.
+4. **You:** decide. The plan is not applied, and parts of it may not fit the active layout: `audio_speaker_align_set` sets
+   trims, and delays up to 20 ms, but not polarity. The subsonic high-pass is the owner's setting,
+   `protection.sub_highpass_hz` in the tuning policy.
+5. **Agent and you:** measure again at all seats, at a low volume first.
+
+A plan for a calculated room is a dry run; do not copy its values. All steps:
+[from a plan to your system](../multisub-optimizer.md#from-a-plan-to-your-system).
+
 ## Save and restore a tuning
 
 Example: "Save this as Movie night", and days later "go back to Movie night".
@@ -121,11 +141,18 @@ Example: "Play in the kitchen too, and stop in 30 minutes."
 
 The 4-hour play cap of the garage speakers stays as it is.
 
+**If the rooms are not in step:** `garage-audio sync` calculates how long each zone should wait for the slowest one,
+from the settings of the zones or from arrival times that you measured. It is a read-only planner without an MCP tool, so
+the agent needs a shell. You set the delays yourself. `audio_speaker_align_set` stops at 20 ms, and the difference
+between two zones is often larger. See [zone sync](../zone-sync.md).
+
 ## Plan without a running system
 
-The planner commands need only Python and a measurement file or the room dimensions. They play and
-apply nothing: [`tune`, `bundle`, `routing`, `target`, `room-modes` and `decay`](cli.md#offline-planners-and-records).
-An agent with a shell can run them with `--json`; the ops MCP server has tools for all of them except `decay`.
+The planner commands need only Python and your numbers, such as a measurement file or the room dimensions. They play and
+apply nothing: [`tune`, `bundle`, `routing`, `target`, `room-modes`, `decay`](cli.md#offline-planners-and-records),
+[`multisub`](../multisub-optimizer.md), [`loudness`](../loudness-planner.md), [`sync`](../zone-sync.md) and
+[`gain-staging`](../gain-staging.md).
+An agent with a shell can run them with `--json`; the ops MCP server has tools for all of them except `sync` and `gain-staging`.
 
 ## What stays with you
 

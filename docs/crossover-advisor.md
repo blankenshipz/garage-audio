@@ -82,7 +82,9 @@ Bass destroys a tweeter. In both bi-amp topologies the tweeter high-pass is at l
 > the higher of **800 Hz** and **twice the tweeter's resonance** (`fs_hz`).
 
 - A lower `requested_tweeter_hz` is raised to this floor. `safety_enforced` and `warnings` record the change.
-- If `fs_hz` is not known, only the 800 Hz floor applies, with a warning.
+- If `fs_hz` is not known, the floor is the higher of 800 Hz and `f_low_hz`, the start of the tweeter's usable range,
+  with a warning. If `f_low_hz` is missing too, the 1800 Hz of the default archetype counts. The
+  [audit](#checking-a-plan) is less strict here.
 - The default slope is LR4, 24 dB/octave. LR2 and BW2, 12 dB/octave, are the least allowed and give a warning.
 - A corner above 8000 Hz is refused, and so are drivers whose usable ranges do not meet.
 
@@ -197,12 +199,51 @@ It reports a violation for:
 
 - an unknown topology or slope;
 - a crossover that is missing, not a number, or not between 0 and half the sample rate;
-- a tweeter corner below 800 Hz or twice `fs_hz`, taken from `drivers.tweeter.fs_hz` or `tweeter_fs_hz`;
+- a tweeter corner below 800 Hz or twice `fs_hz`, taken from `drivers.tweeter.fs_hz` or `tweeter_fs_hz` (the higher one
+  if both are given);
 - a bi-amp plan whose tweeter band has no high-pass filter of at least 12 dB/octave. The corner alone is not enough;
+- a ported sub (`drivers.sub.enclosure` is `ported`) without a [sufficient subsonic high-pass](#ported-subs);
+- a filter of a type that is [not on the list](#filter-types), or with a `q` that is not allowed there;
 - a positive gain anywhere, also in nested filters, or a gain that is not in dB;
 - a negative or unreadable delay;
 - a band that lists a filter that does not exist;
 - `safety_checks` that weaken a limit.
 
-It warns when the tweeter resonance is not known, when the plan has no `safety_checks`, and when a ported sub has no
-subsonic filter.
+It warns when:
+
+- the tweeter resonance is not known;
+- the port tuning of a ported sub is not known;
+- the plan has no `safety_checks`.
+
+A warning alone leaves `safe` true.
+
+### Unknown tweeter resonance
+
+Without `fs_hz`, the audit checks the tweeter corner against **800 Hz only**. Unlike the advisor, it does not use
+`f_low_hz`. If you lower the corner of an advisor plan by hand, for example from 1600 to 900 Hz for a tweeter that starts
+at 1600 Hz, the audit still calls it safe, with a warning. State `fs_hz` to have the real limit checked.
+
+### Filter types
+
+The audit accepts only filters that it can show to be cut-only. Any other type in a `camilladsp_filters` section is a
+violation, also one that only cuts, such as a shelf with a negative gain.
+
+| `type` | Allowed `parameters.type` | Conditions |
+|---|---|---|
+| `Gain` | - | A gain of 0 dB or less, in dB |
+| `Delay` | - | A delay of 0 or more |
+| `Biquad` | `Highpass`, `Lowpass` | `q` is required, above 0 and at most 1.5: a higher Q boosts at the corner |
+| `Biquad` | `HighpassFO`, `LowpassFO` | - |
+| `Biquad` | `Peaking` | A gain is required, 0 dB or less. `q` or `bandwidth`, if given, must be above 0 |
+| `BiquadCombo` | `LinkwitzRileyHighpass`, `LinkwitzRileyLowpass`, `ButterworthHighpass`, `ButterworthLowpass` | - |
+
+### Ported subs
+
+At least one high-pass in `bands.sub` must have an order of 2 or more **and** a corner of at least 0.95 x 0.7 x
+`port_tuning_hz`: 23.3 Hz for a port tuned to 35 Hz. Otherwise the plan is not safe.
+
+If `port_tuning_hz` is not known, the high-pass is still required, but its corner is only checked against the minimum for
+the lowest accepted tuning of 10 Hz, 6.65 Hz. A warning says so. That does not show that the sub is protected: state
+the tuning.
+
+A plan that does not say that its sub is ported gets neither this check nor a warning.

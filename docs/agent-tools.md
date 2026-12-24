@@ -79,7 +79,8 @@ without it the call is refused with `tweeter_highpass_required`. A value below t
 with `tweeter_below_protection_floor`. The floor is 800 Hz, or `protection.tweeter_highpass_hz` in the owner's
 tuning policy if that is set. 800 Hz is low for many tweeters, so the owner should
 [set it to the rated minimum](hardware-profiles.md#set-the-tweeter-floor). No tool can change the floor or remove
-the high-pass.
+the high-pass. The device worker does not know your tweeter: the [crossover advisor](crossover-advisor.md#tweeter-protection)
+also checks a corner against twice its resonance.
 
 **Identification.** `speaker_identify` takes one role as `speaker` (`main_left`, `sub_1`, `high_right`, `low_left`
 and so on) and an optional `level_dbfs` from -60 to -20 (default -30). The device worker picks the frequency; it is
@@ -134,7 +135,8 @@ seem better. In the dashboard this is the
 | `schedule_list`, `schedule_save`, `schedule_delete`, `schedule_evaluate`, `sleep_timer_set`, `sleep_timer_cancel` | Quiet-hours rules and a stored sleep timer. They act only when `schedule_evaluate` is called with `apply: true` | [Playback schedules](playback-schedules.md) |
 
 Routing rules, target curves, acoustic history, audit reports and the fleet planner are not in this registry. See
-[where agents reach them](agents.md#more-than-playback-and-eq).
+[where agents reach them](agents.md#more-than-playback-and-eq). Neither are the planners for crossovers, room modes, room
+decay, several subs, loudness, zone sync and gain staging: see [planners](agents.md#planners).
 
 ## Speaker alignment and snapshots
 
@@ -172,7 +174,7 @@ an empty list: take it out of that group there first. `playback_group_set`
 adds rooms and keeps those already in the group. To change to other rooms, send an empty list
 first. It does not start playback, and Music Assistant can leave out a player that it cannot
 group, so read `playback_players_list` afterwards. Other rooms play at their own volume, which these
-tools do not change.
+tools do not change. They do not line up the timing of the rooms either; [`garage-audio sync`](zone-sync.md) plans those delays.
 
 The sleep timer is kept in the memory of the dashboard: a restart drops it. It stops whatever is
 playing when it runs out. If the device worker did not confirm the stop, `last_ended` has

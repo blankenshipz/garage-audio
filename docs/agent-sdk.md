@@ -8,6 +8,9 @@ change can be undone. The speaker-safety limits stay (limiter, cut-only EQ,
 library (`garage_audio/agent_runtime.py`, `garage_audio/agent_harness.py`,
 `garage_audio/agent_guard.py`).
 
+It does not have the [planners](agents.md#planners) for crossovers, room decay, several subs, loudness, zone sync or gain
+staging. Those are for an external agent or the `garage-audio` command.
+
 Tested with scripted models and loopback servers only, not with a real model or real speakers
 ([tests](#tests)).
 
@@ -144,9 +147,9 @@ model answers.
 | `agent.cancel` | id, expected_version | stops the active run |
 | `agent_ask` | message, optional session_id | `{session_id, state, reply, tool_calls}` |
 
-The same module serves the `acoustic.*`, `fleet.*`, `routing.*`, `target.*` and `audit.*` operations
-([contract](../API_CONTRACT.md)). They need no provider and are not tools of this agent: an MCP client calls them with
-`garage_operation`.
+The same module serves the `acoustic.*`, `fleet.*`, `routing.*`, `target.*`, `audit.*`, `crossover.*`,
+`decay.*`, `schedule.*`, `sleep_timer.*` and `bundle.*` operations ([contract](../API_CONTRACT.md)). They
+need no provider and are not tools of this agent: an MCP client calls them with `garage_operation`.
 
 `agent.run` without a provider answers `agent_not_configured` and saves nothing. A run that fails
 later keeps the message and the finished tool calls, and `last_error` says why.
