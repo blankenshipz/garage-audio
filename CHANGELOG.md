@@ -28,6 +28,14 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Added: blind listening test, garage climate and shop noise tools in the ops MCP server
+
+- Nine read-only tools give agents the listening test, environment and noise floor advisors: `abx_test_plan`, `abx_test_score`,
+  `abx_test_audit`, `environment_drift_analyze`, `environment_endurance_assess`, `environment_plan_audit`, `noise_floor_assess`,
+  `noise_exposure_plan` and `noise_plan_audit` ([MCP guide](docs/guides/mcp.md#blind-listening-tests-garage-climate-and-shop-noise)).
+  The server now has 163 tools instead of 154.
+- They compute from their arguments only, store nothing, play nothing and measure nothing. Tested with synthetic data only (PR #116).
+
 ### Fixed: safety of the DSP linter, limiter advisor and measurement QA
 
 Seven findings of a safety review of the DSP linter, the limiter advisor and the measurement QA. Plans that passed before can now

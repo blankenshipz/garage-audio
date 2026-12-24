@@ -527,7 +527,7 @@ in `state_dir`.
 | `measure_session_finish` | local | Average across positions and store the result |
 | `measure_session_cancel` | local | Cancel a session (aborts its running measurement) |
 
-The server has 154 tools, 93 of them read-only. The ones below came later, and a few more planners are only in the
+The server has 163 tools, 102 of them read-only. The ones below came later, and a few more planners are only in the
 MCP guide, which [lists every ops tool](guides/mcp.md#ops-tools) with its arguments and the
 differences between the modes:
 

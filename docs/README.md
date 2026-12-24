@@ -72,10 +72,10 @@ How to read the classes:
 | [limiter-advisor.md](limiter-advisor.md) | Limiter advisor: the limiter ceiling and the high-pass filters that protect a speaker driver from heat and excursion, a simulation of one level, and a safety audit of a plan |
 | [enclosure-advisor.md](enclosure-advisor.md) | Enclosure advisor: a sealed or ported cabinet from the data sheet of its driver, with port tuning, air velocity, cone excursion and the subsonic filter, a comparison, and a safety audit of a plan |
 | [power-grounding-advisor.md](power-grounding-advisor.md) | Power and grounding advisor: whether the gear fits on one mains circuit, the order to switch it on and off, and safe cures for hum. Never lift the safety earth |
-| [environment-advisor.md](environment-advisor.md) | Environment advisor: what heat, cold, humidity and dust do to the sound and the equipment, when condensation means "leave it off", and winter against summer. Python only |
-| [noise-floor-advisor.md](noise-floor-advisor.md) | Noise floor advisor: how loud the shop is, what of the music it masks, and the daily noise dose by the NIOSH limit, with and without hearing protection. Python only |
+| [environment-advisor.md](environment-advisor.md) | Environment advisor: what heat, cold, humidity and dust do to the sound and the equipment, when condensation means "leave it off", and winter against summer. From Python or the ops MCP server |
+| [noise-floor-advisor.md](noise-floor-advisor.md) | Noise floor advisor: how loud the shop is, what of the music it masks, and the daily noise dose by the NIOSH limit, with and without hearing protection. From Python or the ops MCP server |
 | [measurement-qa.md](measurement-qa.md) | Measurement QA: whether a microphone calibration file is usable, a sweep is clean and played at or below -12 dBFS, and repeated sweeps agree well enough for PEQ |
-| [listening-test-advisor.md](listening-test-advisor.md) | Listening test advisor: match levels by cuts only, plan a blind test (ABX, preference or ABC/HR), and see whether the answers beat chance. Python only |
+| [listening-test-advisor.md](listening-test-advisor.md) | Listening test advisor: match levels by cuts only, plan a blind test (ABX, preference or ABC/HR), and see whether the answers beat chance. From Python or the ops MCP server |
 | [guides/mcp.md](guides/mcp.md) | The canonical MCP server and its endpoints, client entries, tokens, every tool, and the two special-case servers |
 | [spotify-only-quickstart.md](spotify-only-quickstart.md) | Everyday Spotify listening once an installation is running |
 | [agents.md](agents.md) | Agent rules for the MCP server, then the older contract of the dashboard operations |

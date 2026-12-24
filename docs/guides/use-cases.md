@@ -1249,8 +1249,8 @@ of a working day within what NIOSH recommends.
 lights, a space heater and an air compressor. The speakers hum at 60 Hz, and somebody suggests a cheater plug.
 
 There is no `garage-audio` command for either advisor. The [power and grounding advisor](../power-grounding-advisor.md) has three
-ops MCP tools; the Python functions below do the same calculations. The [noise floor advisor](../noise-floor-advisor.md) is
-available from Python only. The presets are typical values: **use the nameplates of your devices and a sound level meter.**
+ops MCP tools, and so has the [noise floor advisor](../noise-floor-advisor.md): `noise_floor_assess`, `noise_exposure_plan` and
+`noise_plan_audit`. The Python functions below do the same calculations. The presets are typical values: **use the nameplates of your devices and a sound level meter.**
 
 ### Add up the circuit
 
@@ -1406,7 +1406,7 @@ result, not an error: `ok` is then still true, and only `safe` is false.
 
 | | |
 |---|---|
-| **The agent** | Ops MCP only: `power_circuit_budget`, `ground_loop_diagnose` and `power_plan_audit`. All are read-only. There is no MCP tool for the noise floor: an agent with a shell runs the Python functions. It should ask for nameplates and measured levels, say which values are presets, and never suggest lifting an earth or working on fixed wiring |
+| **The agent** | Ops MCP only: `power_circuit_budget`, `ground_loop_diagnose` and `power_plan_audit`. All are read-only. It also has `noise_floor_assess`, `noise_exposure_plan` and `noise_plan_audit` for the noise, all read-only. It should ask for nameplates and measured levels, say which values are presets, and never suggest lifting an earth or working on fixed wiring |
 | **You** | Read the nameplates, find out what else is on the circuit, move plugs, swap cables with the amplifiers off, measure the noise where you stand, and wear the hearing protection |
 | **An electrician** | Everything fixed: outlets, breakers, the panel, new circuits. Do not open any of it yourself |
 | **Safety** | A lifted earth, a bypassed GFCI, a total above the breaker and long-running loads above 80 % of it always fail. So does tool noise of 80 dBA or more at the ear, and a dose above 100 % |
@@ -1430,7 +1430,8 @@ reaches the workbench with its treble.
 **Situation:** a garage of 6 x 6 x 2.6 m without steady heating, used as a woodshop. The amplifier has a rating of IP20. One speaker
 with a waveguide hangs in a corner and looks along the wall, and the workbench is off to its side. There it sounds dull.
 
-The [environment advisor](../environment-advisor.md) is available from Python only. The [coverage advisor](../coverage-advisor.md) has
+The [environment advisor](../environment-advisor.md) is available from Python and from the ops MCP tools
+`environment_drift_analyze`, `environment_endurance_assess` and `environment_plan_audit`. The [coverage advisor](../coverage-advisor.md) has
 the command `garage-audio coverage`.
 
 ### May the equipment be switched on?
@@ -1615,7 +1616,7 @@ On the Garage Audio MCP server, `garage_operation` takes the layout as arguments
 
 | | |
 |---|---|
-| **The agent** | Garage Audio MCP: `coverage.evaluate`, `coverage.coverage_map` and `coverage.audit_plan`. All are read-only. There is no MCP tool for the climate and no ops MCP tool for either advisor: an agent with a shell runs the Python functions and `garage-audio coverage` with `--json`. It should ask for the measured temperature of the equipment, and treat `power_on_allowed: false` as final |
+| **The agent** | Garage Audio MCP: `coverage.evaluate`, `coverage.coverage_map` and `coverage.audit_plan`. All are read-only. The climate has the read-only ops MCP tools `environment_drift_analyze`, `environment_endurance_assess` and `environment_plan_audit`. An agent with a shell can also run the Python functions and `garage-audio coverage` with `--json`. It should ask for the measured temperature of the equipment, and treat `power_on_allowed: false` as final |
 | **You** | Measure temperature and humidity, feel for damp, clean filters with the power off, turn the speaker by hand, and measure again after a change of season |
 | **Safety** | At or below the dew point the equipment stays off. Every trim is 0 dB or below, and a plan with a boost always fails. Limiters and thermal protection stay on |
 

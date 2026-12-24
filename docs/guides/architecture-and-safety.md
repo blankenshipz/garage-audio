@@ -30,7 +30,7 @@ flowchart TB
     BRIDGE["Control bridge<br/>LIMITS: first check"]
   end
 
-  OPS["Ops MCP server (host)<br/>154 tools, 93 read-only"]
+  OPS["Ops MCP server (host)<br/>163 tools, 102 read-only"]
   PLAN["Offline planners and audits<br/>LIMITS: plans only"]
 
   subgraph sources["Sources"]
