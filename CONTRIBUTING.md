@@ -50,6 +50,23 @@ source archive from GitHub (`requirements.txt`). Installing the package adds one
 [`garage-audio`](docs/guides/cli.md); everything else is started with `python -m ...`. The frontend in `web/` is plain ES modules with no build
 step and no `npm install`.
 
+## Where things live
+
+| Path | What is there |
+|---|---|
+| `garage_audio/` | The Python package. `audio_*.py` is the hardware path: supervisor, device worker and observer. The planners and advisors are single modules next to it. `cli.py` is the `garage-audio` command |
+| `garage_audio/application.py`, `webserver.py` | The dashboard application and its HTTP server. `agent_harness.py` holds the typed operations of the on-platform agent and the planner operations |
+| `garage_audio/mcp_server.py` | The Garage Audio MCP server. Its tools come from `capability_registry.py` and run in `control_bridge.py`. The planner operations are reached through its tool `garage_operation` |
+| `garage_audio/ops_mcp/` | The ops MCP server, for the audio host. `tools.py` is the one list of its tools; the `*_ops.py` modules hold handlers |
+| `web/` | The dashboard frontend, with tests in `web/tests/` |
+| `tests/` | Python tests, one runnable file per topic, next to live checks |
+| `scripts/` | Installers, owner entry points and the checks below |
+| `docs/` | Documentation; [docs/README.md](docs/README.md) indexes it. `API_CONTRACT.md` in the root describes the operations |
+
+An agent's change to the sound goes from an MCP server through the dashboard to the device worker, the only process that opens
+the DAC. The worker checks the safety limits again. A planner never takes that path: it only calculates. The details are in
+[architecture](docs/design/architecture.md).
+
 ## Running tests safely
 
 **Do not run the whole `tests/` directory.** There is no pytest configuration and no
@@ -77,6 +94,20 @@ checks on. CI runs it with `--web --require-isolation`.
 
 Every listed file and the web tests should pass on Linux with nothing installed. Some tests
 inside them are skipped when an optional dependency is missing.
+
+### Checks to run before every push
+
+Each takes a few seconds, needs nothing installed and must exit 0:
+
+```sh
+python3 scripts/check-no-host-values.py             # no host-specific values of the author
+python3 scripts/check-mcp-docs.py                   # docs/guides/mcp.md lists every MCP tool
+python3 scripts/gen-audio-boot-inputs.py --check    # the installer manifest matches the tree
+python3 -m unittest tests/docs_links.py             # relative links and anchors resolve
+```
+
+Then run the safe set above. The first check reads only files that Git knows: run `git add -N .` before it if you have new
+files.
 
 ### One file by hand
 
@@ -219,6 +250,91 @@ file type under an existing directory, check that the matching `recursive-includ
 `MANIFEST.in` covers its extension: the check fails when a snapshot input is missing from
 the sdist.
 
+## Adding a feature
+
+These are the places that a new feature touches. The tests compare several of them with each other, so a forgotten one usually
+fails the safe set. Not every feature needs all four parts: start with the advisor, and add the others in separate pull
+requests.
+
+### The advisor pattern
+
+An advisor, or planner, calculates a plan from numbers that the caller gives it. Examples in `garage_audio/`: `gain_staging.py`,
+`zone_sync.py`, `loudness_planner.py`, `crossover_advisor.py`, `multisub_optimizer.py`, `measurement_qa.py`.
+
+* **Standard library only.** It imports `math`, `json` and the like, and at most helpers of another planner in this package.
+* **Deterministic.** The same input gives the same result: no clock, no random numbers, no network.
+* **No side effects.** It writes nothing, plays nothing and opens no device. Only the command-line helper `run_action` may read
+  an input file; the functions that calculate take values.
+* **Refuse, do not guess.** A value that is not finite, out of range or unknown raises the module's own error, a `ValueError`
+  with a stable `code`, such as `ZoneSyncError`. (`crossover_advisor.py` raises a plain `ValueError`.)
+* **Cut or delay only.** No gain in a plan is above 0 dB, and most plans say `applied: false`.
+* **An audit that does not trust the plan.** `audit_...` accepts any object, also one edited by hand, and works the limits out
+  again. An unsafe plan is a result with its violations, not an exception. (`measurement_qa.py` audits measurements, not plans.)
+* **Limits are named constants**, so that the MCP schemas, the operations and the tests use the same values.
+
+Modules that keep records, such as `target_curves.py` (custom curves) and `source_routing.py`, are not pure in this sense: they
+write to a state directory that the caller names.
+
+### A new advisor
+
+- [ ] `garage_audio/<name>.py`, with the calculation, the audit, an error class with a `code`, and `error_payload`.
+- [ ] For a command: `run_action`, `format_report` and, if it reads files, `RUNTIME_CODES` in the module; `run_<name>` and
+      `add_<name>` in `garage_audio/cli.py`, the call of `add_<name>` in its parser, and the exit status in the text at the top
+      of that file.
+- [ ] `tests/<name>.py`: limits, refusals, determinism, and an audit of plans that were tampered with.
+- [ ] The test in `TESTS` of `scripts/run-synthetic-tests`.
+- [ ] `docs/<name>.md`, and a row in `docs/README.md`. For a command also `docs/guides/cli.md` and the planner table in
+      `README.md`.
+
+Example: `garage_audio/measurement_qa.py`, `tests/measurement_qa.py`, `docs/measurement-qa.md`.
+
+### A new ops MCP tool
+
+- [ ] A handler `(ctx, args)` in a `garage_audio/ops_mcp/*_ops.py` module. It translates arguments and errors (`OpsError`) and
+      leaves the calculation to the advisor.
+- [ ] A `Tool(...)` in `TOOLS` of `garage_audio/ops_mcp/tools.py`, with the lowest access level that fits, a closed schema and a
+      description of every argument. A planner is `READ`.
+- [ ] The name in exactly one domain of `DOMAINS` in `garage_audio/ops_mcp/discovery.py`.
+- [ ] `docs/guides/mcp.md`: the tool tables under "Ops tools" **and the counts in their headings**. `scripts/check-mcp-docs.py`
+      checks the names, not the counts.
+- [ ] The number of tools in `README.md`, and the planner table in `docs/agents.md`.
+- [ ] `tests/ops_mcp_<name>.py`, in `TESTS`: same result as the advisor, refusals, both modes, registration.
+
+Example: `garage_audio/ops_mcp/measurement_qa_ops.py`, `tests/ops_mcp_measurement_qa.py`.
+
+A tool for the Garage Audio MCP server is something else: it is defined in `garage_audio/capability_registry.py`, runs in
+`garage_audio/control_bridge.py`, and is available to the dashboard and the on-platform agent too.
+
+### A new agent harness operation
+
+All of these are in `garage_audio/agent_harness.py`, unless another file is named:
+
+- [ ] The operation in `SCHEMAS`, as `'group.name': (required, optional)`.
+- [ ] The type of every argument in `_GROUP_TYPES`, with the limits taken from the constants of the advisor.
+- [ ] A method of `Store`, and for a new group a branch in `Store.execute`.
+- [ ] Error codes of the advisor in `_REFUSALS`, if they need another code than `invalid_request`.
+- [ ] A plan goes through `_verified`, which refuses one that boosts or says that it was applied.
+- [ ] A section or table row in `API_CONTRACT.md`: arguments, result and errors. The tests compare it with the code.
+- [ ] The operation in the planner table in `docs/agents.md`.
+- [ ] `tests/agent_harness_<name>.py`, in `TESTS`.
+
+`garage_audio/application.py` picks the operation up from `SCHEMAS`, and MCP clients reach it through `garage_operation`;
+neither needs an edit. Example: the `gain_staging.*` and `mic_check.*` operations, `tests/agent_harness_gain_mic_check.py`.
+
+### A new dashboard panel
+
+- [ ] `web/<name>.js`: a plain ES module that exports a panel class with `setAccess` and `refresh`. Put every text into the page
+      with `textContent`, never `innerHTML`: names and plans are untrusted.
+- [ ] A `<section>` with a stable id in `web/index.html`, and a link to it. `data-docker` hides it on a legacy server.
+- [ ] `web/app.js`: the import, the instance, `setAccess`, `refresh`, and the deep link to its id.
+- [ ] Its styles in `web/style.css`, also for a narrow screen.
+- [ ] `web/tests/<name>-panel.test.js`, which `node --test web/tests/*.test.js` finds by itself. Test hostile names, the locked
+      and the view-only state, and the wiring in `app.js`.
+- [ ] If the page calculates by itself, a test that compares it with the Python advisor.
+- [ ] A section in `docs/dashboard.md`, with links from its lists at the top and in "Page layout".
+
+Example: `web/sync_gain.js`, `web/tests/sync-gain-panel.test.js`.
+
 ## Never commit host-specific values
 
 This repository was scrubbed of the author's user name, home paths, LAN addresses and host
@@ -241,6 +357,9 @@ commit, check that you are not adding:
 * a USB serial number, a MAC address or a network interface name;
 * tokens, keys, cookies, `.env` files, anything from `state/` or `secrets/`;
 * receipts or logs from a real installation (they contain addresses and settings).
+
+**Tests and examples use synthetic data only.** Do not commit a measurement, a calibration file, a room photo or a profile from
+a real installation, not even your own. Make the numbers up, or calculate them in the test.
 
 Use these placeholders instead, consistently:
 
@@ -329,6 +448,7 @@ Copy this into the description, or use the template that GitHub fills in.
 - [ ] The change does one thing, and the description says what and why.
 - [ ] `python3 scripts/check-no-host-values.py` exits 0, and I checked the diff for my own
       host values, serials, addresses and tokens.
+- [ ] `python3 scripts/check-mcp-docs.py` and `python3 -m unittest tests/docs_links.py` exit 0.
 - [ ] `python3 scripts/run-synthetic-tests --web` passes, or I explain what fails and why.
 - [ ] I ran the specific test files for the code I touched, and listed them.
 - [ ] New behaviour has a test that runs without hardware, or I explain why it cannot.
