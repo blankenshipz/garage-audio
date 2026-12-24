@@ -136,6 +136,13 @@ def _subwoofers(speakers, room):
     return [_point(sub, f'speakers.subwoofers[{index}]', room) for index, sub in enumerate(subs)]
 
 
+def _too_close(sources):
+    """The pairs of names of sources that are in the same place, or nearer than two cabinets can be."""
+    names = list(sources)
+    return [(first, second) for index, first in enumerate(names) for second in names[index + 1:]
+            if math.dist(sources[first], sources[second]) <= MIN_SEPARATION_M]
+
+
 def _optional(value, field, limits, unit):
     return None if value is None else _number(value, field, limits, unit)
 
@@ -456,6 +463,10 @@ def evaluate_placement(room, speakers, listener, *, rt60_s=None, preferred_angle
         raise PlacementAdvisorError('listener.y_m: must be larger than that of both speakers; y_m counts from the front wall')
     if min(math.dist(point, seat) for point in (left, right, *subs)) <= MIN_SEAT_DISTANCE_M:
         raise PlacementAdvisorError(f'listener: must be more than {MIN_SEAT_DISTANCE_M:g} m from every speaker')
+    sources = {'speakers.left': left, 'speakers.right': right,
+               **{f'speakers.subwoofers[{index}]': sub for index, sub in enumerate(subs)}}
+    for first, second in _too_close(sources):
+        raise PlacementAdvisorError(f'{second}: must be more than {MIN_SEPARATION_M:g} m from {first}')
     given = {'left': _coordinates(left), 'right': _coordinates(right)}
     given.update({name: value for name, value in (('toe_in_deg', toe_in), ('speaker_depth_m', depth)) if value is not None})
     if subs:
@@ -563,7 +574,17 @@ _WORD = re.compile(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+')
 LIVE_PARTS = ('apply', 'write', 'playback')
 LIVE_WORDS = frozenset({'play', 'live', 'commit', 'execute', 'mutate', 'unmute', 'start'})
 LEVEL_WORDS = frozenset({'volume', 'preamp', 'trim', 'trims'})
-HARMLESS_FIELDS = frozenset({'do_not_boost', 'volume_m3'})
+# The direct sound can be louder than the reverberant one: a ratio of the room, not a gain.
+HARMLESS_FIELDS = frozenset({'do_not_boost', 'volume_m3', 'direct_to_reverberant_db'})
+# What the results above and a hand-made plan consist of. A placement under any other name would go unchecked.
+SPEAKER_FIELDS = frozenset({'left', 'right', *SPEAKER_OPTIONS, 'subwoofer', 'subwoofers'})
+PLACEMENT_FIELDS = frozenset({
+    'schema_version', 'applied', 'room', 'speakers', 'listener', 'subwoofer', 'subwoofers', 'score', 'rating',
+    'score_components', 'stereo', 'sbir', 'modal', 'reverberation', 'warnings', 'recommendations', 'notes', 'safety_rule',
+    'rank', 'setup_notes', 'do_not_boost', 'volume_m3'})
+DOCUMENT_FIELDS = PLACEMENT_FIELDS | {'constraints', 'search', 'candidates'}
+# Around a result of the ops tools, and what a plan may claim about itself, which does not count.
+PLAN_FIELDS = DOCUMENT_FIELDS | {*WRAPPERS, 'ok', 'safe', 'violations', 'playback_started', 'live_sound_changed'}
 
 
 def _field_kind(key):
@@ -575,7 +596,8 @@ def _field_kind(key):
         return 'applied'
     if any(part in lower for part in LIVE_PARTS) or words & LIVE_WORDS:
         return 'live'
-    return 'level' if 'gain' in lower or 'boost' in lower or words & LEVEL_WORDS else None
+    return 'level' if 'gain' in lower or 'boost' in lower or lower.endswith(('db', 'dbfs')) \
+        or words & LEVEL_WORDS else None
 
 
 class _Audit:
@@ -628,6 +650,12 @@ def _scan(audit, plan):
             audit.fail('dsp_boosts', 'The plan has a gain, boost or volume that is not a number')
 
 
+def _known(audit, value, allowed, where):
+    """Fail the structure for a field nobody checks. The message does not repeat its name."""
+    if not set(value) <= allowed:
+        audit.fail('structure', f'{where} has a field that cannot be checked')
+
+
 def _placements(audit, plan):
     """(label, room, placement) of everything in the plan that can be checked."""
     documents = [plan]
@@ -639,9 +667,10 @@ def _placements(audit, plan):
                 audit.fail('structure', f'{name}: must be an object')
     found = []
     for document in documents:
+        _known(audit, document, PLAN_FIELDS if document is plan else DOCUMENT_FIELDS, 'The plan')
         if document is not plan and document.get('applied') is not False:
             audit.fail('applied_flag', 'Part of the plan is not marked applied: false')
-        if 'speakers' in document or 'listener' in document:
+        if any(name in document for name in ('speakers', 'listener', 'subwoofer', 'subwoofers')):
             found.append(('', document.get('room'), document))
         if 'candidates' not in document:
             continue
@@ -654,6 +683,7 @@ def _placements(audit, plan):
             if not isinstance(candidate, dict):
                 audit.fail('structure', f'{label[:-1]}: must be an object')
                 continue
+            _known(audit, candidate, PLACEMENT_FIELDS, label[:-1])
             room = candidate.get('room', document.get('room'))
             if 'room' in document and room != document['room']:
                 audit.fail('room_dimensions', f'{label}room: differs from the room of the plan')
@@ -668,6 +698,10 @@ def _audited_points(audit, label, placement):
     speakers = placement.get('speakers')
     if not isinstance(speakers, dict):
         audit.fail('structure', f'{label}speakers: must be an object with left and right')
+        return None
+    _known(audit, speakers, SPEAKER_FIELDS, f'{label}speakers')
+    if sum(owner.get(name) is not None for owner in (speakers, placement) for name in ('subwoofer', 'subwoofers')) > 1:
+        audit.fail('structure', f'{label}speakers: give at most one of subwoofer and subwoofers')
         return None
     values = {'speakers.left': speakers.get('left'), 'speakers.right': speakers.get('right'),
               'listener': placement.get('listener')}
@@ -686,6 +720,7 @@ def _audited_points(audit, label, placement):
         if not isinstance(value, dict):
             audit.fail('structure', f'{label}{name}: must be an object with {", ".join(AXES)}')
             continue
+        _known(audit, value, set(AXES), f'{label}{name}')
         point = tuple(value.get(axis) for axis in AXES)
         if all(type(item) in (int, float) and -MAX_MAGNITUDE <= item <= MAX_MAGNITUDE for item in point):
             points[name] = point
@@ -700,6 +735,8 @@ def _audit_placement(audit, label, room, placement):
     except PlacementAdvisorError as error:
         audit.fail('room_dimensions', label + error.message)
         size = None
+    if isinstance(room, dict):
+        _known(audit, room, {*ROOM_FIELDS, 'volume_m3'}, f'{label}room')
     points = _audited_points(audit, label, placement)
     if size is None or points is None:
         return
@@ -719,6 +756,9 @@ def _audit_placement(audit, label, room, placement):
     for name, point in points.items():
         if name != 'listener' and math.dist(point, seat) <= MIN_SEAT_DISTANCE_M:
             audit.fail('overlap', f'{label}{name}: must be more than {MIN_SEAT_DISTANCE_M:g} m from the listener')
+    for first, second in _too_close({name: point for name, point in points.items() if name != 'listener'}):
+        if (first, second) != ('speakers.left', 'speakers.right'):  # that is the stereo separation
+            audit.fail('overlap', f'{label}{second}: must be more than {MIN_SEPARATION_M:g} m from {first}')
     if len(audit.violations) > before:
         return
     # Computed again: what the plan says about its own quality does not count.

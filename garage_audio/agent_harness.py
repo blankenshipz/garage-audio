@@ -20,7 +20,8 @@ from pathlib import Path
 from . import acoustic_history, agent_guard, agent_runtime, amp_matching, audit_report, crossover_advisor
 from . import fleet_profiles
 from . import gain_staging, listening_scenes, loudness_planner, measurement_qa, multisub_optimizer, playback_schedules
-from . import private_records, profile_bundles, room_acoustics, room_decay, source_routing, target_curves, zone_sync
+from . import private_records, profile_bundles, room_acoustics, room_decay, source_routing, target_curves
+from . import treatment_planner, zone_sync
 from .agent_runtime import MAX_TIMEOUT, MAX_TURNS, PROVIDERS, AgentFailure, Cancelled
 from .capability_registry import CapabilityError
 from .ops_mcp.bundles import SAFETY_CODES
@@ -136,6 +137,10 @@ SCHEMAS = {
         'amp_damping_factor', 'damping_reference_ohm', 'amp_output_impedance_ohm', 'target_loss_db',
         'target_resistance_pct']),
     'amp_match.audit': (['plan'], []),
+    'treatment.porous': (['thickness_mm'], ['flow_resistivity_pa_s_m2', 'preset', 'air_gap_mm', 'frequencies_hz']),
+    'treatment.plan': (['room_dimensions_m'], [name for name in treatment_planner.PLAN_FIELDS
+                                               if name != 'room_dimensions_m']),
+    'treatment.audit': (['plan'], []),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
@@ -515,6 +520,23 @@ _GROUP_TYPES = {
         'target_loss_db': _bounded('number', amp_matching.TARGET_LOSS_DB),
         'target_resistance_pct': _bounded('number', amp_matching.RESISTANCE_PCT),
         'plan': {'type': 'object'},  # amp_matching.audit_amp_matching_plan reports what is wrong with it
+    },
+    'treatment': {
+        'thickness_mm': _bounded('number', treatment_planner.THICKNESS_MM),
+        'flow_resistivity_pa_s_m2': _bounded('number', treatment_planner.FLOW_RESISTIVITY),
+        'preset': {'type': 'string', 'enum': list(treatment_planner.MATERIAL_PRESETS)},
+        'air_gap_mm': _bounded('number', treatment_planner.AIR_GAP_MM),
+        'frequencies_hz': _list(_bounded('number', treatment_planner.FREQUENCY_HZ),
+                                (1, treatment_planner.MAX_FREQUENCIES)),
+        # [length, width, height] or an object. treatment_planner checks what is in it, and every panel and trap.
+        'room_dimensions_m': {'type': ['array', 'object'], 'items': {'type': 'number'}},
+        'panels': _list({'type': 'object'}, (0, treatment_planner.MAX_ENTRIES)),
+        'bass_traps': _list({'type': 'object'}, (0, treatment_planner.MAX_ENTRIES)),
+        'baseline_rt60_s': _bounded('number', treatment_planner.BASELINE_RT60_S),
+        'target_rt60_s': _bounded('number', treatment_planner.TARGET_RT60_S),
+        'surface_preset': {'type': 'string', 'enum': list(treatment_planner.SURFACE_PRESETS)},
+        'target_mode_hz': _bounded('number', treatment_planner.TRAP_HZ),
+        'plan': {'type': 'object'},  # treatment_planner.audit_treatment_plan reports what is wrong with it
     },
 }
 
@@ -1435,6 +1457,18 @@ class Store:
         except amp_matching.AmpMatchingError as error:
             raise _refusal(error) from None
 
+    @staticmethod
+    def _treatment(operation, args):
+        """Absorbers and the reverberation of a room. Nothing is stored, played or applied.
+        An unsafe treatment is a result with the verdict fail, not a refusal."""
+        call = {'treatment.porous': treatment_planner.calculate_porous_absorption,
+                'treatment.plan': treatment_planner.plan_room_treatment,
+                'treatment.audit': treatment_planner.audit_treatment_plan}[operation]
+        try:
+            return _verified(call(**args), True)
+        except treatment_planner.TreatmentPlannerError as error:
+            raise _refusal(error) from None
+
     def _schedule(self, operation, args, application):
         """Quiet hours and the stored sleep timer. A change is saved at once; no sound and no volume is changed."""
         # The same file as the schedule tools of the dashboard, which do not take the application lock: share the
@@ -1592,6 +1626,8 @@ class Store:
             return self._mic_check(operation, args)
         if operation.startswith('amp_match.'):
             return self._amp_match(operation, args)
+        if operation.startswith('treatment.'):
+            return self._treatment(operation, args)
         if operation.startswith(('schedule.', 'sleep_timer.')):
             return self._schedule(operation, args, application)
         if operation.startswith('bundle.'):

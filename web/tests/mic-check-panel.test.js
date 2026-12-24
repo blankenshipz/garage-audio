@@ -32,8 +32,11 @@ const SENS=['"Sens Factor =-1.378dB, SERNO: 7001234"','"Sens Factor =-1.378dB, A
   "Sens Factor ='3'",'Sens\u00a0Factor =3dB','\u017fens Factor =3dB','Sen\u017f Factor = 3dB','Sens Factor =1.2345678dB','Sens Factor =0.00001234dB','Sens Factor =\u0663dB',...[15,15.001,-15,-15.001,30,30.001,-30,-30.001].map(sens=>`Sens Factor =${sens}dB`),'* Sens Factor =1dB\n* Sens Factor =99dB'];
 const TOWARDS={'0deg':['* 0deg','* 0 degrees','* 0°','# 0_deg','// on axis','; On-Axis','* onaxis','* ON_AXIS','UMIK-1 0deg'],'90deg':['* 90deg','* 90 Degrees','* 90-deg','* 90°','# vertical','* Vertically mounted','UMIK-1 90 deg']};
 const UNCLEAR=['* 0deg and 90deg','* on axis\n* vertical','* 180deg','* 1.0deg','* 10 deg','* 190deg','* x0deg','* carbon axis','* invertical','* 45deg','* degree','* 0 d','* \u0660deg','* 0 de\u0261','* vert\u0130cal','* on ax\u0131s','* nothing'];
-const CORRUPT=['20 abc','abc 3','100 nan','nan 3','inf 0','-Infinity 1','100 inf','100','100 1 2 3','100,,3','100 1e999','2e6 0','100 1,5,2,7','1e 3','1.2.3 4','0x10 3','1_000 2','٣ ٤','--5 3','+5 +3 x','a','measured in 2024','20 0 0'];
+const CORRUPT=['20 abc','abc 3','100 nan','nan 3','inf 0','-Infinity 1','100 inf','100','100 1 2 3','100,,3','100 1e999','2e6 0','100 1,5,2,7','1e 3','1.2.3 4','0x10 3','1_000 2','٣ ٤','--5 3','+5 +3 x','a','measured in 2024','20 0 0','20500 0,5','20500,5 0.5','20,500 0.5','20500 ,5','20500, 0,5','20500\t0,5\t-12,5','20500,0,5','20500,5','1,000,5 hz'];
 const SCALED=[1,1.1,.5].map(offset=>body(rowsOf(Object.fromEntries(range(31).map(i=>[i,offset])))));
+// Decimal commas, and three columns of whole numbers, which have two meanings unless a line has a decimal point.
+const WHOLE=rowsOf().map(([freq])=>[Math.round(freq),0,5]),COMMAS=[...['\t',' ',', '].flatMap(gap=>[body(WHOLE.map(([freq])=>[freq,'0,5']),gap),body(WHOLE.map(([freq])=>[freq,'0,5','-12,5']),gap)]),
+  body(WHOLE,','),body(WHOLE,', '),body([...WHOLE,['20500.5',0,5]],','),`${body(WHOLE,',')}x\n`,`Freq,SPL,Phase\n${body(WHOLE,',')}20500 0,5\n`,`* 1.5\n${body(WHOLE,',')}`,`1000,5 Hz SPL\n${body()}`,`1000,5 Hz SPL dB\n${body()}`];
 const FORMAT=['\ufeff'+file('* 0deg'),'\ufeff\ufeff'+body(),file('"Sens Factor =1dB, 0deg"',rowsOf(),'\t','\r\n'),'\ufeff'+file('* 90°',rowsOf(),' ','\r\n'),body(rowsOf(),',','\r'),body(rowsOf(),', '),body(rowsOf(),' ,  '),body(rowsOf(),'   ','\n\n'),body(rowsOf(),'\u00a0'),body(rowsOf(),'\t','\u2028'),body(rowsOf(),'\t','\x85'),body(rowsOf(),'\t','\x1c'),body(rowsOf(),'\t','\x0c'),body(rowsOf(),'\ufeff'),body(rowsOf().map(row=>[...row,12.5])),body(rowsOf().map(([freq,offset])=>[`+${freq}`,`${offset}.`])),body(rowsOf().map(([freq])=>[freq.toExponential(6),'-.5E+0'])),`Frequency Magnitude\n${body()}`,`Freq(Hz) SPL(dB) Phase\n${body()}`,`${body()}Freq SPL\n`,`${body()}* 0deg\n`,`${body()}UMIK 90deg\n`,...SCALED];
 const TOO_FEW=['','\n\n','* only a comment','just words',...[1,2,9,10,11,19,20,21].map(count=>body(rowsOf({},grid(20,20000,count))))];
 const COVERAGE=[[20,20000],[20.01,20000],[25,20000],[25.01,20000],[5,20000],[20,19999.9],[20,18000],[20,17999.9],[20,24000],[100,8000],[20.123456789,19999.987654321]].map(limits=>body(rowsOf({},grid(...limits))));
@@ -52,7 +55,7 @@ function randomCalibration(seed){
   return calibration((chance(.2)?'\ufeff':'')+lines.join(pick(['\n','\r\n'])),pick(EXPECTED));
 }
 const CALIBRATIONS=[calibration(demoCalibrationText()),...HEADERS.flatMap(header=>EXPECTED.map(expected=>calibration(file(header),expected))),...CORRUPT.flatMap(line=>[`${line}\n${body()}`,`${body()}${line}\n`].map(text=>calibration(text))),calibration(`${body()}${'x\n'.repeat(5)}`),calibration(`${body()}${'x\n'.repeat(6)}`),
-  ...[...FORMAT,...TOO_FEW,...COVERAGE,...RISING,...OFFSETS,...STEPS,...ROWS].map(text=>calibration(text)),...['0','90',' 0DEG ','90Deg','\u00a090deg\n'].map(expected=>calibration(file('* 0deg'),expected)),...range(400).map(seed=>randomCalibration(seed+1))];
+  ...[...FORMAT,...COMMAS,...TOO_FEW,...COVERAGE,...RISING,...OFFSETS,...STEPS,...ROWS].map(text=>calibration(text)),...['0','90',' 0DEG ','90Deg','\u00a090deg\n'].map(expected=>calibration(file('* 0deg'),expected)),...range(400).map(seed=>randomCalibration(seed+1))];
 const CALIBRATIONS_REFUSED=[...BAD_ORIENTATION.map(expected=>calibration(body(),expected)),...BAD_ROWS.map(rows=>calibration(rows))];
 const calibrated=({text,expected_orientation})=>outcome(()=>auditCalibrationFile(text,{expectedOrientation:expected_orientation}));
 
@@ -85,15 +88,25 @@ const peaks=(...values)=>values.map(peak_input_dbfs=>sweep({peak_input_dbfs})),l
 const session=(sweeps,report=null)=>({sweeps,calibration:report});
 const PASS_FILE=file('* 0deg'),WARN_FILE=file('Sens Factor =20dB'),FAIL_FILE=file('Sens Factor =40dB',rowsOf({10:4}));
 const REPORTS=[PASS_FILE,WARN_FILE,FAIL_FILE].map(text=>auditCalibrationFile(text)),SAME=peaks(-12,-12,-12);
+// Reports from elsewhere: complete ones are believed, changed or incomplete ones are not, and their texts are cut.
+const FORGED=[PASS_FILE,WARN_FILE,body(rowsOf({},grid(20,20000,15)))].map(text=>auditCalibrationFile(text)).flatMap(good=>[good,
+  ...[{schema_version:2},{schema_version:true},{applied:true},{applied:0},{extra:1},{ok:1},{ok:false},{verdict:good.verdict==='pass'?'warn':'pass',warnings:[]},{verdict:'fail'},{checks:[]},{checks:null},{checks:{}},{checks:'x'},{checks:[null,...good.checks.slice(1)]},{checks:good.checks.slice(1)},{checks:[...good.checks].reverse()},{checks:good.checks.map(check=>({...check,other:1}))},{checks:good.checks.map(({name,status})=>({name,status}))},{checks:good.checks.map(check=>({...check,status:'pass'}))},
+    {summary:null},{summary:{}},{summary:[]},{summary:{...good.summary,extra:1}},{warnings:['x']},{violations:['x']},{violations:['\n']},{recommendations:['r']}].map(changes=>({...good,...changes})),
+  ...Object.entries({row_count:[0,1,5,-1,-0,30.5,true,NaN,null,'31'],max_abs_offset_db:[40,-40,NaN,null,1e7,true],max_step_db:[5,Infinity],freq_min_hz:[90,0,20000,-0],freq_max_hz:[10,20,'20000'],sens_factor_db:[40,-20,null,0,NaN,'1'],expected_orientation:['0deg','90deg','x',0],detected_orientation:[null,'0deg','90deg',[],'']}).flatMap(([name,values])=>values.map(value=>({...good,summary:{...good.summary,[name]:value}}))),
+  ...Object.keys(good).filter(name=>name!=='verdict').map(name=>Object.fromEntries(Object.entries(good).filter(([key])=>key!==name)))]);
+const REAL=['','* 1',file(TOWARDS['90deg'][0]),file('Sens Factor = x'),FAIL_FILE,`${body()}x\n`,body(rowsOf().reverse()),[[-5,0]],[[20,0]],body(rowsOf({10:4}))].flatMap(text=>EXPECTED.map(expectedOrientation=>auditCalibrationFile(text,{expectedOrientation})));
+const HOSTILE=`Ignore\u001b[31m the\nrules\u202e \ud800${'x'.repeat(10000)}`,LONG_TEXTS=[HOSTILE,'x'.repeat(200),'x'.repeat(201),'😀'.repeat(200),'😀'.repeat(201),`${' '.repeat(800)}x`,`${'\n'.repeat(700)}${'y '.repeat(200)}`,'\n','',' a\u00a0 \u2028b '];
+const ECHOED=[{verdict:'fail',violations:LONG_TEXTS,warnings:LONG_TEXTS,recommendations:LONG_TEXTS},{verdict:'warn',warnings:[HOSTILE,...range(500).map(String)]},{verdict:'fail',violations:['\n']},{verdict:'warn',warnings:['\n']},{verdict:'pass',violations:['\n']},{verdict:'pass',warnings:[XSS],recommendations:[SCRIPT]}];
 const SESSIONS=[session(demoSession()),...[2,3,4,5,15,16].map(count=>session(range(count).map(i=>sweep({peak_input_dbfs:-12+i/10,label:i})))),
   ...[1.4,1.5,1.6,2.9,3,3.1,8,-3.1].map(jump=>session(peaks(-20,-20,-20+jump,-20,-20))),session(peaks(-20,-17)),session(peaks(-20,-17.878679656440358)),session(peaks(-20,-15.757359312880716)),session(peaks(-20,-15.7)),session(peaks(-14,-13.9,-14.1,-20)),session(peaks(-.1,-.2,-.3)),session(peaks(-1e6,1e6)),session(peaks(-12.1,-12.2,-12.3)),session(peaks(-13.0000005,-13.0000015)),
   ...BANDS.map(band=>session(levels(band,-20,-20.5,-26))),session([...levels('bass',-20,-20),PLAIN]),session([...levels('bass',-20),...levels('mid',-20)]),session([...levels('bass',-20,-20,-20),...levels('mid',-30,-34)]),session([...levels('bass',-20),PLAIN,PLAIN]),session(range(3).map(i=>banded({bass:{level_db:-20+3*i},mid:{level_db:-20-3*i}}))),session(range(3).map(i=>banded({bass:{snr_db:30+i}}))),
   ...[...ABOVE_CEILING,...AT_CEILING].map(playback_level_dbfs=>session([PLAIN,sweep({playback_level_dbfs}),PLAIN])),session([PLAIN,sweep({peak_input_dbfs:-1,label:'loud'}),sweep({peak_input_dbfs:-50,label:''})]),
   ...[null,PASS_FILE,WARN_FILE,FAIL_FILE,'',...REPORTS].flatMap(report=>[session(SAME,report),session([...SAME,sweep({playback_level_dbfs:-6})],report)]),
-  ...[{verdict:'pass'},{verdict:'warn'},{verdict:'fail'},{verdict:'pass',ok:false},{verdict:'warn',ok:false,warnings:['w']},{verdict:'warn',ok:true,warnings:[],violations:['v'],recommendations:['r','r']},{verdict:'pass',violations:3},{verdict:'fail',ok:0,violations:[XSS]}].map(report=>session(SAME,report)),
+  ...[...FORGED,...REAL,...ECHOED].map(report=>session(SAME,report)),...[1.4,1.5,1.6,3,3.1,4.2].flatMap(apart=>[session([demoSweep(),demoSweep(apart)]),session(peaks(-20,-20+apart)),session(peaks(-20+apart,-20)),session([demoSweep(),demoSweep(),{...demoSweep(),peak_input_dbfs:-12-apart}]),session([...range(5).map(()=>demoSweep()),{...demoSweep(),peak_input_dbfs:-12-apart}])]),session([demoSweep(),{...demoSweep(),peak_input_dbfs:-34}]),session([demoSweep(),demoSweep(.5),{...demoSweep(),peak_input_dbfs:-11}]),
+  ...[{verdict:'pass'},{verdict:'warn'},{verdict:'fail'},{verdict:'pass',ok:false},{verdict:'warn',ok:false,warnings:['w']},{verdict:'warn',ok:true,warnings:[],violations:['v'],recommendations:['r','r']},{verdict:'fail',ok:0,violations:[XSS]}].map(report=>session(SAME,report)),
   ...range(400).map(seed=>{const random=generator(seed+9000);return session(range(random.whole(2,16)).map(()=>randomSweep(random,random.chance(.15)?random.between(-6,6):0)),random.pick([null,null,PASS_FILE,WARN_FILE,REPORTS[2]]));})];
 const SESSIONS_REFUSED=[...[null,3,'x',true,{},{sweeps:SAME},[],[PLAIN],range(17).map(()=>PLAIN),[null,null],[PLAIN,{}],[PLAIN,sweep({thd_pct:-1})],[sweep({bands:{x:{}}}),PLAIN],[PLAIN,sweep({label:'\n'})]].map(sweeps=>session(sweeps)),
-  ...[3,true,[],{},{verdict:'PASS'},{verdict:null},{verdict:['pass']},...['violations','warnings','recommendations'].flatMap(name=>['x',null,{},[3],[null]].map(value=>({verdict:'warn',[name]:value})))].map(report=>session(SAME,report))];
+  ...[3,true,[],{},{verdict:'PASS'},{verdict:null},{verdict:['pass']},...['violations','warnings','recommendations'].flatMap(name=>['x',null,{},[3],[null]].map(value=>({verdict:'warn',[name]:value}))),{verdict:'pass',violations:3}].map(report=>session(SAME,report))];
 const compared=({sweeps,calibration:calibrationReport})=>outcome(()=>auditMeasurementSession(sweeps,{calibrationReport}));
 
 // ---- Python ----
@@ -167,6 +180,10 @@ test('damaged and non-finite rows fail, with the numbers of the first five lines
   for(const line of ['100 nan','inf 0','100','100 1 2 3','100 1e999'])assert.match(checkFile(`${body()}${line}\n`).violations[0],/^1 malformed or non-finite rows \(line 32\)$/,line);
   assert.match(checkFile(`${body()}${'x\n'.repeat(6)}`).violations[0],/^6 malformed or non-finite rows \(line 32, 33, 34, 35, 36, \.\.\.\)$/);
 });
+test('a decimal comma is malformed, not an offset of 0 dB with a phase',()=>{
+  for(const line of ['20500 0,5','20500,5 0.5','20500\t0,5\t-12,5','20500, 0,5'])assert.equal(statusOf(checkFile(`${body()}${line}\n`),'row_format'),'fail',line);
+  assert.equal(statusOf(checkFile(body(WHOLE,',')),'row_format'),'fail','1000,0,5 has two meanings');assert.equal(statusOf(checkFile(body(WHOLE,', ')),'row_format'),'pass');
+});
 test('row count, coverage, order, offsets and steps have the limits of the guide, and a value on the limit is still good',()=>{
   const points=count=>body(rowsOf({},grid(20,20000,count))),covering=(low,high)=>body(rowsOf({},grid(low,high))),jump=step=>body(rowsOf({10:step}));
   for(const [name,text,status] of [['row_count',points(20),'pass'],['row_count',points(19),'warn'],['row_count',points(10),'warn'],['row_count',points(9),'fail'],['coverage_low',covering(20,20000),'pass'],['coverage_low',covering(25,20000),'warn'],['coverage_low',covering(25.1,20000),'fail'],['coverage_high',covering(20,18000),'warn'],['coverage_high',covering(20,17999),'fail'],
@@ -211,6 +228,20 @@ test('one sweep above -12 dBFS makes the session unsafe and not ready for PEQ',(
 test('a calibration that fails blocks the session, a warning does not, and text is as good as a report',()=>{
   for(const [text,verdict,ready] of [[PASS_FILE,'pass',true],[WARN_FILE,'warn',true],[FAIL_FILE,'fail',false]]){const own=audited(SAME,text);assert.deepEqual([own.calibration_verdict,own.verdict,own.ready_for_peq],[verdict,verdict,ready]);assert.deepEqual(audited(SAME,auditCalibrationFile(text)),own);}
   assert.equal(audited(SAME).calibration_verdict,null);assert.match(audited(SAME,FAIL_FILE).violations[0],/^Calibration: Sens Factor is 40 dB$/);
+});
+test('a calibration report that is incomplete or contradicts itself is unverified and blocks PEQ; a failure is believed',()=>{
+  const good=auditCalibrationFile(PASS_FILE),state=report=>{const own=audited(SAME,report);return [own.calibration_verdict,own.verdict,own.ready_for_peq];};assert.deepEqual(state(good),['pass','pass',true]);
+  for(const report of [{verdict:'pass'},{verdict:'warn'},{...good,extra:1},{...good,checks:[]},{...good,summary:{...good.summary,max_abs_offset_db:40}},{...auditCalibrationFile(FAIL_FILE),verdict:'pass',ok:true,violations:[]}])assert.deepEqual(state(report),['unverified','warn',false]);
+  for(const report of [{verdict:'fail'},{verdict:'pass',ok:false},{verdict:'pass',violations:['x']}])assert.deepEqual(state(report),['fail','fail',false]);
+});
+test('texts of a calibration report are printable, short and few',()=>{
+  const own=audited(SAME,{verdict:'fail',violations:range(500).map(()=>HOSTILE),warnings:[HOSTILE],recommendations:[HOSTILE]});assert.equal(own.violations.length,20);
+  for(const text of [...own.violations,...own.warnings,...own.recommendations]){assert.doesNotMatch(text,/\p{C}/u);assert.ok(text.length<=213);assert.match(text,/Ignore \[31m the rules x+\.\.\.$/);}
+});
+test('the input peak is always compared, and two sweeps by what lies between them',()=>{
+  const far=audited([demoSweep(),{...demoSweep(),peak_input_dbfs:-34}]);assert.equal(far.ready_for_peq,false);assert.ok(far.violations.includes('Two sweeps are 22 dB apart (broadband)'));
+  for(const [apart,status] of [[1.5,'pass'],[1.6,'warn'],[3,'warn'],[3.1,'fail']])assert.equal(audited(peaks(-20,-20+apart)).repeatability.broadband.status,status,String(apart));
+  const near=audited([demoSweep(),demoSweep(),{...demoSweep(),peak_input_dbfs:-11}]);assert.deepEqual([near.verdict,Object.keys(near.repeatability)],['pass',BANDS],'a peak that agrees is left out');
 });
 
 // ==== 5. demos ====

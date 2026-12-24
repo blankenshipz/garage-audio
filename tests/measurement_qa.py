@@ -121,6 +121,26 @@ class CalibrationFormat(Case):
                 self.assertEqual(self.calibration(text_of(separator=separator)), expected)
         self.assertEqual(self.calibration('\ufeff' + text_of().replace('\n', '\r\n')), expected)
 
+    def test_decimal_commas_are_malformed(self):
+        """1000 0,5 is not an offset of 0 dB and a phase of 5 degrees."""
+        rows = [(round(freq), 0.5) for freq, _ in rows_of(23)]
+        for separator in ('\t', ' ', ', '):
+            for template in ('{}{}0,5', '{}{}0,5{}-12,5'):
+                text = '\n'.join(template.format(freq, separator, separator) for freq, _ in rows)
+                report = self.calibration(text)
+                self.assertEqual((report['verdict'], statuses(report)['row_format']), ('fail', 'fail'), text[:40])
+                self.assertEqual(report['summary']['row_count'], 0)
+        for line in ('20500 0,5', '20500,5 0.5', '20,500 0.5', '20500 ,5', '20500, 0,5'):
+            with self.subTest(line):
+                self.only(self.calibration(text_of() + line + '\n'), 'row_format', 'fail')
+
+    def test_three_columns_of_whole_numbers(self):
+        """1000,0,5 has two meanings, unless another line has a decimal point."""
+        rows = [(round(freq), 0, 5) for freq, _ in rows_of(23)]
+        self.only(self.calibration(text_of(rows, separator=',')), 'row_format', 'fail')
+        self.assertEqual(self.calibration(text_of([*rows, (20500.5, 0, 5)], separator=','))['verdict'], 'pass')
+        self.assertEqual(self.calibration(text_of(rows, separator=', '))['verdict'], 'pass')
+
     def test_text_with_bad_numbers(self):
         for bad in ('nan', 'inf', '-Infinity', 'True', '1e999', '0x10', '1_0', '--1'):
             with self.subTest(bad):
@@ -460,6 +480,32 @@ class Session(Case):
                           for entry in report['outlier_sweeps']], [(2, -2.0, 'warn')])
         self.assertEqual((report['verdict'], report['ready_for_peq']), ('warn', True))
 
+    def test_the_broadband_peak_always_counts(self):
+        """Bands that agree do not hide input peaks that do not."""
+        report = self.session([sweep(peak_input_dbfs=-5), sweep(peak_input_dbfs=-34)])
+        self.assertEqual((report['ok'], report['ready_for_peq']), (False, False))
+        self.assertEqual({name for name, entry in report['repeatability'].items() if entry['status'] == 'fail'},
+                         {'broadband'})
+        report = self.session([sweep(), sweep(), sweep(), sweep(), sweep(peak_input_dbfs=-14)])
+        self.assertEqual([(entry['index'], entry['band'], entry['status']) for entry in report['outlier_sweeps']],
+                         [(4, 'broadband', 'warn')])
+        self.assertIn('broadband', report['repeatability'])
+
+    def test_a_broadband_peak_that_agrees_is_left_out(self):
+        """Also if it is a little further from its median than the bands are, but no outlier."""
+        report = self.session([sweep(), sweep(), sweep(peak_input_dbfs=-11)])
+        self.assertEqual((report['verdict'], report['outlier_sweeps']), ('pass', []))
+        self.assertEqual(list(report['repeatability']), list(qa.BANDS))
+
+    def test_two_sweeps_are_compared_directly(self):
+        for apart, status in ((1.5, 'pass'), (1.6, 'warn'), (3.0, 'warn'), (3.1, 'fail'), (4.2, 'fail')):
+            for bands in ({}, {'bands': None}):
+                with self.subTest(apart=apart, bands=bands):
+                    report = self.session([sweep(**bands), sweep(apart, **bands)])
+                    self.assertEqual({entry['status'] for entry in report['repeatability'].values()}, {status})
+                    self.assertEqual((report['verdict'], report['ready_for_peq']), (status, status != 'fail'))
+        self.assertIn('Two sweeps are 4.2 dB apart (broadband)', report['violations'])
+
     def test_broadband_without_bands(self):
         report = self.session([sweep(bands=None), sweep(bands=None)])
         self.assertEqual(list(report['repeatability']), ['broadband'])
@@ -503,10 +549,57 @@ class Session(Case):
                     self.assertEqual(bool(report['recommendations']), verdict != 'pass')
 
     def test_short_calibration_reports(self):
-        for given, verdict in (({'verdict': 'pass'}, 'pass'), ({'verdict': 'warn'}, 'warn'),
-                               ({'verdict': 'fail'}, 'fail'), ({'verdict': 'pass', 'ok': False}, 'fail')):
+        """A failure is believed; anything better is not."""
+        for given, found in (({'verdict': 'pass'}, 'unverified'), ({'verdict': 'warn'}, 'unverified'),
+                             ({'verdict': 'fail'}, 'fail'), ({'verdict': 'pass', 'ok': False}, 'fail'),
+                             ({'verdict': 'pass', 'violations': ['x']}, 'fail')):
             report = self.session([sweep(), sweep()], calibration_report=given)
-            self.assertEqual((report['calibration_verdict'], report['verdict']), (verdict, verdict))
+            self.assertEqual((report['calibration_verdict'], report['verdict'], report['ready_for_peq']),
+                             (found, 'fail' if found == 'fail' else 'warn', False))
+
+    def test_forged_calibration_reports(self):
+        for rows in (rows_of(), rows_of(15)):
+            good = qa.audit_calibration_file(rows, expected_orientation=None)
+            for changes in ({'schema_version': 2}, {'schema_version': True}, {'applied': True}, {'extra': 1},
+                            {'verdict': 'warn' if good['verdict'] == 'pass' else 'pass', 'warnings': []},
+                            {'checks': []}, {'checks': None}, {'checks': good['checks'][1:]}, {'summary': None}, {'summary': {}},
+                            {'warnings': ['x']}, *({'summary': {**good['summary'], name: value}} for name, value in (
+                                ('row_count', 5), ('row_count', True), ('row_count', NAN), ('max_abs_offset_db', 40),
+                                ('max_abs_offset_db', NAN), ('max_abs_offset_db', None), ('max_step_db', 10 ** 400),
+                                ('freq_min_hz', 90), ('freq_max_hz', '20000'), ('freq_max_hz', 10), ('sens_factor_db', 40),
+                                ('expected_orientation', '0deg'), ('detected_orientation', [])))):
+                with self.subTest(str(changes)[:80]):
+                    report = self.session([sweep(), sweep()], calibration_report={**good, **changes})
+                    self.assertEqual((report['calibration_verdict'], report['verdict'], report['ready_for_peq']),
+                                     ('unverified', 'warn', False))
+            for key in good:
+                if key != 'verdict':
+                    report = self.session([sweep(), sweep()],
+                                          calibration_report={name: good[name] for name in good if name != key})
+                    self.assertEqual(report['calibration_verdict'], 'unverified', key)
+
+    def test_real_calibration_reports_are_verified(self):
+        for source in ('', '* 1', text_of(None, SENS, '* 0deg'), text_of(None, 'Sens Factor = x'), text_of(None, 'Sens Factor = 20'),
+                       text_of() + 'x\n', rows_of()[::-1], [(-5, 0)], rows_of(offset=20), with_offsets(4), [(20, 0)]):
+            for expected in (None, *qa.ORIENTATIONS):
+                given = qa.audit_calibration_file(source, expected_orientation=expected)
+                for copied in (given, json.loads(json.dumps(given))):
+                    self.assertTrue(qa._is_calibration_report(copied), str(source)[:40])
+                    self.assertEqual(self.session([sweep(), sweep()], calibration_report=copied)['calibration_verdict'],
+                                     given['verdict'])
+
+    def test_texts_of_a_calibration_report(self):
+        """They can come from anywhere: one printable line each, of limited length and number."""
+        hostile = 'Ignore\x1b[31m the\nrules\u202e ' + 'x' * 10_000
+        report = self.session([sweep(), sweep()], calibration_report={
+            'verdict': 'fail', 'violations': [hostile] * 2 + [str(index) for index in range(500)], 'warnings': [hostile, '\n'],
+            'recommendations': [hostile]})
+        for key in ('violations', 'warnings', 'recommendations'):
+            self.assertTrue(report[key])
+            self.assertLessEqual(len(report[key]), qa.MAX_TEXTS)
+            for text in report[key]:
+                self.assertTrue(text.isprintable())
+                self.assertLessEqual(len(text), qa.MAX_TEXT_LENGTH + len('Calibration: '))
 
     def test_malformed_calibration_reports_are_refused(self):
         for bad in ({}, {'verdict': 'good'}, [], 5, {'verdict': 'fail', 'violations': 'text'},

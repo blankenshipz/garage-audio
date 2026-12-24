@@ -35,6 +35,7 @@ SWEEP_COUNT = (2, 16)
 MAX_MAGNITUDE = 1e6                         # beyond this no input value makes sense
 MAX_INPUT_BYTES = 4 * 1024 * 1024
 MAX_LABEL_LENGTH = 64
+MAX_TEXTS, MAX_TEXT_LENGTH = 20, 200        # of a calibration report from elsewhere
 SAFETY_RULE = 'Read-only: nothing was played, recorded or applied. Keep sweep playback at or below -12 dBFS.'
 
 # Trouble with a file rather than with what was asked for.
@@ -130,6 +131,12 @@ def _expected_orientation(value):
     raise MeasurementQAError("expected_orientation: must be '0deg' or '90deg'")
 
 
+def _columns(line):
+    """The columns of a text line. In a line with white space, a comma inside a number separates nothing: it is a decimal
+    comma or groups thousands. Nobody knows which, so it stays in its column, which is then malformed."""
+    return re.split(r'\s*,\s+|\s+', line) if re.search(r'\s', line) else line.split(',')
+
+
 def _text_row(tokens):
     """(freq_hz, offset_db) of the columns of a text line, or None if they are malformed."""
     if len(tokens) not in (2, 3) or not all(_NUMBER.fullmatch(token) for token in tokens):
@@ -144,14 +151,14 @@ def _is_header(line, tokens, has_rows):
         return True
     if has_rows or _NON_FINITE.fullmatch(tokens[0]):
         return False
-    if _NUMBER.fullmatch(tokens[0]) and len(tokens) <= 3:
+    if _NUMBER.fullmatch(tokens[0].replace(',', '.')) and len(tokens) <= 3:
         return False
     return re.search(r'[^\W\d_]{2}', line) is not None
 
 
 def _parse_text(text):
     """(rows, line numbers of malformed rows, header lines)."""
-    rows, malformed, headers = [], [], []
+    rows, malformed, headers, unclear, points = [], [], [], [], False
     for number, raw in enumerate(text.lstrip('\ufeff').splitlines(), 1):
         line = raw.strip()
         if not line:
@@ -159,15 +166,19 @@ def _parse_text(text):
         if line.startswith(_COMMENTS):
             headers.append(line)
             continue
-        tokens = re.split(r'\s*,\s*|\s+', line)
+        tokens = _columns(line)
         row = _text_row(tokens)
         if row is not None:
             rows.append(row)
+            points = points or '.' in line
+            if len(tokens) == 3 and line.count(',') == 2 and not re.search(r'\s', line):
+                unclear.append(number)
         elif _is_header(line, tokens, bool(rows)):
             headers.append(line)
         else:
             malformed.append(number)
-    return rows, malformed, headers
+    # 1000,0,5 is an offset of 0 and a phase of 5, or an offset of 0,5: without a decimal point anywhere nobody knows.
+    return rows, malformed if points else sorted(malformed + unclear), headers
 
 
 def _parse_rows(rows):
@@ -375,40 +386,105 @@ def audit_sweep_quality(sweep):
 
 # ---- a session of sweeps -------------------------------------------------------------------------
 def _session_levels(reports):
-    """{band: {sweep index: level}}; also the broadband peak if a sweep could otherwise escape the comparison."""
+    """({band: {sweep index: level}}, whether the bands cover every sweep). The broadband peak is always one of them."""
     levels = {}
     for name in BANDS:
         found = {index: report['metrics']['band_level_db'][name] for index, report in enumerate(reports)
                  if name in report['metrics']['band_level_db']}
         if len(found) >= 2:
             levels[name] = found
-    if not levels or any(len(found) < len(reports) for found in levels.values()):
-        levels['broadband'] = {index: report['metrics']['peak_input_dbfs'] for index, report in enumerate(reports)}
-    return levels
+    covered = bool(levels) and all(len(found) == len(reports) for found in levels.values())
+    levels['broadband'] = {index: report['metrics']['peak_input_dbfs'] for index, report in enumerate(reports)}
+    return levels, covered
+
+
+UNVERIFIED = 'unverified'
+CALIBRATION_FIELDS = frozenset({'schema_version', 'ok', 'applied', 'verdict', 'summary', 'checks', 'violations', 'warnings',
+                                'recommendations'})
+SUMMARY_NUMBERS = ('freq_min_hz', 'freq_max_hz', 'max_abs_offset_db', 'max_step_db')
+SUMMARY_FIELDS = frozenset({'row_count', *SUMMARY_NUMBERS, 'sens_factor_db', 'detected_orientation', 'expected_orientation'})
+
+
+def _expected_statuses(summary):
+    """{check: possible statuses}, worked out again from the summary, or None if it is not one of this module."""
+    count, sens = summary['row_count'], summary['sens_factor_db']
+    detected, expected = summary['detected_orientation'], summary['expected_orientation']
+    values = [summary[name] for name in SUMMARY_NUMBERS]
+    if type(count) is not int or count < 0 or any(value not in (None, *ORIENTATIONS) for value in (detected, expected)):
+        return None
+    if any((value is None) != (count == 0) for value in values):
+        return None
+    for value in (*values, sens):
+        if value is not None:
+            _number(value, 'summary')
+    found = {
+        'sens_factor': ('skipped', 'fail') if sens is None else (_above(abs(sens), SENS_FACTOR_DB),),
+        'orientation': ('skipped' if expected is None else 'warn' if detected is None else
+                        'pass' if detected == expected else 'fail',),
+        'row_format': ('pass', 'fail'), 'row_count': (_below(count, MIN_ROWS),)}
+    if count:
+        low, high, offset, step = values
+        rising = low > 0 and (high > low or count == 1)
+        found.update(coverage_low=(_above(low, COVERAGE_LOW_HZ),), coverage_high=(_below(high, COVERAGE_HIGH_HZ),),
+                     monotonic=('pass', 'fail') if rising else ('fail',), offset_bounds=(_above(abs(offset), OFFSET_DB),),
+                     offset_steps=(_above(abs(step), OFFSET_STEP_DB),))
+    return found
+
+
+def _is_calibration_report(report):
+    """Whether this is a complete report of ``audit_calibration_file`` that agrees with its own summary."""
+    try:
+        summary, checks = report['summary'], report['checks']
+        if set(report) != CALIBRATION_FIELDS or set(summary) != SUMMARY_FIELDS or report['applied'] is not False \
+                or type(report['schema_version']) is not int or report['schema_version'] != SCHEMA_VERSION:
+            return False
+        expected = _expected_statuses(summary)
+        if expected is None or [check['name'] for check in checks] != list(expected) \
+                or not all(check['status'] in expected[check['name']] for check in checks):
+            return False
+        messages = {status: [check['message'] for check in checks if check['status'] == status]
+                    for status in ('fail', 'warn')}
+        verdict = 'fail' if messages['fail'] else 'warn' if messages['warn'] else 'pass'
+        return (report['verdict'] == verdict and report['ok'] is (verdict != 'fail')
+                and list(report['violations']) == messages['fail'] and list(report['warnings']) == messages['warn'])
+    except (KeyError, TypeError, AttributeError, MeasurementQAError):
+        return False
+
+
+def _printable(text):
+    """A text of a report from elsewhere on one line, without control characters and of limited length."""
+    text = ' '.join(''.join(char if char.isprintable() else ' ' for char in text[:4 * MAX_TEXT_LENGTH]).split())
+    return text if len(text) <= MAX_TEXT_LENGTH else text[:MAX_TEXT_LENGTH - 3] + '...'
 
 
 def _add_calibration(calibration, findings):
-    """The verdict of the calibration, whose findings become those of the session."""
+    """The verdict of the calibration, whose findings become those of the session.
+
+    A report that is incomplete or contradicts itself is ``unverified``, unless it says itself that it failed."""
     if calibration is None:
         return None
     if isinstance(calibration, str):
         calibration = audit_calibration_file(calibration)
     if not isinstance(calibration, dict) or calibration.get('verdict') not in ('pass', 'warn', 'fail'):
         raise MeasurementQAError('calibration_report: must be a report of audit_calibration_file or calibration text')
-    verdict = 'fail' if calibration.get('ok') is False else calibration['verdict']
-    if verdict == 'pass':
-        return verdict
     texts = {}
     for key in ('violations', 'warnings', 'recommendations'):
         value = calibration.get(key, [])
         if not isinstance(value, (list, tuple)) or not all(isinstance(text, str) for text in value):
             raise MeasurementQAError(f'calibration_report.{key}: must be a list of texts')
-        texts[key] = value
+        texts[key] = [text for text in map(_printable, value[:MAX_TEXTS]) if text]
+    verdict = calibration['verdict']
+    if calibration.get('ok') is False or calibration.get('violations'):
+        verdict = 'fail'
     for key, status in (('violations', 'fail'), ('warnings', 'warn')):
         for text in texts[key] or ([f'the audit gave {verdict}'] if status == verdict else []):
             findings.note(status, f'Calibration: {text}')
     for text in texts['recommendations']:
         findings.recommend(text)
+    if verdict != 'fail' and not _is_calibration_report(calibration):
+        verdict = UNVERIFIED
+        findings.note('warn', 'Calibration: the report is incomplete or contradicts itself, so its verdict does not count',
+                      'Give the text of the calibration file, or the complete report of its audit')
     return verdict
 
 
@@ -436,12 +512,16 @@ def audit_measurement_session(sweeps, *, calibration_report=None):
 
     repeat = 'Repeat the sweeps without moving the microphone or changing any level'
     repeatability, worst = {}, {}
-    for band, levels in _session_levels(reports).items():
+    compared, covered = _session_levels(reports)
+    for band, levels in compared.items():
         median, spread = statistics.median(levels.values()), _tidy(statistics.stdev(levels.values()))
-        status = _above(spread, SPREAD_DB)
+        # The deviation of two sweeps, and the distance from their median, are smaller than what lies between them.
+        apart = _tidy(max(levels.values()) - min(levels.values())) if len(levels) == 2 else None
+        status = _above(spread if apart is None else apart, SPREAD_DB)
         repeatability[band] = {'std_dev_db': spread, 'median_db': _tidy(median), 'sweep_count': len(levels),
                                'status': status}
-        findings.note(status, f'Sweeps differ by a standard deviation of {spread:g} dB ({band})', repeat)
+        findings.note(status, f'Sweeps differ by a standard deviation of {spread:g} dB ({band})' if apart is None else
+                      f'Two sweeps are {apart:g} dB apart ({band})', repeat)
         for index, level in levels.items():
             deviation = _tidy(level - median)
             if index not in worst or abs(deviation) > abs(worst[index][1]):
@@ -455,11 +535,15 @@ def audit_measurement_session(sweeps, *, calibration_report=None):
                          'status': status})
         findings.note(status, f'{names[index]}: {deviation:+g} dB from the median of the session ({band})',
                       'Repeat the outlier sweeps')
+    if covered and repeatability['broadband']['status'] == 'pass' \
+            and all(entry['band'] != 'broadband' for entry in outliers):
+        del repeatability['broadband']  # it agrees as well, and the bands say more
 
     unsafe = any(report['safety_violation'] for report in reports)
     ok = findings.verdict != 'fail'
     return {
-        'schema_version': SCHEMA_VERSION, 'ok': ok, 'applied': False, 'ready_for_peq': ok and not unsafe,
+        'schema_version': SCHEMA_VERSION, 'ok': ok, 'applied': False,
+        'ready_for_peq': ok and not unsafe and calibration_verdict != UNVERIFIED,
         'verdict': findings.verdict, 'safety_violation': unsafe, 'sweep_count': len(reports),
         'repeatability': repeatability, 'outlier_sweeps': outliers, 'sweep_reports': reports,
         'calibration_verdict': calibration_verdict, 'violations': findings.violations,

@@ -32,8 +32,12 @@ OPS_ROOM_MULTISUB_TOOLS = frozenset({
     'room_decay_analyze', 'multisub_optimize', 'multisub_simulate', 'multisub_audit'})
 OPS_SYNC_GAIN_LOUDNESS_TOOLS = frozenset({
     'loudness_plan_audit', 'zone_sync_plan', 'zone_sync_calibrate', 'zone_sync_audit', 'gain_staging_audit'})
+OPS_MEASUREMENT_PLACEMENT_TOOLS = frozenset({
+    'mic_calibration_audit', 'sweep_quality_audit', 'measurement_session_audit',
+    'placement_evaluate', 'placement_optimize', 'placement_audit'})
 OPS_ONLY_TOOLS = (OPS_BUNDLE_TOOLS | OPS_AUTOMATION_TOOLS | OPS_ACOUSTICS_TOOLS | OPS_HISTORY_TOOLS
-                  | OPS_ROOM_MULTISUB_TOOLS | OPS_SYNC_GAIN_LOUDNESS_TOOLS)
+                  | OPS_ROOM_MULTISUB_TOOLS | OPS_SYNC_GAIN_LOUDNESS_TOOLS
+                  | OPS_MEASUREMENT_PLACEMENT_TOOLS)
 
 # Every other tool of the agent, and why its result needs no label. A new tool fails the test below until
 # someone has read its handler and put it here or in STORED_TEXT_TOOLS.
@@ -125,6 +129,11 @@ class SetTests(unittest.TestCase):
         self.assertLessEqual(OPS_SYNC_GAIN_LOUDNESS_TOOLS, STORED_TEXT_TOOLS)
         self.assertLessEqual(OPS_SYNC_GAIN_LOUDNESS_TOOLS, set(TOOL_NAMES))
         self.assertEqual(OPS_SYNC_GAIN_LOUDNESS_TOOLS & {spec.name for spec in REGISTRY.select('agent')}, set())
+
+    def test_ops_measurement_and_placement_tools_are_stored_text_of_the_ops_server_only(self):
+        self.assertLessEqual(OPS_MEASUREMENT_PLACEMENT_TOOLS, STORED_TEXT_TOOLS)
+        self.assertLessEqual(OPS_MEASUREMENT_PLACEMENT_TOOLS, set(TOOL_NAMES))
+        self.assertEqual(OPS_MEASUREMENT_PLACEMENT_TOOLS & {spec.name for spec in REGISTRY.select('agent')}, set())
 
     def test_scene_tools_are_stored_text(self):
         self.assertLessEqual(SCENE_TOOLS, STORED_TEXT_TOOLS)
