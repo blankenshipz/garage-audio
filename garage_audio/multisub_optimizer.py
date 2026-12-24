@@ -523,7 +523,10 @@ class _Search:
         wanted = range(len(system.freqs))
         if len(system.freqs) > SEARCH_POINTS:
             grid = [freq for freq in _grid() if system.freqs[0] <= freq <= system.freqs[-1]]
-            wanted = sorted({min(wanted, key=lambda index: abs(system.freqs[index] - freq)) for freq in grid})
+            if len(grid) >= MIN_POINTS:
+                wanted = sorted({min(wanted, key=lambda index: abs(system.freqs[index] - freq)) for freq in grid})
+            else:  # a dense band so narrow that the grid (almost) misses it
+                wanted = wanted[::math.ceil(len(wanted) / SEARCH_POINTS)]
         self.freqs = [system.freqs[index] for index in wanted]
         protection = [None if tuning is None else subsonic_highpass(tuning) for tuning in tunings]
         # own[sub][point][seat], with the protection filter already in it

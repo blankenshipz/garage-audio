@@ -13,13 +13,20 @@ hardware; both are written by root on the host and are read-only to everything e
 Failure semantics:
 
 * policy file absent: defaults, ``status: 'absent'``; apply and measurement are disabled
-  and the default protection applies;
+  and the default protection applies. An owner-set protection value, such as a raised
+  ``tweeter_highpass_hz``, does NOT survive removal of the file, and nothing here can tell
+  "removed" from "never written". In deployment the policy directory must therefore be
+  root-owned, not group/other writable, and mounted read-only;
 * policy file present but unusable (symlink, not a regular file, wrong owner, group/other
   writable, oversize, bad schema): ``PermissionError``. Callers treat that as apply
   disabled, measurement disabled AND playback refused, so a broken file can never silently
   drop an owner-set protective high-pass;
 * approvals: every failure is "no approval" (``None`` / ``[]`` / ``False``), never an
   exception.
+
+``protection.tweeter_highpass_hz`` (optional, 800 to 8000 Hz) is the lowest tweeter high-pass a
+bi-amp proposal may use. It can only raise the built-in 800 Hz floor; when the key or the whole
+file is absent, that built-in floor applies.
 
 Nothing is cached: the files are re-read on every call, so a fix needs no restart.
 Records and the policy are not secrets, but error messages still name keys only.
@@ -78,6 +85,9 @@ LEDGER_MAX_BYTES = 1 << 20
 # A ledger entry outlives its record by this long, so a clock stepped back by less than
 # this cannot make a consumed record usable again.
 LEDGER_RETENTION = 86400
+# One lock for the whole process: callers make a new Approvals for every request, so a lock per
+# instance would let two of them read the same ledger and lose one of the updates.
+_LEDGER_LOCK = threading.Lock()
 
 
 def default_tuning():
@@ -186,8 +196,10 @@ def _read_owned(path, owner_uid, what):
 def load_tuning(path=TUNING_POLICY, owner_uid=0):
     """The tuning policy plus ``status`` ('absent' or 'present').
 
-    Absent file: defaults (apply and measurement disabled). Present but unusable:
-    PermissionError. ``owner_uid`` other than 0 is for tests only.
+    Absent file: defaults (apply and measurement disabled, default protection), also when an
+    earlier file had stricter protection such as a raised ``tweeter_highpass_hz``. The directory
+    is not checked here: deployment must keep it root-owned and read-only to everything else.
+    Present but unusable: PermissionError. ``owner_uid`` other than 0 is for tests only.
     """
     path = Path(path)
     try:
@@ -330,7 +342,6 @@ class Approvals:
         self.ledger = None if ledger is None else Path(ledger)
         self.owner_uid = owner_uid
         self.clock = clock
-        self._lock = threading.Lock()
 
     # -- ledger ---------------------------------------------------------------------
 
@@ -449,7 +460,7 @@ class Approvals:
         """
         if self.ledger is None or type(nonce) is not str or not NONCE.fullmatch(nonce):
             return None
-        with self._lock:
+        with _LEDGER_LOCK:
             try:
                 now = self.clock()
                 if not _directory_ok(self.directory, self.owner_uid):
