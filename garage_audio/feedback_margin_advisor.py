@@ -40,12 +40,14 @@ Room, if the critical distance or volume and RT60 are given. The verdict then us
 * The microphone rejects only the direct sound by its angle. Diffuse sound comes from all sides and is picked up with
   the random energy efficiency REE = A^2 + B^2 / 3. With the direct part p = Dc^2 / (Dc^2 + D1^2) the rejection is
   -10 log10(p * 10^(-rejection / 10) + (1 - p) * REE). Far beyond Dc, 12 dB of a cardioid shrink to 4.8 dB.
+* The same holds for the talker: the microphone picks up their diffuse sound with the REE only. So PAG loses
+  10 log10((1 / Ds^2 + 1 / Dc^2) / (1 / Ds^2 + REE / Dc^2)), which is next to nothing for a close microphone.
 * A room can also raise the margin: if D2 is longer than D1, reverberation carries sound to the farthest listener. That
   is real level but costs clarity; ``speech_clarity_advisor`` judges that part.
 
 Options: each one is calculated again with one value changed and all others kept, so gains do not simply add up:
 half of Ds, one open microphone, the loudspeaker in the null, twice D1, and half the RT60. The last is only given for
-D1 > Dc, and only if it helps.
+D1 > Dc, and only if it helps. Printed margins are rounded down, so that one just below a limit does not look like it.
 
 Filters, only ever a cut: a high-pass of 80 to 120 Hz against boom, at most 5 notches of Q 10 to 16 at frequencies that
 the caller has found, and a limiter from -12.0 to -0.1 dBFS. No notch is made up here, and no filter counts toward the
@@ -91,6 +93,7 @@ FAIL_FSM_DB = 3.0                           # below it the PA rings or howls
 
 # What an option may ask for.
 MIN_PRACTICAL_DS_M, MAX_PRACTICAL_D1_M, MIN_PRACTICAL_RT60_S = 0.025, 30.0, 0.2
+MAX_DC_FACTOR = 2.0                         # for a stated Dc: a quarter of the RT60, whatever that is
 MIN_GAIN_DB = 0.05                          # a smaller gain would be printed as 0.0 dB
 
 HPF_TYPES = {'butterworth': 'ButterworthHighpass', 'linkwitz_riley': 'LinkwitzRileyHighpass'}
@@ -99,6 +102,7 @@ DEFAULT_HPF_HZ, DEFAULT_HPF_ORDER, DEFAULT_HPF_TYPE, DEFAULT_LIMITER_DBFS = 100.
 NOTCH_LIMITS = {'freq_hz': (100.0, 12000.0), 'q': (10.0, 16.0), 'gain_db': (-12.0, 0.0)}
 DEFAULT_NOTCH_Q, DEFAULT_NOTCH_GAIN_DB = 14.0, -6.0
 MAX_NOTCHES, MANY_NOTCHES = 5, 3
+MIN_NOTCH_RATIO = 1.05                      # closer notches add up to one that is deeper than allowed
 
 PRESETS = {
     'close-cardioid-workshop-pa-pass': {
@@ -230,6 +234,16 @@ def _ceil(value, step):
     return _tidy(math.ceil(_tidy(value / step)) * step)
 
 
+def _one(value):
+    """A text with one decimal, never -0.0."""
+    return f'{_tidy(value, 1):.1f}'
+
+
+def _margin(value):
+    """A margin as text, rounded down: 2.97 dB must not be printed as the 3.0 dB that it misses."""
+    return _one(_floor(value, 0.1))
+
+
 # ---- microphone ----------------------------------------------------------------------------------
 def polar_response(polar_pattern, speaker_angle_deg):
     """The ideal response |A + B cos(angle)| toward the loudspeaker, 1 at the front and 0 in a null."""
@@ -265,10 +279,21 @@ def effective_rejection_db(polar_pattern, speaker_angle_deg, d1_m=None, dc_m=Non
     """The rejection that counts: at most 12 dB, and with ``d1_m`` and ``dc_m`` only for the direct sound."""
     capped = min(REAL_REJECTION_LIMIT_DB, polar_rejection_db(polar_pattern, speaker_angle_deg))
     if dc_m is None:
+        if d1_m is not None:
+            _number(d1_m, 'd1_m')           # not used, but still no NaN
         return capped
     direct = direct_fraction(d1_m, dc_m)
     energy = direct * 10 ** (-capped / 10) + (1 - direct) * random_energy_efficiency(polar_pattern)
     return -10 * math.log10(energy) + 0.0
+
+
+def talker_diffuse_loss_db(polar_pattern, ds_m, dc_m=None):
+    """What the microphone does not pick up of the talker's diffuse sound, compared to an omni. 0 dB without a room."""
+    efficiency, ds = random_energy_efficiency(polar_pattern), _number(ds_m, 'ds_m')
+    if dc_m is None:
+        return 0.0
+    ratio = (ds / _number(dc_m, 'dc_m')) ** 2
+    return 10 * math.log10((1 + ratio) / (1 + efficiency * ratio)) + 0.0
 
 
 def nom_loss_db(nom):
@@ -301,7 +326,10 @@ def effective_distance_m(distance_m, dc_m=None):
 # ---- gain ----------------------------------------------------------------------------------------
 def potential_acoustic_gain_db(d0_m, d1_m, d2_m, ds_m, nom=DEFAULT_NOM, fsm_db=DEFAULT_FSM_DB, rejection_db=0.0,
                                dc_m=None):
-    """PAG in dB, with the distances corrected for the room if ``dc_m`` is given."""
+    """PAG in dB, with the distances corrected for the room if ``dc_m`` is given.
+
+    For a directional microphone in a room, ``talker_diffuse_loss_db`` has to be taken off too, as the report does.
+    """
     dc = None if dc_m is None else _number(dc_m, 'dc_m')
     d0, d1, d2, ds = (_effective(_number(value, name), dc) for value, name in
                       ((d0_m, 'd0_m'), (d1_m, 'd1_m'), (d2_m, 'd2_m'), (ds_m, 'ds_m')))
@@ -352,8 +380,10 @@ def _check_notch_set(frequencies, name):
     if len(frequencies) > MAX_NOTCHES:
         raise FeedbackMarginAdvisorError(f'{name}: at most {MAX_NOTCHES} notches are allowed, since more destroy the '
                                          'tone', 'unsafe_filter')
-    if len(set(frequencies)) < len(frequencies):
-        raise FeedbackMarginAdvisorError(f'{name}: two notches have the same frequency', 'unsafe_filter')
+    ordered = sorted(frequencies)
+    if any(high < low * MIN_NOTCH_RATIO for low, high in zip(ordered, ordered[1:])):
+        raise FeedbackMarginAdvisorError(f'{name}: two notches are less than {100 * (MIN_NOTCH_RATIO - 1):.0f} % apart '
+                                         'and would add up to a deeper one', 'unsafe_filter')
 
 
 def _notches(value):
@@ -605,6 +635,7 @@ class GainBudget:
     ead_eff_m: float
     nom_loss_db: float
     effective_polar_rejection_db: float
+    talker_diffuse_loss_db: float
     pag_at_zero_fsm_db: float
     pag_db: float
     nag_db: float
@@ -622,8 +653,8 @@ class PlacementOption:
     """One change with its gain, everything else kept.
 
     ``value_for_target`` is the value of ``parameter`` that alone brings the wanted margin. It is None if the margin is
-    there already or cannot be reached that way. ``max_gain_db`` is the most that more of the same can bring, if there
-    is a limit.
+    there already or cannot be reached that way, and for ``use_directional_mic`` it needs the cardioid too.
+    ``max_gain_db`` is the most that more of the same can bring, if there is a limit.
     """
 
     action: str
@@ -670,7 +701,7 @@ class FeedbackReport:
         """What to do if the margin is too small: first the judgement, then the options from the largest gain on."""
         if self.status == 'PASS':
             return ()
-        return (*(item.recommendation for item in self.findings if item.severity != 'PASS'),
+        return (*(item.recommendation for item in self.findings if item.recommendation != _NOTHING),
                 *(item.message for item in self.options))
 
     def to_dict(self):
@@ -700,11 +731,12 @@ def _budget(setup, dc):
     """The GainBudget for a critical distance, or for the free field if that is None."""
     rejection = effective_rejection_db(setup.polar_pattern, setup.angle_deg, setup.d1_m, dc)
     distances = (setup.d0_m, setup.d1_m, setup.d2_m, setup.ds_m)
-    at_zero = potential_acoustic_gain_db(*distances, setup.nom, 0.0, rejection, dc)
+    talker_loss = talker_diffuse_loss_db(setup.polar_pattern, setup.ds_m, dc)
+    at_zero = potential_acoustic_gain_db(*distances, setup.nom, 0.0, rejection, dc) - talker_loss
     needed = needed_acoustic_gain_db(setup.d0_m, setup.ead_m, dc)
     potential, actual = at_zero - setup.fsm_db, at_zero - needed
     return GainBudget(*(_effective(value, dc) for value in (*distances, setup.ead_m)), nom_loss_db(setup.nom),
-                      rejection, at_zero, potential, needed, potential - needed, actual,
+                      rejection, talker_loss, at_zero, potential, needed, potential - needed, actual,
                       judge_margin(actual, setup.fsm_db))
 
 
@@ -756,8 +788,8 @@ class _Options:
             return
         gain = self.gain(ds_m=current / 2)
         if self.short > 0:
-            wanted = _effective(current, self.dc) * 10 ** (-self.short / 20)
-            wanted = _floor(wanted if self.dc is None else 1 / math.sqrt(1 / wanted ** 2 - 1 / self.dc ** 2), 0.001)
+            diffuse = _pickup(self.setup, self.dc)[1]
+            wanted = _floor(1 / math.sqrt((1 / current ** 2 + diffuse) * 10 ** (self.short / 10) - diffuse), 0.001)
             if wanted >= MIN_PRACTICAL_DS_M:
                 target, text = wanted, f' {100 * wanted:.1f} cm or less reaches the wanted margin alone.'
             else:
@@ -781,19 +813,29 @@ class _Options:
                  f'Mute or gate the unused microphones: 1 instead of {nom} open brings {gain:+.1f} dB.{text}', gain,
                  target)
 
+    def angle_target(self, gain, angle):
+        """The angle, if it brings the wanted margin alone, and the text for that."""
+        if self.short <= 0:
+            return None, ''
+        if _tidy(gain - self.short) >= 0:
+            return angle, ' That alone reaches the wanted margin.'
+        return None, ' That alone does not reach the wanted margin.'
+
     def speaker_in_null(self):
         setup, null = self.setup, null_angle_deg(self.setup.polar_pattern)
         if null is None:
             gain = self.gain(polar_pattern='cardioid', speaker_angle_deg=180.0)
+            target, text = self.angle_target(gain, 180.0)
             self.add('use_directional_mic', 'speaker_angle_deg', setup.angle_deg, 180.0, gain,
                      'An omni has no null. A cardioid with the loudspeaker straight behind it, at 180 degrees, brings '
-                     f'{gain:+.1f} dB.', gain)
+                     f'{gain:+.1f} dB.{text}', gain, target)
             return
         gain = self.gain(speaker_angle_deg=null)
+        target, text = self.angle_target(gain, null)
         self.add('aim_mic_null', 'speaker_angle_deg', setup.angle_deg, null, gain,
                  f'Put the loudspeaker into the null of the {setup.polar_pattern}, {null:.0f} degrees off its front '
                  f'instead of {setup.angle_deg:.0f}, and in front of the microphone line, not behind the talker: this '
-                 f'brings {gain:+.1f} dB.', gain)
+                 f'brings {gain:+.1f} dB.{text}', gain, target)
 
     def farther_speaker(self):
         setup, current = self.setup, self.setup.d1_m
@@ -818,20 +860,57 @@ class _Options:
                  f'Move the loudspeaker away from the microphone, without moving it away from the listener: '
                  f'{2 * current:.1f} instead of {current:.1f} m brings {gain:+.1f} dB.{text}', limit, target)
 
+    def target_dc(self):
+        """The smallest critical distance above the present one that brings the wanted margin, or None.
+
+        With u = 1 / Dc^2 the wanted margin is a quadratic equation, as each of the four paths is a + b u.
+        """
+        setup, efficiency = self.setup, random_energy_efficiency(self.setup.polar_pattern)
+        k = setup.nom * 10 ** (max(setup.fsm_db, FAIL_FSM_DB) / 10)
+        listener, talker, ead = (1 / value ** 2 for value in (setup.d2_m, setup.ds_m, setup.ead_m))
+        loop = _pickup(setup, None)[0] / setup.d1_m ** 2
+        a = efficiency * (1 - k)            # never 0, as k is 2 or more
+        b = efficiency * listener + talker - k * (loop + efficiency * ead)
+        c = listener * talker - k * loop * ead
+        root = b * b - 4 * a * c
+        if root < 0:
+            return None
+        found = [(-b + sign * math.sqrt(root)) / (2 * a) for sign in (1, -1)]
+        found = [value for value in found if 0 < value < 1 / self.dc ** 2]
+        return 1 / math.sqrt(max(found)) if found else None
+
+    def reverberation_target(self):
+        """The RT60, or the critical distance if that is stated, for the wanted margin, and the text for it."""
+        if self.short <= 0:
+            return None, ''
+        setup, wanted = self.setup, self.target_dc()
+        if wanted is not None:
+            if setup.rt60_s is None:
+                target = dc = _ceil(wanted, 0.01)
+                practical, text = dc <= MAX_DC_FACTOR * self.dc, f' A critical distance of {dc:.2f} m'
+            else:
+                target = _floor(setup.rt60_s * (self.dc / wanted) ** 2, 0.01)
+                practical, text = target >= MIN_PRACTICAL_RT60_S, f' An RT60 of {target:.2f} s'
+                dc = self.dc * math.sqrt(setup.rt60_s / target) if practical else None
+            if practical and _tidy(self.gain(dc) - self.short) >= 0:
+                return target, f'{text} reaches the wanted margin alone.'
+        return None, ' No practical RT60 reaches the wanted margin alone.'
+
     def less_reverberation(self):
         setup = self.setup
         if self.dc is None or setup.d1_m <= self.dc:
             return
         dc = self.dc * math.sqrt(2)         # what half the RT60 does
-        gain = self.gain(dc)
+        gain, (target, text) = self.gain(dc), self.reverberation_target()
         if setup.rt60_s is None:
             self.add('reduce_rt60', 'dc_m', self.dc, dc, gain,
                      'Absorb the reverberation: half the RT60 raises the critical distance from '
-                     f'{self.dc:.2f} to {dc:.2f} m and brings {gain:+.1f} dB.')
+                     f'{self.dc:.2f} to {dc:.2f} m and brings {gain:+.1f} dB.{text}', target=target)
         elif setup.rt60_s / 2 >= MIN_PRACTICAL_RT60_S:
             self.add('reduce_rt60', 'rt60_s', setup.rt60_s, setup.rt60_s / 2, gain,
                      f'Absorb the reverberation: an RT60 of {setup.rt60_s / 2:.2f} instead of {setup.rt60_s:.2f} s '
-                     f'raises the critical distance from {self.dc:.2f} to {dc:.2f} m and brings {gain:+.1f} dB.')
+                     f'raises the critical distance from {self.dc:.2f} to {dc:.2f} m and brings {gain:+.1f} dB.{text}',
+                     target=target)
 
 
 def _options(setup, dc, actual):
@@ -856,8 +935,8 @@ _NOTHING = 'No change is needed for this check.'
 
 def _judge_loop(setup, judged, options):
     actual, wanted = judged.actual_fsm_db, setup.fsm_db
-    text = (f'The feedback stability margin is {actual:.1f} dB, for {wanted:g} dB wanted '
-            f'(PAG {judged.pag_db:.1f} dB, NAG {judged.nag_db:.1f} dB)')
+    text = (f'The feedback stability margin is {_margin(actual)} dB, for {wanted:g} dB wanted '
+            f'(PAG {_one(judged.pag_db)} dB, NAG {_one(judged.nag_db)} dB)')
     if judged.verdict == 'PASS':
         return Finding('FEEDBACK_MARGIN_OK', 'feedback', 'PASS', f'{text}.', _NOTHING)
     best = (f' The largest single gain here is {options[0].gain_db:.1f} dB, from {options[0].action.replace("_", " ")}.'
@@ -868,8 +947,10 @@ def _judge_loop(setup, judged, options):
                        f'Find {max(0.1, _ceil(wanted - actual, 0.1)):.1f} dB more margin by geometry before you use '
                        f'notches.{best}')
     more = max(0.1, _ceil(max(wanted, FAIL_FSM_DB) - actual, 0.1))
+    level = ('The PA will howl at the level that is needed.' if _tidy(judged.nag_db) > 0 else
+             'A PA would howl here, but no reinforcement is needed at this distance.')
     return Finding('FEEDBACK_IMMINENT', 'feedback', 'FAIL',
-                   f'{text}, less than the {FAIL_FSM_DB:g} dB it takes. The PA will howl at the level that is needed.',
+                   f'{text}, less than the {FAIL_FSM_DB:g} dB it takes. {level}',
                    f'Keep the microphone muted, or the PA {more:.1f} dB below the needed level, until the geometry is '
                    f'better.{best}')
 
@@ -877,11 +958,11 @@ def _judge_loop(setup, judged, options):
 def _judge_need(setup, judged):
     if _tidy(judged.nag_db) > 0:
         return Finding('REINFORCEMENT_NEEDED', 'level', 'PASS',
-                       f'The farthest listener at {setup.d0_m:g} m needs {judged.nag_db:.1f} dB of gain to hear the '
+                       f'The farthest listener at {setup.d0_m:g} m needs {_one(judged.nag_db)} dB of gain to hear the '
                        f'talker as from {setup.ead_m:g} m.', _NOTHING)
     return Finding('NO_REINFORCEMENT_NEEDED', 'level', 'PASS',
                    f'The farthest listener at {setup.d0_m:g} m is not beyond the equivalent acoustic distance of '
-                   f'{setup.ead_m:g} m (NAG {judged.nag_db:.1f} dB), so no acoustic reinforcement is needed.',
+                   f'{setup.ead_m:g} m (NAG {_one(judged.nag_db)} dB), so no acoustic reinforcement is needed.',
                    'Leave the PA off for this listener.')
 
 
@@ -893,13 +974,30 @@ def _judge_room(setup, room, free, judged):
     if room.reverberant_limited:
         text += (' A larger distance between them brings at most '
                  f'{_distance_limit_db(setup, room.critical_distance_m):.1f} dB more.')
+    margin = f'the free-field margin of {_margin(free.actual_fsm_db)} dB'
+    if abs(change) < MIN_GAIN_DB:
+        return Finding('ROOM_KEEPS_MARGIN', 'room', 'PASS', f'{text} The room hardly changes {margin}.', _NOTHING)
     if change < 0:
-        return Finding('ROOM_LOWERS_MARGIN', 'room', 'PASS',
-                       f'{text} The room takes {-change:.1f} dB from the free-field margin of '
-                       f'{free.actual_fsm_db:.1f} dB.', _NOTHING)
+        return Finding('ROOM_LOWERS_MARGIN', 'room', 'PASS', f'{text} The room takes {_one(-change)} dB from {margin}.',
+                       _NOTHING)
     return Finding('ROOM_RAISES_MARGIN', 'room', 'PASS',
-                   f'{text} The room adds {change:.1f} dB to the free-field margin of {free.actual_fsm_db:.1f} dB, as '
-                   'reverberation carries to the farthest listener. That costs clarity.', _NOTHING)
+                   f'{text} The room adds {_one(change)} dB to {margin}, {_raise_reason(setup, free, judged)}',
+                   _NOTHING)
+
+
+def _raise_reason(setup, free, judged):
+    """The largest of the three ways in which a room can raise the margin."""
+    def lift(distance, effective):
+        return _db(distance / effective)
+
+    reasons = {
+        'as reverberation carries to the farthest listener. That costs clarity.':
+            lift(setup.d2_m, judged.d2_eff_m) - lift(setup.d1_m, judged.d1_eff_m),
+        'as the microphone rejects more of the diffuse sound than of the direct sound at this angle.':
+            judged.effective_polar_rejection_db - free.effective_polar_rejection_db,
+        'as it picks up the reverberation of the talker too. That costs clarity.':
+            lift(setup.ds_m, judged.ds_eff_m) - judged.talker_diffuse_loss_db - lift(setup.ead_m, judged.ead_eff_m)}
+    return max(reasons, key=reasons.get)
 
 
 def _not_judged(setup):
@@ -977,8 +1075,8 @@ def _presets_text():
 
 
 def _budget_text(title, budget):
-    return (f"  {title:<18} PAG {budget['pag_db']:.1f} dB, NAG {budget['nag_db']:.1f} dB, headroom "
-            f"{budget['headroom_db']:.1f} dB, actual FSM {budget['actual_fsm_db']:.1f} dB")
+    return (f"  {title:<18} PAG {_one(budget['pag_db'])} dB, NAG {_one(budget['nag_db'])} dB, headroom "
+            f"{_margin(budget['headroom_db'])} dB, actual FSM {_margin(budget['actual_fsm_db'])} dB")
 
 
 def _report_text(report):

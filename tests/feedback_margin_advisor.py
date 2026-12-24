@@ -416,7 +416,8 @@ class BudgetTests(Case):
         budget = base(**ROOM, nom=3, polar_pattern='supercardioid', speaker_angle_deg=125).reverberant
         p = DC ** 2 / (DC ** 2 + 16)
         rejection = -10 * math.log10(p * 10 ** -1.2 + (1 - p) * REE['supercardioid'])
-        zero = db(eff(8) * eff(4) / eff(.5) / eff(5)) - 10 * math.log10(3) + rejection
+        loss = 10 * math.log10((4 + DC ** -2) / (4 + REE['supercardioid'] * DC ** -2))
+        zero = db(eff(8) * eff(4) / eff(.5) / eff(5)) - 10 * math.log10(3) + rejection - loss
         self.assertAlmostEqual(budget.effective_polar_rejection_db, rejection)
         self.assertAlmostEqual(budget.pag_at_zero_fsm_db, zero)
         self.assertAlmostEqual(budget.actual_fsm_db, zero - db(eff(8) / eff(1.2)))
@@ -945,6 +946,119 @@ class ValidationTests(Case):
             for ds in fm.LIMITS['ds_m'][:2]:
                 report = audit(d0_m=d0, d1_m=d1, d2_m=d2, ds_m=ds, dc_m=dc, nom=128)
                 json.dumps(report.to_dict(), allow_nan=False)
+
+
+class ReviewTests(Case):
+    """One or more tests for each finding of the self-review."""
+
+    LIVE = {'d0_m': 7, 'd1_m': 5, 'd2_m': 2, 'ds_m': .5}
+
+    def test_talker_diffuse_loss(self):
+        for name, ds in itertools.product(A, (.05, .5, 5)):
+            wanted = 10 * math.log10((ds ** -2 + DC ** -2) / (ds ** -2 + REE[name] * DC ** -2))
+            self.assertAlmostEqual(fm.talker_diffuse_loss_db(name, ds, DC), wanted)
+            self.assertEqual(fm.talker_diffuse_loss_db(name, ds), 0)
+        self.assertEqual(fm.talker_diffuse_loss_db('omni', 5, DC), 0)
+
+    def test_talker_diffuse_loss_refuses_bad_values(self):
+        self.refused('polar_pattern:', fm.talker_diffuse_loss_db, 'shotgun', 1)
+        self.refused('ds_m:', fm.talker_diffuse_loss_db, 'omni', NAN)
+        self.refused('dc_m:', fm.talker_diffuse_loss_db, 'omni', 1, INF)
+
+    def test_margin_is_the_ratio_of_the_picked_up_energies(self):
+        # Worked out from the four paths themselves instead of from PAG and NAG.
+        for name, angle, ds in itertools.product(A, (0, 90, 180), (.1, 1, 4)):
+            pickup = max(10 ** -1.2, fm.polar_response(name, angle) ** 2)
+            talker, loop = ds ** -2 + REE[name] * DC ** -2, pickup / 16 + REE[name] * DC ** -2
+            wanted = 10 * math.log10(talker * eff(5) ** -2 / (2 * loop * eff(1.2) ** -2))
+            report = base(**ROOM, ds_m=ds, nom=2, polar_pattern=name, speaker_angle_deg=angle)
+            self.assertAlmostEqual(report.judged.actual_fsm_db, wanted)
+
+    def test_a_cardioid_gains_nothing_if_all_sound_is_diffuse(self):
+        values = {'d0_m': 50, 'd1_m': 50, 'd2_m': 50, 'ds_m': 50, 'dc_m': .1}
+        omni, cardioid = (audit(**values, polar_pattern=name) for name in ('omni', 'cardioid'))
+        self.assertAlmostEqual(omni.judged.actual_fsm_db, cardioid.judged.actual_fsm_db, 3)
+
+    def test_ds_target_of_a_directional_microphone_in_a_room(self):
+        values = {**self.LIVE, 'polar_pattern': 'cardioid', 'dc_m': .6, 'fsm_db': 12}
+        target = option(audit(**values), 'move_mic_closer').value_for_target
+        self.assertEqual(audit(**{**values, 'ds_m': target}).status, 'PASS')
+        self.assertEqual(audit(**{**values, 'ds_m': target + .002}).status, 'WARN')
+
+    def test_unused_distance_is_still_checked(self):
+        for value in NOT_NUMBERS:
+            self.refused('d1_m:', fm.effective_rejection_db, 'cardioid', 180, value)
+        self.assertAlmostEqual(fm.effective_rejection_db('cardioid', 180, 2), 12)
+
+    def test_printed_margin_never_looks_like_the_limit_it_misses(self):
+        for actual, shown in ((5.97, '5.9'), (2.97, '2.9'), (6, '6.0'), (3, '3.0'), (-.02, '-0.1')):
+            report = at_margin(actual)
+            self.assertIn(f'margin is {shown} dB', report.findings[0].message)
+            self.assertIn(f'actual FSM {shown} dB', fm._report_text(report.to_dict()))
+
+    def test_no_minus_zero_in_the_text(self):
+        for report in (at_margin(5.98), base(d0_m=1.198), at_margin(-.01), at_margin(5.99, dc_m=1000)):
+            self.assertNotRegex(fm._report_text(report.to_dict()), r'-0\.0\b')
+
+    def test_no_pa_needed_is_recommended(self):
+        report = audit(d0_m=1, d1_m=1, d2_m=2, ds_m=.8)
+        self.assertEqual(report.status, 'FAIL')
+        self.assertIn('Leave the PA off for this listener.', report.recommendations())
+        self.assertIn('no reinforcement is needed', report.findings[0].message)
+        self.assertNotIn('level that is needed', report.findings[0].message)
+
+    def test_null_target(self):
+        found = option(audit('karaoke-close-to-speaker-fail'), 'aim_mic_null')
+        self.assertEqual(found.value_for_target, 180)
+        self.assertIn('alone reaches', found.message)
+        found = option(audit('karaoke-close-to-speaker-fail', fsm_db=15), 'aim_mic_null')
+        self.assertIsNone(found.value_for_target)
+        self.assertIn('does not reach', found.message)
+
+    def test_directional_target(self):
+        self.assertEqual(option(at_margin(4), 'use_directional_mic').value_for_target, 180)
+        self.assertIsNone(option(at_margin(-10), 'use_directional_mic').value_for_target)
+
+    def test_rt60_target(self):
+        values = {**self.LIVE, 'room_volume_m3': 150, 'rt60_s': 2}
+        for name, short in itertools.product(A, (.3, 1, 1.5)):
+            actual = audit(**values, polar_pattern=name).judged.actual_fsm_db
+            wanted = {**values, 'polar_pattern': name, 'fsm_db': actual + short}
+            target = option(audit(**wanted), 'reduce_rt60').value_for_target
+            self.assertLess(target, 2)
+            self.assertEqual(audit(**{**wanted, 'rt60_s': target}).status, 'PASS')
+            self.assertEqual(audit(**{**wanted, 'rt60_s': target + .02}).status, 'WARN')
+
+    def test_dc_target(self):
+        actual = audit(**self.LIVE, dc_m=.7).judged.actual_fsm_db
+        found = option(audit(**self.LIVE, dc_m=.7, fsm_db=actual + 1), 'reduce_rt60')
+        self.assertGreater(found.value_for_target, .7)      # None would be judged as the free field
+        self.assertEqual(audit(**self.LIVE, dc_m=found.value_for_target, fsm_db=actual + 1).status, 'PASS')
+
+    def test_unreachable_rt60(self):
+        for room in ({'room_volume_m3': 150, 'rt60_s': 2}, {'dc_m': .7}):
+            found = option(audit(**self.LIVE, **room, fsm_db=20), 'reduce_rt60')
+            self.assertIsNone(found.value_for_target)
+            self.assertIn('No practical RT60', found.message)
+
+    def test_reason_for_a_higher_margin(self):
+        for values, reason in (({'d1_m': .5, 'd2_m': 8}, 'carries to the farthest listener'),
+                               ({'d1_m': 4, 'd2_m': 4, 'ds_m': .3, 'polar_pattern': 'cardioid'}, 'rejects more'),
+                               ({'d1_m': 5, 'd2_m': 5, 'ds_m': 4}, 'reverberation of the talker')):
+            report = base(**values, dc_m=1)
+            self.has(report, 'ROOM_RAISES_MARGIN', 'PASS')
+            self.assertIn(reason, report.findings[2].message)
+
+    def test_a_room_without_an_effect_raises_nothing(self):
+        self.has(base(dc_m=1000), 'ROOM_KEEPS_MARGIN', 'PASS')
+
+    def test_notches_side_by_side_are_refused(self):
+        near = [{'freq_hz': 1000, 'gain_db': -12}, {'freq_hz': 1049, 'gain_db': -12}]
+        for notches in (near, near[::-1]):
+            self.refused('notches:', fm.camilladsp_filters, notches, code='unsafe_filter')
+        filters = fm.camilladsp_filters([{'freq_hz': 1000}, {'freq_hz': 1050}])
+        filters['feedback_notch_2']['parameters']['freq'] = 1001.0
+        self.refused('filters:', fm.assert_cut_only, filters, code='unsafe_filter')
 
 
 def _add_validation_tests():
