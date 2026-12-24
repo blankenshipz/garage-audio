@@ -41,11 +41,21 @@ Levels:
 
 * Noise in dBA: ``quiet_garage`` 35, ``hvac_fan`` 48, ``rain_metal_roof`` 62, ``dust_collector`` 72, ``shop_vac`` 78,
   ``air_compressor`` 82. These are typical values; a meter at the listener is better.
-* Speech at the listener = level at 1 m - 20 log10(distance), so direct sound only, which is cautious. The level at 1 m
-  is 75 dBA unless given. Give ``speech_spl_dba`` instead if it was measured at the listener, or ``snr_db``.
-* Required speech level = noise + target SNR. The target is 15 dB unless given; 10 to 15 dB is recommended.
-* Above 85 dBA at the listener warns. Then the advice is less noise, a shorter distance or a more directional speaker,
-  and never to turn up.
+* Speech at the listener = level at 1 m - 20 log10(distance), so direct sound only. That is cautious for the SNR and the
+  STI, which use it, but not for hearing safety. The level at 1 m is 75 dBA unless given. Give ``speech_spl_dba``
+  instead if it was measured at the listener, or ``snr_db``.
+* Total speech at the listener = direct + 10 log10(1 + 10^(-DRR / 10)), the energy sum of the direct sound and the
+  reverberant field, which is at direct - DRR. A ``speech_spl_dba`` or ``snr_db`` that was stated for the listener
+  already contains the room, so it is the total itself and nothing is added.
+* Reported are ``speech_spl_dba`` (direct sound, or the stated level), ``total_speech_spl_dba``,
+  ``reverberant_speech_spl_dba`` and ``total_speech_source``: ``direct_plus_reverberant``, or ``stated_at_listener``,
+  where the reverberant level is the share that the DRR gives the room in the stated total.
+* Required speech level = noise + target SNR. The target is 15 dB unless given; 10 to 15 dB is recommended. Less than
+  0.05 dB below the target counts as reached.
+* The total decides on loudness: from 85 dBA it warns and from 95 dBA it fails, both inclusive. A required level above
+  85 dBA warns too.
+* The advice is to raise the speech only if the total then stays below 85 dBA and, for a level at 1 m, that one too.
+  Otherwise it is less noise, a shorter distance, absorption or a more directional speaker, and never to turn up.
 
 EQ, only ever a cut:
 
@@ -57,8 +67,9 @@ EQ, only ever a cut:
 * ``assert_cut_only`` raises unless every gain is from -12 to 0 dB, and frequency and Q are inside the limits of
   ``audio_config``. No Q is above 0.7071 for a high-pass or a shelf, since these would otherwise rise above 0 dB.
 
-The audit fails for a ``bad`` STI or speech below the noise. It warns for ``poor`` or ``fair``, an SNR below the
-target, a D50 below 50 %, a level above 85 dBA, or a listener who is further away than the diagonal of the room.
+The audit fails for a ``bad`` STI, speech below the noise or a total speech level from 95 dBA. It warns for ``poor`` or
+``fair``, an SNR below the target, a D50 below 50 %, a total speech level from 85 dBA, a required level above 85 dBA, or
+a listener who is further away than the diagonal of the room.
 
 Limits, all inclusive: each of length, width and height 0.5 to 200 m, volume 1 to 100000 m^3, RT60 0.05 to 20 s, Q
 0.1 to 100, distance 0.1 to 200 m, noise and speech 0 to 140 dBA, SNR -60 to 100 dB, target SNR 0 to 30 dB.
@@ -102,7 +113,9 @@ NOISE_PRESETS = {'quiet_garage': 35.0, 'hvac_fan': 48.0, 'rain_metal_roof': 62.0
 DEFAULT_NOISE = 'quiet_garage'
 DEFAULT_SPEECH_1M_DBA = 75.0
 DEFAULT_TARGET_SNR_DB, MIN_TARGET_SNR_DB = 15.0, 10.0
-FATIGUE_DBA = 85.0
+SNR_TOLERANCE_DB = 0.05                     # a smaller deficit would be printed as 0.0 dB
+FATIGUE_DBA = 85.0                          # a total speech level from here warns
+HAZARD_DBA = 95.0                           # and from here fails
 
 # The bounds of audio_config: EQ_LIMITS, SHELF_LIMITS and PROTECTION_LIMITS (tests/speech_clarity_advisor.py compares).
 EQ_GAIN_DB = (-12.0, 0.0)
@@ -295,6 +308,29 @@ def plan_speech_level(ambient_dba, target_snr_db=DEFAULT_TARGET_SNR_DB, distance
             'status': 'warn' if loud else 'pass', 'recommendations': recommendations}
 
 
+def _total_speech(speech, drr, stated):
+    """(total, reverberant) speech level at the listener in dBA.
+
+    ``speech`` is the direct sound, to which the room is added, or with ``stated`` a level at the listener, which
+    contains the room already.
+    """
+    if stated:
+        return speech, speech - 10 * math.log10(1 + 10 ** (drr / 10))
+    return speech + 10 * math.log10(1 + 10 ** (-drr / 10)), speech - drr
+
+
+def _why_not_raise(goal, speech, total, distance, stated):
+    """Why the speech must not be raised to ``goal`` dBA at the listener, or None if it may be."""
+    reasons = []
+    raised = _tidy(total + max(0.0, goal - speech))     # the reverberant field rises with the direct sound
+    if raised >= FATIGUE_DBA:
+        reasons.append(f'the total speech level at the listener would be {raised:.1f} dBA')
+    near = _tidy(goal + _db(distance))
+    if not stated and near >= FATIGUE_DBA:
+        reasons.append(f'it takes {near:.1f} dBA at 1 m, which is too loud for anyone near the speaker')
+    return ', and '.join(reasons) or None
+
+
 # ---- EQ ------------------------------------------------------------------------------------------
 def assert_cut_only(filters):
     """Return ``filters``, a dict of CamillaDSP filters, or raise if one could boost or is outside the safety bounds."""
@@ -391,7 +427,8 @@ def _volume(volume, sides):
     return room_volume(**sides), math.hypot(*sides.values())
 
 
-def _judge_intelligibility(findings, sti, rating, volume, rt60, ambient):
+def _judge_intelligibility(findings, sti, rating, volume, rt60, may_raise):
+    """``may_raise`` is whether the speech can be raised to a clear level without getting too loud."""
     level = 'pass' if rating in PASS_RATINGS else 'fail' if rating in FAIL_RATINGS else 'warn'
     advice = []
     if rt60 > TARGET_RT60_S:
@@ -399,9 +436,9 @@ def _judge_intelligibility(findings, sti, rating, volume, rt60, ambient):
         advice.append(f'Add about {math.ceil(area)} m^2 of full absorption (area times absorption coefficient) to '
                       f'bring the RT60 from {rt60:.2f} s down to {TARGET_RT60_S:g} s: thick mineral wool panels on '
                       'walls and ceiling, heavy curtains over the bay door, rugs and filled open shelves.')
-    elif level != 'pass' and ambient + DEFAULT_TARGET_SNR_DB > FATIGUE_DBA:     # raising the speech is no way out
+    elif level != 'pass' and not may_raise:
         advice.append('The room is dry enough, so it is the noise that masks the speech. Reduce the noise at its '
-                      'source.')
+                      'source, or move the speaker closer to the listener.')
     elif level != 'pass':
         advice.append('The room is dry enough, so raise the level of the speech over the noise.')
     findings.judge('intelligibility', level, f'The estimated STI is {sti:.3f}, rated {rating}.', *advice)
@@ -423,37 +460,55 @@ def _judge_direct_sound(findings, d50, drr, critical, distance, q, clear):
         findings.judge('early_energy', 'pass', f'{message}.', *advice)
 
 
-def _judge_snr(findings, snr, speech, plan, distance, measured):
-    """``measured`` is whether the level at the listener was stated and not derived from the one at 1 m."""
-    target, loud = plan['target_snr_db'], plan['exceeds_fatigue_limit']
+def _judge_snr(findings, snr, plan, no_raise, stated, drr):
+    """``no_raise`` is why the speech must not be raised to the target, or None. ``stated`` is whether the level at the
+    listener was stated and not derived from the one at 1 m."""
+    target = plan['target_snr_db']
     missing = _tidy(target - snr)
-    message = f'The speech is {abs(snr):.1f} dB {"below" if snr < 0 else "above"} the noise'
-    if missing <= 0:
-        findings.judge('signal_to_noise', 'pass', f'{message}; the target is {target:g} dB.')
+    met = missing < SNR_TOLERANCE_DB
+    digits = 1 if met or round(snr, 1) < target else 2      # never print a missed target as reached
+    message = (f'The speech is {abs(snr):.{digits}f} dB {"below" if snr < 0 and not met else "above"} the noise; '
+               f'the target is {target:g} dB.')
+    if met:
+        findings.judge('signal_to_noise', 'pass', message)
     else:
-        if loud:
+        if plan['exceeds_fatigue_limit']:
             advice = plan['recommendations']
+        elif no_raise:
+            absorb = '' if stated or drr >= 0 else ', or add absorption, which lowers the reverberant level'
+            advice = [f'Reduce the noise by {missing:.1f} dB at its source, or move the speaker and the listener '
+                      f'closer together{absorb}. More level is no way out: {no_raise}.']
         else:
-            where = '' if measured else f", which is {plan['required_level_1m_dba']:.1f} dBA at 1 m"
+            where = '' if stated else f", which is {plan['required_level_1m_dba']:.1f} dBA at 1 m"
             advice = [f"Raise the speech by {missing:.1f} dB to {plan['required_spl_dba']:.1f} dBA at the listener"
                       f'{where}, or reduce the noise by as much.']
-            if not measured and plan['required_level_1m_dba'] > FATIGUE_DBA:
-                advice.append(f'That is above {FATIGUE_DBA:g} dBA for anyone near the speaker. Rather move the speaker '
-                              f'closer than {distance:.2f} m to the listener.')
-        findings.judge('signal_to_noise', 'fail' if snr < 0 else 'warn',
-                       f'{message}; the target is {target:g} dB.', *advice)
+        findings.judge('signal_to_noise', 'fail' if snr < 0 else 'warn', message, *advice)
     if target < MIN_TARGET_SNR_DB:
         findings.advise(f'A target SNR of {target:g} dB is low. Use {MIN_TARGET_SNR_DB:g} to '
                         f'{DEFAULT_TARGET_SNR_DB:g} dB.')
 
-    needs = f"The target needs {plan['required_spl_dba']:.1f} dBA at the listener"
-    if loud:
-        findings.judge('playback_level', 'warn', f'{needs}, above the {FATIGUE_DBA:g} dBA at which '
-                       'listening gets tiring and, over hours, harmful.',
-                       *plan['recommendations'])
-    elif speech > FATIGUE_DBA:
-        findings.judge('playback_level', 'warn', f'The speech is {speech:.1f} dBA at the listener, above '
-                       f'{FATIGUE_DBA:g} dBA.', f"Turn down: {plan['required_spl_dba']:.1f} dBA reaches the target.")
+
+def _judge_playback_level(findings, speech, total, plan, stated):
+    """The hearing check, on the total level. ``speech`` is the direct sound, or the stated level."""
+    required, loud = plan['required_spl_dba'], plan['exceeds_fatigue_limit']
+    needs = f'The target needs {required:.1f} dBA at the listener'
+    too_much = f'{needs}, above the {FATIGUE_DBA:g} dBA at which listening gets tiring and, over hours, harmful.'
+    if total >= FATIGUE_DBA:
+        hazard = total >= HAZARD_DBA
+        parts = ('as stated there' if stated else
+                 f'direct + reverberant; the direct sound alone is {speech:.1f} dBA')
+        message = (f'The total speech level at the listener is {total:.1f} dBA ({parts}). From '
+                   f'{HAZARD_DBA if hazard else FATIGUE_DBA:g} dBA it is '
+                   f'{"a hazard to hearing" if hazard else "tiring and, over hours, harmful"}.')
+        advice = (f'Turn down the speech to less than {FATIGUE_DBA:g} dBA in total at the listener. To still follow '
+                  'it, reduce the noise, move the speaker and the listener closer together, or add absorption. Wear '
+                  'hearing protection for as long as it is this loud.')
+        if _tidy(total + required - speech) < FATIGUE_DBA:
+            advice += f" {required:.1f} dBA{'' if stated else ' of direct sound'} reaches the target."
+        findings.judge('playback_level', 'fail' if hazard else 'warn', f'{message} {too_much}' if loud else message,
+                       advice, *plan['recommendations'])
+    elif loud:
+        findings.judge('playback_level', 'warn', too_much, *plan['recommendations'])
     else:
         findings.judge('playback_level', 'pass', f'{needs}.')
 
@@ -505,11 +560,18 @@ def audit_speech_clarity(*, volume_m3=None, length_m=None, width_m=None, height_
     drr = direct_to_reverberant_ratio(critical, distance)
     sti, d50 = _tidy(compute_sti(rt60, band_snr)), _tidy(compute_d50(rt60, drr))
     with_direct = _tidy(compute_sti(rt60, band_snr, drr))
+    stated = source != 'speech_level_1m_dba'
+    total, reverberant = map(_tidy, _total_speech(speech, drr, stated))
     critical, drr, rating = _tidy(critical), _tidy(drr), rate_sti(sti)
+    # A clear voice needs the default target, even if a lower one was asked for.
+    clear = max(plan['required_spl_dba'], _tidy(ambient + DEFAULT_TARGET_SNR_DB))
 
     findings = _Findings()
-    _judge_intelligibility(findings, sti, rating, volume, rt60, ambient)
-    _judge_snr(findings, snr, speech, plan, distance, source != 'speech_level_1m_dba')
+    _judge_intelligibility(findings, sti, rating, volume, rt60,
+                           _why_not_raise(clear, speech, total, distance, stated) is None)
+    _judge_snr(findings, snr, plan, _why_not_raise(plan['required_spl_dba'], speech, total, distance, stated), stated,
+               drr)
+    _judge_playback_level(findings, speech, total, plan, stated)
     _judge_direct_sound(findings, d50, drr, critical, distance, directivity, rating in PASS_RATINGS)
     if diagonal is not None and distance > diagonal:
         findings.judge('geometry', 'warn', f'The listener is {distance:.2f} m away, but the diagonal of the room is '
@@ -526,6 +588,8 @@ def audit_speech_clarity(*, volume_m3=None, length_m=None, width_m=None, height_
             'sti': sti, 'iec_rating': rating, 'sti_with_direct_sound': with_direct,
             'iec_rating_with_direct_sound': rate_sti(with_direct), 'd50_pct': d50,
             'critical_distance_m': critical, 'drr_db': drr, 'snr_db': snr, 'speech_spl_dba': speech,
+            'total_speech_spl_dba': total, 'reverberant_speech_spl_dba': reverberant,
+            'total_speech_source': 'stated_at_listener' if stated else 'direct_plus_reverberant',
             'required_spl_dba': plan['required_spl_dba'], 'required_level_1m_dba': plan['required_level_1m_dba'],
             'inputs': {'volume_m3': _tidy(volume), 'rt60_s': rt60, 'speaker': speaker, 'q': directivity,
                        'distance_m': distance, 'noise': noise, 'ambient_dba': ambient,
@@ -550,6 +614,8 @@ def _presets_text():
 
 
 def _report_text(report):
+    added = report['total_speech_source'] == 'direct_plus_reverberant'
+    direct = [f"  Direct speech      {report['speech_spl_dba']:.1f} dBA at the listener"] if added else []
     lines = [f"Speech clarity: {report['status'].upper()}",
              f"  STI (proxy)        {report['sti']:.3f}  {report['iec_rating']}",
              f"  with direct sound  {report['sti_with_direct_sound']:.3f}  {report['iec_rating_with_direct_sound']}",
@@ -557,6 +623,9 @@ def _report_text(report):
              f"  Critical distance  {report['critical_distance_m']:.2f} m",
              f"  DRR                {report['drr_db']:+.1f} dB",
              f"  SNR                {report['snr_db']:+.1f} dB",
+             *direct,
+             f"  Total speech       {report['total_speech_spl_dba']:.1f} dBA at the listener "
+             f"({'direct + reverberant' if added else 'as stated, room included'})",
              f"  Required speech    {report['required_spl_dba']:.1f} dBA at the listener", 'Checks:']
     lines += [f"  [{check['status']}] {check['name']}: {check['message']}" for check in report['checks']]
     lines.append('EQ (cut-only):')
