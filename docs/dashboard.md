@@ -251,7 +251,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss), the [room treatment planner](#room-treatment-planner), the [speaker and seat placement optimizer](#speaker--seat-placement-optimizer), the [speaker enclosure and port tuning advisor](#speaker-enclosure--port-tuning), the [phase, polarity and group delay panel](#phase-polarity--crossover-group-delay), the [stereo imaging, early reflections and comb filtering panel](#stereo-imaging-early-reflections--comb-filtering) and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss), the [room treatment planner](#room-treatment-planner), the [speaker and seat placement optimizer](#speaker--seat-placement-optimizer), the [speaker enclosure and port tuning advisor](#speaker-enclosure--port-tuning), the [phase, polarity and group delay panel](#phase-polarity--crossover-group-delay), the [stereo imaging, early reflections and comb filtering panel](#stereo-imaging-early-reflections--comb-filtering), the [hardware BOM, budget and signal-chain compatibility panel](#hardware-bom-budget--signal-chain-compatibility) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -1206,6 +1206,80 @@ once. It holds the calculated result and the limits, never the edited plan of pa
 to apply or play anything. The panel shows all text as plain text and never as HTML (it does not use `innerHTML`).
 
 All four parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready, which
+includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel calls no
+operation of the server. If the server lists related ones, it only names them. It is hidden in native mode.
+
+### Hardware BOM, budget & signal-chain compatibility
+
+**Hardware BOM, budget & signal-chain compatibility** on **Measure** · Measurements (`#bom`) shows whether a DAC, amplifiers,
+speakers and cables fit together, what a parts list costs against a budget and what it lacks, and checks an edited plan. It is
+strictly read-only: everything is calculated in the browser from what you enter, every report is marked `applied: false` and
+`live_sound_changed: false`, and nothing is bought, ordered, saved, applied or sent to a device. It never plays sound.
+**Install a capacitor in series with every directly driven tweeter before the first power-up.**
+
+**Signal-chain compatibility.** Choose an example, or enter your own values:
+
+- **Topology, listening distance and tweeter protection frequency.** 2.0, 2.1, bi-amplified, or bi-amplified with a subwoofer.
+- **DAC.** Output channels, output type, highest output voltage and sample rate.
+- **Amplifiers**, up to 16. Name, channels, power at 8 and 4 ohm, minimum load, input for full power and input type.
+- **Speakers**, up to 32. Name, role, impedance, RMS rating and sensitivity. Every speaker is one entry on an amplifier channel of
+  its own. The channels are filled in the order of the roles, so list the amplifiers in the same order.
+- **Cables and first power-up, optional.** Length and type of the interconnects, length (one way) and gauge of the speaker cable,
+  the tweeter protection capacitor, a measurement microphone and ground-fault protection (GFCI).
+
+Press **Check the signal chain**. After that, every change is calculated at once. A value that is refused shows its reason instead
+of a result. The page shows:
+
+- **Verdict.** *Compatible: yes* means that no check failed, **not** that it is safe to switch on. The status is *pass*,
+  *warnings* or *FAIL*; read the warnings too.
+- **Checks, from the DAC to the ear.** A checklist with one row for each of the 14 checks: pass, warning, FAIL or not checked. The
+  first failure, or else the first warning, is chosen at the start. Choose a row with **Check to inspect** or press it to read its
+  reason.
+- **Figures.** Channels, the highest sound level at the seat and the role that limits it, cable loss and a suggested gauge. The
+  sound level is a limit of the hardware, not a level to listen at.
+- **Values of every part** in tables, with the recommended and the installed capacitor of each tweeter.
+
+**Bill of materials and budget.** Enter the budget, the topology and up to 100 items with category, name, quantity, unit price and
+whether you need them, then press **Evaluate the budget**. A price of 0 stands for something that is already there. The verdict is:
+
+| Verdict | Meaning |
+|---|---|
+| *within budget* | The cost is at or below the budget |
+| *over budget with the optional items* | It fits without the items listed under **Could be dropped or postponed** |
+| *OVER BUDGET* | It does not fit even without the optional items that could be dropped |
+| *INCOMPLETE* | The DAC, amplification, speakers or cables are missing |
+
+Two charts break the cost down by category. **Cost against the budget** also has the total, and a dashed line marks the budget.
+**Share of the cost against the usual share** has a pale band for the usual share, which is a rule of thumb. **Category to
+inspect** chooses a category in both.
+
+These rules protect the tweeters:
+
+- **Tweeter capacitors there: No** always wins over a capacitor named in the list, and the page then says which item does not
+  count. With **Not stated**, a capacitor named under *Cables & wiring* counts.
+- End caps, dust caps, cap screws and names such as "no capacitor" do not count. Only the name is looked at, so check the list.
+- A bi-amplified signal chain without a listed tweeter gets a warning even if a capacitor is stated, because it cannot be checked.
+- The tweeter capacitors of a bi-amplified list are never suggested for dropping.
+
+The plan and the report of both parts are shown as JSON with a copy button. Without HTTPS the browser may not allow copying; the
+text is then selected instead.
+
+**Audit a plan (fail-closed).** Press **Use the signal chain above** or **Use the budget above**, or paste a plan with `kind`,
+`inputs` and `result`, and change it. The audit works everything out again from the inputs. What is missing, unknown, different,
+unreadable, nested too deeply or larger than 1 MiB fails, and so does a plan that is not marked `applied: false` and
+`live_sound_changed: false`. *Genuine: yes* says that the result follows from its inputs, not that the plan is good: the status of
+the plan itself is shown beside it, and its risks are passed on as warnings.
+
+The rules, messages and rounding are those of `garage_audio/bom_advisor.py`; `web/tests/bom-panel.test.js` compares both with
+fixed, random, tampered and hostile inputs. Pasted JSON is read as Python reads it: `2.0` is not a whole number, of equal names the
+last one counts, and `NaN` and `Infinity` are read and then refused. [BOM advisor](bom-advisor.md) explains the formulas, the
+checks and the limitations. The ratings are taken as you state them, so check the data sheets.
+
+**Ask the agent about this signal chain** and **Ask the agent about this budget** open Chat and send a ready-made message at once.
+It holds the calculated result and the limits, never the edited plan of part 3, and tells the agent to advise first and not to
+order, apply or play anything. The panel shows all text as plain text and never as HTML (it does not use `innerHTML`).
+
+All three parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready, which
 includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel calls no
 operation of the server. If the server lists related ones, it only names them. It is hidden in native mode.
 
