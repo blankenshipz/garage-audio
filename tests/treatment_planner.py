@@ -1069,11 +1069,6 @@ class Harness(Case):
 
 class Repository(unittest.TestCase):
     PAGE = ROOT / 'docs/treatment-planner.md'
-    # What the page does not show yet: {example: {the text before it: a warning that is there now too}}.
-    ADDED_WARNINGS = {'treatment.audit': {
-        None: 'The plan does not state for everything whether it is near a heat source.',
-        'panels[0]: the material is not fire-rated.': 'panels[0]: it is not stated whether this material without a known '
-                                                      'fire rating is near a heat source.'}}
 
     def test_the_synthetic_runner_has_this_file(self):
         names = re.findall(r"^    '(\w+\.py)',$", (ROOT / 'scripts/run-synthetic-tests').read_text(), re.MULTILINE)
@@ -1089,11 +1084,7 @@ class Repository(unittest.TestCase):
             self.addCleanup(store.close)
             for name, args, shown in examples:
                 with self.subTest(name):
-                    shown = json.loads(shown)
-                    for before, text in self.ADDED_WARNINGS.get(name, {}).items():
-                        if text not in shown['warnings']:
-                            shown['warnings'].insert(0 if before is None else shown['warnings'].index(before) + 1, text)
-                    self.contains(store.execute(name, json.loads(args), None), shown)
+                    self.contains(store.execute(name, json.loads(args), None), json.loads(shown))
 
     def contains(self, result, shown):
         if isinstance(shown, dict):

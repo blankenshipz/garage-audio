@@ -142,6 +142,9 @@ The impedance of a speaker changes with the frequency, and its lowest point deci
 it as `min_impedance_ohm` if the data sheet has it. Otherwise 0.8 times the nominal impedance is assumed, the lowest dip
 that IEC 60268-5 allows, and `min_impedance_assumed` is `true`.
 
+A minimum **above** the nominal impedance is refused, because it would hide an overload. So is a `max_impedance_ohm` below the
+nominal impedance. The load check never counts more than the nominal impedance of a speaker.
+
 All speakers are taken to have their minimum at the same frequency, which is the worst case. **A single 4 ohm speaker, or
 two of 8 ohm in parallel, therefore fail on an amplifier with a minimum of 4 ohm**, unless you state a minimum that is
 high enough. If the manufacturer means 4 ohm *nominal* speakers, that is stricter than necessary; ask or look it up, and
@@ -165,7 +168,19 @@ and the resistance of the cable decide what it delivers:
 | Below the lowest rating | `current` | The current stays the same: half the power at half the impedance |
 
 An amplifier is never assumed to deliver more current than at its lowest rating. With only an 8 ohm rating, a 4 ohm load
-is therefore calculated with 0.5 times that power, not twice.
+is therefore calculated with 0.5 times that power, not twice. That is the careful value for the level and the headroom.
+
+**For the heat in the speakers, the careful value is the highest one.** Many amplifiers hold their voltage below the lowest
+rating and then give more power, not less. Whether a speaker gets too much is therefore judged by the full voltage: twice the
+power at half the impedance. An example: an amplifier with only a rating of 100 W at 8 ohm, and a minimum of 4 ohm, drives a 4 ohm
+speaker rated for 40 W.
+
+| Used for | Power into 4 ohm | Result |
+|---|---|---|
+| `available_power_w`, `power_ratio`, level and headroom | 50 W, from the current | 1.25 times the rating |
+| The check `amplifier_power` | 200 W, from the voltage | 5 times the rating: **failure** |
+
+So the check can fail although `power_ratio` looks harmless. If the amplifier has a rating for the lower impedance, add it.
 
 In parallel, the speaker with the lower impedance gets more power; in series, the one with the higher. `power.speakers`
 lists the power for **each** speaker of an entry. They all follow the same volume control, so the first one at its rating
@@ -216,7 +231,7 @@ means passed. `ok` is `false` only for `fail`. A value exactly on a limit is sti
 | Check | Warning | Failure |
 |---|---|---|
 | `load_impedance` | Different speakers in series | The minimum is below that of the amplifier |
-| `amplifier_power` | A speaker can get more than 1.5 times its continuous rating, or more than its peak rating | More than 4 times its continuous rating |
+| `amplifier_power`, with the [full voltage](#power) below the lowest rating | A speaker can get more than 1.5 times its continuous rating, or more than its peak rating | More than 4 times its continuous rating |
 | | Without a target level: less than half the rating of every speaker, so the amplifier may clip | |
 | | The load is below the lowest power rating, but the amplifier allows less | |
 | `headroom` | The peaks clip the amplifier or exceed the peak rating of the speakers | The average alone is too much for the amplifier or the speakers |
