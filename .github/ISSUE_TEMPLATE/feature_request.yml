@@ -1,5 +1,5 @@
 name: Feature request
-description: Something Garage Audio should do, or do differently
+description: Propose an advisor, an Ops MCP tool, a CLI command, a dashboard panel or another improvement
 labels: ["enhancement"]
 body:
   - type: markdown
@@ -7,23 +7,24 @@ body:
       value: |
         Thank you for the idea. Please read this first.
 
-        * **Security problems do not go here.** Use the repository's Security tab ("Report a vulnerability"). See SECURITY.md.
+        * **Security problems do not go here.** Use the repository's Security tab ("Report a vulnerability"). SECURITY.md in the repository has the details.
         * Garage Audio has been run on one installation. Say what hardware you have if the request depends on it.
         * Speaker-safety limits (cut-only EQ, the limiter, the measurement level, the playback time limit) are fixed on purpose. A request to change one needs a safety argument.
+        * How an advisor is built, from Python to the Ops MCP tool: docs/guides/contributing-advisors.md
         * **Redact before you paste:** LAN and public IP addresses, MAC addresses, host names, user names and home paths, USB serial numbers, account names, and anything that looks like a token. Never attach token files, `.env` files, `lease.json`, `generation.env` or Music Assistant settings.
   - type: dropdown
-    id: area
+    id: kind
     attributes:
-      label: Which part?
+      label: What do you propose?
+      description: Choose all that apply. An advisor often comes with a tool, a command and a panel.
+      multiple: true
       options:
-        - CLI (garage-audio command)
-        - On-platform agent / Chat
-        - MCP servers
-        - Dashboard or web UI
-        - DSP or measurement
-        - Install or porting procedure
-        - Documentation
-        - Other
+        - Acoustic advisor
+        - Hardware advisor
+        - Ops MCP tool
+        - CLI command (garage-audio)
+        - Dashboard panel
+        - Something else
     validations:
       required: true
   - type: textarea
@@ -37,7 +38,65 @@ body:
     id: proposal
     attributes:
       label: Proposed solution
-      description: What it should do. For a command, a tool or a page, an example of how you would use it helps.
+      description: What it should do, which values it takes, and what it answers.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example usage
+      description: How you would call it, and a sketch of the result. Made-up numbers are fine. For a panel, describe what you enter and see.
+      placeholder: |
+        garage-audio <group> <action> input.json
+        or: <tool_name> {"length_m": 6}
+
+        Result: {"verdict": "warn", "applied": false, "warnings": ["..."]}
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: effect
+    attributes:
+      label: Read-only or changing?
+      description: The strongest effect it can have. A planner calculates, applies nothing and says "applied" false in its result.
+      options:
+        - Read-only (calculates or reads, applies nothing)
+        - Writes local files or records only
+        - Changes the live system (DSP, playback, volume or services)
+        - Makes sound of its own (test tones or sweeps)
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: safety-invariants
+    attributes:
+      label: Safety invariants
+      description: |
+        How does the proposal keep each of these? Write "not affected" where that is true.
+
+        * EQ only cuts: 0 dB at most
+        * The limiter is mandatory, and the last step on every output
+        * Measurement signals at -12 dBFS at most, identification tones at -20 dBFS at most
+        * A bi-amp tweeter always has a high-pass of 800 Hz or more
+        * Delays, also for a sub, are never negative
+        * A ported sub has a subsonic high-pass
+        * Playback stops after 4 hours
+
+        If it advises on mains power: it never suggests lifting the safety ground, bypassing a GFCI or fitting a larger breaker.
+      placeholder: |
+        Read-only: it opens no device and applies nothing.
+        EQ: it proposes cuts only and refuses a gain above 0 dB.
+        Other limits: not affected.
+    validations:
+      required: true
+  - type: textarea
+    id: references
+    attributes:
+      label: Physics / references
+      description: The formula or model, and where it comes from, such as an acoustics or electrical text, a data sheet or a standard. Say where the model stops being valid. Write "none" if it does not apply.
+      placeholder: |
+        Axial room modes: f = n * c / (2 * L), for a rectangular room with rigid walls
+        Source: author, title, chapter; or standard and section
     validations:
       required: true
   - type: textarea
@@ -61,7 +120,7 @@ body:
       options:
         - label: I looked for an existing issue that asks for the same thing.
           required: true
-        - label: I removed addresses, host names, user names, serial numbers and tokens from everything I pasted.
+        - label: I removed secrets, tokens, passwords, addresses, host names, user names and serial numbers from everything I pasted.
           required: true
         - label: This is not a security vulnerability (those go through the Security tab).
           required: true

@@ -1,0 +1,140 @@
+name: Garage build blueprint
+description: Share the plan of your own garage system, so that others can copy and check it
+title: "[Blueprint] "
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for sharing your garage. Please read this first.
+
+        * The format, five examples and the checks to run: [garage build blueprints](https://github.com/blankenshipz/garage-audio/blob/main/docs/guides/garage-build-blueprints.md#contribute-your-own-garage-build-blueprint). If you can open a pull request, follow that section instead. This form is for everyone else.
+        * **Describe classes of devices, not your devices:** "Class D stereo amplifier, 2 x 100 W". No serial numbers.
+        * **Keep it neutral:** no IP or MAC address, host name, user name, home path, street address, password or token. Do not attach measurement files, calibration files or room photos.
+        * A blueprint is a plan to check, not an approval. Work on mains wiring is for a licensed electrician.
+  - type: input
+    id: blueprint-title
+    attributes:
+      label: Blueprint title
+      description: Short, and says what is special about the build.
+      placeholder: "Basement workshop with two sealed 15 inch subs"
+    validations:
+      required: true
+  - type: input
+    id: room-length
+    attributes:
+      label: Room length (m)
+      description: Inner size in metres. One foot is 0.3048 m.
+      placeholder: "6.1"
+    validations:
+      required: true
+  - type: input
+    id: room-width
+    attributes:
+      label: Room width (m)
+      placeholder: "6.1"
+    validations:
+      required: true
+  - type: input
+    id: room-height
+    attributes:
+      label: Room height (m)
+      placeholder: "2.7"
+    validations:
+      required: true
+  - type: textarea
+    id: room-notes
+    attributes:
+      label: Room notes
+      description: "What is special about it: walls, doors, ceiling, heating, machines, neighbors."
+    validations:
+      required: false
+  - type: dropdown
+    id: topology
+    attributes:
+      label: Speaker and sub topology
+      options:
+        - 2.0 stereo
+        - 2.1 (stereo and one sub)
+        - 2.2 (stereo and two subs)
+        - Active bi-amp
+        - Active bi-amp with one or more subs
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: speakers
+    attributes:
+      label: Speakers and subs
+      description: Class, size, impedance and power of each. For a sub, say sealed or ported, with the port tuning. For bi-amp, give the tweeter high-pass (800 Hz or more) and the protection capacitor.
+      placeholder: |
+        - Two 8 ohm bookshelf speakers, 6.5 inch, 60 W
+        - One sealed 12 inch sub
+    validations:
+      required: true
+  - type: textarea
+    id: electronics
+    attributes:
+      label: Amplifiers and DAC
+      description: Classes and ratings, not serial numbers.
+      placeholder: |
+        - Class D stereo amplifier, 2 x 60 W at 8 ohm, stable to 4 ohm
+        - USB DAC with 4 line outputs, 2 V unbalanced
+    validations:
+      required: true
+  - type: textarea
+    id: circuit
+    attributes:
+      label: Circuit rating
+      description: Read it from the breaker and the nameplates. Do not open a panel or an outlet for this.
+      value: |
+        - Breaker (A):
+        - Voltage (V):
+        - GFCI or RCD protection (yes, no, not known):
+        - Everything else on the same breaker:
+    validations:
+      required: true
+  - type: textarea
+    id: payload
+    attributes:
+      label: Blueprint JSON
+      description: The complete file, as in examples/garage-builds/*.json, with 3 or 4 checks. Copy the closest example and change its numbers. Paste it without a code fence.
+      placeholder: |
+        {
+          "schema": "garage-audio/garage-build-blueprint",
+          "schema_version": 1,
+          "id": "my-garage",
+          ...
+        }
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: provenance
+    attributes:
+      label: Where the numbers come from
+      description: Which numbers did you measure, which are from data sheets or nameplates, and which are estimates?
+      value: |
+        - Measured:
+        - From data sheets or nameplates:
+        - Estimates:
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Results and what is built
+      description: The verdict of each check, the warnings you decided to accept and why, and what you have built already.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: The text and the JSON contain no host-specific values (addresses, host names, user names, home paths, serial numbers) and no passwords or tokens.
+          required: true
+        - label: I read docs/guides/garage-build-blueprints.md#contribute-your-own-garage-build-blueprint.
+          required: true
+        - label: The project may publish this blueprint under its license.
+          required: true
