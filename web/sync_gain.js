@@ -202,12 +202,17 @@ class Audit{
   fail(check,message){this.failed.add(check);if(this.errors.length<MAX_FINDINGS&&!this.errors.includes(message))this.errors.push(message);}
   warn(message){if(message&&this.warnings.length<MAX_FINDINGS&&!this.warnings.includes(message))this.warnings.push(message);}
   failAll(){for(const check of this.checks)this.failed.add(check);}
-  sweep(value,where='',path=[]){
+  // Sees every object before its entries, and gives the keys of those that belong to it; part says that value is one of them.
+  enter(){return [];}
+  sweep(value,where='',path=[],part=false){
     if(path.length>MAX_DEPTH||++this.nodes>MAX_NODES)throw new PlanTooLarge();
     if(Array.isArray(value))value.forEach((item,index)=>this.sweep(item,`${where}[${index}]`,[...path,index]));
-    else if(record(value))for(const [key,item] of Object.entries(value)){
-      if(item===undefined)continue;
-      const at=atKey(where,key),here=[...path,key];this.visit(key,item,at,here);this.sweep(item,at,here);
+    else if(record(value)){
+      const parts=this.enter(value,where,part);
+      for(const [key,item] of Object.entries(value)){
+        if(item===undefined)continue;
+        const at=atKey(where,key),here=[...path,key];this.visit(key,item,at,here);this.sweep(item,at,here,parts.includes(key));
+      }
     }else if(typeof value==='number'&&!Number.isFinite(value))this.fail('finite_numbers',`${where}: is not a finite number`);
   }
   // Fail closed: an input nobody thought of is unsafe, not a crash.
@@ -424,12 +429,37 @@ export function unsafeChannelMatrix(options={}){
 
 // ---- audit ----
 export const GAIN_CHECKS=['structure','finite_numbers','not_applied','zero_gain','limiter_ceiling','amp_clipping','channel_assignment','mono_sum','tweeter_protection'];
-const STATED_TOLERANCE=1e-6,CUT_KEYS=['digital_trim_db','limiter_ceiling_db','analog_pad_db','trim_db','gain','gain_db','max_gain_db','recommended_digital_trim_db','recommended_limiter_ceiling_db'],TRIM_DICTS=['channel_trims_db','channel_trims'],SECTIONS=['analysis','matrix'],ANALYSIS_PARTS=['inputs','dac_output','amp_interface'];
+const STATED_TOLERANCE=1e-6,STATED_TOLERANCE_DB=toDb(1+STATED_TOLERANCE),CUT_KEYS=['digital_trim_db','limiter_ceiling_db','analog_pad_db','trim_db','gain','gain_db','max_gain_db','recommended_digital_trim_db','recommended_limiter_ceiling_db'],TRIM_DICTS=['channel_trims_db','channel_trims'],SECTIONS=['analysis','matrix'],ANALYSIS_PARTS=['inputs','dac_output','amp_interface'];
 const ANALYSIS_KEYS=[...ANALYSIS_PARTS,'digital_trim_db','limiter_ceiling_db','analog_pad_db','post_trim_vrms','clips_amp_before_0dbfs'],MATRIX_KEYS=['channels','camilladsp_preview','topology','dac_channels','tweeter_protection'];
+// Any of these makes an object an analysis, wherever it is in a plan.
+const LEVEL_KEYS=['dac_output','amp_interface','dac_max_vrms','dac_max_dbu','peak_0dbfs_vrms','peak_0dbfs_dbu','post_trim_vrms','post_trim_dbu','amp_input_sensitivity_vrms','amp_input_sensitivity_dbu','clips_amp_before_0dbfs','overdrive_db','headroom_margin_db','digital_clip_point_dbfs'];
 const isCut=value=>finite(value)&&value<=0,isTweeterHpf=value=>within(value,TWEETER_HPF_HZ);
 const KNOWN_ROLES=new Set(Object.values(TOPOLOGY_ROLES).filter(Boolean).flat()),ZONE_ROLE=/^zone[1-9]_(left|right)$/,DBU_RANGE=[-1000,1000];
+// Whether this is an analysis, or enough of one to say how the DAC drives the amplifier.
+const hasLevels=value=>LEVEL_KEYS.some(key=>has(value,key)||record(value.inputs)&&has(value.inputs,key));
+// Whether this says which inputs an output plays, as an entry of a mixer mapping or of a channel list does.
+function hasSources(value){
+  if(!has(value,'sources'))return false;const sources=record(value.sources)?Object.values(value.sources):value.sources;
+  return has(value,'dest')||Array.isArray(sources)&&sources.some(source=>record(source)&&(has(source,'channel')||has(source,'gain')));
+}
+// Python tells what was checked by id(). Equal texts and numbers are separate there, except for these, which exist only once.
+const isShared=value=>typeof value==='string'?value.length<2&&!(value>'\u00ff'):typeof value!=='number'||!Number.isFinite(value)||Number.isInteger(value)&&value>=-5&&value<=256;
 class GainAudit extends Audit{
-  constructor(checks){super(checks);this.applicable=new Set(checks.slice(0,4));}
+  // analyses and routes are all that the sweep finds; checked and checkedOwners tell which were checked as part of a section.
+  constructor(checks){super(checks);this.applicable=new Set(checks.slice(0,4));this.analyses=[];this.routes=[];this.checked=new Set();this.checkedOwners=new Set();}
+  // Analyses and mixer sources are only collected here, for strays().
+  enter(value,where,part){
+    const whole=hasLevels(value)&&!(part&&!ANALYSIS_PARTS.some(key=>has(value,key)));
+    if(whole)this.analyses.push([value,where?`${where}.`:'']);if(hasSources(value))this.routes.push([value,atKey(where,'sources')]);
+    return whole?ANALYSIS_PARTS:[];
+  }
+  // Checks the analyses and mixer sources outside the usual places: somebody may copy them too.
+  strays(){
+    for(const [section,at] of this.analyses)if(!this.checked.has(section))this.levels(section,at);
+    for(const [owner,at] of this.routes)if(!(isShared(owner.sources)?this.checked.has(owner.sources):this.checkedOwners.has(owner))){
+      this.applicable.add('mono_sum');this.sources(owner,at,DAC_CHANNELS[1]); // such a mixer may come after another one
+    }
+  }
   cut(value,at){if(!isCut(value))this.fail('zero_gain',`${at}: must be a finite number of at most 0 dB`);}
   visit(key,item,at){
     if(CUT_KEYS.includes(key))this.cut(item,at);
@@ -439,8 +469,9 @@ class GainAudit extends Audit{
     else if(key==='tweeter_hpf_hz'&&item!==null&&!isTweeterHpf(item)){this.applicable.add('tweeter_protection');this.fail('tweeter_protection',`${at}: must be a number from ${general(TWEETER_HPF_HZ[0])} to ${general(TWEETER_HPF_HZ[1])} Hz`);}
   }
   notApplied(section,at){if(!has(section,'applied'))this.fail('not_applied',`${at}applied: is missing; it must be false`);}
-  analysis(section,at){
-    for(const check of GAIN_CHECKS.slice(4,6))this.applicable.add(check);this.notApplied(section,at);const parts=[section];
+  analysis(section,at){this.notApplied(section,at);this.levels(section,at);}
+  levels(section,at){
+    this.checked.add(section);for(const check of GAIN_CHECKS.slice(4,6))this.applicable.add(check);const parts=[section];
     for(const name of ANALYSIS_PARTS)if(record(section[name]))parts.push(section[name]);else if(has(section,name))this.fail('structure',`${at}${name}: must be a dict`);
     const stated=(...keys)=>parts.flatMap(part=>keys.filter(key=>has(part,key)).map(key=>part[key])),ceilings=stated('limiter_ceiling_db');
     if(!ceilings.length)this.fail('limiter_ceiling',`${at}limiter_ceiling_db: is missing`);
@@ -453,13 +484,16 @@ class GainAudit extends Audit{
   // Of values that contradict each other, the worst one counts.
   clipping(stated,at){
     if(stated('clips_amp_before_0dbfs').some(flag=>flag!==false))this.fail('amp_clipping',`${at}clips_amp_before_0dbfs: must be false; use an analog pad or a digital trim`);
+    for(const [key,sign] of [['overdrive_db',1],['headroom_margin_db',-1],['digital_clip_point_dbfs',-1]])for(const value of stated(key)){
+      if(value!==null&&!(finite(value)&&sign*value<=STATED_TOLERANCE_DB))this.fail('amp_clipping',`${at}${key}: must be a number of at ${sign>0?'most':'least'} 0 dB; anything else means that the amplifier input clips`);
+    }
     const limits=stated('amp_input_sensitivity_vrms'),levels=stated('post_trim_vrms'),peaks=stated('dac_max_vrms','peak_0dbfs_vrms'),cuts=['digital_trim_db','analog_pad_db'].map(key=>stated(key));
-    const peaksDbu=stated('dac_max_dbu','peak_0dbfs_dbu'),levelsDbu=stated('post_trim_dbu');
+    const limitsDbu=stated('amp_input_sensitivity_dbu'),peaksDbu=stated('dac_max_dbu','peak_0dbfs_dbu'),levelsDbu=stated('post_trim_dbu');
     if(![...limits,...levels,...peaks].every(value=>finite(value)&&value>0)){this.fail('amp_clipping',`${at}voltages: must be finite numbers above 0`);return;}
-    if(![...peaksDbu,...levelsDbu].every(level=>within(level,DBU_RANGE))){this.fail('amp_clipping',`${at}levels in dBu: must be numbers from ${general(DBU_RANGE[0])} to ${general(DBU_RANGE[1])}`);return;}
-    peaks.push(...peaksDbu.map(dbuToVrms));levels.push(...levelsDbu.map(dbuToVrms));
+    if(![...limitsDbu,...peaksDbu,...levelsDbu].every(level=>within(level,DBU_RANGE))){this.fail('amp_clipping',`${at}levels in dBu: must be numbers from ${general(DBU_RANGE[0])} to ${general(DBU_RANGE[1])}`);return;}
+    limits.push(...limitsDbu.map(dbuToVrms));peaks.push(...peaksDbu.map(dbuToVrms));levels.push(...levelsDbu.map(dbuToVrms));
     if(peaks.length&&cuts.flat().every(isCut))levels.push(Math.max(...peaks)*toRatio(cuts.reduce((total,values)=>total+(values.length?Math.max(...values):0),0)));
-    if(!limits.length||!levels.length)this.fail('amp_clipping',`${at}amplifier input: cannot be checked without the DAC level and amp_input_sensitivity_vrms`);
+    if(!limits.length||!levels.length)this.fail('amp_clipping',`${at}amplifier input: cannot be checked without the DAC level and amp_input_sensitivity_vrms or amp_input_sensitivity_dbu`);
     else if(Math.max(...levels)>Math.min(...limits)*(1+STATED_TOLERANCE))this.fail('amp_clipping',`${at}amplifier input: the DAC delivers up to ${general(Math.max(...levels),4)} Vrms, but the input takes ${general(Math.min(...limits),4)} Vrms; use an analog pad or a digital trim`);
   }
   matrix(section,at){
@@ -474,21 +508,21 @@ class GainAudit extends Audit{
   channels(section,at,count){
     const channels=pick(section,'channels');
     if(!Array.isArray(channels)||!channels.length){this.fail('structure',`${at}channels: must be a list of channels`);this.fail('tweeter_protection',`${at}channels: without them, the tweeters are not known`);return null;}
-    const used=new Set(),roles=new Set(),tweeters=new Set();let unknown=false,good=true;
+    const used=new Set(),roles=new Set(),tweeters=new Set(),floors=[],highpasses=[];let unknown=false,good=true;
     channels.forEach((entry,index)=>{
       const where=`${at}channels[${index}]`;if(!record(entry)){this.fail('structure',`${where}: must be a dict`);good=false;return;}
       let role=pick(entry,'role');const channel=pick(entry,'dac_channel_0based');
       if(typeof role!=='string'||!role.trim()||roles.has(role)){this.fail('structure',`${where}.role: must be a name that is used once`);role='';}
       roles.add(role);
       if(!this.destination(channel,`${where}.dac_channel_0based`,count,used))good=false;
-      else if(!equal(pick(entry,'dac_channel_1based',channel+1),channel+1))this.fail('channel_assignment',`${where}.dac_channel_1based: does not match dac_channel_0based`);
+      else if(pick(entry,'dac_channel_1based',channel+1)!==channel+1)this.fail('channel_assignment',`${where}.dac_channel_1based: does not match dac_channel_0based`);
       if(pick(entry,'is_tweeter',false)!==false||isTweeter(role)){
-        tweeters.add(isIndex(channel,count)?channel:null);
+        tweeters.add(isIndex(channel,count)?channel:null);floors.push(entry.min_hpf_hz);highpasses.push(entry.tweeter_hpf_hz);
         if(entry.tweeter_protection_required!==true||!isTweeterHpf(entry.min_hpf_hz))this.fail('tweeter_protection',`${where}: a tweeter must have tweeter_protection_required and a min_hpf_hz from ${general(TWEETER_HPF_HZ[0])} to ${general(TWEETER_HPF_HZ[1])}`);
       }else if(!KNOWN_ROLES.has(role)&&!ZONE_ROLE.test(role))unknown=true;
-      if(has(entry,'sources'))this.sources(entry.sources,`${where}.sources`,INPUTS.length);
+      if(has(entry,'sources'))this.sources(entry,`${where}.sources`,INPUTS.length);
     });
-    this.topology(section,at,roles,unknown);this.protection(section,at,[...tweeters]);return good?used:null;
+    this.topology(section,at,roles,unknown);this.protection(section,at,[...tweeters],floors,highpasses);return good?used:null;
   }
   topology(section,at,roles,unknown){
     const topology=pick(section,'topology');if(topology===null){if(unknown)this.fail('tweeter_protection',`${at}channels: without a topology, every role must be one the planner uses, or be marked with is_tweeter`);return;}
@@ -497,13 +531,24 @@ class GainAudit extends Audit{
     if(expected){if(roles.size!==expected.length||!expected.every(role=>roles.has(role)))this.fail('structure',`${at}channels: ${topology} has the roles ${expected.join(', ')}`);}
     else if(![...roles].every(role=>ZONE_ROLE.test(role)))this.fail('structure',`${at}channels: multi_zone has the roles zone1_left, zone1_right and so on`);
   }
-  protection(section,at,tweeters){
-    if(!tweeters.length)return;const protection=pick(section,'tweeter_protection');
+  // floors and highpasses are what the tweeter channels state themselves. The highest floor counts.
+  protection(section,at,tweeters,floors,highpasses){
+    const protection=pick(section,'tweeter_protection'),stated=[...highpasses,section.tweeter_hpf_hz];let floor=Math.max(TWEETER_HPF_HZ[0],...floors.filter(isTweeterHpf));
+    if(record(protection)){
+      const own=protection.min_hpf_hz;
+      if(isTweeterHpf(own)){
+        if(own<floor*(1-STATED_TOLERANCE))this.fail('tweeter_protection',`${at}tweeter_protection.min_hpf_hz: ${general(own)} Hz is below the ${general(floor)} Hz that a tweeter channel needs`);
+        floor=Math.max(floor,own);
+      }
+      stated.push(protection.tweeter_hpf_hz);
+    }
+    for(const highpass of stated.filter(isTweeterHpf))if(highpass<floor*(1-STATED_TOLERANCE))this.fail('tweeter_protection',`${at}tweeter_hpf_hz: ${general(highpass)} Hz is below the min_hpf_hz of ${general(floor)} Hz`); // the sweep reports what is outside the range
+    if(!tweeters.length)return;
     if(protection!==null){
       const listed=record(protection)?protection.tweeter_channels:null;
       if(!Array.isArray(listed)||protection.required!==true||!isTweeterHpf(protection.min_hpf_hz)||tweeters.some(channel=>!listed.some(item=>isIndex(item,DAC_CHANNELS[1])&&item===channel)))this.fail('tweeter_protection',`${at}tweeter_protection: must be required for every tweeter channel, with a min_hpf_hz from ${general(TWEETER_HPF_HZ[0])} to ${general(TWEETER_HPF_HZ[1])}`);
     }
-    if(pick(section,'tweeter_hpf_hz')===null)this.warnings.push(`${at}tweeter_hpf_hz: is not stated. Set a high-pass of at least ${general(TWEETER_HPF_HZ[0])} Hz for the tweeters before anything is played.`);
+    if(pick(section,'tweeter_hpf_hz')===null)this.warnings.push(`${at}tweeter_hpf_hz: is not stated. Set a high-pass of at least ${general(floor)} Hz for the tweeters before anything is played.`);
   }
   destination(channel,at,count,used){
     if(!isIndex(channel,count)){this.fail('channel_assignment',`${at}: must be a whole number from 0 to ${count-1}`);return false;}
@@ -515,12 +560,13 @@ class GainAudit extends Audit{
     const used=new Set();let good=true;if(!equal(pick(mixer,'channels'),{in:INPUTS.length,out:count}))this.fail('channel_assignment',`${at}.channels: must be ${INPUTS.length} in and ${count} out`);
     mapping.forEach((entry,index)=>{
       const where=`${at}.mapping[${index}]`;if(!record(entry)){this.fail('structure',`${where}: must be a dict`);good=false;return;}
-      good=this.destination(pick(entry,'dest'),`${where}.dest`,count,used)&&good;this.sources(pick(entry,'sources'),`${where}.sources`,INPUTS.length);
+      good=this.destination(pick(entry,'dest'),`${where}.dest`,count,used)&&good;this.sources(entry,`${where}.sources`,INPUTS.length);
     });
     if(good&&expected!==null&&(used.size!==expected.size||[...used].some(channel=>!expected.has(channel))))this.fail('channel_assignment',`${at}.mapping: does not use the same DAC channels as the channel list`);
   }
-  // The inputs of one output. A sum must stay below full scale even if all of them are the same signal.
-  sources(sources,at,inputs){
+  // The inputs of one output, which are the sources of owner. A sum must stay below full scale even if all of them are the same signal.
+  sources(owner,at,inputs){
+    const sources=pick(owner,'sources');if(isShared(sources))this.checked.add(sources);else this.checkedOwners.add(owner);
     if(!Array.isArray(sources)||!sources.length||!sources.every(source=>record(source)&&isIndex(source.channel,inputs))){this.fail('structure',`${at}: must be a list of sources with a channel from 0 to ${inputs-1}`);return;}
     const gains=sources.map(source=>pick(source,'gain',Object.hasOwn(source,'gain')?null:0));if(gains.length<2)return; // CamillaDSP takes a missing gain as 0 dB
     if(!gains.every(gain=>finite(gain)&&gain<=MONO_SUM_LIMIT_DB))this.fail('mono_sum',`${at}: every gain of a sum must be at most ${general(MONO_SUM_LIMIT_DB)} dB`);
@@ -535,6 +581,7 @@ class GainAudit extends Audit{
       if(isAnalysis)this.analysis(section,at);if(isMatrix)this.matrix(section,at);
       if(!isAnalysis&&!isMatrix&&(at||found.length===1)){this.notApplied(section,at);this.fail('structure',`${at||'the plan'}: is neither a gain staging analysis nor a channel matrix`);}
     }
+    this.strays();
   }
 }
 // Checks an analysis, a channel matrix or {analysis, matrix} from anywhere against the fixed limits. Never throws.
