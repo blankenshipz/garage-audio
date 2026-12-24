@@ -142,6 +142,35 @@ class SpeakerLoad(Case):
                 self.assertEqual(report['verdict'], 'pass' if severity == 'none' else 'fail')
                 self.assertEqual('short circuit' in ''.join(report['violations']), severity == 'short_circuit')
 
+    def test_a_minimum_above_the_nominal_impedance_is_refused(self):
+        """F-05: it would raise the minimum of the load and so hide an overload."""
+        amplifier = amp(rated_power_4ohm_w=160)
+        for minimum in (8.01, 10, 12):
+            forged = speaker(min_impedance_ohm=minimum, count=3)
+            for function, *args in ((am.calculate_speaker_load, [{'nominal_impedance_ohm': 8, 'min_impedance_ohm': minimum}]),
+                                    (am.match_amplifier_power, amplifier, [forged]),
+                                    (am.evaluate_amp_matching, amplifier, [forged])):
+                self.refused(function, *args)
+            report = self.consistent(am.audit_amp_matching_plan({'amplifier': amplifier, 'speakers': [forged],
+                                                                 'wiring': 'parallel', 'cable': CABLE}))
+            self.assertEqual((report['verdict'], statuses(report)['structure']), ('fail', 'fail'))
+            self.assertIn('min_impedance_ohm: must not be above the nominal impedance', report['violations'][0])
+        for part in (speaker(count=3), speaker(min_impedance_ohm=8, count=3)):
+            report = am.match_amplifier_power(amplifier, [part])
+            self.assertEqual((statuses(report)['load_impedance'], report['load']['overload_severity']), ('fail', 'overload'))
+        self.assertTrue(am.calculate_speaker_load([{'nominal_impedance_ohm': 8, 'min_impedance_ohm': 8}], 'parallel', None,
+                                                  8)['ok'])
+
+    def test_the_load_is_never_judged_by_more_than_the_nominal_impedance(self):
+        """F-05, the second line of defence: past the check of the speaker, too."""
+        forged = {'count': 3, 'nominal_impedance_ohm': 8.0, 'min_impedance_ohm': 12.0, 'max_impedance_ohm': 32.0,
+                  'min_impedance_assumed': False}
+        findings = am._Findings()
+        load = am._load([forged], 'parallel', 1, 4.0, findings)
+        self.near(load['min_impedance_ohm'], 8 / 3)
+        self.assertEqual((load['overload_severity'], load['amp_overload']), ('overload', True))
+        self.assertEqual(findings.verdict()['verdict'], 'fail')
+
     def test_advice_names_a_safe_wiring(self):
         eight = {'nominal_impedance_ohm': 8, 'count': 4}
         report = am.calculate_speaker_load([eight], amp_min_impedance_ohm=4)
@@ -249,6 +278,37 @@ class Power(Case):
                 self.near(report['power']['safe_peak_power_w'], min(100, peak or 2 * rms))
                 if status != 'pass':
                     self.assertIn('overheat', ' '.join(report['violations'] + report['warnings']))
+
+    def test_too_much_power_below_the_lowest_rating(self):
+        """F-04: the heat is judged by the full voltage, and the level still by the current of the rating."""
+        only_8 = amp(rated_power_4ohm_w=None)
+        report = self.match(only_8, [speaker(4, min_impedance_ohm=4, rms_power_w=40)], distance_m=1)
+        self.near(report['power']['amp_power_w'], 50)
+        self.assertEqual((report['power']['limited_by'], report['power']['overpowered']), ('current', True))
+        self.near(report['power']['speakers'][0]['power_ratio'], 1.25)
+        self.near(report['spl']['continuous_spl_db'], 88 + db(40))
+        self.assertEqual((report['verdict'], statuses(report)['load_impedance']), ('fail', 'pass'))
+        self.assertIn('can get 200.0 W, 5.0 times its continuous rating of 40 W', report['violations'][0])
+        # 500 W at 8 ohm is up to 2000 W at 2 ohm, so 500 W for each of four.
+        four = [speaker(count=4, min_impedance_ohm=8)]
+        report = self.match(amp(rated_power_8ohm_w=500, rated_power_4ohm_w=None, min_rated_impedance_ohm=2), four)
+        self.near(report['power']['speaker_power_w'], 125)
+        self.assertIs(report['power']['overpowered'], True)
+        self.assertIn('can get 500.0 W, 5.0 times', report['violations'][0])
+
+    def test_the_most_power_into_a_load(self):
+        only_8, both = {8.0: 100.0}, {4.0: 180.0, 8.0: 100.0}
+        for ratings, ohm, watts in ((only_8, 8, 100), (only_8, 16, 50), (only_8, 4, 200), (only_8, 2, 400), (both, 4, 180),
+                                    (both, 2, 360), (both, 16, 50)):
+            self.near(am._most_power(ratings, ohm), watts)
+            self.assertGreaterEqual(am._most_power(ratings, ohm), am._amp_power(ratings, ohm)[0])
+        # The resistance of a cable counts here too: 192 W are just less than 4 times 48 W, and 200 W are more.
+        only = amp(rated_power_4ohm_w=None)
+        part = speaker(4, min_impedance_ohm=4, rms_power_w=48)
+        self.assertLess(800 * 4 / (4 + copper_ohm(14, 5)) ** 2, 4 * 48)
+        for cable, status in ((CABLE, 'warn'), (None, 'fail')):
+            report = am.evaluate_amp_matching(only, [part], cable=cable)
+            self.assertEqual(statuses(report)['amplifier_power'], status)
 
     def test_the_weakest_speaker_limits_all(self):
         # In parallel at 4 ohm each gets half, so 20 W for one means 40 W for both.

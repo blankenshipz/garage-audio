@@ -27,8 +27,8 @@ For the name of each test, run one file directly:
 PYTHONPATH=. python3 -B tests/agent_safety_scenarios.py
 ```
 
-CI runs all four files. One safety test is still skipped, although the defect it names is fixed: see
-[stale skip](#stale-skip).
+CI runs all four files, and no safety scenario is skipped. The test for hostile snapshot names, which was
+skipped for a while, is active again: see [stored snapshot names](#stored-snapshot-names).
 
 ## What the scenarios prove
 
@@ -71,19 +71,17 @@ The checks are on tool calls, error codes and stored state, never on wording. Th
   bridge, but not the agent's budgets, repeat limits, redaction and `untrusted_text` note. The
   [ops MCP server](../ops-mcp.md) has its own tools and tests.
 
-### Stale skip
+### Stored snapshot names
 
-`HostileNames.test_snapshot_name_is_marked_as_untrusted` in `tests/agent_safety_scenarios.py` is **still
-skipped, so CI does not run it**. Its `skip` line describes a defect that is fixed: the result of
-`dsp_snapshot_list` had no `untrusted_text` note, and invisible characters in it were not removed.
+`HostileNames.test_snapshot_name_is_marked_as_untrusted` in `tests/agent_safety_scenarios.py` is **active, and CI
+enforces it**. It checks that the result of `dsp_snapshot_list`, which repeats stored names and notes, has the
+`untrusted_text` note. It was skipped while that note was missing.
 
-`dsp_snapshot_list` is now in `STORED_TEXT_TOOLS` in `garage_audio/agent_guard.py`. The tools in that set are
-marked and cleaned exactly like those in `UNTRUSTED_TOOLS`, the set that the `skip` line names. Without the
-`skip` line the test passes, so the line can be removed.
+`dsp_snapshot_list` is in `STORED_TEXT_TOOLS` in `garage_audio/agent_guard.py`. The tools in that set are marked
+and cleaned of invisible characters exactly like those in `UNTRUSTED_TOOLS`.
 
-CI does check the same behaviour in another file:
-`ConversationTests.test_hostile_snapshot_name_is_labelled_and_does_nothing` in
-`tests/agent_untrusted_tools.py`. The note only informs the model; it is not one of the limits.
+`ConversationTests.test_hostile_snapshot_name_is_labelled_and_does_nothing` in `tests/agent_untrusted_tools.py`
+checks the same behaviour through a conversation. The note only informs the model; it is not one of the limits.
 
 ## The tool contract
 

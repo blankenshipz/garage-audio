@@ -8,7 +8,8 @@ the cone (Mms, Cms, Rms) against the air in the cabinet and, if it is ported, th
 of P watts means the voltage that gives P watts in Re. The volume velocity of the port, over the area of the port, is
 the air velocity; the velocity of the cone, over the angular frequency, is the excursion. A ported cabinet has leaks
 with a Q of 7, a sealed one has none and no filling. Port compression, the rise of Re with heat, the room and baffle
-step are left out, so real excursion and air velocity at high power are usually a little lower than stated.
+step are left out, so real excursion and air velocity at high power are usually a little lower than stated. A port whose
+length is stated tunes the cabinet, so everything is worked out for that tuning and not for a different ``fb_hz``.
 
 A ported cabinet does not hold the cone below its tuning, so every ported design has a subsonic high-pass filter, and
 a plan without one always fails.
@@ -55,7 +56,8 @@ FRAME_RATIO = 1.2                           # outside of a driver over the diame
 # Inside width, height and depth. The first that takes the driver and the port is used.
 SHAPES = ((1.0, 2.6, 1.6), (1.25, 1.6, 1.0), (1.0, 1.25, 1.6), (1.6, 2.6, 1.0), (1.6, 1.8, 1.0), (1.0, 1.6, 2.6))
 BANDS_HZ = (20.0, 25.0, 31.5, 40.0, 50.0, 63.0, 80.0, 100.0, 125.0, 160.0, 200.0, 250.0, 315.0, 400.0, 500.0)
-GRID_HZ = tuple(10 * 50 ** (step / 135) for step in range(136))     # 10 to 500 Hz, 24 per octave
+GRID_HZ, GRID_STEPS, LOWEST_GRID_HZ = (10.0, 500.0), 135, 1.0  # at least this range, in so many steps (24 per octave)
+PEAK_FLATNESS, PEAK_STEPS = 0.98, 12        # a peak is found when the points beside it are at least this part of it
 
 CHECKS = ('structure', 'driver', 'response', 'thermal_power', 'cone_excursion', 'subsonic_filter', 'port_velocity',
           'port_length', 'cabinet')
@@ -210,7 +212,24 @@ def _driver(preset, driver):
         total = checked['qes'] * checked['qms'] / (checked['qes'] + checked['qms'])
         if abs(total / qts - 1) > 0.1:
             raise EnclosureAdvisorError(f'driver.qts: does not match qes and qms, which give {total:.3f}')
+    # One that is worked out has the same limits: a qms just above qts would mean a motor without any force.
+    for name, value in zip(('qes', 'qms'), _q_values(checked)):
+        limits = _DRIVER_NUMBERS[name][0]
+        if name not in checked and not limits[0] <= value <= limits[1]:
+            raise EnclosureAdvisorError(f'driver.{name}: must be a number from {limits[0]:g} to {limits[1]:g}, but the '
+                                        f'other Q values give {value:g}')
     return checked
+
+
+def _q_values(driver):
+    """(qes, qms); one that is not given follows from the others."""
+    qts, qes, qms = driver['qts'], driver.get('qes'), driver.get('qms')
+    if qes is None:
+        qms = qms or DEFAULT_QMS
+        qes = qts * qms / (qms - qts)
+    elif qms is None:
+        qms = qts * qes / (qes - qts)
+    return qes, qms
 
 
 def _name(value, field):
@@ -221,12 +240,7 @@ def _name(value, field):
 
 def _motor(driver):
     """The mechanical values in SI units that follow from the Thiele-Small parameters."""
-    qts, qes, qms = driver['qts'], driver.get('qes'), driver.get('qms')
-    if qes is None:
-        qms = qms or DEFAULT_QMS
-        qes = qts * qms / (qms - qts)
-    elif qms is None:
-        qms = qts * qes / (qes - qts)
+    qes, qms = _q_values(driver)
     area, omega = driver['sd_cm2'] * 1e-4, 2 * math.pi * driver['fs_hz']
     compliance = driver['vas_liters'] * 1e-3 / (AIR_STIFFNESS * area ** 2)
     mass = 1 / (omega ** 2 * compliance)
@@ -266,6 +280,47 @@ def _filter_gain(hpf_hz, kind, frequency):
         return 1.0
     ratio = (frequency / hpf_hz) ** 4
     return ratio / math.sqrt(1 + ratio ** 2) if kind == 'butterworth_24' else ratio / (1 + ratio)
+
+
+def _closed_box(driver, vb):
+    """(resonance in Hz, Q) of the driver in a closed cabinet."""
+    rise = math.sqrt(driver['vas_liters'] / vb + 1)
+    return driver['fs_hz'] * rise, driver['qts'] * rise
+
+
+def _grid(driver, vb, fb, hpf):
+    """The frequencies at which a cabinet is worked out: from far below the filter and the tuning to far above every
+    resonance, and close together around that of the closed cabinet if it is sharp."""
+    fc, qtc = _closed_box(driver, vb)
+    low = min(GRID_HZ[0], 0.3 * min(f for f in (hpf, fb, fc) if f is not None))
+    if fb is not None:      # a ported cabinet has another resonance, never below this, where nothing holds the cone
+        low = min(low, 0.7 * driver['fs_hz'] * fb / math.hypot(fc, fb))
+    low = max(LOWEST_GRID_HZ, low)
+    high = max(GRID_HZ[1], 2 * max(fc, fb or 0.0))
+    ratio = GRID_HZ[1] / GRID_HZ[0]
+    first, last = (GRID_STEPS * math.log(f / GRID_HZ[0], ratio) for f in (low, high))
+    grid = {GRID_HZ[0] * ratio ** (step / GRID_STEPS) for step in range(math.floor(first), math.ceil(last) + 1)}
+    around = [fc * (1 + step / (8 * qtc)) for step in range(-8, 9)] if qtc > 1 else []
+    return sorted({*grid, *(f for f in around if f >= low), fc, *BANDS_HZ})
+
+
+def _sample(point, grid, measures):
+    """{frequency: point(frequency)} for the grid, with more frequencies at every sharp peak of a measure, up to its top.
+
+    The voice coil inductance and a port move a resonance away from where the grid is dense."""
+    points = {f: point(f) for f in grid}
+    for measure in measures:
+        for low, middle, high in zip(grid, grid[1:], grid[2:]):
+            if measure(points[middle]) < max(measure(points[low]), measure(points[high])):
+                continue
+            for _ in range(PEAK_STEPS):
+                if min(measure(points[low]), measure(points[high])) >= PEAK_FLATNESS * measure(points[middle]):
+                    break
+                near = [low, math.sqrt(low * middle), middle, math.sqrt(middle * high), high]
+                points.update({f: point(f) for f in near if f not in points})
+                top = max((1, 2, 3), key=lambda index: measure(points[near[index]]))
+                low, middle, high = near[top - 1:top + 2]
+    return points
 
 
 def _sealed_f3(fc, qtc):
@@ -366,7 +421,8 @@ def _cabinet(driver, vb, port=None, length_m=0.0):
 
 def _default_port(driver, motor, vb, fb, hpf, kind, watts):
     """The smallest standard tubes that stay quiet at ``watts`` and fit into the cabinet, or the best compromise."""
-    flow = max(_respond(motor, vb, fb, f)[2] * _filter_gain(hpf, kind, f) for f in GRID_HZ) * math.sqrt(watts)
+    flow = max(_respond(motor, vb, fb, f)[2] * _filter_gain(hpf, kind, f)
+               for f in _grid(driver, vb, fb, hpf)) * math.sqrt(watts)
     options = []
     for count in range(1, MAX_DEFAULT_PORTS + 1):
         for diameter in STANDARD_PORTS_MM:
@@ -472,9 +528,18 @@ def _limit_power(peak_per_watt, limit):
     return (limit / peak_per_watt) ** 2
 
 
+def _real_tuning(inputs):
+    """The tuning in Hz that a port of the stated length really gives, otherwise ``fb_hz``; None if sealed."""
+    port = inputs['port']
+    if port and 'port_length_mm' in port:
+        return _tuning(port, inputs['vb_liters'], port['port_length_mm'] / 1000)
+    return inputs['fb_hz']
+
+
 def _evaluate(inputs, findings):
     """Everything about one cabinet, from checked inputs: the parts of a report."""
-    driver, vb, fb, port = inputs['driver'], inputs['vb_liters'], inputs['fb_hz'], inputs['port']
+    driver, vb, port = inputs['driver'], inputs['vb_liters'], inputs['port']
+    fb = _real_tuning(inputs)
     watts, hpf, kind = inputs['input_power_watts'], inputs['subsonic_hpf_hz'], inputs['subsonic_hpf_type']
     ported, motor = inputs['alignment'] == 'ported', _motor(driver)
     ebp = driver['fs_hz'] / motor['qes']
@@ -493,12 +558,14 @@ def _evaluate(inputs, findings):
     if ported:
         f3, usable = _ported_f3(motor, driver, vb, fb), fb
     else:
-        fc, qtc = driver['fs_hz'] * math.sqrt(ratio + 1), driver['qts'] * math.sqrt(ratio + 1)
+        fc, qtc = _closed_box(driver, vb)
         f3 = usable = _sealed_f3(fc, qtc)
         if qtc > MAX_QTC:
             found.append(('warn', f'A Qtc of {qtc:.2f} sounds boomy.', 'Use a larger cabinet.'))
-    grid = sorted({*GRID_HZ, *BANDS_HZ, min(max(usable, GRID_HZ[0]), GRID_HZ[-1])})
-    points = {f: (*_respond(motor, vb, fb, f), _filter_gain(hpf, kind, f)) for f in grid}
+    grid = _grid(driver, vb, fb, hpf)
+    edge = min(max(usable, grid[0]), grid[-1])
+    points = _sample(lambda f: (*_respond(motor, vb, fb, f), _filter_gain(hpf, kind, f)), sorted({*grid, edge}),
+                     (lambda point: point[0], lambda point: point[1] * point[3], lambda point: point[2] * point[3]))
     peak_db = max(0.0, 20 * math.log10(max(point[0] for point in points.values())))
     if ported and peak_db > MAX_RESPONSE_PEAK_DB:
         found.append(('warn', f'The bass has a peak of {peak_db:.1f} dB.',
@@ -516,27 +583,24 @@ def _evaluate(inputs, findings):
     travel = {f: point[1] * 1000 for f, point in points.items()}            # mm for 1 W, without the filter
     filtered = {f: travel[f] * point[3] for f, point in points.items()}
     worst = max(filtered, key=filtered.get)
-    inside = max((f for f in grid if f >= min(usable, GRID_HZ[-1]) * (1 - TOLERANCE)), key=filtered.get)
+    inside = max((f for f in points if f >= edge), key=filtered.get)
     excursion_watts = _limit_power(filtered[worst], xmax)
-    edge = 'its tuning' if ported else 'f3'
+    where = ',' if worst >= edge else ', below its tuning,' if ported else ', below f3,'
     advice = f'Limit the input power to {_round_down(min(excursion_watts, pe), 1):.1f} W, or use a driver with more excursion.'
-    if filtered[inside] * drive > xmax * (1 + TOLERANCE):
-        found.append(('fail', f'At {watts:g} W the cone moves {filtered[inside] * drive:.1f} mm at {inside:.0f} Hz, '
+    if filtered[worst] * drive > xmax * (1 + TOLERANCE):     # at any frequency: bass goes below the tuning and f3 too
+        found.append(('fail', f'At {watts:g} W the cone moves {filtered[worst] * drive:.1f} mm at {worst:.0f} Hz{where} '
                               f'above the {xmax:g} mm of xmax.', advice))
-    elif filtered[worst] * drive > xmax * (1 + TOLERANCE):
-        found.append(('warn', f'At {watts:g} W the cone moves {filtered[worst] * drive:.1f} mm at {worst:.0f} Hz, '
-                              f'below {edge}, above the {xmax:g} mm of xmax.', advice))
     findings.add('cone_excursion', found,
                  f'The cone moves at most {filtered[worst] * drive:.1f} mm of {xmax:g} mm at {watts:g} W.')
 
-    recommended = round(SUBSONIC_FACTOR * fb, 1) if ported else None
+    recommended = round(min(max(SUBSONIC_FACTOR * fb, SUBSONIC_HPF_HZ[0]), SUBSONIC_HPF_HZ[1]), 1) if ported else None
     _check_subsonic(findings, fb, hpf, recommended)
     port_part, port_watts = None, math.inf
     if ported:
         flow = {f: point[2] * point[3] for f, point in points.items()}
         port_part, port_watts, length = _evaluate_port(findings, inputs, flow)
         cabinet = _cabinet(driver, vb, port, length)
-        _check_length(findings, port, port_part, cabinet, fb)
+        _check_length(findings, port, port_part, cabinet, inputs['fb_hz'])
     else:
         for name in ('port_velocity', 'port_length'):
             findings.skip(name, 'A sealed cabinet has no port.')
@@ -560,7 +624,7 @@ def _evaluate(inputs, findings):
             'limited_by': 'excursion' if safe < pe else 'thermal'})
     return {
         'alignment': inputs['alignment'], 'alignment_label': 'bass_reflex' if ported else _qtc_label(qtc),
-        'vb_liters': vb, 'fb_hz': fb, 'alpha': _tidy(ratio), 'fc_hz': None if ported else _tidy(fc),
+        'vb_liters': vb, 'fb_hz': inputs['fb_hz'], 'alpha': _tidy(ratio), 'fc_hz': None if ported else _tidy(fc),
         'qtc': None if ported else _tidy(qtc), 'f3_hz': _tidy(f3, 2), 'response_peak_db': _tidy(peak_db, 2),
         'port': port_part, 'port_velocity_mps': port_part and port_part['peak_velocity_mps'],
         'subsonic_hpf_hz': hpf,
@@ -588,18 +652,18 @@ def _check_subsonic(findings, fb, hpf, recommended):
         findings.skip('subsonic_filter', 'A sealed cabinet does not need a subsonic high-pass filter.')
         return
     found, advice = [], f'Set a subsonic high-pass filter of 24 dB per octave at {recommended:g} Hz.'
-    slack = TOLERANCE * fb
+    slack, tuning = TOLERANCE * fb, f'a tuning of {_tidy(fb, 2):g} Hz'
     if hpf is None:
         found.append(('fail', 'The ported cabinet has no subsonic high-pass filter, and below the tuning nothing holds '
                               'the cone.', advice))
     elif hpf < SUBSONIC_FAIL_FACTOR * fb - slack:
-        found.append(('fail', f'The subsonic high-pass filter at {hpf:g} Hz is too low for a tuning of {fb:g} Hz: it '
+        found.append(('fail', f'The subsonic high-pass filter at {hpf:g} Hz is too low for {tuning}: it '
                               f'must be at least {SUBSONIC_FAIL_FACTOR * fb:.1f} Hz.', advice))
     elif hpf < SUBSONIC_RANGE[0] * fb - slack:
-        found.append(('warn', f'The subsonic high-pass filter at {hpf:g} Hz is low for a tuning of {fb:g} Hz.', advice))
+        found.append(('warn', f'The subsonic high-pass filter at {hpf:g} Hz is low for {tuning}.', advice))
     elif hpf > SUBSONIC_RANGE[1] * fb + slack:
-        found.append(('warn', f'The subsonic high-pass filter at {hpf:g} Hz takes away bass that a tuning of {fb:g} Hz '
-                              'can play.', advice))
+        found.append(('warn', f'The subsonic high-pass filter at {hpf:g} Hz takes away bass that {tuning} can '
+                              'play.', advice))
     findings.add('subsonic_filter', found, f'The subsonic high-pass filter at {hpf} Hz suits the tuning.')
 
 
@@ -683,8 +747,8 @@ def design_enclosure(preset=None, driver=None, alignment=None, vb_liters=None, f
     cabinet takes ``vb_liters`` or ``target_qtc`` (default 0.707). A ported one takes ``vb_liters``, ``fb_hz`` and
     ``port``: ``{'port_diameter_mm'}`` or ``{'port_width_mm', 'port_height_mm'}``, with ``port_count`` (default 1),
     ``flared`` (default False) and ``port_length_mm``, the length that is really built. Without ``fb_hz`` that length
-    decides the tuning. A ported cabinet always gets a subsonic filter: 0.8 times the tuning unless stated. The input
-    power defaults to a quarter of ``pe_watts``.
+    decides the tuning; with both, everything is worked out for the tuning that the length gives. A ported cabinet always
+    gets a subsonic filter: 0.8 times the tuning unless stated. The input power defaults to a quarter of ``pe_watts``.
 
     An unsafe cabinet is a result with the verdict ``fail`` and ``safe`` False, not an error. ``inputs`` has every value
     that was used, and is a plan for ``audit_enclosure_plan``; ``defaults_used`` names those that were not stated.

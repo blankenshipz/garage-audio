@@ -213,7 +213,7 @@ This is the Docker stack. There the device worker is the only process that opens
 
 ### Tools and operations
 
-- **Ops MCP has 142 tools.** 81 only read, and most planners are among them. The others are 11 that write local records, 38 that
+- **Ops MCP has 151 tools.** 90 only read, and most planners are among them. The others are 11 that write local records, 38 that
   write, 6 for playback, 4 that measure, 1 that stops a measurement and 1 that hands a request to the on-platform agent.
 - **Garage Audio MCP has the canonical tools** for playback, sound, scenes, rooms, measuring, schedules and diagnosis, such as
   `playback_play`, `dsp_eq_set` and `dsp_revert`.
@@ -254,6 +254,14 @@ A planner calculates and returns `"applied": false`. Nothing is different until 
 only be carried out by you. Many planners have an audit that also takes a plan from elsewhere and does not trust what that plan
 says about its own safety. A passed audit means that the numbers are within the limits, not that the room sounds good or that the
 wiring is right.
+
+Three groups on the ops server help before you buy, build or move anything. All of them only read:
+
+| Tools | They plan and check |
+|---|---|
+| `placement_evaluate`, `placement_optimize`, `placement_audit` | Where the speakers and the seat go ([placement advisor](../placement-advisor.md)) |
+| `limiter_design`, `limiter_simulate`, `limiter_audit` | The limiter ceiling and the high-pass filters that protect a driver ([limiter advisor](../limiter-advisor.md)) |
+| `enclosure_design`, `enclosure_compare`, `enclosure_audit` | A sealed or ported cabinet with its port and subsonic filter ([enclosure advisor](../enclosure-advisor.md)) |
 
 ### Text in results is data
 
@@ -347,13 +355,28 @@ The load drops to 3.20 ohm, below the 4 ohm minimum of the amplifier. The amplif
 4.1 % of the load, 0.35 dB lost, and up to 12 m within the targets. With an amplifier rated for 2 ohm, the same system passes.
 Look up the real minimum of the speaker, or ask the manufacturer; do not enter a lower one for the amplifier to get a pass.
 
-**With only the ops server** there is no tool for the load or the cable, and there is no command either. It can check the parts around
-them:
+**With only the ops server**, the same three checks are tools. They work read-only, in both modes and without hardware:
 
-| Question | Ops tool | Command |
-|---|---|---|
-| Does the DAC overdrive the amplifier? | `gain_staging_analyze`, then `gain_staging_audit` | `garage-audio gain-staging analyze`, `garage-audio gain-staging audit` |
-| Is there enough power for the level? | `spl_headroom_budget` | `garage-audio loudness budget` |
+| Question | Ops tool |
+|---|---|
+| Does the load suit the amplifier, and is there enough power for the level? | `amp_match_evaluate` |
+| What does the cable take away, and which gauge or length would do? | `amp_match_cable_loss` |
+| Does the final system hold, also if somebody edited the plan? | `amp_match_audit` |
+| Does the DAC overdrive the amplifier? | `gain_staging_analyze`, then `gain_staging_audit` |
+
+`amp_match_evaluate` takes what is in `args` above, without the `operation` around it. The arguments of `amp_match_cable_loss`:
+
+```json
+{"awg": 14, "length": 10, "load_impedance_ohm": 4}
+```
+
+Pass the `evaluation` from `amp_match_evaluate` to `amp_match_audit` as `plan`, not the whole result around it. An overload is a
+result, not an error: `ok` is true and `safe` is false. `safe` is also true for a verdict of `warn`, so read the `warnings`.
+[All arguments](mcp.md#amplifier-matching-and-cable-loss) are in the MCP guide.
+
+There is no command for amplifier matching. Without an agent, the [amplifier matching
+panel](../dashboard.md#amplifier-matching-and-cable-loss) (`#amp-match`) of the dashboard has the same rules and is read-only. The
+command covers what is around it, the DAC and the power for a level, but **neither the impedance nor the cable**:
 
 ```sh
 garage-audio gain-staging analyze --amp-sensitivity 1.0 --speaker-impedance 4
@@ -361,9 +384,9 @@ garage-audio loudness budget --amp-watts 100 --thermal-watts 80 --sensitivity 88
 ```
 
 **The agent should report:** the verdict with its reason, which values came from a data sheet and which were assumed
-(`min_impedance_assumed`), and what would fix it. With only the ops server it must say that the impedance and the cable were **not**
-checked. It should also say that heat in the cable is never checked, and that the amplifier must be off and unplugged before you change
-any wiring. More: [amplifier matching](../amp-matching.md).
+(`min_impedance_assumed`), and what would fix it. If it could only use the commands, it must say that the impedance and the cable were
+**not** checked. It should also say that heat in the cable is never checked, and that the amplifier must be off and unplugged before you
+change any wiring. More: [amplifier matching](../amp-matching.md).
 
 ### Audit the microphone and the sweeps
 
