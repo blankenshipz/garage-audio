@@ -35,7 +35,8 @@ DOMAINS = {
                   'garage climate drift and equipment endurance, shop noise floor and hearing safety, '
                   'speaker coverage and aiming, stereo imaging and early reflections, phase alignment and group delay, '
                   'hardware bill of materials and signal-chain compatibility, DSP configuration linting and '
-                  'comparison, loudness matching for listening tests', (
+                  'comparison, loudness matching for listening tests, maintenance schedule and baseline drift, '
+                  'speaker wire and interconnect cable runs, audio profile comparison and safe migration', (
         'target_curves_list', 'target_curve_save', 'target_curve_delete', 'target_peq_synthesize',
         'crossover_plan_generate', 'crossover_plan_audit', 'room_modes_analyze', 'room_sbir_analyze',
         'room_response_classify', 'room_decay_analyze', 'room_decay_compare', 'room_decay_treatment',
@@ -53,7 +54,9 @@ DOMAINS = {
         'coverage_map', 'coverage_plan_audit', 'imaging_mirror_points', 'imaging_comb_filter',
         'imaging_plan_audit', 'phase_crossover_align', 'phase_group_delay', 'phase_plan_audit',
         'bom_check_compatibility', 'bom_budget_plan', 'bom_audit', 'dsp_lint_check',
-        'dsp_lint_chain_response', 'dsp_lint_diff', 'abx_level_match')),
+        'dsp_lint_chain_response', 'dsp_lint_diff', 'abx_level_match', 'maintenance_drift', 'maintenance_schedule',
+        'maintenance_audit', 'cabling_speaker_run', 'cabling_interconnect_run', 'cabling_audit',
+        'profile_diff_compare', 'profile_diff_migration_plan', 'profile_diff_audit')),
     'history': ('Acoustic measurement history, before/after comparison and room drift', (
         'acoustic_history_list', 'acoustic_history_get', 'acoustic_history_record', 'acoustic_history_compare',
         'acoustic_history_drift')),
