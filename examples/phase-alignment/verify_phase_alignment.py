@@ -150,6 +150,9 @@ SECTIONS_NOTE = ('--crossover-hz and --crossover-topology did not change the gro
 
 
 # ---- option values -------------------------------------------------------------------------------
+MAX_NESTING = 12        # the advisor needs 2 levels
+
+
 def finite(text):
     """A finite number. The advisor checks the range."""
     try:
@@ -184,6 +187,15 @@ def _no_constant(name):
     raise ValueError(f'{name} is not JSON')
 
 
+def _too_deep(value):
+    """True if lists and objects are nested in more than MAX_NESTING levels. No recursion, so any depth is safe."""
+    level = [value]
+    for _ in range(MAX_NESTING):
+        level = [child for item in level for child in (item.values() if isinstance(item, dict) else item)
+                 if isinstance(child, (list, dict))]
+    return bool(level)
+
+
 def json_list(text):
     """A JSON list. The advisor checks what is in it."""
     try:
@@ -193,6 +205,8 @@ def json_list(text):
         raise argparse.ArgumentTypeError(f'must be a JSON list ({reason})') from None
     if not isinstance(value, list):
         raise argparse.ArgumentTypeError('must be a JSON list')
+    if _too_deep(value):        # json.loads takes thousands of levels, but copying them does not work
+        raise argparse.ArgumentTypeError('must be a JSON list (nested too deeply)')
     return value
 
 

@@ -3,6 +3,7 @@
 Run from the root of the repository:
     python3 -B -m unittest discover -s examples/phase-alignment -p 'test_*.py'
 """
+import argparse
 import ast
 import contextlib
 import copy
@@ -672,6 +673,22 @@ class InvalidTests(Case):
 
     def test_none_does_not_start_a_part(self):
         self.refused('--preset', NEAR, '--sections', 'none', says='has no group_delay part')
+
+    def test_deeply_nested_json(self):
+        nested = '[' * 1000 + ']' * 1000
+        for option in ('--sections', '--measured', '--measured-phase-difference'):
+            with self.subTest(option):
+                done = run(option, nested)
+                self.assertEqual((done.returncode, done.stdout), (2, ''))
+                self.assertRegex(done.stderr, r'\Aerror: [^\n]+\n\Z')
+                self.assertIn(f'argument {option}: must be a JSON list (nested too deeply)', done.stderr)
+
+    def test_the_nesting_limit(self):
+        limit = verifier.MAX_NESTING
+        for value in ('[' * limit + '1' + ']' * limit, '[' + '{"a":' * (limit - 1) + '1' + '}' * (limit - 1) + ']'):
+            self.assertIsInstance(verifier.json_list(value), list)
+            with self.assertRaisesRegex(argparse.ArgumentTypeError, 'nested too deeply'):
+                verifier.json_list(f'[{value}]')
 
     def test_processes(self):
         for arguments in (('--preset', 'nope'), ('--sections', '['), ('--json', '--format', 'text'),

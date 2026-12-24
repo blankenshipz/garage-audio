@@ -27,11 +27,13 @@ Derived here, from figures of the two advisors only (marked as derived in the JS
 
 FAIL if
   * the DAC overdrives the amplifier input by more than 6 dB, as in examples/gain-staging;
+  * the limiter ceiling is above -0.1 dBFS: the Garage Audio safety bound is -12.0 to -0.1 dBFS, and 0 dBFS leaves no
+    protection against clipping between the samples;
   * the noise floor advisor fails: background noise of 80 dBA or more (loud tools run), or a dose above 100 %;
   * the audit function of an advisor fails. Overdrive alone does not count here, as it is judged above by its size.
 WARN if
   * the DAC overdrives the input by up to 6 dB, or stays more than 6 dB below it;
-  * the limiter ceiling is above -0.1 dBFS;
+  * the limiter ceiling is below -12.0 dBFS, which Garage Audio does not store;
   * the hiss risk is moderate or audible (20 dB SPL or more at the listener), even if the background masks it;
   * the hiss is more than 3 dB above the background;
   * the system SNR is below 20 dB;
@@ -60,6 +62,7 @@ Exit status: 0 for PASS and WARN, 1 for FAIL, 2 on invalid input, with one line 
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
@@ -75,6 +78,7 @@ TOOL = 'audit_noise_floor'
 WIDTH = 100
 STATUSES = ('PASS', 'WARN', 'FAIL')
 SEVERE_OVERDRIVE_DB = 6.0                   # as in examples/gain-staging
+LIMITER_CEILING_DB = (-12.0, -0.1)          # the hard safety bound of Garage Audio
 HISS_ABOVE_BACKGROUND_DB = 3.0
 SMALL_SNR_DB = 20.0
 DEFAULT_PRESET = 'quiet-studio-monitors-pass'
@@ -175,7 +179,8 @@ GAIN_OPTIONS = {
     '--dac-max-dbu': ('dac_max_dbu', NUMBER, 'the same in dBu'),
     '--dac-dynamic-range-db': ('dac_dynamic_range_db', NUMBER, 'above 0, at most 150; decides about the hiss'),
     '--digital-trim-db': ('digital_trim_db', NUMBER, 'before the limiter, at most 0; does not lower the hiss'),
-    '--limiter-ceiling-db': ('limiter_ceiling_db', NUMBER, 'in dBFS, at most 0'),
+    '--limiter-ceiling-db': ('limiter_ceiling_db', NUMBER,
+                             'in dBFS, at most 0; -12.0 to -0.1 passes, above -0.1 is a FAIL, below -12.0 a WARN'),
     '--analog-pad-db': ('analog_pad_db', NUMBER, 'between the DAC and the amplifier, at most 0; lowers the hiss'),
     '--amp-sensitivity-vrms': ('amp_input_sensitivity_vrms', NUMBER, 'input for the rated output of the amplifier'),
     '--amp-gain-db': ('amp_gain_db', NUMBER, '0 to 100'),
@@ -313,10 +318,18 @@ def judge_gain(analysis, audit):
     else:
         yield 'PASS', 'overdrive', f'The DAC stays {abs(over):.2f} dB below clipping of the amplifier input.'
     ceiling = analysis['inputs']['limiter_ceiling_db']
-    tight = ceiling > gain.NEAR_FULL_SCALE_DB
-    yield ('WARN' if tight else 'PASS', 'limiter_ceiling',
-           f"The limiter ceiling of {ceiling:g} dBFS leaves {'no ' if tight else ''}room for peaks between the "
-           'samples.')
+    low, high = LIMITER_CEILING_DB
+    if ceiling > high:
+        yield ('FAIL', 'limiter_ceiling',
+               f'The limiter ceiling of {ceiling:g} dBFS is too high: the Garage Audio safety bound requires a limiter '
+               f'ceiling between {low:.1f} and {high:.1f} dBFS. 0 dBFS leaves no protection against inter-sample '
+               'clipping.')
+    elif ceiling < low:
+        yield ('WARN', 'limiter_ceiling', f'The limiter ceiling of {ceiling:g} dBFS is below the Garage Audio stored '
+                                          f'range of {low:.1f} to {high:.1f} dBFS.')
+    else:
+        yield ('PASS', 'limiter_ceiling',
+               f'The limiter ceiling of {ceiling:g} dBFS leaves room for peaks between the samples.')
     yield ('WARN' if hiss['hiss_risk'] in ('moderate', gain.HISS_WORST) else 'PASS', 'hiss',
            f"The DAC noise is {hiss['idle_spl_listening_db']:.1f} dB SPL at the listener: {hiss['hiss_risk']}.")
     # Overdrive is judged above, by its size; the audit refuses any.
@@ -520,6 +533,18 @@ def list_presets(as_json):
 
 
 # ---- command line --------------------------------------------------------------------------------
+def emit(text: str) -> None:
+    """Print to stdout. A closed pipe, such as "| head", keeps the exit status and gives no traceback."""
+    try:
+        print(text, flush=True)
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, sys.stdout.fileno())   # what is still buffered goes there when Python exits
+        finally:
+            os.close(devnull)
+
+
 def main(argv=None):
     parser = build_parser()
     overrides = vars(parser.parse_args(argv))
@@ -530,13 +555,13 @@ def main(argv=None):
     if listing:
         if overrides:
             parser.error(f'{next(iter(overrides))}: cannot be combined with --list-presets')
-        print(list_presets(as_json))
+        emit(list_presets(as_json))
         return 0
     try:
         report = build_report(preset or DEFAULT_PRESET, overrides)
     except InputError as error:
         parser.error(str(error))                # exits with 2
-    print(as_json_text(report) if as_json else render_text(report))
+    emit(as_json_text(report) if as_json else render_text(report))
     return report['exit_code']
 
 
