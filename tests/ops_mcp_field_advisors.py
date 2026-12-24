@@ -1,5 +1,6 @@
 """The field and spatial advisor tools of the Ops MCP: blind listening tests, garage climate and shop noise, and
-speaker coverage, stereo imaging and phase (the classes with Spatial in their name).
+speaker coverage, stereo imaging and phase (the classes with Spatial in their name), and hardware lists, DSP configurations
+and level matching (the classes with BomLinter in their name).
 
 The engines have their own tests; here it is the tools: registration, schemas, discovery, results in both modes,
 refusals, audits, and that nothing is ever contacted, stored, played or applied. Synthetic data only.
@@ -19,14 +20,17 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from garage_audio import bom_advisor as bom  # noqa: E402
 from garage_audio import coverage_advisor as ca  # noqa: E402
+from garage_audio import dsp_linter as dl  # noqa: E402
 from garage_audio import environment_advisor as ea  # noqa: E402
 from garage_audio import imaging_advisor as ia  # noqa: E402
 from garage_audio import listening_test_advisor as lt  # noqa: E402
 from garage_audio import noise_floor_advisor as nf  # noqa: E402
 from garage_audio import phase_advisor as pa  # noqa: E402
 from garage_audio.capability_registry import REGISTRY  # noqa: E402
-from garage_audio.ops_mcp import discovery, field_advisor_ops, spatial_advisor_ops, tools, transport  # noqa: E402
+from garage_audio.ops_mcp import (bom_linter_ops, discovery, field_advisor_ops, spatial_advisor_ops, tools,  # noqa: E402
+                                  transport)
 from garage_audio.ops_mcp.errors import OpsError  # noqa: E402
 from garage_audio.ops_mcp.schema import check_schema, validate  # noqa: E402
 
@@ -180,7 +184,7 @@ class ToolCase(unittest.TestCase):
 class Registration(ToolCase):
     def test_order_and_count(self):
         order = list(tools.TOOL_NAMES)
-        self.assertEqual((len(order), len(set(order))), (172, 172))
+        self.assertEqual((len(order), len(set(order))), (179, 179))
         first = order.index('power_plan_audit') + 1
         self.assertEqual(tuple(order[first:first + 9]), NAMES)
 
@@ -694,10 +698,10 @@ class SpatialCase(ToolCase):
 class SpatialRegistration(SpatialCase):
     def test_order_and_count(self):
         order = list(tools.TOOL_NAMES)
-        self.assertEqual((len(order), len(set(order))), (172, 172))
+        self.assertEqual((len(order), len(set(order))), (179, 179))
         first = order.index('noise_plan_audit') + 1
         self.assertEqual(tuple(order[first:first + 9]), SPATIAL_NAMES)
-        self.assertEqual(sum(tool.access == tools.READ for tool in tools.TOOLS), 111)
+        self.assertEqual(sum(tool.access == tools.READ for tool in tools.TOOLS), 118)
 
     def test_read_only_in_every_mode(self):
         for h in self.servers():
@@ -1155,6 +1159,470 @@ class SpatialTransport(SpatialCase):
                 answer = rpc('tools/call', name=name, arguments=args)
                 self.assertFalse(answer['isError'])
                 self.assertIs(self.answered(name, answer['structuredContent'])['safe'], safe)
+            self.silent(h)
+
+
+# ---- hardware lists, DSP configurations and level matching -----------------------------------
+BOM_NAMES = ('bom_check_compatibility', 'bom_budget_plan', 'bom_audit', 'dsp_lint_check', 'dsp_lint_chain_response',
+             'dsp_lint_diff', 'abx_level_match')
+CHAIN, BUDGET, BOM_AUDIT, LINT, RESPONSE, DIFF, MATCH = BOM_NAMES
+BOM_AUDITS = {CHAIN: BOM_AUDIT, BUDGET: BOM_AUDIT, MATCH: ABX_AUDIT}  # nothing audits a DSP report
+BOM_RESULTS = {CHAIN: 'compatibility', BUDGET: 'budget', BOM_AUDIT: 'audit', LINT: 'lint', RESPONSE: 'response',
+               DIFF: 'diff', MATCH: 'level_match', ABX_AUDIT: 'audit'}
+BOM_ENGINE = {CHAIN: (bom, 'validate_signal_chain'), BUDGET: (bom, 'evaluate_bom_budget'), BOM_AUDIT: (bom, 'audit_bom_plan'),
+              LINT: (dl, 'lint_dsp_config'), RESPONSE: (dl, 'analyze_chain_response'), DIFF: (dl, 'diff_dsp_configs'),
+              MATCH: (lt, 'compute_level_match')}
+BOM_FIELDS = {CHAIN: set(bom._CHAIN_FIELDS), BUDGET: set(bom._BUDGET_FIELDS), BOM_AUDIT: {'plan'},
+              **{name: set(inspect.signature(getattr(*BOM_ENGINE[name])).parameters)
+                 for name in (LINT, RESPONSE, DIFF, MATCH)}}
+BOM_NEEDED = {CHAIN: ['topology', 'dac', 'amps', 'speakers'], BUDGET: ['items', 'budget_usd', 'topology'],
+              BOM_AUDIT: ['plan'], LINT: ['config'], RESPONSE: ['config'], DIFF: ['before_config', 'after_config'],
+              MATCH: ['configs']}
+
+
+def hardware(topology, *roles, **extras):
+    """A signal chain without any trouble."""
+    return {'topology': topology,
+            'dac': {'channels': 8, 'output_type': 'balanced', 'max_output_vrms': 2, 'sample_rate_hz': 48000},
+            'amps': [{'name': 'Amplifier', 'channels': len(roles), 'rated_watts_8ohm': 60, 'rated_watts_4ohm': 100,
+                      'min_load_ohm': 4, 'input_sensitivity_vrms': 1, 'input_type': 'balanced'}],
+            'speakers': [{'name': f'{role} {index}', 'role': role, 'nominal_ohm': 8, 'rms_watts': 60,
+                          'sensitivity_db_1w1m': 90} for index, role in enumerate(roles)],
+            'cables': {'speaker_awg': 14},
+            'bringup_accessories': {'measurement_mic': True, 'gfci_circuit': True, **extras}}
+
+
+def shopping(topology='2.0', budget=1000, **more):
+    prices = {'host_dac': 120, 'amplification': 200, 'speakers': 350, 'cables_wiring': 50, 'measurement_calibration': 80}
+    return {'items': [{'category': name, 'name': f'Some {name}', 'qty': 1, 'unit_price_usd': price}
+                      for name, price in prices.items()], 'budget_usd': budget, 'topology': topology, **more}
+
+
+def camilla(*filters, clip=0.0):
+    """One channel through these biquads and a limiter."""
+    named = {f'f{index}': {'type': 'Biquad', 'parameters': item} for index, item in enumerate(filters)}
+    named['limit'] = {'type': 'Limiter', 'parameters': {'clip_limit': clip}}
+    return {'devices': {'samplerate': 48000, 'capture': {'channels': 1}, 'playback': {'channels': 1}},
+            'filters': named, 'pipeline': [{'type': 'Filter', 'channels': [0], 'names': list(named)}]}
+
+
+def peaking(gain):
+    return {'type': 'Peaking', 'freq': 1000, 'q': 1, 'gain': gain}
+
+
+STEREO_CHAIN = hardware('2.0', 'main', 'main')
+BIAMP_ROLES = ('woofer', 'woofer', 'tweeter', 'tweeter')
+BIAMP_CHAIN = hardware('biamp', *BIAMP_ROLES, tweeter_protection_cap_uf=20)
+UNPROTECTED = hardware('biamp', *BIAMP_ROLES)
+NO_GFCI = hardware('2.0', 'main', 'main', gfci_circuit=False)
+OVERLOAD = replaced(STEREO_CHAIN, ('speakers', 0, 'nominal_ohm'), 2)
+FLAT, CUT, BOOST = camilla(), camilla(peaking(-3)), camilla(peaking(6))
+TWEETER = camilla({'type': 'Highpass', 'freq': 2000, 'q': 0.7071})
+UNKNOWN = {**FLAT, 'filters': {**FLAT['filters'], 'limit': {'type': 'Loudness', 'parameters': {}}}}
+FAR = replaced(CONFIGS, (1, 'measured_spl_db'), 110)
+# (tool, arguments, status or verdict, safe)
+BOM_CASES = (
+    (CHAIN, STEREO_CHAIN, 'pass', True), (CHAIN, BIAMP_CHAIN, 'pass', True), (CHAIN, OVERLOAD, 'fail', False),
+    (CHAIN, replaced(STEREO_CHAIN, ('cables', 'speaker_awg'), 24), 'warn', True),
+    (CHAIN, UNPROTECTED, 'warn', False), (CHAIN, NO_GFCI, 'warn', False),
+    (CHAIN, hardware('biamp', *BIAMP_ROLES, tweeter_protection_cap_uf=200), 'warn', False),
+    (CHAIN, without(STEREO_CHAIN, 'bringup_accessories'), 'warn', True),
+    (BUDGET, shopping(), 'pass', True), (BUDGET, shopping(budget=500), 'fail', False),
+    (BUDGET, replaced(shopping(budget=780), ('items', 4, 'required'), False), 'fail', False),
+    (BUDGET, shopping('biamp'), 'warn', False), (BUDGET, shopping('biamp', tweeter_protection_cap=True), 'pass', True),
+    (BUDGET, replaced(shopping(), ('items', 1, 'category'), 'speakers'), 'fail', False),
+    (LINT, {'config': FLAT}, 'pass', True), (LINT, {'config': BOOST}, 'fail', False), (LINT, {'config': {}}, 'fail', False),
+    (LINT, {'config': camilla(clip=3)}, 'fail', False), (LINT, {'config': FLAT, 'tweeter_channels': [0]}, 'fail', False),
+    (LINT, {'config': TWEETER, 'tweeter_channels': [0]}, 'pass', True),
+    (LINT, {'config': TWEETER, 'speaker_mode': 'biamp'}, 'warn', True),
+    (LINT, {'config': {'config': FLAT}}, 'pass', True),
+    (RESPONSE, {'config': CUT}, None, True), (RESPONSE, {'config': BOOST}, None, False),
+    (RESPONSE, {'config': UNKNOWN}, None, False),
+    (DIFF, {'before_config': FLAT, 'after_config': CUT}, 'pass', True),
+    (DIFF, {'before_config': CUT, 'after_config': FLAT}, 'warn', True),
+    (DIFF, {'before_config': FLAT, 'after_config': BOOST}, 'fail', False),
+    (DIFF, {'before_config': BOOST, 'after_config': FLAT}, 'pass', True),
+    (DIFF, {'before_config': {}, 'after_config': FLAT}, 'warn', True),
+    (DIFF, {'before_config': FLAT, 'after_config': {}}, 'fail', False),
+    (MATCH, {'configs': CONFIGS}, 'pass', True), (MATCH, {'configs': FAR}, 'fail', False),
+    (MATCH, {'configs': replaced(CONFIGS, (1, 'measured_spl_db'), 95)}, 'warn', True))
+BOM_VALID = {CHAIN: STEREO_CHAIN, BUDGET: shopping(), LINT: {'config': CUT}, RESPONSE: {'config': CUT},
+             DIFF: {'before_config': FLAT, 'after_config': CUT}, MATCH: {'configs': CONFIGS}}
+
+
+def run_bom(name, args):
+    module, function = BOM_ENGINE[name]
+    function = getattr(module, function)
+    return function(**args) if name in (LINT, RESPONSE, DIFF, MATCH) else function(args)
+
+
+def claim(inner):
+    """What the BOM engine audits."""
+    return {'kind': inner['kind'], 'inputs': inner['inputs'], 'result': inner}
+
+
+BOM_VALID[BOM_AUDIT] = {'plan': run_bom(CHAIN, STEREO_CHAIN)}
+
+
+class BomLinterCase(ToolCase):
+    def answered(self, tool, result):
+        inner = result[BOM_RESULTS[tool]]
+        self.assertEqual(set(result), {'ok', 'safe', BOM_RESULTS[tool], 'applied', 'playback_started', 'live_sound_changed'})
+        self.assertIs(result['ok'], True)
+        self.assertIs(type(result['safe']), bool)
+        for name in ('applied', 'playback_started', 'live_sound_changed'):
+            self.assertIs(result[name], False)
+        for name in ('applied', 'live_sound_changed'):
+            self.assertIs(inner[name], False)
+        if inner.get('violations') or not inner['ok']:
+            self.assertIs(result['safe'], False)
+        self.nothing_applied(result)
+        return result
+
+    def audited(self, tool, plan, safe):
+        result = self.call(tool, plan=plan)
+        self.assertIs(result['safe'], safe, result['audit']['violations'])
+        return result['audit']
+
+
+class BomLinterRegistration(BomLinterCase):
+    def test_order_and_count(self):
+        order = list(tools.TOOL_NAMES)
+        self.assertEqual((len(order), len(set(order))), (179, 179))
+        first = order.index('phase_plan_audit') + 1
+        self.assertEqual(tuple(order[first:first + 7]), BOM_NAMES)
+        self.assertEqual(sum(tool.access == tools.READ for tool in tools.TOOLS), 118)
+
+    def test_read_only_in_every_mode(self):
+        for h in self.servers():
+            listed = {item['name']: item for item in tools.describe(h.config)}
+            for name in BOM_NAMES:
+                self.assertEqual((listed[name]['access'], listed[name]['enabled']), (tools.READ, True))
+                self.assertIs(listed[name]['annotations']['readOnlyHint'], True)
+                self.assertIs(listed[name]['annotations']['destructiveHint'], False)
+                self.assertIs(listed[name]['annotations']['openWorldHint'], False)
+
+    def test_schemas(self):
+        listed = {item['name']: item for item in tools.registry()}
+        for name in BOM_NAMES:
+            with self.subTest(name=name):
+                tool = tools.BY_NAME[name]
+                check_schema(tool.schema)
+                validate(tool.schema, BOM_VALID[name])
+                self.assertEqual((set(tool.schema['properties']), list(tool.schema.get('required', []))),
+                                 (BOM_FIELDS[name], BOM_NEEDED[name]))
+                self.assertIs(tool.schema['additionalProperties'], False)
+                self.assertTrue(tool.description.endswith(tools.PLAN_NOTE))
+                self.assertIsNone(listed[name]['canonical'])
+                self.assertNotIn(name, REGISTRY.names())
+                for field, item in tool.schema['properties'].items():
+                    self.assertTrue(item.get('description'), field)
+                    if item['type'] == 'object':
+                        self.assertEqual(set(item), {'type', 'description'}, field)
+                    elif item['type'] == 'array':
+                        self.assertEqual((set(item), set(item['items'])), ({'type', 'items', 'description'}, {'type'}), field)
+
+    def test_the_descriptions_name_the_inner_fields(self):
+        for tool, field, names in (
+                (CHAIN, 'dac', (*bom._DAC_RULES, *bom.CONNECTIONS)), (CHAIN, 'amps', (*bom._AMP_RULES, *bom.CONNECTIONS)),
+                (CHAIN, 'speakers', (*bom._SPEAKER_RULES, *bom.ROLES)), (CHAIN, 'cables', bom._CABLE_FIELDS),
+                (CHAIN, 'bringup_accessories', bom._ACCESSORY_FIELDS),
+                (BUDGET, 'items', (*bom._ITEM_FIELDS, *bom.CATEGORIES)), (BOM_AUDIT, 'plan', (*bom._PLAN_FIELDS, *bom.KINDS)),
+                (LINT, 'config', ('devices', 'filters', 'mixers', 'pipeline')),
+                (MATCH, 'configs', ('id', 'label', *lt.METRICS))):
+            text = tools.BY_NAME[tool].schema['properties'][field]['description']
+            for name in names:
+                with self.subTest(tool=tool, field=field, name=name):
+                    self.assertRegex(text, rf'\b{name}\b')
+
+    def test_the_choices_and_defaults_are_those_of_the_engines(self):
+        for tool, field, choices in ((CHAIN, 'topology', bom.TOPOLOGIES), (BUDGET, 'topology', bom.TOPOLOGIES),
+                                     (LINT, 'speaker_mode', dl.SPEAKER_MODES), (DIFF, 'speaker_mode', dl.SPEAKER_MODES)):
+            self.assertEqual(tools.BY_NAME[tool].schema['properties'][field]['enum'], list(choices))
+            for choice in choices:
+                self.assertEqual(self.call(tool, **{**BOM_VALID[tool], field: choice})[BOM_RESULTS[tool]]['inputs'][field],
+                                 choice)
+        for name in (LINT, RESPONSE, DIFF, MATCH):
+            for field, parameter in inspect.signature(getattr(*BOM_ENGINE[name])).parameters.items():
+                if type(parameter.default) in (int, float):
+                    self.assertRegex(tools.BY_NAME[name].schema['properties'][field]['description'],
+                                     rf'Default {parameter.default:g}\b')
+
+    def test_discovery(self):
+        for h in self.servers():
+            acoustics = tools.call(h.ctx, 'system_capabilities', {'domain': 'acoustics'})['domains']['acoustics']
+            for topic in ('hardware bill of materials and signal-chain compatibility',
+                          'DSP configuration linting and comparison', 'loudness matching for listening tests'):
+                self.assertIn(topic, acoustics['title'])
+            listed = {tool['name']: tool for tool in acoustics['tools']}
+            for name in BOM_NAMES:
+                self.assertEqual([domain for domain, (_, names) in discovery.DOMAINS.items() if name in names], ['acoustics'])
+                self.assertEqual((listed[name]['access'], listed[name]['available_in_current_mode'], listed[name]['enabled']),
+                                 ('read', True, True))
+
+    def test_the_module_opens_nothing(self):
+        nodes = list(ast.walk(ast.parse(Path(bom_linter_ops.__file__).read_text(encoding='utf-8'))))
+        plain = {alias.name for node in nodes if isinstance(node, ast.Import) for alias in node.names}
+        relative = {(node.level, node.module or alias.name) for node in nodes if isinstance(node, ast.ImportFrom)
+                    for alias in node.names}
+        self.assertEqual(plain, {'contextlib'})
+        self.assertEqual(relative, {(2, 'bom_advisor'), (2, 'dsp_linter'), (1, 'acoustics_ops'), (1, 'errors'),
+                                    (1, 'field_advisor_ops'), (1, 'loudness_ops')})
+        self.assertFalse({node.id for node in nodes if isinstance(node, ast.Name)} & {'open', 'exec', 'eval', '__import__'})
+
+    def test_the_calls_open_nothing(self):
+        refused = AssertionError('the tool opened something')
+        with mock.patch('builtins.open', side_effect=refused), mock.patch('os.open', side_effect=refused), \
+                mock.patch('socket.socket', side_effect=refused), mock.patch('subprocess.Popen', side_effect=refused):
+            for name in BOM_NAMES:
+                self.assertIs(tools.BY_NAME[name].handler(None, copy.deepcopy(BOM_VALID[name]))['safe'], True, name)
+
+
+class BomLinterResults(BomLinterCase):
+    def test_the_same_in_every_mode(self):
+        answers = []
+        for h in self.servers():
+            answers.append([self.call(name, h, **BOM_VALID[name]) for name in BOM_NAMES]
+                           + [self.call(name, h, **args) for name, args, *_ in BOM_CASES])
+            self.assertTrue(all(answer['safe'] for answer in answers[-1][:7]))
+        self.assertEqual(len(answers), 4)
+        for other in answers[1:]:
+            self.assertEqual(other, answers[0])
+
+    def test_verdicts_and_results_of_the_engines(self):
+        for number, (name, args, verdict, safe) in enumerate(BOM_CASES):
+            with self.subTest(number=number, name=name, verdict=verdict, safe=safe):
+                answer = self.call(name, **args)
+                result = answer[BOM_RESULTS[name]]
+                self.assertEqual((result.get('status' if 'status' in result else 'verdict'), answer['safe']), (verdict, safe))
+                self.assertEqual(result, run_bom(name, args))
+
+    def test_every_option_reaches_the_engine(self):
+        options = {'sample_rate_hz': 44100, 'speaker_mode': 'biamp', 'tweeter_channels': [1, 'High'],
+                   'tweeter_hpf_floor_hz': 1500, 'ported_sub_channels': [0], 'port_tuning_hz': 30, 'max_gain_db': -1}
+        for name, args in (
+                (CHAIN, {**BIAMP_CHAIN, 'distance_m': 5, 'f_protect_hz': 1500,
+                         'cables': {'interconnect_length_m': 2, 'interconnect_type': 'unbalanced', 'speaker_run_m': 9,
+                                    'speaker_awg': 12}}),
+                (BUDGET, shopping('biamp', measurement_mic=True, tweeter_protection_cap=True)),
+                (LINT, {'config': TWEETER, **options}), (DIFF, {**BOM_VALID[DIFF], **options}),
+                (MATCH, {'configs': CONFIGS, 'tolerance_db': 0.5, 'max_cut_db': 1})):
+            result = self.call(name, **args)[BOM_RESULTS[name]]
+            self.assertEqual(set(args), BOM_FIELDS[name])
+            self.assertEqual(result, run_bom(name, args))
+            for field, value in args.items():
+                if not field.endswith('config'):
+                    self.assertIn(field, result['inputs'])
+                    if type(value) in (int, float, str, bool):
+                        self.assertEqual(result['inputs'][field], value)
+        bare = without(CUT, 'devices')
+        response = self.call(RESPONSE, config=bare, sample_rate_hz=96000, frequencies_hz=[100, 1000])['response']
+        self.assertEqual((response['sample_rate_hz'], response['frequencies_hz']), (96000, [100, 1000]))
+        self.assertAlmostEqual(response['channels'][0]['magnitude_db'][1], -3, places=3)
+
+    def test_hardware(self):
+        self.assertIn('minimum load', ' '.join(self.call(CHAIN, **OVERLOAD)['compatibility']['violations']))
+        for args in (UNPROTECTED, NO_GFCI):  # the parts fit, but this is no plan to switch on
+            answer = self.call(CHAIN, **args)
+            self.assertEqual((answer['compatibility']['compatible'], answer['safe']), (True, False))
+        self.assertEqual(self.call(BUDGET, **shopping(budget=500))['budget']['verdict'], 'over_budget')
+
+    def test_dsp(self):
+        self.assertEqual({check['name']: check['status'] for check in self.call(LINT, config=FLAT)['lint']['checks']}
+                         ['tweeter_highpass'], 'skipped')
+        self.assertIs(self.call(LINT, config=BOOST, max_gain_db=6)['safe'], True)
+        self.assertAlmostEqual(self.call(RESPONSE, config=BOOST)['response']['channels'][0]['peak_gain_db'], 6, places=2)
+        louder = self.call(DIFF, before_config=CUT, after_config=FLAT)
+        self.assertEqual((louder['safe'], louder['diff']['safer_or_equal']), (True, False))
+
+    def test_level_match(self):
+        rows = self.call(MATCH, configs=CONFIGS)['level_match']['configs']
+        self.assertEqual([row['trim_db'] for row in rows], [0, -2])
+        planned = run_engine(PLAN, VALID[PLAN])['level_match']
+        self.assertEqual(self.call(MATCH, configs=CONFIGS)['level_match'], planned)
+
+
+class BomLinterRefusals(BomLinterCase):
+    def test_wrong_types_and_ranges(self):
+        numbers = {CHAIN: ('distance_m', 'f_protect_hz'), BUDGET: ('budget_usd',), RESPONSE: ('sample_rate_hz',),
+                   MATCH: ('tolerance_db', 'max_cut_db'),
+                   **dict.fromkeys((LINT, DIFF), ('sample_rate_hz', 'tweeter_hpf_floor_hz', 'port_tuning_hz', 'max_gain_db'))}
+        cases = [(tool, name, NOT_NUMBERS) for tool, names in numbers.items() for name in names]
+        cases += [(tool, name, NOT_OBJECTS) for tool in BOM_NAMES
+                  for name, item in tools.BY_NAME[tool].schema['properties'].items() if item['type'] == 'object']
+        cases += [(tool, name, (None, {}, 'a', 5, True, NAN, [], [None], [{}])) for tool in BOM_NAMES
+                  for name, item in tools.BY_NAME[tool].schema['properties'].items() if item['type'] == 'array']
+        cases += [(CHAIN, 'topology', NOT_CHOICES), (BUDGET, 'topology', NOT_CHOICES), (LINT, 'speaker_mode', NOT_CHOICES),
+                  (BUDGET, 'measurement_mic', (None, 0, 'yes')), (BUDGET, 'tweeter_protection_cap', (None, 1, 'no')),
+                  (CHAIN, 'speakers', (STEREO_CHAIN['speakers'] * 17,)), (CHAIN, 'amps', (STEREO_CHAIN['amps'] * 17,)),
+                  (BUDGET, 'items', (shopping()['items'] * 21,)), (BUDGET, 'budget_usd', (0, -5)),
+                  (LINT, 'max_gain_db', (12.1,)), (LINT, 'tweeter_hpf_floor_hz', (799,)), (LINT, 'sample_rate_hz', (48000.5, 1)),
+                  (LINT, 'tweeter_channels', ([64], [-1], [True], ['a\n'], [0] * 65)),
+                  (RESPONSE, 'frequencies_hz', ([0], [NAN], [24001], ['a'], [100] * 513)),
+                  (MATCH, 'configs', (CONFIGS[:1], CONFIGS * 4)), (MATCH, 'max_cut_db', (0, 61)),
+                  (MATCH, 'tolerance_db', (-0.1, 3.1))]
+        for tool, name, values in cases:
+            for value in values:
+                with self.subTest(tool=tool, name=name, value=str(value)[:20] if type(value) is not int else 'int'):
+                    self.assertIn(name, self.denied(tool, **{**BOM_VALID[tool], name: value}).message)
+
+    def test_missing_and_unknown_fields(self):
+        for name in BOM_NAMES:
+            for field in BOM_NEEDED[name]:
+                self.assertIn(field, self.denied(name, **without(BOM_VALID[name], field)).message)
+            for field in ('apply', 'applied', 'path', 'playback', 'gain_db'):
+                self.assertIn(field, self.denied(name, **BOM_VALID[name], **{field: True}).message)
+
+    def test_inner_fields_and_reasons(self):
+        for tool, args, text, reason in (
+                (CHAIN, replaced(STEREO_CHAIN, ('dac', 'foo'), 1), 'dac.foo', 'unknown_field'),
+                (CHAIN, replaced(STEREO_CHAIN, ('dac',), {}), 'dac.channels', 'missing_field'),
+                (CHAIN, replaced(STEREO_CHAIN, ('speakers', 0, 'role'), 'horn'), 'speakers[0].role', None),
+                (CHAIN, replaced(STEREO_CHAIN, ('amps', 0, 'min_load_ohm'), NAN), 'amps[0].min_load_ohm', None),
+                (BUDGET, replaced(shopping(), ('items', 0, 'unit_price_usd'), -1), 'items[0].unit_price_usd', None),
+                (BUDGET, replaced(shopping(), ('items', 0, 'link'), 'x'), 'items[0].link', 'unknown_field'),
+                (LINT, {'config': FLAT, 'tweeter_channels': [0], 'ported_sub_channels': [0]}, 'ported_sub_channels', None),
+                (RESPONSE, {'config': {}}, 'channels', 'invalid_config'),
+                (RESPONSE, {'config': camilla({'type': 'Peaking', 'freq': 1000, 'q': -1, 'gain': 0})}, 'q', 'invalid_config'),
+                (MATCH, {'configs': replaced(CONFIGS, (0, 'gain_db'), 3)}, 'configs[0]', None),
+                (MATCH, {'configs': replaced(CONFIGS, (1, 'id'), 'a')}, 'unique', None)):
+            with self.subTest(tool=tool, text=text):
+                error = self.denied(tool, **args)
+                self.assertIn(text, error.message)
+                self.assertEqual(error.details, {'reason': reason} if reason else {})
+
+    def test_a_wrong_engine_result_is_not_returned(self):
+        for name in BOM_NAMES:
+            good = run_bom(name, BOM_VALID[name]) if name != BOM_AUDIT else bom.audit_bom_plan(claim(BOM_VALID[name]['plan']))
+            self.assertIs(good['ok'], True)
+            for broken, bad in (('applied', {**good, 'applied': True}), ('applied', without(good, 'applied')),
+                                ('live_sound_changed', {**good, 'live_sound_changed': None}),
+                                ('live_sound_changed', without(good, 'live_sound_changed')),
+                                ('applied', {**good, 'extra': [{'applied': True}]}),
+                                ('trim_db', {**good, 'extra': [{'trim_db': 0.1}]})):
+                with self.subTest(name=name, broken=broken), mock.patch.object(*BOM_ENGINE[name], return_value=bad):
+                    error = self.denied(name, 'unsafe_parameter', **BOM_VALID[name])
+                    self.assertEqual(error.details['broken_limits'], [broken])
+
+
+class BomLinterAudits(BomLinterCase):
+    CASES = [case for case in BOM_CASES if case[0] in BOM_AUDITS]
+
+    def results(self):
+        """(tool, its audit, whole answer, engine result) of a safe case of every tool that can be audited."""
+        for name, audit in BOM_AUDITS.items():
+            whole = self.call(name, **BOM_VALID[name])
+            yield name, audit, whole, whole[BOM_RESULTS[name]]
+
+    def test_genuine_results(self):
+        """An honest result is genuine, and as safe as the tool said."""
+        for name, args, verdict, safe in self.CASES:
+            whole = json.loads(json.dumps(self.call(name, **args)))
+            inner = whole[BOM_RESULTS[name]]
+            with self.subTest(name=name, verdict=verdict, safe=safe):
+                reports = [self.audited(BOM_AUDITS[name], plan, safe) for plan in (whole, inner)]
+                self.assertEqual(reports[0], reports[1])
+                if name == MATCH:
+                    self.assertEqual(reports[0], lt.audit_listening_test(inner))
+                else:
+                    self.assertEqual(reports[0], bom.audit_bom_plan(claim(inner)))
+                    self.assertEqual((reports[0]['ok'], reports[0]['recomputed_status']), (True, verdict))
+                    # The form of the engine, with the arguments as they were given.
+                    self.audited(BOM_AUDIT, {'kind': inner['kind'], 'inputs': args, 'result': inner}, safe)
+
+    def test_marked_as_applied(self):
+        for name, audit, whole, inner in self.results():
+            for flag in ('applied', 'live_sound_changed'):
+                for value in (True, None, 0, 'false'):
+                    with self.subTest(name=name, flag=flag, value=value):
+                        self.audited(audit, replaced(whole, (flag,), value), False)
+                        self.audited(audit, replaced(whole, (BOM_RESULTS[name], flag), value), False)
+                        report = self.audited(audit, {**inner, flag: value}, False)
+                        self.assertEqual({check['name']: check['status'] for check in report['checks']}['read_only'], 'fail')
+
+    def test_nothing_may_be_left_out_or_added(self):
+        for name, audit, whole, inner in self.results():
+            for changed in ({**whole, 'safe': False}, {**whole, 'ok': 1}, {**whole, 'playback_started': True},
+                            {**whole, 'gain_db': 3}, {**inner, 'note': 'x'}, {**inner, 'result': {}}):
+                self.audited(audit, changed, False)
+            for field in inner:
+                with self.subTest(name=name, field=field):
+                    self.audited(audit, without(inner, field), False)
+
+    def test_changed_values(self):
+        for name, path, value in (
+                (CHAIN, ('spl', 'system_max_spl_db'), 120.0), (CHAIN, ('speakers', 0, 'load_ok'), False),
+                (CHAIN, ('inputs', 'speakers', 0, 'nominal_ohm'), 2), (CHAIN, ('inputs', 'dac', 'channels'), 1),
+                (CHAIN, ('inputs', 'bringup_accessories', 'gfci_circuit'), False), (CHAIN, ('kind',), 'bom_budget'),
+                (BUDGET, ('total_cost_usd',), 1.0), (BUDGET, ('inputs', 'budget_usd'), 100),
+                (BUDGET, ('inputs', 'items', 0, 'unit_price_usd'), NAN), (BUDGET, ('verdict',), 'over_budget'),
+                (MATCH, ('configs', 1, 'trim_db'), 2.0), (MATCH, ('spread_db',), 0.0),
+                (MATCH, ('inputs', 'configs', 1, 'measured_spl_db'), 110)):
+            with self.subTest(name=name, path=path):
+                whole = self.call(name, **BOM_VALID[name])
+                self.audited(BOM_AUDITS[name], replaced(whole, (BOM_RESULTS[name], *path), value), False)
+                report = self.audited(BOM_AUDITS[name], replaced(whole[BOM_RESULTS[name]], path, value), False)
+                self.assertTrue(report['violations'])
+
+    def test_a_hidden_risk(self):
+        """A bad result that is made to look good."""
+        for name, args in ((CHAIN, OVERLOAD), (CHAIN, UNPROTECTED), (CHAIN, NO_GFCI), (BUDGET, shopping(budget=500)),
+                           (BUDGET, shopping('biamp')), (MATCH, {'configs': FAR})):
+            whole = self.call(name, **args)
+            inner = {**whole[BOM_RESULTS[name]], 'ok': True, 'status': 'pass', 'violations': [], 'warnings': []}
+            if 'checks' in inner:
+                inner['checks'] = [{**check, 'status': 'pass'} for check in inner['checks']]
+            with self.subTest(name=name):
+                self.assertIs(self.audited(BOM_AUDITS[name], inner, False)['ok'], False)
+                self.audited(BOM_AUDITS[name], {**whole, 'safe': True, BOM_RESULTS[name]: inner}, False)
+                self.audited(BOM_AUDITS[name], {**whole, 'safe': True}, False)
+
+    def test_garbage_and_foreign_results(self):
+        nested = 0
+        for _ in range(60):
+            nested = {'a': nested}
+        foreign = [self.call(name, **BOM_VALID[name]) for name in (LINT, RESPONSE, DIFF, MATCH)]
+        for plan in ({}, {'foo': 1}, {'kind': []}, {'kind': 'signal_chain'}, {'result': {}}, {'applied': NAN}, nested,
+                     {'compatibility': {}}, {'compatibility': None, 'budget': []}, self.call(BOM_AUDIT, plan={}),
+                     *foreign, *(whole[BOM_RESULTS[name]] for name, whole in zip((LINT, RESPONSE, DIFF, MATCH), foreign))):
+            with self.subTest(plan=str(plan)[:40]):
+                self.assertTrue(self.audited(BOM_AUDIT, plan, False)['violations'])
+        for plan in ({'level_match': {}}, {'level_match': None}, self.call(CHAIN, **STEREO_CHAIN)):
+            self.audited(ABX_AUDIT, plan, False)
+
+    def test_an_engine_that_raises_is_a_failed_audit(self):
+        for error in (RuntimeError('private text'), RecursionError()):
+            with mock.patch.object(*BOM_ENGINE[BOM_AUDIT], side_effect=error):
+                result = self.call(BOM_AUDIT, **BOM_VALID[BOM_AUDIT])
+            self.assertEqual((result['safe'], result['audit']['status']), (False, 'fail'))
+            self.assertNotIn('private text', json.dumps(result))
+            usual = bom.audit_bom_plan({})
+            self.assertEqual(set(result['audit']), set(usual))
+            self.assertEqual([set(check) for check in result['audit']['checks']], [set(check) for check in usual['checks']])
+        for broken in (None, {}, []):
+            with mock.patch.object(*BOM_ENGINE[BOM_AUDIT], return_value=broken):
+                self.assertIs(self.call(BOM_AUDIT, **BOM_VALID[BOM_AUDIT])['safe'], False)
+
+
+@unittest.skipUnless(HAVE_SDK, 'MCP SDK not installed in this interpreter (pip install -r requirements.txt)')
+class BomLinterTransport(BomLinterCase):
+    session = Transport.session
+
+    def test_round_trip_in_both_modes(self):
+        for worker in (None, fakes.FakeWorker()):
+            h = fakes.Harness(self, fakes.READ_ONLY, worker=worker)
+            rpc = self.session(h)
+            listed = {tool['name']: tool for tool in rpc('tools/list')['tools']}
+            for name in BOM_NAMES:
+                with self.subTest(name=name, worker=worker is not None):
+                    self.assertIs(listed[name]['annotations']['readOnlyHint'], True)
+                    self.assertEqual(listed[name]['inputSchema'], tools.BY_NAME[name].schema)
+                    answer = rpc('tools/call', name=name, arguments=BOM_VALID[name])
+                    self.assertFalse(answer['isError'])
+                    self.assertIs(self.answered(name, answer['structuredContent'])['safe'], True)
+                    if name in BOM_AUDITS:
+                        audit = rpc('tools/call', name=BOM_AUDITS[name], arguments={'plan': answer['structuredContent']})
+                        self.assertIs(audit['structuredContent']['safe'], True)
             self.silent(h)
 
 
