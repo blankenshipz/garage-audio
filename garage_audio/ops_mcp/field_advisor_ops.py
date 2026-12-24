@@ -19,6 +19,7 @@ ERRORS = (listening_test_advisor.ListeningTestAdvisorError, environment_advisor.
           noise_floor_advisor.NoiseFloorAdvisorError)
 PLAN_OPTIONS = ('test_type', 'trials', 'alpha', 'target_power', 'expected_accuracy', 'seed', 'listening_spl_dba',
                 'clip_seconds', 'rest_seconds', 'configs')
+MATCH_OPTIONS = ('tolerance_db', 'max_cut_db')
 SCORE_OPTIONS = ('test_type', 'trials', 'correct', 'prefer_a', 'prefer_b', 'alpha')
 CLIMATES = ('winter', 'summer', 'baseline', 'current')
 EXPLANATIONS = {
@@ -133,8 +134,15 @@ def abx_score(ctx, args):
     return _checked('evaluation', result)
 
 
+def abx_level_match(ctx, args):
+    """Levels that are too far apart are a result here: ``safe`` is false, and ``level_match.violations`` says why."""
+    with _engine():
+        result = listening_test_advisor.compute_level_match(args['configs'], **_given(args, MATCH_OPTIONS))
+    return _checked('level_match', result)
+
+
 def abx_audit(ctx, args):
-    return _audit(args['plan'], ('plan', 'evaluation'), listening_test_advisor, 'audit_listening_test',
+    return _audit(args['plan'], ('plan', 'evaluation', 'level_match'), listening_test_advisor, 'audit_listening_test',
                   listening_test_advisor.CHECKS)
 
 
