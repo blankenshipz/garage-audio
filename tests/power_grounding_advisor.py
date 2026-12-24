@@ -1306,7 +1306,7 @@ RULES = {   # operation: (required, optional), each with its schema
             'symptom': choice(*SYMPTOMS), 'observed_hz': bounded(20, 20000), 'mains_hz': choice(50, 60, kind='integer'),
             'ac_circuits': bounded(1, 16, 'integer'), 'usb_connection': choice('usb_direct', 'usb_isolated', 'none'),
             'cable_tv_or_antenna_connected': FLAG, 'parallel_power_cable_run_m': bounded(0, 200),
-            'proposed_fixes': {'type': 'array', 'items': {'type': ['string', 'object']}}}),
+            'proposed_fixes': {'type': 'array', 'items': {'anyOf': [{'type': 'string'}, {'type': 'object'}]}}}),
     'power.audit_plan': ({'plan': OBJECT}, {})}
 
 

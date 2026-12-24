@@ -1037,7 +1037,7 @@ OBJECT, OBJECTS, FLAG = {'type': 'object'}, {'type': 'array', 'items': {'type': 
 LEVEL = bounded(0, 140)
 RULES = {   # operation: (required, optional), each with its schema
     'noise_floor.evaluate': ({}, {
-        'preset': choice(*PRESETS), 'octave_bands_db': {'type': ['object', 'array'], 'items': LEVEL}, 'ambient_dba': LEVEL,
+        'preset': choice(*PRESETS), 'octave_bands_db': {'anyOf': [{'type': 'object'}, {'type': 'array', 'items': LEVEL}]}, 'ambient_dba': LEVEL,
         'ambient_dbc': LEVEL, 'target_listening_dba': bounded(30, 110), 'session_minutes': bounded(0.001, 240),
         'safe_ceiling_dba': bounded(30, 85)}),
     'noise_floor.session_exposure': ({'segments': OBJECTS}, {'target_spl_dba': bounded(30, 110),
@@ -1049,6 +1049,8 @@ def not_valid(rule):
     """Values that a schema like ``rule`` refuses."""
     if 'enum' in rule:
         return None, True, {}, [], '', 'x', 0, 1.5
+    if 'anyOf' in rule:  # an object or a list: neither is refused for its shape alone
+        return None, 'x', 1, True
     if 'minimum' in rule:
         return (None, 'x', True, {}, [], NAN, INF, -INF, 10 ** 400, rule['minimum'] - 1, rule['maximum'] + 1,
                 *((1.5,) if rule['type'] == 'integer' else ()))

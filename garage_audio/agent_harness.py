@@ -637,13 +637,14 @@ _GROUP_TYPES = {
         'ac_circuits': _bounded('integer', power_grounding_advisor.AC_CIRCUITS),
         'usb_connection': {'type': 'string', 'enum': list(power_grounding_advisor.USB_CONNECTIONS)},
         'parallel_power_cable_run_m': _bounded('number', power_grounding_advisor.PARALLEL_RUN_M),
-        'proposed_fixes': {'type': 'array', 'items': {'type': ['string', 'object']}},
+        'proposed_fixes': {'type': 'array', 'items': {'anyOf': [{'type': 'string'}, {'type': 'object'}]}},
         'plan': {'type': 'object'},  # power_grounding_advisor.audit_power_plan reports what is wrong with it
     },
     'noise_floor': {
         'preset': {'type': 'string', 'enum': list(noise_floor_advisor.NOISE_PRESETS)},
         # By band, or a list from 63 Hz to 8 kHz. noise_floor_advisor checks that all eight are there.
-        'octave_bands_db': {'type': ['object', 'array'], 'items': _bounded('number', noise_floor_advisor.LEVEL_DB)},
+        'octave_bands_db': {'anyOf': [{'type': 'object'},  # by band, or a list from 63 Hz to 8 kHz
+                                       {'type': 'array', 'items': _bounded('number', noise_floor_advisor.LEVEL_DB)}]},
         **dict.fromkeys(('ambient_dba', 'ambient_dbc'), _bounded('number', noise_floor_advisor.LEVEL_DB)),
         **dict.fromkeys(('target_listening_dba', 'target_spl_dba'), _bounded('number', noise_floor_advisor.TARGET_DBA)),
         'session_minutes': _bounded('number', (noise_floor_advisor.MIN_MINUTES, noise_floor_advisor.MAX_SESSION_MINUTES)),
