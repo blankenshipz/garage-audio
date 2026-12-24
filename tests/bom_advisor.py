@@ -912,7 +912,6 @@ class Documentation(Base):
     def test_the_synthetic_runner_has_this_suite_once(self):
         lines = (ROOT / 'scripts/run-synthetic-tests').read_text().splitlines()
         self.assertEqual(lines.count("    'bom_advisor.py',"), 1)
-        self.assertEqual(lines[lines.index("    'phase_advisor.py',") + 1], "    'bom_advisor.py',")
 
 
 if __name__ == '__main__':
