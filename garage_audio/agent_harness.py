@@ -18,8 +18,8 @@ import uuid
 from pathlib import Path
 
 from . import acoustic_history, agent_guard, agent_runtime, audit_report, crossover_advisor, fleet_profiles
-from . import listening_scenes, loudness_planner, multisub_optimizer, playback_schedules, private_records
-from . import profile_bundles, room_acoustics, room_decay, source_routing, target_curves, zone_sync
+from . import gain_staging, listening_scenes, loudness_planner, measurement_qa, multisub_optimizer, playback_schedules
+from . import private_records, profile_bundles, room_acoustics, room_decay, source_routing, target_curves, zone_sync
 from .agent_runtime import MAX_TIMEOUT, MAX_TURNS, PROVIDERS, AgentFailure, Cancelled
 from .capability_registry import CapabilityError
 from .ops_mcp.bundles import SAFETY_CODES
@@ -118,6 +118,16 @@ SCHEMAS = {
     'sync.plan': (['zones'], ['mode', 'adjacent_pairs', 'sample_rate_hz']),
     'sync.calibrate': (['reference_zone', 'measurements'], ['unit', 'sample_rate_hz']),
     'sync.audit': (['plan'], []),
+    'gain_staging.analyze': ([], ['dac_preset', 'dac_max_vrms', 'dac_max_dbu', 'dac_dynamic_range_db',
+                                  'digital_trim_db', 'limiter_ceiling_db', 'analog_pad_db',
+                                  'amp_input_sensitivity_vrms', 'amp_gain_db', 'speaker_sensitivity_db_1w1m',
+                                  'speaker_impedance_ohm', 'distance_m']),
+    'gain_staging.matrix': ([], ['topology', 'dac_channels', 'channel_map', 'channel_trims_db', 'index_base',
+                                 'multi_zone_count', 'tweeter_hpf_hz']),
+    'gain_staging.audit': (['plan'], []),
+    'mic_check.calibration': ([], ['calibration_text', 'points', 'expected_orientation']),
+    'mic_check.sweep': (['sweep'], []),
+    'mic_check.session': (['sweeps'], ['calibration_text', 'calibration_report']),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
@@ -301,6 +311,8 @@ _METRES_3 = _list(_bounded('number', (0, max(high for _, high in multisub_optimi
 _PORT_TUNING = _bounded('number', multisub_optimizer.PORT_TUNING_HZ)
 _SYNC_NAME, _SYNC_RATE = _string(zone_sync.MAX_NAME), _bounded('number', zone_sync.SAMPLE_RATE_HZ)
 MAX_DOORWAYS = 64
+# Far more than a calibration file needs. The time to read a line grows with the square of its length.
+MAX_CALIBRATION_CHARS, MAX_CALIBRATION_LINE = 256 * 1024, 256
 
 AUDIT_DIRECTORY, MAX_AUDIT_FILES = 'audit-reports', 128
 # Arguments of one group of operations. Here a name may mean something else than in _TYPES.
@@ -442,6 +454,37 @@ _GROUP_TYPES = {
             _list({'type': 'object'}, (zone_sync.MIN_ZONES - 1, zone_sync.MAX_ZONES - 1))]},
         'unit': {'type': 'string', 'enum': list(zone_sync.UNITS)},
         'plan': {'type': 'object'},  # zone_sync.audit_zone_sync_plan reports what is wrong with it
+    },
+    'gain_staging': {
+        'dac_preset': {'type': 'string', 'enum': list(gain_staging.DAC_PRESETS)},
+        **dict.fromkeys(('dac_max_vrms', 'amp_input_sensitivity_vrms'), _bounded('number', gain_staging.VOLTAGE_VRMS)),
+        'dac_max_dbu': _bounded('number', gain_staging.LEVEL_DBU),
+        'dac_dynamic_range_db': _up_to(gain_staging.MAX_DYNAMIC_RANGE_DB),
+        **dict.fromkeys(('digital_trim_db', 'limiter_ceiling_db', 'analog_pad_db'),
+                        _bounded('number', gain_staging.CUT_DB)),
+        'amp_gain_db': _bounded('number', gain_staging.AMP_GAIN_DB),
+        'speaker_sensitivity_db_1w1m': _up_to(gain_staging.MAX_SENSITIVITY_DB),
+        'speaker_impedance_ohm': _up_to(gain_staging.MAX_IMPEDANCE_OHM),
+        'distance_m': _up_to(gain_staging.MAX_DISTANCE_M),
+        'topology': {'type': 'string', 'enum': list(gain_staging.TOPOLOGIES)},
+        'dac_channels': _bounded('integer', gain_staging.DAC_CHANNELS),
+        # By role; gain_staging checks the roles, the channels and the trims.
+        'channel_map': {'type': 'object'}, 'channel_trims_db': {'type': 'object'},
+        'index_base': {'type': 'integer', 'enum': [0, 1]},
+        'multi_zone_count': _bounded('integer', (gain_staging.MIN_ZONES, gain_staging.DAC_CHANNELS[1] // 2)),
+        'tweeter_hpf_hz': _bounded('number', gain_staging.TWEETER_HPF_HZ),
+        'plan': {'type': 'object'},  # gain_staging.audit_gain_staging_plan reports what is wrong with it
+    },
+    'mic_check': {
+        # The contents of a file, never its path. Store._calibration_text checks the size.
+        'calibration_text': {'type': 'string'},
+        # Rows are objects or lists of numbers; measurement_qa checks every row.
+        'points': {'type': 'array',
+                   'items': {'anyOf': [{'type': 'object'}, {'type': 'array', 'items': {'type': 'number'}}]}},
+        'expected_orientation': {'type': 'string', 'enum': list(measurement_qa.ORIENTATIONS)},
+        # Plain objects here too: measurement_qa checks every field that it uses.
+        'sweep': {'type': 'object'}, 'sweeps': _list({'type': 'object'}, measurement_qa.SWEEP_COUNT),
+        'calibration_report': {'type': 'object'},
     },
 }
 
@@ -588,6 +631,19 @@ def _loudness_cuts(contour):
 
 def _budget_levels(budget):
     return [budget[name] for name in ('limiter_threshold_dbfs', 'safe_volume_trim_dbfs', 'required_attenuation_db')]
+
+
+def _staging_cuts(analysis):
+    given, advice = analysis['inputs'], analysis['recommendations']
+    return [*(given[name] for name in ('digital_trim_db', 'limiter_ceiling_db', 'analog_pad_db')),
+            advice['recommended_digital_trim_db'], advice['recommended_limiter_ceiling_db']]
+
+
+def _matrix_cuts(matrix):
+    outputs = [*matrix['channels'], *(output for mixer in matrix['camilladsp_preview']['mixers'].values()
+                                      for output in mixer['mapping'])]
+    return [*(channel['trim_db'] for channel in matrix['channels']),
+            *(source['gain'] for output in outputs for source in output['sources'])]
 
 
 def _audit_crossover(plan):
@@ -1287,6 +1343,56 @@ class Store:
         return _verified(plan, plan['safety']['passed'], [plan['max_gain_db']],
                          [zone['compensation_delay_ms'] for zone in plan['zones']], zone_sync.MAX_DELAY_MS)
 
+    @staticmethod
+    def _gain_staging(operation, args):
+        """The levels from a DAC to the listener, and its channels. Nothing is stored, played or applied."""
+        if operation == 'gain_staging.audit':  # an unsafe plan is a result here, not a refusal
+            report = gain_staging.audit_gain_staging_plan(**args)
+            return {'applied': False, 'status': 'pass' if report.pop('ok') else 'fail', **report}
+        analyze = operation == 'gain_staging.analyze'
+        try:
+            plan = (gain_staging.analyze_gain_staging if analyze else gain_staging.plan_channel_matrix)(**args)
+        except gain_staging.GainStagingError as error:
+            raise _refusal(error) from None
+        # A DAC that overdrives the amplifier is a result, with what to change in the recommendations. Anything else
+        # that the audit finds is a broken plan.
+        broken = [check['name'] for check in gain_staging.audit_gain_staging_plan(plan)['checks']
+                  if not check['ok'] and not (analyze and check['name'] == 'amp_clipping')]
+        return _verified(plan, not broken, _staging_cuts(plan) if analyze else _matrix_cuts(plan))
+
+    @staticmethod
+    def _calibration_text(text):
+        """The contents of a calibration file. A path is only text too: no file is ever opened."""
+        if len(text) > MAX_CALIBRATION_CHARS or any(len(line) > MAX_CALIBRATION_LINE for line in text.splitlines()):
+            raise measurement_qa.MeasurementQAError(
+                f'calibration_text: must have at most {MAX_CALIBRATION_CHARS} characters, and {MAX_CALIBRATION_LINE} '
+                'in a line')
+        return text
+
+    def _mic_check(self, operation, args):
+        """Checks of a calibration and of sweeps that were measured before. Nothing is read, played or recorded.
+        What fails a check is a result, not a refusal."""
+        call = {'mic_check.calibration': self._mic_calibration, 'mic_check.sweep': measurement_qa.audit_sweep_quality,
+                'mic_check.session': self._mic_session}[operation]
+        try:
+            return _verified(call(**args), True)
+        except measurement_qa.MeasurementQAError as error:
+            raise _refusal(error) from None
+
+    def _mic_calibration(self, calibration_text=None, points=None, expected_orientation=None):
+        if (calibration_text is None) == (points is None):
+            raise measurement_qa.MeasurementQAError('Give either calibration_text or points')
+        return measurement_qa.audit_calibration_file(
+            self._calibration_text(calibration_text) if points is None else points,
+            expected_orientation=expected_orientation)
+
+    def _mic_session(self, sweeps, calibration_text=None, calibration_report=None):
+        if calibration_text is not None:
+            if calibration_report is not None:
+                raise measurement_qa.MeasurementQAError('Give either calibration_text or calibration_report')
+            calibration_report = self._calibration_text(calibration_text)
+        return measurement_qa.audit_measurement_session(sweeps, calibration_report=calibration_report)
+
     def _schedule(self, operation, args, application):
         """Quiet hours and the stored sleep timer. A change is saved at once; no sound and no volume is changed."""
         # The same file as the schedule tools of the dashboard, which do not take the application lock: share the
@@ -1438,6 +1544,10 @@ class Store:
             return self._loudness(operation, args)
         if operation.startswith('sync.'):
             return self._sync(operation, args)
+        if operation.startswith('gain_staging.'):
+            return self._gain_staging(operation, args)
+        if operation.startswith('mic_check.'):
+            return self._mic_check(operation, args)
         if operation.startswith(('schedule.', 'sleep_timer.')):
             return self._schedule(operation, args, application)
         if operation.startswith('bundle.'):
