@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (127)**
+**Read-only (136)**
 
 | Area | Tools |
 |---|---|
@@ -495,7 +495,7 @@ Do not run it as root.
 | Guided room tuning | `guided_tuning_status` |
 | Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
 | Routing, fleet and audit | `routing_rules_list`, `routing_simulate`, `fleet_targets_list`, `fleet_sync_plan`, `audit_report_generate` |
-| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit`, `limiter_design`, `limiter_simulate`, `limiter_audit`, `amp_match_evaluate`, `amp_match_cable_loss`, `amp_match_audit`, `enclosure_design`, `enclosure_compare`, `enclosure_audit`, `treatment_porous`, `treatment_plan`, `treatment_audit`, `power_circuit_budget`, `ground_loop_diagnose`, `power_plan_audit`, `abx_test_plan`, `abx_test_score`, `abx_test_audit`, `environment_drift_analyze`, `environment_endurance_assess`, `environment_plan_audit`, `noise_floor_assess`, `noise_exposure_plan`, `noise_plan_audit`, `coverage_evaluate`, `coverage_map`, `coverage_plan_audit`, `imaging_mirror_points`, `imaging_comb_filter`, `imaging_plan_audit`, `phase_crossover_align`, `phase_group_delay`, `phase_plan_audit`, `bom_check_compatibility`, `bom_budget_plan`, `bom_audit`, `dsp_lint_check`, `dsp_lint_chain_response`, `dsp_lint_diff`, `abx_level_match`, `maintenance_drift`, `maintenance_schedule`, `maintenance_audit`, `cabling_speaker_run`, `cabling_interconnect_run`, `cabling_audit`, `profile_diff_compare`, `profile_diff_migration_plan`, `profile_diff_audit` |
+| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit`, `limiter_design`, `limiter_simulate`, `limiter_audit`, `amp_match_evaluate`, `amp_match_cable_loss`, `amp_match_audit`, `enclosure_design`, `enclosure_compare`, `enclosure_audit`, `treatment_porous`, `treatment_plan`, `treatment_audit`, `power_circuit_budget`, `ground_loop_diagnose`, `power_plan_audit`, `abx_test_plan`, `abx_test_score`, `abx_test_audit`, `environment_drift_analyze`, `environment_endurance_assess`, `environment_plan_audit`, `noise_floor_assess`, `noise_exposure_plan`, `noise_plan_audit`, `coverage_evaluate`, `coverage_map`, `coverage_plan_audit`, `imaging_mirror_points`, `imaging_comb_filter`, `imaging_plan_audit`, `phase_crossover_align`, `phase_group_delay`, `phase_plan_audit`, `bom_check_compatibility`, `bom_budget_plan`, `bom_audit`, `dsp_lint_check`, `dsp_lint_chain_response`, `dsp_lint_diff`, `abx_level_match`, `maintenance_drift`, `maintenance_schedule`, `maintenance_audit`, `cabling_speaker_run`, `cabling_interconnect_run`, `cabling_audit`, `profile_diff_compare`, `profile_diff_migration_plan`, `profile_diff_audit`, `rack_thermal_heat_load`, `rack_thermal_ventilation`, `rack_thermal_audit`, `passive_crossover_tweeter_cap`, `passive_crossover_network`, `passive_crossover_audit`, `diffuser_qrd_design`, `diffuser_skyline_design`, `diffuser_audit` |
 | Measurement history | `acoustic_history_list`, `acoustic_history_get`, `acoustic_history_compare`, `acoustic_history_drift` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
@@ -1222,6 +1222,43 @@ fields are described under [maintenance](../maintenance-advisor.md), [cabling](.
   `invalid_argument`. Where the calculation names a more exact cause, it is in `reason`, such as `unknown_field` or `missing_field`.
 * **Only a plan.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. Switch the system off
   and unplug it before you touch any wiring.
+
+#### Rack heat, passive crossovers and diffusers
+
+These tools say whether an amplifier cabinet stays cool, which passive parts protect a tweeter or split a two-way speaker, and how to
+cut and hang a diffuser. All nine are read-only and work the same in both modes. They use only their arguments: they store nothing,
+play nothing, contact no other system and never change the live sound. They read no sensor and switch no fan. `system_capabilities`
+lists them in the domain `acoustics`. The calculations and all input fields are described under
+[rack heat](../rack-thermal-advisor.md), [passive crossover](../passive-crossover-advisor.md) and [diffusers](../diffuser-advisor.md).
+
+| Tools | Needs | Key arguments | Returns |
+|---|---|---|---|
+| `rack_thermal_heat_load` | The devices | `devices: [{"kind": "amp_class_d", "rated_output_w": 400, "count": 2}, {"kind": "sbc_host", "load_w": 10}]`; optional `ambient_c: 25` (default) or `ambient_f`, `cabinet_width_mm`, `cabinet_height_mm` and `cabinet_depth_mm` together or `cabinet_volume_l`, `cabinet_surface_m2`, `cabinet_material: "steel_sheet"` (default), `"wood"` or `"plastic"` | `safe`, and `heat_load`: `severity` (`ok`, `warn` or `action_required`), `verdict` (`suitable`, `improve` or `do_not_use_as_is`), `flags`, `total_heat_w`, `devices`, passive_capacity_w, `cooling_needed` (`passive`, `active` or `unknown`), `violations`, `warnings` and `recommendations` |
+| `rack_thermal_ventilation` | The heat | `total_heat_w: 150` or `devices`; optional the room and cabinet as above, `target_max_internal_c: 45` (default, at most 50), `intake_exhaust_layout: "passive_vents"` (default), `"sealed"`, `"active_exhaust"` or `"push_pull"`, `vent_area_cm2`, `fan_cfm`, `fan_count`, `fan_dba_at_1m`, `dust_filter_class: "none"` (default), `"coarse_mesh"`, `"merv8"`, `"merv11"` or `"hepa"` | `safe`, and `ventilation`: `severity`, `verdict` and `flags` as above, `required_cfm`, `required_free_air_cfm`, `effective_cfm`, `internal_c`, `thermal_headroom_c`, `fan_noise_dba`, `violations`, `warnings` and `recommendations` |
+| `rack_thermal_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: `violations`, `warnings`, `recomputed_severity`, `recomputed_verdict`, and `checks`: a list with `name`, `status` and `message` |
+| `passive_crossover_tweeter_cap` | DSP crossover and tweeter impedance | `dsp_crossover_hz: 2500`, `tweeter_impedance_ohm: 6` (or `tweeter_re_ohm` or `tweeter_z_at_crossover_ohm`, which mean the same); optional `cap_corner_ratio: 0.5` (default) or target_corner_hz, amp_rated_w, `cap_type`, `cap_voltage_rating_v`, `e_series: 24` (default) or `12` | `safe`, and `tweeter_cap`: `severity`, `verdict` and `flags` as above, `standard_cap_uf`, `actual_corner_hz`, `attenuation_db_at_crossover`, phase_shift_deg_at_crossover, `min_cap_voltage_v`, `recommended_cap_voltage_v`, `violations`, `warnings` and `recommendations` |
+| `passive_crossover_network` | Crossover, type of filter and both impedances | `crossover_hz: 2500`, `topology: "lr2_12db"`, `"bw2_12db"` or `"bw1_6db"`, `woofer_impedance_ohm: 8`, `tweeter_impedance_ohm: 6`; optional `tweeter_attenuation_db: -3` or `attenuation_db: 3`, `woofer_re_ohm` with `woofer_le_mh`, amp_rated_w, `inductor_dcr_ohm` | `safe`, and `network`: `severity`, `verdict` and `flags` as above, `woofer_low_pass`, `tweeter_high_pass`, `l_pad`, `zobel`, `min_cap_voltage_v`, `inductor_insertion_loss_db`, `violations`, `warnings` and `recommendations` |
+| `passive_crossover_audit` | Nothing | `plan: {...}` | As for `rack_thermal_audit` |
+| `diffuser_qrd_design` | Order, design frequency and well width | `order_n: 7` (11, 13, 17, 19 or 23), `design_frequency_hz: 500`, `well_width_m: 0.05`; optional `periods`, `panel_height_m`, `fin_thickness_m`, `back_thickness_m`, `end_cap_thickness_m`, `material: "plywood"` (default) or `material_density_kg_m3`, `temperature_c` or `speed_of_sound_m_s`, `listener_distance_m`, `mounting: "wall"` (default) or `"ceiling"`, `joist_lag_bolts: false` (default), `drywall_anchor_limit_kg`, `ceiling_unsupported_limit_kg` | `safe`, and `qrd`: `severity`, `verdict` and `flags` as above, `well_depths_m`, `diffusion_band_low_hz`, `diffusion_band_high_hz`, `min_listening_distance_m`, `cut_list`, `estimated_weight_kg`, `stud_mounting_required`, `ceiling_mounting_unsafe`, `violations`, `warnings` and `recommendations` |
+| `diffuser_skyline_design` | Order, design frequency and block width | `order_n: 7` (5, 11 or 13), `design_frequency_hz: 1000`, `block_width_m: 0.05`; optional `backing_thickness_m`, `backing_density_kg_m3`, and material, sound, listener and mounting as above | `safe`, and `skyline`: as for `qrd`, but with `height_matrix_m`, `blocks_present` and `total_lumber_length_m` instead of `well_depths_m` |
+| `diffuser_audit` | Nothing | `plan: {...}` | As for `rack_thermal_audit` |
+
+* **An unsafe result is a result.** `ok` is true and `safe` is false if the `status` inside is `fail`: a cabinet that gets too hot, a
+  tweeter crossover below 800 Hz, a polarized capacitor or one with too low a voltage rating, a passive boost, a diffuser without a
+  usable band, or a panel too heavy for a ceiling without bolts into the joists.
+* **`safe` is true for `warn`, and a warning can mean "not known".** Without a cabinet, `cooling_needed` is `unknown`; without
+  `fan_cfm` or `vent_area_cm2` the airflow is not known. Neither says that the rack stays cool. A capacitor without `cap_type` or
+  amp_rated_w was not checked for them. A panel with `stud_mounting_required` must be screwed into the studs, whatever `safe` says.
+* **Passive parts are a second line of defence.** Keep the DSP high-pass of the tweeter on. A design that is refused has no figures.
+* **The audits are results.** They never refuse the contents of a plan. Pass the whole result of one of the other two tools of the same
+  group, or the object in it, unchanged and with its `inputs`; or an object with `inputs` and `result`. Everything is worked out again:
+  missing, unknown or changed values, and `applied` or `live_sound_changed` that is not false all fail. `audit.ok` alone only says that
+  the result is genuine; `safe` also needs the result to be safe.
+* **Refusals.** For the other six tools, a value out of range or of the wrong type, a missing value and an unknown field are refused with
+  `invalid_argument`. Where the calculation names a more exact cause, it is in `reason`, such as `unknown_field`, `missing_field` or
+  `conflicting_fields`.
+* **Only a plan.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. Switch the system off
+  and unplug it before you work on a rack or a speaker, and weigh a finished panel before you hang it.
 
 #### Acoustic measurement history, comparison and drift
 
