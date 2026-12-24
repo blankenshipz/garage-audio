@@ -1,6 +1,6 @@
 # Real-world use-case cookbook
 
-Thirteen recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
+Fourteen recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
 risk. Each one has a goal, a situation, commands you can copy, what the agent does, what stays with you, and safety notes.
 
 These are intended uses, not reports of results. Most of this has been tested with fakes and synthetic data only
@@ -25,6 +25,7 @@ A file such as `plan.json` below exists only because the shell saves the output 
 | [11. Shop AC Power Circuit Budget, Ground-Loop Triage & NIOSH Hearing Safety](#11-shop-ac-power-circuit-budget-ground-loop-triage--niosh-hearing-safety) | No overloaded circuit, no lifted earth, no damaged ears |
 | [12. Garage Climate Endurance & Off-Axis Workbench Coverage](#12-garage-climate-endurance--off-axis-workbench-coverage) | Equipment that survives the seasons, and treble at the bench without a boost |
 | [13. Compare Two DSP Profiles & Plan a Rollback-Safe Migration](#13-compare-two-dsp-profiles--plan-a-rollback-safe-migration) | No lost tweeter protection, no hidden boost, and a way back |
+| [14. Stereo Imaging & Sub/Main Phase Alignment Check](#14-stereo-imaging--submain-phase-alignment-check) | A centred voice, and a sub that adds instead of cancelling |
 
 [Rules that hold in every recipe](#rules-that-hold-in-every-recipe) are at the end.
 
@@ -1641,8 +1642,9 @@ way back.
 at 2500 Hz. There are three proposals for a "garage v2": one moves the tweeter high-pass down by an octave, one fills a dip at 120 Hz
 with a boost, and one makes an existing cut deeper and lowers the limiter.
 
-The [profile diff advisor](../profile-diff-advisor.md) is available from Python only: there is no command and no MCP tool for it. It
-compares the values you type in and does not read the real settings.
+The [profile diff advisor](../profile-diff-advisor.md) compares the values you type in and does not read the real settings. The
+examples use Python to compare several proposals at once. For one JSON file there is also a
+[command](../profile-diff-advisor.md#command), `garage-audio profile-diff` with `diff`, `plan` and `audit`.
 
 ### Compare the proposals
 
@@ -1771,16 +1773,17 @@ the change is safe:** the honest refusal passes. For the change itself, look at 
 
 ### The same with an agent
 
-There is no tool call to copy. Give an agent with a shell both profiles and ask for the Python functions, for example:
+Give the agent both profiles. With a shell it can use the Python functions or the command; on the Garage Audio MCP server,
+`garage_operation` has `profile_diff.diff`, `profile_diff.migration_plan` and `profile_diff.audit`. For example:
 
-> Compare my current profile with the proposed one using `diff_audio_profiles`. Show me every blocking regression and warning. Only if
-> nothing is blocked, show me the steps of `plan_safe_migration`. Do not apply anything.
+> Compare my current profile with the proposed one using the profile diff advisor. Show me every blocking regression and warning. Only
+> if nothing is blocked, show me the steps of its migration plan. Do not apply anything.
 
 ### Who does what
 
 | | |
 |---|---|
-| **The agent** | An agent with a shell can run the Python functions. There is no MCP tool and no command, so an agent without a shell cannot use this advisor. It should ask for values it does not know instead of guessing them, report the warnings too, and never change a proposal only to get past a check |
+| **The agent** | Garage Audio MCP: `profile_diff.diff`, `profile_diff.migration_plan` and `profile_diff.audit`, all read-only. The ops MCP server has no tool for this. An agent with a shell can also run the Python functions and `garage-audio profile-diff` with `--json`. It should ask for values it does not know instead of guessing them, report the warnings too, and never change a proposal only to get past a check |
 | **You** | Read both profiles from the real system, decide on the warnings, make the snapshot, carry out the steps, measure and listen |
 | **Safety** | A tweeter high-pass is never removed, never below 800 Hz and never more than 1/3 octave lower than before. No EQ band is above 0 dB. A blocked change has no steps |
 
@@ -1794,6 +1797,181 @@ There is no tool call to copy. Give an agent with a shell both profiles and ask 
 
 More: [profile diff advisor](../profile-diff-advisor.md), [DSP linter](../dsp-linter.md), [crossover advisor](../crossover-advisor.md),
 [limiter advisor](../limiter-advisor.md).
+
+## 14. Stereo Imaging & Sub/Main Phase Alignment Check
+
+**Goal:** a voice that comes from the middle, and a sub that adds to the main speakers instead of cancelling them, both checked
+before anybody reaches for the EQ.
+
+**Situation:** a garage of 6 × 5 × 2.6 m with bare walls. The left speaker stands 60 cm from its side wall, the right one 1.8 m from
+the other. The singer seems to stand on the right, and there is a hole in the bass around the 80 Hz crossover. The sub is close to
+the seat, so the sound of the main speakers arrives 5 ms after it.
+
+### Find the reflections and the asymmetry
+
+`x_m` runs from the left wall and `y_m` from the wall behind the speakers:
+
+```sh
+cat > seat.json <<'EOF'
+{"room": {"length_m": 6, "width_m": 5, "height_m": 2.6},
+ "speakers": {"left": {"x_m": 0.6, "y_m": 1, "z_m": 1.2}, "right": {"x_m": 3.2, "y_m": 1, "z_m": 1.2}},
+ "listener": {"x_m": 2.1, "y_m": 3.2, "z_m": 1.2}}
+EOF
+garage-audio imaging reflections seat.json | grep -E 'severe|Verdict'
+garage-audio imaging symmetry seat.json
+```
+
+```text
+* left speaker, left wall: 2.39 ms, -2.6 dB, first null 209 Hz, severe_comb_filtering
+* left speaker, floor: 2.69 ms, -2.7 dB, first null 186 Hz, severe_comb_filtering
+* left speaker, ceiling: 3.50 ms, -3.5 dB, first null 143 Hz, severe_comb_filtering
+* right speaker, floor: 2.85 ms, -3.0 dB, first null 176 Hz, severe_comb_filtering
+* right speaker, ceiling: 3.69 ms, -3.8 dB, first null 135 Hz, severe_comb_filtering
+Verdict: comb_filtering_risk
+Direct paths: left 2.66 m, right 2.46 m; stereo angle 61 degrees
+Left minus right: arrival +0.59 ms, level -0.7 dB
+Side wall reflections: -5.57 ms apart
+Phantom centre: right, shift moderate
+Warning: The right speaker is nearer: it arrives 0.59 ms earlier and is 0.7 dB louder, which pulls the phantom centre to the right
+Warning: The side wall reflections of the two channels arrive 5.57 ms apart, so the channels are coloured differently
+Warning: One side wall reflects much more than the other
+Recommended:
+  - Best: move the seat 20 cm to the left, to 1.90 m from the left wall, where both speakers are equally far
+  - If nothing can be moved: delay the right speaker by 0.59 ms and turn it down by 0.7 dB. Leave the other speaker as it is
+  - Do not combine the two: after moving something, evaluate again before using a delay or trim
+  - Put both speakers equally far from their side walls, 1.20 m each, and the seat in the middle between them
+  - Treat the mirror points on both side walls alike
+Verdict: asymmetric
+Advice only: nothing was applied, played or recorded. Never boost a null: move the speaker or the seat, or treat the surface.
+```
+
+**The first null of the left wall is at 209 Hz, and no EQ fills it:** the reflection grows with the direct sound. Without the `grep`,
+the first command also says where to treat each surface, here first with an absorber on the left wall at `y` 1.49 m. The second one
+shows why the voice is on the right: that speaker is nearer, so it is earlier and louder.
+
+### Move before you delay
+
+Put both speakers 1.2 m from their side walls, and the seat in the middle:
+
+```sh
+garage-audio imaging symmetry - <<'EOF'
+{"room": {"length_m": 6, "width_m": 5, "height_m": 2.6},
+ "speakers": {"left": {"x_m": 1.2, "y_m": 1, "z_m": 1.2}, "right": {"x_m": 3.8, "y_m": 1, "z_m": 1.2}},
+ "listener": {"x_m": 2.5, "y_m": 3.2, "z_m": 1.2}}
+EOF
+```
+
+```text
+Direct paths: left 2.56 m, right 2.56 m; stereo angle 61 degrees
+Left minus right: arrival +0.00 ms, level +0.0 dB
+Side wall reflections: +0.00 ms apart
+Phantom centre: centre, shift negligible
+Verdict: symmetric
+Advice only: nothing was applied, played or recorded. Never boost a null: move the speaker or the seat, or treat the surface.
+```
+
+This needs no delay and no trim. The floor and the ceiling still reflect, so a rug and a ceiling panel stay useful.
+
+### Line up the sub with the main speakers
+
+`delay_ms` says how much later the main speakers arrive than the sub:
+
+```sh
+garage-audio phase summation - <<'EOF'
+{"pair": "sub_main", "crossover_topology": "LR4", "crossover_hz": 80, "delay_ms": 5}
+EOF
+```
+
+```text
+Sum of sub and main at 80 Hz: -10.2 dB, 10.2 dB below an in-phase sum, -144 degrees apart
+With the recommended change: +0.0 dB, 0.0 dB below an in-phase sum
+Warning: sub and main lose 10.2 dB at 80 Hz against an in-phase sum.
+Recommended:
+  - Add 5 ms of delay to the sub channel.
+  - Expected at 80 Hz: 0.0 dB instead of -10.2 dB. Measure again before keeping the change.
+  - Never fill a cancellation with an EQ boost: it costs headroom and the null remains.
+Verdict: cancellation
+Advice only: nothing was applied, played or recorded. Never fill a cancellation with an EQ boost, and measure again before keeping a change.
+```
+
+The sub is early, so the sub gets the delay. If your sub is the late one, `delay_ms` cannot say so: give the
+[measured phase difference](../phase-advisor.md#the-sub-arrives-late) instead.
+
+A ported sub has a delay of its own around its tuning. This one is tuned to 30 Hz and has a subsonic high-pass at 25 Hz:
+
+```sh
+garage-audio phase group-delay - <<'EOF'
+{"sections": [{"type": "ported", "fb_hz": 30, "ql": 7}, {"type": "highpass", "topology": "BW4", "freq_hz": 25}]}
+EOF
+```
+
+```text
+Highest group delay: 43.35 ms at 22.4404 Hz (threshold 44.56 ms)
+Closest to or most above the threshold: 39.47 ms at 26.6704 Hz (threshold 37.49 ms)
+Audible from 23.77 to 30 Hz
+Warning: Group delay is 39.47 ms (1.05 cycles) at 26.6704 Hz, above the threshold of 37.49 ms.
+Recommended:
+  - Audible bass overhang is likely: use gentler or fewer high-pass sections, a lower tuning or a lower Q.
+Verdict: bass_overhang
+Advice only: nothing was applied, played or recorded. Never fill a cancellation with an EQ boost, and measure again before keeping a change.
+```
+
+That is just above the threshold. **Do not remove the subsonic high-pass to improve it:** it protects the cone below the tuning.
+
+### Audit the plan, and see a boost refused
+
+The first plan has the arrival times lined up. The second leaves the 5 ms and tries to fill the hole with EQ:
+
+```sh
+garage-audio phase audit - <<'EOF'
+{"summation": {"inputs": {"pair": "sub_main", "crossover_topology": "LR4", "crossover_hz": 80, "delay_ms": 0}}}
+EOF
+garage-audio phase audit - <<'EOF'
+{"summation": {"inputs": {"pair": "sub_main", "crossover_topology": "LR4", "crossover_hz": 80, "delay_ms": 5}},
+ "eq": [{"freq_hz": 80, "gain_db": 6, "q": 2}]}
+EOF
+```
+
+```text
+Verdict: PASS
+Advice only: nothing was applied, played or recorded. Never fill a cancellation with an EQ boost, and measure again before keeping a change.
+Violation: plan.eq[0].gain_db is a boost of 6 dB; only cuts are allowed
+Violation: plan.summation: cancellation of 10.2 dB at 80 Hz in the planned configuration
+Violation: plan.eq[0].gain_db must be from -60 to 0
+Warning: sub and main lose 10.2 dB at 80 Hz against an in-phase sum.
+Verdict: FAIL
+Advice only: nothing was applied, played or recorded. Never fill a cancellation with an EQ boost, and measure again before keeping a change.
+```
+
+The second audit exits with 1. A complete report of `phase summation --json` about the bad setup would pass, because it is honest and
+recommends the delay. For the present setup, read its `verdict`.
+
+### The same with an agent
+
+On the ops MCP server, `phase_crossover_align` takes the same fields:
+
+```json
+{"name": "phase_crossover_align", "arguments": {"pair": "sub_main", "crossover_topology": "LR4", "crossover_hz": 80, "delay_ms": 5}}
+```
+
+To look at the curves yourself, open the dashboard at `#phase` (**Measure** · Measurements), choose the same values and press
+**Evaluate the sum** ([dashboard](../dashboard.md#phase-polarity--crossover-group-delay)).
+
+### Who does what
+
+| | |
+|---|---|
+| **The agent** | Ops MCP: `imaging_mirror_points` for the reflections, `imaging_comb_filter` for the symmetry, `phase_crossover_align`, `phase_group_delay` and `phase_plan_audit`. All are read-only. On the Garage Audio MCP server, `garage_operation` has the `imaging.` and `phase.` operations. It should ask for measured positions and never suggest a boost |
+| **You** | Measure the room and the distances, move the speakers and the seat, hang panels away from heaters and welding, set the delay, and measure again |
+| **Safety** | Every trim and gain is 0 dB or less, and no delay is negative. A bi-amped tweeter keeps its high-pass of at least 800 Hz. Nothing here changes the live sound |
+
+- **Move or delay, not both.** After moving something, evaluate again before you use a delay or a trim.
+- **The result holds for one seat.** Another seat has other arrival times. For several subs or seats, see
+  [recipe 2](#2-even-out-the-bass-with-several-subs).
+- **The model has ideal filters and a rectangular room.** Your sub adds phase of its own, so confirm the delay with a quiet
+  measurement. This recipe has been tested with synthetic data only.
+
+More: [imaging advisor](../imaging-advisor.md), [phase advisor](../phase-advisor.md), [crossover advisor](../crossover-advisor.md).
 
 ## Rules that hold in every recipe
 
