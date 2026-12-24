@@ -7,8 +7,8 @@ body:
       value: |
         Thank you for reporting. Please read this first.
 
-        * **Security problems do not go here.** Use the repository's Security tab ("Report a vulnerability"). See SECURITY.md.
-        * Garage Audio has been run on one installation. A report that the install or porting procedure stopped at a certain step is welcome: say so in the first field.
+        * **Security problems do not go here.** Use the repository's Security tab ("Report a vulnerability"). SECURITY.md in the repository has the details.
+        * Garage Audio has been run on one installation. A report that the install or porting procedure stopped at a certain step is welcome: choose that part in the first field.
         * **Redact before you paste:** LAN and public IP addresses, MAC addresses, host names, user names and home paths, USB serial numbers, account names, and anything that looks like a token. Never attach token files, `.env` files, `lease.json`, `generation.env` or Music Assistant settings.
         * The troubleshooting guide lists common causes: docs/guides/troubleshooting.md
   - type: dropdown
@@ -36,10 +36,51 @@ body:
     validations:
       required: true
   - type: textarea
-    id: what-happened
+    id: symptom
     attributes:
-      label: What happened, and what did you expect?
-      description: Include the exact command you ran and the exact message you got.
+      label: Symptom
+      description: What you see or hear, in one or two sentences. Include the exact message if there is one.
+      placeholder: "The left speaker stays silent, and dsp_status shows both outputs."
+    validations:
+      required: true
+  - type: dropdown
+    id: topology
+    attributes:
+      label: Setup topology
+      description: Choose "Other" if no speakers are involved, for example for tests or documentation.
+      options:
+        - 2.0 stereo
+        - 2.1 (stereo and one sub)
+        - Active bi-amp
+        - Multi-sub (two or more subs)
+        - Other, or no speakers involved
+    validations:
+      required: true
+  - type: input
+    id: dac
+    attributes:
+      label: DAC or audio interface
+      description: Model and number of outputs, without the serial number. Write "not connected" if there is none.
+      placeholder: "USB interface with 4 line outputs"
+    validations:
+      required: true
+  - type: input
+    id: host-os
+    attributes:
+      label: Host OS
+      description: Distribution and kernel release (`uname -sr`). Not `uname -a`, which prints the host name.
+      placeholder: "Debian 12, Linux 6.1"
+    validations:
+      required: true
+  - type: textarea
+    id: invocation
+    attributes:
+      label: Exact CLI command or Ops MCP tool
+      description: The command with its options, or the name of the tool with its arguments. Redact the values, not the names of the options. Write "none" if it does not apply.
+      placeholder: |
+        garage-audio lint-dsp check graph.json --speaker-mode stereo
+        or: limiter_design {"driver_preset": "bookshelf_6in", "amp_gain_db": 26}
+      render: text
     validations:
       required: true
   - type: textarea
@@ -53,17 +94,29 @@ body:
     validations:
       required: true
   - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should have happened, and which document says so, if you know.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead, with the redacted output and the exit status.
+    validations:
+      required: true
+  - type: textarea
     id: environment
     attributes:
-      label: Environment
+      label: Other versions
       description: Leave out what does not apply.
       value: |
-        - Distribution and kernel (`uname -sr`):
         - Python (`python3 --version`):
         - Node.js, for web tests (`node --version`):
         - Docker Engine (`docker version --format '{{.Server.Version}}'`):
         - Docker Compose (`docker compose version`):
-        - Audio interface model:
         - Compiled-in values I changed (see docs/operations/porting.md), without the values themselves:
     validations:
       required: false
@@ -93,7 +146,7 @@ body:
     attributes:
       label: Unit, containers and log (full stack only)
       description: |
-        Redacted output of:
+        Output of these commands, after redacting it:
 
         `systemctl status garage-audio-network.service --no-pager`
         `systemctl show garage-audio-network.service -p Restart -p RestartForceExitStatus -p StartLimitBurst -p ExecStart`
@@ -129,7 +182,9 @@ body:
     attributes:
       label: Before submitting
       options:
-        - label: I removed addresses, host names, user names, serial numbers and tokens from everything I pasted.
+        - label: I did NOT paste secrets, tokens, passwords or private IP addresses, here or in an attachment.
+          required: true
+        - label: I also redacted public IP and MAC addresses, host names, user names, home paths, account names and serial numbers.
           required: true
         - label: This is not a security vulnerability (those go through the Security tab).
           required: true
