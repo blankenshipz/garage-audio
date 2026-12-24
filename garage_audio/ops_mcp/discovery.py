@@ -27,10 +27,11 @@ DOMAINS = {
     'automation': ('Source routing rules, fleet sync planning and audit reports', (
         'routing_rules_list', 'routing_rule_save', 'routing_rule_delete', 'routing_simulate', 'fleet_targets_list',
         'fleet_target_upsert', 'fleet_sync_plan', 'audit_report_generate')),
-    'acoustics': ('Target curves, cut-only EQ plans, crossover plans and room acoustics', (
+    'acoustics': ('Target curves, cut-only EQ plans, crossover plans, room acoustics, room decay and multiple subwoofers', (
         'target_curves_list', 'target_curve_save', 'target_curve_delete', 'target_peq_synthesize',
         'crossover_plan_generate', 'crossover_plan_audit', 'room_modes_analyze', 'room_sbir_analyze',
-        'room_response_classify')),
+        'room_response_classify', 'room_decay_analyze', 'room_decay_compare', 'room_decay_treatment',
+        'multisub_optimize', 'multisub_simulate', 'multisub_audit')),
     'history': ('Acoustic measurement history, before/after comparison and room drift', (
         'acoustic_history_list', 'acoustic_history_get', 'acoustic_history_record', 'acoustic_history_compare',
         'acoustic_history_drift')),
