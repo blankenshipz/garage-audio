@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (62)**
+**Read-only (66)**
 
 | Area | Tools |
 |---|---|
@@ -495,7 +495,7 @@ Do not run it as root.
 | Guided room tuning | `guided_tuning_status` |
 | Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
 | Routing, fleet and audit | `routing_rules_list`, `routing_simulate`, `fleet_targets_list`, `fleet_sync_plan`, `audit_report_generate` |
-| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit` |
+| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit` |
 | Measurement history | `acoustic_history_list`, `acoustic_history_get`, `acoustic_history_compare`, `acoustic_history_drift` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
@@ -543,6 +543,7 @@ Which DSP tools apply depends on the mode:
 | Routing, fleet and audit | The eight [automation tools](#source-routing-fleet-sync-and-audit-reports), on this server's own records | The same, and routing rules are also checked for unknown scenes |
 | Acoustics | The nine [acoustics tools](#target-curves-crossover-plans-and-room-acoustics), on their arguments and this server's own curves | The same |
 | Room decay and multiple subwoofers | The six [room decay and multi-sub tools](#room-decay-treatment-and-multiple-subwoofers), on their arguments only | The same |
+| Loudness and SPL budget | The four [loudness tools](#loudness-compensation-and-spl-headroom-budget), on their arguments only | The same |
 | Measurement history | The five [history tools](#acoustic-measurement-history-comparison-and-drift), on this server's own snapshots | The same |
 | Keep (only with `require_approval`; otherwise a change just stays) | `room_confirm_correction` | `dsp_confirm_change` |
 | Undo | `room_revert_correction` | `dsp_restore_backup` |
@@ -760,6 +761,38 @@ no other system and never change the live sound. `system_capabilities` lists the
   sub, or an object by sub name. The plan then has a subsonic high-pass of 15 Hz or higher. Without it there is only a warning,
   because the tools cannot know that a sub is ported.
 * **Time.** `multisub_optimize` can take several seconds, most with four subs.
+
+The Garage Audio MCP server and the on-platform agent do not have these tools.
+
+#### Loudness compensation and SPL headroom budget
+
+These tools use the calculations of the [loudness planner](../loudness-planner.md): loudness compensation for quiet
+listening, and whether the amplifier and speakers reach a level at the seat. All four are read-only and work the same in
+both modes. They use only their arguments: they store nothing, play nothing, contact no other system and never change the
+live sound. The levels are calculated, not measured. `system_capabilities` lists them in the domain `acoustics`.
+
+| Tools | Needs | Key arguments | Returns |
+|---|---|---|---|
+| `loudness_contour_plan` | Nothing | optional `listening_spl_db: 65` (45 to 85, default 65), `reference_spl_db` (70 to 85, default 80), `strength` (0 to 1, default 0.75), `max_cut_db` (−24 to 0, default −12), `sample_rate_hz` | `contour`: `curve_db` at the ISO 226 `frequencies_hz`, `filters`, `predicted_db`, `fit_rms_db`, `level_change_1khz_db`, a `camilladsp_preview` and `notes` |
+| `spl_headroom_budget` | Nothing | optional `sensitivity_db_1w1m`, `amp_power_watts`, `distance_m`, `speaker_count: 2` (1 or 2), `boundary_gain_db` (0, 3 or 6), `crest_factor_db`, `target_avg_spl_db: 78`, `thermal_power_limit_watts`, `pre_attenuation_db` | `budget`: `max_continuous_spl_db`, `max_peak_spl_db`, `required_avg_watts`, `required_peak_watts`, `headroom_margin_db`, `clipping_risk`, `thermal_overload_risk`, `limiter_threshold_dbfs`, `safe_volume_trim_dbfs: -1` (the highest volume) and `guidance` |
+| `safe_listening_plan` | Nothing | optional `preset: "late_night"`, `"garage_background"`, `"focused_listening"` or `"workshop_moderate"`; any argument of the two tools above | `safe`, and `plan`: `loudness` (a contour), `budget`, `headroom_with_loudness_db`, and `safety`, the result of the audit |
+| `loudness_plan_audit` | Nothing | `plan: {...}` | `safe`, `violations`, `warnings`, and `checks`: for each group of limits, whether it passed |
+
+* **Never a boost.** The first three results have `eq_policy` `cut_only` and `do_not_boost` true. The midrange gets quieter
+  instead of the bass louder. Every gain is 0 dB or lower, Q is 0.5 to 10 and at most 0.707 for a shelf, and the limiter
+  threshold and highest volume are never above 0 dBFS.
+* **Only a plan.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. To use a plan,
+  apply it with the DSP tools, which check their own limits again.
+* **Presets.** Your own arguments win over the preset. Without a preset, the target level is the listening
+  level unless you give one.
+* **A target out of reach.** This is a normal result, not a refusal: `ok` is true, the risk flags are set and `guidance` says
+  what to lower. In `safe_listening_plan`, `safe` is then false. Thermal overload is checked only if you give
+  `thermal_power_limit_watts`.
+* **Refusals.** A value out of range or of the wrong type, an unknown field or preset, and a missing `plan` are refused with
+  `invalid_argument`.
+* **The audit is a result.** For `loudness_plan_audit` an unsafe or unreadable plan is a normal result: `ok` is true, `safe` is
+  false and `violations` says why. Pass the `plan` from `safe_listening_plan`, not its whole result, or an object with
+  `loudness` (a `contour`) and `budget`. The budget is calculated again from its `inputs`; without them there is only a warning.
 
 The Garage Audio MCP server and the on-platform agent do not have these tools.
 

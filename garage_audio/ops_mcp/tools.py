@@ -28,14 +28,14 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from .. import (acoustic_history, audit_report, crossover_advisor, fleet_profiles, multisub_optimizer, room_acoustics,
-               room_decay, source_routing, target_curves)
+from .. import (acoustic_history, audit_report, crossover_advisor, fleet_profiles, loudness_planner, multisub_optimizer,
+               room_acoustics, room_decay, source_routing, target_curves)
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
 from . import (acoustics_ops, approval, automation_ops, bundles, diagnostics, discovery, dsp, guided_tuning, health,
-               history_ops, measure, measure_cal, measure_session, music, recovery, room, room_model, room_multisub_ops, scenes,
-               worker_dsp)
+               history_ops, loudness_ops, measure, measure_cal, measure_session, music, recovery, room, room_model,
+               room_multisub_ops, scenes, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -345,6 +345,39 @@ SUB_LIMITS = (f'delay_ms {_range(multisub_optimizer.DELAY_MS, "ms")[:-1]}, trim_
               f'{_range(multisub_optimizer.TRIM_DB, "dB")[:-1]}, polarity normal or inverted')
 SUB_PEQ = (f'At most {multisub_optimizer.MAX_PEQ} bands with freq_hz, gain_db ('
            f'{_range(multisub_optimizer.PEQ_GAIN_DB, "dB")[:-1]}) and q.')
+# Loudness and the SPL budget.
+LOUDNESS_CONTOUR = {
+    'listening_spl_db': _within(loudness_planner.LISTENING_SPL_DB, 'dB SPL', ' Average level at the seat. Default '
+                                                                            f'{loudness_planner.DEFAULT_LISTENING_SPL_DB:g}.'),
+    'reference_spl_db': _within(loudness_planner.REFERENCE_SPL_DB, 'dB SPL', ' Level whose tonal balance is kept. '
+                                                                            'Default 80.'),
+    'strength': {'type': 'number', 'minimum': loudness_planner.STRENGTH[0], 'maximum': loudness_planner.STRENGTH[1],
+                 'description': 'Share of the full compensation, 0 to 1. Default 0.75.'},
+    'max_cut_db': _within(loudness_planner.MAX_CUT_DB, 'dB', ' Deepest cut. Default -12.'),
+    'sample_rate_hz': {'type': 'integer', 'minimum': loudness_planner.SAMPLE_RATE_HZ[0],
+                       'maximum': loudness_planner.SAMPLE_RATE_HZ[1],
+                       'description': f'Default {loudness_planner.DEFAULT_SAMPLE_RATE_HZ}.'}}
+
+
+def _above_zero(limit, unit, text):
+    return {'type': 'number', 'exclusiveMinimum': 0, 'maximum': limit,
+            'description': f'Above 0, at most {limit:g} {unit}. {text}'}
+
+
+SPL_BUDGET = {
+    'sensitivity_db_1w1m': _within(loudness_planner.SENSITIVITY_DB, 'dB SPL', ' One speaker, 1 W at 1 m. Default 88.'),
+    'amp_power_watts': _above_zero(loudness_planner.AMP_WATTS, 'W', 'Rated power per speaker. Default 100.'),
+    'distance_m': _above_zero(loudness_planner.DISTANCE_M, 'm', 'Speakers to the seat. Default 3.'),
+    'speaker_count': {'type': 'integer', 'enum': list(loudness_planner.SPEAKER_COUNTS), 'description': 'Default 2.'},
+    'boundary_gain_db': {'type': 'number', 'enum': list(loudness_planner.BOUNDARY_GAINS_DB),
+                         'description': 'Gain in dB from walls near the speakers. Default 0.'},
+    'crest_factor_db': _within(loudness_planner.CREST_FACTOR_DB, 'dB', ' Peak above average of the music. Default 12.'),
+    'target_avg_spl_db': _within(loudness_planner.TARGET_SPL_DB, 'dB SPL', ' Average level wanted at the seat. '
+                                                                          'Default 78.'),
+    'thermal_power_limit_watts': _above_zero(loudness_planner.AMP_WATTS, 'W', 'What one speaker takes continuously. '
+                                                                              'Without it, thermal overload is not checked.'),
+    'pre_attenuation_db': _within(loudness_planner.PRE_ATTENUATION_DB, 'dB', ' Digital level already given up before the '
+                                                                            'amplifier. Default 0.')}
 
 
 ASK, ANALYZE, REMEDIATE = (REGISTRY.get(name) for name in ('agent_ask', 'diagnostics_analyze', 'diagnostics_remediate'))
@@ -952,6 +985,31 @@ TOOLS = [
                                                         'and peq.'},
               'ported_tuning_hz': {**SUB_TUNING, 'description': SUB_TUNING['description'] + ' Counts whatever the plan '
                                                                 'says.'}}, ['plan']), room_multisub_ops.multisub_audit),
+    Tool('loudness_contour_plan', READ, 'Keep the tonal balance of a louder reference level at a low listening level, by the '
+         'ISO 226:2003 equal-loudness contours: the compensation curve, the filters that follow it and a CamillaDSP preview. '
+         'Cuts only: the midrange gets quieter, the bass is never boosted.' + PLAN_NOTE,
+         obj(LOUDNESS_CONTOUR), loudness_ops.contour_plan),
+    Tool('spl_headroom_budget', READ, 'Whether the amplifier and speakers reach a level at the seat: highest continuous and peak '
+         'SPL, average and peak watts needed, headroom, clipping and thermal overload risk, and the recommended digital limiter '
+         'threshold and highest volume, never above 0 dBFS. Calculated from the arguments, not measured.' + PLAN_NOTE,
+         obj(SPL_BUDGET), loudness_ops.headroom_budget),
+    Tool('safe_listening_plan', READ, 'Cut-only loudness compensation, SPL and headroom budget and safety audit in one plan, for '
+         'a preset or your own values. If the system cannot play the target cleanly, safe is false and the guidance of the '
+         'budget says what to lower.' + PLAN_NOTE,
+         obj({'preset': {'type': 'string', 'enum': list(loudness_planner.LISTENING_PRESETS),
+                         'description': 'Sets the levels, strength and crest factor; other arguments win over it. Default: '
+                                        'none.'},
+              **LOUDNESS_CONTOUR, **SPL_BUDGET,
+              'target_avg_spl_db': {**SPL_BUDGET['target_avg_spl_db'], 'description': _range(
+                  loudness_planner.TARGET_SPL_DB, 'dB SPL') + ' Average level wanted at the seat. Default: that of the '
+                                                              'preset, or else listening_spl_db.'}}),
+         loudness_ops.listening_plan),
+    Tool('loudness_plan_audit', READ, 'Check any loudness and SPL plan, also a hand-made one: boosts, Q, shelf overshoot, limiter '
+         'and volume ceilings, clipping and thermal risk, and that nothing is marked as applied. The budget is calculated again '
+         'from its inputs. An unsafe plan is a normal result with safe false and the violations.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': 'plan from safe_listening_plan, or an object with loudness (contour '
+                                                        'from loudness_contour_plan) and budget (from spl_headroom_budget).'}},
+             ['plan']), loudness_ops.plan_audit),
     # 14 Measurement history ----------------------------------------------------------
     Tool('acoustic_history_list', READ, 'Recorded measurement snapshots, newest first, with their metrics but without the '
          'frequency response. total counts the whole history, matching those that fit the filters.' + HISTORY_NOTE,

@@ -104,6 +104,7 @@ TESTS = (
     'ops_mcp_acoustics.py',
     'ops_mcp_history.py',
     'ops_mcp_room_multisub.py',
+    'ops_mcp_loudness.py',
     'test_inventory.py',
     'measurement_signal.py',
     'trusted_lan.py',
