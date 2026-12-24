@@ -487,8 +487,9 @@ def _resolve(given, complete=False):
     hpf = None
     if 'subsonic_hpf_hz' in given:
         hpf = _number(given['subsonic_hpf_hz'], 'subsonic_hpf_hz', SUBSONIC_HPF_HZ, ' Hz')
-    elif ported and not complete:
-        hpf = round(SUBSONIC_FACTOR * fb, 1)
+    elif ported and not complete:   # for the tuning that a stated port length really gives, as everything else is
+        tuned = _tuning(port, vb, port['port_length_mm'] / 1000) if port and 'port_length_mm' in port else fb
+        hpf = round(min(max(SUBSONIC_FACTOR * tuned, SUBSONIC_HPF_HZ[0]), SUBSONIC_HPF_HZ[1]), 1)
     if 'subsonic_hpf_type' in given and hpf is None and not complete:
         raise EnclosureAdvisorError('subsonic_hpf_type: needs subsonic_hpf_hz')
     kind = _choice(given.get('subsonic_hpf_type', HPF_TYPES[0]), 'subsonic_hpf_type', HPF_TYPES)
