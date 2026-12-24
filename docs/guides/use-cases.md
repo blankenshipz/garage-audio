@@ -1,6 +1,6 @@
 # Real-world use-case cookbook
 
-Ten recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
+Twelve recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
 risk. Each one has a goal, a situation, commands you can copy, what the agent does, what stays with you, and safety notes.
 
 These are intended uses, not reports of results. Most of this has been tested with fakes and synthetic data only
@@ -22,6 +22,8 @@ A file such as `plan.json` below exists only because the shell saves the output 
 | [8. Check a budget USB microphone before auto-PEQ](#8-check-a-budget-usb-microphone-before-auto-peq) | Know whether a cheap microphone and your sweeps can be trusted |
 | [9. Design a ported garage subwoofer before cutting plywood](#9-design-a-ported-garage-subwoofer-before-cutting-plywood) | No chuffing port, no cone without its filter |
 | [10. Calm the echo of a concrete garage](#10-calm-the-echo-of-a-concrete-garage) | Panels and bass traps that suit the room, and block nothing |
+| [11. Shop AC Power Circuit Budget, Ground-Loop Triage & NIOSH Hearing Safety](#11-shop-ac-power-circuit-budget-ground-loop-triage--niosh-hearing-safety) | No overloaded circuit, no lifted earth, no damaged ears |
+| [12. Garage Climate Endurance & Off-Axis Workbench Coverage](#12-garage-climate-endurance--off-axis-workbench-coverage) | Equipment that survives the seasons, and treble at the bench without a boost |
 
 [Rules that hold in every recipe](#rules-that-hold-in-every-recipe) are at the end.
 
@@ -930,17 +932,21 @@ EOF
 
 ```text
 safe: False fail
+  violations: At 200 W the cone moves 32.2 mm at 7 Hz, below its tuning, above the 14 mm of xmax.
   violations: The ported cabinet has no subsonic high-pass filter, and below the tuning nothing holds the cone.
   violations: At 200 W the air in the port reaches 37.4 m/s, above 25 m/s: it chuffs loudly and compresses the bass.
-  warnings: At 200 W the cone moves 27.4 mm at 10 Hz, below its tuning, above the 14 mm of xmax.
-  recommendations: Limit the input power to 52.2 W, or use a driver with more excursion.
+  recommendations: Limit the input power to 37.6 W, or use a driver with more excursion.
   recommendations: Set a subsonic high-pass filter of 24 dB per octave at 19.2 Hz.
   recommendations: Use at least 173 cm2 of port area, which needs a longer port, or at most 41.2 W.
 ```
 
-Both faults are expensive after the cabinet is built. **Below its tuning, nothing holds the cone of a ported cabinet**, so a plan
-without a subsonic high-pass always fails. And air faster than 25 m/s in the port fails, because it chuffs loudly and compresses the
-bass.
+The first two violations are one fault: **below its tuning, nothing holds the cone of a ported cabinet.** Without a subsonic
+high-pass, it would move more than twice as far as its xmax of 14 mm, so a plan without that filter always fails. The third is the
+port: air faster than 25 m/s chuffs loudly and compresses the bass. A port that is too small is expensive to change after the cabinet
+is built.
+
+37.6 W is the limit for this plan as it is, without the filter. With the filter, the cone stays within its xmax at 200 W, as the next
+step shows. The port then sets the limit.
 
 ### Correct the filter, then the port
 
@@ -965,11 +971,14 @@ EOF
 100 mm: fail 33.1694 m/s, port length 197.7 mm, inside depth 430.0 mm
 125 mm: warn 21.2284 m/s, port length 331.8 mm, inside depth 432.6 mm
 150 mm: pass 14.7419 m/s, port length 499.7 mm, inside depth 699.8 mm
-cone: 7.8573 mm with the filter, 27.3921 mm without, xmax 14.0 mm
+cone: 7.8573 mm with the filter, 34.4087 mm without, xmax 14.0 mm
 ```
 
 A wider port is quieter, but it has to be longer for the same tuning, and the proposed cabinet gets deeper to hold it. With less
 power, the smaller tube can do: the audit names the limit.
+
+Without the filter the cone would move 34.4 mm here, and 32.2 mm in the audit above. The driver and the cabinet are the same: with the
+filter entered, the calculation starts at a slightly lower frequency, where the cone moves further still.
 
 ### The same with an agent
 
@@ -1153,6 +1162,14 @@ Verdict: PASS
 Sabine and Eyring are two formulas for the same time. Eyring is shorter, and more so the more the room absorbs, so **the Eyring values
 are judged**. Take those at 63 and 125 Hz as a direction only: in a small room, single modes decide there.
 
+The table is from the plan. The audit after it says `WARN`, because the file does not say how far the material is from heat:
+
+```text
+Warning: The plan does not state for everything whether it is near a heat source.
+```
+
+Look at the place, and add `near_heat_source` with `true` or `false` to every panel and trap.
+
 ### Catch an unsafe plan
 
 Somebody hangs the panels over the garage door, and puts the membrane traps next to the heater without knowing their fire rating. This
@@ -1180,6 +1197,7 @@ garage-audio treatment audit --plan-json unsafe.json
 ```text
 Violation: panels[0]: blocks an exit.
 Violation: bass_traps[0]: is near a heat source and has no known fire rating.
+Warning: The plan does not state for everything whether it is near a heat source.
 Warning: bass_traps[0]: the fire rating is not known.
 ```
 
@@ -1221,6 +1239,397 @@ On the Garage Audio MCP server, `garage_operation` takes the plan as arguments:
 
 More: [treatment planner](../treatment-planner.md) with the full [safety list](../treatment-planner.md#safety),
 [room acoustics](../room-acoustics.md), [room decay](../room-decay.md).
+
+## 11. Shop AC Power Circuit Budget, Ground-Loop Triage & NIOSH Hearing Safety
+
+**Goal:** know what may run together on one circuit, find the cause of a hum without touching the safety earth, and keep the noise
+of a working day within what NIOSH recommends.
+
+**Situation:** a garage with one 15 A circuit at 120 V. A streamer, a DAC, an amplifier and a powered subwoofer share it with the
+lights, a space heater and an air compressor. The speakers hum at 60 Hz, and somebody suggests a cheater plug.
+
+There is no `garage-audio` command for either advisor. The [power and grounding advisor](../power-grounding-advisor.md) has three
+ops MCP tools, and so has the [noise floor advisor](../noise-floor-advisor.md): `noise_floor_assess`, `noise_exposure_plan` and
+`noise_plan_audit`. The Python functions below do the same calculations. The presets are typical values: **use the nameplates of your devices and a sound level meter.**
+
+### Add up the circuit
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.power_grounding_advisor import audit_power_plan, evaluate_circuit_budget
+
+audio = [{'preset': 'mini_pc_streamer'}, {'preset': 'usb_dac_interface'}, {'preset': 'class_d_stereo_amp'},
+         {'preset': 'powered_sub_12in'}]
+shop = [{'preset': 'led_shop_lights'}, {'preset': 'space_heater_1500w'}, {'preset': 'air_compressor'}]
+for name, loads in (('everything', audio + shop), ('audio only', audio)):
+    budget = evaluate_circuit_budget(loads, circuit='us_15a_120v')
+    print(name, budget['verdict'], budget['totals']['running_amps'], 'A running, worst start',
+          budget['starting']['worst_start_amps'], 'A, audit', audit_power_plan(budget)['verdict'])
+    for message in budget['violations']:
+        print('  violation:', message)
+print('on: ', ' > '.join(step['load'] for step in budget['power_on_sequence']))
+print('off:', ' > '.join(step['load'] for step in budget['power_off_sequence']))
+EOF
+```
+
+```text
+everything fail 27.148 A running, worst start 85.971 A, audit fail
+  violation: Everything together draws 27.1 A, more than the 15 A of the breaker.
+  violation: Loads that run for hours draw 15.4 A, above the 12 A (80 % of the breaker, NEC) for continuous loads.
+  violation: When air_compressor starts, the current reaches about 86 A, 5.7 times the breaker rating: the breaker is likely to trip.
+audio only pass 2.142 A running, worst start 9.322 A, audit pass
+on:  mini_pc_streamer > usb_dac_interface > class_d_stereo_amp > powered_sub_12in
+off: powered_sub_12in > class_d_stereo_amp > usb_dac_interface > mini_pc_streamer
+```
+
+The heater alone draws 12.5 A, more than the 12 A that a 15 A circuit should carry for hours. So the heater and the compressor
+belong on other circuits, and if there is none, an electrician has to add one. **Never fit a larger breaker:** it protects the wire
+in the wall. The amplifier and the subwoofer go on last and off first, so that no thump reaches the speakers.
+
+### Find the hum
+
+The gear is on two outlets, joined by RCA cables, and the DAC is on USB. Two ideas are screened as well:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.power_grounding_advisor import diagnose_ground_loop
+
+hum = diagnose_ground_loop('unbalanced_rca_ts', observed_hz=60, ac_circuits=2, usb_connection='usb_direct', proposed_fixes=[
+    'Use a cheater plug on the amplifier', 'Put an audio isolation transformer into the signal line'])
+print('safe:', hum['safe'], hum['verdict'])
+for cause in hum['causes'][:3]:
+    print(f"  {cause['rank']}. {cause['cause']}, score {cause['score']}")
+for fix in hum['screened_fixes']:
+    print(f"  proposed fix {fix['index']}: {fix['status']}")
+for step in hum['remediation'][:4]:
+    print(f"  {step['priority']}. {step['action']}")
+EOF
+```
+
+```text
+safe: False fail
+  1. ac_ground_loop, score 85
+  2. magnetic_coupling, score 35
+  3. cable_fault, score 30
+  proposed fix 0: rejected
+  proposed fix 1: not_flagged
+  1. Turn the volume down and the amplifiers off, unplug all signal cables at the amplifier, and connect them again one at a time: the cable that brings the noise back shows the path.
+  2. Plug all audio gear into one grounded power strip on one branch circuit, after checking its load.
+  3. Connect the gear with balanced XLR or TRS cables from output to input.
+  4. Put an audio isolation transformer (hum eliminator) into the signal line.
+```
+
+`safe` is false because of the cheater plug, not because of the hum. **It can kill:** without the safety earth, one fault inside a
+device puts mains voltage on its case and on everything connected to it. The scores only order the causes; they are not
+probabilities. `not_flagged` does not mean safe either: the screening knows common English phrases and nothing else.
+
+Work down the list, and change cables only with the volume down and the amplifiers off. Before all audio gear goes on one
+grounded power strip, check its load with the budget above.
+
+### Add up the noise of the day
+
+Two hours of sanding at a measured 92 dBA, 45 minutes near the compressor, and two hours of quiet work with music. The same day
+without hearing protection, with it, and with half an hour at the table saw added:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.noise_floor_advisor import audit_noise_plan, compute_session_exposure, evaluate_noise_floor
+
+now = evaluate_noise_floor({'preset': 'air_compressor', 'target_listening_dba': 75})
+print('compressor running:', now['status'], 'pause the music:', now['pause_music_recommended'])
+
+def day(nrr, saw=False):
+    tools = [{'label': 'sanding', 'minutes': 120, 'level_dba': 92},
+             {'label': 'compressor', 'minutes': 45, 'preset': 'air_compressor'}]
+    if saw:
+        tools.append({'label': 'table saw', 'minutes': 30, 'preset': 'table_saw'})
+    music = {'label': 'bench work', 'minutes': 120, 'preset': 'idle_garage', 'music_dba': 75}
+    return compute_session_exposure({'segments': [{**tool, 'hearing_protection_nrr': nrr} for tool in tools] + [music]})
+
+for name, report in (('unprotected', day(None)), ('NRR 33', day(33)), ('NRR 33 and saw', day(33, saw=True))):
+    print(f"{name}: {report['status']}, dose {report['dose_pct']:.0f} %, at the ear {report['protected_dose_pct']:.0f} %, "
+          f"genuine: {audit_noise_plan(report)['ok']}")
+    for message in report['violations'] + report['warnings']:
+        print('  ', message)
+EOF
+```
+
+```text
+compressor running: fail pause the music: True
+unprotected: fail, dose 137 %, at the ear 137 %, genuine: True
+   The day has 137 % of the daily noise dose of NIOSH.
+   Noise of 80 dBA or more reaches the ear in: sanding, compressor.
+   The level at the ear is 85 dBA or more in: sanding.
+NRR 33: warn, dose 137 %, at the ear 9 %, genuine: True
+   Without the hearing protection the dose would be 137 %.
+NRR 33 and saw: fail, dose 276 %, at the ear 16 %, genuine: True
+   Noise of 80 dBA or more reaches the ear in: table saw.
+   The level at the ear is 85 dBA or more in: table saw.
+   Without the hearing protection the dose would be 276 %.
+```
+
+NIOSH recommends at most 85 dBA over 8 hours, and half the time for every 3 dB more. A rating of NRR 33 counts as only 13 dB here,
+because protection rarely fits as well as in the laboratory. That is enough for the sander but not for the saw, which still
+reaches the ear at about 85 dBA. **Pause the music while loud tools run.** Turning it up does not remove the noise; it adds to the dose.
+
+### The same with an agent
+
+The arguments of `power_circuit_budget` for the audio gear alone:
+
+```json
+{
+  "circuit": "us_15a_120v",
+  "loads": [
+    {"preset": "mini_pc_streamer"},
+    {"preset": "usb_dac_interface"},
+    {"preset": "class_d_stereo_amp"},
+    {"preset": "powered_sub_12in"}
+  ]
+}
+```
+
+And those of `ground_loop_diagnose` for the hum:
+
+```json
+{
+  "interconnect": "unbalanced_rca_ts",
+  "observed_hz": 60,
+  "ac_circuits": 2,
+  "usb_connection": "usb_direct"
+}
+```
+
+The answers are in `budget` and `diagnosis`. `power_plan_audit` takes either whole result as `plan`. An overloaded circuit is a
+result, not an error: `ok` is then still true, and only `safe` is false.
+
+### Who does what
+
+| | |
+|---|---|
+| **The agent** | Ops MCP only: `power_circuit_budget`, `ground_loop_diagnose` and `power_plan_audit`. All are read-only. It also has `noise_floor_assess`, `noise_exposure_plan` and `noise_plan_audit` for the noise, all read-only. It should ask for nameplates and measured levels, say which values are presets, and never suggest lifting an earth or working on fixed wiring |
+| **You** | Read the nameplates, find out what else is on the circuit, move plugs, swap cables with the amplifiers off, measure the noise where you stand, and wear the hearing protection |
+| **An electrician** | Everything fixed: outlets, breakers, the panel, new circuits. Do not open any of it yourself |
+| **Safety** | A lifted earth, a bypassed GFCI, a total above the breaker and long-running loads above 80 % of it always fail. So does tool noise of 80 dBA or more at the ear, and a dose above 100 % |
+
+- **Never lift the safety earth and never bypass a GFCI or RCD,** not even for a test. No hum is worth a life.
+- **Stop using anything that shocks, smells or gets hot**, and have it checked.
+- **A pass is not an inspection.** The budget cannot see loose connections, a missing earth, or a load that you left out.
+- **The dose is an estimate, not medical advice** or a workplace assessment. It counts only the segments you list. If you have to
+  raise your voice at arm's length, assume that you need protection.
+- **Both advisors calculate from the values you enter** and have been tested with synthetic data only. They switch and measure
+  nothing.
+
+More: [power and grounding advisor](../power-grounding-advisor.md) with its [safety rules](../power-grounding-advisor.md#safety-rules),
+[noise floor advisor](../noise-floor-advisor.md), [hardware wiring and safety](hardware-wiring-and-safety.md).
+
+## 12. Garage Climate Endurance & Off-Axis Workbench Coverage
+
+**Goal:** know when the equipment has to stay off or be held back, what winter and summer do to the tuning, and whether the speaker
+reaches the workbench with its treble.
+
+**Situation:** a garage of 6 x 6 x 2.6 m without steady heating, used as a woodshop. The amplifier has a rating of IP20. One speaker
+with a waveguide hangs in a corner and looks along the wall, and the workbench is off to its side. There it sounds dull.
+
+The [environment advisor](../environment-advisor.md) is available from Python and from the ops MCP tools
+`environment_drift_analyze`, `environment_endurance_assess` and `environment_plan_audit`. The [coverage advisor](../coverage-advisor.md) has
+the command `garage-audio coverage`.
+
+### May the equipment be switched on?
+
+Three days: a frosty night after which the air was heated faster than the amplifier, a cold morning, and a hot afternoon:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.environment_advisor import audit_environment_plan, evaluate_environment
+
+gear = {'surround_material': 'rubber', 'dust_class': 'woodshop', 'equipment_ip_rating': 'IP20'}
+days = {
+    'heated too fast': {'ambient_temp_c': 12, 'relative_humidity_pct': 85, 'equipment_surface_temp_c': 3},
+    'cold morning': {'ambient_temp_c': 4, 'relative_humidity_pct': 60, 'equipment_surface_temp_c': 4},
+    'hot afternoon': {'ambient_temp_c': 36, 'relative_humidity_pct': 45, 'ventilation_clearance_cm': 8},
+}
+for name, climate in days.items():
+    report = evaluate_environment({**gear, **climate})
+    print(f"{name}: {report['status']}, switch on: {report['power_on_allowed']}, trim {report['recommended_trim_db']} dB, "
+          f"warm-up {report['warm_up_minutes']:g} min, genuine: {audit_environment_plan(report)['ok']}")
+    for message in report['violations'] + report['warnings']:
+        print('  ', message)
+EOF
+```
+
+```text
+heated too fast: fail, switch on: False, trim -3.5 dB, warm-up 24 min, genuine: True
+   Condensation: the coldest surface, at 3.0 degrees C, is not above the dew point of 9.6 degrees C. Do not switch the equipment on.
+   At 3 degrees C the surrounds are stiff.
+   Fine sawdust clogs heatsinks, fans and filters of equipment with IP20.
+   A relative humidity of 85 % corrodes contacts and circuit boards.
+cold morning: warn, switch on: True, trim -3.0 dB, warm-up 22 min, genuine: True
+   At 4 degrees C the surrounds are stiff.
+   Fine sawdust clogs heatsinks, fans and filters of equipment with IP20.
+hot afternoon: warn, switch on: True, trim -3.979 dB, warm-up 0 min, genuine: True
+   At 36 degrees C the heatsink has 40 % of its thermal headroom.
+   8 cm of clearance is too little in a hot garage.
+   Fine sawdust clogs heatsinks, fans and filters of equipment with IP20.
+```
+
+**Condensation is a lockout.** On the first day, leave everything off and unplugged until it is warm and dry, inside and outside.
+The trim does not make it safe; it is for later. On the other days the trim is a cut below your usual ceiling. `genuine` only means
+that the result matches its inputs: the audit also accepts an honest `fail`.
+
+### What changes between winter and summer?
+
+The room modes and the port tuning of 24 Hz were measured in winter. The bench is 2.79 m from the speaker:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.environment_advisor import compare_seasons
+
+result = compare_seasons({
+    'winter': {'ambient_temp_c': 2, 'relative_humidity_pct': 70},
+    'summer': {'ambient_temp_c': 34, 'relative_humidity_pct': 50},
+    'distance_m': 2.79, 'room_modes_hz': [28.6, 57.2], 'port_tuning_hz': 24,
+})
+print(f"speed of sound {result['speed_of_sound_shift_pct']:+.1f} %")
+for mode in result['room_modes']:
+    print(f"room mode {mode['reference_hz']} -> {mode['shifted_hz']:.1f} Hz")
+print(f"port {result['port_tuning']['reference_hz']:g} -> {result['port_tuning']['shifted_hz']:.1f} Hz")
+for row in result['absorption']:
+    if row['frequency_hz'] in (4000, 8000):
+        print(f"air absorption at {row['frequency_hz']} Hz: {row['delta_total_db']:+.2f} dB")
+for reason in result['seasonal_profile']['reasons']:
+    print('  ', reason)
+EOF
+```
+
+```text
+speed of sound +6.0 %
+room mode 28.6 -> 30.3 Hz
+room mode 57.2 -> 60.6 Hz
+port 24 -> 25.4 Hz
+air absorption at 4000 Hz: -0.07 dB
+air absorption at 8000 Hz: -0.24 dB
+   Room modes and port tuning move by +6.02 % from winter to summer, so narrow EQ cuts miss their frequency.
+   Cold surrounds need a warm-up preset: winter.
+   Heat needs a derating preset: summer.
+```
+
+A narrow cut made in winter at 57.2 Hz misses its mode in summer. Measure again in each season and keep one cut-only profile for each.
+The air itself takes almost the same treble in both, so it does not explain the dull bench. The next step does.
+
+### Does the bench get the treble?
+
+Positions are metres from one floor corner. The speaker looks along the wall, `azimuth_deg` 0, and is not tilted. The first command
+**exits with 1 on purpose:**
+
+```sh
+cat > bench.json <<'EOF'
+{
+  "room": {"length_m": 6, "width_m": 6, "height_m": 2.6, "rt60_s": 0.6},
+  "speakers": [
+    {"name": "Bench", "type": "waveguide", "x_m": 0.3, "y_m": 1, "z_m": 2.2, "azimuth_deg": 0, "elevation_deg": 0,
+     "horizontal_deg": 90, "vertical_deg": 60, "di_db": 8}
+  ],
+  "zones": [{"name": "Workbench", "x_m": 1.6, "y_m": 3.4, "ear_height_m": 1.6, "primary": true}]
+}
+EOF
+garage-audio coverage evaluate bench.json
+```
+
+```text
+Coverage of 1 speakers in 1 zones (levels in dB, relative)
+  Workbench (primary): direct -16.7, 4 kHz -12.3 off axis, direct to reverberant -14.5, intelligibility high
+    Bench: 2.79 m, 62 degrees off the axis, -16.7, after 8.1 ms
+Adjustments:
+  Bench: turn 61.6 degrees counter-clockwise seen from above, tilt 12.4 degrees down (aims at Workbench: at most 0 instead of 62 degrees off the axis)
+  Verdict with all of them: PASS
+Verdict: FAIL
+  pass     mounting: Every speaker has clearance to the floor, the ceiling and the zones.
+  pass     room_acoustics: The reverberation of the room is stated.
+  fail     hf_coverage
+  pass     interference: No two speakers comb in a zone.
+  pass     intelligibility: The direct sound is clear enough in every zone.
+Violation: Workbench: loses 12.3 dB at 4000 Hz because it is off the axis of the speakers.
+```
+
+The bench is 62 degrees off the axis, and a waveguide of 90 degrees is already 6 dB down at 45 on each side. The output ends
+with recommendations, which are left out here.
+
+### Turn the speaker, do not boost it
+
+The first plan makes the suggested adjustment. The second one also adds 6 dB of treble, so the block **exits with 1 on purpose:**
+
+```sh
+cat > aimed.json <<'EOF'
+{
+  "room": {"length_m": 6, "width_m": 6, "height_m": 2.6, "rt60_s": 0.6},
+  "speakers": [
+    {"name": "Bench", "type": "waveguide", "x_m": 0.3, "y_m": 1, "z_m": 2.2, "azimuth_deg": 0, "elevation_deg": 0,
+     "horizontal_deg": 90, "vertical_deg": 60, "di_db": 8}
+  ],
+  "zones": [{"name": "Workbench", "x_m": 1.6, "y_m": 3.4, "ear_height_m": 1.6, "primary": true}],
+  "adjustments": [{"speaker": "Bench", "toe_in_delta_deg": 61.6, "downward_tilt_delta_deg": 12.4}]
+}
+EOF
+python3 -B - <<'EOF'
+import json
+plan = json.load(open('aimed.json'))
+plan['eq'] = [{'speaker': 'Bench', 'freq_hz': 4000, 'gain_db': 6, 'q': 1}]
+json.dump(plan, open('boosted.json', 'w'))
+EOF
+garage-audio coverage audit aimed.json
+garage-audio coverage audit boosted.json
+```
+
+The first plan passes. Of the second, the lines that matter:
+
+```text
+Verdict: FAIL
+  fail     eq_cut_only
+Violation: eq[0]: boosts 4000 Hz by 6 dB.
+  - Remove every boost: aim or move the speaker instead. EQ stays at or below 0 dB.
+```
+
+Aiming brings the treble back at no cost. A boost of 6 dB needs four times the power, can burn the tweeter, and in a hot garage works
+against the trim for the amplifier.
+
+### The same with an agent
+
+On the Garage Audio MCP server, `garage_operation` takes the layout as arguments:
+
+```json
+{
+  "operation": "coverage.evaluate",
+  "args": {
+    "room": {"length_m": 6, "width_m": 6, "height_m": 2.6, "rt60_s": 0.6},
+    "speakers": [
+      {"name": "Bench", "type": "waveguide", "x_m": 0.3, "y_m": 1, "z_m": 2.2, "azimuth_deg": 0, "elevation_deg": 0,
+       "horizontal_deg": 90, "vertical_deg": 60, "di_db": 8}
+    ],
+    "zones": [{"name": "Workbench", "x_m": 1.6, "y_m": 3.4, "ear_height_m": 1.6, "primary": true}]
+  }
+}
+```
+
+`coverage.audit_plan` takes the plan with its adjustments as `plan`, and `coverage.coverage_map` shows the rest of the floor.
+
+### Who does what
+
+| | |
+|---|---|
+| **The agent** | Garage Audio MCP: `coverage.evaluate`, `coverage.coverage_map` and `coverage.audit_plan`. All are read-only. The climate has the read-only ops MCP tools `environment_drift_analyze`, `environment_endurance_assess` and `environment_plan_audit`. An agent with a shell can also run the Python functions and `garage-audio coverage` with `--json`. It should ask for the measured temperature of the equipment, and treat `power_on_allowed: false` as final |
+| **You** | Measure temperature and humidity, feel for damp, clean filters with the power off, turn the speaker by hand, and measure again after a change of season |
+| **Safety** | At or below the dew point the equipment stays off. Every trim is 0 dB or below, and a plan with a boost always fails. Limiters and thermal protection stay on |
+
+- **One reading is not a forecast.** Warm, humid air from an open door can wet cold equipment minutes later.
+- **Dust:** in a woodshop, inspect unsealed equipment every 14 days, with the power off. In a metalshop, keep it off: metal dust
+  conducts.
+- **Overhead speakers:** fix them to the structure, with a bracket rated for the weight and a separate safety cable. Look at the path
+  of the garage door yourself; the advisor does not know it.
+- **The data sheet comes first** wherever it is stricter. The trims and warm-up times are cautious rules of thumb.
+- **Both advisors calculate from the values you enter** and have been tested with synthetic data only. Listen and measure afterwards.
+
+More: [environment advisor](../environment-advisor.md), [coverage advisor](../coverage-advisor.md),
+[placement advisor](../placement-advisor.md), [recipe 10](#10-calm-the-echo-of-a-concrete-garage) for a room that echoes.
 
 ## Rules that hold in every recipe
 

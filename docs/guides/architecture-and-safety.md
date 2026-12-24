@@ -30,7 +30,7 @@ flowchart TB
     BRIDGE["Control bridge<br/>LIMITS: first check"]
   end
 
-  OPS["Ops MCP server (host)<br/>151 tools, 90 read-only"]
+  OPS["Ops MCP server (host)<br/>163 tools, 102 read-only"]
   PLAN["Offline planners and audits<br/>LIMITS: plans only"]
 
   subgraph sources["Sources"]
@@ -145,6 +145,16 @@ The worker does not know your amplifier. Only the planners check this, from the 
 | **Amplifier input** | A DAC that can overdrive the input fails, unless a trim or a pad prevents it | Planners | [Gain staging](../gain-staging.md#safety-audit) |
 | **Mono sum** | Inputs added together must stay at or below 0 dBFS | Planners | [Gain staging](../gain-staging.md#safety-audit) |
 
+### Mains power
+
+The worker knows nothing about the mains. Only the read-only ops tools `power_circuit_budget`, `ground_loop_diagnose` and
+`power_plan_audit` check this, from what you enter. They switch nothing.
+
+| Rule | What holds | More |
+|---|---|---|
+| **Safety earth and GFCI** | A proposed fix that is recognized as lifting the earth or bypassing a GFCI fails. The check looks for English phrases, so a text that is not flagged is not thereby safe | [Proposed fixes](../power-grounding-advisor.md#proposed-fixes) |
+| **Circuit load** | More current than the breaker rating fails, and so do loads that run for hours above 80% of it | [Budget](../power-grounding-advisor.md#how-the-budget-works) |
+
 ### Cabinet and room treatment
 
 These also depend on what you enter, and the worker checks none of it. The two rows on heat in the speakers and minimum impedance are
@@ -160,7 +170,7 @@ for the amplifier. Several of these rules were added or made stricter after a sa
 | **Heat in the speakers** | Below the lowest power rating of the amplifier, its full voltage counts for the heat, but only its current for the level and headroom. More than 4 times the continuous rating of a speaker fails | [Power](../amp-matching.md#power) |
 | **Minimum impedance** | One above the nominal impedance is refused, because it would hide an overload | [Minimum impedance](../amp-matching.md#minimum-impedance) |
 | **Clearance** | Treatment that is stated to block an exit, a vent or electrical equipment fails | [Safety](../treatment-planner.md#safety) |
-| **Fire and heat** | Material without a known fire rating fails near a heat source, and gives a warning if that is not stated. The audit warns for every material without a statement. The [dashboard panel](../dashboard.md#room-treatment-planner) does not have these two warnings yet | [Verdicts](../treatment-planner.md#verdicts) |
+| **Fire and heat** | Material without a known fire rating fails near a heat source, and gives a warning if that is not stated. The audit warns for every material without a statement. The [dashboard panel](../dashboard.md#room-treatment-planner) gives the same warnings | [Verdicts](../treatment-planner.md#verdicts) |
 
 ### A CamillaDSP configuration of your own
 

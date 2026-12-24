@@ -18,18 +18,23 @@ is MIT licensed.
 | Build the dashboard image with `docker build` | [Quickstart, building without hardware](docs/guides/quickstart.md#what-you-can-build-today-without-hardware) |
 | Connect Claude Desktop, Cursor or your own MCP client | [Agent integration guide](docs/guides/agent-integration.md) |
 | Work through real tasks, or choose parts for a system | [Use-case cookbook](docs/guides/use-cases.md), [hardware blueprints](docs/guides/hardware-setups.md) |
+| Wire a 2.0, 2.1 or bi-amp system, and check it before the first power-on | [Hardware wiring and safety](docs/guides/hardware-wiring-and-safety.md) |
+| Follow one tuning job from placement to backup, with commands and output | [End-to-end DSP workflow](docs/guides/dsp-workflow-end-to-end.md) |
 | Check what an agent can and cannot do to your speakers | [Architecture and speaker safety](docs/guides/architecture-and-safety.md) |
 
 There is no one-command install of the full stack: that is still [a porting job](#4-the-full-stack-is-a-porting-job).
-If the project is useful to you, [star it or contribute](#contributing).
+Nobody has run it on a second system yet, so [your test report, issue or pull request](#contributing) helps most. A
+[star](https://github.com/blankenshipz/garage-audio) helps others find it.
 
 * **The audio stack:** Music Assistant with its Spotify Connect plugin, a Squeezelite player, a private
   PipeWire graph and CamillaDSP, driving a USB DAC (a Behringer UMC1820 on the reference host). A
   supervisor stops it on faults and recovers it within limits.
 * **The agent tools:** the Garage Audio MCP server (116 tools) controls the whole system. The
-  [ops MCP server](docs/ops-mcp.md) (151 tools, 90 of them read-only) runs on the audio host and adds microphone capture,
-  guided measurement and acoustic planning.
-* **For people:** a web dashboard without third-party frontend code, and the `garage-audio` command.
+  [ops MCP server](docs/ops-mcp.md) (163 tools, 102 of them read-only) runs on the audio host and adds microphone capture,
+  guided measurement, acoustic planning, and mains power and hum checks.
+* **For people:** a web dashboard without third-party frontend code, and the `garage-audio` command. The dashboard has
+  read-only planner panels, such as [speaker and seat placement](docs/dashboard.md#speaker--seat-placement-optimizer)
+  (`#placement`) and [room treatment](docs/dashboard.md#room-treatment-planner) (`#treatment`).
 
 It started as one person's working garage stereo and is still an early, single-installation
 integration. It is **not** a plug-and-play receiver. The per-install values (install root, DAC identity
@@ -123,7 +128,7 @@ hears too little, raise its preamp gain or move it closer, not the sweep level.
 
 ### Check the parts before you buy or build
 
-Three read-only planners work from data sheets, so they are useful before you own anything:
+Four read-only planners work from data sheets, nameplates and typical values, so they are useful before you own anything:
 
 * **Does this amplifier suit these speakers?** [Amplifier matching](docs/amp-matching.md) checks the load, the power, the level and
   the cable. A load below the minimum impedance of the amplifier always fails.
@@ -132,6 +137,9 @@ Three read-only planners work from data sheets, so they are useful before you ow
   beyond its `xmax` at any frequency.
 * **Which panels, and are they safe to hang there?** The [treatment planner](docs/treatment-planner.md) estimates the RT60 before
   and after. Material without a known fire rating fails near a heat source, and gives a warning if you do not say whether it is.
+* **Does it all fit on one mains circuit, and why does it hum?** The [power and grounding advisor](docs/power-grounding-advisor.md)
+  (ops MCP tools `power_circuit_budget`, `ground_loop_diagnose` and `power_plan_audit`) adds up the loads, gives a switching order and
+  names safe cures for hum. **Never lift the safety earth**: a plan that is recognized as doing so always fails.
 
 An example: an amplifier rated for 100 W at 8 ohm, with a minimum of 4 ohm, and a 4 ohm speaker rated for 40 W:
 
@@ -285,7 +293,8 @@ use.
 | **Speakers** | [2.0, 2.1, 2.2 and bi-amp layouts](docs/audio-configuration.md#role-based-topologies) with crossovers, and trim and delay per speaker; a [crossover, polarity and sub alignment advisor](docs/crossover-advisor.md) (planner) |
 | **DACs** | A root-owned [device policy and six built-in USB DAC profiles](docs/hardware-profiles.md) |
 | **Measuring and tuning** | [Sweeps, decay and distortion](docs/ops-mcp-measurement.md), a measurement report viewer in the [dashboard](docs/dashboard.md), [cut-only room correction](docs/ops-mcp-room-correction.md), [named DSP snapshots](docs/agent-tools.md#speaker-alignment-and-snapshots) |
-| **Acoustic planners** | [Guided room tuning](docs/guided-room-tuning.md) (`garage-audio tune`), [target curves and cut-only auto-PEQ](docs/target-curves.md) (`target`), [room modes and SBIR](docs/room-acoustics.md) (`room-modes`), [RT60, clarity and treatment](docs/room-decay.md) (`decay`), [multi-sub alignment](docs/multisub-optimizer.md) (`multisub`), [loudness and headroom](docs/loudness-planner.md) (`loudness`), [zone sync](docs/zone-sync.md) (`sync`), [DAC-to-amplifier gain staging and channel matrix](docs/gain-staging.md) (`gain-staging`), [limiter and driver protection](docs/limiter-advisor.md) (`limiter`), [microphone and sweep checks](docs/measurement-qa.md) (`mic-check`), [acoustic panels and bass traps](docs/treatment-planner.md) (`treatment`, and a read-only [dashboard panel](docs/dashboard.md#room-treatment-planner)). Without a command: [amplifier matching and cable loss](docs/amp-matching.md), [speaker enclosures and port tuning](docs/enclosure-advisor.md), [speaker and seat placement](docs/placement-advisor.md) |
+| **Acoustic planners** | [Guided room tuning](docs/guided-room-tuning.md) (`garage-audio tune`), [target curves and cut-only auto-PEQ](docs/target-curves.md) (`target`), [room modes and SBIR](docs/room-acoustics.md) (`room-modes`), [RT60, clarity and treatment](docs/room-decay.md) (`decay`), [multi-sub alignment](docs/multisub-optimizer.md) (`multisub`), [loudness and headroom](docs/loudness-planner.md) (`loudness`), [zone sync](docs/zone-sync.md) (`sync`), [DAC-to-amplifier gain staging and channel matrix](docs/gain-staging.md) (`gain-staging`), [limiter and driver protection](docs/limiter-advisor.md) (`limiter`), [microphone and sweep checks](docs/measurement-qa.md) (`mic-check`), [acoustic panels and bass traps](docs/treatment-planner.md) (`treatment`, and a read-only [dashboard panel](docs/dashboard.md#room-treatment-planner)), [speaker coverage of the work zones](docs/coverage-advisor.md) (`coverage`). Without a command: [amplifier matching and cable loss](docs/amp-matching.md), [speaker enclosures and port tuning](docs/enclosure-advisor.md), [speaker and seat placement](docs/placement-advisor.md) (with a read-only [dashboard panel](docs/dashboard.md#speaker--seat-placement-optimizer)) |
+| **Garage and listening checks** | [Mains circuit load, switching order and hum](docs/power-grounding-advisor.md) (ops MCP). Also from the ops MCP server, or from Python: [shop noise, masking and daily noise dose](docs/noise-floor-advisor.md), [heat, cold, condensation and dust](docs/environment-advisor.md), [level-matched blind listening tests](docs/listening-test-advisor.md). All read-only |
 | **Configuration checks** | A read-only [CamillaDSP safety linter](docs/dsp-linter.md) (`garage-audio lint-dsp`) with the response of every output and a comparison of two configurations |
 | **Keeping it that way** | [Acoustic history and drift detection](docs/acoustic-history.md) against a pinned reference; [share-safe audit reports](docs/audit-report.md) |
 | **Several systems** | [Portable profile bundles](docs/profile-bundles.md) (`garage-audio bundle`); a [fleet sync planner](docs/fleet-profiles.md) that knows each system's speaker layout |
@@ -393,6 +402,7 @@ measurements as files:
 | `limiter` | A limiter ceiling and the high-pass filters that protect a speaker driver; simulate one level; audit a plan ([guide](docs/limiter-advisor.md)) | Nothing |
 | `mic-check` | Check a microphone calibration file, one sweep, and how well 2 to 16 repeated sweeps agree; a sweep above -12 dBFS fails ([guide](docs/measurement-qa.md)) | Nothing |
 | `treatment` | What acoustic panels and bass traps do to the RT60 of a room; audit a plan for exits, vents, electrical equipment and fire safety ([guide](docs/treatment-planner.md)) | Nothing |
+| `coverage` | Where aimed speakers can be heard clearly, and how to turn, tilt, move or delay them; a floor map; audit a plan ([guide](docs/coverage-advisor.md)) | Nothing |
 | `lint-dsp` | Check a CamillaDSP configuration for boosts, unstable filters and a missing limiter or high-pass; show its response; compare two ([guide](docs/dsp-linter.md)) | Nothing |
 | `routing` | Rules that choose a scene and limits by source and time; simulate them and find conflicts ([guide](docs/source-routing.md)) | The stored rules |
 | `bundle` | Export scenes, snapshots and room profiles without host values; check, compare, import and roll back ([guide](docs/profile-bundles.md)) | The bundle file, or the stored records after a backup |
@@ -574,7 +584,7 @@ Two more entrypoints exist for special cases:
 * **Ops MCP** (`python -m garage_audio.ops_mcp`; stdio, or HTTP on `127.0.0.1:8766`) runs on the
   audio host. It adds microphone capture, guided measurement, a legacy native CamillaDSP, and tools for
   target curves, crossover plans, room modes, placement, room decay, multiple subs, loudness, zone sync, gain staging,
-  amplifier matching, speaker enclosures, room treatment, limiter calibration, microphone and sweep checks, bundles, routing rules, fleet planning and audit reports.
+  amplifier matching, speaker enclosures, room treatment, mains power and ground loops, limiter calibration, microphone and sweep checks, bundles, routing rules, fleet planning and audit reports.
   See [ops-mcp.md](docs/ops-mcp.md).
 * **Remote MCP** offers the same tools to a hosted assistant over OAuth. It is not deployed
   ("source only, unactivated"). See [remote-mcp.md](docs/remote-mcp.md) and
@@ -733,6 +743,8 @@ commands against a live system.
 | See the parts, the path of a change and every limit | [Architecture and speaker safety](docs/guides/architecture-and-safety.md) |
 | Follow worked examples | [Use-case cookbook](docs/guides/use-cases.md) |
 | Choose parts | [Hardware blueprints](docs/guides/hardware-setups.md) |
+| Wire the parts, and switch them on for the first time | [Hardware wiring and safety](docs/guides/hardware-wiring-and-safety.md) |
+| Go from placement to a checked, saved tuning | [End-to-end DSP workflow](docs/guides/dsp-workflow-end-to-end.md) |
 | Fix a problem | [Troubleshooting](docs/guides/troubleshooting.md) |
 
 Background reading moved out of this file:
@@ -803,13 +815,13 @@ Ways to help, easiest first:
 * **Star the repository** at [github.com/blankenshipz/garage-audio](https://github.com/blankenshipz/garage-audio), so
   that others find it.
 * **Try it without hardware**: plan your own room, subwoofer cabinet, panels or amplifier with the [offline
-  planners](docs/guides/open-source-adoption.md#five-minute-sandbox-without-hardware), which need only Python, and say what
-  was unclear.
+  planners](docs/guides/open-source-adoption.md#five-minute-sandbox-without-hardware), which need only Python, or follow the
+  [DSP workflow](docs/guides/dsp-workflow-end-to-end.md), and say what was unclear or gave another output.
 * **Connect what you already have**: point the
   [ops MCP server](#2-use-the-ops-mcp-server-with-your-own-music-assistant-or-camilladsp) at your own Music Assistant or
   CamillaDSP, read-only at first. It has been tested against fakes only, so your result is news.
-* **Build one of the [hardware blueprints](docs/guides/hardware-setups.md)**, or something close, and tell us which DAC and
-  layout you used. The blueprints are worked examples, not tested systems.
+* **Build one of the [hardware blueprints](docs/guides/hardware-setups.md)**, or something close, with the
+  [wiring and safety guide](docs/guides/hardware-wiring-and-safety.md), and tell us which DAC and layout you used. The blueprints are worked examples, not tested systems.
 * **Share a tuning**: a [profile bundle](docs/profile-bundles.md) or an [audit report](docs/audit-report.md) from your
   room. Both leave out or mask host-specific values, but names you chose are included, so read the file first.
 * **[Open an issue](https://github.com/blankenshipz/garage-audio/issues)** for a bug, an idea, or an install that got

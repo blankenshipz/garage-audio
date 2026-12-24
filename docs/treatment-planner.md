@@ -358,8 +358,8 @@ operator session. There is no operation for `trap` alone; a trap in a plan is si
 [API contract](../API_CONTRACT.md) lists every argument and its range.
 
 The [ops MCP server](guides/mcp.md#room-treatment-and-acoustic-panels) has them as `treatment_porous`, `treatment_plan` and
-`treatment_audit`. The dashboard has a read-only [panel](dashboard.md#room-treatment-planner) that calculates in the browser. **That
-panel does not warn yet if `near_heat_source` is not stated**, so audit a finished plan with the command or an operation.
+`treatment_audit`. The dashboard has a read-only [panel](dashboard.md#room-treatment-planner) that calculates in the browser. It
+follows the same rules, and gives the same warnings if `near_heat_source` is not stated.
 
 ### Porous operation
 
