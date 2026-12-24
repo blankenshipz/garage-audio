@@ -1,0 +1,227 @@
+# Garage Audio package for Home Assistant. Guide: docs/guides/home-assistant-and-webhooks.md
+#
+# An example to adapt. It was checked against the Garage Audio server code, not on a running Home Assistant.
+#
+# BEFORE YOU LOAD IT
+#  1. Replace garage-audio.example.local:8098 everywhere, also in the Origin headers. Host and Origin must match one
+#     entry of GARAGE_APP_AUTHORITIES on the audio host exactly, with the port. Otherwise the answer is 403.
+#  2. Create the two secrets with the login script from the guide:
+#       garage_audio_session_cookie   the whole Cookie header value: garage_session=<value>
+#       garage_audio_csrf_token       the CSRF token of the same session
+#     Garage Audio has NO bearer-token header. The dashboard login token is only the body of POST /api/login; the
+#     script sends it, and it never belongs in this file.
+#  3. A session ends after ONE HOUR, however much it is used, and when the dashboard restarts. Without the refresh
+#     package from the guide, everything here stops working after an hour.
+#  4. Replace the entity id of the door sensor and the id of the open-door scene, both marked REPLACE.
+#
+# WHAT IT CANNOT DO
+#  - It never starts sound. dsp.unmute, playback.play and the other old sound operations are locked on the server. An
+#    operator session can start playback through Music Assistant with another operation. Do not add that here: nobody
+#    may be in the garage to notice.
+#  - A scene that changes the sound settings STOPS the music. It is heard at the next Play, which a person presses.
+#  - Garage Audio pushes nothing: no webhooks, no MQTT, no events. Home Assistant has to poll.
+
+sensor:
+  # GET needs the cookie only. A view-only session is enough here.
+  - platform: rest
+    name: Garage Audio status
+    unique_id: garage_audio_status
+    resource: http://garage-audio.example.local:8098/api/status
+    method: GET
+    headers:
+      Cookie: !secret garage_audio_session_cookie
+    scan_interval: 60
+    timeout: 10
+    # "ok", or the error code of the dashboard. authentication_required means that the session has ended.
+    value_template: >-
+      {{ 'invalid_reply' if value_json is not defined or value_json is not mapping
+         else 'ok' if value_json.get('ok') is true
+         else (value_json.get('error') or {}).get('code', 'error') }}
+    # These keys exist in "result" of every successful reply. "audio" is null in native mode. The active scene is not
+    # part of the status; see garage_audio_scene_list below.
+    json_attributes_path: "$.result"
+    json_attributes:
+      - version
+      - deployment_mode
+      - audio
+
+template:
+  - binary_sensor:
+      # The audio worker answers, is not in standby, and has its network and its receiver.
+      - name: Garage Audio ready
+        unique_id: garage_audio_ready
+        icon: mdi:speaker
+        availability: "{{ is_state('sensor.garage_audio_status', 'ok') }}"
+        state: >-
+          {% set audio = state_attr('sensor.garage_audio_status', 'audio') or {} %}
+          {% set readback = audio.get('readback') or {} %}
+          {{ audio.get('available') is true and readback.get('standby') is not true
+            and readback.get('readiness') in ['awaiting_source', 'waiting_for_play', 'playing', 'paused', 'measuring'] }}
+      # On while the worker holds the DAC open.
+      - name: Garage Audio DAC open
+        unique_id: garage_audio_dac_open
+        icon: mdi:audio-input-stereo-minijack
+        availability: >-
+          {% set audio = state_attr('sensor.garage_audio_status', 'audio') or {} %}
+          {{ is_state('sensor.garage_audio_status', 'ok')
+            and (audio.get('readback') or {}).get('device_open') is boolean }}
+        state: >-
+          {% set audio = state_attr('sensor.garage_audio_status', 'audio') or {} %}
+          {{ (audio.get('readback') or {}).get('device_open') is true }}
+  - sensor:
+      # off, paused, playing or measuring
+      - name: Garage Audio state
+        unique_id: garage_audio_state
+        icon: mdi:play-pause
+        availability: "{{ is_state('sensor.garage_audio_status', 'ok') }}"
+        state: >-
+          {% set audio = state_attr('sensor.garage_audio_status', 'audio') or {} %}
+          {{ (audio.get('readback') or {}).get('state', 'unknown') }}
+      # Seconds until the worker stops the music by itself: 4 hours after it started, and 0 when nothing plays.
+      # Nothing can extend it.
+      - name: Garage Audio play time left
+        unique_id: garage_audio_play_time_left
+        device_class: duration
+        unit_of_measurement: s
+        availability: >-
+          {% set audio = state_attr('sensor.garage_audio_status', 'audio') or {} %}
+          {{ is_state('sensor.garage_audio_status', 'ok')
+            and (audio.get('readback') or {}).get('deadline_remaining') is number }}
+        state: >-
+          {% set audio = state_attr('sensor.garage_audio_status', 'audio') or {} %}
+          {{ (audio.get('readback') or {}).get('deadline_remaining', 0) | round(0) }}
+
+# Every command is a POST to /api/operations, scene_list too although it only reads. Each needs all four headers.
+# The HTTP status is 200 even when the server refuses the operation, for example an unknown scene id. Check "ok" in the
+# reply, as the automations below do.
+#
+# There is no login command here: the new cookie would have to pass through entity states or templates, where history
+# and traces can record it. The guide has a script that keeps it in a private file.
+rest_command:
+  # Scenes need an operator session (token login). A view-only session gets 403 operator_session_required.
+  garage_audio_scene_list:
+    url: http://garage-audio.example.local:8098/api/operations
+    method: POST
+    headers:
+      Cookie: !secret garage_audio_session_cookie
+      Origin: http://garage-audio.example.local:8098
+      Content-Type: application/json
+      X-CSRF-Token: !secret garage_audio_csrf_token
+    content_type: application/json
+    payload: '{"operation": "scene_list", "args": {}}'
+    timeout: 30
+
+  # Call it with the data field scene_id. Built in: reference, late_night, speech_podcast, garage_party and
+  # background_ambient. Any other id is a custom scene that you saved.
+  garage_audio_scene_apply:
+    url: http://garage-audio.example.local:8098/api/operations
+    method: POST
+    headers:
+      Cookie: !secret garage_audio_session_cookie
+      Origin: http://garage-audio.example.local:8098
+      Content-Type: application/json
+      X-CSRF-Token: !secret garage_audio_csrf_token
+    content_type: application/json
+    payload: '{"operation": "scene_apply", "args": {"id": {{ scene_id | to_json }}}}'
+    timeout: 60
+
+  # Goes back one scene. It also undoes later changes of the sound settings, and does not raise the volume again.
+  garage_audio_scene_revert:
+    url: http://garage-audio.example.local:8098/api/operations
+    method: POST
+    headers:
+      Cookie: !secret garage_audio_session_cookie
+      Origin: http://garage-audio.example.local:8098
+      Content-Type: application/json
+      X-CSRF-Token: !secret garage_audio_csrf_token
+    content_type: application/json
+    payload: '{"operation": "scene_revert", "args": {}}'
+    timeout: 60
+
+  # Stop and pause also work with a view-only session. Docker mode only. The audio worker handles both alike: it ends
+  # the sound and closes the DAC. Neither can be resumed from here.
+  garage_audio_stop:
+    url: http://garage-audio.example.local:8098/api/operations
+    method: POST
+    headers:
+      Cookie: !secret garage_audio_session_cookie
+      Origin: http://garage-audio.example.local:8098
+      Content-Type: application/json
+      X-CSRF-Token: !secret garage_audio_csrf_token
+    content_type: application/json
+    payload: '{"operation": "audio.stop", "args": {}}'
+    timeout: 10
+
+  garage_audio_pause:
+    url: http://garage-audio.example.local:8098/api/operations
+    method: POST
+    headers:
+      Cookie: !secret garage_audio_session_cookie
+      Origin: http://garage-audio.example.local:8098
+      Content-Type: application/json
+      X-CSRF-Token: !secret garage_audio_csrf_token
+    content_type: application/json
+    payload: '{"operation": "audio.pause", "args": {}}'
+    timeout: 10
+
+input_datetime:
+  garage_audio_quiet_start:
+    name: Garage quiet hours start
+    has_date: false
+    has_time: true
+
+automation:
+  # 1. The garage door opens: change to the scene for an open door.
+  #    There is NO built-in open-door scene. Save your own first, for example with the id open_door_driveway.
+  #    If the scene changes the sound settings, the music stops here until somebody presses Play.
+  - id: garage_audio_door_open_scene
+    alias: Garage Audio - open-door scene when the garage door opens
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.garage_door  # REPLACE with your door sensor. For a cover entity use to: "open".
+        from: "off"
+        to: "on"
+        for: "00:00:10"
+    actions:
+      - action: rest_command.garage_audio_scene_apply
+        data:
+          scene_id: open_door_driveway  # REPLACE with the id of your custom scene.
+        response_variable: reply
+        continue_on_error: true
+      - if:
+          - condition: template
+            value_template: >-
+              {{ reply is not defined or reply.content is not mapping or reply.content.get('ok') is not true }}
+        then:
+          - action: persistent_notification.create
+            data:
+              title: Garage Audio
+              message: The open-door scene was not confirmed. Check the garage dashboard.
+
+  # 2. Quiet hours: apply the built-in late_night scene (less bass, volume ceiling of 40 %). Set the time in
+  #    input_datetime.garage_audio_quiet_start; until you do, it is 00:00.
+  #    The ceiling lowers the volume once and needs Music Assistant. It does not block a later volume change, and
+  #    nothing is undone in the morning.
+  - id: garage_audio_quiet_hours
+    alias: Garage Audio - late_night scene at the start of quiet hours
+    mode: single
+    triggers:
+      - trigger: time
+        at: input_datetime.garage_audio_quiet_start
+    actions:
+      # For silence instead of a quieter scene, use rest_command.garage_audio_stop here and remove "data".
+      - action: rest_command.garage_audio_scene_apply
+        data:
+          scene_id: late_night
+        response_variable: reply
+        continue_on_error: true
+      - if:
+          - condition: template
+            value_template: >-
+              {{ reply is not defined or reply.content is not mapping or reply.content.get('ok') is not true }}
+        then:
+          - action: persistent_notification.create
+            data:
+              title: Garage Audio
+              message: The late_night scene was not confirmed. Check the garage dashboard.
