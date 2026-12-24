@@ -1040,21 +1040,31 @@ garage-audio limiter simulate --plan-json plan.json --digital-drive-dbfs -12 --f
 garage-audio limiter audit --plan-json plan.json
 ```
 
-From the simulation at full scale. It exits with 0, although the driver is overloaded:
+From the simulation at full scale. It exits with 0, although the limiter clamps hard:
 
 ```text
-  Limiter          ceiling -7.98 dBFS, takes off 7.98 dB, margin -7.98 dB
-  Heat             208.89 W, 104.4 % of 200 W, headroom -0.19 dB
+  Limiter          ceiling -8.99 dBFS, takes off 8.99 dB, margin -8.99 dB
+  Heat             169.44 W, 84.7 % of 200 W, headroom 0.72 dB
        30 Hz       57.01 W, excursion risk moderate: below the port tuning of 55 Hz, and the high-pass takes off only 11.4 dB
 ```
+
+At -12 dBFS the limiter takes nothing off and the driver stays cool, but the excursion risk at 30 Hz remains:
+
+```text
+  Limiter          ceiling -8.99 dBFS, takes off 0.00 dB, margin 3.01 dB
+  Heat             50.00 W, 25.0 % of 200 W, headroom 6.02 dB
+       30 Hz       3.60 W, excursion risk moderate: below the port tuning of 55 Hz, and the high-pass takes off only 11.4 dB
+```
+
+The audit says `Safety audit: passed`.
 
 **How to read it.**
 
 | Output | Meaning |
 |---|---|
-| `takes off 7.98 dB` | The limiter works. The CamillaDSP limiter clamps, so you hear distortion. `takes off 0.00 dB` is what you want |
+| `takes off 8.99 dB` | The limiter works. The CamillaDSP limiter clamps, so you hear distortion. `takes off 0.00 dB` is what you want |
 | `margin` | How far the drive is below the ceiling. Negative means above it |
-| `Heat` above 100 % | Clamped peaks heat more than a sine: the ceiling alone does not keep this driver within its rating |
+| `Heat` | Clamped peaks heat more than a sine. The ceiling leaves room for that, so this driver stays within its rating even here. Above 100 % the ceiling is too high for the driver, as in a plan from an older version: `audit` fails it, so design it again |
 | `excursion risk moderate` | Below the port tuning, and the high-pass takes off less than 12 dB there. `high` means that there is no sufficient high-pass |
 | `set by the thermal limit` | What decided the ceiling. `peak` and `amplifier` are the other two |
 | `gain 32.0 dB (assumed)` | You did not state the gain. **With a higher real gain, this ceiling does not protect the driver** |
@@ -1072,8 +1082,9 @@ From the simulation at full scale. It exits with 0, although the driver is overl
      --subsonic-hpf-hz 45 --digital-drive-dbfs -12 --frequency-hz 30 --frequency-hz 40
    ```
 
-5. **Use `--safety-margin-db 3.1`** if the driver must stay within its rating at any drive. The warning that this is outside
-   the usual 1.5 to 3 dB can be ignored here.
+5. **Raise `--safety-margin-db`** only if you want more distance to the rating. Below the thermal limit the plan always keeps
+   at least 3.01 dB, also with a smaller value, so by calculation the driver stays within its rating at any drive. Above 3 dB
+   there is a warning that this is outside the usual 1.5 to 3 dB.
 
 **Do not raise the ceiling to stop the distortion.** Above what the driver takes, it no longer protects
 it, and `audit` fails the plan. A

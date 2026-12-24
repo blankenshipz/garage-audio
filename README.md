@@ -34,7 +34,8 @@ Nobody has run it on a second system yet, so [your test report, issue or pull re
   guided measurement, acoustic planning, and mains power and hum checks.
 * **For people:** a web dashboard without third-party frontend code, and the `garage-audio` command. The dashboard has
   read-only planner panels, such as [speaker and seat placement](docs/dashboard.md#speaker--seat-placement-optimizer)
-  (`#placement`) and [room treatment](docs/dashboard.md#room-treatment-planner) (`#treatment`).
+  (`#placement`), [room treatment](docs/dashboard.md#room-treatment-planner) (`#treatment`) and
+  [speaker enclosure and port tuning](docs/dashboard.md#speaker-enclosure--port-tuning) (`#enclosure`).
 
 It started as one person's working garage stereo and is still an early, single-installation
 integration. It is **not** a plug-and-play receiver. The per-install values (install root, DAC identity
@@ -293,9 +294,9 @@ use.
 | **Speakers** | [2.0, 2.1, 2.2 and bi-amp layouts](docs/audio-configuration.md#role-based-topologies) with crossovers, and trim and delay per speaker; a [crossover, polarity and sub alignment advisor](docs/crossover-advisor.md) (planner) |
 | **DACs** | A root-owned [device policy and six built-in USB DAC profiles](docs/hardware-profiles.md) |
 | **Measuring and tuning** | [Sweeps, decay and distortion](docs/ops-mcp-measurement.md), a measurement report viewer in the [dashboard](docs/dashboard.md), [cut-only room correction](docs/ops-mcp-room-correction.md), [named DSP snapshots](docs/agent-tools.md#speaker-alignment-and-snapshots) |
-| **Acoustic planners** | [Guided room tuning](docs/guided-room-tuning.md) (`garage-audio tune`), [target curves and cut-only auto-PEQ](docs/target-curves.md) (`target`), [room modes and SBIR](docs/room-acoustics.md) (`room-modes`), [RT60, clarity and treatment](docs/room-decay.md) (`decay`), [multi-sub alignment](docs/multisub-optimizer.md) (`multisub`), [loudness and headroom](docs/loudness-planner.md) (`loudness`), [zone sync](docs/zone-sync.md) (`sync`), [DAC-to-amplifier gain staging and channel matrix](docs/gain-staging.md) (`gain-staging`), [limiter and driver protection](docs/limiter-advisor.md) (`limiter`), [microphone and sweep checks](docs/measurement-qa.md) (`mic-check`), [acoustic panels and bass traps](docs/treatment-planner.md) (`treatment`, and a read-only [dashboard panel](docs/dashboard.md#room-treatment-planner)), [speaker coverage of the work zones](docs/coverage-advisor.md) (`coverage`). Without a command: [amplifier matching and cable loss](docs/amp-matching.md), [speaker enclosures and port tuning](docs/enclosure-advisor.md), [speaker and seat placement](docs/placement-advisor.md) (with a read-only [dashboard panel](docs/dashboard.md#speaker--seat-placement-optimizer)) |
+| **Acoustic planners** | [Guided room tuning](docs/guided-room-tuning.md) (`garage-audio tune`), [target curves and cut-only auto-PEQ](docs/target-curves.md) (`target`), [room modes and SBIR](docs/room-acoustics.md) (`room-modes`), [RT60, clarity and treatment](docs/room-decay.md) (`decay`), [multi-sub alignment](docs/multisub-optimizer.md) (`multisub`), [loudness and headroom](docs/loudness-planner.md) (`loudness`), [zone sync](docs/zone-sync.md) (`sync`), [DAC-to-amplifier gain staging and channel matrix](docs/gain-staging.md) (`gain-staging`), [limiter and driver protection](docs/limiter-advisor.md) (`limiter`), [microphone and sweep checks](docs/measurement-qa.md) (`mic-check`), [acoustic panels and bass traps](docs/treatment-planner.md) (`treatment`, and a read-only [dashboard panel](docs/dashboard.md#room-treatment-planner)), [speaker coverage of the work zones](docs/coverage-advisor.md) (`coverage`). Without a command: [amplifier matching and cable loss](docs/amp-matching.md), [speaker enclosures and port tuning](docs/enclosure-advisor.md) (with a read-only [dashboard panel](docs/dashboard.md#speaker-enclosure--port-tuning)), [speaker and seat placement](docs/placement-advisor.md) (with a read-only [dashboard panel](docs/dashboard.md#speaker--seat-placement-optimizer)) |
 | **Garage and listening checks** | [Mains circuit load, switching order and hum](docs/power-grounding-advisor.md) (ops MCP). Also from the ops MCP server, or from Python: [shop noise, masking and daily noise dose](docs/noise-floor-advisor.md), [heat, cold, condensation and dust](docs/environment-advisor.md), [level-matched blind listening tests](docs/listening-test-advisor.md). All read-only |
-| **Configuration checks** | A read-only [CamillaDSP safety linter](docs/dsp-linter.md) (`garage-audio lint-dsp`) with the response of every output and a comparison of two configurations |
+| **Configuration checks** | A read-only [CamillaDSP safety linter](docs/dsp-linter.md) (`garage-audio lint-dsp`) with the response of every output and a comparison of two configurations; a read-only [profile diff, preset comparison and safe migration advisor](docs/profile-diff-advisor.md) (Python only) |
 | **Keeping it that way** | [Acoustic history and drift detection](docs/acoustic-history.md) against a pinned reference; [share-safe audit reports](docs/audit-report.md) |
 | **Several systems** | [Portable profile bundles](docs/profile-bundles.md) (`garage-audio bundle`); a [fleet sync planner](docs/fleet-profiles.md) that knows each system's speaker layout |
 | **Agents** | [MCP](docs/guides/mcp.md) over stdio or HTTP, an optional [on-platform agent](docs/agent-sdk.md) with a chat page, [smart diagnostics](docs/smart-diagnostics.md), and an [activity log](docs/agent-tools.md#activity-log) of what the tools changed |
@@ -828,7 +829,11 @@ Ways to help, easiest first:
   stuck. Attach the output of `garage-audio support-bundle`; it is redacted and sends nothing by itself, but review it
   first. Report vulnerabilities through [SECURITY.md](SECURITY.md) instead.
 * **Send a pull request.** Documentation, the ops MCP server, the dashboard, the acoustics math and tests can all be
-  verified without hardware.
+  verified without hardware. A good first project is a read-only advisor: the
+  [contributor guide for advisors](docs/guides/contributing-advisors.md) has a small, complete example with its test.
+
+What is known so far: stereo playback works on real hardware, as reported by the author. 2.1, bi-amp, the limiter and
+measuring are verified in software only, so reports on those help too.
 
 Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).
 Changes are recorded in [CHANGELOG.md](CHANGELOG.md). Never commit host-specific values;
