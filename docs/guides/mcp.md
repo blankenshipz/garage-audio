@@ -453,7 +453,7 @@ server-side with `write_disabled` before its arguments are parsed.
 |---|---|---|
 | `[read-only]` | Always | Reads state. No changes |
 | `[local state only]` | Always | Writes only under `state_dir` |
-| `[WRITE]` | `allow_write` | Restart the owner unit, pause or stop players, apply or revert a correction, DSP changes within limits, save or delete DSP snapshots, save, delete, apply or revert listening scenes, guided room tuning, import or roll back a profile bundle, save or delete routing rules, register fleet targets, save or delete custom target curves, download a calibration file |
+| `[WRITE]` | `allow_write` | Restart the owner unit, pause or stop players, apply or revert a correction, DSP changes within limits, save or delete DSP snapshots, save, delete, apply or revert listening scenes, guided room tuning, import or roll back a profile bundle, save or delete routing rules, register fleet targets, save or delete custom target curves, record acoustic measurement snapshots, download a calibration file |
 | `[PLAYBACK]` | `allow_write` **and** `allow_playback` | Start or resume playback, player volume, mute and grouping |
 | `[MEASURE]` | `allow_write` **and** `allow_measure` | Play measurement signals and speaker-identify tones |
 | `[DELEGATE]` | All three, and not `require_approval`; needs `worker.url` | Hand a request to the on-platform agent, which can do all of the above |
@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (52)**
+**Read-only (56)**
 
 | Area | Tools |
 |---|---|
@@ -496,15 +496,16 @@ Do not run it as root.
 | Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
 | Routing, fleet and audit | `routing_rules_list`, `routing_simulate`, `fleet_targets_list`, `fleet_sync_plan`, `audit_report_generate` |
 | Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify` |
+| Measurement history | `acoustic_history_list`, `acoustic_history_get`, `acoustic_history_compare`, `acoustic_history_drift` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
 
-**All other tiers (60)**
+**All other tiers (61)**
 
 | Tier | Needs | Tools |
 |---|---|---|
 | Local state only (11) | Nothing | `room_import_measurement`, `room_propose_peq`, `room_propose_alignment`, `room_profile_update`, `measure_import_calibration`, `measure_average`, `measure_session_start`, `measure_session_confirm_placement`, `measure_session_advance`, `measure_session_finish`, `measure_session_cancel` |
-| Write (37) | `allow_write` | `recover_audio_stack`, `diagnostics_remediate`, `ma_stop_playback`, `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_set_crossover`, `dsp_snapshot_save`, `dsp_snapshot_restore`, `dsp_snapshot_delete`, `dsp_preset_apply`, `dsp_ab_compare`, `dsp_restore_backup`, `room_apply_correction`, `room_confirm_correction`, `room_revert_correction`, `measure_calibration_fetch`, `scene_save`, `scene_delete`, `scene_apply`, `scene_revert`, `guided_tuning_start`, `guided_tuning_next`, `guided_tuning_ab`, `guided_tuning_commit`, `guided_tuning_rollback`, `guided_tuning_cancel`, `bundle_import`, `bundle_rollback`, `routing_rule_save`, `routing_rule_delete`, `fleet_target_upsert`, `target_curve_save`, `target_curve_delete` |
+| Write (38) | `allow_write` | `recover_audio_stack`, `diagnostics_remediate`, `ma_stop_playback`, `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`, `dsp_set_crossover`, `dsp_snapshot_save`, `dsp_snapshot_restore`, `dsp_snapshot_delete`, `dsp_preset_apply`, `dsp_ab_compare`, `dsp_restore_backup`, `room_apply_correction`, `room_confirm_correction`, `room_revert_correction`, `measure_calibration_fetch`, `scene_save`, `scene_delete`, `scene_apply`, `scene_revert`, `guided_tuning_start`, `guided_tuning_next`, `guided_tuning_ab`, `guided_tuning_commit`, `guided_tuning_rollback`, `guided_tuning_cancel`, `bundle_import`, `bundle_rollback`, `routing_rule_save`, `routing_rule_delete`, `fleet_target_upsert`, `target_curve_save`, `target_curve_delete`, `acoustic_history_record` |
 | Playback (6) | `allow_write` and `allow_playback` | `ma_play_media`, `ma_player_command`, `ma_set_volume`, `ma_set_mute`, `ma_group_players`, `ma_ungroup_player` |
 | Measure (4) | `allow_write` and `allow_measure` | `measure_noise_check`, `measure_level_check`, `measure_sweep`, `dsp_identify_speaker` |
 | Agent (1) | All three switches, not `require_approval`, and `worker.url` | `agent_ask` |
@@ -518,7 +519,7 @@ Do not run it as root.
 |---|---|---|---|
 | `diagnostics_analyze` | optional `include_logs` (default true) | The dashboard makes the diagnosis. If it does not answer, the report has only this server's own readings: `source` is `ops_server` and `dashboard_error` says why | Uses this server's readings: CamillaDSP, Music Assistant, recovery, its own measurement and the owner log |
 | `diagnostics_remediate` | optional `dry_run` (default false) | The dashboard applies the safe fixes. If it does not answer, the call fails with `worker_unavailable` and nothing is tried here | Can unmute the player, abort a measurement and request one recovery. Other fixes are listed in `actions_skipped` with the reason |
-| `system_capabilities` | optional `domain`: `playback`, `dsp`, `snapshots_presets`, `automation`, `acoustics`, `measurement`, `calibration`, `rooms`, `diagnostics`, `system` or `agent` | Lists every tool by domain with access, parameters, `enabled` and `available_in_current_mode`, plus the safety limits in force. Contacts nothing | The same |
+| `system_capabilities` | optional `domain`: `playback`, `dsp`, `snapshots_presets`, `automation`, `acoustics`, `history`, `measurement`, `calibration`, `rooms`, `diagnostics`, `system` or `agent` | Lists every tool by domain with access, parameters, `enabled` and `available_in_current_mode`, plus the safety limits in force. Contacts nothing | The same |
 
 `diagnostics_remediate` never sets a volume, starts playback, edits EQ, or changes a limit, the
 protection or the play cap. It needs `allow_write`. Unmuting also needs `allow_playback`: without it,
@@ -541,6 +542,7 @@ Which DSP tools apply depends on the mode:
 | Profile bundles | The five [bundle tools](#profile-bundles), on this server's own records | The same |
 | Routing, fleet and audit | The eight [automation tools](#source-routing-fleet-sync-and-audit-reports), on this server's own records | The same, and routing rules are also checked for unknown scenes |
 | Acoustics | The nine [acoustics tools](#target-curves-crossover-plans-and-room-acoustics), on their arguments and this server's own curves | The same |
+| Measurement history | The five [history tools](#acoustic-measurement-history-comparison-and-drift), on this server's own snapshots | The same |
 | Keep (only with `require_approval`; otherwise a change just stays) | `room_confirm_correction` | `dsp_confirm_change` |
 | Undo | `room_revert_correction` | `dsp_restore_backup` |
 | Refused in this mode | `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change`, `dsp_restore_backup` (`not_available_worker_mode`) | `room_confirm_correction`, `room_revert_correction` |
@@ -719,6 +721,40 @@ else is a plan or a prediction: to use one, apply it with the DSP tools, which c
   `cut_only_peq_candidate`. Without room dimensions and boundary distances nothing can be matched.
 * **Similar tools.** `room_modes` uses the stored room profile and axial modes only. `room_propose_peq` makes a proposal
   from a stored measurement that `room_apply_correction` can apply; `target_peq_synthesize` only returns a plan.
+
+The Garage Audio MCP server and the on-platform agent do not have these tools.
+
+#### Acoustic measurement history, comparison and drift
+
+These tools keep measured frequency responses, compare two of them and report when the room or the system has moved
+away from a reference. The [acoustic history](../acoustic-history.md) page describes the calculations. They work the
+same in both modes, play nothing, contact no other system and never change the live sound. The snapshots are in this
+server's `state_dir`, apart from the history of the dashboard.
+
+| Tools | Needs | Key arguments | Effect |
+|---|---|---|---|
+| `acoustic_history_list` | Nothing | optional `tag`, `source`, `limit` (1 to 64, default 20) | Snapshots, newest first, with metrics and `band_count` but without bands |
+| `acoustic_history_get` | Nothing | `snapshot_id` | One snapshot with all its bands. An unknown id is refused with `not_found` |
+| `acoustic_history_record` | `allow_write` | `label`, `bands: [{freq_hz, db}, ...]`; optional `tags`, `notes`, `source`, `topology`, `active_scene`, `metrics`, `dsp_summary: {...}`, `recorded_at` | Stores a measurement at once and returns it. Does not measure |
+| `acoustic_history_compare` | Nothing | `before_id`, `after_id` | Level change at each frequency, smoothness, balance, headroom, a verdict, `affected_bands` and `guidance` |
+| `acoustic_history_drift` | Nothing | optional `snapshot_id` (default the newest), `reference_id` (default the pinned reference, or else the earliest), `thresholds: {...}` | `status`, `severity` (`none`, `warning`, `critical` or `unknown`), `findings`, `affected_bands` and `guidance` |
+
+* **Private values.** IP addresses, host and tailnet names, local paths and secrets are refused with `invalid_argument` in
+  every text and anywhere in the DSP summary; the message names the field, not the value. Long random-looking strings are
+  refused too, so name another snapshot by its label in `notes`, not by its id.
+* **Storage.** One private file (mode 0600) that is replaced as a whole. It holds 64 snapshots; then each new one drops the
+  one recorded first and `dropped_snapshot_ids` names it. There is no confirmation step. A damaged file is refused with
+  `storage_invalid` and not changed.
+* **Reference.** No ops tool pins or deletes a snapshot. The earliest one can be dropped from a full history, so record an
+  accepted tuning with a tag and pass its id as `reference_id`.
+* **Comparison.** Only frequencies inside the range of both snapshots count, and missing levels are interpolated over the
+  logarithm of the frequency. Snapshots without a common range are refused. Compare only measurements made with the
+  same microphone, position and level.
+* **Drift.** Thresholds are `max_band_shift_db` (3), `channel_imbalance_db` (2), `sub_level_drop_db` (3.5),
+  `headroom_drop_db` (3) and `smoothness_regression_pct` (25). At twice its threshold a finding is `critical`. With fewer
+  than two different snapshots `status` is `insufficient_data` and `severity` is `unknown`.
+* **Never a boost.** Every comparison has `eq_policy` `cut_only` and `do_not_boost` true. A range that rose is a
+  `cut_only_peq_candidate`; one that fell is `reposition_only`. Guidance is text: nothing runs it.
 
 The Garage Audio MCP server and the on-platform agent do not have these tools.
 

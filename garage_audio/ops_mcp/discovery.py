@@ -31,6 +31,9 @@ DOMAINS = {
         'target_curves_list', 'target_curve_save', 'target_curve_delete', 'target_peq_synthesize',
         'crossover_plan_generate', 'crossover_plan_audit', 'room_modes_analyze', 'room_sbir_analyze',
         'room_response_classify')),
+    'history': ('Acoustic measurement history, before/after comparison and room drift', (
+        'acoustic_history_list', 'acoustic_history_get', 'acoustic_history_record', 'acoustic_history_compare',
+        'acoustic_history_drift')),
     'measurement': ('Measurement and guided sessions', (
         'measure_plan', 'measure_status', 'measure_list_devices', 'measure_get', 'measure_noise_check',
         'measure_level_check', 'measure_sweep', 'measure_abort', 'measure_average', 'measure_session_start',

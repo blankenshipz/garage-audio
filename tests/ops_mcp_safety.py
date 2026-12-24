@@ -59,6 +59,7 @@ WRITE_CALLS = {
     'target_curve_save': {'curve': {'id': 'bench', 'name': 'Bench', 'points': [
         {'freq_hz': 20, 'db': 0}, {'freq_hz': 20000, 'db': 0}]}},
     'target_curve_delete': {'curve_id': 'bench'},
+    'acoustic_history_record': {'label': 'Bench', 'bands': [{'freq_hz': 100, 'db': 80}, {'freq_hz': 1000, 'db': 78}]},
     'room_confirm_correction': {'proposal_id': 'a' * 64},
     'room_revert_correction': {'proposal_id': 'a' * 64},
     'room_apply_correction': {'proposal_id': ID},
