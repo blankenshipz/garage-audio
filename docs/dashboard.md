@@ -251,7 +251,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss), the [room treatment planner](#room-treatment-planner), the [speaker and seat placement optimizer](#speaker--seat-placement-optimizer), the [speaker enclosure and port tuning advisor](#speaker-enclosure--port-tuning) and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss), the [room treatment planner](#room-treatment-planner), the [speaker and seat placement optimizer](#speaker--seat-placement-optimizer), the [speaker enclosure and port tuning advisor](#speaker-enclosure--port-tuning), the [phase, polarity and group delay panel](#phase-polarity--crossover-group-delay) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -1064,6 +1064,73 @@ the limitations.
 **Ask the agent about this cabinet** and **Ask the agent about this comparison** open Chat and send a ready-made message at
 once. It holds the calculated result and the limits, never the edited plan of part 3, and tells the agent to advise first and
 not to apply or play anything. The panel shows all text as plain text and never as HTML (it does not use `innerHTML`).
+
+All three parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready,
+which includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel
+calls no operation of the server. If the server lists related ones, it only names them. It is hidden in native mode.
+
+### Phase, polarity & crossover group delay
+
+**Phase, polarity & crossover group delay** on **Measure** · Measurements (`#phase`) shows how two channels add up around a
+crossover, when a chain of filters is audibly late, and checks an edited plan. It is strictly read-only: everything is calculated
+in the browser from what you enter, every report is marked `applied: false` and `live_sound_changed: false`, and nothing is saved,
+applied or sent to a device. It never plays sound. **A cancellation is never a reason for an EQ boost, and a tweeter always needs
+its high-pass filter of at least 800 Hz.**
+
+**Polarity and summation.** Choose an example, or enter your own values: the channels (left and right, sub and main, or woofer and
+tweeter), the crossover type (LR2, LR4, BW2, BW4 or none) and frequency, how much later the second channel arrives, and the
+polarity and level of each channel. Woofer and tweeter also take a separate tweeter high-pass. You can paste a measured phase
+difference, one point per line; it replaces the calculated phase. Press **Evaluate the sum**. The page shows:
+
+- **Verdict.** *Aligned*, *partial loss* (more than 1 dB below the in-phase sum) or *CANCELLATION* (more than 6 dB), with the
+  warnings and what to change.
+- **At the crossover.** The level of the sum, how far it is below the in-phase sum, the phase difference and the ripple around it.
+- **Recommended.** The smallest change of delay and polarity that aligns the channels, and the level to expect.
+- **Both polarities** at the present delay, side by side in a table.
+- **Curves.** The level of the sum as it is, as recommended and with the polarity of the second channel turned, and the phase
+  between the channels, from a quarter to four times the crossover frequency.
+
+As a rule, LR2 and BW2 need one of the two bands inverted, and LR4 and BW4 do not. Aligned, Linkwitz-Riley bands add up to 0 dB at
+the crossover and Butterworth bands to +3 dB.
+
+**Group delay and measured dips.** Add up to 32 filters and boxes: high-pass, low-pass, sealed box, ported box with or without its
+leakage Q, and all-pass. The frequency range and the number of points can be changed. You can also paste a measured response of 8 to
+512 points with its level and its phase or excess phase. Press **Analyze group delay**. The page shows:
+
+- **Group delay.** The highest and the worst value, the audible ranges, and a curve against the audibility threshold: one cycle in
+  the bass and 1.6 ms from 625 Hz up. The verdict says whether to expect bass overhang, transient smear, both or neither.
+- **Measured dips.** The depth of each dip of 3 dB or more and its kind. *Minimum phase* behaves like a resonance or a weak
+  reflection, *not minimum phase* is a cancellation that EQ cannot repair, and *inconclusive* needs a better measurement. No kind
+  justifies a boost. The measured level and phase are drawn too.
+
+One slider per result reads its curves at the same frequency, also with the arrow keys. The values of the calculated curves are also
+in a table. Each part gives its plan and its report as JSON with a copy button. Without HTTPS the browser may not allow copying; the
+text is then selected instead.
+
+**Audit a plan (fail-closed).** Press **Use the results above**, or paste a plan or a whole report as JSON, and change it. The audit
+works everything out again from the inputs. Results that the inputs do not give fail, and so does what is unknown, unreadable, marked
+as applied or live, or larger than 1 MiB. A plan with a cancellation passes only if it contains the recommended change that removes
+it.
+
+These limits always hold:
+
+| Value | Limit |
+|---|---|
+| Delay | 0 to 200 ms, never negative; a recommended change is at most 20 ms, on the channel that is early |
+| Level and EQ gain | 0 dB or less: only cuts |
+| High-pass of a bi-amped tweeter | At least 800 Hz; a lower one is refused, and a missing one fails the audit |
+| Cancellation in an audited plan | At most 6 dB below the in-phase sum at the crossover |
+
+The results come from ideal filters and drivers, so they are a starting point. Measure before and after every change.
+
+The rules, messages and rounding are those of `garage_audio/phase_advisor.py`; `web/tests/phase-panel.test.js` compares both with
+fixed, random, tampered and hostile inputs. Pasted JSON is read as Python reads it: of equal names the last one counts, and `NaN`
+and `Infinity` are read and then refused. [Phase advisor](phase-advisor.md) explains the calculation, the audit and the
+limitations.
+
+**Ask the agent about this sum** and **Ask the agent about this group delay** open Chat and send a ready-made message at once. It
+holds the calculated result and the limits, never the edited plan of part 3, and tells the agent to advise first and not to apply
+or play anything. The panel shows all text as plain text and never as HTML (it does not use `innerHTML`).
 
 All three parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready,
 which includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel

@@ -5,20 +5,27 @@ principles, not with the helpers of the module. Run it with PYTHONPATH=. python3
 """
 import ast
 import builtins
+import contextlib
 import copy
+import io
 import json
 import math
 import re
 import socket
 import subprocess
 import sys
+import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from garage_audio import cli
 from garage_audio import imaging_advisor as ia
+from garage_audio.agent_harness import OPERATION_SCHEMAS, SCHEMAS, AgentFailure, Store
+from garage_audio.ops_mcp.schema import check_schema
 
 GUIDE = ROOT / 'docs/imaging-advisor.md'
 C = 343.0
@@ -790,6 +797,318 @@ class Guide(unittest.TestCase):
     def test_names_of_zones_and_checks(self):
         for name in (*(zone for _, zone in HaasZones.CASES), *ia.CHECKS, *ia.WRAPPERS, *ia.SEVERITIES, *ia.VERDICTS):
             self.assertIn(f'`{name}`', self.text)
+
+
+# ---- command line --------------------------------------------------------------------------------
+class Command(unittest.TestCase):
+    CALLS = {'reflections': (ia.analyze_early_reflections, asymmetric(**BENCH, **CUSTOM)),
+             'symmetry': (ia.evaluate_stereo_symmetry, asymmetric(**CUSTOM)),
+             'audit': (ia.audit_imaging_plan, ia.analyze_early_reflections(asymmetric(**BENCH)))}
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name).resolve()
+
+    def file(self, value):
+        path = self.directory / f'input-{len(list(self.directory.iterdir()))}.json'
+        path.write_text(value if isinstance(value, str) else json.dumps(value), encoding='utf-8')
+        return path
+
+    def run_one(self, *argv, status=0, stdin=b''):
+        """(stdout, stderr), run in this process because that is much faster. No file is written or changed."""
+        before = sorted((path, path.read_bytes()) for path in self.directory.iterdir())
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['garage-audio', 'imaging', *map(str, argv)]), \
+                mock.patch.object(sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(stdin))), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = cli.main()
+            except SystemExit as stop:
+                code = stop.code
+        self.assertEqual(code, status, (argv, out.getvalue() + err.getvalue()))
+        self.assertEqual(sorted((path, path.read_bytes()) for path in self.directory.iterdir()), before)
+        return out.getvalue(), err.getvalue()
+
+    def json_one(self, *argv, **options):
+        return json.loads(self.run_one(*argv, '--json', **options)[0])
+
+    def test_as_a_process_that_writes_nothing(self):
+        work = self.directory / 'work'
+        work.mkdir()
+        action, (_, value) = next(iter(self.CALLS.items()))
+        for argv, expected in (((action, '-'), 0), (('audit', self.file({})), 1), ((action,), 2)):
+            done = subprocess.run(
+                [sys.executable, '-c', 'import sys; from garage_audio import cli; sys.exit(cli.main())', 'imaging',
+                 *map(str, argv), '--json'], cwd=work, input=json.dumps(value), capture_output=True, text=True,
+                timeout=60, check=False,
+                env={'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': str(ROOT), 'HOME': str(work)})
+            self.assertEqual((done.returncode, done.stderr), (expected, ''), argv)
+            self.assertIs(json.loads(done.stdout).get('ok', True), expected == 0)
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_json_is_the_report_of_the_module(self):
+        for action, (function, value) in self.CALLS.items():
+            expected, path, data = json.loads(json.dumps(function(value))), self.file(value), json.dumps(value).encode()
+            for argv, stdin in (((path,), b''), (('--input', path), b''), (('-',), data), (('--input', '-'), data)):
+                with self.subTest(action=action, argv=argv):
+                    self.assertEqual(self.json_one(action, *argv, stdin=stdin), expected)
+
+    def test_help(self):
+        for argv in ((), *((action,) for action in self.CALLS)):
+            out, err = self.run_one(*argv, '--help')
+            self.assertEqual(err, '')
+            self.assertIn(' '.join(('usage: garage-audio imaging', *argv)), out)
+        self.assertIn('writes nothing, plays nothing', ' '.join(self.run_one('--help')[0].split()))
+
+    def test_unreadable_files_are_status_1(self):
+        broken = [(self.directory / 'gone.json', 'file_unreadable'), (self.directory, 'file_unreadable'),
+                  (self.file('not JSON'), 'invalid_file'), (self.file('[' * 100_000), 'invalid_file'),
+                  (self.file(' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)), 'invalid_file')]
+        for action in self.CALLS:
+            for path, code in broken:
+                with self.subTest(action=action, path=path.name):
+                    self.assertEqual(self.json_one(action, path, status=1)['error']['code'], code)
+            for data in (b'\xff{', b'', b' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)):
+                self.assertEqual(self.json_one(action, '-', stdin=data, status=1)['error']['code'], 'invalid_file')
+            out, err = self.run_one(action, self.directory / 'gone.json', status=1)
+            self.assertEqual(out, '')
+            self.assertIn('[file_unreadable]', err)
+
+    def test_usage_errors_are_status_2(self):
+        for action, (_, value) in self.CALLS.items():
+            path = self.file(value)
+            for argv in ((), (path, '--input', path)):
+                self.assertEqual(self.json_one(action, *argv, status=2)['error']['code'], 'missing_parameter')
+                out, err = self.run_one(action, *argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('[missing_parameter]', err)
+            for argv in ((action, path, path), (action, path, '--in', 'x'), (action, path, '--apply')):
+                out, err = self.run_one(*argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('usage:', err)
+        for argv in ((), ('apply',)):
+            out, err = self.run_one(*argv, status=2)
+            self.assertEqual(out, '')
+            self.assertIn('usage:', err)
+
+    def test_exit_status(self):
+        # The analyses only describe: every verdict is status 0.
+        absorbed = {'absorption': ALL_ABSORBED}
+        for action, value, verdict in (('reflections', symmetric(), 'comb_filtering_risk'),
+                                       ('reflections', symmetric(**absorbed), 'well_controlled'),
+                                       ('symmetry', symmetric(), 'symmetric'), ('symmetry', asymmetric(), 'slightly_asymmetric')):
+            report = self.json_one(action, self.file(value))
+            self.assertEqual(report['verdict'], verdict)
+            self.assertNotIn('ok', report)
+            # What is printed can be audited, and does not pass once it is changed.
+            printed = self.run_one(action, self.file(value), '--json')[0]
+            self.assertIs(self.json_one('audit', '-', stdin=printed.encode())['ok'], True)
+            for change in ({'applied': True}, {'verdict': 'fine'}, {'live_sound_changed': True}):
+                self.assertIs(self.json_one('audit', self.file({**report, **change}), status=1)['ok'], False)
+        for value in ([], {}, None, 'x', 1):  # for an audit a refused value is a finding
+            self.assertIs(self.json_one('audit', self.file(value), status=1)['ok'], False)
+
+    def test_refused_values_are_status_2(self):
+        for action in ('reflections', 'symmetry'):
+            for value in ([], {}, None, {**symmetric(), 'gain_db': 1}, replaced(symmetric(), ('listener', 'x_m'), NAN),
+                          replaced(symmetric(), ('room', 'length_m'), True)):
+                self.assertEqual(self.json_one(action, self.file(value), status=2)['error']['code'], 'invalid_argument')
+            out, err = self.run_one(action, self.file({}), status=2)
+            self.assertEqual(out, '')
+            self.assertIn('[invalid_argument]', err)
+        self.json_one('symmetry', self.file(symmetric(**BENCH)), status=2)
+
+    def test_text(self):
+        report = ia.analyze_early_reflections(symmetric())
+        for action, value, status, parts in (
+                ('reflections', symmetric(**BENCH), 0, ('left speaker, floor', 'Warning:', 'Verdict: comb_filtering_risk')),
+                ('reflections', symmetric(absorption=ALL_ABSORBED), 0, ('absorbed', 'Verdict: well_controlled')),
+                ('symmetry', symmetric(), 0, ('Direct paths: left 2.00 m', 'Phantom centre', 'Verdict: symmetric')),
+                ('symmetry', asymmetric(), 0, ('Recommended:', 'Verdict: slightly_asymmetric')),
+                ('audit', report, 0, ('eq_boosts', 'Verdict: PASS')),
+                ('audit', {**report, 'applied': True}, 1, ('Violation:', 'Verdict: FAIL'))):
+            out, err = self.run_one(action, self.file(value), status=status)
+            self.assertEqual(err, '')
+            for part in (*parts, ia.SAFETY_RULE):
+                self.assertIn(part, out)
+
+
+# ---- agent harness -------------------------------------------------------------------------------
+SETUP = {'room', 'speakers', 'listener'}
+REQUIRED = {'imaging.early_reflections': SETUP, 'imaging.stereo_symmetry': SETUP, 'imaging.audit_plan': {'plan'}}
+OPTIONAL = {'imaging.early_reflections': {'workbench_height_m', 'absorption', 'speed_of_sound_mps'},
+            'imaging.stereo_symmetry': {'absorption', 'speed_of_sound_mps'}, 'imaging.audit_plan': set()}
+LIMITS = {'workbench_height_m': (0.05, 12), 'speed_of_sound_mps': (300, 400)}
+CHOICES, ARRAYS = {}, ()
+
+
+class Harness(unittest.TestCase):
+    ARGUMENTS = {'imaging.early_reflections': symmetric(), 'imaging.stereo_symmetry': symmetric(),
+                 'imaging.audit_plan': {'plan': ia.analyze_early_reflections(symmetric())}}
+    FUNCTIONS = {'imaging.early_reflections': ia.analyze_early_reflections,
+                 'imaging.stereo_symmetry': ia.evaluate_stereo_symmetry, 'imaging.audit_plan': ia.audit_imaging_plan}
+    CASES = [('imaging.early_reflections', ia.analyze_early_reflections, asymmetric(**BENCH, **CUSTOM)),
+             ('imaging.early_reflections', ia.analyze_early_reflections, symmetric(absorption=ALL_ABSORBED)),
+             ('imaging.stereo_symmetry', ia.evaluate_stereo_symmetry, asymmetric(**CUSTOM)),
+             ('imaging.audit_plan', ia.audit_imaging_plan, {'plan': ia.evaluate_stereo_symmetry(asymmetric())}),
+             ('imaging.audit_plan', ia.audit_imaging_plan, {'plan': {}})]
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / 'state'
+        self.root.mkdir(mode=0o700)
+        self.store = Store(self.root)
+        self.addCleanup(self.store.close)
+        network = mock.patch.object(socket.socket, 'connect', side_effect=AssertionError('Network forbidden'))
+        network.start()
+        self.addCleanup(network.stop)
+        self.stored = self.files()
+
+    def files(self):
+        return sorted((str(path.relative_to(self.root)), path.read_bytes() if path.is_file() else None)
+                      for path in self.root.rglob('*'))
+
+    def run_op(self, operation, **args):
+        """The result, without an application; nothing is stored, and the arguments stay as they are."""
+        before = repr(args)
+        result = self.store.execute(operation, args, None)
+        self.assertIs(result['applied'], False)
+        self.assertIs(result['live_sound_changed'], False)
+        self.assertEqual(repr(args), before)
+        self.assertEqual(self.files(), self.stored)
+        return result
+
+    def invalid(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(ValueError) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(str(caught.exception), 'Invalid agent operation arguments')
+
+    def failure(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(caught.exception.code, 'invalid_request')
+        self.assertEqual(self.files(), self.stored)
+
+    def unsafe(self, operation, function, report):
+        """A result of the module that is not safe is never returned."""
+        with self.subTest(operation=operation), mock.patch.object(ia, function.__name__, return_value=report), \
+                self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, self.ARGUMENTS[operation], None)
+        self.assertEqual(caught.exception.code, 'safety_violation')
+
+    def test_exactly_the_documented_operations(self):
+        for names in (SCHEMAS, OPERATION_SCHEMAS):
+            self.assertEqual({name for name in names if name.startswith('imaging.')}, set(REQUIRED))
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        self.assertEqual(set(re.findall(r'^\| `(imaging\.\w+)` \|', contract, re.MULTILINE)), set(REQUIRED))
+        for name, required in REQUIRED.items():
+            with self.subTest(name):
+                schema = OPERATION_SCHEMAS[name]
+                check_schema(schema)
+                self.assertIs(schema['additionalProperties'], False)
+                self.assertEqual(set(schema['required']), required)
+                self.assertEqual(set(schema['properties']), required | OPTIONAL[name])
+                row, = [line for line in contract.splitlines() if line.startswith(f'| `{name}` |')]
+                _, _, needed, optional, _, _ = row.split('|')
+                for arguments, cell in ((required, needed), (OPTIONAL[name], optional)):
+                    for argument in arguments:
+                        self.assertIn(f'`{argument}`', cell)
+                keys = re.search(r'`\{([\w,]+)\}` \|$', row)[1].split(',')
+                self.assertEqual(len(keys), len(set(keys)))
+                self.assertEqual(set(self.run_op(name, **self.ARGUMENTS[name])), set(keys))
+
+    def test_the_schemas_are_flat(self):
+        """As the contract says: plain objects, checked by the operation."""
+        for name in REQUIRED:
+            for argument, rule in OPERATION_SCHEMAS[name]['properties'].items():
+                with self.subTest(name=name, argument=argument):
+                    if argument in LIMITS:
+                        self.assertEqual((rule['minimum'], rule['maximum']), LIMITS[argument])
+                    elif argument in CHOICES:
+                        self.assertEqual(rule, {'type': 'string', 'enum': list(CHOICES[argument])})
+                    elif argument in ARRAYS:
+                        self.assertEqual(rule, {'type': 'array', 'items': {'type': 'object'}})
+                    elif argument == 'notes':
+                        self.assertEqual((rule['type'], rule['maxLength']), ('string', 500))
+                    else:
+                        self.assertEqual(rule, {'type': 'object'})
+
+    def test_the_fields_in_the_contract(self):
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        section = re.split(r'\n##+ ', contract.split('### Stereo imaging operations\n')[1])[0]
+        for field in (*(f'`{name}`' for name in (*ia.ROOM_FIELDS, *ia.AXES, *ia.SIDES, *ia.DEFAULT_ABSORPTION, *ia.WRAPPERS, *ia.VERDICTS,
+                                         'comb_filtering_risk', 'early_reflections_present', 'well_controlled')),
+                      '(1.5 to 30)', '(1.8 to 12)'):
+            self.assertIn(field, section)
+
+    def test_results_are_those_of_the_module(self):
+        for operation, function, args in self.CASES:
+            payload = args['plan'] if set(args) == {'plan'} else args
+            with self.subTest(operation=operation, args=str(args)[:200]):
+                self.assertEqual(self.run_op(operation, **args), function(payload))
+
+    def test_wrong_arguments_are_refused(self):
+        for name, args in self.ARGUMENTS.items():
+            self.invalid(name, **args, unknown=1)
+            self.invalid(name, **args, applied=True)
+            for field in REQUIRED[name]:
+                self.invalid(name, **{key: value for key, value in args.items() if key != field})
+            for field in REQUIRED[name] | OPTIONAL[name]:
+                if field in LIMITS:
+                    low, high = LIMITS[field]
+                    wrong = (None, 'x', True, {}, [], NAN, INF, -INF, 10 ** 400, low - 1, high + 1)
+                elif field in CHOICES or field == 'notes':
+                    wrong = (None, 1, True, {}, [], '', 'x' * 501)
+                elif field in ARRAYS:
+                    wrong = (None, 'x', 1, True, {}, [1], [None])
+                else:
+                    wrong = (None, 'x', 1, True, [], [{}])
+                for value in wrong:
+                    self.invalid(name, **{**args, field: value})
+
+    def test_a_result_that_is_not_safe_is_never_returned(self):
+        for operation, function in self.FUNCTIONS.items():
+            honest = self.run_op(operation, **self.ARGUMENTS[operation])
+            for flag in ('applied', 'live_sound_changed'):
+                for value in (True, None, 0, 'no'):
+                    self.unsafe(operation, function, {**honest, flag: value})
+            self.unsafe(operation, function, {key: value for key, value in honest.items()
+                                              if key != 'live_sound_changed'})
+        name, function = 'imaging.stereo_symmetry', ia.evaluate_stereo_symmetry
+        for change in ({'recommended_trim_db': {'left': 0.1, 'right': 0}}, {'recommended_trim_db': {'left': NAN}},
+                       {'recommended_delay_ms': {'left': -0.1, 'right': 0}}):
+            self.unsafe(name, function, {**function(symmetric()), **change})
+
+    def test_refused_values_inside_objects(self):
+        for name in ('imaging.early_reflections', 'imaging.stereo_symmetry'):
+            for path, value in ((('room', 'length_m'), True), (('room', 'length_m'), 31), (('room', 'x'), 1),
+                                (('listener', 'x_m'), NAN), (('listener', 'y_m'), 0.1), (('speakers', 'left'), None),
+                                (('speakers', 'left', 'x_m'), 3.5)):
+                args = copy.deepcopy(symmetric())
+                target = args
+                for step in path[:-1]:
+                    target = target[step]
+                target[path[-1]] = value
+                self.failure(name, **args)
+            self.failure(name, **symmetric(absorption={'floor': 1.1}))
+            self.failure(name, **symmetric(absorption={'sofa': 0.5}))
+        self.failure('imaging.early_reflections', **symmetric(workbench_height_m=2.49))  # the room is 2.5 m high
+        self.invalid('imaging.stereo_symmetry', **symmetric(**BENCH))
+
+    def test_bad_plans_are_results(self):
+        report = ia.analyze_early_reflections(symmetric())
+        for plan in ({}, {'x': 1}, {'report': None}, {**report, 'applied': True}, {**report, 'live_sound_changed': True},
+                     {**report, 'verdict': 'well_controlled'}, {**report, 'reflections': []}, {**report, 'gain_db': 3},
+                     {**report, 'speed_of_sound_mps': NAN}, {**report, 'inputs': {}}):
+            result = self.run_op('imaging.audit_plan', plan=plan)
+            self.assertIs(result['ok'], False)
+            self.assertTrue(result['violations'])
+        for name in ('imaging.early_reflections', 'imaging.stereo_symmetry'):
+            result = self.run_op(name, **asymmetric())
+            self.assertNotIn('ok', result)
+            self.assertIs(self.run_op('imaging.audit_plan', plan=result)['ok'], True)
 
 
 if __name__ == '__main__':
