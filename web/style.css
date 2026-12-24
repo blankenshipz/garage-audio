@@ -125,3 +125,6 @@ body[data-access="viewer"] [data-operator],body:not([data-deployment="legacy-nat
 /* Speaker protection: limiter plan, simulation and audit. The parts it shares have the sg- and mc- classes. */
 .limiter-panel{margin:24px 0;overflow-wrap:anywhere;scroll-margin-top:calc(var(--speaker-bar-height,65px) + 16px)}.limiter-panel .card-heading{gap:12px;flex-wrap:wrap}.limiter-panel h4{margin:22px 0 0;font-size:13px;font-weight:550}.limiter-panel textarea{font-family:ui-monospace,monospace;font-size:12px;resize:vertical}.lm-checks li{grid-template-columns:104px minmax(0,1fr)}.lm-track{fill:var(--line)}
 @media(max-width:760px){.limiter-panel select,.limiter-panel input,.limiter-panel textarea{font-size:16px}}
+/* Amplifier matching, cable loss and their audit. The parts it shares have the sg- and mc- classes. */
+.amp-match-panel{margin:24px 0;overflow-wrap:anywhere;scroll-margin-top:calc(var(--speaker-bar-height,65px) + 16px)}.amp-match-panel .card-heading{gap:12px;flex-wrap:wrap}.amp-match-panel h4{margin:22px 0 0;font-size:13px;font-weight:550}.amp-match-panel textarea{font-family:ui-monospace,monospace;font-size:12px;resize:vertical}.am-checks li{grid-template-columns:88px minmax(0,1fr)}
+@media(max-width:760px){.am-checks li{grid-template-columns:minmax(0,1fr)}.amp-match-panel select,.amp-match-panel input,.amp-match-panel textarea{font-size:16px}}
