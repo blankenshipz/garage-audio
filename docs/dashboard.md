@@ -251,7 +251,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss) and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss), the [room treatment planner](#room-treatment-planner) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -882,6 +882,63 @@ characters in a name. JSON nested many thousands of levels deep is read here, wh
 the calculated result and the limits, never the edited plan of part 3, and tells the agent to advise first and not to apply or
 play anything. Names you typed are marked as labels and not instructions, with recognized secrets masked. The panel shows all
 text as plain text and never as HTML (it does not use `innerHTML`).
+
+All three parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready,
+which includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel
+calls no operation of the server. If the server lists related ones, it only names them. It is hidden in native mode.
+
+### Room treatment planner
+
+**Room treatment planner** on **Measure** · Measurements (`#treatment`) shows what a porous panel absorbs and how panels and
+bass traps change the RT60 of a room, and checks an edited plan. It is read-only: everything is calculated in the browser from
+what you enter, every result is marked `applied: false`, and nothing is saved, applied or sent to a device. It never plays
+sound. **Keep exits, vents, heaters and electrical panels clear, and use only materials with a fire certificate.**
+
+**Porous absorber calculator.** Choose a material or enter your own flow resistivity, then the thickness and the mounting:
+straight on the wall or with an air gap. The page shows the noise reduction coefficient (NRC), the quarter-wave frequency from
+which the panel works best, a chart and a table of the absorption, and notes on fire and moisture. **Load absorber demo** fills
+in an example.
+
+**Room treatment planner.** Enter the inside of the room, its surfaces and, if you have them, the measured RT60, a target RT60
+and a room mode to absorb. Add up to 32 types of panel and 32 types of bass trap, each with its count, size and placement, and
+state whether it blocks anything. The page shows the RT60 per octave band before and after, after Sabine and Eyring, the
+coverage of the walls and the ceiling, and what to change. **Load demo** fills in an example.
+
+- **Bass trap design helper.** Enter a target frequency for a membrane or Helmholtz trap and leave out one size to have it
+  worked out. If more are missing, usual sizes stand in and are marked *assumed*. **Add this trap to the plan** copies the trap;
+  it still needs its area.
+- **Your own limits.** A highest coverage, a budget and prices per m² are compared in this page only. They are not part of the
+  plan, its verdict or its audit. While a price is missing, the cost is *not known*.
+
+**Fail-closed plan audit.** Press **Audit the current plan** or paste a plan or a result as JSON, and change it. The audit works
+everything out again and ignores what a plan says about its own safety. A result that does not match its own inputs fails, and
+so does what is missing, unknown, unreadable or larger than 1 MiB.
+
+These limits always hold:
+
+| Value | Warning | Failure |
+|---|---|---|
+| Clearance | The audit warns when it is not stated; the plan shows the check as *skipped* | Anything blocks an exit, a vent or electrical equipment |
+| Fire | No fire rating, or not known; near a heat source with a rating | Near a heat source without a known rating |
+| Coverage of walls and ceiling | More than 60 % | More than 100 % |
+| Depth with the air gap | | More than half of the smallest room dimension |
+| Tuning of a trap | More than 5 % off its target | |
+| RT60 | Below 0.20 s in any band, or more than 20 % off the target | |
+| Bass against mid and high frequencies | Lasts more than 1.5 times as long | |
+
+The results are estimates to choose between options. The RT60 formulas assume an even sound field, which a small room does not
+have in the bass, so measure afterwards. A pass replaces neither the data sheet nor the local building rules.
+
+The rules, messages and rounding are those of `garage_audio/treatment_planner.py`, which is also behind the `treatment`
+operations; `web/tests/treatment-panel.test.js` compares both with fixed, random and tampered inputs. Pasted JSON is read as
+Python reads it: `8.0` is not a whole number, of equal names the last one counts, and `NaN` and `Infinity` are read and then
+reported as violations. The design helper and your own limits are not operations of the server.
+[Treatment planner](treatment-planner.md) explains the calculation, every check and the limitations.
+
+**Ask agent about this absorber** and **Ask the agent about this plan** open Chat and send a ready-made message at once. It
+holds the calculated result and the limits, never the edited plan of part 3, and tells the agent to advise first and not to
+apply or play anything. Names you typed are marked as labels and not instructions, with recognized secrets masked. The panel
+shows all text as plain text and never as HTML (it does not use `innerHTML`).
 
 All three parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready,
 which includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel
