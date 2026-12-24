@@ -213,7 +213,7 @@ This is the Docker stack. There the device worker is the only process that opens
 
 ### Tools and operations
 
-- **Ops MCP has 179 tools.** 118 only read, and most planners are among them. The others are 11 that write local records, 38 that
+- **Ops MCP has 188 tools.** 127 only read, and most planners are among them. The others are 11 that write local records, 38 that
   write, 6 for playback, 4 that measure, 1 that stops a measurement and 1 that hands a request to the on-platform agent.
   Nine of the read-only tools check [coverage, stereo imaging and phase](mcp.md#speaker-coverage-stereo-imaging-and-phase):
   `coverage_evaluate`, `coverage_map`, `coverage_plan_audit`, `imaging_mirror_points`, `imaging_comb_filter`,
@@ -221,6 +221,9 @@ This is the Docker stack. There the device worker is the only process that opens
   Seven more check a [parts list](../bom-advisor.md) (`bom_check_compatibility`, `bom_budget_plan`, `bom_audit`), a
   [CamillaDSP configuration](../dsp-linter.md) that you pass in (`dsp_lint_check`, `dsp_lint_chain_response`, `dsp_lint_diff`),
   and the levels before a [blind listening test](../listening-test-advisor.md) (`abx_level_match`).
+  Another nine check [maintenance](../maintenance-advisor.md) (`maintenance_drift`, `maintenance_schedule`,
+  `maintenance_audit`), [cables](../cabling-advisor.md) (`cabling_speaker_run`, `cabling_interconnect_run`, `cabling_audit`) and
+  a [new profile](../profile-diff-advisor.md) (`profile_diff_compare`, `profile_diff_migration_plan`, `profile_diff_audit`).
 - **Garage Audio MCP has the canonical tools** for playback, sound, scenes, rooms, measuring, schedules and diagnosis, such as
   `playback_play`, `dsp_eq_set` and `dsp_revert`.
 - **`garage_operation` on that server reaches the typed operations of the dashboard**, also those of the agent harness. Their
@@ -231,6 +234,12 @@ This is the Docker stack. There the device worker is the only process that opens
   Seven more check a [parts list](../bom-advisor.md) (`bom.validate_signal_chain`, `bom.evaluate_budget`, `bom.audit_plan`) and
   plan and judge a [listening test](../listening-test-advisor.md) (`listening_test.level_match`, `listening_test.plan`,
   `listening_test.evaluate`, `listening_test.audit`).
+  Another seven check [maintenance](../maintenance-advisor.md) (`maintenance.evaluate_drift`, `maintenance.plan_schedule`,
+  `maintenance.audit_plan`) and the [climate](../environment-advisor.md) (`environment.compute_air_acoustics`,
+  `environment.evaluate`, `environment.compare_seasons`, `environment.audit_plan`). The commands `garage-audio maintenance` and
+  `garage-audio environment` do the same without a server.
+- **The [diffuser advisor](../diffuser-advisor.md) has no tool, operation or command yet.** It plans homemade QRD and skyline
+  panels, is read-only too, and is used from Python.
 
 An operation is called like this:
 

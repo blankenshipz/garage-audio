@@ -2,8 +2,14 @@
 
 The cabling advisor judges the cables of a garage system, where runs are long and motors are near. It answers two questions:
 is the speaker wire thick enough and allowed where it runs, and does a signal cable lose treble or pick up hum. It also
-checks a finished result. The code is in `garage_audio/cabling_advisor.py` (standard library only) and is used
-[from Python](#examples). There is no command.
+checks a finished result. The code is in `garage_audio/cabling_advisor.py` (standard library only). There are two ways to use it:
+
+- **Ops MCP tools:** `cabling_speaker_run`, `cabling_interconnect_run` and `cabling_audit`, all read-only
+  ([arguments](guides/mcp.md#maintenance-cables-and-profile-comparison)). Their `safe` is `false` if action is required. For an
+  audit it is `true` only if the result is genuine and the cable in it is safe too.
+- **Python:** see the [examples](#examples).
+
+There is no command and no agent harness operation for it.
 
 It is read-only: it measures nothing, plays nothing, opens no file or device, writes nothing and applies nothing. Every
 result is marked `"applied": false` and `"live_sound_changed": false`. It calculates only from the values you type in.

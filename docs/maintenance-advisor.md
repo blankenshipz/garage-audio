@@ -2,7 +2,16 @@
 
 The maintenance advisor helps you to look after a garage system through the seasons. It answers two questions: did the
 sound drift away from the baseline, and which maintenance task is due. It also checks a finished result. The code is in
-`garage_audio/maintenance_advisor.py` (standard library only) and is used [from Python](#examples). There is no command.
+`garage_audio/maintenance_advisor.py` (standard library only). There are four ways to use it, all read-only:
+
+- **Command:** `garage-audio maintenance drift`, `schedule` and `audit`; see [command line](#command-line).
+- **Agent harness:** `maintenance.evaluate_drift`, `maintenance.plan_schedule` and `maintenance.audit_plan`. MCP clients call
+  them through `garage_operation` on the Garage Audio MCP server, with the name as `operation` and the arguments as `args`.
+  They need an operator session ([API contract](../API_CONTRACT.md#maintenance-operations)).
+- **Ops MCP tools:** `maintenance_drift`, `maintenance_schedule` and `maintenance_audit`
+  ([arguments](guides/mcp.md#maintenance-cables-and-profile-comparison)). Their `safe` is `false` if action is required. For an
+  audit it is `true` only if the result is genuine and the state in it is safe too.
+- **Python:** see the [examples](#examples).
 
 It is read-only: it measures nothing, plays nothing, opens no file or device, writes nothing and applies nothing. Every
 result is marked `"applied": false` and `"live_sound_changed": false`. It calculates only from the numbers you type in, and
@@ -162,6 +171,48 @@ before the others. `not_recorded` lists the names of the tasks without a record.
 | `recommendations` | What to do |
 | `safety_note` | What the result does not cover |
 | `inputs` | The values used, with `null` for what was not given. Not in an audit |
+
+## Command line
+
+```sh
+garage-audio maintenance drift drift.json
+garage-audio maintenance schedule --input schedule.json --json
+garage-audio maintenance audit - < plan.json
+```
+
+Each command reads one JSON object from a file, named directly or with `--input`, or from standard input with `-`. It
+prints a summary, or with `--json` the whole result.
+
+| Action | Needs |
+|---|---|
+| `drift` | `baseline` and `current`, with at least one [metric](#acoustic-drift) in both |
+| `schedule` | At least one field of the [schedule](#maintenance-schedule). A task without a record is due now |
+| `audit` | `inputs` and `result`, or only `plan` with these two in it |
+
+For example, `drift.json` and `schedule.json`:
+
+```json
+{"baseline": {"spl_db": 85, "thd_pct": 0.4}, "current": {"spl_db": 83.2, "thd_pct": 0.45}}
+```
+
+```json
+{"days_since_gfci_test": 12, "days_since_config_backup": 30, "environment_class": "unconditioned_dusty_humid"}
+```
+
+A result has its inputs in it, so `jq` can make the input of the audit:
+
+```sh
+garage-audio maintenance drift drift.json --json | jq '{inputs, result: .}' | garage-audio maintenance audit -
+```
+
+| Exit status | Meaning |
+|---|---|
+| 0 | The status is `pass` or `warn` |
+| 1 | The status is `fail`, or the file cannot be read or is not JSON |
+| 2 | A usage error or a refused value |
+
+A drift that requires action and a safety task that is due now have the status `fail`. **An audit exits with 0 for any genuine
+result**, also for one with the status `fail`; look at `recomputed_verdict`.
 
 ## Examples
 

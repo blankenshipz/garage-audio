@@ -30,7 +30,7 @@ flowchart TB
     BRIDGE["Control bridge<br/>LIMITS: first check"]
   end
 
-  OPS["Ops MCP server (host)<br/>179 tools, 118 read-only"]
+  OPS["Ops MCP server (host)<br/>188 tools, 127 read-only"]
   PLAN["Offline planners and audits<br/>LIMITS: plans only"]
 
   subgraph sources["Sources"]
@@ -77,7 +77,7 @@ flowchart TB
 | **On-platform agent** | Optional. It [answers in the Chat page](../agent-sdk.md) with the model provider that you configure |
 | **Garage Audio MCP** | The main server for an agent of your own: playback, sound, rooms, measuring, diagnosis |
 | **Ops MCP** | Runs on the audio host. It adds microphone capture, guided measuring and most planners. In worker mode its changes go through the dashboard too ([two modes](../ops-mcp.md#two-modes-worker-docker-stack-and-legacy)) |
-| **Offline planners** | Calculate and check plans, and apply nothing. They need only Python: no DAC, no player, no network |
+| **Offline planners** | Calculate and check plans, and apply nothing. They need only Python: no DAC, no player, no network. [Where to call the newer ones](#maintenance-cables-climate-and-diffusers) |
 
 ## From a request to the sound
 
@@ -207,6 +207,22 @@ The four gain staging fixes are also in the audit of the dashboard (`web/sync_ga
 One difference remains: a browser reads `1.0` in a JSON text as 1, so only Python can refuse it.
 
 **A passed audit judges only what is stated.** It does not see the real settings, the wiring or the data sheet of your tweeter.
+
+### Maintenance, cables, climate and diffusers
+
+These advisors are read-only as well: they judge only what you enter, and the worker checks none of it. All of them can be used from
+Python, without hardware. The other ways to call them:
+
+| Advisor | Command | Agent harness | Ops MCP |
+|---|---|---|---|
+| [Maintenance](../maintenance-advisor.md) | `garage-audio maintenance` | `maintenance.*` | `maintenance_drift`, `maintenance_schedule`, `maintenance_audit` |
+| [Cabling](../cabling-advisor.md) | None | None | `cabling_speaker_run`, `cabling_interconnect_run`, `cabling_audit` |
+| [Profile diff](../profile-diff-advisor.md) | `garage-audio profile-diff` | `profile_diff.*` | `profile_diff_compare`, `profile_diff_migration_plan`, `profile_diff_audit` |
+| [Environment](../environment-advisor.md) | `garage-audio environment` | `environment.*` | `environment_drift_analyze`, `environment_endurance_assess`, `environment_plan_audit` |
+| [Diffuser](../diffuser-advisor.md) | None | None | None |
+
+The diffuser advisor plans homemade QRD and skyline panels. Read its [safety rules](../diffuser-advisor.md#safety-rules) before you
+hang one: a panel is heavy.
 
 ### A CamillaDSP configuration of your own
 
