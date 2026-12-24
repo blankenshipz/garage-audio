@@ -28,12 +28,14 @@ DOMAINS = {
         'routing_rules_list', 'routing_rule_save', 'routing_rule_delete', 'routing_simulate', 'fleet_targets_list',
         'fleet_target_upsert', 'fleet_sync_plan', 'audit_report_generate')),
     'acoustics': ('Target curves, cut-only EQ plans, crossover plans, room acoustics, room decay, multiple subwoofers, '
-                  'loudness compensation and SPL budget', (
+                  'loudness compensation, SPL budget, multi-zone sync and gain staging', (
         'target_curves_list', 'target_curve_save', 'target_curve_delete', 'target_peq_synthesize',
         'crossover_plan_generate', 'crossover_plan_audit', 'room_modes_analyze', 'room_sbir_analyze',
         'room_response_classify', 'room_decay_analyze', 'room_decay_compare', 'room_decay_treatment',
         'multisub_optimize', 'multisub_simulate', 'multisub_audit', 'loudness_contour_plan',
-        'spl_headroom_budget', 'safe_listening_plan', 'loudness_plan_audit')),
+        'spl_headroom_budget', 'safe_listening_plan', 'loudness_plan_audit', 'zone_sync_plan',
+        'zone_sync_calibrate', 'zone_sync_audit', 'gain_staging_analyze', 'dac_channel_matrix',
+        'gain_staging_audit')),
     'history': ('Acoustic measurement history, before/after comparison and room drift', (
         'acoustic_history_list', 'acoustic_history_get', 'acoustic_history_record', 'acoustic_history_compare',
         'acoustic_history_drift')),

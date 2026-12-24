@@ -28,14 +28,14 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from .. import (acoustic_history, audit_report, crossover_advisor, fleet_profiles, loudness_planner, multisub_optimizer,
-               room_acoustics, room_decay, source_routing, target_curves)
+from .. import (acoustic_history, audit_report, crossover_advisor, fleet_profiles, gain_staging, loudness_planner,
+               multisub_optimizer, room_acoustics, room_decay, source_routing, target_curves, zone_sync)
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
 from . import (acoustics_ops, approval, automation_ops, bundles, diagnostics, discovery, dsp, guided_tuning, health,
                history_ops, loudness_ops, measure, measure_cal, measure_session, music, recovery, room, room_model,
-               room_multisub_ops, scenes, worker_dsp)
+               room_multisub_ops, scenes, sync_gain_ops, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -378,6 +378,34 @@ SPL_BUDGET = {
                                                                               'Without it, thermal overload is not checked.'),
     'pre_attenuation_db': _within(loudness_planner.PRE_ATTENUATION_DB, 'dB', ' Digital level already given up before the '
                                                                             'amplifier. Default 0.')}
+# Multi-zone sync and gain staging. The engines check what is inside the open objects and say what is wrong.
+SYNC_RATE = _within(zone_sync.SAMPLE_RATE_HZ, 'Hz', f' Default {zone_sync.DEFAULT_SAMPLE_RATE_HZ}.')
+SYNC_ZONE = (
+    f'{zone_sync.MIN_ZONES} to {zone_sync.MAX_ZONES} zones. Each: zone_id (required), optional preset ('
+    + ', '.join(zone_sync.TRANSPORT_PRESETS) + '), and what wins over it: network_jitter_ms, snapcast_buffer_ms, '
+    f'camilladsp_chunk_ms and dac_latency_ms (each {_range(zone_sync.LATENCY_MS, "ms")[:-1]}), chunksize and fir_taps '
+    f'(whole samples, 0 to {zone_sync.MAX_SAMPLES}), acoustic_distance_m ({_range(zone_sync.DISTANCE_M, "m")[:-1]}), '
+    'sample_rate_hz, and adjacent_to: a list of objects with zone_id and doorway_distance_m. A latency that is not given '
+    'counts as 0.')
+GAIN_ANALYSIS = {
+    'dac_preset': {'type': 'string', 'enum': list(gain_staging.DAC_PRESETS),
+                   'description': 'Class of the DAC: output level and dynamic range. Default '
+                                  f'{gain_staging.DEFAULT_PRESET}, if no level is given.'},
+    'dac_max_vrms': _within(gain_staging.VOLTAGE_VRMS, 'Vrms', ' Output at 0 dBFS; wins over the preset.'),
+    'dac_max_dbu': _within(gain_staging.LEVEL_DBU, 'dBu', ' The same as dac_max_vrms in dBu; give only one of them.'),
+    'dac_dynamic_range_db': _above_zero(gain_staging.MAX_DYNAMIC_RANGE_DB, 'dB', 'Default: that of the preset, or else '
+                                        f'{gain_staging.DEFAULT_DYNAMIC_RANGE_DB:g}.'),
+    'digital_trim_db': _within(gain_staging.CUT_DB, 'dB', ' Digital cut before the limiter. Default 0.'),
+    'limiter_ceiling_db': _within(gain_staging.CUT_DB, 'dBFS', ' Default -1.'),
+    'analog_pad_db': _within(gain_staging.CUT_DB, 'dB', ' Analog cut between DAC and amplifier. Default 0.'),
+    'amp_input_sensitivity_vrms': _within(gain_staging.VOLTAGE_VRMS, 'Vrms', ' Input for the rated power. Default 1.4.'),
+    'amp_gain_db': _within(gain_staging.AMP_GAIN_DB, 'dB', ' Voltage gain of the amplifier. Default 26.'),
+    'speaker_sensitivity_db_1w1m': _above_zero(gain_staging.MAX_SENSITIVITY_DB, 'dB SPL', '1 W at 1 m. Default 88.'),
+    'speaker_impedance_ohm': _above_zero(gain_staging.MAX_IMPEDANCE_OHM, 'ohm', 'Default 8.'),
+    'distance_m': _above_zero(gain_staging.MAX_DISTANCE_M, 'm', 'Speaker to the listener. Default 2.5.')}
+MATRIX_ROLES = 'Roles: ' + '; '.join(
+    f"{name}: {', '.join(roles or ('zone1_left', 'zone1_right', 'zone2_left and so on'))}"
+    for name, roles in gain_staging.TOPOLOGY_ROLES.items()) + '.'
 
 
 ASK, ANALYZE, REMEDIATE = (REGISTRY.get(name) for name in ('agent_ask', 'diagnostics_analyze', 'diagnostics_remediate'))
@@ -1010,6 +1038,75 @@ TOOLS = [
          obj({'plan': {'type': 'object', 'description': 'plan from safe_listening_plan, or an object with loudness (contour '
                                                         'from loudness_contour_plan) and budget (from spl_headroom_budget).'}},
              ['plan']), loudness_ops.plan_audit),
+    Tool('zone_sync_plan', READ, 'The delay that makes each of 2 to 16 zones play together with the slowest one, from their '
+         'buffers, filters and distances, with the sound through open doorways and CamillaDSP and Snapcast previews. Delays '
+         f'only, 0 to {zone_sync.MAX_DELAY_MS:g} ms, never a boost; zones further apart are refused. Give either zones or '
+         'preset_demo.' + PLAN_NOTE,
+         obj({'zones': {'type': 'array', 'items': {'type': 'object'}, 'description': SYNC_ZONE},
+              'preset_demo': {'type': 'boolean', 'description': 'true: plan three example zones. Not together with zones.'},
+              'mode': {'type': 'string', 'enum': list(zone_sync.SYNC_MODES),
+                       'description': 'Sets the group latency that gets a warning: ' + ', '.join(
+                           f'{mode} above {limit:g} ms' for mode, limit in zone_sync.GROUP_LATENCY_LIMIT_MS.items())
+                                      + '. Default music.'},
+              'adjacent_pairs': {'type': 'array', 'items': {'type': 'object'},
+                                 'description': 'Zones joined by a doorway: objects with zone_a, zone_b and '
+                                                f'doorway_distance_m ({_range(zone_sync.DISTANCE_M, "m")[:-1]}).'},
+              'sample_rate_hz': {**SYNC_RATE, 'description': SYNC_RATE['description'] + ' For the zones without their '
+                                                                                       'own.'}}),
+         sync_gain_ops.sync_plan),
+    Tool('zone_sync_calibrate', READ, 'The delay of each zone from measured arrival times: the median without outliers, how '
+         'repeatable the trials are, and warnings for clock drift or too few trials. The latest zone gets no delay, the '
+         f'others 0 to {zone_sync.MAX_DELAY_MS:g} ms. Measures nothing itself.' + PLAN_NOTE,
+         obj({'reference_zone': _short(zone_sync.MAX_NAME, 'zone_id the offsets are relative to. Not in measurements.'),
+              'measurements': {'anyOf': [{'type': 'object'}, {'type': 'array', 'items': {'type': 'object'}}],
+                               'description': f'{zone_sync.MIN_ZONES - 1} to {zone_sync.MAX_ZONES - 1} zones: an object with '
+                                              'a list of offsets by zone_id, or a list of objects with zone_id and one of '
+                                              'offsets_ms, offsets_samples or offsets (in unit). An offset says how much '
+                                              'later than the reference the zone is heard, '
+                                              f'{_range(zone_sync.OFFSET_MS, "ms")[:-1]}; negative is earlier. 1 to '
+                                              f'{zone_sync.MAX_TRIALS} offsets per zone, best 3 or more.'},
+              'unit': {'type': 'string', 'enum': list(zone_sync.UNITS), 'description': 'Of the offsets. Default ms.'},
+              'sample_rate_hz': SYNC_RATE}, ['reference_zone', 'measurements']), sync_gain_ops.sync_calibrate),
+    Tool('zone_sync_audit', READ, 'Check any zone sync plan or calibration, also a hand-made one: delays from 0 to '
+         f'{zone_sync.MAX_DELAY_MS:g} ms, the slowest zone without a delay, no gain above 0 dB, matching previews, and that '
+         'nothing is marked as applied. An unsafe plan is a normal result with safe false and the errors in audit.'
+         + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': 'plan from zone_sync_plan, calibration from zone_sync_calibrate, or '
+                                                        'an object with applied false, max_gain_db and zones, each with '
+                                                        'zone_id, sample_rate_hz and compensation_delay_ms.'}}, ['plan']),
+         sync_gain_ops.sync_audit),
+    Tool('gain_staging_analyze', READ, 'Whether a DAC overdrives or under-drives an amplifier, and how loud its hiss is at the '
+         'listener: levels after trim, pad and limiter, clip point, noise, and the recommended trim and limiter ceiling, '
+         'never above 0 dB. Clipping is a normal result with warnings. Calculated, not measured.' + PLAN_NOTE,
+         obj(GAIN_ANALYSIS), sync_gain_ops.gain_analyze),
+    Tool('dac_channel_matrix', READ, 'Give every speaker driver its own DAC channel, with a CamillaDSP mixer preview. Cuts '
+         'only: a mono subwoofer sum is lowered by 6.02 dB per input. Tweeter channels are marked as needing a high-pass of '
+         f'at least {gain_staging.TWEETER_HPF_HZ[0]:g} Hz, which the preview does not contain.' + PLAN_NOTE,
+         obj({'topology': {'type': 'string', 'enum': list(gain_staging.TOPOLOGIES), 'description': 'Default stereo.'},
+              'dac_channels': {'type': 'integer', 'minimum': gain_staging.DAC_CHANNELS[0],
+                               'maximum': gain_staging.DAC_CHANNELS[1],
+                               'description': 'Output channels of the DAC, {} to {}. Default 2.'.format(
+                                   *gain_staging.DAC_CHANNELS)},
+              'channel_map': {'type': 'object', 'description': 'DAC channel for every role, each used once, counted from '
+                                                               'index_base. Default: the first channels in this order. '
+                                                               + MATRIX_ROLES},
+              'channel_trims_db': {'type': 'object', 'description': 'Trim by role, '
+                                                                    + _range(gain_staging.CUT_DB, 'dB') + ' Default 0.'},
+              'index_base': {'type': 'integer', 'enum': [0, 1], 'description': 'What channel_map counts from. The result '
+                                                                               'counts from 0. Default 0.'},
+              'multi_zone_count': {'type': 'integer', 'minimum': gain_staging.MIN_ZONES,
+                                   'maximum': gain_staging.DAC_CHANNELS[1] // 2,
+                                   'description': f'{gain_staging.MIN_ZONES} to {gain_staging.DAC_CHANNELS[1] // 2} stereo '
+                                                  'zones, only for multi_zone. Default 2.'},
+              'tweeter_hpf_hz': _within(gain_staging.TWEETER_HPF_HZ, 'Hz', ' States the tweeter high-pass you use; it is '
+                                                                           'not added to the preview.')}),
+         sync_gain_ops.channel_matrix),
+    Tool('gain_staging_audit', READ, 'Check any gain staging analysis or DAC channel matrix, also a hand-made one: boosts, '
+         'limiter ceiling, amplifier clipping, channels used twice, mono sums, tweeters without a high-pass, and that nothing '
+         'is marked as applied. An unsafe plan is a normal result with safe false and the violations in audit.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': 'analysis from gain_staging_analyze, matrix from dac_channel_matrix, '
+                                                        'or an object with both as analysis and matrix.'}}, ['plan']),
+         sync_gain_ops.gain_audit),
     # 14 Measurement history ----------------------------------------------------------
     Tool('acoustic_history_list', READ, 'Recorded measurement snapshots, newest first, with their metrics but without the '
          'frequency response. total counts the whole history, matching those that fit the filters.' + HISTORY_NOTE,

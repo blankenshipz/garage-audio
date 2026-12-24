@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (66)**
+**Read-only (72)**
 
 | Area | Tools |
 |---|---|
@@ -495,7 +495,7 @@ Do not run it as root.
 | Guided room tuning | `guided_tuning_status` |
 | Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
 | Routing, fleet and audit | `routing_rules_list`, `routing_simulate`, `fleet_targets_list`, `fleet_sync_plan`, `audit_report_generate` |
-| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit` |
+| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit` |
 | Measurement history | `acoustic_history_list`, `acoustic_history_get`, `acoustic_history_compare`, `acoustic_history_drift` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
@@ -544,6 +544,7 @@ Which DSP tools apply depends on the mode:
 | Acoustics | The nine [acoustics tools](#target-curves-crossover-plans-and-room-acoustics), on their arguments and this server's own curves | The same |
 | Room decay and multiple subwoofers | The six [room decay and multi-sub tools](#room-decay-treatment-and-multiple-subwoofers), on their arguments only | The same |
 | Loudness and SPL budget | The four [loudness tools](#loudness-compensation-and-spl-headroom-budget), on their arguments only | The same |
+| Multi-zone sync and gain staging | The six [sync and gain staging tools](#multi-zone-sync-and-gain-staging), on their arguments only | The same |
 | Measurement history | The five [history tools](#acoustic-measurement-history-comparison-and-drift), on this server's own snapshots | The same |
 | Keep (only with `require_approval`; otherwise a change just stays) | `room_confirm_correction` | `dsp_confirm_change` |
 | Undo | `room_revert_correction` | `dsp_restore_backup` |
@@ -563,7 +564,7 @@ Three tools work in both modes, with different behavior:
 |---|---|---|
 | `dsp_update_peq` | Edits the correction EQ in one of three ways. `filter` (named `<speaker>_correction_<number>`, for example `left_correction_0`) with any of `type`, `freq`, `q`, `gain` changes only those values. `channel` with `freq`, `q`, `gain` and optional `type` adds a filter. `channel` with `filters` replaces the whole list; an empty list removes it. `type` is `Peaking` (default), `Lowshelf` or `Highshelf` | `filter` is required. Changes `freq`, `q` or `gain` of one Peaking filter, or creates one on `channel`. `type` and `filters` are refused |
 | `dsp_set_channel_delay` | Sets `delay_ms` of `channel`: 0 to 20 ms, absolute. The other speakers keep theirs | Sets the filter `ops_<channel>_delay` |
-| `dsp_set_channel_gain` | Sets `gain_db` of `channel`: −24 to 0 dB, absolute. The other speakers keep theirs | Sets the filter `ops_<channel>_gain` |
+| `dsp_set_channel_gain` | Sets gain_db of `channel`: −24 to 0 dB, absolute. The other speakers keep theirs | Sets the filter `ops_<channel>_gain` |
 
 In worker mode `channel` is `left`, `right`, `sub` or one speaker role of the active layout,
 such as `main_left`. In legacy mode it is `left`, `right` or `sub`, and each change saves a
@@ -793,6 +794,46 @@ live sound. The levels are calculated, not measured. `system_capabilities` lists
 * **The audit is a result.** For `loudness_plan_audit` an unsafe or unreadable plan is a normal result: `ok` is true, `safe` is
   false and `violations` says why. Pass the `plan` from `safe_listening_plan`, not its whole result, or an object with
   `loudness` (a `contour`) and `budget`. The budget is calculated again from its `inputs`; without them there is only a warning.
+
+The Garage Audio MCP server and the on-platform agent do not have these tools.
+
+#### Multi-zone sync and gain staging
+
+These tools use the calculations of the [zone sync planner](../zone-sync.md), the delays with which several zones play
+together, and of the [gain staging planner](../gain-staging.md): whether a DAC overdrives the amplifier, how loud its hiss
+is, and which DAC channel plays what. All six are read-only and work the same in both modes. They use only their arguments:
+they store nothing, play nothing, contact no other system and never change the live sound. They measure nothing themselves.
+`system_capabilities` lists them in the domain `acoustics`.
+
+| Tools | Needs | Key arguments | Returns |
+|---|---|---|---|
+| `zone_sync_plan` | Nothing | exactly one of `zones: [{"zone_id": "garage", "preset": "snapcast_local", "acoustic_distance_m": 3}, ...]` (2 to 16 [zones](../zone-sync.md#zones-file)) and `preset_demo: true` (three example zones); optional `mode: "music"` (default), `"video_lipsync"` or `"open_doorway"`, `adjacent_pairs: [{"zone_a": "garage", "zone_b": "kitchen", "doorway_distance_m": 2.5}]`, `sample_rate_hz` (8000 to 384000, default 48000) | `plan`: `anchor_zone_id` (the slowest zone), `anchor_latency_ms`, `excessive_group_latency`, `zones`, each with `total_latency_ms`, `compensation_delay_ms`, `compensation_samples`, a `camilladsp_preview` and a `snapcast_preview`, `bleed_assessments` (sound through doorways), `warnings`, `notes` and `safety`, the result of the audit |
+| `zone_sync_calibrate` | Offsets you measured | `reference_zone: "garage"`, `measurements: {"kitchen": [12.1, 11.9, 12.0]}` (1 to 15 other zones); optional `unit: "ms"` (default) or `"samples"`, `sample_rate_hz` | `calibration`: the same delays and previews for each zone, and `median_offset_ms`, `mad_ms`, `outlier_count`, `confidence` and `excessive_drift`; `warnings`, `notes` and `safety` |
+| `zone_sync_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: `errors`, `warnings`, and `checks`: for each check, whether it passed |
+| `gain_staging_analyze` | Nothing | optional `dac_preset: "consumer_2vrms"` (default), `"usb_dongle_1vrms"`, `"balanced_pro_4dbu"` or `"studio_interface_16dbu"`; `dac_max_vrms: 2` or `dac_max_dbu: 8.24`, which win over the preset; `dac_dynamic_range_db: 112`; `digital_trim_db`, `limiter_ceiling_db` and `analog_pad_db` (−200 to 0, default 0, −1 and 0); `amp_input_sensitivity_vrms` (default 1.4), `amp_gain_db` (0 to 100, default 26), `speaker_sensitivity_db_1w1m: 88` (default), `speaker_impedance_ohm: 8` (default), `distance_m` (default 2.5) | `analysis`: `inputs`, dac_output (levels after trim, pad and limiter), `amp_interface` with `clips_amp_before_0dbfs`, `under_drives_amp`, `headroom_margin_db` and `digital_clip_point_dbfs`, `noise_floor` with `idle_spl_listening_db` and `hiss_risk`, `recommendations` and `warnings` |
+| `dac_channel_matrix` | Nothing | optional `topology: "stereo"` (default), `"2.1"`, `"2.2"`, `"biamp_2way"`, `"biamp_2way_sub"` or `"multi_zone"`; `dac_channels: 4` (2 to 18, default 2), `channel_map: {"left": 0, "right": 1, "sub": 3}` (every role), `channel_trims_db: {"sub": -3}` (−200 to 0), `index_base` (0 or 1, default 0), `multi_zone_count` (2 to 9, default 2, only for `multi_zone`), `tweeter_hpf_hz` (800 to 20000) | `matrix`: `channels`, each with its role, DAC channel, trim, `sources`, `tweeter_protection_required` and `min_hpf_hz`; `tweeter_protection`, a `camilladsp_preview` of the mixer and `warnings` |
+| `gain_staging_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: `violations`, `warnings`, and `checks`: a list with `name`, `ok` and `applicable` |
+
+* **Only a plan.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. The previews
+  are fragments, not complete configurations. The four planning tools also have `eq_policy` `cut_only` and `do_not_boost` true.
+* **Sync only delays.** The slowest zone gets 0 ms and the others 0 to 1000 ms, never a boost. Zones that are further apart
+  are refused. Use the CamillaDSP delay or the Snapcast change for a zone, never both, or it is delayed twice.
+* **Plan, then calibrate.** `zone_sync_plan` adds up settings, and a latency that is not given counts as 0.
+  `zone_sync_calibrate` uses measured offsets: how much later than the reference each zone is heard, negative for earlier.
+  Give at least 3 per zone. Wrong trials are left out. Clock drift and too few trials are warnings, not refusals; with
+  `excessive_drift` a fixed delay will not hold. The delays come on top of those active during the measurement.
+* **Gain staging only cuts.** No trim, pad, limiter ceiling or mixer gain is above 0 dB. A subwoofer that plays both channels
+  gets each of them 6.02 dB lower.
+* **Protect the tweeters.** Every tweeter channel needs a high-pass of at least 800 Hz, and **the mixer preview does not
+  contain it**. `tweeter_hpf_hz` only states the one you use. Set it up and check it before you play anything.
+* **Clipping is a result.** If the DAC overdrives the amplifier, `gain_staging_analyze` still has `ok` true: `warnings` says by
+  how much, and `recommendations` which pad, or which trim and limiter ceiling, cures it. The default values already clip.
+* **The audits are results.** For `zone_sync_audit` and `gain_staging_audit` an unsafe or unreadable plan is a normal result:
+  `ok` is true, `safe` is false, and `errors` or `violations` in `audit` say why. An analysis that clips is unsafe too. Pass
+  the `plan`, `calibration`, `analysis` or `matrix` from the result, not the whole result. `gain_staging_audit` also takes an
+  object with both `analysis` and `matrix`.
+* **Refusals.** A value out of range or of the wrong type, an unknown field, preset or role, a DAC with too few channels, a
+  channel used twice, and a missing required argument are refused with `invalid_argument`.
 
 The Garage Audio MCP server and the on-platform agent do not have these tools.
 
