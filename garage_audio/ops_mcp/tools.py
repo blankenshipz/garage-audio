@@ -28,14 +28,14 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from .. import (acoustic_history, amp_matching, audit_report, crossover_advisor, fleet_profiles, gain_staging,
-               limiter_advisor, loudness_planner, measurement_qa, multisub_optimizer, placement_advisor, room_acoustics,
-               room_decay, source_routing, target_curves, zone_sync)
+from .. import (acoustic_history, amp_matching, audit_report, crossover_advisor, enclosure_advisor, fleet_profiles,
+               gain_staging, limiter_advisor, loudness_planner, measurement_qa, multisub_optimizer, placement_advisor,
+               room_acoustics, room_decay, source_routing, target_curves, zone_sync)
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
 from . import (acoustics_ops, amp_matching_ops, approval, automation_ops, bundles, diagnostics, discovery, dsp,
-               guided_tuning, health, history_ops, limiter_ops, loudness_ops, measure, measure_cal, measure_session,
+               enclosure_ops, guided_tuning, health, history_ops, limiter_ops, loudness_ops, measure, measure_cal, measure_session,
                measurement_qa_ops, music, placement_ops, recovery, room, room_model, room_multisub_ops, scenes,
                sync_gain_ops, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
@@ -494,6 +494,32 @@ AMP_SPEAKERS = {'type': 'array', 'items': {'type': 'object'}, 'description': (
 AMP_CABLE = {'type': 'object', 'description': (
     'One run that carries the whole load. Required: awg and length. Optional: length_unit, conductor_material, target_loss_db '
     'and target_resistance_pct. All as in amp_match_cable_loss. Without cable, its loss is not checked.')}
+# Speaker enclosures. The engine checks what is inside the open objects, and every range.
+ENCLOSURE_DESIGN = {
+    'preset': {'type': 'string', 'enum': list(enclosure_advisor.DRIVER_PRESETS),
+               'description': 'Generic driver. Required without driver; a value in driver wins over it.'},
+    'driver': {'type': 'object', 'description': (
+        'Data sheet values. Without preset, all of these are required: '
+        f"{', '.join(enclosure_advisor.REQUIRED_DRIVER_FIELDS)}. Optional: name, qes, qms and le_mh. xmax_mm is one way.")},
+    'alignment': {'type': 'string', 'enum': list(enclosure_advisor.ALIGNMENTS),
+                  'description': f'Default: that of the preset, otherwise {enclosure_advisor.DEFAULT_ALIGNMENT}.'},
+    'vb_liters': _amp_number(enclosure_advisor.VB_LITERS, 'liters', ' Net inside volume. Default: calculated from the '
+                                                                    'driver.'),
+    'target_qtc': _amp_number(enclosure_advisor.TARGET_QTC, 'as Qtc', ' Only for a sealed cabinet, instead of vb_liters. '
+                              f'Default {enclosure_advisor.DEFAULT_QTC:g}.'),
+    'fb_hz': _amp_number(enclosure_advisor.FB_HZ, 'Hz', ' Tuning, only for a ported cabinet. Default: from port_length_mm if '
+                                                        'given, otherwise from the driver.'),
+    'port': {'type': 'object', 'description': (
+        'Only for a ported cabinet. Either port_diameter_mm, or port_width_mm and port_height_mm for a slot. Optional: '
+        f'port_count ({enclosure_advisor.PORT_COUNT[0]} to {enclosure_advisor.PORT_COUNT[1]}, default 1), flared (default '
+        'false) and port_length_mm, the length that is really built. Default: standard tubes that stay quiet and fit.')},
+    'input_power_watts': _amp_number(enclosure_advisor.INPUT_POWER_W, 'W', ' Power for excursion and port air velocity. '
+                                     f'Default {enclosure_advisor.DEFAULT_POWER_RATIO:g} times pe_watts.'),
+    'subsonic_hpf_hz': _amp_number(enclosure_advisor.SUBSONIC_HPF_HZ, 'Hz', ' High-pass filter below the bass. A ported '
+                                   f'cabinet always gets one, by default at {enclosure_advisor.SUBSONIC_FACTOR:g} times '
+                                   'fb_hz.'),
+    'subsonic_hpf_type': {'type': 'string', 'enum': list(enclosure_advisor.HPF_TYPES),
+                          'description': f'24 dB per octave. Default {enclosure_advisor.HPF_TYPES[0]}. Only with a filter.'}}
 
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
@@ -1353,6 +1379,28 @@ TOOLS = [
          obj({'plan': {'type': 'object', 'description': 'The evaluation in the result of amp_match_evaluate, or an object with '
                                                         'the arguments of that tool.'}}, ['plan']),
          amp_matching_ops.audit),
+    Tool('enclosure_design', READ, 'Design one sealed or ported speaker cabinet for a driver: volume, tuning, port length, '
+         'inside dimensions, response, cone excursion, port air velocity, power limits and the subsonic high-pass filter that '
+         'a ported cabinet needs. An unsafe cabinet is a normal result with safe false and the verdict fail.' + PLAN_NOTE,
+         obj(ENCLOSURE_DESIGN), enclosure_ops.design),
+    Tool('enclosure_compare', READ, 'Compare speaker cabinets side by side: bass extension, volume, maximum level, port air '
+         'velocity, subsonic filter and verdict, ranked for a goal. An unsafe candidate is ranked last and is never the best '
+         'one.' + PLAN_NOTE,
+         obj({'candidates': {'type': 'array', 'items': {'type': 'object'}, 'description': (
+                  f'{enclosure_advisor.CANDIDATES[0]} to {enclosure_advisor.CANDIDATES[1]} objects, each with the arguments of '
+                  'enclosure_design and, optionally, a unique name.')},
+              'goal': {'type': 'string', 'enum': list(enclosure_advisor.GOALS), 'description': 'Default balanced.'}},
+             ['candidates']),
+         enclosure_ops.compare),
+    Tool('enclosure_audit', READ, 'Check any plan for a speaker cabinet, also a hand-made one. Everything is worked out again: '
+         'a ported cabinet without a subsonic filter, too much excursion, heat or port air velocity, a port that cannot be '
+         'built, a changed result, a missing value and a plan marked as applied all fail. An unsafe plan is a normal result '
+         'with safe false and the violations in audit.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': (
+             'Result of enclosure_design, the design or the inputs in it, or an object with arguments of that tool. Nothing is '
+             'filled in: preset or driver, alignment, vb_liters and input_power_watts are required, and for a ported cabinet '
+             'also fb_hz, port and subsonic_hpf_hz.')}}, ['plan']),
+         enclosure_ops.audit),
     # 14 Measurement history ----------------------------------------------------------
     Tool('acoustic_history_list', READ, 'Recorded measurement snapshots, newest first, with their metrics but without the '
          'frequency response. total counts the whole history, matching those that fit the filters.' + HISTORY_NOTE,
