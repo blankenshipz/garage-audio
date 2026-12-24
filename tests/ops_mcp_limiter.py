@@ -138,7 +138,7 @@ class Design(Case):
 
     def test_the_plan_is_complete(self):
         plan = self.call(DESIGN, **WOOFER)['plan']
-        self.assertEqual(plan['limiter']['clip_limit'], -7.98)
+        self.assertEqual(plan['limiter']['clip_limit'], -8.99)  # 3.01 dB below the thermal limit
         self.assertLessEqual({'lookahead_ms', 'attack_ms', 'release_ms'}, set(plan['limiter']['timing']))
         self.assertLessEqual({'rms_ceiling_dbfs', 'peak_ceiling_dbfs', 'amp_ceiling_dbfs'}, set(plan['limiter']))
         self.assertEqual(plan['camilladsp_preview']['pipeline'][0]['names'], ['subsonic_hpf', 'protect_limiter'])
@@ -223,11 +223,16 @@ class Simulate(Case):
         return result['simulation'], {name for name, passed in result['safety_checks'].items() if not passed}
 
     def test_a_high_drive_overheats_the_driver(self):
-        simulation, failed = self.failed(**WOOFER, digital_drive_dbfs=0)
+        raised = replaced(plan_of(), ('limiter', 'clip_limit'), -7.98)
+        simulation, failed = self.failed(plan=raised, digital_drive_dbfs=0)
         self.assertAlmostEqual(simulation['limiter']['gain_reduction_db'], 7.98)
         self.assertGreater(simulation['thermal']['power_pct_of_rating'], 100)
-        self.assertEqual(failed, {'thermal'})
-        self.assertEqual(self.failed(**WOOFER, safety_margin_db=3.1, digital_drive_dbfs=0)[1], set())
+        self.assertEqual(failed, {'thermal', 'plan_audit'})
+
+    def test_a_designed_plan_survives_full_drive(self):
+        for margin in (0, 2, 3.1):
+            with self.subTest(margin=margin):
+                self.assertEqual(self.failed(**WOOFER, safety_margin_db=margin, digital_drive_dbfs=0)[1], set())
 
     def test_every_limit_counts(self):
         off = replaced(plan_of(), ('limiter', 'enabled'), False)
@@ -320,6 +325,15 @@ class Audit(Case):
             for given in (bad, {'ok': True, 'applied': False, 'plan': bad}):
                 with self.subTest(check=check, given=str(given)[:80]):
                     self.unsafe(given, check)
+
+    def test_a_stated_margin_does_not_excuse_an_overload(self):
+        plan = plan_of()
+        for path in (('limiter', 'clip_limit'), ('camilladsp_preview', 'filters', 'protect_limiter', 'parameters',
+                                                  'clip_limit')):
+            plan = replaced(plan, path, -7.98)
+        for margin in (0, None, 2, 3.5):
+            with self.subTest(margin=margin):
+                self.unsafe(replaced(plan, ('parameters', 'safety_margin_db'), margin), 'driver_limit')
 
     def test_unreadable_plans_are_results(self):
         for plan in ({}, {'plan': None}, {'applied': False}, {'plan': []}, {**plan_of(), 'filters': 5},

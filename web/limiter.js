@@ -171,7 +171,6 @@ export const ASSUMED_AMP_GAIN_DB=32; // with an unknown gain, a high one is assu
 const STRONG_AMP=2,WEAK_AMP=.5; // amplifier power relative to the rating of the driver
 export const NEAR_FULL_SCALE_DB=-.1,WORKER_MIN_LIMITER_DB=-12; // what the audio worker accepts as limiter_db
 export const SQUARE_WAVE_DB=20*log10(Math.sqrt(2)); // how much more a square wave heats than a sine of the same peak
-export const SQUARE_WAVE_MARGIN_DB=Math.ceil(SQUARE_WAVE_DB*10)/10;
 const HPF_ORDER=4,MIN_HPF_ORDER=2,MAX_PASS_Q=.7072; // 1/sqrt(2), rounded up: a higher Q boosts at the corner
 const UNLOADED_ATTENUATION_DB=-12;
 export const DEFAULT_FREQUENCIES_HZ=[20,30,40,60,80,100,200,500,800,2000,8000];
@@ -202,6 +201,8 @@ function levelsOf(power,impedance,crest,dacVrms,ampGain,ampVrms){
   if(ampVrms!==null)levels.amplifier=toDb(ampVrms/full_scale);
   return {rms,peak,full_scale,levels};
 }
+// How far the ceiling stays below one limit. For heat, at least as much as a square wave heats more than a sine.
+const appliedMargin=(limit,margin)=>limit==='thermal'?Math.max(margin,SQUARE_WAVE_DB):margin;
 // The most the driver gets behind a clamp at this ceiling, whatever the signal, once the amplifier clips too.
 const squareWaveVrms=(model,ceiling)=>Math.sqrt(2)*model.full_scale*toRatio(Math.min(ceiling,model.levels.amplifier??Infinity));
 // The RMS voltage of a sine whose peaks are cut off at those of a sine of the limit.
@@ -273,8 +274,9 @@ export function designLimiterPlan(options={}){
   const dacVrms=ownVrms??DAC_PRESETS[dac_preset].max_vrms,[ampLimit,gain,gainSource]=amplifier(get('amp_power_w'),get('amp_gain_db'),get('amp_max_vrms'),impedance,dacVrms);
 
   const warnings=[],steps=[],[tweeterHpf,subsonicHpf,filters]=highpasses(kind,box,tuning,given.tweeter_hpf_hz,given.subsonic_hpf_hz,warnings);
-  const model=levelsOf(power,impedance,crest,dacVrms,gain,ampLimit),{levels,full_scale}=model,binding=Object.keys(levels).reduce((best,name)=>levels[name]<levels[best]?name:best);
-  const ceilings=Object.fromEntries(Object.entries(levels).map(([name,level])=>[name,roundDown(Math.min(0,level-margin))])),clip=ceilings[binding];
+  const model=levelsOf(power,impedance,crest,dacVrms,gain,ampLimit),{levels,full_scale}=model;
+  const lowered=Object.fromEntries(Object.entries(levels).map(([name,level])=>[name,level-appliedMargin(name,margin)])),binding=Object.keys(lowered).reduce((best,name)=>lowered[name]<lowered[best]?name:best);
+  const ceilings=Object.fromEntries(Object.entries(lowered).map(([name,level])=>[name,roundDown(Math.min(0,level))])),clip=ceilings[binding];
 
   const ampPower=ampLimit===null?null:ampLimit*ampLimit/impedance;
   if(gainSource==='assumed'){
@@ -296,8 +298,7 @@ export function designLimiterPlan(options={}){
     steps.push(`Still set the limiter to ${general(NEAR_FULL_SCALE_DB)} dBFS or less, for peaks between the samples.`);
   }
   if(!within(margin,TYPICAL_MARGIN_DB))warnings.push(`A safety margin of ${general(margin)} dB is outside the usual ${general(TYPICAL_MARGIN_DB[0])} to ${general(TYPICAL_MARGIN_DB[1])} dB.`);
-  const square=Math.min(toRatio(clip)*full_scale,ampLimit??Infinity)*Math.sqrt(2),squarePower=square*square/impedance;
-  if(squarePower>power)steps.push(`Driven far above the ceiling, a clamping limiter lets up to ${fixed(squarePower,0)} W through. Keep the programme below it, or use a safety margin of ${general(SQUARE_WAVE_MARGIN_DB)} dB.`);
+  if(binding==='thermal'&&margin<SQUARE_WAVE_DB&&clip<0)steps.push(`The ceiling is ${fixed(SQUARE_WAVE_DB,2)} dB below the thermal limit, more than the safety margin of ${general(margin)} dB: driven far above it, a clamping limiter makes a square wave, which heats that much more than a sine.`);
   steps.push('Put the limiter last on the channel, after the high-pass filters, and test at a low level first.');
   const [lookahead_ms,attack_ms,release_ms]=TIMING_MS[kind];
   return {schema_version:SCHEMA_VERSION,applied:false,driver_type:kind,enclosure:box,
@@ -521,15 +522,15 @@ class Audit{
     this.ceiling(ceiling,'limiter.clip_limit',model);
     if(ceiling>NEAR_FULL_SCALE_DB)this.warnings.push(`limiter.clip_limit: ${general(ceiling)} dBFS leaves no room for peaks between the samples; use ${general(NEAR_FULL_SCALE_DB)} dBFS or less.`);
     if(!model)return ceiling;
-    const {levels}=model,margin=pick(parameters,'safety_margin_db')??TYPICAL_MARGIN_DB[0],allowed=Math.min(levels.thermal,levels.peak);
-    if(allowed-margin+LEVEL_TOLERANCE_DB<ceiling&&ceiling<=allowed+LEVEL_TOLERANCE_DB)this.warnings.push(`limiter.clip_limit: is only ${fixed(allowed-ceiling,2)} dB below the limit of the driver, less than the safety margin of ${general(margin)} dB.`);
+    const {levels}=model,stated=pick(parameters,'safety_margin_db'),margin=stated??TYPICAL_MARGIN_DB[0],allowed=Math.min(levels.thermal,levels.peak);
+    if(allowed-margin+LEVEL_TOLERANCE_DB<ceiling&&ceiling<=allowed+LEVEL_TOLERANCE_DB)this.fail('driver_limit',`limiter.clip_limit: is only ${fixed(Math.max(allowed-ceiling,0),2)} dB below the limit of the driver, less than the ${stated===null?'assumed ':''}safety margin of ${general(margin)} dB`);
     if(ceiling>(levels.amplifier??Infinity)+LEVEL_TOLERANCE_DB)this.warnings.push('limiter.clip_limit: the amplifier clips before the limiter works.');
-    // A clamp turns what is driven far above the ceiling into a square wave, which heats SQUARE_WAVE_DB more.
+    // A clamp turns what is driven far above the ceiling into a square wave, which heats SQUARE_WAVE_DB more. The driver has
+    // to survive that whatever margin the plan states: a smaller number there protects nothing.
     const square=squareWaveVrms(model,ceiling);
     if(square>model.rms*(1+1e-6)){
       const share=`${fixed(100*(square/model.rms)**2,0)} % of the rated power`,safe=fixed(levels.thermal-SQUARE_WAVE_DB,2);
-      if(margin+LEVEL_TOLERANCE_DB>=SQUARE_WAVE_DB)this.fail('driver_limit',`limiter.clip_limit: the plan states a safety margin of ${general(margin)} dB, but at ${general(ceiling)} dBFS a signal driven far above the limiter becomes a square wave with ${share}; use at most ${safe} dBFS`);
-      else this.warnings.push(`limiter.clip_limit: at ${general(ceiling)} dBFS a signal driven far above the limiter becomes a square wave with ${share}; ${safe} dBFS or less, a margin of ${general(SQUARE_WAVE_MARGIN_DB)} dB, keeps it within the rating.`);
+      this.fail('driver_limit',`limiter.clip_limit: at ${general(ceiling)} dBFS a signal driven far above the limiter becomes a square wave with ${share}; use at most ${safe} dBFS`);
     }
     this.warnings.push('parameters: the ratings are those the plan states; compare them with the data sheets of the driver and the amplifier.');
     return ceiling;
@@ -770,13 +771,13 @@ export class LimiterPanel {
     this.show(this.designView,this.design,plan=>this.planView(plan));this.renderSimulation();
   }
   planView(plan){
-    const {voltages:volts,limiter,parameters:given,filters}=plan,audit=auditLimiterPlan(plan),{timing}=limiter,covered=limiter.safety_margin_db>=SQUARE_WAVE_MARGIN_DB;
+    const {voltages:volts,limiter,parameters:given,filters}=plan,audit=auditLimiterPlan(plan),{timing}=limiter;
     return [badges([{state:audit.ok?'ok':'warn',text:audit.ok?'Safety audit passed':'Safety audit FAILED'},{text:'Applied: false'}],'Verdict of the plan'),
       facts([['Limiter ceiling (clip_limit)',withUnit(limiter.clip_limit,'dBFS')],['Set by',LIMIT_LABELS[limiter.binding_limit]],['Safety margin',`${general(limiter.safety_margin_db)} dB`],['RMS limit',withUnit(volts.rms_limit_vrms,'Vrms')],['Peak limit',withUnit(volts.peak_limit_v,'V')],
         ['RMS ceiling',withUnit(limiter.rms_ceiling_dbfs,'dBFS')],['Peak ceiling',withUnit(limiter.peak_ceiling_dbfs,'dBFS')],['Amplifier output',volts.amp_max_vrms===null?'Not known':`${fixed(volts.amp_max_vrms,2)} Vrms (${fixed(volts.amp_power_w,0)} W)`],
         ['Amplifier gain',`${fixed(given.amp_gain_db,1)} dB${given.amp_gain_source==='assumed'?' (assumed)':''}`],['DAC at 0 dBFS',withUnit(volts.dac_full_scale_vrms,'Vrms',3)],['Driver at 0 dBFS, unclipped',withUnit(volts.driver_full_scale_vrms,'Vrms')]]),
       node('h4','','High-pass filters'),filters.length?bullets(filters.map(({name,freq_hz,min_freq_hz,order,required,reason})=>`${name==='tweeter_hpf'?'Tweeter':'Subsonic'} high-pass at ${general(freq_hz)} Hz, ${6*order} dB/octave${required?', required':''}; at least ${general(min_freq_hz)} Hz. ${reason}`)):node('p','hint','None is required for this driver and enclosure.'),
-      node('h4','','Heat above the ceiling'),node('p','hint',`Far above the ceiling, a clamping limiter makes a square wave, which heats up to ${fixed(SQUARE_WAVE_DB,2)} dB more than a sine with the same peak. The usual margin of ${general(DEFAULT_MARGIN_DB)} dB does not cover this; ${general(SQUARE_WAVE_MARGIN_DB)} dB does. This plan has ${general(limiter.safety_margin_db)} dB${covered?', which covers it.':'.'}`),
+      node('h4','','Heat above the ceiling'),node('p','hint',`Far above the ceiling, a clamping limiter makes a square wave, which heats up to ${fixed(SQUARE_WAVE_DB,2)} dB more than a sine with the same peak. The ceiling therefore stays at least that far below the thermal limit, also with a smaller safety margin. This plan states ${general(limiter.safety_margin_db)} dB.`),
       ...violationsBox(audit.violations),...warningsBox(plan.warnings),node('h4','','Recommendations'),bullets(plan.recommendations),
       this.details('preview','CamillaDSP preview (JSON, which is also valid YAML)',node('p','hint','A preview as text: nothing is applied. Every filter only cuts.'),node('pre','sg-preview',planJson(plan.camilladsp_preview))),
       this.details('assumptions','Assumptions and timing',bullets([...plan.assumptions,`Lookahead ${general(timing.lookahead_ms)} ms, attack ${general(timing.attack_ms)} ms, release ${general(timing.release_ms)} ms. ${timing.note}`]))];

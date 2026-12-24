@@ -170,8 +170,8 @@ test('each preset gives a plan that only cuts, keeps the limiter on and passes i
   }
 });
 test('the ceiling follows from power, impedance, gain and margin',()=>{
-  const plan=designLimiterPlan({driver_type:'woofer',rms_power_w:200,impedance_ohms:8,dac_max_vrms:2,amp_gain_db:32,amp_max_vrms:100});assert.equal(plan.voltages.rms_limit_vrms,40);assert.equal(plan.limiter.clip_limit,Math.floor((20*Math.log10(40/(2*10**1.6))-2)*100)/100);assert.equal(plan.limiter.binding_limit,'thermal');
-  assert.equal(designLimiterPlan({driver_type:'woofer',rms_power_w:200,impedance_ohms:8,amp_gain_db:32,amp_max_vrms:20}).limiter.binding_limit,'amplifier');assert.equal(garage({crest_factor_db:0}).limiter.binding_limit,'peak');
+  const plan=designLimiterPlan({driver_type:'woofer',rms_power_w:200,impedance_ohms:8,dac_max_vrms:2,amp_gain_db:32,amp_max_vrms:100});assert.equal(plan.voltages.rms_limit_vrms,40);assert.equal(plan.limiter.clip_limit,Math.floor((20*Math.log10(40/(2*10**1.6))-20*Math.log10(Math.SQRT2))*100)/100,'a square wave needs more than the margin of 2 dB');assert.equal(plan.limiter.binding_limit,'thermal');
+  assert.equal(designLimiterPlan({driver_type:'woofer',rms_power_w:200,impedance_ohms:8,amp_gain_db:32,amp_max_vrms:20}).limiter.binding_limit,'amplifier');assert.equal(garage({crest_factor_db:0,safety_margin_db:3.1}).limiter.binding_limit,'peak');
   const own=garage({rms_power_w:50,safety_margin_db:6});assert.deepEqual([own.parameters.rms_power_w,own.limiter.safety_margin_db],[50,6]);assert.match(own.warnings.join('\n'),/A safety margin of 6 dB is outside the usual 1\.5 to 3 dB/);
   const guess=designLimiterPlan({driver_preset:'garage_pa_10',amp_power_w:300});assert.deepEqual([guess.parameters.amp_gain_source,guess.parameters.amp_gain_db],['assumed',32]);assert.match(guess.warnings.join('\n'),/The amplifier gain is not known: 32\.0 dB was assumed/);
 });
@@ -214,10 +214,15 @@ test('a tampered plan fails closed, and what it says about its own safety is ign
   }
   assert.deepEqual(violations(garage(),1),['digital_drive_dbfs: must be a finite number of at most 0 dBFS']);assert.deepEqual(violations(garage(),-3),[]);
 });
-test('a stated margin has to cover the square wave behind the limiter; a smaller one only warns',()=>{
-  const usual=auditLimiterPlan(garage());assert.equal(usual.ok,true);assert.deepEqual(usual.warnings,['limiter.clip_limit: at -7.98 dBFS a signal driven far above the limiter becomes a square wave with 126 % of the rated power; -8.99 dBFS or less, a margin of 3.1 dB, keeps it within the rating.','parameters: the ratings are those the plan states; compare them with the data sheets of the driver and the amplifier.']);
-  const forged=auditLimiterPlan(changed({'parameters.safety_margin_db':3.1}));assert.equal(forged.ok,false);assert.equal(forged.checks.find(({name})=>name==='driver_limit').ok,false);assert.ok(forged.violations.includes('limiter.clip_limit: the plan states a safety margin of 3.1 dB, but at -7.98 dBFS a signal driven far above the limiter becomes a square wave with 126 % of the rated power; use at most -8.99 dBFS'));
-  const covered=auditLimiterPlan(garage({safety_margin_db:3.1}));assert.equal(covered.ok,true);assert.doesNotMatch(covered.warnings.join('\n'),/square wave/);
+test('no stated margin excuses a ceiling behind which a square wave overloads the driver, and a stated one is enforced',()=>{
+  const at=(clip_limit,margin)=>auditLimiterPlan(changed({'limiter.clip_limit':clip_limit,'limiter.rms_ceiling_dbfs':clip_limit,'camilladsp_preview.filters.protect_limiter.parameters.clip_limit':clip_limit,'parameters.safety_margin_db':margin}));
+  for(const [ceiling,share] of [[-5.98,200],[-7.98,126]])for(const margin of [0,undefined,null,2,3.5]){
+    const own=at(ceiling,margin);assert.deepEqual([own.ok,own.safe,own.checks.find(({name})=>name==='driver_limit').ok],[false,false,false],`${ceiling} ${margin}`);
+    assert.ok(own.violations.includes(`limiter.clip_limit: at ${ceiling} dBFS a signal driven far above the limiter becomes a square wave with ${share} % of the rated power; use at most -8.99 dBFS`),own.violations.join('\n'));
+  }
+  for(const margin of [0,undefined,2,3])assert.equal(at(-8.99,margin).ok,true,String(margin));
+  assert.deepEqual(at(-9.5,6).violations,['limiter.clip_limit: is only 3.52 dB below the limit of the driver, less than the safety margin of 6 dB']);assert.equal(at(-11.99,6).ok,true);
+  for(const safety_margin_db of [0,2,3.1,6]){const plan=garage({safety_margin_db}),full=simulateProtectionMargin(plan,{digital_drive_dbfs:0});assert.deepEqual([full.thermal.within_rating,full.plan_audit.ok],[true,true]);assert.equal(plan.recommendations.some(text=>text.startsWith('The ceiling is 3.01 dB below the thermal limit')),safety_margin_db<3.1);}
 });
 test('a high-pass or low-pass with a Q above 0.7072 boosts at its corner and is refused',()=>{
   for(const type of ['Highpass','Lowpass'])for(const [q,ok] of [[.7,true],[.7072,true],[.71,false],[1,false],[1.5,false]]){

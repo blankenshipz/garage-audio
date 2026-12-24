@@ -7,6 +7,7 @@ import cmath
 import contextlib
 import copy
 import io
+import itertools
 import json
 import math
 import os
@@ -18,6 +19,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -512,6 +514,80 @@ class SpeakerProtection(Case):
                     speaker_mode='biamp')
         self.judged(limited(biquad('Lowpass', freq=2000, q=ROOT2)), 'fail', 'tweeter_highpass', speaker_mode='biamp')
 
+    def biamp(self, *extra, **options):
+        """Woofers on outputs 0 and 1 and a tweeter on output 2, crossed over at 2 kHz, and these filters on output 3."""
+        config = mixed(2, [[(0, 0)], [(1, 0)], [(0, 0)], [(1, 0)]])
+        config['filters'].update(lp=combo('LinkwitzRileyLowpass', freq=2000, order=4),
+                                 hp=combo('LinkwitzRileyHighpass', freq=2000, order=4),
+                                 **{f'x{index}': spec for index, spec in enumerate(extra)})
+        config['pipeline'][1:1] = [
+            {'type': 'Filter', 'channels': [0, 1], 'names': ['lp']}, {'type': 'Filter', 'channels': [2], 'names': ['hp']},
+            {'type': 'Filter', 'channels': [3], 'names': [f'x{index}' for index in range(len(extra))]}]
+        return config
+
+    def test_a_low_pass_does_not_hide_an_unprotected_tweeter(self):
+        treble = biquad('LowpassFO', freq=20_000)
+        for extra, part in (((treble,), 'Output 3 has no high-pass and a low-pass at 20000 Hz'),
+                            ((treble, highpass(100)), 'Output 3 has a high-pass at only 100 Hz'),
+                            ((biquad('Lowpass', freq=2900, q=ROOT2),), 'no crossover to a tweeter')):
+            with self.subTest(part):
+                report = self.judged(self.biamp(*extra), 'fail', 'tweeter_highpass', part, speaker_mode='biamp')
+                self.assertEqual(len(report['violations']), 1)
+        # A woofer at the crossover, also with some overlap, or below the floor, and a protected tweeter only warn.
+        for extra in ((biquad('Lowpass', freq=2000, q=ROOT2),), (biquad('Lowpass', freq=2800, q=ROOT2),),
+                      (biquad('Lowpass', freq=700, q=ROOT2),), (treble, highpass(2000))):
+            with self.subTest(extra):
+                self.judged(self.biamp(*extra), 'warn', 'tweeter_highpass', 'taken for the tweeters', speaker_mode='biamp')
+        # What was declared is not guessed.
+        self.judged(self.biamp(treble), 'pass', speaker_mode='biamp', tweeter_channels=[2])
+        self.judged(self.biamp(treble), 'fail', 'tweeter_highpass', 'Output 3', speaker_mode='biamp',
+                    tweeter_channels=[2, 3])
+        self.judged(self.biamp(treble, highpass(30)), 'warn', 'tweeter_highpass', speaker_mode='biamp',
+                    ported_sub_channels=[3], port_tuning_hz=40)
+
+    def test_a_boost_that_undoes_the_high_pass_of_a_tweeter(self):
+        for name, filters in {
+                'low shelf': (biquad('HighpassFO', freq=800), gain(-40), biquad('Lowshelf', freq=800, q=.5, gain=40)),
+                'shelf first': (gain(-40), biquad('Lowshelf', freq=800, q=.5, gain=40), biquad('HighpassFO', freq=800)),
+                'Linkwitz transform': (highpass(800, .7), gain(-53), biquad(
+                    'LinkwitzTransform', freq_act=800, q_act=.7, freq_target=40, q_target=.7)),
+                'peak': (highpass(2000), gain(-40), peaking(40, 150, 1))}.items():
+            with self.subTest(name):
+                report = self.judged(limited(*filters, clip=-1), 'fail', 'tweeter_highpass', 'high-pass is undone',
+                                     tweeter_channels=[0])
+                self.assertIs(report['safe'], False)
+                self.assertEqual(statuses(report)['cut_only'], 'warn')  # nothing else would have failed
+
+    def test_a_boost_that_undoes_the_subsonic_high_pass(self):
+        options = {'ported_sub_channels': [0], 'port_tuning_hz': 40}
+        for filters in ((highpass(26), gain(-30), biquad('Lowshelf', freq=26, q=.5, gain=30)),
+                        (highpass(26, .7), gain(-32), biquad('LinkwitzTransform', freq_act=26, q_act=.7, freq_target=5,
+                                                             q_target=.7))):
+            self.judged(limited(*filters), 'fail', 'subsonic_highpass', 'high-pass is undone', **options)
+
+    def test_real_high_passes_still_pass(self):
+        """Every slope at the floor itself, with the cuts, covered boosts and low-passes that usual chains have."""
+        def slopes(corner):
+            return (biquad('HighpassFO', freq=corner), highpass(corner),
+                    combo('LinkwitzRileyHighpass', freq=corner, order=4),
+                    combo('ButterworthHighpass', freq=corner, order=8))
+
+        for corner in (800, 2500):
+            for slope in slopes(corner):
+                for more in ((), (peaking(-6, 3000),), (biquad('Highshelf', freq=5000, q=.7, gain=-4),),
+                             (gain(-6), peaking(5, 1000)), (biquad('Lowpass', freq=20_000, q=ROOT2),), (gain(0, mute=True),)):
+                    with self.subTest(corner=corner, slope=slope, more=more):
+                        report = dl.lint_dsp_config(limited(slope, *more), tweeter_channels=[0])
+                        self.assertEqual((statuses(report)['tweeter_highpass'], report['ok']), ('pass', True))
+        for tuning, corner in itertools.product((20, 40, 50), (60, 80, 120)):
+            for slope in slopes(.65 * tuning):
+                for more in ((), (gain(-6), peaking(6, 35))):
+                    with self.subTest(tuning=tuning, corner=corner, slope=slope, more=more):
+                        report = dl.lint_dsp_config(
+                            limited(slope, combo('LinkwitzRileyLowpass', freq=corner, order=4), *more),
+                            ported_sub_channels=[0], port_tuning_hz=tuning)
+                        self.assertEqual((statuses(report)['subsonic_highpass'], report['ok']), ('pass', True))
+
     def test_without_a_tweeter_the_check_is_skipped(self):
         for mode in (None, 'stereo', '2.1', '2.2'):
             found = statuses(self.judged(limited(gain(-6)), 'pass', speaker_mode=mode))
@@ -592,6 +668,25 @@ class Input(Case):
             config = limited(gain(-6))
             config['pipeline'][0].update(change)
             self.judged(config, 'fail', 'structure')
+
+    def test_a_filter_repeated_thousands_of_times_is_refused_quickly(self):
+        config = {'devices': {'capture': {'channels': 3}}, 'filters': {'b': peaking(-1)},
+                  'pipeline': [{'type': 'Filter', 'names': ['b'] * 64}] * 256}
+        self.assertLess(len(json.dumps(config)), 100_000)
+        start = time.process_time()         # not the time that other programs take
+        report = self.judged(config, 'fail', 'structure', 'too many filters on one way')
+        self.assertLess(time.process_time() - start, 2)  # about 0.2 s; it was 8.5 s
+        self.assertEqual(report['channels'], [])
+
+    def test_filters_on_one_way_up_to_the_limit(self):
+        def repeated(count, more=()):
+            config = limited(peaking(-.001))
+            config['pipeline'] = [{'type': 'Filter', 'channels': [0], 'names': names} for names in (
+                *[['f0'] * 64] * (count // 64), ['f0'] * (count % 64), [*more, 'f1'])]
+            return config
+
+        self.assertIs(dl.lint_dsp_config(repeated(dl.MAX_PATH_NAMES))['ok'], True)
+        self.judged(repeated(dl.MAX_PATH_NAMES, ['f0']), 'fail', 'structure', 'too many filters on one way')
 
     def test_nothing_routed(self):
         self.judged(mixed(1, [[]]), 'fail', 'structure', 'No output is routed')

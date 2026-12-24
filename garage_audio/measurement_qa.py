@@ -4,7 +4,8 @@
 and the timing of one sweep, and ``audit_measurement_session`` tells whether repeated sweeps agree well enough for PEQ.
 
 Read-only: nothing here plays or records sound, opens a device or applies a setting. The levels are those the caller
-measured, and a sweep played above -12 dBFS always fails. What was not measured is reported as skipped, not as passed.
+measured, and a sweep played above -12 dBFS always fails. What was not measured is reported as skipped, not as passed,
+and a session in which no sweep has a signal-to-noise ratio is not ready for PEQ.
 """
 import json
 import math
@@ -29,7 +30,7 @@ INPUT_HIGH_DBFS = (-3.0, -0.5)              # already reached at the limit itsel
 INPUT_LOW_DBFS = (-35.0, -45.0)
 SNR_DB = (25.0, 15.0)
 TIMING_MS, THD_PCT = (0.5, 2.0), (2.0, 5.0)
-SPREAD_DB = (1.5, 3.0)                      # standard deviation, and distance of one sweep from the median
+SPREAD_DB = (1.5, 3.0)                      # standard deviation, range, and distance of one sweep from the median
 SWEEP_COUNT = (2, 16)
 
 MAX_MAGNITUDE = 1e6                         # beyond this no input value makes sense
@@ -147,11 +148,13 @@ def _text_row(tokens):
 
 def _is_header(line, tokens, has_rows):
     """Whether a line without a comment sign is a heading rather than a damaged row."""
-    if _SENS_HEADER.search(line) or any(pattern.search(line) for pattern in _ORIENTATION.values()):
+    if _SENS_HEADER.search(line):           # its value is checked on its own
         return True
-    if has_rows or _NON_FINITE.fullmatch(tokens[0]):
+    if any(_NON_FINITE.fullmatch(token) for token in tokens):
         return False
-    if _NUMBER.fullmatch(tokens[0].replace(',', '.')) and len(tokens) <= 3:
+    if any(pattern.search(line) for pattern in _ORIENTATION.values()):
+        return True
+    if has_rows or _NUMBER.fullmatch(tokens[0].replace(',', '.')):
         return False
     return re.search(r'[^\W\d_]{2}', line) is not None
 
@@ -284,6 +287,21 @@ def audit_calibration_file(text_or_rows, *, expected_orientation=None):
 
 
 # ---- one sweep -----------------------------------------------------------------------------------
+SWEEP_OPTIONS = ('playback_level_dbfs', 'peak_input_dbfs', 'noise_floor_dbfs', 'loopback_drift_ms',
+                 'timing_jitter_ms', 'thd_pct')
+SWEEP_KEYS = (*SWEEP_OPTIONS, 'bands', 'label', 'sweep_id')
+BAND_KEYS = ('signal_db', 'noise_db', 'snr_db', 'level_db')
+MAX_UNKNOWN_KEYS = 8                        # that a warning names
+
+
+def _unknown_keys(sweep):
+    """The keys of a sweep and its bands that nothing reads, sorted. They are often misspelled measurements."""
+    found = [str(key) for key in sweep if key not in SWEEP_KEYS]
+    for name, entry in (sweep.get('bands') or {}).items():
+        found += [f'bands.{name}.{key}' for key in entry if key not in BAND_KEYS]
+    return sorted(found)
+
+
 def _label(sweep):
     value = sweep.get('label')
     if value is None:
@@ -313,7 +331,7 @@ def _band_values(bands):
         if not isinstance(entry, dict):
             raise MeasurementQAError(f'bands.{name}: must be an object')
         signal, noise, snr, level = (_optional(entry, key, prefix)
-                                     for key in ('signal_db', 'noise_db', 'snr_db', 'level_db'))
+                                     for key in BAND_KEYS)
         if (signal is None) != (noise is None):
             raise MeasurementQAError(f'bands.{name}: signal_db and noise_db belong together')
         if signal is None and snr is None and level is None:
@@ -341,7 +359,12 @@ def audit_sweep_quality(sweep):
     thd = _optional(sweep, 'thd_pct', low=0.0)
     band_snrs, band_levels = _band_values(sweep.get('bands'))
     label = _label(sweep)
-    findings = _Findings()
+    findings, unknown = _Findings(), _unknown_keys(sweep)
+    if unknown:
+        names = ', '.join(f"'{_printable(key)}'" for key in unknown[:MAX_UNKNOWN_KEYS])
+        findings.add('unknown_fields', 'warn', f'{len(unknown)} unknown fields were not used: {names}'
+                     + (', ...' if len(unknown) > MAX_UNKNOWN_KEYS else ''),
+                     f"Correct or remove the unknown fields. Those of a sweep are {', '.join(SWEEP_KEYS)}")
 
     too_loud = playback > MAX_PLAYBACK_LEVEL_DBFS
     findings.add('playback_level', 'fail' if too_loud else 'pass',
@@ -515,13 +538,14 @@ def audit_measurement_session(sweeps, *, calibration_report=None):
     compared, covered = _session_levels(reports)
     for band, levels in compared.items():
         median, spread = statistics.median(levels.values()), _tidy(statistics.stdev(levels.values()))
-        # The deviation of two sweeps, and the distance from their median, are smaller than what lies between them.
-        apart = _tidy(max(levels.values()) - min(levels.values())) if len(levels) == 2 else None
-        status = _above(spread if apart is None else apart, SPREAD_DB)
+        # The deviation, and the distance from the median, are smaller than what lies between the outermost sweeps, and
+        # more sweeps of the same two groups make them smaller still.
+        apart = _tidy(max(levels.values()) - min(levels.values()))
+        status = max(_above(spread, SPREAD_DB), _above(apart, SPREAD_DB), key=('pass', 'warn', 'fail').index)
         repeatability[band] = {'std_dev_db': spread, 'median_db': _tidy(median), 'sweep_count': len(levels),
                                'status': status}
-        findings.note(status, f'Sweeps differ by a standard deviation of {spread:g} dB ({band})' if apart is None else
-                      f'Two sweeps are {apart:g} dB apart ({band})', repeat)
+        findings.note(status, f'Two sweeps are {apart:g} dB apart ({band})' if len(levels) == 2 else
+                      f'Sweeps are up to {apart:g} dB apart, with a standard deviation of {spread:g} dB ({band})', repeat)
         for index, level in levels.items():
             deviation = _tidy(level - median)
             if index not in worst or abs(deviation) > abs(worst[index][1]):
@@ -539,11 +563,15 @@ def audit_measurement_session(sweeps, *, calibration_report=None):
             and all(entry['band'] != 'broadband' for entry in outliers):
         del repeatability['broadband']  # it agrees as well, and the bands say more
 
+    has_snr = any(report['band_snr_db'] or report['metrics']['broadband_snr_db'] is not None for report in reports)
+    if not has_snr:
+        findings.note('warn', 'No sweep has a signal-to-noise ratio, so the session is not ready for PEQ',
+                      'Measure the noise floor and give it as noise_floor_dbfs, or a ratio per band')
     unsafe = any(report['safety_violation'] for report in reports)
     ok = findings.verdict != 'fail'
     return {
         'schema_version': SCHEMA_VERSION, 'ok': ok, 'applied': False,
-        'ready_for_peq': ok and not unsafe and calibration_verdict != UNVERIFIED,
+        'ready_for_peq': ok and not unsafe and has_snr and calibration_verdict != UNVERIFIED,
         'verdict': findings.verdict, 'safety_violation': unsafe, 'sweep_count': len(reports),
         'repeatability': repeatability, 'outlier_sweeps': outliers, 'sweep_reports': reports,
         'calibration_verdict': calibration_verdict, 'violations': findings.violations,
@@ -551,10 +579,6 @@ def audit_measurement_session(sweeps, *, calibration_report=None):
 
 
 # ---- command line --------------------------------------------------------------------------------
-SWEEP_OPTIONS = ('playback_level_dbfs', 'peak_input_dbfs', 'noise_floor_dbfs', 'loopback_drift_ms',
-                 'timing_jitter_ms', 'thd_pct')
-
-
 def _read_file(path, option):
     """The bytes of a regular file of limited size."""
     try:

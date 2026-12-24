@@ -182,21 +182,24 @@ class Ceiling(Case):
 
     def test_thermal(self):
         limiter = self.ceiling(12.5)  # 10 Vrms: half of full scale is -6.0206 dB, rounded down
-        self.assertEqual((limiter['clip_limit'], limiter['binding_limit']), (-6.03, 'thermal'))
+        # A square wave of the same peak heats 3.0103 dB more, so that much is kept also with a smaller margin.
+        self.assertEqual((limiter['clip_limit'], limiter['binding_limit']), (-9.04, 'thermal'))
         self.near(limiter['levels_before_margin_db']['thermal_db'], -6.0206)
-        limiter = self.ceiling(12.5, safety_margin_db=2)
-        self.assertEqual((limiter['clip_limit'], limiter['rms_ceiling_dbfs']), (-8.03, -8.03))
+        for margin, ceiling in ((2, -9.04), (3, -9.04), (3.1, -9.13), (6, -12.03)):
+            limiter = self.ceiling(12.5, safety_margin_db=margin)
+            self.assertEqual((limiter['clip_limit'], limiter['rms_ceiling_dbfs']), (ceiling, ceiling))
+            self.assertEqual(limiter['safety_margin_db'], margin)
 
     def test_peak(self):
         # Below a crest factor of 3.01 dB, a sine of the rated voltage already exceeds the peak limit.
-        limiter = self.ceiling(12.5, crest_factor_db=0)
-        self.assertEqual((limiter['clip_limit'], limiter['binding_limit']), (-9.04, 'peak'))
+        limiter = self.ceiling(12.5, crest_factor_db=0, safety_margin_db=1)
+        self.assertEqual((limiter['clip_limit'], limiter['binding_limit']), (-10.04, 'peak'))
         self.near(limiter['levels_before_margin_db']['peak_db'], -9.0309)
 
     def test_amplifier(self):
         limiter = self.ceiling(12.5, amp_max_vrms=5, safety_margin_db=1)
         self.assertEqual((limiter['clip_limit'], limiter['binding_limit']), (-13.05, 'amplifier'))
-        self.assertEqual((limiter['amp_ceiling_dbfs'], limiter['rms_ceiling_dbfs']), (-13.05, -7.03))
+        self.assertEqual((limiter['amp_ceiling_dbfs'], limiter['rms_ceiling_dbfs']), (-13.05, -9.04))
 
     def test_never_above_full_scale(self):
         plan = design(power=5000, dac_max_vrms=1, amp_gain_db=0)
@@ -211,7 +214,8 @@ class Ceiling(Case):
             plan = design(kind, power, 6, amp_gain_db=gain, amp_max_vrms=amp, safety_margin_db=margin,
                           crest_factor_db=crest)
             limiter = plan['limiter']
-            exact = min(limiter['levels_before_margin_db'].values()) - margin
+            exact = min(level - (max(margin, 20 * math.log10(math.sqrt(2))) if name == 'thermal_db' else margin)
+                        for name, level in limiter['levels_before_margin_db'].items())
             wanted = min(0, exact)
             self.assertLessEqual(limiter['clip_limit'], wanted + 1e-6)
             self.assertGreater(limiter['clip_limit'], wanted - .010001)
@@ -425,16 +429,16 @@ class Simulation(Case):
 
     def test_gain_reduction_and_headroom(self):
         plan = design(power=12.5, amp_gain_db=20, dac_max_vrms=2, safety_margin_db=2)
-        self.assertEqual(plan['limiter']['clip_limit'], -8.03)
-        for drive, reduction in ((-20, 0), (-8.03, 0), (-8, .03), (-3, 5.03), (0, 8.03)):
+        self.assertEqual(plan['limiter']['clip_limit'], -9.04)
+        for drive, reduction in ((-20, 0), (-9.04, 0), (-9, .04), (-3, 6.04), (0, 9.04)):
             limiter = self.simulate(drive, plan)['limiter']
             self.near(limiter['gain_reduction_db'], reduction)
-            self.near(limiter['headroom_margin_db'], -8.03 - drive)
+            self.near(limiter['headroom_margin_db'], -9.04 - drive)
             self.assertIs(limiter['limiting'], reduction > 0)
         report = self.simulate(0, plan)
-        self.near(report['peak']['driver_peak_v'], 20 * math.sqrt(2) * 10 ** (-8.03 / 20))
+        self.near(report['peak']['driver_peak_v'], 20 * math.sqrt(2) * 10 ** (-9.04 / 20))
         self.near(report['thermal']['power_without_limiter_w'], 50)
-        self.assertIn('takes off 8.03 dB', ' '.join(report['warnings']))
+        self.assertIn('takes off 9.04 dB', ' '.join(report['warnings']))
 
     def test_clamped_sine(self):
         """The heat of a sine with its peaks cut off agrees with numerical integration."""
@@ -447,7 +451,10 @@ class Simulation(Case):
 
     def test_square_wave_heat(self):
         plan = design(power=1, amp_gain_db=32, safety_margin_db=0)
+        self.assertTrue(self.simulate(0, plan)['thermal']['within_rating'])
+        plan['limiter']['clip_limit'] = plan['limiter']['levels_before_margin_db']['thermal_db']
         report = self.simulate(0, plan)
+        self.assertFalse(report['plan_audit']['ok'])
         self.assertGreater(report['thermal']['power_pct_of_rating'], 150)
         self.assertLess(report['thermal']['power_pct_of_rating'], 200)  # at most 3.01 dB more
         self.assertFalse(report['thermal']['within_rating'])
@@ -666,8 +673,8 @@ class Audit(Case):
         self.fails(with_value(self.good, ('limiter', 'rms_ceiling_dbfs'), -8.9), 'driver_limit')
         self.fails(with_value(self.good, (*PREVIEW, 'protect_limiter', 'parameters', 'clip_limit'), -10.9), 'limiter',
                    'higher than limiter.clip_limit')
-        report = self.passes(with_value(self.good, ('limiter', 'clip_limit'), -9.5))
-        self.assertIn('less than the safety margin', ' '.join(report['warnings']))
+        self.fails(with_value(self.good, ('limiter', 'clip_limit'), -9.5), 'driver_limit',
+                   'is only 0.51 dB below the limit of the driver, less than the safety margin of 2 dB')
 
     def test_changed_parameters(self):
         for field, value in (('rms_power_w', 10), ('impedance_ohms', 2), ('dac_max_vrms', 10), ('amp_gain_db', 50)):
@@ -844,14 +851,48 @@ class SquareWaveHeat(Case):
                         entry['parameters']['clip_limit'] = thermal
                 self.fails(plan, 'driver_limit', 'square wave')
 
-    def test_a_smaller_margin_is_warned_about_but_the_default_plan_still_passes(self):
-        for margin in (0, 2):
-            with self.subTest(margin=margin):
-                plan = design(power=12.5, amp_gain_db=20, dac_max_vrms=2, safety_margin_db=margin)
-                report = self.passes(plan)
-                self.assertTrue(any('square wave' in text for text in report['warnings']), report['warnings'])
-        plan = design(power=12.5, amp_gain_db=20, dac_max_vrms=2, safety_margin_db=4)
-        self.assertFalse(any('square wave' in text for text in self.passes(plan)['warnings']))
+    @staticmethod
+    def at(plan, ceiling, margin):
+        """The plan with this ceiling wherever it is stated, and this stated margin; None leaves the margin out."""
+        plan = with_value(plan, ('limiter', 'clip_limit'), ceiling)
+        plan['limiter']['rms_ceiling_dbfs'] = ceiling
+        plan['camilladsp_preview']['filters']['protect_limiter']['parameters']['clip_limit'] = ceiling
+        plan['parameters']['safety_margin_db'] = margin
+        return plan if margin is not None else without(plan, ('parameters', 'safety_margin_db'))
+
+    def test_no_stated_margin_makes_an_overload_pass(self):
+        plan = la.design_limiter_plan('woofer', 200, 8, amp_gain_db=32, amp_power_w=1000, dac_max_vrms=2.0)
+        for ceiling, share in ((-5.98, 200), (-7.98, 126), (-8.9, 102)):
+            for margin in (0, None, 1.5, 2, 3, 3.5, 24):
+                with self.subTest(ceiling=ceiling, margin=margin):
+                    self.fails(self.at(plan, ceiling, margin), 'driver_limit', f'a square wave with {share} %')
+        for margin in (0, None, 2, 3):
+            self.passes(self.at(plan, -8.99, margin))
+
+    def test_a_stated_margin_is_enforced(self):
+        plan = design(power=12.5, amp_gain_db=20, dac_max_vrms=2, safety_margin_db=0)  # the driver takes -6.02 dBFS
+        self.passes(self.at(plan, -12.03, 6))
+        self.fails(self.at(plan, -11.9, 6), 'driver_limit', 'less than the safety margin of 6 dB')
+        self.passes(self.at(plan, -11.9, 5.5))
+        # Also of the peak limit, where the heat alone would allow more, and with an assumed one if none is stated.
+        peak = design(power=12.5, amp_gain_db=20, dac_max_vrms=2, crest_factor_db=0, safety_margin_db=1)
+        self.fails(self.at(peak, -9.5, 1), 'driver_limit', 'less than the safety margin of 1 dB')
+        self.fails(self.at(peak, -10.04, None), 'driver_limit', 'less than the assumed safety margin of 1.5 dB')
+        self.passes(self.at(peak, -10.04, 1))
+
+    def test_every_design_survives_full_drive(self):
+        for kind, power, gain, amp, margin in itertools.product(
+                la.DRIVER_TYPES, (5, 77, 1000), (20, 32.3, 45), (None, 9, 30, 70), (0, 1.7, 2, 3, 6)):
+            with self.subTest((kind, power, gain, amp, margin)):
+                plan = design(kind, power, 6, amp_gain_db=gain, amp_max_vrms=amp, safety_margin_db=margin)
+                report = la.simulate_protection_margin(plan, digital_drive_dbfs=0)
+                self.assertTrue(report['thermal']['within_rating'] and report['plan_audit']['ok'])
+
+    def test_a_design_says_that_it_stays_lower_than_its_margin(self):
+        for margin, said in ((0, True), (2, True), (3.1, False)):
+            plan = design(power=12.5, amp_gain_db=20, dac_max_vrms=2, safety_margin_db=margin)
+            self.assertEqual(any('3.01 dB below the thermal limit' in text for text in plan['recommendations']), said)
+            self.assertIn(f'with a margin of {"3.1" if margin == 3.1 else "3.01"} dB', '\n'.join(la._format_plan(plan)))
 
     def test_the_ratings_of_a_plan_are_said_to_be_unverified(self):
         report = self.passes(design(power=12.5, amp_gain_db=20, dac_max_vrms=2))
