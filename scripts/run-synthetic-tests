@@ -69,6 +69,7 @@ TESTS = (
     'rack_thermal_advisor.py',
     'passive_crossover_advisor.py',
     'diffuser_advisor.py',
+    'vibration_advisor.py',
     'room_diagnostics.py',
     'audio_device_identity.py',
     'audio_device_policy.py',
