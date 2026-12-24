@@ -239,6 +239,79 @@ Errors: `invalid_arguments` (schema, which includes the file name), `already_exi
 `report_not_share_safe`, `storage_limit` (128 files), `storage_invalid` (the directory or a file is a link, not
 private or cannot be written).
 
+### Crossover operations
+
+Three agent harness operations advise on crossovers and subwoofer alignment and check a plan. They compute only:
+nothing is stored, applied or played, and `crossover.design` always returns `applied: false`. They need an operator
+session; MCP uses `garage_operation`. [Crossover advisor](docs/crossover-advisor.md) has the method and the presets.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `crossover.topologies` | | | `{topologies,slopes,driver_presets,defaults,safety_bounds}` |
+| `crossover.design` | `topology` | `main_driver`, `tweeter_driver`, `sub_driver`, `requested_main_sub_hz` and `requested_tweeter_hz` (above 0, to 20000), `slope` (default `LR4`), `sample_rate_hz` (8000 to 768000, default 48000), `main_distance_m` and `sub_distance_m` (above 0, to 100), `speed_of_sound_mps` (300 to 400, default 343), `measured_phase_diff_deg` (-360 to 360) | `{applied,topology,slope,sample_rate_hz,drivers,channels,crossovers,subsonic_hpf_hz,trims_db,junctions,camilladsp_filters,bands,safety_checks,safety_enforced,warnings,notes,response,polarity,sub_alignment,audit}` |
+| `crossover.audit` | `plan` | | `{status,safe,violations,warnings}` |
+
+- `topology` is `2.0`, `2.1`, `2.2`, `biamp-2way` or `biamp-2way-sub`. `slope` is `LR2`, `LR4`, `LR8`, `BW2` or `BW4`.
+- A driver is the name of a preset or `{name,fs_hz,sensitivity_db,f_low_hz,f_high_hz}`; a sub also has `enclosure`
+  (`sealed` or `ported`, required) and `port_tuning_hz` (required for a ported one). A missing value comes from the
+  default preset with a warning, except `fs_hz`, which is never guessed. An argument for an output that the topology
+  does not have is refused.
+- Give both distances or neither; they need a topology with a sub. `speed_of_sound_mps` and `measured_phase_diff_deg`
+  need the distances. Without them `sub_alignment` is null. With them it has, among others, `delay_source`,
+  `total_delay_ms` (`{main,sub}`), `recommended_polarity` and `camilladsp_filters`.
+- `polarity` is `normal` or `inverted` for each band, as the crossover needs it. The polarity in `sub_alignment` comes
+  on top of it: two inversions cancel out, unless the phase was measured with the crossover active.
+- Tweeter protection: the tweeter high-pass is at least 800 Hz and at least twice `fs_hz`. A lower
+  `requested_tweeter_hz` is raised to that floor, never followed; `safety_enforced` says so. Without `fs_hz` only the
+  800 Hz floor applies, with a warning.
+- Other limits: every trim is at or below 0 dB, no delay is negative, and a ported sub gets a subsonic high-pass at 0.7
+  times its port tuning. The limiter of the running configuration stays required.
+- `crossover.design` audits its own plan and returns the result as `audit`. A plan that fails is not returned.
+- `crossover.audit` takes any plan, also one made by hand. An unsafe plan is a result, not an error: `status` is `fail`,
+  `safe` is false and `violations` lists the reasons in words. They include a tweeter high-pass that is missing, below
+  the floor or less steep than 12 dB/octave, a gain or trim above 0 dB, a negative delay, an unknown topology or slope,
+  a tweeter in a topology without one, and anything that cannot be read.
+- A `pass` covers the plan only, not the running system. Whatever applies a plan goes through the checks of the DSP
+  tools.
+
+Errors: `invalid_arguments` (schema, which includes every limit above), `invalid_request` (drivers that cannot meet,
+or arguments that do not go together), `safety_violation` (a computed plan failed its audit; no plan is returned).
+
+### Room acoustics operations
+
+Three agent harness operations predict room modes and boundary nulls and say what a measured peak or dip probably is.
+They compute only: nothing is stored, applied or played. They need an operator session; MCP uses `garage_operation`.
+[Room acoustics](docs/room-acoustics.md) has the method and its limits. Lengths are in metres.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `room.modes` | `length_m`, `width_m`, `height_m` (1 to 50) | `max_freq_hz` (20 to 1000, default 300), `rt60_s` (0.05 to 10, default 0.5), `speed_of_sound_mps` (300 to 400, default 343), `include_placement`, `front_wall_m`, `side_wall_m`, `listener_from_front_m` (0.05 to 50), `sub_count` (1 to 4, default 1) | `{dimensions_m,volume_m3,max_freq_hz,speed_of_sound_mps,lowest_mode_hz,mode_count,mode_counts,modes_truncated,modes,ratios,bonello,schroeder,axial_clusters,degenerate_modes,ratio_warnings,warnings,safety_rule,placement}` |
+| `room.sbir` | `front_wall_m` (0.05 to 50) | `side_wall_m`, `floor_m`, `ceiling_m`, `speed_of_sound_mps` | `{speed_of_sound_mps,boundaries,coincidences,warnings,safety_rule,repositioning}` |
+| `room.classify` | `measurement` | `length_m`, `width_m`, `height_m`, `max_freq_hz`, `rt60_s`, `front_wall_m`, `side_wall_m`, `floor_m`, `ceiling_m`, `speed_of_sound_mps`, `peak_threshold_db` (0.5 to 40, default 3), `dip_threshold_db` (-60 to -0.5, default -4) | `{analysed_range_hz,peak_threshold_db,dip_threshold_db,feature_count,counts,features,notes,safety_rule,cut_only_candidates,do_not_boost}` |
+
+- A mode is `{label,indices,frequency_hz,kind,axis}` with kind `axial`, `tangential` or `oblique`. At most 5000 are
+  listed; the counts include all. `ratios.in_bolt_area` and `bonello.passes` are the assessments; `bonello.passes` is
+  null with fewer than two whole bands. `schroeder.rt60_source` is `given` or `default_estimate`.
+- `placement` is `{dimensions_m,sub_count,suggestions,predicted_sbir,summary_markdown,safety_rule}`. It is there with
+  `include_placement` true or with any of `front_wall_m`, `side_wall_m`, `listener_from_front_m` and `sub_count`;
+  otherwise it is null. `include_placement` false together with one of these is refused.
+- A boundary is `{boundary,distance_m,null_hz,reinforcement_hz}`. `repositioning` has one entry for each:
+  `{boundary,distance_m,null_hz,action,do_not_boost,options,guidance}`. `options` has up to two `{distance_m,null_hz}`,
+  the nearest closer and the nearest farther distance that keep a factor of 1.25 to the other distances. It can be
+  empty, and it does not know the size of the room.
+- `measurement` is the same as for `target.synthesize`. For `room.classify` give all three dimensions or none;
+  `max_freq_hz` and `rt60_s` need them, and the other distances need `front_wall_m`. Without predictions a feature stays
+  unexplained.
+- A feature has `classification` `room_mode_peak`, `sbir_null`, `modal_null`, `unexplained_peak` or `unexplained_dip`,
+  with `action`, `do_not_boost`, `match`, `confidence` and `guidance`.
+- Safety: a null is never boosted. The `action` of every SBIR and modal null is `reposition_only`, that of an
+  unexplained dip is `investigate_or_reposition`, and `do_not_boost` is true for all of them. The list `do_not_boost`
+  has every dip. `cut_only_candidates` has only the peaks that a room mode explains, each with a `max_gain_db` of 0.
+
+Errors: `invalid_arguments` (schema, which includes every limit above), `invalid_request` (an unusable measurement,
+arguments that do not go together, a position outside the room, or a room with more than 500000 modes),
+`safety_violation` (a dip without a safe action; no result is returned).
+
 ## Executable file/null measurement jobs (next journey)
 
 Implemented additive manifest revision2: disposable pinned CamillaDSP4.1.3 FILE route,

@@ -16,8 +16,8 @@ import time
 import uuid
 from pathlib import Path
 
-from . import acoustic_history, agent_guard, agent_runtime, audit_report, fleet_profiles, private_records
-from . import source_routing, target_curves
+from . import acoustic_history, agent_guard, agent_runtime, audit_report, crossover_advisor, fleet_profiles
+from . import private_records, room_acoustics, source_routing, target_curves
 from .agent_runtime import MAX_TIMEOUT, MAX_TURNS, PROVIDERS, AgentFailure, Cancelled
 from .ops_mcp.errors import OpsError
 from .ops_mcp.schema import validate
@@ -73,6 +73,18 @@ SCHEMAS = {
                                             'reference_level_db', 'tweeter_floor_hz']),
     'audit.generate': ([], ['include_markdown']),
     'audit.export': ([], ['format', 'filename', 'overwrite']),
+    'crossover.topologies': ([], []),
+    'crossover.design': (['topology'], ['main_driver', 'tweeter_driver', 'sub_driver', 'requested_main_sub_hz',
+                                        'requested_tweeter_hz', 'slope', 'sample_rate_hz', 'main_distance_m',
+                                        'sub_distance_m', 'speed_of_sound_mps', 'measured_phase_diff_deg']),
+    'crossover.audit': (['plan'], []),
+    'room.modes': (['length_m', 'width_m', 'height_m'], [
+        'max_freq_hz', 'rt60_s', 'speed_of_sound_mps', 'include_placement', 'front_wall_m', 'side_wall_m',
+        'listener_from_front_m', 'sub_count']),
+    'room.sbir': (['front_wall_m'], ['side_wall_m', 'floor_m', 'ceiling_m', 'speed_of_sound_mps']),
+    'room.classify': (['measurement'], [
+        'length_m', 'width_m', 'height_m', 'max_freq_hz', 'rt60_s', 'front_wall_m', 'side_wall_m', 'floor_m',
+        'ceiling_m', 'speed_of_sound_mps', 'peak_threshold_db', 'dip_threshold_db']),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
@@ -207,6 +219,30 @@ def _any_length(array):
     return {name: value for name, value in array.items() if name != 'minItems'}
 
 
+# Not closed: a snapshot of acoustic.history is a measurement as it is.
+_MEASUREMENT = {'type': 'object', 'properties': {
+    'freqs_hz': _measured(_MEASURED_HZ), 'db': _measured(_LEVEL),
+    'bands': _any_length(_measured(_object({'freq_hz': _MEASURED_HZ, 'db': _LEVEL}, ['freq_hz', 'db'])))}}
+
+
+def _driver(role):
+    """The name of a preset, or the specs from a data sheet. crossover_advisor checks how they fit together."""
+    kind, limits = crossover_advisor.ROLE_KIND[role], crossover_advisor.DRIVER_LIMITS
+    specs = {'name': _string(crossover_advisor.MAX_NAME),
+             **{key: _bounded('number', limits[key]) for key in ('fs_hz', 'sensitivity_db', 'f_low_hz', 'f_high_hz')}}
+    if role == 'sub':
+        specs.update(enclosure={'type': 'string', 'enum': ['sealed', 'ported']},
+                     port_tuning_hz=_bounded('number', limits['port_tuning_hz']))
+    presets = [name for name, preset in crossover_advisor.DRIVER_PRESETS.items() if preset['kind'] == kind]
+    return {'anyOf': [{'type': 'string', 'enum': presets}, _object(specs, ['enclosure'] if role == 'sub' else [])]}
+
+
+# Any positive request: one that is too low for the tweeter is raised to its floor, not refused.
+_CROSSOVER_HZ = {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 20000}
+_PATH_M = {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 100}
+_ROOM_M, _BOUNDARY_M = (_bounded('number', limits) for limits in (room_acoustics.ROOM_M, room_acoustics.BOUNDARY_M))
+_SPEED = _bounded('number', room_acoustics.SPEED_MPS)
+
 AUDIT_DIRECTORY, MAX_AUDIT_FILES = 'audit-reports', 128
 # Arguments of one group of operations. Here a name may mean something else than in _TYPES.
 _GROUP_TYPES = {
@@ -222,10 +258,7 @@ _GROUP_TYPES = {
         'id': _CURVE_ID, 'curve_id': _CURVE_ID, 'target_id': _CURVE_ID, 'curve': _CURVE,
         'target_curve': {**_CURVE, 'properties': {
             **_CURVE['properties'], 'points': _any_length(_CURVE['properties']['points'])}},
-        # Not closed: a snapshot of acoustic.history is a measurement as it is.
-        'measurement': {'type': 'object', 'properties': {
-            'freqs_hz': _measured(_MEASURED_HZ), 'db': _measured(_LEVEL),
-            'bands': _any_length(_measured(_object({'freq_hz': _MEASURED_HZ, 'db': _LEVEL}, ['freq_hz', 'db'])))}},
+        'measurement': _MEASUREMENT,
         'max_bands': _bounded('integer', (0, target_curves.MAX_BANDS)),
         'min_freq_hz': _bounded('number', target_curves.FREQ_HZ),
         'max_freq_hz': _bounded('number', target_curves.FREQ_HZ),
@@ -242,6 +275,28 @@ _GROUP_TYPES = {
         # A plain name without a dot or a slash, so it cannot leave the directory.
         'filename': {'type': 'string', 'pattern': '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'},
         'overwrite': {'type': 'boolean'},
+    },
+    'crossover': {
+        'topology': {'type': 'string', 'enum': list(crossover_advisor.TOPOLOGIES)},
+        'slope': {'type': 'string', 'enum': list(crossover_advisor.SLOPES)},
+        **{f'{role}_driver': _driver(role) for role in crossover_advisor.ROLE_KIND},
+        'requested_main_sub_hz': _CROSSOVER_HZ, 'requested_tweeter_hz': _CROSSOVER_HZ,
+        'sample_rate_hz': _bounded('integer', crossover_advisor.SAMPLE_RATE_RANGE_HZ),
+        'main_distance_m': _PATH_M, 'sub_distance_m': _PATH_M, 'speed_of_sound_mps': _SPEED,
+        'measured_phase_diff_deg': _bounded('number', (-360, 360)),
+        'plan': {'type': 'object'},  # crossover_advisor.audit_crossover_plan reports what is wrong with it
+    },
+    'room': {
+        'length_m': _ROOM_M, 'width_m': _ROOM_M, 'height_m': _ROOM_M,
+        'max_freq_hz': _bounded('number', room_acoustics.MAX_FREQ_HZ),
+        'rt60_s': _bounded('number', room_acoustics.RT60_S),
+        'speed_of_sound_mps': _SPEED,
+        **dict.fromkeys(('front_wall_m', 'side_wall_m', 'floor_m', 'ceiling_m', 'listener_from_front_m'), _BOUNDARY_M),
+        'include_placement': {'type': 'boolean'},
+        'sub_count': _bounded('integer', (1, room_acoustics.MAX_SUBS)),
+        'measurement': _MEASUREMENT,
+        'peak_threshold_db': _bounded('number', room_acoustics.PEAK_DB),
+        'dip_threshold_db': _bounded('number', room_acoustics.DIP_DB),
     },
 }
 
@@ -338,6 +393,49 @@ _REFUSALS = {'rule_not_found': 'not_found', 'unknown_target': 'not_found', 'rule
 def _refusal(error):
     """The AgentFailure for a refusal of source_routing or target_curves, whose messages hold no private value."""
     return AgentFailure(_REFUSALS.get(error.code, 'invalid_request'), str(error))
+
+
+def _audit_crossover(plan):
+    """crossover_advisor.audit_crossover_plan, which checks a tweeter only in the topologies that have one.
+    A tweeter in another topology would go unchecked, so here that is a violation too."""
+    audit = crossover_advisor.audit_crossover_plan(plan)
+    topology = plan.get('topology')
+    if topology in crossover_advisor.TOPOLOGIES and topology not in crossover_advisor.BIAMP_TOPOLOGIES:
+        found = [f'{section}.{key}' for section, key in (
+            ('bands', 'tweeter'), ('channels', 'tweeter'), ('drivers', 'tweeter'), ('crossovers', 'tweeter_hz'))
+            if isinstance(plan.get(section), dict) and plan[section].get(key) is not None]
+        if found:
+            audit['violations'].append(f'topology {topology} has no tweeter output, but the plan has '
+                                       f'{", ".join(found)}: its protection cannot be checked')
+            audit['safe'] = False
+    return {'status': 'pass' if audit['safe'] else 'fail', **audit}
+
+
+def _reposition(sbir):
+    """For every predicted null, the nearest distances that move it away from the others. Never a boost."""
+    action, do_not_boost = room_acoustics.CLASSES['sbir_null']
+    distances = {item['boundary']: item['distance_m'] for item in sbir['boundaries']}
+    out = []
+    for item in sbir['boundaries']:
+        name, distance, options = item['boundary'], item['distance_m'], []
+        for factors in ((1 / 1.3, 1 / 1.6, 1 / 2), (1.3, 1.6, 2)):  # the nearest one closer, then one farther
+            for factor in factors:
+                new = round(distance * factor, 3)
+                others = {other: value for other, value in distances.items() if other != name}
+                opposite = {'floor': 'ceiling', 'ceiling': 'floor'}.get(name)
+                if opposite in others:  # closer to one is farther from the other
+                    others[opposite] += distance - new
+                low, high = room_acoustics.BOUNDARY_M
+                if all(low <= value <= high for value in (new, *others.values())) and all(
+                        max(new, value) / min(new, value) >= room_acoustics.STAGGER for value in others.values()):
+                    options.append({'distance_m': new, 'null_hz': round(sbir['speed_of_sound_mps'] / (4 * new), 2)})
+                    break
+        words = name.replace('_', ' ')
+        out.append({'boundary': name, 'distance_m': distance, 'null_hz': item['null_hz'], 'action': action,
+                    'do_not_boost': do_not_boost, 'options': options,
+                    'guidance': f'Change the distance to the {words}; that moves this null, it does not remove it. '
+                                'Use an option only if it fits the room, and measure again. Do not boost the null.'})
+    return out
 
 
 def _moment(text):
@@ -764,6 +862,127 @@ class Store:
         return {'directory': AUDIT_DIRECTORY,
                 'files': [{'name': name, 'bytes': len(data)} for name, data in documents.items()]}
 
+    def _crossover(self, operation, args):
+        """Crossover advice and checks. A plan is computed and returned; nothing is stored or applied."""
+        call = {'crossover.topologies': self._crossover_topologies, 'crossover.design': self._crossover_design,
+                'crossover.audit': _audit_crossover}[operation]
+        try:
+            return call(**args)
+        except (ValueError, TypeError) as error:  # the messages of crossover_advisor hold no private value
+            raise AgentFailure('invalid_request', str(error)) from None
+
+    @staticmethod
+    def _crossover_topologies():
+        advisor = crossover_advisor
+        return {
+            'topologies': [{
+                'id': name, 'channels': {band: list(sides) for band, sides in advisor.CHANNELS[name].items()},
+                'crossovers': [key for key, group in (('main_sub_hz', advisor.SUB_TOPOLOGIES),
+                                                      ('tweeter_hz', advisor.BIAMP_TOPOLOGIES)) if name in group]}
+                for name in advisor.TOPOLOGIES],
+            'slopes': [{'id': name, 'family': family, 'order': order, 'db_per_octave': 6 * order}
+                       for name, (family, order) in advisor.SLOPES.items()],
+            'driver_presets': [dict(preset) for preset in advisor.DRIVER_PRESETS.values()],
+            'defaults': {'drivers': dict(advisor.ROLE_DEFAULT), 'slope': 'LR4',
+                         'main_sub_hz': advisor.DEFAULT_MAIN_SUB_HZ, 'sample_rate_hz': advisor.DEFAULT_SAMPLE_RATE_HZ},
+            'safety_bounds': {
+                'tweeter_hpf_floor_hz': advisor.TWEETER_HPF_FLOOR_HZ, 'tweeter_fs_factor': advisor.TWEETER_FS_FACTOR,
+                'tweeter_hpf_max_hz': advisor.TWEETER_HPF_MAX_HZ,
+                'min_tweeter_slope_db_per_octave': advisor.MIN_TWEETER_SLOPE_DB,
+                'max_trim_db': 0.0, 'min_stored_trim_db': advisor.TRIM_FLOOR_DB,
+                'min_delay_ms': 0.0, 'max_stored_delay_ms': advisor.MAX_STORED_DELAY_MS,
+                'ported_sub_subsonic_hpf': {'port_tuning_factor': advisor.SUBSONIC_FACTOR,
+                                            'slope': f'BW{advisor.SUBSONIC_ORDER}'},
+                'limiter_required': True, 'measurement_ceiling_dbfs': advisor.MEASUREMENT_CEILING_DBFS,
+                'identify_ceiling_dbfs': advisor.IDENTIFY_CEILING_DBFS, 'max_play_minutes': advisor.MAX_PLAY_MINUTES}}
+
+    @staticmethod
+    def _crossover_design(topology, main_distance_m=None, sub_distance_m=None, speed_of_sound_mps=None,
+                          measured_phase_diff_deg=None, **options):
+        if (main_distance_m is None) != (sub_distance_m is None):
+            raise ValueError('main_distance_m and sub_distance_m must be given together')
+        if main_distance_m is None and (speed_of_sound_mps, measured_phase_diff_deg) != (None, None):
+            raise ValueError('speed_of_sound_mps and measured_phase_diff_deg need main_distance_m and sub_distance_m')
+        if main_distance_m is not None and topology not in crossover_advisor.SUB_TOPOLOGIES:
+            raise ValueError(f'topology {topology} has no separate sub output; leave out the distances')
+        plan = crossover_advisor.advise_crossover(topology, **options)
+        alignment = None
+        if main_distance_m is not None:
+            speed = {} if speed_of_sound_mps is None else {'speed_of_sound_mps': speed_of_sound_mps}
+            alignment = crossover_advisor.advise_subwoofer_alignment(
+                main_distance_m, sub_distance_m, plan['crossovers']['main_sub_hz'],
+                measured_phase_diff_deg=measured_phase_diff_deg, **speed)
+        filters = plan['camilladsp_filters']
+        polarity = {band: 'inverted' if filters[band + '_trim']['parameters']['inverted'] else 'normal'
+                    for band in plan['bands']}
+        plan = {'applied': False, **plan, 'polarity': polarity, 'sub_alignment': alignment}
+        audit = _audit_crossover(plan)
+        if not audit['safe']:
+            raise AgentFailure('safety_violation', 'The plan broke a safety limit; no plan was made')
+        return {**plan, 'audit': audit}
+
+    def _room(self, operation, args):
+        """Predictions from distances, and the probable cause of measured peaks and dips. Nothing is stored,
+        played or applied."""
+        call = {'room.modes': self._room_modes, 'room.sbir': self._room_sbir,
+                'room.classify': self._room_classify}[operation]
+        try:
+            return call(**args)
+        except (ValueError, TypeError) as error:  # RoomAcousticsError is a ValueError
+            raise AgentFailure('invalid_request', str(error)) from None
+
+    @staticmethod
+    def _room_modes(length_m, width_m, height_m, include_placement=None, max_freq_hz=None, rt60_s=None,
+                    speed_of_sound_mps=None, **placement):
+        room = (length_m, width_m, height_m)
+        speed = {} if speed_of_sound_mps is None else {'speed_of_sound_mps': speed_of_sound_mps}
+        limit = {} if max_freq_hz is None else {'max_freq_hz': max_freq_hz}
+        if include_placement is False and placement:
+            raise ValueError('include_placement is false; leave out ' + ', '.join(sorted(placement)))
+        report = room_acoustics.analyze_room_modes(*room, rt60_s=rt60_s, **limit, **speed)
+        advice = None
+        if include_placement or placement:
+            advice = room_acoustics.recommend_placement(*room, **placement, **speed)
+        return {**report, 'placement': advice}
+
+    @staticmethod
+    def _room_sbir(**args):
+        report = room_acoustics.analyze_sbir(**args)
+        return {**report, 'repositioning': _reposition(report)}
+
+    @staticmethod
+    def _room_classify(measurement, length_m=None, width_m=None, height_m=None, max_freq_hz=None, rt60_s=None,
+                       front_wall_m=None, side_wall_m=None, floor_m=None, ceiling_m=None, speed_of_sound_mps=None,
+                       **thresholds):
+        room, walls = (length_m, width_m, height_m), (front_wall_m, side_wall_m, floor_m, ceiling_m)
+        speed = {} if speed_of_sound_mps is None else {'speed_of_sound_mps': speed_of_sound_mps}
+        room_analysis = sbir_analysis = None
+        if None not in room:
+            limit = {} if max_freq_hz is None else {'max_freq_hz': max_freq_hz}
+            room_analysis = room_acoustics.analyze_room_modes(*room, rt60_s=rt60_s, **limit, **speed)
+        elif any(value is not None for value in (*room, max_freq_hz, rt60_s)):
+            raise ValueError('length_m, width_m and height_m must be given together, also for max_freq_hz and rt60_s')
+        if front_wall_m is not None:
+            sbir_analysis = room_acoustics.analyze_sbir(*walls, **speed)
+        elif any(value is not None for value in walls):
+            raise ValueError('side_wall_m, floor_m and ceiling_m need front_wall_m')
+        if speed and room_analysis is None and sbir_analysis is None:
+            raise ValueError('speed_of_sound_mps needs the room dimensions or front_wall_m')
+        report = room_acoustics.classify_measurement_features(
+            measurement, room_analysis=room_analysis, sbir_analysis=sbir_analysis, **thresholds)
+        cuts, nulls = [], []
+        for feature in report['features']:
+            entry = {key: feature[key] for key in ('frequency_hz', 'relative_db', 'classification', 'action')}
+            if feature['kind'] == 'dip':
+                # Whatever the cause, a dip is never a candidate for EQ.
+                if feature['do_not_boost'] is not True or feature['action'] not in (
+                        'reposition_only', 'investigate_or_reposition'):
+                    raise AgentFailure('safety_violation', 'A dip had an unsafe action; no result was made')
+                nulls.append({**entry, 'do_not_boost': True})
+            elif feature['action'] == 'cut_only_peq_candidate':
+                cuts.append({**entry, 'max_gain_db': 0.0})
+        return {**report, 'cut_only_candidates': cuts, 'do_not_boost': nulls}
+
     def execute(self, operation, args, application):
         """Every operation except ``agent.run``. The caller holds the application lock."""
         if operation not in SCHEMAS or not _valid(operation, args):
@@ -778,6 +997,10 @@ class Store:
             return self._target(operation, args)
         if operation.startswith('audit.'):
             return self._audit(operation, args)
+        if operation.startswith('crossover.'):
+            return self._crossover(operation, args)
+        if operation.startswith('room.'):
+            return self._room(operation, args)
         if operation == 'agent.status':
             return self.status()
         if operation == 'agent.context':
