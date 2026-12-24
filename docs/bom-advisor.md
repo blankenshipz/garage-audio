@@ -166,7 +166,7 @@ the hearing side, see the [noise floor advisor](noise-floor-advisor.md).
 | `connection_type` | An adapter is needed | |
 | `interconnect_length` | More than 3 m, not balanced | |
 | `speaker_cable` | A loss of 0.5 dB or more | |
-| `tweeter_protection` | No capacitor stated, or far from the recommended value | |
+| `tweeter_protection` | No capacitor stated, far from the recommended value, or no tweeter listed to check it against | |
 | `spl_headroom` | Less than 10 dB above 85 dB | |
 | `measurement_mic` | None stated | |
 | `electrical_safety` | `gfci_circuit` is `false` | |
@@ -184,7 +184,7 @@ Skipped does not mean passed.
 | `budget_usd` | 1 to 10000000. Required |
 | `topology` | As above. Required |
 | `measurement_mic` | `true` if you already have one. Optional |
-| `tweeter_protection_cap` | `true` if you already have the capacitors. Optional |
+| `tweeter_protection_cap` | `true` if you already have the capacitors, `false` if there are none. Leave it out to go by the list. Optional |
 
 | Field of an item | Values |
 |---|---|
@@ -219,9 +219,15 @@ The amounts are only added up, so any currency works if you use the same one eve
 `drop_candidates` never empties an essential category and never contains the only measurement gear or, for a bi-amp
 topology, the tweeter capacitors.
 
-For `biamp` and `biamp_sub`, a capacitor counts as planned if an item of `cables_wiring` has `capacitor`, `cap`, `caps` or
-`tweeter protection` in its name. **Only the name is looked at**: "wire end caps" would count too. Name such items
-differently, and check that the capacitors really are on the list.
+For `biamp` and `biamp_sub`, `tweeter_protection_cap` decides if it is given: with `false`, nothing in the list counts as
+protection. Without it, a capacitor counts as planned if an item of `cables_wiring` has `capacitor`, `cap`, `caps` or
+`tweeter protection` in its name. These do not count:
+
+- other caps: end caps, dust caps, screw caps, and cap screws, bolts and nuts
+- names that say that it is not there: `no`, `without` or `missing` before the word, or `missing` after it
+
+**Only the name is looked at**, so another kind of cap can still slip through. Check that the capacitors really are on the
+list.
 
 | Check | Warning | Failure |
 |---|---|---|
