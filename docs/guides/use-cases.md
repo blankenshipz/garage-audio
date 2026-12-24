@@ -1,6 +1,6 @@
 # Real-world use-case cookbook
 
-Sixteen recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
+Seventeen recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
 risk. Each one has a goal, a situation, commands you can copy, what the agent does, what stays with you, and safety notes.
 
 These are intended uses, not reports of results. Most of this has been tested with fakes and synthetic data only
@@ -28,6 +28,7 @@ A file such as `plan.json` below exists only because the shell saves the output 
 | [14. Stereo Imaging & Sub/Main Phase Alignment Check](#14-stereo-imaging--submain-phase-alignment-check) | A centred voice, and a sub that adds instead of cancelling |
 | [15. Winter Garage Checkup — Hardware BOM Safety, Frost-Point Condensation Guard & Acoustic Drift Check](#15-winter-garage-checkup--hardware-bom-safety-frost-point-condensation-guard--acoustic-drift-check) | No unprotected tweeter, no power on frost, and drift found before it grows |
 | [16. Stereo Imaging, Power Circuit & Subwoofer Enclosure Pre-Flight Check](#16-stereo-imaging-power-circuit--subwoofer-enclosure-pre-flight-check) | A centred seat, a circuit that holds, and a cabinet that protects its cone |
+| [17. Long Garage Speaker Wire & Interconnect Run Check](#17-long-garage-speaker-wire--interconnect-run-check) | Wire that is thick enough and allowed overhead, and a signal cable that does not hum |
 
 [Rules that hold in every recipe](#rules-that-hold-in-every-recipe) are at the end.
 
@@ -2430,6 +2431,176 @@ open the dashboard at `#imaging` and `#enclosure` ([dashboard](../dashboard.md#s
 More: [imaging advisor](../imaging-advisor.md), [power and grounding advisor](../power-grounding-advisor.md),
 [enclosure advisor](../enclosure-advisor.md), [recipe 9](#9-design-a-ported-garage-subwoofer-before-cutting-plywood) for the cabinet
 and [recipe 11](#11-shop-ac-power-circuit-budget-ground-loop-triage--niosh-hearing-safety) for hum and noise.
+
+## 17. Long Garage Speaker Wire & Interconnect Run Check
+
+**Goal:** before you pull a cable over the garage ceiling, know that it is thick enough, that its jacket may run there, and that the
+signal cable will not pick up the compressor.
+
+**Situation:** the amplifier stands at the front of the garage, and a second pair of speakers goes to the back, 60 ft of cable away.
+The speakers are rated at 8 ohm and fall to 6 ohm. On the shelf lies a cheap roll of 16 AWG CCA, which is copper-clad aluminum. The
+DAC is 40 ft of cable from the amplifier, and the shortest way for the RCA cable is along the 240 V circuit of the compressor.
+
+The [cabling advisor](../cabling-advisor.md) is available from Python only. It calculates from the values you type in: **take them from
+the print on the cable and the data sheets**, and measure along the path of the cable, one way.
+
+### Which speaker wire for the overhead run?
+
+The roll from the shelf against three cables with a CL2 jacket:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.cabling_advisor import evaluate_speaker_run
+
+run = {'length_ft': 60, 'nominal_impedance_ohm': 8, 'min_impedance_ohm': 6, 'continuous_power_w': 100,
+       'routing': 'overhead_garage'}
+cables = {
+    '16 AWG CCA, unrated': {'awg': 16, 'conductor': 'cca', 'jacket_rating': 'none'},
+    '16 AWG copper, CL2': {'awg': 16, 'conductor': 'copper', 'jacket_rating': 'cl2'},
+    '12 AWG CCA, CL2': {'awg': 12, 'conductor': 'cca', 'jacket_rating': 'cl2'},
+    '12 AWG copper, CL2': {'awg': 12, 'conductor': 'copper', 'jacket_rating': 'cl2'},
+}
+for name, cable in cables.items():
+    report = evaluate_speaker_run({**run, **cable})
+    print(f"{name}: {report['verdict']}, {report['round_trip_resistance_ohm']:.3f} ohm, "
+          f"loss {report['loss_db_min']:.2f} dB, damping factor {report['damping_factor_speaker']:.1f}, "
+          f"{report['cable_loss_w']:.1f} W lost")
+    print('  ', report['flags'])
+print(f"Thinnest copper within the limits: {report['recommended_copper_awg']} AWG")
+EOF
+```
+
+```text
+16 AWG CCA, unrated: do_not_use_as_is, 0.761 ohm, loss 1.04 dB, damping factor 10.0, 8.7 W lost
+   ['cca_conductor', 'undersized_gauge', 'excessive_loss', 'unrated_concealed_cable']
+16 AWG copper, CL2: improve, 0.482 ohm, loss 0.67 dB, damping factor 15.3, 5.7 W lost
+   ['undersized_gauge']
+12 AWG CCA, CL2: improve, 0.301 ohm, loss 0.43 dB, damping factor 23.5, 3.6 W lost
+   ['cca_conductor', 'undersized_gauge']
+12 AWG copper, CL2: suitable, 0.191 ohm, loss 0.27 dB, damping factor 34.7, 2.3 W lost
+   []
+Thinnest copper within the limits: 13 AWG
+```
+
+**Only the 12 AWG copper suits the run.** The CCA from the shelf loses more than 1 dB at 6 ohm, and its jacket has no rating for a
+concealed run. Copper of the same gauge is better, but still too thin. 12 AWG CCA has 5.02 % of the 6 ohm as resistance, just over the
+limit of 5 %: it behaves like copper that is about 2 AWG thinner. Shops rarely stock 13 AWG, so take the next thicker one, 12 AWG.
+
+The jacket counts on its own. An unrated cable that is thick enough gets `improve`, and `ok` stays `true`. **Do not close a ceiling over
+it all the same.**
+
+### Will the signal cable hum?
+
+The RCA cable along the compressor circuit, a balanced XLR line on the same path, and the XLR line on another path without AC wiring
+alongside:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.cabling_advisor import evaluate_interconnect_run
+
+cable = {'length_ft': 40, 'source_impedance_ohm': 600, 'load_impedance_ohm': 10000, 'capacitance_pf_per_m': 150}
+runs = {
+    'RCA along the 240 V circuit': ('unbalanced_rca', 'near_240v_compressor_or_welder'),
+    'XLR along the 240 V circuit': ('balanced_xlr', 'near_240v_compressor_or_welder'),
+    'XLR on another path': ('balanced_xlr', 'none'),
+}
+for name, (topology, exposure) in runs.items():
+    report = evaluate_interconnect_run({**cable, 'topology': topology, 'parallel_ac_exposure': exposure})
+    print(f"{name}: {report['verdict']}, hum risk {report['hum_risk']}, "
+          f"{report['attenuation_20khz_db']:.2f} dB lost at 20 kHz")
+    for text in report['recommendations']:
+        print('  *', text)
+EOF
+```
+
+```text
+RCA along the 240 V circuit: do_not_use_as_is, hum risk high, 0.07 dB lost at 20 kHz
+  * Convert the run to a balanced line, with a balanced driver or a DI box at the source.
+  * If it has to stay unbalanced, put a line-level isolation transformer in it against ground loops, and never lift a safety ground.
+  * Keep the signal cable at least 30 cm (1 ft) away from AC wiring, ballasts and motors, and never in one conduit with AC.
+  * Where the signal cable has to cross AC wiring, cross it at 90 degrees.
+XLR along the 240 V circuit: improve, hum risk moderate, 0.07 dB lost at 20 kHz
+  * Keep the signal cable at least 30 cm (1 ft) away from AC wiring, ballasts and motors, and never in one conduit with AC.
+  * Where the signal cable has to cross AC wiring, cross it at 90 degrees.
+XLR on another path: suitable, hum risk low, 0.07 dB lost at 20 kHz
+  * The cable suits the run. Keep it away from AC wiring if that is ever changed.
+```
+
+The treble is no problem in any of them: 0.07 dB. The hum is. **A balanced line helps, but the distance from the 240 V circuit is needed
+too**: on the same path the XLR line still has a moderate risk. The line is balanced only if both devices are. An XLR adapter on the
+RCA output of the DAC changes nothing; that needs a balanced output, a balanced driver or a DI box.
+
+The hum risk is a rule of thumb, not a measured level, and it does not find a ground loop.
+
+### Can a saved result be trusted?
+
+A result may come from a file, a forum or an agent. The audit works it out again from its inputs. Here it sees the CCA run as it was
+calculated, with a verdict that somebody changed, with a claim that it was applied, and cut off in the middle:
+
+```sh
+python3 -B - <<'EOF'
+import json
+from garage_audio.cabling_advisor import audit_cabling_plan, evaluate_speaker_run
+
+inputs = {'awg': 16, 'conductor': 'cca', 'length_ft': 60, 'nominal_impedance_ohm': 8, 'min_impedance_ohm': 6,
+          'routing': 'overhead_garage'}
+result = evaluate_speaker_run(inputs)
+copies = {
+    'as calculated': result,
+    'verdict edited': {**result, 'verdict': 'suitable'},
+    'claims to be applied': {**result, 'applied': True},
+    'cut off': json.dumps(result)[:200],
+}
+for name, copy in copies.items():
+    audit = audit_cabling_plan({'inputs': inputs, 'result': copy})
+    print(f"{name}: ok {audit['ok']}, {audit['status']}, the run itself: {audit['recomputed_verdict']}")
+    for message in audit['violations']:
+        print('  ', message)
+    skipped = [check['name'] for check in audit['checks'] if check['status'] == 'skipped']
+    if skipped:
+        print('   skipped:', skipped)
+EOF
+```
+
+```text
+as calculated: ok True, warn, the run itself: do_not_use_as_is
+verdict edited: ok False, fail, the run itself: do_not_use_as_is
+   verdict: does not match what the inputs give.
+claims to be applied: ok False, fail, the run itself: do_not_use_as_is
+   payload.result.applied: must be false; this advisor never changes anything.
+cut off: ok False, fail, the run itself: None
+   the result: must be an object from one of the functions of this module
+   skipped: ['read_only', 'figures', 'verdict']
+```
+
+**`ok True` means that the result is genuine, not that the cable is good.** The first copy is honest about a bad run, so read
+`recomputed_verdict` as well. The audit never raises: what it cannot read fails, and a `skipped` check did not pass.
+
+### The same with an agent
+
+The cabling advisor has no command, no MCP tool, no agent operation and no dashboard panel. An agent that is connected only through MCP
+cannot run it. An agent with a shell in the checkout can run the Python blocks above with your values.
+
+### Who does what
+
+| | |
+|---|---|
+| **The agent** | With a shell only: the three Python functions, all read-only. It should ask for the gauge, the conductor, the jacket rating, the path and the AC wiring alongside, and not guess them. It should stop at `do_not_use_as_is`, and at an unrated cable in a concealed run |
+| **You** | Measure the path, read the print on the jacket, look up the lowest impedance and the capacitance, choose a path away from AC wiring, and pull and connect the cable |
+| **Safety** | Nothing here plays, measures or applies anything. No unrated cable in a wall or ceiling, no lifted safety ground, and no wiring work while the system has power |
+
+- **Turn the system off, unplug it and wait a few minutes before you touch any wiring.** A short circuit at a binding post can destroy an
+  amplifier.
+- **Use CL2 or CL3 rated cable for every concealed run**, and never lamp cord or zip cord. That is the usual rule in the US; your local
+  code prevails.
+- **Never lift a safety ground to cure hum**, not even for a test. Use a balanced line or a line-level isolation transformer.
+- **Leave mains wiring to an electrician**, and never run speaker or signal cable in one conduit or box with it.
+- **`suitable` does not mean safe.** The advisor judges only the values you enter, and has been tested with synthetic data only. Cheap
+  cable is often thinner than printed, or CCA without saying so.
+
+More: [cabling advisor](../cabling-advisor.md), [amplifier matching](../amp-matching.md) for the load and the power,
+[hardware wiring and safety](hardware-wiring-and-safety.md), and
+[recipe 11](#11-shop-ac-power-circuit-budget-ground-loop-triage--niosh-hearing-safety) for hum that is already there.
 
 ## Rules that hold in every recipe
 
