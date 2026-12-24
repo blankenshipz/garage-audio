@@ -251,7 +251,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability) and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -577,16 +577,18 @@ at once. It holds the numbers from the form and the limits, never the names you 
 play anything. Both need a configured AI provider.
 
 The panel can use `decay.estimate`, `decay.analyze`, `decay.recommend`, `decay.compare`, `multisub.simulate`,
-`multisub.optimize` and `multisub.audit`, each only if the server lists it. The dashboard server does not have these yet.
-Until then the panel says so and calculates everything in the browser with the same rules, also in a view-only session.
-With them, an operator session gets buttons to calculate on the server. The page checks a server plan again, and does not
+`multisub.optimize` and `multisub.audit`, each only if the server lists it. The dashboard server lists all of these except
+`decay.estimate` and `decay.recommend`. Its treatment advice has the name `decay.treatment`, which the panel does not look for.
+What the server does not list is calculated in the browser with the same rules, and so is everything in a view-only session.
+For the others, an operator session gets buttons to calculate on the server. The page checks a server plan again, and does not
 show treatment advice that contains a boost. If a request fails, the results of the page stay. Locking the session removes
 the server's answers and keeps what you typed.
 
 | Operations | On the current dashboard server |
 |---|---|
 | `routing.*`, `target.*`, `audit.*`, `crossover.*`, `room.*` | Yes |
-| `decay.*`, `multisub.*` | Not yet: calculated in the browser |
+| `decay.analyze`, `decay.compare`, `multisub.*` | Yes |
+| `decay.estimate`, `decay.recommend` | No: calculated in the browser |
 
 ### Cut-only loudness, safe SPL headroom, quiet hours and sleep timer
 
@@ -785,6 +787,53 @@ record or play anything.
 
 All three checks work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready,
 which includes a configured AI provider, and a report to send. Locking turns them off and keeps what you typed. The panel
+calls no operation of the server. If the server lists related ones, it only names them. It is hidden in native mode.
+
+### Speaker protection and limiter calibration
+
+**Speaker protection & limiter calibration** on **Measure** · Measurements (`#limiter`) works out a limiter ceiling and the
+high-pass filters for a speaker driver, shows what a level does to that driver, and checks an edited plan. It is read-only:
+everything is calculated in the browser from what you enter, every result is marked `applied: false`, and nothing is saved,
+applied or sent to a device. It never plays sound.
+
+**Limiter plan.** Choose one of six driver presets, which are classes of drivers and not products, or enter your own values:
+power, impedance, enclosure and port tuning. What you enter wins over the preset. Also enter the gain of the amplifier, or its
+power or output voltage; without the gain, 32 dB or more is assumed, with a warning. **Load demo** fills in an example. The
+page shows the ceiling, what sets it, the voltages, the high-pass filters, warnings and a CamillaDSP preview as text.
+
+**Heat and excursion at one level.** Enter a digital drive in dBFS, or a target loudness with a distance. The page sends a
+steady sine through the plan of part 1, on paper only, and shows the heat in percent of the rating, the headroom of the
+peaks, what the limiter takes off, and the excursion risk at each frequency. You can enter your own test frequencies.
+
+**Audit of an edited plan.** Press **Copy current plan here** or paste a plan as JSON, and change it. The audit works out the
+limits of the driver again and ignores what a plan says about its own safety. It fails closed: what is missing, unknown or
+unreadable is a violation, never a pass.
+
+These limits always hold:
+
+| Value | Limit |
+|---|---|
+| Limiter | Always on and last on every channel, with a ceiling of at most 0 dBFS that is not above the limit of the driver |
+| Gains and digital drive | Cuts only, never above 0 dB |
+| Ported box | A subsonic high-pass at 0.75 times the port tuning or higher, and at least 15 Hz |
+| Tweeter | A high-pass of at least 800 Hz |
+
+A plan is a calculation from data sheets, not a guarantee. The usual margin of 2 dB does not cover a signal driven far above
+the ceiling, which becomes a square wave and heats up to 3.01 dB more.
+
+The rules, messages and rounding are those of `garage_audio/limiter_advisor.py`, so `garage-audio limiter` gives the same
+plan, simulation and audit; the tests compare both. Pasted JSON is read as Python reads it: `4.0` is not an integer, names
+keep their order, and `NaN` and `Infinity` are read and then reported as violations. Two differences remain. The logarithm
+can differ in its last bit, which is far below the rounding of the results. JSON nested thousands of levels deep is refused by
+both, but with another message. [Limiter advisor](limiter-advisor.md) explains the calculation, every check and the limitations.
+
+**Ask agent about this plan** and **Ask agent about this level** open Chat and send a ready-made message at once. It holds the
+calculated result and the limits, never the edited plan of part 3, and tells the agent to advise first and not to apply or
+play anything. Text from a pasted plan is shown as plain text and never as HTML (the panel does not use `innerHTML`), with
+recognized secrets masked.
+
+All three parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready,
+which includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel
 calls no operation of the server. If the server lists related ones, it only names them. It is hidden in native mode.
 
 ### Listening scenes and source routing
