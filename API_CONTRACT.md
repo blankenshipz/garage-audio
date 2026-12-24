@@ -1302,6 +1302,53 @@ file, or `-` for the standard input: an object with these arguments, and for `au
 only `plan`. `--json` prints the result as it is here, or `ok: false` with an `error`. Exit status: 0 if `ok`, 1 if not or if
 the input cannot be read, 2 on a usage error or a refused value.
 
+### Cabling operations
+
+Three agent harness operations say what a run of speaker cable costs in level, damping and heat, what a signal cable costs in
+treble and how likely it picks up hum, and check such a report. They compute only: nothing is measured, stored, applied or
+played, and they always return `applied: false` and `live_sound_changed: false`. They need an operator session; MCP uses
+`garage_operation`. The values are taken as stated; the figures are for planning and replace neither the data sheets nor an
+electrician.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `cabling.evaluate_speaker_run` | `awg` (10 to 22, a whole number), `nominal_impedance_ohm` (2 to 16) | exactly one of `length_m` (0.01 to 1000, one way) and `length_ft` (0.04 to 3280, one way), needed; `conductor` (`copper`, the default, or `cca`), `min_impedance_ohm` (0.1 to 16, not above the nominal one), `amp_damping_factor` (0.1 to 1000000, default 200), `continuous_power_w` (0.001 to 100000), `routing` (`exposed`, the default, `in_wall`, `conduit` or `overhead_garage`), `jacket_rating` (`none`, the default, `cl2`, `cl3`, `cmr` or `plenum`) | `{applied,live_sound_changed,schema_version,kind,ok,status,severity,verdict,flags,length_m,length_ft,governing_impedance_ohm,round_trip_resistance_ohm,loss_db_nominal,loss_db_min,damping_factor_amp,damping_factor_speaker,cable_loss_pct,cable_loss_w,recommended_copper_awg,recommended_awg_meets_limits,inputs,checks,recommendations,warnings,violations,safety_note}` |
+| `cabling.evaluate_interconnect_run` | `topology` (`balanced_xlr`, `balanced_trs`, `unbalanced_rca` or `unbalanced_ts`), `source_impedance_ohm` (0.01 to 1000000), `capacitance_pf_per_m` (0.1 to 100000), `parallel_ac_exposure` (`none`, `near_120v_branch`, `near_240v_compressor_or_welder` or `fluorescent_ballast`) | exactly one of `length_m` (0.01 to 1000, one way) and `length_ft` (0.04 to 3280, one way), needed; `load_impedance_ohm` (1 to 100000000, default 10000) | `{applied,live_sound_changed,schema_version,kind,ok,status,severity,verdict,flags,length_m,length_ft,balanced,total_capacitance_pf,effective_resistance_ohm,corner_hz,attenuation_20khz_db,hum_risk,inputs,checks,recommendations,warnings,violations,safety_note}` |
+| `cabling.audit_plan` | `plan` | | `{applied,live_sound_changed,schema_version,kind,ok,status,audited_kind,recomputed_severity,recomputed_verdict,checks,recommendations,warnings,violations,safety_note}` |
+
+The argument schemas are flat: `plan` is `{"type": "object"}` with the fields `inputs` and `result`. What is inside is checked
+by the operation.
+
+- `severity` is `ok`, `warn` or `action_required`, `verdict` is `suitable`, `improve` or `do_not_use_as_is`, and `status` is
+  `pass`, `warn` or `fail` to match. `ok` is false only for `fail`: a cable that must not be used as it is is such a result,
+  not an error.
+- The speaker run is judged at `governing_impedance_ohm`, the minimum impedance if it is given and otherwise the nominal one.
+  A loss of more than 0.5 dB or a cable resistance of more than 5 % of that impedance is a warning, and a loss of more than
+  1 dB makes `ok` false. `loss_db_min` is null without `min_impedance_ohm`, and `cable_loss_w` without `continuous_power_w`.
+- `recommended_copper_awg` is the thinnest copper gauge that is large enough. If `recommended_awg_meets_limits` is false, not
+  even that one, 10 AWG, is.
+- `flags` of a speaker run may have `excessive_loss`, which makes `ok` false, and `undersized_gauge`, `cca_conductor` and
+  `unrated_concealed_cable`, which alone are warnings. The last one is a run `in_wall` or `overhead_garage` with the jacket
+  rating `none`, which is also what an unstated rating counts as.
+- `attenuation_20khz_db` is positive for a loss: more than 0.5 dB is a warning, and 3 dB or more makes `ok` false. `hum_risk` is
+  `low`, `moderate`, a warning, or `high`, which makes `ok` false.
+- `flags` of an interconnect may have `treble_loss`, `long_unbalanced_run` (more than 5 m), `parallel_ac` and `hum_risk`.
+  `parallel_ac` alone is no trouble: a short balanced line stands it.
+- `cabling.audit_plan` takes the arguments of one of the other two as `inputs` and its whole result as `result`, and works it
+  out again. Whatever is missing, malformed, different or marked as applied is a violation with `ok: false`, not an error.
+- **`ok` of `cabling.audit_plan` says that the result is genuine, not that the cable is good.** An honest result with the
+  status `fail` has `ok: true` with warnings; read `recomputed_severity` and `recomputed_verdict`, which are null if they could
+  not be worked out.
+
+Errors: `invalid_arguments` (schema, which includes the numbers and choices that are arguments, and a run without a length),
+`invalid_request` (both `length_m` and `length_ft`, or a `min_impedance_ohm` above `nominal_impedance_ohm`; never for what is
+in `plan`), `safety_violation` (a result that is not marked as not applied; none is returned).
+
+The commands `garage-audio cabling speaker-run`, `interconnect` and `audit` do the same with one JSON file, `--input` with a
+file, or `-` for the standard input: an object with these arguments, and for `audit` the plan itself (`inputs` and `result`)
+or an object with only `plan`. `--json` prints the result as it is here, or `ok: false` with an `error`. Exit status: 0 if
+`ok`, 1 if not or if the input cannot be read, 2 on a usage error or a refused value.
+
 ## Executable file/null measurement jobs (next journey)
 
 Implemented additive manifest revision2: disposable pinned CamillaDSP4.1.3 FILE route,

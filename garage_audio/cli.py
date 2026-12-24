@@ -14,8 +14,8 @@ not redact, `status-page` cannot listen on its address, `tune` refuses a step, `
 a bundle, a file or a state directory, `routing` refuses a rule, a value or a file, `target`
 cannot use a file or the state directory, `room-modes`, `decay`, `multisub`, `sync`, `gain-staging`,
 `mic-check`, `limiter`, `treatment`, `lint-dsp`, `coverage`, `imaging`, `phase`, `profile-diff`, `power`,
-`noise-floor`, `enclosure`, `bom`, `dsp-linter`, `listening-test`, `maintenance`, `rack-thermal` or `environment`
-cannot read an input file,
+`noise-floor`, `enclosure`, `bom`, `dsp-linter`, `listening-test`, `maintenance`, `rack-thermal`, `environment`
+or `cabling` cannot read an input file,
 `multisub audit`, `sync audit`, `gain-staging audit`, `limiter audit`, `treatment audit` or `treatment plan` finds an
 unsafe plan, `lint-dsp` or `dsp-linter` finds an unsafe configuration or one it cannot calculate, `coverage` finds an
 unsafe or unsuitable layout,
@@ -26,6 +26,7 @@ noise or exposure or a result it cannot confirm, `enclosure` finds an unsafe cab
 levels too far apart, an unsafe session or a result it cannot confirm, `maintenance` finds a drift that needs action, a
 safety task that is due or a result it cannot confirm, `rack-thermal` finds a rack that gets too hot or a result it
 cannot confirm, `environment` finds a climate in which the equipment must stay off or a result it cannot confirm,
+`cabling` finds a cable that must not be used as it is or a result it cannot confirm,
 `loudness plan` gives one that fails its safety audit or
 `mic-check` fails a calibration, a sweep or a session,
 2 on a usage error or an invalid value, 130 when interrupted.
@@ -1154,6 +1155,55 @@ def run_environment(args, host):
                         (environment_advisor.EnvironmentAdvisorError,))
 
 
+def _format_speaker_run(report):
+    inputs = report['inputs']
+    yield (f"Run: {report['length_m']:.2f} m ({report['length_ft']:.1f} ft) one way of {inputs['awg']} AWG "
+           f"{'copper-clad aluminum' if inputs['conductor'] == 'cca' else inputs['conductor']}, "
+           f"{inputs['routing'].replace('_', ' ')}, jacket rating {inputs['jacket_rating']}")
+    yield f"Cable resistance: {report['round_trip_resistance_ohm']:.3f} ohm there and back"
+    yield f"Loss: {report['loss_db_nominal']:.2f} dB at the nominal {inputs['nominal_impedance_ohm']:g} ohm"
+    if report['loss_db_min'] is not None:
+        yield f"Loss: {report['loss_db_min']:.2f} dB at the minimum {inputs['min_impedance_ohm']:g} ohm"
+    yield (f"Damping factor: {report['damping_factor_speaker']:.1f} at the speaker, "
+           f"{report['damping_factor_amp']:g} at the amplifier")
+    yield (f"Power lost in the cable: {report['cable_loss_pct']:.1f} %"
+           + ('' if report['cable_loss_w'] is None else f", {report['cable_loss_w']:.2f} W"))
+    yield (f"Recommended gauge: {report['recommended_copper_awg']} AWG copper or thicker"
+           + ('' if report['recommended_awg_meets_limits'] else ', but even that is too thin for this run'))
+    yield f"Verdict: {report['verdict'].replace('_', ' ')}"
+
+
+def _format_interconnect(report):
+    inputs = report['inputs']
+    yield (f"Run: {report['length_m']:.2f} m ({report['length_ft']:.1f} ft) of {inputs['topology'].replace('_', ' ')}, "
+           f"AC wiring alongside: {inputs['parallel_ac_exposure'].replace('_', ' ')}")
+    yield (f"Cable capacitance: {report['total_capacitance_pf']:.0f} pF with "
+           f"{report['effective_resistance_ohm']:.0f} ohm, corner at {report['corner_hz']:.0f} Hz")
+    yield f"Treble loss: {report['attenuation_20khz_db']:.2f} dB at 20 kHz"
+    yield f"Hum risk: {report['hum_risk']}"
+    yield f"Verdict: {report['verdict'].replace('_', ' ')}"
+
+
+def _format_cabling(action, report):
+    if action == 'audit':
+        yield from _check_lines(report)
+        yield _recomputed_verdict(report)
+    else:
+        yield from {'speaker-run': _format_speaker_run, 'interconnect': _format_interconnect}[action](report)
+    yield from _advice_lines(report)
+    yield f"Status: {report['status'].upper()}"
+    yield report['safety_note']
+
+
+def run_cabling(args, host):
+    from . import cabling_advisor
+    action = args.cabling_command
+    call = {'speaker-run': cabling_advisor.evaluate_speaker_run,
+            'interconnect': cabling_advisor.evaluate_interconnect_run,
+            'audit': lambda value: cabling_advisor.audit_cabling_plan(_plan_to_audit(value))}[action]
+    return _run_advisor('cabling', action, call, _format_cabling, args, (cabling_advisor.CablingAdvisorError,))
+
+
 class RefuseToken(argparse.Action):
     """Stops at once: argparse would otherwise repeat the token in its "unrecognized arguments" message."""
 
@@ -2139,6 +2189,28 @@ def add_environment(commands):
         ('audit', 'compute a result again from its inputs and check it')))
 
 
+def add_cabling(commands):
+    command = commands.add_parser(
+        'cabling', help='check speaker wire gauge, cable loss and hum risk', allow_abbrev=False,
+        description='Work out what a run of speaker cable or a signal cable costs and whether it suits the run, or '
+                    'audit such a result. Read-only: writes nothing, plays nothing and applies nothing.',
+        epilog='The input is a JSON object. `speaker-run` needs awg (10 to 22), nominal_impedance_ohm and either '
+               'length_m or length_ft, one way, and takes conductor (copper or cca), min_impedance_ohm, '
+               'amp_damping_factor, continuous_power_w, routing (exposed, in_wall, conduit or overhead_garage) and '
+               'jacket_rating (none, cl2, cl3, cmr or plenum). `interconnect` needs topology (balanced_xlr, '
+               'balanced_trs, unbalanced_rca or unbalanced_ts), source_impedance_ohm, capacitance_pf_per_m, '
+               'parallel_ac_exposure (none, near_120v_branch, near_240v_compressor_or_welder or fluorescent_ballast) '
+               'and either length_m or length_ft, and takes load_impedance_ohm. `audit` takes an object with inputs, '
+               'the input of that action, and result, its whole JSON result, or an object with only plan that holds '
+               'these two; it passes a genuine result with a warning even if that has the status fail. Exit status: 0 '
+               'for the status pass or warn, 1 for the status fail, or if a file cannot be read or is not JSON, 2 on a '
+               'usage error or a refused value.')
+    _add_advisor_actions(command, 'cabling_command', run_cabling, (
+        ('speaker-run', 'the loss, the damping and the gauge of a run of speaker cable'),
+        ('interconnect', 'the treble loss and the hum risk of a signal cable'),
+        ('audit', 'compute a speaker run or interconnect result again from its inputs and check it')))
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -2220,6 +2292,7 @@ def build_parser():
     add_maintenance(commands)
     add_rack_thermal(commands)
     add_environment(commands)
+    add_cabling(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')
