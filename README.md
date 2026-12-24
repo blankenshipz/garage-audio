@@ -299,7 +299,7 @@ use.
 | **Acoustic planners** | [Guided room tuning](docs/guided-room-tuning.md) (`garage-audio tune`), [target curves and cut-only auto-PEQ](docs/target-curves.md) (`target`), [room modes and SBIR](docs/room-acoustics.md) (`room-modes`), [RT60, clarity and treatment](docs/room-decay.md) (`decay`), [multi-sub alignment](docs/multisub-optimizer.md) (`multisub`), [loudness and headroom](docs/loudness-planner.md) (`loudness`), [zone sync](docs/zone-sync.md) (`sync`), [DAC-to-amplifier gain staging and channel matrix](docs/gain-staging.md) (`gain-staging`), [limiter and driver protection](docs/limiter-advisor.md) (`limiter`), [microphone and sweep checks](docs/measurement-qa.md) (`mic-check`), [acoustic panels and bass traps](docs/treatment-planner.md) (`treatment`, and a read-only [dashboard panel](docs/dashboard.md#room-treatment-planner)), [speaker coverage of the work zones](docs/coverage-advisor.md) (`coverage`), [early reflections and stereo symmetry](docs/imaging-advisor.md) (`imaging`), [phase, polarity and group delay](docs/phase-advisor.md) (`phase`, and a read-only [dashboard panel](docs/dashboard.md#phase-polarity--crossover-group-delay)). Without a command: [amplifier matching and cable loss](docs/amp-matching.md), [speaker enclosures and port tuning](docs/enclosure-advisor.md) (with a read-only [dashboard panel](docs/dashboard.md#speaker-enclosure--port-tuning)), [speaker and seat placement](docs/placement-advisor.md) (with a read-only [dashboard panel](docs/dashboard.md#speaker--seat-placement-optimizer)) |
 | **Garage and listening checks** | [Mains circuit load, switching order and hum](docs/power-grounding-advisor.md) (ops MCP). Also from the ops MCP server, or from Python: [shop noise, masking and daily noise dose](docs/noise-floor-advisor.md), [heat, cold, condensation and dust](docs/environment-advisor.md), [level-matched blind listening tests](docs/listening-test-advisor.md). All read-only |
 | **Configuration checks** | A read-only [CamillaDSP safety linter](docs/dsp-linter.md) (`garage-audio lint-dsp`) with the response of every output and a comparison of two configurations; a read-only [profile diff, preset comparison and safe migration advisor](docs/profile-diff-advisor.md) (`garage-audio profile-diff`) |
-| **Keeping it that way** | [Acoustic history and drift detection](docs/acoustic-history.md) against a pinned reference; [share-safe audit reports](docs/audit-report.md) |
+| **Keeping it that way** | [Acoustic history and drift detection](docs/acoustic-history.md) against a pinned reference; [share-safe audit reports](docs/audit-report.md); a read-only [system health, baseline drift and preventive maintenance advisor](docs/maintenance-advisor.md) (Python only) |
 | **Several systems** | [Portable profile bundles](docs/profile-bundles.md) (`garage-audio bundle`); a [fleet sync planner](docs/fleet-profiles.md) that knows each system's speaker layout |
 | **Agents** | [MCP](docs/guides/mcp.md) over stdio or HTTP, an optional [on-platform agent](docs/agent-sdk.md) with a chat page, [smart diagnostics](docs/smart-diagnostics.md), and an [activity log](docs/agent-tools.md#activity-log) of what the tools changed |
 | **Operations** | [Bounded recovery](docs/audio-recovery.md) after network, device and host faults; the [`garage-audio` command](docs/guides/cli.md) with host checks, [backup and restore](docs/operations/backup-restore.md) and a redacted support bundle |
@@ -821,10 +821,12 @@ Ways to help, easiest first:
 * **Star the repository** at [github.com/blankenshipz/garage-audio](https://github.com/blankenshipz/garage-audio), so
   that others find it.
 * **Try it without hardware**: start with the [five-minute
-  sandbox](docs/guides/open-source-adoption.md#five-minute-sandbox-without-hardware), which needs only Python. Then put the
-  sizes of your own room into [one of the recipes](docs/guides/use-cases.md), such as the
-  [stereo and sub alignment check](docs/guides/use-cases.md#14-stereo-imaging--submain-phase-alignment-check), and open an
-  issue with what was unclear or gave another output.
+  sandbox](docs/guides/open-source-adoption.md#five-minute-sandbox-without-hardware), which needs only Python: no DAC, no
+  speakers and no microphone. Then put the values of your own garage into one of the
+  [fifteen recipes](docs/guides/use-cases.md), such as the
+  [winter garage checkup](docs/guides/use-cases.md#15-winter-garage-checkup--hardware-bom-safety-frost-point-condensation-guard--acoustic-drift-check).
+  Their output is copied from live runs of the commands with made-up numbers, not from a real garage. Open an issue with
+  what was unclear or gave another output.
 * **Connect what you already have**: point the
   [ops MCP server](#2-use-the-ops-mcp-server-with-your-own-music-assistant-or-camilladsp) at your own Music Assistant or
   CamillaDSP, read-only at first. It has been tested against fakes only, so your result is news.
