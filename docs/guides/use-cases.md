@@ -1208,7 +1208,7 @@ On the Garage Audio MCP server, `garage_operation` takes the plan as arguments:
 
 | | |
 |---|---|
-| **The agent** | Garage Audio MCP: `treatment.porous`, `treatment.plan` and `treatment.audit`. There is no operation for a trap alone: put it in `bass_traps` of a plan. The ops MCP server does not have these tools; its `room_decay_treatment` suggests treatment for a room, but does not take your list of panels and traps. From a shell it runs `garage-audio treatment` with `--json`. It must ask you for the `blocks_` fields and the fire ratings, not fill them in |
+| **The agent** | Garage Audio MCP: `treatment.porous`, `treatment.plan` and `treatment.audit`. There is no operation for a trap alone: put it in `bass_traps` of a plan. Ops MCP: `treatment_porous`, `treatment_plan` and `treatment_audit`, which take the same arguments. `room_decay_treatment` suggests treatment for a room, but does not take your list of panels and traps. From a shell it runs `garage-audio treatment` with `--json`. It must ask you for the `blocks_` fields and the fire ratings, not fill them in |
 | **You** | Look at the walls before you answer, buy certified material, fix it to the structure, and measure the RT60 before and after |
 | **Safety** | A plan that blocks an exit, a vent or electrical equipment always fails. So does material near a heat source without a known fire rating |
 

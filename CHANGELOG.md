@@ -28,6 +28,22 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Added: CamillaDSP config safety linter, chain response analyzer and config diff
+
+- `garage-audio lint-dsp check`, `response` and `diff` check a CamillaDSP configuration for boosts, unstable filters and a
+  missing limiter or high-pass, show the response of every output, and say what changes between two configurations
+  ([DSP linter](docs/dsp-linter.md)). Agents have the harness operations `dsp_lint.check`, `dsp_lint.chain_response` and
+  `dsp_lint.diff`.
+- A chain that gets above 0 dB at any frequency fails, and so does everything that cannot be evaluated.
+- Read-only: every report is marked `applied: false`. Tested with synthetic data only (PR #99).
+
+### Added: room treatment and acoustic panel tools in the ops MCP server
+
+- `treatment_porous`, `treatment_plan` and `treatment_audit` give agents the read-only treatment planner
+  ([treatment planner](docs/treatment-planner.md)). The server now has 151 tools instead of 148.
+- They compute from their arguments only, store nothing and always return `applied: false`. Tested with synthetic data only
+  (PR #97).
+
 ### Added: amplifier matching and cable loss in the dashboard
 
 - **Amplifier matching & cable loss** (`#amp-match`) on **Measure** checks whether one amplifier channel suits its speakers in any

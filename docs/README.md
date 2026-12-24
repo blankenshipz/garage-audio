@@ -63,6 +63,7 @@ How to read the classes:
 | [zone-sync.md](zone-sync.md) | Zone sync planner: the delay that lines 2 to 16 zones up with the slowest one, from settings or measured offsets, sound through open doorways, and a safety audit of a plan |
 | [gain-staging.md](gain-staging.md) | Gain staging planner: whether a DAC overdrives the amplifier, its hiss at the seat, a DAC channel for every speaker driver with tweeter protection, and a safety audit of a plan |
 | [amp-matching.md](amp-matching.md) | Amplifier matching: whether an amplifier channel suits the impedance and power of its speakers, the level it reaches, and what the cable loses |
+| [dsp-linter.md](dsp-linter.md) | DSP linter: checks a CamillaDSP configuration for boosts, unstable filters and a missing limiter or high-pass, shows the response of every output, and compares two configurations |
 | [limiter-advisor.md](limiter-advisor.md) | Limiter advisor: the limiter ceiling and the high-pass filters that protect a speaker driver from heat and excursion, a simulation of one level, and a safety audit of a plan |
 | [enclosure-advisor.md](enclosure-advisor.md) | Enclosure advisor: a sealed or ported cabinet from the data sheet of its driver, with port tuning, air velocity, cone excursion and the subsonic filter, a comparison, and a safety audit of a plan |
 | [measurement-qa.md](measurement-qa.md) | Measurement QA: whether a microphone calibration file is usable, a sweep is clean and played at or below -12 dBFS, and repeated sweeps agree well enough for PEQ |

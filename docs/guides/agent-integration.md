@@ -213,7 +213,7 @@ This is the Docker stack. There the device worker is the only process that opens
 
 ### Tools and operations
 
-- **Ops MCP has 148 tools.** 87 only read, and most planners are among them. The others are 11 that write local records, 38 that
+- **Ops MCP has 151 tools.** 90 only read, and most planners are among them. The others are 11 that write local records, 38 that
   write, 6 for playback, 4 that measure, 1 that stops a measurement and 1 that hands a request to the on-platform agent.
 - **Garage Audio MCP has the canonical tools** for playback, sound, scenes, rooms, measuring, schedules and diagnosis, such as
   `playback_play`, `dsp_eq_set` and `dsp_revert`.
