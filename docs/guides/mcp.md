@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (81)**
+**Read-only (87)**
 
 | Area | Tools |
 |---|---|
@@ -495,7 +495,7 @@ Do not run it as root.
 | Guided room tuning | `guided_tuning_status` |
 | Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
 | Routing, fleet and audit | `routing_rules_list`, `routing_simulate`, `fleet_targets_list`, `fleet_sync_plan`, `audit_report_generate` |
-| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit`, `limiter_design`, `limiter_simulate`, `limiter_audit`, `amp_match_evaluate`, `amp_match_cable_loss`, `amp_match_audit` |
+| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit`, `limiter_design`, `limiter_simulate`, `limiter_audit`, `amp_match_evaluate`, `amp_match_cable_loss`, `amp_match_audit`, `enclosure_design`, `enclosure_compare`, `enclosure_audit` |
 | Measurement history | `acoustic_history_list`, `acoustic_history_get`, `acoustic_history_compare`, `acoustic_history_drift` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
@@ -966,6 +966,46 @@ the live sound. They measure nothing themselves. `system_capabilities` lists the
 
 The Garage Audio MCP server and the on-platform agent do not have these tools. The agent harness has the same calculations as
 [operations](../amp-matching.md#operations).
+
+#### Speaker enclosures and port tuning
+
+These tools calculate speaker cabinets from the data sheet of the driver: size, tuning, port, and what the cone and the air in
+the port do at a given power. They design one cabinet, compare several, or check a finished plan. All three are read-only and
+work the same in both modes. They use only their arguments: they store nothing, play nothing, contact no other system and never
+change the live sound. They measure nothing themselves. `system_capabilities` lists them in the domain `acoustics`.
+
+| Tools | Needs | Key arguments | Returns |
+|---|---|---|---|
+| `enclosure_design` | A preset or the data sheet of the driver | `preset: "ported_sub_15in"`, or `driver: {"fs_hz": 28, "qts": 0.45, "vas_liters": 60, "sd_cm2": 480, "xmax_mm": 14, "pe_watts": 300, "re_ohm": 3.4, "sensitivity_db_1w1m": 86}` (optional in it: `name`, `qes`, `qms`, `le_mh`), or both; optional `alignment: "ported"` or `"sealed"`, `vb_liters: 150`, `target_qtc: 0.707` (sealed, instead of the volume), `fb_hz: 24`, `port: {"port_diameter_mm": 125}` or `{"port_width_mm": 300, "port_height_mm": 40}` (optional in it: `port_count`, `flared`, `port_length_mm`), `input_power_watts: 100` (default a quarter of `pe_watts`), `subsonic_hpf_hz: 19` (default 0.8 times the tuning), `subsonic_hpf_type: "butterworth_24"` (default) or `"linkwitz_riley_24"` | `safe`, and `design`: `verdict` (`pass`, `warn` or `fail`), `inputs`, `defaults_used`, `f3_hz`, `fc_hz` and `qtc` (sealed), `port` with `length_mm` and `peak_velocity_mps`, `subsonic_filter`, `excursion`, `power`, `max_spl_db`, `cabinet` with the inside dimensions, `frequency_response`, `checks`, `violations`, `warnings` and `recommendations` |
+| `enclosure_compare` | 2 to 6 designs | `candidates: [{"name": "small", "preset": "sealed_sub_12in"}, {"name": "deep", "preset": "ported_sub_15in"}]`, each with the arguments of `enclosure_design`; optional `goal`: `"deepest_bass"`, `"compact"`, `"max_spl"` or `"balanced"` (default) | `safe`, and `comparison`: `best` (null if no candidate is safe), `ranking`, and `candidates` with `rank`, `f3_hz`, `vb_liters`, `max_spl_db`, `port_velocity_mps`, `subsonic_hpf_hz` and `verdict` |
+| `enclosure_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: `verdict`, `violations`, `warnings`, `recommendations`, `recalculated`, and `checks`: a list with `name`, `status` and `message` |
+
+* **Presets.** `mini_workshop_5in`, `compact_bookshelf_6in`, garage_two_way_8in, `pa_midbass_10in`, `sealed_sub_12in` and
+  `ported_sub_15in` are generic drivers for a first idea. Use the values of the real driver before cutting wood.
+* **Only a plan.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. Somebody has to
+  build the cabinet and set the filter.
+* **A ported cabinet needs a subsonic filter.** Below its tuning nothing holds the cone. The recommended filter is a 24 dB per
+  octave high-pass at 0.8 times the tuning; 0.75 to 0.85 is good. Below 0.65 times the tuning the verdict is `fail`. Compare
+  `max_power_watts` with `max_power_without_hpf_watts` in `frequency_response` to see why.
+* **Limits.** The verdict is `fail` if the input power is above `pe_watts`, the cone goes beyond `xmax_mm` above f3 (sealed) or
+  above the tuning (ported), the air in the port is faster than 25 m/s, or the port is longer than the cabinet is deep or shorter
+  than 20 mm. Above 17 m/s it is a warning. `safe` is true for `warn`, so read the `warnings` too.
+* **A small-signal model.** The port air velocity follows from the volume velocity in the port at a constant voltage, without
+  compression. The room, heat in the voice coil and filling are left out. Measure the impedance to confirm the tuning.
+* **The cabinet is a proposal.** The inside dimensions are not cubic, and leave room for the driver and the port. The port is
+  checked against this depth, not against that of a cabinet you already have.
+* **An unsafe design is a result.** `ok` is true and `safe` is false. For `enclosure_compare`, `safe` is false only if no
+  candidate is safe; an unsafe one is always ranked last.
+* **The audit is a result.** It never refuses the contents of a plan: an unsafe, changed, incomplete or unreadable one has `ok`
+  true and `safe` false, and `violations` in `audit` say why. Everything is worked out again from the inputs, and a stated result
+  that differs is a violation. Pass the result of `enclosure_design`, the `design` or its `inputs`, or a plan of your own. It
+  must state a preset or driver, `alignment`, `vb_liters` and `input_power_watts`, and for a ported cabinet also `fb_hz`, `port`
+  and `subsonic_hpf_hz`.
+* **Refusals.** For the other two tools, a value out of range or of the wrong type, true or false instead of a number, a missing
+  driver value, and values that contradict each other are refused with `invalid_argument`. For an unknown field inside `driver`,
+  `port` or a candidate, `reason` is `unknown_field`; for a Qtc that the driver cannot reach, it is `infeasible`.
+
+The Garage Audio MCP server and the on-platform agent do not have these tools.
 
 #### Acoustic measurement history, comparison and drift
 
