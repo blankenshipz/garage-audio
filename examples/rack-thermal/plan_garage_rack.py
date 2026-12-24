@@ -290,7 +290,8 @@ def build_report(name, options):
     if (closed['status'] == 'FAIL' and closed['audit_genuine'] is True
             and air_inputs['intake_exhaust_layout'] != 'sealed'):
         closed['counts_as'] = 'WARN'
-        notes.append(AIRFLOW_NOTE)
+        if sections['ventilation']['status'] != 'FAIL':
+            notes.append(AIRFLOW_NOTE)
     status = worst(part['counts_as'] for part in sections.values())
     return {'schema_version': SCHEMA_VERSION, 'preset': name, 'description': preset['description'], 'applied': False,
             'live_sound_changed': False, 'status': status, 'exit_code': 1 if status == 'FAIL' else 0,
