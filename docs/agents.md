@@ -35,11 +35,40 @@ Call these directly, like any other tool. Exact schemas come from the tool list 
 | Which systems suit a bundle? | Operations `fleet.*` | Dry run; contacts no system. [Fleet](fleet-profiles.md) |
 
 **Operations** go through `garage_operation`. The on-platform agent has the tools of the first three rows,
-but not `garage_operation`. The [ops MCP server](ops-mcp.md) has tools for all rows except schedules and
-acoustic history, and adds [guided tuning](guided-room-tuning.md), [bundles](profile-bundles.md), the
-[crossover advisor](crossover-advisor.md) and [room acoustics](room-acoustics.md). It keeps
+but not `garage_operation`. The [ops MCP server](ops-mcp.md) has tools for all rows except schedules,
+and adds [guided tuning](guided-room-tuning.md), [bundles](profile-bundles.md) and most planners below. It keeps
 [its own records](guides/mcp.md#tools-by-mode) for most of them.
-[Room decay](room-decay.md) is only in the command line, `garage-audio decay`.
+
+### Planners
+
+They calculate from the numbers you give. They play nothing and apply nothing, and a passed audit is not an
+acoustic result.
+
+| For | Ops MCP tools | Dashboard operations | Command |
+|---|---|---|---|
+| [Crossover, trims and sub delay](crossover-advisor.md) for the drivers you describe | `crossover_plan_generate`, `crossover_plan_audit` | `crossover.topologies`, `crossover.design`, `crossover.audit` | None |
+| [Room modes and boundary nulls](room-acoustics.md) | `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify` | `room.modes`, `room.sbir`, `room.classify` | `garage-audio room-modes` |
+| [How long the room rings](room-decay.md), and what to treat | `room_decay_analyze`, `room_decay_treatment`, `room_decay_compare` | None | `garage-audio decay` |
+| [Even bass from 2 to 4 subs](multisub-optimizer.md) at 1 to 6 seats | `multisub_optimize`, `multisub_simulate`, `multisub_audit` | None | `garage-audio multisub` |
+| [Quiet listening and amplifier headroom](loudness-planner.md) | None | None | `garage-audio loudness` |
+| [Delays between zones](zone-sync.md) | None | None | `garage-audio sync` |
+
+**Audit a crossover plan before you use it**, also one you wrote yourself. `crossover_plan_audit` and
+`crossover.audit` report a violation for:
+
+- a tweeter high-pass below 800 Hz, or below twice `fs_hz` if the plan has it. Without `fs_hz` the audit checks only
+  800 Hz and warns; the advisor then uses the higher of 800 Hz and the tweeter's `f_low_hz`. Ask the user for `fs_hz`;
+- a filter type that it cannot show to be cut-only. Allowed are `Gain`, `Delay`, `Biquad` high-pass, low-pass and
+  `Peaking`, and `BiquadCombo` Linkwitz-Riley and Butterworth. A gain above 0 dB is always a violation;
+- a `Biquad` `Highpass` or `Lowpass` with a Q above 1.5, which boosts at the corner;
+- a sub declared as `ported` without a subsonic high-pass of order 2 or higher, at 0.95 x 0.7 x the port tuning or above.
+
+Never change a plan only to make the audit pass: fix the cause, or tell the user. The device worker does not run
+this audit and does not know the drivers. It enforces its own fixed limits and the owner's policy. That policy also holds
+the worker's subsonic high-pass, `protection.sub_highpass_hz` (20 Hz by default), which is not matched to the port
+of a sub.
+
+### Changes and undo
 
 **What changed, and undo.** Each turn of the on-platform agent reports its changes in `changes_made`; Chat
 shows them with an undo for the last DSP change ([fields](agent-sdk.md#what-a-turn-changed)). Other clients

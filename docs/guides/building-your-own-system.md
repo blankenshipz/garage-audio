@@ -4,7 +4,7 @@ This page was moved out of the top-level README. It is **planning advice, not an
 procedure**. The values of your host and your DAC are configuration, but nobody has installed the
 full audio stack on a second host yet; see
 [Quickstart, path 3](quickstart.md#path-3-the-full-audio-stack-is-a-porting-job) for what is still in
-the way.
+the way. Docker is the only supported stack; the native units in the repository are legacy.
 
 Start with a working stereo, then add DSP experiments and measurement. You do not
 need a subwoofer, microphone or agent just to listen.
@@ -16,7 +16,8 @@ need a subwoofer, microphone or agent just to listen.
 | Host | Linux amd64 with systemd and root access, Docker Engine, a Docker Compose new enough for the `!reset` and `!override` tags used in `compose.audio.yaml` and `compose.audio-network.yaml`, persistent storage, a trusted LAN and SSH access. |
 | Audio interface | See [hardware compatibility](../hardware-compatibility.md) before you buy. One USB DAC with 2 to 32 output channels, described in the root-owned device policy. Six [built-in profiles](../hardware-profiles.md) supply defaults, and `scripts/bootstrap-container-audio.py --inspect` shows what yours offers. Only the Behringer UMC1820 has been used on real hardware. The system opens exactly the DAC in the policy; it is not plug-and-play. |
 | Speakers and amplification | A compatible amplifier and passive speakers, or suitable powered speakers, with correctly matched line-level connections and accessible physical volume/mute controls. |
-| Optional subwoofer | A powered sub with a compatible line/LFE input on a free interface output (UMC1820: output 5). Listing that output third in the root-owned device policy switches the layout to 2.1 with an 80 Hz LR4 crossover; [two subs (2.2) or bi-amping](../audio-configuration.md#role-based-topologies) need four outputs. The crossover, sub trim and delay can be changed later. Plan the crossover and set the sub's own controls (gain at minimum, low-pass open, phase 0) before enabling 2.1. |
+| Optional subwoofer | A powered sub with a compatible line/LFE input on a free interface output (UMC1820: output 5). Listing that output third in the root-owned device policy switches the layout to 2.1 with an 80 Hz LR4 crossover; [two subs (2.2) or bi-amping](../audio-configuration.md#role-based-topologies) need four outputs. For two or more subs, [`garage-audio multisub`](../multisub-optimizer.md) plans delay, polarity and trim. The crossover, sub trim and delay can be changed later. For a ported sub, look up the port tuning: below it the cone is not protected without a subsonic high-pass. Plan the crossover and set the sub's own controls (gain at minimum, low-pass open, phase 0) before enabling 2.1. |
+| Optional extra rooms | One player per room that Music Assistant can group with the garage. This project drives only the garage DAC. See [more than one room](#more-than-one-room). |
 | Optional measurement kit | A calibrated microphone, its matching calibration file and repeatable placement. A USB calibrated microphone (UMIK-style, with its 0° and 90° calibration files) or an analogue mic on an interface input both work. REW text import supports measurements made externally; automated capture has additional hardware and approval prerequisites. |
 
 The browser/MCP workspace, room records and REW analysis are not tied to the author's
@@ -30,9 +31,10 @@ For parts, wiring and an example configuration per speaker layout, use the [reci
 1. **Map the physical system.** Identify the interface, left/right outputs, amplifier
    inputs and safe gain settings. Leave any uncommissioned sub output disabled.
 2. **Install the software and private state.** This needs operator setup and, today,
-   porting work; it is not `docker compose up`. Read [Docker installation](../docker-install.md),
-   [container audio topology](../container-audio.md) and [device isolation](../dac-isolation.md)
-   as records of how the reference host was built.
+   porting work; it is not `docker compose up`. Start with [porting](../operations/porting.md) and the
+   unverified [install procedure](../operations/install.md). Read
+   [Docker installation](../docker-install.md), [container audio topology](../container-audio.md) and
+   [device isolation](../dac-isolation.md) as records of how the reference host was built.
 3. **Choose and authorize a music source.** Configure it in Music Assistant using
    the provider's own account/consent process. Source selection and speaker-output
    readiness are separate; a populated music library does not prove audio can play.
@@ -78,6 +80,20 @@ Spotify has two distinct roles in Music Assistant:
 
 The Garage Audio setup workflow focuses on the latter. Other provider onboarding
 belongs in Music Assistant; the dashboard is not a universal provider wizard.
+
+## More than one room
+
+The full stack runs one set of speakers, the garage. Three separate things are involved in playing in other rooms:
+
+| Part | What it does |
+|---|---|
+| Spotify Connect | Brings music from the phone to the garage player. It does not connect the rooms |
+| Music Assistant | Groups other players with the garage player, also through [an agent](agent-workflows.md#play-in-two-rooms) |
+| `garage-audio sync` | Plans how long each of 2 to 16 zones should wait for the slowest one. Read-only: it applies nothing |
+
+The planner estimates from the settings of your zones, or uses arrival times that you measured. You set the delays
+yourself. A fixed delay does not correct drifting clocks, and through an open door two rooms can still be heard apart. See
+[zone sync](../zone-sync.md). Multi-room playback has not been verified on real hardware in this project.
 
 ## The everyday experience (reference installation)
 

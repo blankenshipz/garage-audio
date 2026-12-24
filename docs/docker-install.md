@@ -1,5 +1,14 @@
 # Docker-first packaging and installation gates
 
+> **New here? This is an engineering log for the reference host, not an install guide.** Docker is the only supported
+> stack, but nobody has installed the full stack on a second host and no images are published.
+>
+> | You want to | Read |
+> |---|---|
+> | Try the software without audio hardware | [Quickstart](guides/quickstart.md) |
+> | Plan a system of your own | [Planning your own system](guides/building-your-own-system.md) |
+> | Bring the full stack to your host: a porting job | [Porting](operations/porting.md), then the unverified [install procedure](operations/install.md) |
+
 This is the selected hidden-Music-Assistant migration contract, not a claim that
 the candidate is deployed. See [roadmap M0–M6 and R1–R10](architecture-roadmap.md).
 Intent revision3 explicitly authorizes deploying the new Docker/chat version after

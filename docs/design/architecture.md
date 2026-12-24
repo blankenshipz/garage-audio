@@ -36,7 +36,8 @@ The repository contains two deployment designs. They are not interchangeable.
 **Docker is the supported stack.** Generation B is the only supported deployment: the
 supervisor, the bounded recovery, the ops MCP server, the agent skill
 (`skills/garage-audio/SKILL.md`) and the [install procedure](../operations/install.md)
-all describe it. Generation A is **legacy**: its files stay in the tree for reference, are
+all describe it. It runs on one machine, the author's: installing the full stack on a second host is still
+[a porting job](../operations/porting.md). Generation A is **legacy**: its files stay in the tree for reference, are
 not on the adopter path, and get no support. Besides the files in the table, the native
 helpers those units and `scripts/provision.py` invoke belong to it, for example
 `scripts/run-dsp`, `scripts/dsp-daemon`, `scripts/human-playback`,
@@ -404,6 +405,10 @@ plain-JavaScript UI in `web/` and a typed JSON API (`API_CONTRACT.md`,
   drift](../dashboard.md#acoustic-history-and-drift) and [target curves and the audit
   report](../dashboard.md#target-curves-cut-only-auto-peq-and-share-safe-audit-report). They use
   the operations in [section 8](#feature-layers).
+* **Planner panels.** Measure also has the [room and crossover
+  workbench](../dashboard.md#room-modes-sbir-placement-and-bi-amp-crossover-workbench) and [room decay and subwoofer
+  alignment](../dashboard.md#rt60-room-decay-treatment-and-multi-subwoofer-alignment). The second has no operations on
+  the dashboard server yet, so the browser does the calculation.
 
 ## 8. MCP servers
 
@@ -451,10 +456,13 @@ and the on-platform agent does not have.
 | [Source routing rules](../source-routing.md) | No. Nothing applies the rules yet | `routing.*` operations, ops MCP, `garage-audio routing` |
 | [Guided room tuning](../guided-room-tuning.md) | No, unless a program supplies a live adapter; none is included | Ops MCP, `garage-audio tune` |
 | [Target curves and cut-only auto-PEQ](../target-curves.md) | No, returns a plan | `target.*` operations, ops MCP, `garage-audio target` |
-| [Crossover advisor](../crossover-advisor.md) | No, returns a plan | Ops MCP, Python |
-| [Room modes, SBIR and placement](../room-acoustics.md) | No | Ops MCP, `garage-audio room-modes` |
-| [Room decay and treatment](../room-decay.md) | No | `garage-audio decay` |
-| [Acoustic history and drift](../acoustic-history.md) | No | `acoustic.*` operations |
+| [Crossover advisor and audit](../crossover-advisor.md) | No, returns a plan or a list of violations | `crossover.*` operations, ops MCP, Python |
+| [Room modes, SBIR and placement](../room-acoustics.md) | No | `room.modes`, `room.sbir` and `room.classify` operations, ops MCP, `garage-audio room-modes` |
+| [Room decay and treatment](../room-decay.md) | No | Ops MCP, `garage-audio decay` |
+| [Multi-subwoofer optimizer](../multisub-optimizer.md) | No, returns a plan | Ops MCP, `garage-audio multisub` |
+| [Loudness and headroom planner](../loudness-planner.md) | No, returns a plan | `garage-audio loudness` |
+| [Zone sync planner](../zone-sync.md) | No, returns a plan | `garage-audio sync` |
+| [Acoustic history and drift](../acoustic-history.md) | No | `acoustic.*` operations, ops MCP |
 | [Profile bundles](../profile-bundles.md) | No, changes stored records | Ops MCP, `garage-audio bundle` |
 | [Fleet planner](../fleet-profiles.md) | No, and contacts no target | `fleet.*` operations, ops MCP |
 | [Audit report](../audit-report.md) | No | `audit.*` operations, ops MCP, Python |
@@ -463,11 +471,20 @@ The ops MCP server keeps its own records in its `state_dir`, apart from those of
 exceptions, in worker mode, are scenes and snapshots, which are the dashboard's. All of this is
 tested with fakes and synthetic data only.
 
+**A safe plan is not a check by the device worker.** The planners audit their own plans. The worker does
+not run those audits: it enforces its own limits, and it does not know your drivers or the port tuning
+of a sub ([what the crossover audit checks](../crossover-advisor.md#checking-a-plan)).
+
+**More than one room.** The stack in this document feeds one garage player. Other rooms are other Music
+Assistant players, which `playback_group_set` joins to it. The [zone sync planner](../zone-sync.md) is
+separate from that: it calculates how long each zone should wait for the slowest one, and it neither
+groups players nor sets a delay.
+
 ## 9. Measurement, room correction and microphone calibration
 
 There are two independent implementations. Neither has been verified acoustically. The offline
-planners (guided tuning, target curves, room modes, decay, acoustic history) are separate from both:
-see [feature layers](#feature-layers).
+planners (guided tuning, target curves, crossover, room modes, decay, multiple subs, loudness, zone sync)
+and the acoustic history are separate from both: see [feature layers](#feature-layers).
 
 **In the dashboard application** (reachable through the HTTP API and the dashboard MCP):
 

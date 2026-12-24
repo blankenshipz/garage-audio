@@ -8,6 +8,9 @@ change can be undone. The speaker-safety limits stay (limiter, cut-only EQ,
 library (`garage_audio/agent_runtime.py`, `garage_audio/agent_harness.py`,
 `garage_audio/agent_guard.py`).
 
+It does not have the [planners](agents.md#planners) for crossovers, room decay, several subs, loudness or zone sync. Those
+are for an external agent or the `garage-audio` command.
+
 Tested with scripted models and loopback servers only, not with a real model or real speakers
 ([tests](#tests)).
 
