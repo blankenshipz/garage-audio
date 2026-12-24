@@ -1,6 +1,6 @@
 # Real-world use-case cookbook
 
-Six recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
+Eight recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
 risk. Each one has a goal, a situation, commands you can copy, what the agent does, what stays with you, and safety notes.
 
 These are intended uses, not reports of results. Most of this has been tested with fakes and synthetic data only
@@ -18,6 +18,8 @@ A file such as `plan.json` below exists only because the shell saves the output 
 | [4. Play two rooms in step](#4-play-two-rooms-in-step) | No echo between the garage and the kitchen |
 | [5. Check the microphone and the sweeps before any EQ](#5-check-the-microphone-and-the-sweeps-before-any-eq) | No correction built on a bad measurement |
 | [6. Move settings between rooms or shops](#6-move-settings-between-rooms-or-shops) | One tuning, several systems, and a way back |
+| [7. Protect vintage or DIY speakers](#7-protect-vintage-or-diy-speakers) | No burnt voice coil, no torn cone |
+| [8. Check a budget USB microphone before auto-PEQ](#8-check-a-budget-usb-microphone-before-auto-peq) | Know whether a cheap microphone and your sweeps can be trusted |
 
 [Rules that hold in every recipe](#rules-that-hold-in-every-recipe) are at the end.
 
@@ -608,6 +610,262 @@ publish it.**
 | **Safety** | A bundle with a boost, a weakened limiter or a tweeter high-pass below 800 Hz is refused as a whole. Do not edit a refused file to get it accepted |
 
 More: [profile bundles](../profile-bundles.md), [fleet profiles](../fleet-profiles.md), [audit report](../audit-report.md).
+
+## 7. Protect vintage or DIY speakers
+
+**Goal:** a limiter ceiling and high-pass filters that keep an amplifier from burning a voice coil or tearing a cone.
+
+**Situation:** a pair of old 30 W speakers on a 100 W amplifier, and a home-built ported box with a 10-inch woofer. Nobody makes
+spare parts for the old ones.
+
+You need the continuous power rating and the impedance of each driver, and the **voltage gain of the amplifier**. The gain
+matters most: 6 dB more than stated gives the driver four times the power. If the rating of an old speaker is not known, enter a
+low guess. A worn driver may take less than its label says.
+
+### Work out the ceiling for the old pair
+
+```sh
+garage-audio limiter design --driver-type fullrange --rms-power 30 --impedance 8 --sensitivity 90 \
+  --amp-power 100 --amp-gain-db 29 --safety-margin-db 3.1
+garage-audio limiter design --driver-type fullrange --rms-power 30 --impedance 8 --sensitivity 90 \
+  --amp-power 100 --amp-gain-db 29 --safety-margin-db 3.1 --dac-vrms 1
+```
+
+```text
+  Limiter ceiling  -14.32 dBFS, set by the thermal limit with a margin of 3.1 dB
+Warning: The amplifier can deliver 100 W, 3.3 times the rating of the driver: only the limiter prevents damage.
+Warning: The ceiling of -14.32 dBFS is far down, and below the -12 dBFS that the audio worker accepts: too much gain follows the limiter.
+```
+
+```text
+  Limiter ceiling  -8.30 dBFS, set by the thermal limit with a margin of 3.1 dB
+```
+
+The first plan passes its audit, but its ceiling is too low to be practical. The second one has an analog pad of 6 dB between DAC
+and amplifier: a DAC with 2 Vrms then delivers 1 Vrms, hence `--dac-vrms 1`. The pad also lowers the hiss.
+
+**Why 3.1 dB of margin?** The CamillaDSP limiter clamps. Music driven far above the ceiling heats more than a sine. With the
+default margin of 2 dB, the driver can then get up to about 26 % more than its rating; with 3.1 dB it stays within it. The
+warning that this is outside the usual 1.5 to 3 dB can be ignored here.
+
+### See what a level does to the driver
+
+```sh
+garage-audio limiter design --driver-type fullrange --rms-power 30 --impedance 8 --sensitivity 90 \
+  --amp-power 100 --amp-gain-db 29 --safety-margin-db 3.1 --dac-vrms 1 --json > old-pair.json
+garage-audio limiter simulate --plan-json old-pair.json --target-spl-db 85 --distance-m 3 --frequency-hz 100
+garage-audio limiter simulate --plan-json old-pair.json --digital-drive-dbfs 0 --frequency-hz 100
+garage-audio limiter audit --plan-json old-pair.json
+```
+
+At 85 dB SPL in 3 m, the limiter has nothing to do. At full scale it holds the driver within its rating, with audible
+distortion:
+
+```text
+  Limiter          ceiling -8.30 dBFS, takes off 0.00 dB, margin 7.13 dB
+  Heat             2.85 W, 9.5 % of 30 W, headroom 10.23 dB
+```
+
+```text
+  Limiter          ceiling -8.30 dBFS, takes off 8.30 dB, margin -8.30 dB
+  Heat             24.50 W, 81.7 % of 30 W, headroom 0.88 dB
+```
+
+`simulate` exits with 0 even if it finds an overload, because it calculates and does not judge. Read the warnings. If the limiter
+works at your normal level, turn down.
+
+### Protect the cone of the ported box
+
+Heat is only half of it. Below the tuning of its port, the cone moves too far even at little power. The preset is a 10-inch PA
+woofer in a box tuned to 55 Hz; use the values of your own box:
+
+```sh
+garage-audio limiter design --driver-preset garage_pa_10 --amp-power 400 --amp-gain-db 32 --safety-margin-db 3.1
+garage-audio limiter simulate --driver-preset garage_pa_10 --amp-power 400 --amp-gain-db 32 --safety-margin-db 3.1 \
+  --digital-drive-dbfs -12 --frequency-hz 30 --frequency-hz 100
+garage-audio limiter simulate --driver-preset garage_pa_10 --amp-power 400 --amp-gain-db 32 --safety-margin-db 3.1 \
+  --subsonic-hpf-hz 45 --digital-drive-dbfs -12 --frequency-hz 30 --frequency-hz 100
+```
+
+The plan adds a high-pass at 41.3 Hz, the lowest that is allowed for this port. A corner of 45 Hz protects better:
+
+```text
+       30 Hz       3.60 W, excursion risk moderate: below the port tuning of 55 Hz, and the high-pass takes off only 11.4 dB
+```
+
+```text
+       30 Hz       1.88 W, excursion risk low: below the port tuning of 55 Hz, but the high-pass takes off 14.3 dB
+```
+
+For a tweeter with its own amplifier channel, give `--driver-type tweeter` and `--tweeter-hpf-hz`. Less than 800 Hz is refused,
+and most tweeters need more: the data sheet says how much.
+
+### Check a plan that somebody edited
+
+This block raises the ceiling and lowers the high-pass, as somebody might who wants more bass. It **exits with 1 on purpose:**
+
+```sh
+garage-audio limiter design --driver-preset garage_pa_10 --amp-power 400 --amp-gain-db 32 --json > plan.json
+garage-audio limiter audit --plan-json plan.json
+python3 -B - <<'EOF'
+import json
+with open('plan.json') as file:
+    plan = json.load(file)
+plan['plan']['limiter']['clip_limit'] = -3
+plan['plan']['filters'][0]['freq_hz'] = 25
+with open('edited.json', 'w') as file:
+    json.dump(plan, file)
+EOF
+garage-audio limiter audit --plan-json edited.json
+```
+
+```text
+Safety audit: FAILED
+  - limiter.clip_limit: -3 dBFS lets more through than the driver takes, which is -5.98 dBFS
+  - filters: a ported enclosure needs a high-pass of at least 41.25 Hz
+```
+
+The audit works out the limits again and does not trust the levels in the plan.
+
+### Who does what
+
+| | |
+|---|---|
+| **The agent** | Runs `garage-audio limiter` from a shell, with `--json`, or the ops MCP tools `limiter_design`, `limiter_simulate` and `limiter_audit`. It should ask for the amplifier gain instead of accepting `"amp_gain_source": "assumed"`, read the warnings, and audit every edited plan |
+| **You** | Read the data sheets, find out the gain and the port tuning, fit the pad, and **set the limiter and the filters yourself**. Start with the volume down, and listen for distress |
+| **Safety** | The limiter is always on, with a ceiling of at most 0 dBFS, and no gain is above 0 dB. A ported box needs its subsonic high-pass, a tweeter one of at least 800 Hz |
+
+- **A plan is a calculation from data sheets, not a guarantee.** It has been tested with synthetic data only. Excursion is not
+  calculated: a sealed box is reported as `low`, although its cone can reach its limits too.
+- **A passive speaker is planned as a whole.** The plan does not know its tweeter, which takes far less power than the woofer.
+- **On the Docker stack, one limiter level holds for all outputs.** It is `protection.limiter_db` in the root-owned
+  [tuning policy](../operations/install.md#10b-tuning-policy), from -12 to -0.1 dBFS. Use the lowest ceiling of all your drivers.
+- **If the limiter comes last on the channel, keep it there.** A filter after it could raise the peaks again.
+
+More: [limiter advisor](../limiter-advisor.md), [gain staging](../gain-staging.md),
+[limiter and excursion problems](troubleshooting.md#limiter-trips-excursion-warnings-or-no-headroom).
+
+## 8. Check a budget USB microphone before auto-PEQ
+
+**Goal:** know whether a cheap microphone, its calibration file and your sweeps are good enough for an automatic EQ plan.
+
+**Situation:** a USB measurement microphone, a calibration file from its maker, and a garage with a compressor and a thin door.
+[Recipe 5](#5-check-the-microphone-and-the-sweeps-before-any-eq) is the short form for a microphone you trust. Here you do not
+trust it yet.
+
+### Is the calibration file usable?
+
+The file is synthetic, and typical of what can go wrong: few points, a range that is too small, and the wrong orientation for a
+microphone that points at the ceiling. The block **exits with 1 on purpose:**
+
+```sh
+cat > cheap-mic.txt <<'EOF'
+"Sens Factor =-12.5dB, 0deg"
+31.5	-0.42
+63	0.00
+125	0.10
+250	0.00
+500	0.00
+1000	0.00
+2000	0.10
+4000	0.40
+8000	1.20
+16000	2.00
+EOF
+garage-audio mic-check calibration --file cheap-mic.txt --expected-orientation 90deg
+```
+
+```text
+  [fail] Orientation is 0deg, expected 90deg
+  [pass] Every row is numeric
+  [warn] 10 calibration points
+  [fail] Lowest frequency is 31.5 Hz
+  [fail] Highest frequency is 16000 Hz
+```
+
+Get the complete file for the serial number of your microphone, or turn the microphone to match the file: 0° points at the
+speaker, 90° at the ceiling. **Do not add the missing rows by hand.** The check would pass, and the microphone would be no better.
+It cannot tell whether a file belongs to your microphone.
+
+### Is one sweep clean enough?
+
+A USB microphone has its own clock, and a cheap one adds noise. So give the levels per band and the drift too. The first sweep
+was made with the compressor running, the second without it, with the microphone closer and a loopback reference. The first
+command fails, the second passes:
+
+```sh
+garage-audio mic-check sweep --playback-level-dbfs -18 --peak-input-dbfs -30 --noise-floor-dbfs -42 \
+  --bands-json '{"bass": {"signal_db": 62, "noise_db": 50}, "mid": {"signal_db": 60, "noise_db": 34}}' \
+  --loopback-drift-ms 2.4
+garage-audio mic-check sweep --playback-level-dbfs -18 --peak-input-dbfs -14 --noise-floor-dbfs -50 \
+  --bands-json '{"bass": {"signal_db": 74, "noise_db": 44}, "mid": {"signal_db": 72, "noise_db": 34}}' \
+  --loopback-drift-ms 0.2
+```
+
+```text
+  [fail] Signal-to-noise ratio is 12 dB (broadband)
+  [fail] Signal-to-noise ratio is 12 dB (bass)
+  [pass] Signal-to-noise ratio is 26 dB (mid)
+  [fail] Loopback drift is 2.4 ms
+```
+
+The playback level is the same in both. **Never raise it above -12 dBFS** to beat the noise: such a sweep always fails, and it can
+harm a tweeter. Below 15 dB of signal-to-noise ratio a sweep fails, below 25 dB it gets a warning. What you did not enter is
+`skipped`, which is not a pass.
+
+### Do the sweeps agree, and only then plan
+
+Make at least three sweeps without touching anything. This block saves the report, and plans only if the session is ready:
+
+```sh
+cat > session.json <<'EOF'
+[
+  {"label": "take-1", "playback_level_dbfs": -18, "peak_input_dbfs": -14.0, "noise_floor_dbfs": -50,
+   "bands": {"bass": {"signal_db": 74.0, "noise_db": 44}, "mid": {"signal_db": 72.0, "noise_db": 34}}},
+  {"label": "take-2", "playback_level_dbfs": -18, "peak_input_dbfs": -14.2, "noise_floor_dbfs": -50,
+   "bands": {"bass": {"signal_db": 74.4, "noise_db": 44}, "mid": {"signal_db": 72.1, "noise_db": 34}}},
+  {"label": "take-3", "playback_level_dbfs": -18, "peak_input_dbfs": -13.9, "noise_floor_dbfs": -50,
+   "bands": {"bass": {"signal_db": 73.8, "noise_db": 44}, "mid": {"signal_db": 71.9, "noise_db": 34}}}
+]
+EOF
+cat > measurement.json <<'EOF'
+{
+  "freqs_hz": [20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000],
+  "db": [71, 75, 79, 84, 87, 82, 76, 72, 74, 79, 77, 73, 74, 75, 74, 75, 74, 74, 75, 74, 73]
+}
+EOF
+garage-audio mic-check session --session-json session.json
+garage-audio mic-check session --session-json session.json --json > report.json &&
+  garage-audio target synthesize --measurement measurement.json --target harman-garage --max-bands 6 --max-freq 300
+```
+
+```text
+  Ready for PEQ: yes, 3 sweeps, calibration not given
+  bass: standard deviation 0.305505 dB over 3 sweeps [pass]
+```
+
+`calibration not given` is the catch. **A missing calibration file does not prevent `Ready for PEQ: yes`.** With a complete file,
+add `--calibration-file` and `--expected-orientation`; a failed calibration then fails the session. Without one, treat the treble
+as unknown: `--max-freq 300` keeps the plan to the bass.
+
+To test the setup and not only the sweep, put the microphone away, set it up again at the same spot, and sweep again. In one
+session, those sweeps show how much your own placement changes the result: more than 1.5 dB from the median gives a warning, more
+than 3 dB fails.
+
+### Who does what
+
+| | |
+|---|---|
+| **The agent** | Ops MCP: `mic_calibration_audit`, `sweep_quality_audit` and `measurement_session_audit`. Garage Audio MCP: `mic_check.calibration`, `mic_check.sweep` and `mic_check.session`. They take text and values, and open no file. It reads `ready_for_peq`, `warnings` and `calibration_verdict`, and plans with `target.synthesize` or `target_peq_synthesize` only after that |
+| **You** | Compare the serial number with the file, place the microphone, switch off the compressor, and enter the true levels |
+| **Safety** | Sweeps at or below -12 dBFS, always. The plan only cuts. It is a proposal and is not applied |
+
+- **Good repeatability is not accuracy.** A wrong microphone, or a right one in the wrong place, repeats well.
+- **The checks judge the numbers you enter.** They do not look at a recording. They have been tested with synthetic data only.
+- **Measure again after a correction**, and undo it if the result is not better.
+
+More: [measurement QA](../measurement-qa.md), [target curves](../target-curves.md),
+[rejected sweeps](troubleshooting.md#measurement-sweep-rejected).
 
 ## Rules that hold in every recipe
 

@@ -28,15 +28,15 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from .. import (acoustic_history, audit_report, crossover_advisor, fleet_profiles, gain_staging, loudness_planner,
-               measurement_qa, multisub_optimizer, placement_advisor, room_acoustics, room_decay, source_routing,
-               target_curves, zone_sync)
+from .. import (acoustic_history, audit_report, crossover_advisor, fleet_profiles, gain_staging, limiter_advisor,
+               loudness_planner, measurement_qa, multisub_optimizer, placement_advisor, room_acoustics, room_decay,
+               source_routing, target_curves, zone_sync)
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
 from . import (acoustics_ops, approval, automation_ops, bundles, diagnostics, discovery, dsp, guided_tuning, health,
-               history_ops, loudness_ops, measure, measure_cal, measure_session, measurement_qa_ops, music,
-               placement_ops, recovery, room, room_model, room_multisub_ops, scenes, sync_gain_ops, worker_dsp)
+               history_ops, limiter_ops, loudness_ops, measure, measure_cal, measure_session, measurement_qa_ops,
+               music, placement_ops, recovery, room, room_model, room_multisub_ops, scenes, sync_gain_ops, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -439,6 +439,39 @@ PLACEMENT_ANGLE = _within(placement_advisor.PREFERRED_ANGLE_DEG, 'degrees',
 PLACEMENT_RT60 = _within(room_acoustics.RT60_S, 's', ' Adds an estimate of direct to reverberant sound to the result.')
 PLACEMENT_AXES = ('x_m from the left wall, y_m from the front wall (behind the speakers) and z_m above the floor, in metres, '
                   'seen from the seat facing the speakers')
+# Speaker protection. The engine checks what is inside a plan and which values fit together.
+LIMITER_DESIGN = {
+    'driver_preset': {'type': 'string', 'enum': list(limiter_advisor.DRIVER_PRESETS),
+                      'description': 'Class of the driver; every other argument wins over it. limiter_design with '
+                                     'list_presets shows the values.'},
+    'driver_type': {'type': 'string', 'enum': list(limiter_advisor.DRIVER_TYPES),
+                    'description': 'Required without driver_preset.'},
+    'enclosure': {'type': 'string', 'enum': list(limiter_advisor.ENCLOSURES),
+                  'description': 'Default: that of the preset, otherwise sealed. A tweeter cannot be ported.'},
+    'rms_power_w': _within(limiter_advisor.POWER_W, 'W', ' Continuous (AES or RMS) rating of the driver, not peak or music '
+                                                         'power. Required without driver_preset.'),
+    'impedance_ohms': _within(limiter_advisor.IMPEDANCE_OHMS, 'ohm', ' Nominal. Required without driver_preset.'),
+    'sensitivity_db': _within(limiter_advisor.SENSITIVITY_DB, 'dB SPL', ' 1 W at 1 m. Only for sound levels.'),
+    'ported_tuning_hz': _within(limiter_advisor.PORT_TUNING_HZ, 'Hz', ' Required for a ported enclosure, refused for the '
+                                                                      'others.'),
+    'amp_power_w': _within(limiter_advisor.POWER_W, 'W', ' Amplifier power into the impedance of this driver.'),
+    'amp_gain_db': _within(limiter_advisor.AMP_GAIN_DB, 'dB', ' Voltage gain of the amplifier. The most important value: '
+                           f'without it, at least {limiter_advisor.ASSUMED_AMP_GAIN_DB:g} dB is assumed, with a warning.'),
+    'amp_max_vrms': _within(limiter_advisor.AMP_VRMS, 'Vrms', ' Largest output of the amplifier. At least one of the three '
+                                                              'amp values is required.'),
+    'dac_preset': {'type': 'string', 'enum': list(gain_staging.DAC_PRESETS),
+                   'description': f'Class of the DAC. Default {gain_staging.DEFAULT_PRESET}.'},
+    'dac_max_vrms': _within(gain_staging.VOLTAGE_VRMS, 'Vrms', ' DAC output at 0 dBFS; wins over dac_preset.'),
+    'crest_factor_db': _within(limiter_advisor.CREST_FACTOR_DB, 'dB', ' How far short peaks may exceed the RMS limit. '
+                                                                      'Default: depends on the driver type.'),
+    'safety_margin_db': _within(limiter_advisor.SAFETY_MARGIN_DB, 'dB', ' Ceiling below the limit of the driver. Default '
+                                f'{limiter_advisor.DEFAULT_MARGIN_DB:g}.'),
+    'tweeter_hpf_hz': _within(gain_staging.TWEETER_HPF_HZ, 'Hz', ' High-pass of a tweeter; required for one without '
+                                                                 'driver_preset.'),
+    'subsonic_hpf_hz': _within(limiter_advisor.SUBSONIC_HPF_HZ, 'Hz', ' High-pass of any other driver. For a ported '
+                               f'enclosure at least {limiter_advisor.SUBSONIC_FACTOR:g} times the port tuning, and added '
+                               'if not given.')}
+LIMITER_DRIVE = _within(limiter_advisor.LEVEL_DBFS, 'dBFS', ' Level of a sine before the limiter.')
 
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
@@ -1212,6 +1245,35 @@ TOOLS = [
                                                         'optimization in it, or an object with room, speakers, listener and '
                                                         'applied: false.'}}, ['plan']),
          placement_ops.audit),
+    Tool('limiter_design', READ, 'Protection limiter and high-pass filters for one speaker driver, from the ratings of the '
+         'driver, the amplifier and the DAC: ceiling in dBFS, timing, thermal, peak and amplifier limits, a CamillaDSP '
+         'preview, warnings and the safety audit. A ported box always gets a subsonic high-pass, a tweeter one of at least '
+         f'{limiter_advisor.TWEETER_FLOOR_HZ:g} Hz, and nothing is ever boosted.' + PLAN_NOTE,
+         obj({**LIMITER_DESIGN,
+              'list_presets': {'type': 'boolean', 'description': 'Return the driver presets with their values. Without other '
+                                                                 'arguments, nothing is designed.'}}),
+         limiter_ops.design),
+    Tool('limiter_simulate', READ, 'What a steady sine of one level does to a driver behind its limiter: gain reduction, '
+         'heat, peaks, amplifier clipping and excursion risk per frequency. Give either plan or the driver arguments, and '
+         'either digital_drive_dbfs or target_spl_db. An overloaded driver is a normal result with safe false.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': 'Result of limiter_design, the plan in it, or a hand-made plan with '
+                                                        'the same fields. Not together with driver arguments.'},
+              **LIMITER_DESIGN, 'digital_drive_dbfs': LIMITER_DRIVE,
+              'target_spl_db': _within(limiter_advisor.TARGET_SPL_DB, 'dB SPL', ' Level wanted at distance_m, instead of '
+                                       'digital_drive_dbfs. Needs distance_m and the sensitivity.'),
+              'distance_m': _within(limiter_advisor.DISTANCE_M, 'm', ' Speaker to the listener. Default 1 with '
+                                                                     'digital_drive_dbfs.'),
+              'test_frequencies_hz': {'type': 'array', 'items': NUM, 'description': (
+                  f'1 to {limiter_advisor.MAX_FREQUENCIES} frequencies to check, each '
+                  f'{_range(limiter_advisor.FREQUENCY_HZ, "Hz")[:-1]}. Default: '
+                  f'{len(limiter_advisor.DEFAULT_FREQUENCIES_HZ)} from 20 to 8000 Hz.')}}),
+         limiter_ops.simulate),
+    Tool('limiter_audit', READ, 'Check any limiter plan, also a hand-made one: limiter on and its ceiling below what the '
+         'driver takes, subsonic and tweeter high-pass filters, no boosts, only finite numbers, and that nothing is marked '
+         'as applied. An unsafe plan is a normal result with safe false and the violations in audit.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': 'Result of limiter_design, the plan in it, or a hand-made plan.'},
+              'digital_drive_dbfs': LIMITER_DRIVE}, ['plan']),
+         limiter_ops.audit),
     # 14 Measurement history ----------------------------------------------------------
     Tool('acoustic_history_list', READ, 'Recorded measurement snapshots, newest first, with their metrics but without the '
          'frequency response. total counts the whole history, matching those that fit the filters.' + HISTORY_NOTE,

@@ -10,6 +10,9 @@ Placeholders: `192.0.2.10` (the audio host's LAN address), `<user>@<audio-host>`
 target), `/srv/garage-audio` (an install root), `<state-root>` (the owner's state
 directory, `/var/lib/garage-audio-network` unless you changed the code).
 
+For problems with a plan rather than with the running stack, such as a rejected sweep, boomy bass or an
+echo between zones, go to [planning and tuning symptoms](#planning-and-tuning-symptoms-offline-tools).
+
 ## Rule zero
 
 The generation's containers are created with `restart: "no"` on purpose
@@ -154,6 +157,12 @@ MCP equivalents, if an MCP server is still reachable:
 | A measurement stopped; reason `measurement_preempted_by_play` | [Tuning refusals](#tuning-approval-trial-and-measurement-refusals) |
 | An ops tool returns `approval_required`, `awaiting_human_approval`, `hardware_apply_disabled`, `measurement_disabled`, `calibration_required` or `not_available_worker_mode` | [Tuning refusals](#tuning-approval-trial-and-measurement-refusals) |
 | Music Assistant web UI unreachable on the carrier's address | [MA web UI](#music-assistant-web-ui-is-not-reachable-from-the-lan) |
+| Planning a system: the DAC is missing or has too few channels | [DAC and channel count](#dac-not-detected-or-wrong-channel-count) |
+| Planning a system: the limiter works all the time, excursion risk, distortion | [Limiter and excursion](#limiter-trips-excursion-warnings-or-no-headroom) |
+| `mic-check` says `FAIL`, or `Ready for PEQ: NO` | [Rejected sweeps](#measurement-sweep-rejected) |
+| Boomy bass, or no bass at one seat, with two or more subs | [Several subs](#boomy-bass-or-deep-nulls-with-several-subs) |
+| Echo between two zones, or zones that move apart | [Echo and drift](#echo-or-drift-between-garage-and-patio) |
+| Loudness contour, quiet hours or the 4-hour stop not as expected | [Loudness and quiet hours](#loudness-quiet-hours-or-the-play-cap-surprise-you) |
 
 ## The PipeWire socket permission race
 
@@ -912,6 +921,432 @@ In this topology that is expected. The carrier's firewall (`Carrier.start` in
 the private management interface that the dashboard uses. The repository
 provides no other route to Music Assistant's own UI in this topology. The dashboard's
 Music Assistant enrollment flow is described in [ma-enrollment.md](../ma-enrollment.md).
+
+## Planning and tuning symptoms (offline tools)
+
+The sections above are about a running stack. This part is about the plan behind it: levels, channels, limiters,
+measurements, bass, zones and quiet listening. It needs a checkout and Python 3.13 or newer, but no audio hardware and no
+running stack.
+
+* **The planners are read-only.** They play nothing, apply nothing and open no audio device. A file such as `plan.json`
+  exists only because the shell saves the output there.
+* **They are tested with synthetic data only.** A plan is a calculation from the numbers you enter. A passed audit means
+  that the plan is within the limits, not that the wiring or the sound is right.
+* **They only cut or delay, never boost.** No fix below raises a gain above 0 dB.
+
+If `garage-audio` is [not installed](cli.md#getting-the-command), run the block in
+[before you start](use-cases.md#before-you-start) once. It defines the command and moves to a practice directory. Every block
+below works on its own there. The numbers are examples: replace them with those of your data sheets and measurements.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | Done. **Not always good news:** `analyze`, `simulate` and `budget` calculate and do not judge, and warnings do not change the status |
+| 1 | An `audit`, a `mic-check` or a `loudness plan` failed, or an input file cannot be read or is not JSON |
+| 2 | A usage error or a refused value. The message says which one |
+
+### DAC not detected or wrong channel count
+
+**Symptom.** The DAC is not found, only two of its outputs play, or a plan is refused with `needs 3 channels, not 2`.
+
+**Likely causes.**
+
+* Linux does not see the DAC: power, cable or hub.
+* The device policy asks for channels, a format and a rate that the DAC does not offer *together*.
+* The layout needs more outputs than the DAC has.
+* A channel list was counted from 0 in one place and from 1 in another.
+
+**Check the device.** From the root of the checkout, on the machine with the DAC. This needs no root, plays nothing and
+changes nothing; `[]` means that Linux sees no USB sound card:
+
+```sh
+python3 scripts/bootstrap-container-audio.py --inspect
+```
+
+Its output contains the serial of your DAC. Remove it before you share the output.
+
+**Check the channel plan.** `gain-staging` never looks at the hardware: `--dac-channels` is the number *you* read above or in
+the data sheet. The first command **exits with 2 on purpose**:
+
+```sh
+garage-audio gain-staging matrix --topology 2.1 --dac-channels 2
+garage-audio gain-staging matrix --topology 2.1 --dac-channels 12 --index-base 1 \
+  --map-json '{"left": 3, "right": 4, "sub": 5}'
+garage-audio gain-staging matrix --topology 2.1 --dac-channels 12 --index-base 1 \
+  --map-json '{"left": 3, "right": 4, "sub": 5}' --json > matrix.json
+garage-audio gain-staging audit --plan-json matrix.json
+```
+
+```text
+garage-audio gain-staging matrix: dac_channels: 2.1 needs 3 channels, not 2 [insufficient_channels]
+```
+
+```text
+  left   DAC channel 2 (output 3 counted from 1), from left 0.00 dB
+  right  DAC channel 3 (output 4 counted from 1), from right 0.00 dB
+  sub    DAC channel 4 (output 5 counted from 1), from left -6.02 dB + right -6.02 dB
+```
+
+**If the DAC is there but too loud, too quiet or noisy,** compare its level with the amplifier input:
+
+```sh
+garage-audio gain-staging analyze --dac-preset consumer_2vrms --amp-sensitivity 1.4
+```
+
+`CLIPS from -3.10 dBFS up` means that the DAC delivers more than the amplifier input takes. The output names the pad or trim
+that solves it. Prefer the pad, because it lowers the hiss too.
+
+**How to read it.** The left number counts from 0, as CamillaDSP does. The number in brackets counts from 1, as the labels on
+most devices and the `outputs` of the device policy do.
+
+**What to change.** On the Docker stack, two root-owned files matter, and only one of them describes the DAC:
+
+| File | What it holds | If it is wrong |
+|---|---|---|
+| `/etc/garage-audio/docker-device.json` | The DAC: identity, `capabilities` (`channels`, `format`, `samplerate`) and `outputs`. Four outputs also need a `layout` | [Device identity failures](#device-identity-failures), [device node ownership](#device-node-ownership-after-reboot-or-replug) |
+| `/etc/garage-audio/audio-boot.json` | The boot transaction: frozen files, images, install root and network. **It has no key for the DAC or its channels** | [Boot configuration errors](#boot-configuration-errors), [schema](../audio-boot.md) |
+
+* `channels`, `format` and `samplerate` must equal one playback mode of the DAC exactly. Do not write the policy by hand:
+  follow [set up your DAC](../hardware-profiles.md#set-up-your-dac).
+* A DAC with too few outputs needs a smaller layout, or another DAC. A policy takes two to four outputs.
+* To move a speaker to another output, follow [changing the speaker layout](../hardware-profiles.md#changing-the-speaker-layout).
+
+**Why this is strict.** A wrong channel can send bass to a tweeter and destroy it. That is why nothing falls back to "the
+nearest" device or channel. Note the order too: `matrix --topology biamp_2way` lists the **woofers** first, the `bi-amp`
+layout of the device policy the **tweeters**. Never copy one list to the other. The matrix contains no high-pass; it only says
+where one is required. Check every output at a low level, with the tweeters disconnected first.
+
+More: [gain staging](../gain-staging.md), [hardware profiles](../hardware-profiles.md), [`gain-staging`](cli.md#gain-staging).
+
+### Limiter trips, excursion warnings or no headroom
+
+**Symptom.** Loud passages distort. `limiter simulate` warns that the limiter takes off several dB, that a driver gets more
+than its rating, or that the excursion risk is `moderate` or `high`. Or playback stopped with
+[`output_clipped`](#playback-fault-codes).
+
+**Likely causes.**
+
+* The music is simply too loud for the driver. A protection limiter is for accidents, not a volume control.
+* The amplifier has more gain than the plan assumes. 6 dB more gives the driver four times the power.
+* A ported box plays below its port tuning, where the air no longer holds the cone back.
+* A tweeter has no high-pass, or one that is too low.
+
+**Check.**
+
+```sh
+garage-audio limiter design --driver-preset garage_pa_10 --amp-power 400 --amp-gain-db 32
+garage-audio limiter design --driver-preset garage_pa_10 --amp-power 400 --amp-gain-db 32 --json > plan.json
+garage-audio limiter simulate --plan-json plan.json --digital-drive-dbfs 0 --frequency-hz 30 --frequency-hz 100
+garage-audio limiter simulate --plan-json plan.json --digital-drive-dbfs -12 --frequency-hz 30 --frequency-hz 100
+garage-audio limiter audit --plan-json plan.json
+```
+
+From the simulation at full scale. It exits with 0, although the driver is overloaded:
+
+```text
+  Limiter          ceiling -7.98 dBFS, takes off 7.98 dB, margin -7.98 dB
+  Heat             208.89 W, 104.4 % of 200 W, headroom -0.19 dB
+       30 Hz       57.01 W, excursion risk moderate: below the port tuning of 55 Hz, and the high-pass takes off only 11.4 dB
+```
+
+**How to read it.**
+
+| Output | Meaning |
+|---|---|
+| `takes off 7.98 dB` | The limiter works. The CamillaDSP limiter clamps, so you hear distortion. `takes off 0.00 dB` is what you want |
+| `margin` | How far the drive is below the ceiling. Negative means above it |
+| `Heat` above 100 % | Clamped peaks heat more than a sine: the ceiling alone does not keep this driver within its rating |
+| `excursion risk moderate` | Below the port tuning, and the high-pass takes off less than 12 dB there. `high` means that there is no sufficient high-pass |
+| `set by the thermal limit` | What decided the ceiling. `peak` and `amplifier` are the other two |
+| `gain 32.0 dB (assumed)` | You did not state the gain. **With a higher real gain, this ceiling does not protect the driver** |
+
+**What to change,** in this order:
+
+1. **Turn down** until the limiter takes off nothing at your usual level.
+2. **State the real amplifier gain** with `--amp-gain-db`, and design again.
+3. **Use less amplifier gain or an analog pad.** Both let the limiter work closer to full scale, and lower the hiss.
+4. **Raise the subsonic high-pass** if the port is the problem. For this preset, 45 Hz instead of 41.3 Hz makes 30 Hz `low`;
+   40 Hz is still `moderate`:
+
+   ```sh
+   garage-audio limiter simulate --driver-preset garage_pa_10 --amp-power 400 --amp-gain-db 32 \
+     --subsonic-hpf-hz 45 --digital-drive-dbfs -12 --frequency-hz 30 --frequency-hz 40
+   ```
+
+5. **Use `--safety-margin-db 3.1`** if the driver must stay within its rating at any drive. The warning that this is outside
+   the usual 1.5 to 3 dB can be ignored here.
+
+**Do not raise the ceiling to stop the distortion.** Above what the driver takes, it no longer protects
+it, and `audit` fails the plan. A
+tweeter without a high-pass of at least 800 Hz is refused; most need a higher one, which the data sheet states.
+
+**A plan changes nothing on the stack.** The worker takes its limiter and protective high-passes from the root-owned
+[tuning policy](../operations/install.md#10b-tuning-policy):
+
+* `protection.limiter_db` is one value for all outputs, from -12 to -0.1 dBFS (default -1). The lowest ceiling of all your
+  drivers counts.
+* `protection.sub_highpass_hz` is 20 Hz by default. **That is too low for many ported subs:** the `ported_sub_15` preset,
+  tuned to 35 Hz, needs 26.3 Hz.
+* The protective high-passes of the stack have 12 dB per octave. The planner calculates with 24, so they protect less than the
+  simulation shows.
+
+**Limits of the tool.** Excursion is not calculated. A `low` for a sealed box does not mean that the cone cannot reach its
+limit. See the [limitations](../limiter-advisor.md#limitations).
+
+More: [limiter advisor](../limiter-advisor.md), and [protecting old or home-built speakers](use-cases.md#7-protect-vintage-or-diy-speakers)
+step by step.
+
+### Measurement sweep rejected
+
+**Symptom.** `mic-check` ends with `FAIL` and exit status 1, or a session says `Ready for PEQ: NO`.
+
+**Likely causes.**
+
+* **Low signal-to-noise ratio:** a fan, a compressor, an open door, or a preamp gain that is too low.
+* **Clipping:** a preamp gain that is too high.
+* **Poor repeatability:** the microphone, a door or a level changed between the sweeps, or sweeps of different seats were
+  mixed.
+* **The wrong calibration file:** 0° instead of 90°, or one that is not complete.
+
+**Check.** Enter the levels of your own sweep. The three commands show a noisy sweep, a clipped one and a session with an
+outlier. **Each exits with 1 on purpose:**
+
+```sh
+garage-audio mic-check sweep --playback-level-dbfs -18 --peak-input-dbfs -40 --noise-floor-dbfs -52
+garage-audio mic-check sweep --playback-level-dbfs -18 --peak-input-dbfs -0.3 --noise-floor-dbfs -58
+garage-audio mic-check session --session-json '[
+  {"label": "take-1", "playback_level_dbfs": -18, "peak_input_dbfs": -14.0, "noise_floor_dbfs": -58,
+   "bands": {"bass": {"level_db": 74.0}}},
+  {"label": "take-2", "playback_level_dbfs": -18, "peak_input_dbfs": -14.1, "noise_floor_dbfs": -58,
+   "bands": {"bass": {"level_db": 74.2}}},
+  {"label": "take-3", "playback_level_dbfs": -18, "peak_input_dbfs": -13.9, "noise_floor_dbfs": -58,
+   "bands": {"bass": {"level_db": 77.9}}}
+]'
+```
+
+If you have a calibration file, check it with
+`garage-audio mic-check calibration --file <calibration-file> --expected-orientation 90deg`.
+
+**How to read it, and what to change.**
+
+| Output | Fails at | What to change |
+|---|---|---|
+| `[fail] Signal-to-noise ratio is 12 dB (broadband)` | Below 15 dB; below 25 dB is a warning | Make the room quieter, close the garage door, move the microphone closer |
+| `[warn] Input peak is -40 dBFS: too quiet` | Below -45 dBFS; below -35 dBFS is a warning | Raise the **microphone preamp gain**, or move the microphone closer |
+| `[fail] Input peak is -0.3 dBFS: clipped or about to clip` | -0.5 dBFS or above; -3 dBFS or above is a warning | Lower the microphone preamp gain |
+| `Violation: Sweep 3 (take-3): +3.7 dB from the median of the session (bass)` | More than 3 dB; more than 1.5 dB is a warning | Repeat that sweep without moving anything. Take three or more: with two, nobody can say which one is wrong |
+| `[fail] Orientation is 0deg, expected 90deg` | Any other orientation | Use the 90° file if the microphone points at the ceiling, the 0° file if it points at the speaker |
+| `[fail] Playback level is -10.0 dBFS, the ceiling is -12 dBFS` | Above -12 dBFS | Lower the sweep |
+| `[skipped]` | Never | The value was not given. That is not a pass |
+
+More preamp gain also raises the noise of the room. If the ratio stays low, only less noise or a shorter distance helps.
+
+**Do not play the sweep louder to get past a failure.** A sweep above -12 dBFS always fails, and no option raises that
+ceiling: a long tone at a high level heats a tweeter quickly. The check judges the number you enter. It cannot stop a sweep
+that another program plays too loud.
+
+**Do not build an EQ on a rejected sweep.** A correction for noise or for a moved microphone corrects something that is not in
+the room. Even `Ready for PEQ: yes` only says that nothing failed, so read the warnings.
+
+If a measurement tool of the running stack refuses, see
+[tuning refusals](#tuning-approval-trial-and-measurement-refusals) instead.
+
+More: [measurement QA](../measurement-qa.md), and [checking a budget microphone](use-cases.md#8-check-a-budget-usb-microphone-before-auto-peq)
+step by step.
+
+### Boomy bass or deep nulls with several subs
+
+**Symptom.** One seat booms and the next has no bass. Or the bass got weaker when you added a second sub.
+
+**Likely causes.**
+
+* One sub has the wrong polarity, or a delay that does not suit the other one, so that they cancel.
+* Room modes. One sub or several, every seat gets them differently.
+* The channels in the plan are not the outputs you wired.
+
+**Check.** The first command shows the subs as they are, the second with one sub inverted, the others an alignment:
+
+```sh
+garage-audio multisub simulate --preset garage_dual_corners
+echo '[{"polarity": "normal"}, {"polarity": "inverted"}]' > flipped.json
+garage-audio multisub simulate --preset garage_dual_corners --plan flipped.json
+garage-audio multisub optimize --preset garage_dual_corners --ported-tuning-hz 30
+garage-audio multisub optimize --preset garage_dual_corners --ported-tuning-hz 30 --json > plan.json
+garage-audio multisub audit --file plan.json --ported-tuning-hz 30
+```
+
+With one sub inverted, the seat in the middle gets nothing at all:
+
+```text
+  seat_2: -200.0 dB at 20 Hz to -200.0 dB at 20 Hz
+```
+
+This seat is equally far from two identical, calculated subs, so they cancel completely. In a real room the null is not that
+deep, but the pattern is the same: **weak bass midway between two subs points to swapped polarity.**
+
+From the output of `optimize`:
+
+```text
+  sub_1: delay 0.00 ms, normal polarity, trim -5.00 dB, subsonic high-pass 21 Hz
+  sub_2: delay 12.95 ms, inverted polarity, trim 0.00 dB, subsonic high-pass 21 Hz
+Between seats: 3.96 dB -> 3.02 dB
+Highest to lowest: 28.27 dB -> 30.06 dB
+```
+
+**How to read it.** `Between seats` is the main goal: lower means that the seats are more alike. Another value can get worse,
+as here; a note then says so. An inverted sub in a plan is not an error. It can be right together with a delay, but not
+without it.
+
+**What to change.**
+
+1. **Check polarity and wiring first.** Play one sub at a time, at a low level, and note which output drives it. Then play both,
+   and compare the bass midway between them with one sub normal and inverted.
+2. **Measure every sub alone at every seat**, with phase and one timing reference. The presets are calculated, empty rooms:
+   [do not copy their values](../multisub-optimizer.md#from-a-plan-to-your-system). Then use `--file` instead of `--preset`.
+3. **Set delay, polarity and trim per sub.** EQ changes all seats alike, so it cannot remove a difference between them.
+4. **For a boom that all seats share,** allow a few cuts with `--max-peq 2`. The bass gets quieter; lower the main speakers to
+   match.
+5. **For a null that all subs share,** move a sub or the seat. [Room modes](../room-acoustics.md) shows where the modes are.
+
+**Do not boost a null.** Where sound cancels, more power cancels as well. The boost only takes headroom, moves the cone further
+and makes other seats louder. No trim or EQ gain in a plan is above 0 dB.
+
+**State the port tuning of every ported sub** with `--ported-tuning-hz`, also for `audit`. Without it there is no subsonic
+high-pass, and the audit only warns. Below its tuning, a ported sub can be damaged.
+
+More: [multi-subwoofer optimizer](../multisub-optimizer.md), [`multisub`](cli.md#multisub), and the
+[recipe](use-cases.md#2-even-out-the-bass-with-several-subs) with a file of measurements.
+
+### Echo or drift between garage and patio
+
+**Symptom.** You hear an echo between two zones. Or they start in step and move apart.
+
+**Likely causes.**
+
+* The zones have different latencies: another transport, a longer buffer, or a long FIR filter in one of them.
+* **Clock drift.** The players have separate clocks and no common sync.
+* You stand at the door. Sound from the far zone travels further, even if both are in perfect sync.
+* A delay was set twice, in CamillaDSP and in Snapcast.
+
+**Check.** The command is `garage-audio sync`. First the estimate from the settings, then two sets of measured offsets, in
+milliseconds **later** than the garage (earlier is negative):
+
+```sh
+garage-audio sync plan --mode open_doorway --zones-json '{
+  "zones": [
+    {"zone_id": "garage", "preset": "snapcast_local", "acoustic_distance_m": 3},
+    {"zone_id": "patio", "preset": "bluetooth_sbc", "acoustic_distance_m": 4}
+  ],
+  "adjacent_pairs": [{"zone_a": "garage", "zone_b": "patio", "doorway_distance_m": 12}]
+}'
+garage-audio sync calibrate --measurements-json '{
+  "reference_zone": "garage",
+  "measurements": {"patio": [-30.2, -29.8, -30.0]}
+}'
+garage-audio sync calibrate --measurements-json '{
+  "reference_zone": "garage",
+  "measurements": {"patio": [2, 14, 25, 9, 31]}
+}'
+```
+
+All three exit with 0. From the plan, the good set and the bad set:
+
+```text
+  patio   latency   223.00 ms, delay 217.08 ms (10420 samples at 48000 Hz)
+Doorway garage - patio: 12 m, sound arrives 34.99 ms apart
+```
+
+```text
+  patio   offset -30.00 ms (MAD 0.20 ms, 3 of 3 trials, high confidence), delay 30.00 ms (1440 samples at 48000 Hz)
+```
+
+```text
+Warning: patio: the trials vary by 11.0 ms (MAD), more than 3 ms: clock drift or jitter. A fixed delay will not hold; fix that first.
+```
+
+**How to read it.** `MAD` is how much the trials differ. Up to 1 ms with at least 3 trials can give `high confidence`; above
+3 ms the delay is not usable, although the safety audit passes. At a doorway, 1 to 30 ms apart colours the sound, and more than
+30 ms is a separate echo.
+
+**What to change.**
+
+| Finding | Do this |
+|---|---|
+| The same offset in every trial | Set the calculated delay. It comes on top of the delays that were active during the measurement |
+| Offsets that grow or jump | **A fixed delay does not correct clocks that drift apart.** Use a transport that keeps the players in sync, and a wired network if you can. Then measure again |
+| Bluetooth in one zone | Calibrate after every new connection: its latency changes |
+| An echo only at the door | No delay fixes this for both sides. Lower one zone, turn its speakers away, or close the door |
+| Twice the expected delay | Use the CamillaDSP delay **or** the Snapcast latency for a zone, never both |
+
+**Safety.** A plan only delays, from 0 to 1000 ms, and sets no gain. The slowest zone gets 0 ms and the others wait for it. Do
+not try to cover an echo by turning one zone up. You set the delays yourself: `audio_speaker_align_set` stops at 20 ms, which is
+often too little.
+
+More: [zone sync planner](../zone-sync.md), [`sync`](cli.md#sync), and the
+[garage and patio blueprint](hardware-setups.md#blueprint-4-garage-and-patio-in-step).
+
+### Loudness, quiet hours or the play cap surprise you
+
+**Symptom.** The loudness contour makes the music quieter, or changes nothing. The volume did not go down at 22:00, or stays
+down in the morning. The music stops after 4 hours.
+
+**Check the contour and the headroom.** The last command **exits with 1 on purpose:**
+
+```sh
+garage-audio loudness contour --listening-spl 55
+garage-audio loudness contour --listening-spl 80
+garage-audio loudness budget --sensitivity 88 --amp-watts 50 --distance-m 3 --target-spl 55 --crest-db 14
+garage-audio loudness plan --preset late_night --amp-watts 50 --thermal-watts 40
+garage-audio loudness plan --preset late_night --target-spl 95 --amp-watts 50 --thermal-watts 40
+```
+
+| You see | Why | What to do |
+|---|---|---|
+| The music gets quieter, not fuller | Intended. The contour keeps the lowest bass and cuts the rest: 9.8 dB at 1 kHz for 55 dB | Leave the volume down. Turning it up by 9.8 dB sends that much more bass to the amplifier and the woofers |
+| `Flat: 0 dB at every frequency` | The listening level is not below the reference level (default 80 dB) | Nothing to compensate. Check `--listening-spl` with a sound level meter |
+| `The full compensation is deeper than max_cut_db` | The cut stops at `--max-cut-db`, by default -12 dB | Lower `--strength` for a more even result |
+| `Clipping risk: YES`, or `Safety audit: FAILED` | The peaks of the target need more than the amplifier has | Lower the target or sit closer. Do not add gain |
+| The filters are not active | A plan is a preview. The stored configuration of the stack cannot hold these filters | [What you can do with them](use-cases.md#3-listen-late-at-night-without-losing-the-bass) |
+| The `late_night` *scene* has less bass | It is not the `late_night` preset of the planner. The scene cuts the bass by 4 dB, for the neighbors | Use only a volume ceiling |
+
+**Check a quiet-hours rule.** There is no command for this. The block asks what one rule wants at one moment, read in two time
+zones. It stores nothing:
+
+```sh
+python3 -B - <<'EOF'
+from datetime import datetime, timedelta, timezone
+from garage_audio.playback_schedules import create_rule, evaluate
+
+night = create_rule('night', 'Night', 'all', '22:00', '07:00', max_volume_pct=30)
+moment = datetime(2026, 1, 6, 8, 0, tzinfo=timezone.utc)
+for name, zone in (('local, UTC-5', timezone(timedelta(hours=-5))), ('container, UTC', timezone.utc)):
+    local = moment.astimezone(zone)
+    result = evaluate({'rules': [night], 'sleep_timer': None}, local)
+    print(name, local.strftime('%H:%M'), 'ceiling', result['volume_ceiling_pct'])
+EOF
+```
+
+```text
+local, UTC-5 03:00 ceiling 30
+container, UTC 08:00 ceiling None
+```
+
+It is the middle of the night, but a container that runs in UTC reads 08:00 and finds the window over. On the running system,
+call `schedule_evaluate` without `apply`: it is a dry run, and `evaluated_at`, `timezone` and `active_rules` tell you the same.
+
+| You see | Why | What to do |
+|---|---|---|
+| Nothing happens at 22:00 | **A rule does nothing by itself.** It acts only when `schedule_evaluate` is called with `apply: true` | Let an agent or a job scheduler call it regularly, for example every minute |
+| It acts at the wrong hour | The rules are read in another time zone | Give `timezone` in the call |
+| A Friday rule does not apply on Friday at 01:00 | A window belongs to the day on which it starts | Add `thu` to `days` |
+| The volume stays low in the morning | Nothing is restored when a window ends | Raise the volume, and undo a scene with `scene_revert` |
+| The sleep timer never fired | `sleep_timer_set` acts only through `schedule_evaluate`. `playback_sleep_timer_set` works by itself, but a dashboard restart drops it | Choose the one that suits you |
+| The music stops after 4 hours, reason `playback_cap_reached` | The fixed play cap. It counts from the first Play after the last stop, and pauses count too | Nothing is broken. Press Play |
+
+**Safety.** A volume ceiling only lowers, and no rule starts playback. The worker enforces the 4-hour cap by itself. No timer,
+scene, rule or tuning step extends it. A passed audit protects the equipment, not your hearing: from 85 dB on, limit the time.
+
+More: [loudness planner](../loudness-planner.md), [quiet hours and the stored sleep timer](../playback-schedules.md),
+[other rooms and the sleep timer](../agent-tools.md#other-rooms-and-the-sleep-timer), [`loudness`](cli.md#loudness).
 
 ## What to put in a bug report
 

@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (78)**
+**Read-only (81)**
 
 | Area | Tools |
 |---|---|
@@ -495,7 +495,7 @@ Do not run it as root.
 | Guided room tuning | `guided_tuning_status` |
 | Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
 | Routing, fleet and audit | `routing_rules_list`, `routing_simulate`, `fleet_targets_list`, `fleet_sync_plan`, `audit_report_generate` |
-| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit` |
+| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit`, `limiter_design`, `limiter_simulate`, `limiter_audit` |
 | Measurement history | `acoustic_history_list`, `acoustic_history_get`, `acoustic_history_compare`, `acoustic_history_drift` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
@@ -546,6 +546,7 @@ Which DSP tools apply depends on the mode:
 | Loudness and SPL budget | The four [loudness tools](#loudness-compensation-and-spl-headroom-budget), on their arguments only | The same |
 | Multi-zone sync and gain staging | The six [sync and gain staging tools](#multi-zone-sync-and-gain-staging), on their arguments only | The same |
 | Speaker and seat placement | The three [placement tools](#speaker-and-seat-placement), on their arguments only | The same |
+| Speaker protection and limiter calibration | The three [limiter tools](#speaker-protection-and-limiter-calibration), on their arguments only | The same |
 | Measurement history | The five [history tools](#acoustic-measurement-history-comparison-and-drift), on this server's own snapshots | The same |
 | Keep (only with `require_approval`; otherwise a change just stays) | `room_confirm_correction` | `dsp_confirm_change` |
 | Undo | `room_revert_correction` | `dsp_restore_backup` |
@@ -776,7 +777,7 @@ live sound. The levels are calculated, not measured. `system_capabilities` lists
 | Tools | Needs | Key arguments | Returns |
 |---|---|---|---|
 | `loudness_contour_plan` | Nothing | optional `listening_spl_db: 65` (45 to 85, default 65), `reference_spl_db` (70 to 85, default 80), `strength` (0 to 1, default 0.75), `max_cut_db` (−24 to 0, default −12), `sample_rate_hz` | `contour`: `curve_db` at the ISO 226 `frequencies_hz`, `filters`, `predicted_db`, `fit_rms_db`, `level_change_1khz_db`, a `camilladsp_preview` and `notes` |
-| `spl_headroom_budget` | Nothing | optional `sensitivity_db_1w1m`, `amp_power_watts`, `distance_m`, `speaker_count: 2` (1 or 2), `boundary_gain_db` (0, 3 or 6), `crest_factor_db`, `target_avg_spl_db: 78`, `thermal_power_limit_watts`, `pre_attenuation_db` | `budget`: `max_continuous_spl_db`, `max_peak_spl_db`, `required_avg_watts`, `required_peak_watts`, `headroom_margin_db`, `clipping_risk`, `thermal_overload_risk`, `limiter_threshold_dbfs`, `safe_volume_trim_dbfs: -1` (the highest volume) and `guidance` |
+| `spl_headroom_budget` | Nothing | optional `sensitivity_db_1w1m`, `amp_power_watts`, `distance_m`, `speaker_count: 2` (1 or 2), `boundary_gain_db` (0, 3 or 6), `crest_factor_db`, `target_avg_spl_db: 78`, `thermal_power_limit_watts`, `pre_attenuation_db` | `budget`: `max_continuous_spl_db`, `max_peak_spl_db`, `required_avg_watts`, `required_peak_watts`, `headroom_margin_db`, `clipping_risk`, `thermal_overload_risk`, limiter_threshold_dbfs, `safe_volume_trim_dbfs: -1` (the highest volume) and `guidance` |
 | `safe_listening_plan` | Nothing | optional `preset: "late_night"`, `"garage_background"`, `"focused_listening"` or `"workshop_moderate"`; any argument of the two tools above | `safe`, and `plan`: `loudness` (a contour), `budget`, `headroom_with_loudness_db`, and `safety`, the result of the audit |
 | `loudness_plan_audit` | Nothing | `plan: {...}` | `safe`, `violations`, `warnings`, and `checks`: for each group of limits, whether it passed |
 
@@ -811,7 +812,7 @@ they store nothing, play nothing, contact no other system and never change the l
 | `zone_sync_plan` | Nothing | exactly one of `zones: [{"zone_id": "garage", "preset": "snapcast_local", "acoustic_distance_m": 3}, ...]` (2 to 16 [zones](../zone-sync.md#zones-file)) and `preset_demo: true` (three example zones); optional `mode: "music"` (default), `"video_lipsync"` or `"open_doorway"`, `adjacent_pairs: [{"zone_a": "garage", "zone_b": "kitchen", "doorway_distance_m": 2.5}]`, `sample_rate_hz` (8000 to 384000, default 48000) | `plan`: `anchor_zone_id` (the slowest zone), `anchor_latency_ms`, `excessive_group_latency`, `zones`, each with `total_latency_ms`, `compensation_delay_ms`, `compensation_samples`, a `camilladsp_preview` and a `snapcast_preview`, `bleed_assessments` (sound through doorways), `warnings`, `notes` and `safety`, the result of the audit |
 | `zone_sync_calibrate` | Offsets you measured | `reference_zone: "garage"`, `measurements: {"kitchen": [12.1, 11.9, 12.0]}` (1 to 15 other zones); optional `unit: "ms"` (default) or `"samples"`, `sample_rate_hz` | `calibration`: the same delays and previews for each zone, and `median_offset_ms`, `mad_ms`, `outlier_count`, `confidence` and `excessive_drift`; `warnings`, `notes` and `safety` |
 | `zone_sync_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: `errors`, `warnings`, and `checks`: for each check, whether it passed |
-| `gain_staging_analyze` | Nothing | optional `dac_preset: "consumer_2vrms"` (default), `"usb_dongle_1vrms"`, `"balanced_pro_4dbu"` or `"studio_interface_16dbu"`; `dac_max_vrms: 2` or `dac_max_dbu: 8.24`, which win over the preset; `dac_dynamic_range_db: 112`; `digital_trim_db`, `limiter_ceiling_db` and `analog_pad_db` (−200 to 0, default 0, −1 and 0); `amp_input_sensitivity_vrms` (default 1.4), `amp_gain_db` (0 to 100, default 26), `speaker_sensitivity_db_1w1m: 88` (default), `speaker_impedance_ohm: 8` (default), `distance_m` (default 2.5) | `analysis`: `inputs`, dac_output (levels after trim, pad and limiter), `amp_interface` with `clips_amp_before_0dbfs`, `under_drives_amp`, `headroom_margin_db` and `digital_clip_point_dbfs`, `noise_floor` with `idle_spl_listening_db` and `hiss_risk`, `recommendations` and `warnings` |
+| `gain_staging_analyze` | Nothing | optional `dac_preset: "consumer_2vrms"` (default), `"usb_dongle_1vrms"`, `"balanced_pro_4dbu"` or `"studio_interface_16dbu"`; `dac_max_vrms: 2` or `dac_max_dbu: 8.24`, which win over the preset; `dac_dynamic_range_db: 112`; `digital_trim_db`, limiter_ceiling_db and `analog_pad_db` (−200 to 0, default 0, −1 and 0); `amp_input_sensitivity_vrms` (default 1.4), `amp_gain_db` (0 to 100, default 26), `speaker_sensitivity_db_1w1m: 88` (default), `speaker_impedance_ohm: 8` (default), `distance_m` (default 2.5) | `analysis`: `inputs`, dac_output (levels after trim, pad and limiter), `amp_interface` with `clips_amp_before_0dbfs`, `under_drives_amp`, `headroom_margin_db` and `digital_clip_point_dbfs`, `noise_floor` with `idle_spl_listening_db` and `hiss_risk`, `recommendations` and `warnings` |
 | `dac_channel_matrix` | Nothing | optional `topology: "stereo"` (default), `"2.1"`, `"2.2"`, `"biamp_2way"`, `"biamp_2way_sub"` or `"multi_zone"`; `dac_channels: 4` (2 to 18, default 2), `channel_map: {"left": 0, "right": 1, "sub": 3}` (every role), `channel_trims_db: {"sub": -3}` (−200 to 0), `index_base` (0 or 1, default 0), `multi_zone_count` (2 to 9, default 2, only for `multi_zone`), `tweeter_hpf_hz` (800 to 20000) | `matrix`: `channels`, each with its role, DAC channel, trim, `sources`, `tweeter_protection_required` and `min_hpf_hz`; `tweeter_protection`, a `camilladsp_preview` of the mixer and `warnings` |
 | `gain_staging_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: `violations`, `warnings`, and `checks`: a list with `name`, `ok` and `applicable` |
 
@@ -898,6 +899,38 @@ the live sound. They measure nothing themselves. `system_capabilities` lists the
 * **Refusals.** A value out of range or of the wrong type, an unknown field, a missing required argument, a position outside the
   room given to `placement_evaluate`, and a room in which nothing fits the constraints are refused with `invalid_argument`. In
   the last case, `reason` is `infeasible`.
+
+The Garage Audio MCP server and the on-platform agent do not have these tools.
+
+#### Speaker protection and limiter calibration
+
+These tools use the calculations of the [limiter advisor](../limiter-advisor.md): the ceiling of a protection limiter and the
+high-pass filters that keep a speaker driver alive, what one level does to the driver behind them, and whether a finished plan
+is safe. All three are read-only and work the same in both modes. They use only their arguments: they store nothing, play
+nothing, contact no other system and never change the live sound. They measure nothing themselves. `system_capabilities` lists
+them in the domain `acoustics`.
+
+| Tools | Needs | Key arguments | Returns |
+|---|---|---|---|
+| `limiter_design` | Ratings of the driver and the amplifier | `driver_preset: "garage_pa_10"` ([presets](../limiter-advisor.md#driver-presets)), or `driver_type`, `rms_power_w` and `impedance_ohms`; at least one of `amp_gain_db: 32`, `amp_power_w: 400` and `amp_max_vrms`; optional `enclosure`, `ported_tuning_hz`, `sensitivity_db`, dac_preset (default `consumer_2vrms`) or dac_max_vrms, `crest_factor_db`, `safety_margin_db` (default 2), `tweeter_hpf_hz` (at least 800), `subsonic_hpf_hz`. `list_presets: true` alone only lists the driver presets | `plan`: `limiter` with `clip_limit`, the ceilings and `timing`, `voltages`, `filters` (the high-pass filters), a `camilladsp_preview`, `warnings` and `recommendations`; and `audit`, the check of this plan |
+| `limiter_simulate` | A plan or the same ratings | either `plan: {...}` or the arguments of `limiter_design`; either `digital_drive_dbfs: -6` (−200 to 0) or `target_spl_db: 105` with `distance_m: 3`; optional `test_frequencies_hz: [30, 100]` (1 to 256) | `safe`, `safety_checks`, and `simulation`: `limiter` with gain_reduction_db, `thermal` with `power_pct_of_rating`, `peak`, `amplifier`, `spl`, `excursion` with `frequency_bands`, plan_audit and `warnings` |
+| `limiter_audit` | Nothing | `plan: {...}`; optional `digital_drive_dbfs` | `safe`, and `audit`: `violations`, `warnings`, and `checks`: a list with `name`, `ok` and `applicable` |
+
+* **Only a plan.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. The preview is a
+  fragment, not a complete configuration, and its channel 0 is a placeholder.
+* **Only cuts.** The limiter is always on, with a ceiling of at most 0 dBFS. A ported box always gets a subsonic high-pass, a
+  tweeter always one of at least 800 Hz.
+* **State the amplifier gain.** Without `amp_gain_db`, at least 32 dB is assumed, with a warning. If the real gain is higher, the
+  ceiling does not protect the driver.
+* **An overload is a result.** For `limiter_simulate`, `ok` is true and `safe` is false if the driver gets more than its rating,
+  the peaks are too high, the amplifier clips, a required high-pass is missing or the plan fails its audit. `safety_checks` says
+  which. With the default margin, full scale can slightly overheat the driver, because
+  [clamped peaks heat more](../limiter-advisor.md#a-clamping-limiter-and-heat).
+* **The audit is a result.** An unsafe or unreadable plan has `ok` true and `safe` false, and `violations` in `audit` say why.
+  Pass the whole result of `limiter_design`, the `plan` in it, or a plan of your own.
+* **Refusals.** A value out of range or of the wrong type, an unknown argument or preset, a missing required value, and a high-pass
+  that is too low are refused with `invalid_argument`. So is a plan for `limiter_simulate` with an unknown field or a number that
+  is not finite; there, `reason` is `invalid_plan`.
 
 The Garage Audio MCP server and the on-platform agent do not have these tools.
 
