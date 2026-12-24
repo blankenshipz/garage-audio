@@ -312,6 +312,120 @@ Errors: `invalid_arguments` (schema, which includes every limit above), `invalid
 arguments that do not go together, a position outside the room, or a room with more than 500000 modes),
 `safety_violation` (a dip without a safe action; no result is returned).
 
+### Room decay operations
+
+Three agent harness operations judge how long sound lasts in a room, compare two measurements and say what to change in
+the room. They compute only: nothing is stored, applied or played, and `decay.treatment` always returns
+`applied: false`. They need an operator session; MCP uses `garage_operation`. [Room decay](docs/room-decay.md) has the
+method, the targets and the limits. Lengths are in metres and times in seconds.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `decay.analyze` | one of: `samples` with `sample_rate_hz`; `bands`; `length_m`, `width_m` and `height_m` (1 to 50) | `broadband` (with `bands`), `surface` (with the dimensions), `room_type` (default `garage`) | `{source,room_type,broadband,bands,skipped_bands,summary,target,echoes,room,notes,safety_rule}` |
+| `decay.compare` | `before`, `after` | `room_type` (default: that of `before`) | `{room_type,verdict,broadband,bands,bass_ratio,treble_ratio,clarity,compliance,notes,safety_rule}` |
+| `decay.treatment` | one of: `profile`; `samples` with `sample_rate_hz`; `bands`; the three dimensions | `broadband` (with `bands`), the three dimensions with any of the others, `surface` (with the dimensions), `room_type` | `{applied,room_type,source,summary,broadband,target,diagnoses,treatments,estimated_result,dsp_cut_only_candidates,physical_treatment_required,max_recommended_eq_gain_db,notes,safety_rule,safety_checks}` |
+
+- `samples` is an impulse response of at most 1000000 numbers. The schema does not state that limit; more are refused
+  with `invalid_request`. `sample_rate_hz` is 8000 to 384000.
+- `bands` has a value for one or more of `63`, `125`, `250`, `500`, `1000`, `2000`, `4000` and `8000`. A value, like
+  `broadband`, is an RT60 or an object with any of `edt_s`, `t20_s`, `t30_s`, `rt60_s`, `c50_db`, `c80_db` and `d50_pct`.
+- `room_type` is `garage`, `living_room`, `studio_control`, `home_theater` or `workshop`. `surface` is `concrete`,
+  `drywall`, `furnished`, `treated` or one absorption coefficient from 0.001 to 0.99; the default suits the room type.
+- `source` is `impulse_response`, `octave_band_map` or `room_estimate`. An estimate has the Sabine and Eyring RT60 of
+  every band in `room`; otherwise `room` is null. `echoes` is null without an impulse response.
+- `profile`, `before` and `after` take a result of `decay.analyze` as it is, or an object with `samples` and
+  `sample_rate_hz` or with `bands`.
+- `verdict` is `improved`, `regressed`, `mixed` or `unchanged`, judged against the target: a room that becomes too dead
+  has regressed. Only bands with an RT60 on both sides are compared; without one the comparison is refused.
+- A treatment has `area_m2` and `estimated_impact` only with dimensions; without them `estimated_result` is null.
+- Safety: no EQ boost is ever recommended. `max_recommended_eq_gain_db` is 0. `dsp_cut_only_candidates` has only bass
+  bands that ring, each with a `max_gain_db` of 0 and a `suggested_gain_db` range from -6 to 0. Everything in
+  `physical_treatment_required` has `eq_can_fix` false. The advice is checked once more before it is returned;
+  `safety_checks` is `{cut_only_verified,max_eq_gain_db}`.
+
+Errors: `invalid_arguments` (schema, which includes every limit above unless it says otherwise), `invalid_request` (an
+unusable measurement or profile, or arguments that do not go together), `safety_violation` (advice that broke a safety
+limit; none is returned).
+
+### Schedule and sleep timer operations
+
+Seven agent harness operations keep the quiet-hours rules and the stored sleep timer. A change is saved at once, without
+a confirmation step. A rule and a timer are data: none of these stops or starts playback, sets a volume or applies a
+scene. They need an operator session; MCP uses `garage_operation`. [Playback schedules](docs/playback-schedules.md) has
+the rules and says what carries them out.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `schedule.list` | | `now`, `timezone` | `{rule_count,max_rules,rules,sleep_timer,timezone}` |
+| `schedule.upsert` | `id`, `name`, `days`, `start_hhmm`, `end_hhmm` | `enabled` (default `true`), `max_volume_pct` (1 to 100), `scene_id`, `action` (default `cap_and_scene`) | `{created,rule,notes}` |
+| `schedule.delete` | `id` | | `{deleted,id,rule}`, with the rule that was removed |
+| `schedule.evaluate` | | `now`, `timezone` | `{applied,playback_started,evaluated_at,timezone,active_rules,sleep_timer,playback_action,playback_sources,volume_ceiling_pct,volume_sources,scene_id,scene_sources,scenes_not_used}` |
+| `sleep_timer.set` | `duration_minutes` (1 to 240) | `action` (`pause` or `stop`, default `pause`), `reason` (1 to 200 characters), `now` | `{replaced,sleep_timer}` |
+| `sleep_timer.status` | | `now` | `{active,sleep_timer,max_duration_minutes}` |
+| `sleep_timer.clear` | | | `{cleared,was_active,removed}`, with the timer that was removed or null |
+
+- `id` is 1 to 40 lower-case letters, digits, `_` or `-`, and starts with a letter or digit. `days` is `all` or a list of
+  `mon` to `sun`. `start_hhmm` and `end_hhmm` are `HH:MM` and differ. `action` is `cap_and_scene` or `stop_playback`.
+- `schedule.upsert` replaces a rule with the same id as a whole. `max_volume_pct` and `scene_id` may be null, so a rule
+  of `schedule.list` can be saved again as it is. The scene must exist. `notes` says when a rule has no effect.
+- The start of a window is included and its end is not. A window past midnight belongs to the day on which it starts.
+- `now` is an ISO 8601 date and time with a UTC offset (default: the clock). `timezone` is an IANA name; the default is
+  the zone of the application, else that of the host (`host_local`).
+- `schedule.evaluate` always returns `applied: false` and `playback_started: false`. The lowest volume ceiling of the
+  active rules counts, a stop wins over a pause, and the scene of the first active rule counts.
+- A timer is `{duration_minutes,started_at,expires_at,action,reason,active,expired,remaining_seconds}`, with times in
+  seconds since the epoch. There is one; a new one replaces it. An expired one stays until it is carried out or cleared.
+- Safety: a timer is never longer than the 4-hour play cap. More than 240 minutes, 0 or less is refused, never clamped.
+  With `now`, `sleep_timer.set` refuses a start in the future, which would outlast the cap, and a timer that is over
+  already. No field of a rule can raise a volume or start playback.
+- Rules and timer are in one private file (mode 0600) that is replaced as a whole. If a change fails, the previous file
+  stays. The dashboard's `schedule_*` and `sleep_timer_*` tools use the same file.
+
+Errors: `invalid_arguments` (schema, which includes every limit above unless it depends on two values),
+`invalid_request` (a rule that is refused for another reason, or an unusable time or time zone), `not_found` (unknown
+rule or scene), `storage_limit` (32 rules), `storage_invalid` (the file is damaged, not private or cannot be written; a
+damaged file is never overwritten).
+
+### Profile bundle operations
+
+Four agent harness operations move listening scenes, DSP snapshots, room profiles and guided-tuning profiles between
+systems. `bundle.import` stores records at once, without a confirmation step; the others write nothing. None of them
+applies a configuration, changes the active scene or plays sound. They need an operator session; MCP uses
+`garage_operation`. [Profile bundles](docs/profile-bundles.md) has the format, the safety rules and the rollback.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `bundle.export` | | `name` or `bundle_name` (1 to 120 characters, default `garage-audio-profile`) | `{bundle,counts,removed,omitted,warnings}` |
+| `bundle.inspect` | `bundle` | | `{valid,bundle_name,digest,counts,safety_summary,errors,warnings}` |
+| `bundle.diff` | `bundle` | | `{applied,bundle_name,digest,sections,skipped,warnings}` |
+| `bundle.import` | `bundle` | `mode` (`merge` or `replace`, default `merge`) | `{changed,mode,backup_id,bundle_name,digest,changes,skipped,files,warnings,playback_touched}` |
+
+- `name` and `bundle_name` are two names of one argument: give at most one. `bundle` is the document itself; a path is
+  refused.
+- `bundle.export` masks or removes host-specific values and lists where in `removed`, never the values. A stored record
+  that is not valid or not safe is left out and listed in `omitted`.
+- `bundle.inspect` takes any object. An invalid bundle is a result, not an error: `valid` is false, `errors` is a list of
+  `{code,path,message}` and `safety_summary.violations` has every code. `bundle_name` is null if it is unusable or
+  host-specific, and `digest` is null if it is not a SHA-256. `digest` is the one that the bundle states; it is right only
+  without the error `digest_mismatch`.
+- `bundle.diff` lists `added`, `updated`, `unchanged` and `removed_if_replace` for each section. It always returns
+  `applied: false`.
+- `merge` adds and updates. `replace` also deletes the records that the bundle does not have; look at
+  `removed_if_replace` first. `changes` has `added`, `updated`, `unchanged` and `removed` for each section.
+- Integrity: `digest` is the SHA-256 of the sections, so damage and edits are found. It is not a signature: someone who
+  edits a bundle can calculate a new one. That is why the limits below are checked whatever the digest says.
+- Safety: `bundle.diff` and `bundle.import` refuse a bundle as a whole for a gain or trim above 0 dB, a weakened limiter,
+  protection or headroom, a tweeter high-pass below 800 Hz, a duration above 240 minutes, a volume ceiling outside 1 to
+  100, or a host-specific field or value such as an address, a host name, a token or a private path.
+- Backup: `bundle.import` first saves the previous files in `bundle-backups` in the state directory and returns the
+  `backup_id`. Without a backup nothing is changed. If a write fails, the previous files are put back.
+  `garage-audio bundle rollback` takes a finished import back. Without a change `backup_id` is null and nothing is written.
+
+Errors: `invalid_arguments` (schema), `invalid_request` (a bundle that is refused, with the codes of
+`bundle.inspect` in the requirements, or an unusable name), `safety_violation` (the same, for a safety limit or a
+host-specific value), `storage_limit` (no room for the records), `state_busy` (another program holds the state
+directory), `storage_invalid` (a stored file is damaged or not private, or the backup or a write failed).
+
 ## Executable file/null measurement jobs (next journey)
 
 Implemented additive manifest revision2: disposable pinned CamillaDSP4.1.3 FILE route,

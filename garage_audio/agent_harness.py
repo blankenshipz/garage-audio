@@ -5,6 +5,7 @@ without holding any lock, then saves the tool calls and the reply. One run per c
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import datetime
 import json
@@ -17,8 +18,11 @@ import uuid
 from pathlib import Path
 
 from . import acoustic_history, agent_guard, agent_runtime, audit_report, crossover_advisor, fleet_profiles
-from . import private_records, room_acoustics, source_routing, target_curves
+from . import listening_scenes, playback_schedules, private_records, profile_bundles, room_acoustics, room_decay
+from . import source_routing, target_curves
 from .agent_runtime import MAX_TIMEOUT, MAX_TURNS, PROVIDERS, AgentFailure, Cancelled
+from .capability_registry import CapabilityError
+from .ops_mcp.bundles import SAFETY_CODES
 from .ops_mcp.errors import OpsError
 from .ops_mcp.schema import validate
 
@@ -85,6 +89,23 @@ SCHEMAS = {
     'room.classify': (['measurement'], [
         'length_m', 'width_m', 'height_m', 'max_freq_hz', 'rt60_s', 'front_wall_m', 'side_wall_m', 'floor_m',
         'ceiling_m', 'speed_of_sound_mps', 'peak_threshold_db', 'dip_threshold_db']),
+    'decay.analyze': ([], ['samples', 'sample_rate_hz', 'bands', 'broadband', 'length_m', 'width_m', 'height_m',
+                           'surface', 'room_type']),
+    'decay.compare': (['before', 'after'], ['room_type']),
+    'decay.treatment': ([], ['profile', 'samples', 'sample_rate_hz', 'bands', 'broadband', 'length_m', 'width_m',
+                             'height_m', 'surface', 'room_type']),
+    'schedule.list': ([], ['now', 'timezone']),
+    'schedule.upsert': (['id', 'name', 'days', 'start_hhmm', 'end_hhmm'], ['enabled', 'max_volume_pct', 'scene_id',
+                                                                           'action']),
+    'schedule.delete': (['id'], []),
+    'schedule.evaluate': ([], ['now', 'timezone']),
+    'sleep_timer.set': (['duration_minutes'], ['action', 'reason', 'now']),
+    'sleep_timer.status': ([], ['now']),
+    'sleep_timer.clear': ([], []),
+    'bundle.export': ([], ['name', 'bundle_name']),
+    'bundle.inspect': (['bundle'], []),
+    'bundle.diff': (['bundle'], []),
+    'bundle.import': (['bundle'], ['mode']),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
@@ -243,6 +264,16 @@ _PATH_M = {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 100}
 _ROOM_M, _BOUNDARY_M = (_bounded('number', limits) for limits in (room_acoustics.ROOM_M, room_acoustics.BOUNDARY_M))
 _SPEED = _bounded('number', room_acoustics.SPEED_MPS)
 
+_SECONDS, _CLARITY, _SHARE = (_nullable(_bounded('number', limits)) for limits in (
+    room_decay.RT60_S, room_decay.CLARITY_DB, room_decay.PERCENT))
+# An RT60 in seconds, or the decay and clarity values of a band as decay.analyze returns them.
+_DECAY_VALUES = {'anyOf': [_bounded('number', room_decay.RT60_S), _object({
+    **dict.fromkeys(room_decay.BAND_FIELDS, _SECONDS),
+    **{name: _SHARE if name == 'd50_pct' else _CLARITY for name in room_decay.CLARITY_FIELDS}})]}
+_SCHEDULE_ID = {'type': 'string', 'pattern': f'^{playback_schedules.RULE_ID}$'}
+_CLOCK_TIME = {'type': 'string', 'pattern': f'^{playback_schedules.HHMM}$'}
+_NOW = _string(64)  # playback_schedules.local_time checks the format
+
 AUDIT_DIRECTORY, MAX_AUDIT_FILES = 'audit-reports', 128
 # Arguments of one group of operations. Here a name may mean something else than in _TYPES.
 _GROUP_TYPES = {
@@ -297,6 +328,45 @@ _GROUP_TYPES = {
         'measurement': _MEASUREMENT,
         'peak_threshold_db': _bounded('number', room_acoustics.PEAK_DB),
         'dip_threshold_db': _bounded('number', room_acoustics.DIP_DB),
+    },
+    'decay': {
+        # room_decay refuses more than MAX_SAMPLES.
+        'samples': {'type': 'array', 'minItems': 1,
+                    'items': _bounded('number', (-room_decay.MAX_SAMPLE, room_decay.MAX_SAMPLE))},
+        'sample_rate_hz': _bounded('number', room_decay.SAMPLE_RATE_HZ),
+        'bands': {**_object({str(center): _DECAY_VALUES for center in room_decay.OCTAVE_BANDS_HZ}), 'minProperties': 1},
+        'broadband': _DECAY_VALUES,
+        'length_m': _ROOM_M, 'width_m': _ROOM_M, 'height_m': _ROOM_M,
+        'surface': {'anyOf': [{'type': 'string', 'enum': list(room_decay.SURFACES)},
+                              _bounded('number', room_decay.UNIFORM_ABSORPTION)]},
+        'room_type': {'type': 'string', 'enum': list(room_decay.ROOM_TYPES)},
+        # room_decay.load_profile reports what is wrong with one of these.
+        **dict.fromkeys(('profile', 'before', 'after'), {'type': 'object'}),
+    },
+    'schedule': {
+        'id': _SCHEDULE_ID,
+        'name': _string(playback_schedules.MAX_NAME),
+        'enabled': {'type': 'boolean'},
+        'days': {'anyOf': [{'type': 'string', 'enum': ['all']},
+                           {'type': 'array', 'minItems': 1, 'maxItems': len(playback_schedules.DAYS),
+                            'uniqueItems': True,
+                            'items': {'type': 'string', 'enum': list(playback_schedules.DAYS)}}]},
+        'start_hhmm': _CLOCK_TIME, 'end_hhmm': _CLOCK_TIME,
+        # Null as in a stored rule, so that a rule of schedule.list can be saved again as it is.
+        'max_volume_pct': _nullable(_bounded('integer', playback_schedules.VOLUME_CEILING)),
+        'scene_id': _nullable(_slug(source_routing.SCENE_ID)),
+        'action': {'type': 'string', 'enum': list(playback_schedules.ACTIONS)},
+        'now': _NOW, 'timezone': _string(64),
+    },
+    'sleep_timer': {
+        'duration_minutes': _bounded('integer', (1, playback_schedules.MAX_TIMER_MINUTES)),
+        'action': {'type': 'string', 'enum': list(playback_schedules.TIMER_ACTIONS)},
+        'reason': _string(playback_schedules.MAX_REASON),
+        'now': _NOW,
+    },
+    'bundle': {
+        **dict.fromkeys(('name', 'bundle_name'), _string(profile_bundles.MAX_NAME)),
+        'mode': {'type': 'string', 'enum': list(profile_bundles.MODES)},
     },
 }
 
@@ -383,16 +453,48 @@ def _statistics(record):
             'last_activity': max(t for t in times if isinstance(t, (int, float)))}
 
 
-# Refusals of source_routing and target_curves that are not plain invalid values.
+# Refusals of the stores that are not plain invalid values.
 _REFUSALS = {'rule_not_found': 'not_found', 'unknown_target': 'not_found', 'rule_limit': 'storage_limit',
              'curve_limit': 'storage_limit', 'rules_unreadable': 'storage_invalid',
              'store_unreadable': 'storage_invalid', 'state_busy': 'state_busy',
-             'builtin_protected': 'builtin_protected', 'safety_violation': 'safety_violation'}
+             'builtin_protected': 'builtin_protected', 'safety_violation': 'safety_violation',
+             **dict.fromkeys(('schedule_not_found', 'scene_not_found'), 'not_found'),
+             **dict.fromkeys(('schedule_limit', 'store_full'), 'storage_limit'),
+             **dict.fromkeys(('schedules_unreadable', 'schedules_not_saved', 'scenes_unreadable', 'state_dir_missing',
+                              'state_unreadable', 'export_failed', 'backup_failed', 'write_failed', 'restore_failed'),
+                             'storage_invalid')}
 
 
 def _refusal(error):
-    """The AgentFailure for a refusal of source_routing or target_curves, whose messages hold no private value."""
-    return AgentFailure(_REFUSALS.get(error.code, 'invalid_request'), str(error))
+    """The AgentFailure for a refusal of a store, whose messages and requirements hold no private value."""
+    return AgentFailure(_REFUSALS.get(error.code, 'invalid_request'), str(error), getattr(error, 'requirements', ()))
+
+
+def _bundle_refusal(error, bundle):
+    """As ``_refusal``, and with every reason why ``bundle`` is not accepted."""
+    failure = _refusal(error)
+    if error.code == 'bundle_invalid':
+        # The listed errors are cut after a number of them; the summary has every code.
+        codes = profile_bundles.validate_bundle(bundle)['safety_summary']['violations']
+        if SAFETY_CODES.intersection(codes):
+            failure.code = 'safety_violation'
+        failure.requirements = ['Correct the source and export it again: ' + ', '.join(codes)]
+    if error.details.get('backup_id'):
+        failure.requirements.append('The previous files are in backup ' + error.details['backup_id'])
+    return failure
+
+
+def _decay_input(samples=None, sample_rate_hz=None, bands=None, broadband=None):
+    """What room_decay.load_profile reads for these arguments, or None if there are none."""
+    if samples is not None and bands is not None:
+        raise ValueError('Give either samples or bands')
+    if (samples is None) != (sample_rate_hz is None):
+        raise ValueError('samples and sample_rate_hz must be given together')
+    if broadband is not None and bands is None:
+        raise ValueError('broadband needs bands')
+    if samples is not None:
+        return {'samples': samples, 'sample_rate_hz': sample_rate_hz}
+    return None if bands is None else {'bands': bands, 'broadband': broadband}
 
 
 def _audit_crossover(plan):
@@ -469,6 +571,8 @@ class Store:
         self.runs, self.runs_lock, self.stopping = {}, threading.Lock(), False
         self.acoustic = acoustic_history.AcousticHistoryStore(self.root / acoustic_history.DEFAULT_FILENAME)
         self.fleet = fleet_profiles.FleetStore(self.root)
+        self.schedules = playback_schedules.ScheduleStore(self.root / 'playback-schedules.json')
+        self.scenes = listening_scenes.SceneStore(self.root / profile_bundles.SCENES_FILE)
         try:
             root_fd = private_records.open_root(root)
         except (OSError, ValueError):
@@ -983,6 +1087,166 @@ class Store:
                 cuts.append({**entry, 'max_gain_db': 0.0})
         return {**report, 'cut_only_candidates': cuts, 'do_not_boost': nulls}
 
+    def _decay(self, operation, args):
+        """Reverberation, its change, and what to do in the room. Nothing is stored, played or applied."""
+        call = {'decay.analyze': self._decay_analyze, 'decay.compare': room_decay.compare_decay_profiles,
+                'decay.treatment': self._decay_treatment}[operation]
+        try:
+            return call(**args)
+        except (ValueError, TypeError) as error:  # RoomDecayError is a ValueError
+            raise AgentFailure('invalid_request', str(error)) from None
+
+    @staticmethod
+    def _decay_analyze(length_m=None, width_m=None, height_m=None, surface=None,
+                       room_type=room_decay.DEFAULT_ROOM_TYPE, **measured):
+        data = _decay_input(**measured)
+        if data is None:
+            return room_decay.estimate_room_decay(length_m, width_m, height_m, surface=surface, room_type=room_type)
+        if any(value is not None for value in (length_m, width_m, height_m, surface)):
+            raise ValueError('Give either a measurement or the room dimensions with their surface, not both')
+        return room_decay.load_profile(data, room_type=room_type)
+
+    @staticmethod
+    def _decay_treatment(profile=None, length_m=None, width_m=None, height_m=None, surface=None, room_type=None,
+                         **measured):
+        data = _decay_input(**measured)
+        if profile is not None and data is not None:
+            raise ValueError('Give either profile, or samples or bands')
+        advice = room_decay.recommend_treatments(profile if data is None else data, length_m=length_m, width_m=width_m,
+                                                 height_m=height_m, surface=surface, room_type=room_type)
+        # Decay is fixed in the room: at most a cut, whatever is wrong.
+        gains = [advice['max_recommended_eq_gain_db'], *(gain for cut in advice['dsp_cut_only_candidates']
+                                                         for gain in (cut['max_gain_db'], *cut['suggested_gain_db']))]
+        if not all(gain <= 0 for gain in gains) \
+                or any(item['eq_can_fix'] is not False for item in advice['physical_treatment_required']):
+            raise AgentFailure('safety_violation', 'The advice broke a safety limit; no advice was made')
+        return {'applied': False, **advice, 'safety_checks': {'cut_only_verified': True, 'max_eq_gain_db': max(gains)}}
+
+    def _schedule(self, operation, args, application):
+        """Quiet hours and the stored sleep timer. A change is saved at once; no sound and no volume is changed."""
+        # The same file as the schedule tools of the dashboard, which do not take the application lock: share the
+        # store of a running application, whose own lock keeps a change of either from being lost.
+        control = getattr(application, 'control', None)
+        store, zone = getattr(control, 'schedules', None) or self.schedules, getattr(control, 'timezone', None)
+        call = {'schedule.list': self._schedule_list, 'schedule.upsert': self._schedule_save,
+                'schedule.evaluate': self._schedule_evaluate,
+                'schedule.delete': lambda store, zone, id: {'deleted': True, 'id': id, 'rule': store.delete(id)},
+                'sleep_timer.set': self._timer_set, 'sleep_timer.status': self._timer_status,
+                'sleep_timer.clear': self._timer_clear}[operation]
+        try:
+            return call(store, **{'zone' if name == 'timezone' else name: value
+                                  for name, value in {'zone': zone, **args}.items()})
+        except CapabilityError as error:
+            raise _refusal(error) from None
+
+    def _local(self, now, zone=None):
+        return playback_schedules.local_time(self.clock() if now is None else now, zone)
+
+    def _schedule_list(self, store, zone, now=None):
+        moment, data = self._local(now, zone), store.read()
+        return {'rule_count': len(data['rules']), 'max_rules': playback_schedules.MAX_RULES, 'rules': data['rules'],
+                'sleep_timer': playback_schedules.public_timer(data['sleep_timer'], moment.timestamp()),
+                'timezone': zone or 'host_local'}
+
+    def _schedule_save(self, store, zone, **fields):
+        rule, notes = playback_schedules.create_rule(**fields), []
+        if rule['scene_id'] is not None:
+            listening_scenes.find(rule['scene_id'], () if rule['scene_id'] in listening_scenes.BUILTIN_IDS
+                                  else self.scenes.read()['scenes'])
+            if rule['action'] == 'stop_playback':
+                notes.append('The scene is not used: this rule stops playback')
+        elif rule['max_volume_pct'] is None and rule['action'] == 'cap_and_scene':
+            notes.append('The rule has no effect: it has no max_volume_pct, no scene_id and does not stop playback')
+        return {'created': store.save(rule), 'rule': rule, 'notes': notes}
+
+    def _schedule_evaluate(self, store, zone, now=None):
+        moment = self._local(now, zone)
+        return {'applied': False, 'playback_started': False, 'evaluated_at': moment.isoformat(),
+                'timezone': zone or 'host_local', **playback_schedules.evaluate(store.read(), moment)}
+
+    def _timer_set(self, store, zone, now=None, **fields):
+        present = self.clock()
+        timer = playback_schedules.create_timer(present if now is None else self._local(now).timestamp(), **fields)
+        # From a later start it would run longer than the play cap.
+        if not timer['started_at'] <= present < timer['expires_at']:
+            raise AgentFailure('invalid_request', 'now: the timer must have started already and not be over yet',
+                               ['Leave now out to start the timer now'])
+        previous = store.set_timer(timer)
+        return {'replaced': previous is not None, 'sleep_timer': playback_schedules.public_timer(timer, present)}
+
+    def _timer_status(self, store, zone, now=None):
+        timer = playback_schedules.public_timer(store.read()['sleep_timer'], self._local(now).timestamp())
+        return {'active': timer is not None and timer['active'], 'sleep_timer': timer,
+                'max_duration_minutes': playback_schedules.MAX_TIMER_MINUTES}
+
+    def _timer_clear(self, store, zone):
+        removed = playback_schedules.public_timer(store.set_timer(None), self.clock())
+        return {'cleared': removed is not None, 'was_active': removed is not None and removed['active'],
+                'removed': removed}
+
+    def _bundle(self, operation, args, application):
+        """Portable bundles of the state directory. An import stores records; it applies and plays nothing."""
+        try:
+            if operation == 'bundle.export':
+                return self._bundle_export(**args)
+            if operation == 'bundle.inspect':  # an invalid bundle is a result here, not a refusal
+                return self._bundle_inspect(args['bundle'])
+            if operation == 'bundle.import':
+                return self._bundle_import(application, **args)
+            report = profile_bundles.diff_bundle(self.root, args['bundle'])
+            if not report.pop('ok'):
+                raise profile_bundles.BundleError(**report['error'])
+            return {'applied': False, **report}
+        except CapabilityError as error:  # BundleError is one
+            raise _bundle_refusal(error, args.get('bundle')) from None
+        except source_routing.RoutingError as error:  # of the lock on the directory
+            raise _refusal(error) from None
+        except (OSError, ValueError):
+            raise AgentFailure('storage_invalid', 'Private state directory unavailable') from None
+
+    def _bundle_export(self, name=None, bundle_name=None):
+        if name is not None and bundle_name is not None:
+            raise AgentFailure('invalid_request', 'name and bundle_name are the same argument; give one')
+        report = profile_bundles.export_bundle(self.root, bundle_name if name is None else name, self.clock)
+        if not report.pop('ok'):
+            raise profile_bundles.BundleError(**report['error'])
+        return report
+
+    @staticmethod
+    def _bundle_inspect(bundle):
+        report = profile_bundles.validate_bundle(bundle)
+        # A refused bundle can hold anything here: repeat only a harmless name and something that is a digest.
+        name, digest = bundle.get('bundle_name'), bundle.get('digest')
+        if not profile_bundles._text(name, 1, profile_bundles.MAX_NAME) or profile_bundles._host_values(name):
+            name = None
+        if not isinstance(digest, str) or not re.fullmatch(fleet_profiles.DIGEST_PATTERN, digest):
+            digest = None
+        return {'valid': report.pop('ok'), 'bundle_name': name, 'digest': digest, **report}
+
+    def _bundle_import(self, application, bundle, mode='merge'):
+        """The steps of profile_bundles.import_bundle, which cannot be called here: it takes application.lock
+        itself, and would wait in vain for the caller of this operation, who holds that lock already."""
+        engine, control = profile_bundles, getattr(application, 'control', None)
+        document, _ = engine._checked(bundle)
+        scenes = getattr(control, 'scenes', None) or self.scenes
+        snapshots = getattr(control, 'snapshots', None)
+        with engine._root(self.root) as fd, scenes.lock, snapshots.lock if snapshots else contextlib.nullcontext():
+            if fd is None:
+                raise engine._unsafe('The state directory')
+            source_routing._lock(fd)  # keeps guided tuning and other programs out until the directory is closed
+            state, record = engine._State(fd), None
+            writes, changes, skipped, warnings = engine._plan(state, document['sections'], mode)
+            if writes:
+                record = engine._save_backup(fd, state, writes, 'import-' + mode)
+                engine._guarded(fd, record, lambda: engine._apply(fd, writes))  # restores the files if it fails
+        for change in changes.values():
+            others = change.pop('others')
+            change['removed'] = others if mode == 'replace' else []
+        return {'changed': bool(writes), 'mode': mode, 'backup_id': record and record['backup_id'],
+                'bundle_name': document['bundle_name'], 'digest': document['digest'], 'changes': changes,
+                'skipped': skipped, 'files': sorted(writes), 'warnings': state.warnings + warnings,
+                'playback_touched': False}
+
     def execute(self, operation, args, application):
         """Every operation except ``agent.run``. The caller holds the application lock."""
         if operation not in SCHEMAS or not _valid(operation, args):
@@ -1001,6 +1265,12 @@ class Store:
             return self._crossover(operation, args)
         if operation.startswith('room.'):
             return self._room(operation, args)
+        if operation.startswith('decay.'):
+            return self._decay(operation, args)
+        if operation.startswith(('schedule.', 'sleep_timer.')):
+            return self._schedule(operation, args, application)
+        if operation.startswith('bundle.'):
+            return self._bundle(operation, args, application)
         if operation == 'agent.status':
             return self.status()
         if operation == 'agent.context':
