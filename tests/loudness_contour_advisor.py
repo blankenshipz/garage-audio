@@ -435,6 +435,13 @@ class FilterTests(Case):
     def test_no_taper_shelf_with_a_highpass(self):
         self.assertNotIn('loudness_taper', lc.camilladsp_filters(60, 80, 40, 'ported'))
 
+    def test_a_highpass_far_below_f3_keeps_the_taper_shelf(self):
+        for corner, kept in ((10, True), (41, True), (41.25, False), (44, False)):
+            filters = lc.camilladsp_filters(60, 80, 55, 'sealed', corner)
+            self.assertEqual('loudness_taper' in filters, kept, corner)
+        filters = lc.camilladsp_filters(60, 80, 55, 'sealed', 10)
+        self.assertLess(abs(lc.filter_response_db(filters, 31.5) - lc.target_db(31.5, 60, 80, 55)), 0.5)
+
     def test_no_taper_shelf_without_f3(self):
         self.assertNotIn('loudness_taper', lc.camilladsp_filters(60, 80))
 
@@ -710,6 +717,9 @@ class SubsonicTests(Case):
         report = audit(listening_spl_db=65, reference_spl_db=80, enclosure_type='ported', subsonic_hpf_hz=25)
         self.assertEqual((report.status, report.subsonic.used_hz), ('PASS', 25))
         self.assertIn('subsonic_hpf_hz:', ' '.join(report.not_judged))
+        for box in (None, 'sealed'):
+            report = audit(listening_spl_db=65, reference_spl_db=80, enclosure_type=box, subsonic_hpf_hz=60)
+            self.assertIn('subsonic_hpf_hz: cannot be judged without f3_hz.', report.not_judged)
 
     def test_the_highpass_protects_below_the_tuning(self):
         filters = lc.camilladsp_filters(60, 80, 80, 'ported')
@@ -824,6 +834,12 @@ class VerdictTests(Case):
         texts = [base(ambient_noise_dba=noise).to_dict()['warnings'][0] for noise in (80, 60)]
         self.assertIn('15.0 dB below', texts[0])
         self.assertIn('5.0 dB above', texts[1])
+
+    def test_ambient_is_not_rounded_up_to_the_limit(self):
+        report = base(ambient_noise_dba=55.04)
+        self.has(report, 'MASKED_BY_AMBIENT', 'WARN')
+        self.assertIn('is 9.9 dB above', report.to_dict()['warnings'][0])
+        self.assertIn('is 0.1 dB below', base(ambient_noise_dba=65.04).to_dict()['warnings'][0])
 
     def test_ambient_not_given(self):
         self.assertIsNone(base().levels.ambient_margin_db)

@@ -30,7 +30,7 @@ Cut-only target:
 * The usable band begins at ``f3_hz``, or at 31.5 Hz if that is not given. What is below never sets the peak, so a
   higher f3 never costs more midrange.
 * Below f3 the compensation falls linearly over two octaves, by all of it but at most 12 dB. The filters do this with a
-  low shelf one octave below f3, or with the subsonic high-pass if there is one.
+  low shelf one octave below f3, or with the subsonic high-pass if there is one at 0.75 * f3 or higher.
 * Above the reference level nothing is compensated: the target is 0 dB everywhere, and it warns.
 
 Filters: two high shelves for the bass slope, two broad peaking cuts that leave the treble standing, the low shelf or a
@@ -428,6 +428,11 @@ def _used_hpf(f3, enclosure, stated):
     return stated
 
 
+def _needs_taper(f3, corner):
+    """Whether the low shelf is needed: a high-pass far below f3 leaves the bass under f3 standing."""
+    return corner is None or f3 is not None and _tidy(corner / f3) < WARN_HPF_RATIO
+
+
 def _unsafe(name, reason):
     raise LoudnessContourAdvisorError(f'{name}: {reason}', 'unsafe_filter')
 
@@ -506,7 +511,7 @@ def camilladsp_filters(listening_spl_db, reference_spl_db, f3_hz=None, enclosure
     if corner is not None:
         filters['loudness_subsonic'] = {'type': 'BiquadCombo', 'parameters': {
             'type': 'ButterworthHighpass', 'freq': corner, 'order': 4}}
-    for name, kind, freq, q, gain in _fitted(listening, reference, f3, corner is None):
+    for name, kind, freq, q, gain in _fitted(listening, reference, f3, _needs_taper(f3, corner)):
         filters[name] = {'type': 'Biquad', 'parameters': {'type': kind, 'freq': freq, 'q': q, 'gain': gain}}
     filters['loudness_limiter'] = {'type': 'Limiter', 'parameters': {'clip_limit': limit, 'soft_clip': False}}
     return assert_cut_only(filters)
@@ -804,8 +809,8 @@ def _judge_headroom(levels):
 
 def _judge_ambient(setup, levels):
     margin = levels.ambient_margin_db
-    text = (f'The listening level is {abs(margin):.1f} dB {"below" if _tidy(margin, 1) < 0 else "above"} the ambient '
-            f'noise of {setup.ambient_noise_dba:g} dBA')
+    distance = f'{_up(-margin)} dB below' if _tidy(margin) < 0 else f'{_down(margin)} dB above'
+    text = f'The listening level is {distance} the ambient noise of {setup.ambient_noise_dba:g} dBA'
     if _tidy(margin) < MIN_AMBIENT_MARGIN_DB:
         return Finding('MASKED_BY_AMBIENT', 'ambient', 'WARN', f'{text}. Below {MIN_AMBIENT_MARGIN_DB:g} dB the noise '
                        'covers quiet passages, and compensation does not bring them back.',
@@ -860,7 +865,7 @@ def _not_judged(setup):
                      'cannot play that, and the midrange is cut more than needed.')
     if setup.enclosure_type is None:
         found.append('enclosure_type: not given, so it is not known if a subsonic high-pass is needed.')
-    elif setup.enclosure_type == 'ported' and setup.f3_hz is None and setup.subsonic_hpf_hz is not None:
+    if setup.f3_hz is None and setup.subsonic_hpf_hz is not None:
         found.append('subsonic_hpf_hz: cannot be judged without f3_hz.')
     if setup.ambient_noise_dba is None:
         found.append('ambient_noise_dba: not given, so it is not known if noise covers quiet passages.')
