@@ -32,7 +32,7 @@ How to read the classes:
 | [guides/open-source-adoption.md](guides/open-source-adoption.md) | Adopting or integrating the project: who it suits, a five-minute sandbox without hardware, connecting an MCP client, the safety guarantees, and how to take part |
 | [guides/contributing-advisors.md](guides/contributing-advisors.md) | Contributing an advisor: a complete small example with its test, the input and speaker-safety rules, parity between Python and the dashboard, the ops MCP tool, and the checks before a pull request |
 | [guides/agent-integration.md](guides/agent-integration.md) | Connecting an AI agent: client entries for both MCP servers, raw JSON-RPC, how tools, operations and fixed limits fit together, and four walkthroughs from prompt to report |
-| [guides/use-cases.md](guides/use-cases.md) | Cookbook: sixteen tasks with commands to copy, what the agent does and what stays with you |
+| [guides/use-cases.md](guides/use-cases.md) | Cookbook: seventeen tasks with commands to copy, what the agent does and what stays with you |
 | [guides/hardware-setups.md](guides/hardware-setups.md) | Four example systems, from a stereo pair to a garage and a patio in step, with parts, signal flow and checks. Example numbers, not measured results |
 | [guides/hardware-wiring-and-safety.md](guides/hardware-wiring-and-safety.md) | Wiring a 2.0, 2.1 or bi-amp system: topologies, cables, grounding, tweeter protection, and a checklist before an amplifier is switched on |
 | [guides/building-your-own-system.md](guides/building-your-own-system.md) | Planning hardware, sources and the path from wiring to DSP |
@@ -63,6 +63,7 @@ How to read the classes:
 | [profile-diff-advisor.md](profile-diff-advisor.md) | Profile diff advisor: what is different between two audio profiles, whether the new one protects the speakers less, and in which order a person should make the change. `garage-audio profile-diff` or Python |
 | [bom-advisor.md](bom-advisor.md) | BOM advisor: whether the DAC, amplifiers, speakers and cables of a parts list fit together, and whether the list fits the budget with nothing essential left out. Python only |
 | [maintenance-advisor.md](maintenance-advisor.md) | Maintenance advisor: whether the sound drifted away from a baseline checkup, with likely causes and an inspection checklist, which maintenance task is due, and an audit of a result. Read-only, Python only |
+| [cabling-advisor.md](cabling-advisor.md) | Cabling advisor: whether speaker wire is thick enough and its jacket allowed where it runs, what a long signal cable loses in treble, its hum risk near AC wiring, and an audit of a result. Read-only, Python only |
 | [acoustic-history.md](acoustic-history.md) | Acoustic history: keeping measurements, comparing two of them, and reporting drift from a reference |
 | [room-decay.md](room-decay.md) | Room decay (RT60, EDT), clarity and echoes: targets per room type, treatment advice with estimated effect, and before/after comparison |
 | [treatment-planner.md](treatment-planner.md) | Treatment planner: how much acoustic panels absorb, the size of a bass trap, the RT60 before and after, and an audit of a plan for exits, vents, heat and fire |
