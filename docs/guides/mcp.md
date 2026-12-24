@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (93)**
+**Read-only (102)**
 
 | Area | Tools |
 |---|---|
@@ -495,7 +495,7 @@ Do not run it as root.
 | Guided room tuning | `guided_tuning_status` |
 | Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
 | Routing, fleet and audit | `routing_rules_list`, `routing_simulate`, `fleet_targets_list`, `fleet_sync_plan`, `audit_report_generate` |
-| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit`, `limiter_design`, `limiter_simulate`, `limiter_audit`, `amp_match_evaluate`, `amp_match_cable_loss`, `amp_match_audit`, `enclosure_design`, `enclosure_compare`, `enclosure_audit`, `treatment_porous`, `treatment_plan`, `treatment_audit`, `power_circuit_budget`, `ground_loop_diagnose`, `power_plan_audit` |
+| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit`, `limiter_design`, `limiter_simulate`, `limiter_audit`, `amp_match_evaluate`, `amp_match_cable_loss`, `amp_match_audit`, `enclosure_design`, `enclosure_compare`, `enclosure_audit`, `treatment_porous`, `treatment_plan`, `treatment_audit`, `power_circuit_budget`, `ground_loop_diagnose`, `power_plan_audit`, `abx_test_plan`, `abx_test_score`, `abx_test_audit`, `environment_drift_analyze`, `environment_endurance_assess`, `environment_plan_audit`, `noise_floor_assess`, `noise_exposure_plan`, `noise_plan_audit` |
 | Measurement history | `acoustic_history_list`, `acoustic_history_get`, `acoustic_history_compare`, `acoustic_history_drift` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
@@ -550,6 +550,7 @@ Which DSP tools apply depends on the mode:
 | Amplifier matching and cable loss | The three [amplifier tools](#amplifier-matching-and-cable-loss), on their arguments only | The same |
 | Room treatment and acoustic panels | The three [treatment tools](#room-treatment-and-acoustic-panels), on their arguments only | The same |
 | Power circuit budget and ground-loop safety | The three [power tools](#power-circuit-budget-and-ground-loop-safety), on their arguments only | The same |
+| Blind tests, garage climate and shop noise | The nine [field advisor tools](#blind-listening-tests-garage-climate-and-shop-noise), on their arguments only | The same |
 | Measurement history | The five [history tools](#acoustic-measurement-history-comparison-and-drift), on this server's own snapshots | The same |
 | Keep (only with `require_approval`; otherwise a change just stays) | `room_confirm_correction` | `dsp_confirm_change` |
 | Undo | `room_revert_correction` | `dsp_restore_backup` |
@@ -815,7 +816,7 @@ they store nothing, play nothing, contact no other system and never change the l
 | `zone_sync_plan` | Nothing | exactly one of `zones: [{"zone_id": "garage", "preset": "snapcast_local", "acoustic_distance_m": 3}, ...]` (2 to 16 [zones](../zone-sync.md#zones-file)) and `preset_demo: true` (three example zones); optional `mode: "music"` (default), `"video_lipsync"` or `"open_doorway"`, `adjacent_pairs: [{"zone_a": "garage", "zone_b": "kitchen", "doorway_distance_m": 2.5}]`, `sample_rate_hz` (8000 to 384000, default 48000) | `plan`: `anchor_zone_id` (the slowest zone), `anchor_latency_ms`, `excessive_group_latency`, `zones`, each with `total_latency_ms`, `compensation_delay_ms`, `compensation_samples`, a `camilladsp_preview` and a `snapcast_preview`, `bleed_assessments` (sound through doorways), `warnings`, `notes` and `safety`, the result of the audit |
 | `zone_sync_calibrate` | Offsets you measured | `reference_zone: "garage"`, `measurements: {"kitchen": [12.1, 11.9, 12.0]}` (1 to 15 other zones); optional `unit: "ms"` (default) or `"samples"`, `sample_rate_hz` | `calibration`: the same delays and previews for each zone, and `median_offset_ms`, `mad_ms`, `outlier_count`, `confidence` and `excessive_drift`; `warnings`, `notes` and `safety` |
 | `zone_sync_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: `errors`, `warnings`, and `checks`: for each check, whether it passed |
-| `gain_staging_analyze` | Nothing | optional `dac_preset: "consumer_2vrms"` (default), `"usb_dongle_1vrms"`, `"balanced_pro_4dbu"` or `"studio_interface_16dbu"`; `dac_max_vrms: 2` or `dac_max_dbu: 8.24`, which win over the preset; `dac_dynamic_range_db: 112`; `digital_trim_db`, limiter_ceiling_db and `analog_pad_db` (−200 to 0, default 0, −1 and 0); amp_input_sensitivity_vrms (default 1.4), amp_gain_db (0 to 100, default 26), `speaker_sensitivity_db_1w1m: 88` (default), `speaker_impedance_ohm: 8` (default), `distance_m` (default 2.5) | `analysis`: `inputs`, dac_output (levels after trim, pad and limiter), amp_interface with `clips_amp_before_0dbfs`, `under_drives_amp`, `headroom_margin_db` and `digital_clip_point_dbfs`, `noise_floor` with `idle_spl_listening_db` and `hiss_risk`, `recommendations` and `warnings` |
+| `gain_staging_analyze` | Nothing | optional `dac_preset: "consumer_2vrms"` (default), `"usb_dongle_1vrms"`, `"balanced_pro_4dbu"` or `"studio_interface_16dbu"`; `dac_max_vrms: 2` or `dac_max_dbu: 8.24`, which win over the preset; `dac_dynamic_range_db: 112`; `digital_trim_db`, limiter_ceiling_db and `analog_pad_db` (−200 to 0, default 0, −1 and 0); amp_input_sensitivity_vrms (default 1.4), amp_gain_db (0 to 100, default 26), `speaker_sensitivity_db_1w1m: 88` (default), `speaker_impedance_ohm: 8` (default), `distance_m` (default 2.5) | `analysis`: `inputs`, dac_output (levels after trim, pad and limiter), amp_interface with `clips_amp_before_0dbfs`, `under_drives_amp`, `headroom_margin_db` and `digital_clip_point_dbfs`, noise_floor with `idle_spl_listening_db` and `hiss_risk`, `recommendations` and `warnings` |
 | `dac_channel_matrix` | Nothing | optional `topology: "stereo"` (default), `"2.1"`, `"2.2"`, `"biamp_2way"`, `"biamp_2way_sub"` or `"multi_zone"`; `dac_channels: 4` (2 to 18, default 2), `channel_map: {"left": 0, "right": 1, "sub": 3}` (every role), `channel_trims_db: {"sub": -3}` (−200 to 0), `index_base` (0 or 1, default 0), `multi_zone_count` (2 to 9, default 2, only for `multi_zone`), `tweeter_hpf_hz` (800 to 20000) | `matrix`: `channels`, each with its role, DAC channel, trim, `sources`, `tweeter_protection_required` and `min_hpf_hz`; `tweeter_protection`, a `camilladsp_preview` of the mixer and `warnings` |
 | `gain_staging_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: `violations`, `warnings`, and `checks`: a list with `name`, `ok` and `applicable` |
 
@@ -852,7 +853,7 @@ change the live sound. They measure nothing themselves. `system_capabilities` li
 | Tools | Needs | Key arguments | Returns |
 |---|---|---|---|
 | `mic_calibration_audit` | A calibration | exactly one of `calibration_text: "..."` (the full text of a REW, UMIK-1 or generic file) and `points: [[20, 0.5], ...]` (or objects with `freq_hz`, `offset_db` and optional `phase_deg`); optional `expected_orientation: "0deg"` or `"90deg"`, `source_name` (a label of up to 64 characters, only repeated in the result) | `safe`, and `report`: `verdict` (`pass`, `warn` or `fail`), `summary` with `row_count`, `freq_min_hz`, `freq_max_hz`, `sens_factor_db` and `detected_orientation`, `checks`, `violations`, `warnings` and `recommendations` |
-| `sweep_quality_audit` | Levels you measured | either `sweep: {...}` or the same values as single arguments: `playback_level_dbfs: -18` and `peak_input_dbfs: -14` (both required), optional `noise_floor_dbfs`, `loopback_drift_ms`, `timing_jitter_ms`, `thd_pct`, `label`, `bands: {"bass": {"signal_db": 74, "noise_db": 38}}` ([bands](../measurement-qa.md#bands)) | `safe`, and `report`: `verdict`, `safety_violation`, `metrics`, `band_snr_db`, `checks`, `violations`, `warnings` and `recommendations` |
+| `sweep_quality_audit` | Levels you measured | either `sweep: {...}` or the same values as single arguments: `playback_level_dbfs: -18` and `peak_input_dbfs: -14` (both required), optional noise_floor_dbfs, `loopback_drift_ms`, `timing_jitter_ms`, `thd_pct`, `label`, `bands: {"bass": {"signal_db": 74, "noise_db": 38}}` ([bands](../measurement-qa.md#bands)) | `safe`, and `report`: `verdict`, `safety_violation`, `metrics`, `band_snr_db`, `checks`, `violations`, `warnings` and `recommendations` |
 | `measurement_session_audit` | Levels you measured | `sweeps: [{...}, {...}]` (2 to 16 [sweep objects](../measurement-qa.md#sweep-object) of one setup); optional `calibration_report: {...}` or `calibration_text: "..."`, not both; `expected_orientation`, only with the text | `safe`, `limits`, and `report`: `verdict`, `ready_for_peq`, `safety_violation`, `repeatability` with `std_dev_db` for each band, `outlier_sweeps`, sweep_reports, calibration_verdict, `violations`, `warnings` and `recommendations` |
 
 * **Only a check.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. `ready_for_peq`
@@ -1091,6 +1092,51 @@ nothing themselves. `system_capabilities` lists them in the domain `acoustics`.
   required value, and a preset together with `voltage_v` or `breaker_amps` are refused with `invalid_argument`. For an unknown field
   inside a load or a proposed fix, `reason` is `unknown_field`.
 * **Not an inspection.** The figures are estimates. Leave fixed wiring to an electrician and follow the local code.
+
+The Garage Audio MCP server and the on-platform agent do not have these tools.
+
+#### Blind listening tests, garage climate and shop noise
+
+These tools plan and score blind listening tests, say what temperature, humidity and dust do to the sound and the equipment, and
+estimate what shop noise masks and how much of the daily noise dose a session uses. All nine are read-only and work the same in both
+modes. They use only their arguments: they store nothing, play nothing, contact no other system and never change the live sound. They
+measure nothing themselves. `system_capabilities` lists them in the domain `acoustics`. The calculations are described under
+[listening tests](../listening-test-advisor.md), [environment](../environment-advisor.md) and [noise floor](../noise-floor-advisor.md).
+
+| Tools | Needs | Key arguments | Returns |
+|---|---|---|---|
+| `abx_test_plan` | Nothing; measured levels for a full check | optional `test_type: "abx"` (default), `"ab_preference"` or `"abc_hr"`, `trials: 16` (default, up to 500), `alpha: 0.05`, `target_power: 0.8`, `expected_accuracy: 0.85`, `seed: 4711`, `listening_spl_dba: 78`, `clip_seconds: 30`, `rest_seconds: 10`, `configs: [{"id": "a", "label": "Flat", "measured_spl_db": 78}, {"id": "b", "label": "New EQ", "measured_spl_db": 80}]` (2 to 6, all with `measured_spl_db` or all with `measured_lufs`) | `safe`, and `plan`: `status` (`pass`, `warn` or `fail`), `inputs`, `statistics` with `k_critical`, `power` and `recommended_trials`, `schedule`, `worksheet`, `session` with `niosh_dose`, `level_match` with a `trim_db` per configuration, `violations`, `warnings` and `recommendations` |
+| `abx_test_score` | The answers of a finished test | `trials: 16`, and `correct: 13`, or for `ab_preference` instead `prefer_a: 11` and `prefer_b: 4`; optional `test_type`, `alpha` | `safe`, and `evaluation`: `verdict` (`statistically_significant`, `inconclusive` or `underpowered`), `p_value`, `proportion`, `wilson_ci_95`, `counted_trials`, `ties`, `recommended_trials`, `recommendation`, `violations` and `warnings` |
+| `abx_test_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: `status`, `violations`, `warnings`, `recommendations`, and `checks`: a list with `name`, `status` and `message` |
+| `environment_drift_analyze` | Temperature and humidity, of one climate or of two | One climate: `ambient_temp_c: 5` and `relative_humidity_pct: 60`; optional `baseline_temp_c: 20`, `baseline_humidity_pct: 50`. Two climates: `winter: {"ambient_temp_c": 5, "relative_humidity_pct": 60}` and `summer: {...}`, or `baseline: {...}` and `current: {...}`. With either, optional `pressure_kpa: 101.325`, `distance_m: 3`, `room_modes_hz: [34, 57]` (up to 32), `port_tuning_hz: 32` | `safe`, `explanation`, and `drift`: `kind`, `status`, `speed_of_sound_shift_pct`, shifted room modes and `port_tuning`, `absorption` per band; for two climates also `seasons` and `seasonal_profile` |
+| `environment_endurance_assess` | Temperature and humidity | `ambient_temp_c: 35`, `relative_humidity_pct: 60`; optional `equipment_surface_temp_c: 12`, `amp_max_ambient_c: 40`, `amp_min_operating_c: -10`, `amp_topology: "class_d"`, `enclosure_type: "ported"`, `surround_material: "rubber"`, `dust_class: "clean"` (default), `"woodshop"`, `"metalshop"` or `"auto_bay"`, `equipment_ip_rating: "IP20"`, `has_fan_or_filter: true`, `ventilation_clearance_cm: 10`, `duty_hours: 6`, and the baseline, pressure and distance as above | `safe`, and `environment`: `status`, power_on_allowed, `recommended_trim_db`, `dew_point_margin_c`, `warm_up_minutes`, `thermal_derating_factor`, `inspection_interval_days`, `checks`, `violations`, `warnings` and `recommendations` |
+| `environment_plan_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: as for `abx_test_audit`, with `audited_kind`, `recomputed_status` and power_on_allowed |
+| `noise_floor_assess` | The noise: a preset, octave bands or a level in dBA | Exactly one of `preset: "box_fan"`, `octave_bands_db: {"63": 52, "125": 45, "250": 40, "500": 37, "1000": 35, "2000": 32, "4000": 28, "8000": 24}` and `ambient_dba: 48`; optional `ambient_dbc: 60` (not with a preset), `target_listening_dba: 75`, `session_minutes: 60` (up to 240), `safe_ceiling_dba: 85` (can only be lowered) | `safe`, and `noise`: `status`, `nc`, `c_minus_a_db`, `masking_margins`, `dynamic_range_window_db`, `combined_leq_dba`, `dose_pct`, `remaining_playback_minutes`, `recommended_trim_db`, `pause_music_recommended`, `hearing_protection_recommended`, `checks`, `violations`, `warnings` and `recommendations` |
+| `noise_exposure_plan` | The parts of the day | `segments: [{"label": "Sawing", "minutes": 20, "preset": "table_saw", "hearing_protection_nrr": 30}, {"minutes": 90, "level_dba": 50, "music_dba": 75}]` (up to 32); optional `target_spl_dba: 75`, `hearing_protection_nrr: 25` for segments without their own | `safe`, and `exposure`: `status`, `segments`, `dose_pct`, `protected_dose_pct`, `twa_dba`, `remaining_safe_minutes`, `remaining_limited_by`, `recommended_trim_db`, `pause_music_recommended`, `checks`, `violations`, `warnings` and `recommendations` |
+| `noise_plan_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: as for `abx_test_audit`, with `audited_kind` and `recomputed_status` |
+
+* **Keep the test blind.** `schedule`, `seed` and `inputs` in a plan reveal the answers: show the listener only the `worksheet`.
+  Without a `seed` the schedule is always the same. Without `configs` the plan warns that the levels are not verified.
+* **A score is not a preference.** `safe` in a score only means that no check failed; read the `verdict`. `inconclusive` does not
+  prove that there is no difference, and no tool can tell from the answers whether the levels were matched.
+* **One climate or two.** With one climate, `environment_drift_analyze` runs `compute_air_acoustics`: the air now against the
+  baseline of the tuning, 20 °C and 50 % unless stated. The equipment is not assessed, so `safe` says nothing about switching it on.
+  With `winter` and `summer`, or `baseline` and `current`, it runs `compare_seasons`: the drift from the first to the second, and
+  whether the equipment may be switched on in each. `kind` and `explanation` say which was done. One climate beside two, half a pair
+  and a mixed pair are refused.
+* **Cuts only.** Every trim is 0 or negative. Noise is never a reason to play louder: from 80 dBA of tool noise the advice is to pause
+  the music. Presets are typical estimates; measure with a sound level meter if you can.
+* **An unsafe result is a result.** `ok` is true and `safe` is false if the status is `fail`: a session that is too loud, condensation,
+  metal dust on open electronics, or a noise dose above 100 %. `safe` is true for `warn`, so read the `warnings` too.
+* **The audits are results.** They never refuse the contents of a plan. Pass the whole result of one of the other two tools of the same
+  group, or the object in it, unchanged and with its `inputs`. Everything is worked out again: missing, unknown or changed values, a
+  boost, and `applied` or `live_sound_changed` that is not false all fail. For climate and noise, `audit.ok` alone only says that the
+  result is genuine; `safe` is true only if the garage it describes has no failed check either.
+* **Refusals.** For the other six tools, a value out of range or of the wrong type, true or false instead of a number, a missing value
+  and an unknown field are refused with `invalid_argument`. Where the calculation names a more exact cause, it is in `reason`, such as
+  `unknown_field`, `missing_field`, `conflicting_fields` or `too_long`.
+* **Only a plan.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. The figures are
+  estimates: no medical advice, no workplace noise assessment and no substitute for the data sheet of the equipment.
 
 The Garage Audio MCP server and the on-platform agent do not have these tools.
 

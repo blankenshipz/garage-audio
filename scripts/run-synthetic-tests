@@ -125,6 +125,7 @@ TESTS = (
     'ops_mcp_limiter.py',
     'ops_mcp_amp_matching.py',
     'ops_mcp_treatment.py',
+    'ops_mcp_field_advisors.py',
     'test_inventory.py',
     'measurement_signal.py',
     'trusted_lan.py',

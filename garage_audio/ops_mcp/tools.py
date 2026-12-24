@@ -28,14 +28,15 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from .. import (acoustic_history, amp_matching, audit_report, crossover_advisor, enclosure_advisor, fleet_profiles,
-               gain_staging, limiter_advisor, loudness_planner, measurement_qa, multisub_optimizer, placement_advisor,
+from .. import (acoustic_history, amp_matching, audit_report, crossover_advisor, enclosure_advisor, environment_advisor,
+               fleet_profiles, gain_staging, limiter_advisor, listening_test_advisor, loudness_planner, measurement_qa,
+               multisub_optimizer, noise_floor_advisor, placement_advisor,
                power_grounding_advisor, room_acoustics, room_decay, source_routing, target_curves, treatment_planner, zone_sync)
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
 from . import (acoustics_ops, amp_matching_ops, approval, automation_ops, bundles, diagnostics, discovery, dsp,
-               enclosure_ops, guided_tuning, health, history_ops, limiter_ops, loudness_ops, measure, measure_cal, measure_session,
+               enclosure_ops, field_advisor_ops, guided_tuning, health, history_ops, limiter_ops, loudness_ops, measure, measure_cal, measure_session,
                measurement_qa_ops, music, placement_ops, power_ops, recovery, room, room_model, room_multisub_ops, scenes,
                sync_gain_ops, treatment_ops, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
@@ -592,6 +593,110 @@ GROUND_LOOP = {
     'proposed_fixes': {'type': 'array', 'items': {'anyOf': [{'type': 'string'}, {'type': 'object'}]}, 'description': (
         f'Up to {power_grounding_advisor.MAX_FIXES} actions to screen before anyone does them, in English: texts, or objects '
         f'with action and optionally target and description, each up to {power_grounding_advisor.MAX_FIX_TEXT} characters.')}}
+# Blind listening tests, climate and shop noise. The engines check what is inside the open objects, and every range.
+ABX_TYPE = {'type': 'string', 'enum': list(listening_test_advisor.TEST_TYPES), 'description': (
+    'abx: is X the same as A or B? ab_preference: which of two is preferred? abc_hr: which of three matches the hidden '
+    'reference? Default abx.')}
+ABX_ALPHA = {**NUM, 'description': 'Significance level, above 0 and below 0.5. Default '
+                                   f'{listening_test_advisor.DEFAULT_ALPHA:g}.'}
+ABX_PLAN = {
+    'test_type': ABX_TYPE,
+    'trials': {'type': 'integer', 'description': f'1 to {listening_test_advisor.MAX_PLAN_TRIALS}. Default 16.'},
+    'alpha': ABX_ALPHA,
+    'target_power': {**NUM, 'description': 'Wanted probability of finding a real difference, above 0 and below 1. Default '
+                                           f'{listening_test_advisor.DEFAULT_POWER:g}.'},
+    'expected_accuracy': {**NUM, 'description': (
+        'Share of right answers expected if the difference is audible, above chance (1/2, for abc_hr 1/3) and at most 1. '
+        f'Default {listening_test_advisor.DEFAULT_ACCURACY:g}.')},
+    'seed': {'type': 'integer', 'description': 'Of the hidden schedule, 0 or more. Give one that the listener does not know; '
+                                               'without it the schedule is always the same.'},
+    'listening_spl_dba': _amp_number(listening_test_advisor.LISTENING_SPL_DBA, 'dBA', ' Default 78.'),
+    'clip_seconds': _amp_number(listening_test_advisor.CLIP_SECONDS, 's', ' Length of one clip. Default 30.'),
+    'rest_seconds': _amp_number(listening_test_advisor.REST_SECONDS, 's', ' Pause per trial. Default 10.'),
+    'configs': {'type': 'array', 'items': {'type': 'object'}, 'description': (
+        f'{listening_test_advisor.MIN_CONFIGS} to {listening_test_advisor.MAX_CONFIGS} configurations to match in loudness, by '
+        'cuts only. Required in each: id (unique), label, and either measured_spl_db or measured_lufs, the same one for all. '
+        'Without configs the plan warns that the levels are not verified.')}}
+ABX_SCORE = {
+    'test_type': ABX_TYPE,
+    'trials': {'type': 'integer', 'description': f'Trials done, 1 to {listening_test_advisor.MAX_TRIALS}.'},
+    'correct': {'type': 'integer', 'description': 'Right answers. Required for abx and abc_hr, not for ab_preference.'},
+    'prefer_a': {'type': 'integer', 'description': 'Answers for A. Required for ab_preference only.'},
+    'prefer_b': {'type': 'integer', 'description': 'Answers for B. Required for ab_preference only. What is missing from '
+                                                   'trials is a tie.'},
+    'alpha': ABX_ALPHA}
+CLIMATE = {
+    'ambient_temp_c': _amp_number(environment_advisor.TEMPERATURE_C, 'degrees C', ' Air in the garage now.'),
+    'relative_humidity_pct': _amp_number(environment_advisor.HUMIDITY_PCT, '%', ' Now.'),
+    'baseline_temp_c': _amp_number(environment_advisor.TEMPERATURE_C, 'degrees C', ' When the system was tuned. Default '
+                                   f'{environment_advisor.DEFAULT_TEMPERATURE_C:g}.'),
+    'baseline_humidity_pct': _amp_number(environment_advisor.HUMIDITY_PCT, '%', ' When the system was tuned. Default '
+                                         f'{environment_advisor.DEFAULT_HUMIDITY_PCT:g}.'),
+    'pressure_kpa': _amp_number(environment_advisor.PRESSURE_KPA, 'kPa', ' Default '
+                                f'{environment_advisor.DEFAULT_PRESSURE_KPA:g}.'),
+    'distance_m': _amp_number(environment_advisor.DISTANCE_M, 'm', ' From the speaker to the listener. Default '
+                              f'{environment_advisor.DEFAULT_DISTANCE_M:g}.')}
+ENDURANCE = {
+    **CLIMATE,
+    'equipment_surface_temp_c': _amp_number(environment_advisor.TEMPERATURE_C, 'degrees C', ' Coldest surface of the '
+                                            'equipment. Without it, it is taken to be as warm as the air.'),
+    'amp_max_ambient_c': _amp_number(environment_advisor.AMP_MAX_AMBIENT_C, 'degrees C', ' From the data sheet. Default '
+                                     f'{environment_advisor.DEFAULT_AMP_MAX_C:g}.'),
+    'amp_min_operating_c': _amp_number(environment_advisor.AMP_MIN_OPERATING_C, 'degrees C', ' From the data sheet. Default '
+                                       f'{environment_advisor.DEFAULT_AMP_MIN_C:g}.'),
+    'amp_topology': {'type': 'string', 'enum': list(environment_advisor.AMP_TOPOLOGIES), 'description': 'Amplifier class.'},
+    'enclosure_type': {'type': 'string', 'enum': list(environment_advisor.ENCLOSURE_TYPES),
+                       'description': 'Speaker cabinet.'},
+    'surround_material': {'type': 'string', 'enum': list(environment_advisor.SURROUNDS),
+                          'description': 'Surround of the woofer. Unknown counts as rubber.'},
+    'dust_class': {'type': 'string', 'enum': list(environment_advisor.DUST_CLASSES), 'description': 'Default clean.'},
+    'equipment_ip_rating': {'type': 'string', 'description': "Like 'IP20' or 'IP5X'. Unknown counts as unsealed."},
+    'has_fan_or_filter': {'type': 'boolean', 'description': 'Whether the equipment has a fan or a filter.'},
+    'ventilation_clearance_cm': _amp_number(environment_advisor.CLEARANCE_CM, 'cm', ' Free space around the heatsinks.'),
+    'duty_hours': _amp_number(environment_advisor.DUTY_HOURS, 'hours', ' In use per day.')}
+
+
+def _climate(text):
+    return {'type': 'object', 'description': (
+        f'{text} Required: ambient_temp_c and relative_humidity_pct. Optional: {", ".join(list(ENDURANCE)[2:])}, as in '
+        'environment_endurance_assess.')}
+
+
+ENVIRONMENT_DRIFT = {
+    **CLIMATE,
+    'room_modes_hz': {'type': 'array', 'items': NUM, 'description': (
+        f'1 to {environment_advisor.MAX_MODES} room modes in the baseline or first climate, each '
+        + _range(environment_advisor.FREQUENCY_HZ, 'Hz'))},
+    'port_tuning_hz': _amp_number(environment_advisor.FREQUENCY_HZ, 'Hz', ' Port tuning in the baseline or first climate.'),
+    'winter': _climate('First climate, together with summer.'),
+    'summer': _climate('Second climate, together with winter.'),
+    'baseline': _climate('First climate, together with current.'),
+    'current': _climate('Second climate, together with baseline.')}
+_OCTAVE_BANDS = ('unweighted levels in dB, {:g} to {:g}, with all of the keys '.format(*noise_floor_advisor.LEVEL_DB)
+                 + ', '.join(map(str, noise_floor_advisor.OCTAVE_BANDS_HZ)))
+NOISE_FLOOR = {
+    'preset': {'type': 'string', 'enum': list(noise_floor_advisor.NOISE_PRESETS), 'description': (
+        'Typical noise, an estimate. Give exactly one of preset, octave_bands_db and ambient_dba.')},
+    'octave_bands_db': {'type': 'object', 'description': f'Measured noise per octave band: {_OCTAVE_BANDS} (Hz).'},
+    'ambient_dba': _amp_number(noise_floor_advisor.LEVEL_DB, 'dBA', ' Measured noise without music.'),
+    'ambient_dbc': _amp_number(noise_floor_advisor.LEVEL_DB, 'dBC', ' The same noise C-weighted; not with preset.'),
+    'target_listening_dba': _amp_number(noise_floor_advisor.TARGET_DBA, 'dBA', ' Music at the ear. Default '
+                                        f'{noise_floor_advisor.DEFAULT_TARGET_DBA:g}.'),
+    'session_minutes': {**NUM, 'description': f'Above 0, at most {noise_floor_advisor.MAX_SESSION_MINUTES}. Default '
+                                              f'{noise_floor_advisor.DEFAULT_SESSION_MINUTES:g}.'},
+    'safe_ceiling_dba': _amp_number(noise_floor_advisor.SAFE_CEILING_DBA, 'dBA', ' Highest level of noise and music '
+                                    'together. Can only be lowered; default '
+                                    f'{noise_floor_advisor.SAFE_CEILING_DBA[1]:g}.')}
+NOISE_EXPOSURE = {
+    'segments': {'type': 'array', 'items': {'type': 'object'}, 'description': (
+        f'1 to {noise_floor_advisor.MAX_SEGMENTS} parts of one day, together at most {noise_floor_advisor.MAX_TOTAL_MINUTES} '
+        f'minutes, of which {noise_floor_advisor.MAX_SESSION_MINUTES} with music. Required in each: minutes, and exactly one '
+        f"of level_dba (noise in dBA), preset ({', '.join(noise_floor_advisor.NOISE_PRESETS)}) and octave_bands_db "
+        f'({_OCTAVE_BANDS}). Optional: label, music_dba (added to the noise) and hearing_protection_nrr.')},
+    'target_spl_dba': _amp_number(noise_floor_advisor.TARGET_DBA, 'dBA', ' Level at the ear for the time that remains. '
+                                  f'Default {noise_floor_advisor.DEFAULT_TARGET_DBA:g}.'),
+    'hearing_protection_nrr': _amp_number(noise_floor_advisor.NRR_DB, 'dB', ' Noise reduction rating on the label, for '
+                                          'segments without their own.')}
 
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
@@ -1508,6 +1613,56 @@ TOOLS = [
              'Whole result of one of the two tools, or the budget or diagnosis in it, with its inputs and all results. '
              'Optional: claimed_status (pass, warn or fail).')}}, ['plan']),
          power_ops.audit),
+    Tool('abx_test_plan', READ, 'Plan a blind listening test: number of trials and statistical power, balanced hidden '
+         'schedule, worksheet for the listener, loudness matching by cuts only, and the sound exposure of the session. '
+         'schedule, seed and inputs reveal the answers: show the listener only the worksheet. A session that is too loud or '
+         'too long is a normal result with safe false and the violations in plan.' + PLAN_NOTE,
+         obj(ABX_PLAN), field_advisor_ops.abx_plan),
+    Tool('abx_test_score', READ, 'What the answers of a finished blind listening test show: exact p-value, confidence interval '
+         'and the verdict statistically_significant, inconclusive or underpowered. safe true does not mean that a difference '
+         'was heard: read the verdict. It cannot tell whether the levels were matched.' + PLAN_NOTE,
+         obj(ABX_SCORE, ['trials']), field_advisor_ops.abx_score),
+    Tool('abx_test_audit', READ, 'Check a result of abx_test_plan or abx_test_score. Everything is worked out again from its '
+         'inputs: a changed or missing value, a false claim of significance, a boost, an unsafe exposure and a result marked '
+         'as applied all fail. An unsafe plan is a normal result with safe false and the violations in audit.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': (
+             'Whole result of one of the two tools, or the plan or evaluation in it, unchanged and with its inputs.')}},
+             ['plan']),
+         field_advisor_ops.abx_audit),
+    Tool('environment_drift_analyze', READ, 'How temperature and humidity move the speed of sound, room modes, port tuning and '
+         'treble absorption. Give either ambient_temp_c and relative_humidity_pct, for now against the baseline of the tuning, '
+         'or two climates (winter and summer, or baseline and current), which also says whether seasonal profiles are worth it '
+         'and whether the equipment is safe in each. explanation says which was done.' + PLAN_NOTE,
+         obj(ENVIRONMENT_DRIFT), field_advisor_ops.environment_drift),
+    Tool('environment_endurance_assess', READ, 'Whether the climate and dust of a garage are safe for amplifiers and speakers: '
+         'condensation, cold surrounds with warm-up time, heat derating, dust and humidity, with the cut to hold the level '
+         'back. If the equipment must stay off, that is a normal result with safe and power_on_allowed false.' + PLAN_NOTE,
+         obj(ENDURANCE, ['ambient_temp_c', 'relative_humidity_pct']), field_advisor_ops.environment_endurance),
+    Tool('environment_plan_audit', READ, 'Check a result of environment_drift_analyze or environment_endurance_assess. '
+         'Everything is worked out again from its inputs: a changed or missing value, a hidden risk, a boost and a result '
+         'marked as applied all fail. safe is true only if the result is genuine and the climate in it has no failed check; '
+         'audit.ok alone only says that it is genuine.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': (
+             'Whole result of one of the two tools, or the drift or environment in it, unchanged and with its inputs.')}},
+             ['plan']),
+         field_advisor_ops.environment_audit),
+    Tool('noise_floor_assess', READ, 'Background noise of the shop: NC rating, rumble, which bands of the music it masks, the '
+         'range left below the safe ceiling, and the daily noise dose (NIOSH) of listening over it. Never advises playing '
+         'louder. Loud tools or too high a dose are a normal result with safe false and the violations in noise. An estimate, '
+         'not a workplace noise assessment.' + PLAN_NOTE,
+         obj(NOISE_FLOOR), field_advisor_ops.noise_floor),
+    Tool('noise_exposure_plan', READ, 'Noise dose (NIOSH) of a day made of several segments of tools and music, with and '
+         'without hearing protection, and how long music may still play. Too high a dose or unprotected tool noise is a normal '
+         'result with safe false and the violations in exposure. An estimate, not medical advice.' + PLAN_NOTE,
+         obj(NOISE_EXPOSURE, ['segments']), field_advisor_ops.noise_exposure),
+    Tool('noise_plan_audit', READ, 'Check a result of noise_floor_assess or noise_exposure_plan. Everything is worked out again '
+         'from its inputs: a changed or missing value, a hidden risk, a boost and a result marked as applied all fail. safe is '
+         'true only if the result is genuine and the noise in it has no failed check; audit.ok alone only says that it is '
+         'genuine.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': (
+             'Whole result of one of the two tools, or the noise or exposure in it, unchanged and with its inputs.')}},
+             ['plan']),
+         field_advisor_ops.noise_audit),
     # 14 Measurement history ----------------------------------------------------------
     Tool('acoustic_history_list', READ, 'Recorded measurement snapshots, newest first, with their metrics but without the '
          'frequency response. total counts the whole history, matching those that fit the filters.' + HISTORY_NOTE,
