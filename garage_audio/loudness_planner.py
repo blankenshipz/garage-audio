@@ -12,6 +12,7 @@ import cmath
 import functools
 import itertools
 import math
+import re
 
 PHON, FREQ_HZ = (20.0, 90.0), (20.0, 12500.0)
 # ISO 226:2003, Table 1: frequency in Hz, exponent alpha_f, transfer L_U in dB, hearing threshold T_f in dB SPL.
@@ -362,6 +363,8 @@ def compute_spl_budget(sensitivity_db_1w1m=88.0, amp_power_watts=100.0, distance
 
 # ---- audit ---------------------------------------------------------------------------------------
 MAX_DEPTH, MAX_NODES, MAX_FINDINGS, MAX_FILTERS = 32, 100_000, 100, 16
+MAX_PATH, SAFE_KEY = 160, re.compile(r'[A-Za-z0-9_]{1,40}')  # what a message may repeat of a plan
+RESPONSE_LOW_HZ, RESPONSE_HIGH_SHARE, RESPONSE_POINTS = 1.0, 0.49, 401  # the grid: up to this share of the rate
 CHECKS = ('structure', 'finite_numbers', 'cut_only', 'filter_parameters', 'not_applied', 'limiter', 'volume_trim',
           'headroom', 'clipping', 'thermal')
 # Names whose value is checked wherever they stand in a plan: {name: (check, limits, unit)}.
@@ -370,11 +373,24 @@ LIMITED = {**{name: ('cut_only', MAX_CUT_DB, ' dB') for name in ('gain_db', 'gai
            'limiter_threshold_dbfs': ('limiter', LEVEL_DBFS, ' dBFS'),
            'safe_volume_trim_dbfs': ('volume_trim', LEVEL_DBFS, ' dBFS'),
            'headroom_margin_db': ('headroom', (0.0, 1e6), ' dB')}
+SHELVES = ('Highshelf', 'Lowshelf')
+# Settings somebody could copy into CamillaDSP. They may stand only where they are compared with the filters.
+BLOCK_KEYS = ('camilladsp_preview', 'filters', 'mixers', 'pipeline', 'processors', 'parameters', 'delay')
+BLOCK_PLACES = (('loudness', 'filters'), ('loudness', 'camilladsp_preview'))
 CURVES = ('curve_db', 'predicted_db')
 RISKS = {'clipping_risk': ('clipping', 'the peaks of the target are above what the system reaches'),
          'thermal_overload_risk': ('thermal', 'the average power is above the thermal limit')}
 BUDGET_RESULTS = {'limiter_threshold_dbfs': 'limiter', 'safe_volume_trim_dbfs': 'volume_trim',
                   'headroom_margin_db': 'headroom', 'clipping_risk': 'clipping', 'thermal_overload_risk': 'thermal'}
+
+
+def _at(where, key):
+    """The place of ``key`` for a message. The plan may come from a stranger: a key that is not a plain name is not
+    repeated, and a long path is cut."""
+    at = f'{where}.{key}' if where else key
+    if not isinstance(key, str) or not SAFE_KEY.fullmatch(key):
+        at = f'{where}.<key>' if where else '<key>'
+    return at if len(at) <= MAX_PATH else f'{at[:MAX_PATH - 3]}...'
 
 
 class _Audit:
@@ -383,7 +399,8 @@ class _Audit:
 
     def fail(self, check, message):
         self.failed.add(check)
-        self.violations.append(message)
+        if len(self.violations) < MAX_FINDINGS and message not in self.violations:
+            self.violations.append(message)
 
     def limit(self, value, where, check, limits, unit=''):
         if not _within(value, limits):
@@ -395,14 +412,20 @@ class _Audit:
                 reason += ' (a boost)'
             self.fail(check, f'{where}: must be a finite number from {limits[0]:g} to {limits[1]:g}{unit}{reason}')
 
-    def sweep(self, value, where='', depth=0):
+    def sweep(self, value, where='', path=()):
         """Check every value with a known name, wherever it is: these numbers are what somebody would copy."""
         self.nodes += 1
-        if depth > MAX_DEPTH or self.nodes > MAX_NODES:
+        if len(path) > MAX_DEPTH or self.nodes > MAX_NODES:
             raise ValueError('too deep or too large')
         if isinstance(value, dict):
+            if value.get('type') in SHELVES and _is_number(value.get('q')) and value['q'] > SHELF_MAX_Q:
+                self.fail('cut_only', f"{_at(where, 'q')}: a shelf needs a Q of at most {SHELF_MAX_Q:g}; a steeper one "
+                                      'boosts next to its corner')
             for key, item in value.items():
-                at = f'{where}.{str(key)[:40]}' if where else str(key)[:40]
+                at, here = _at(where, key), (*path, key)
+                if key in BLOCK_KEYS and here[:2] not in BLOCK_PLACES:
+                    self.fail('filter_parameters', f'{at}: only loudness.filters and loudness.camilladsp_preview may '
+                                                   'hold filters or other DSP settings')
                 if key in LIMITED:
                     self.limit(item, at, *LIMITED[key])
                 elif key in CURVES:
@@ -411,12 +434,14 @@ class _Audit:
                 elif key in RISKS and item is not False:
                     check, meaning = RISKS[key]
                     self.fail(check, f'{at}: {meaning if item is True else "must be false"}')
+                elif key == 'scale' and item not in (None, 'dB'):
+                    self.fail('cut_only', f'{at}: must be dB; a linear gain cannot be compared with 0 dB')
                 elif key == 'applied' and item is not False:
                     self.fail('not_applied', f'{at}: must be false; a plan is only a preview')
-                self.sweep(item, at, depth + 1)
+                self.sweep(item, at, here)
         elif isinstance(value, (list, tuple)):
             for index, item in enumerate(value):
-                self.sweep(item, f'{where}[{index}]', depth + 1)
+                self.sweep(item, f'{where}[{index}]', (*path, index))
         elif type(value) in (int, float) and not _is_number(value):
             self.fail('finite_numbers', f'{where}: is not a finite number')
 
@@ -439,7 +464,9 @@ class _Audit:
             good = good and all(_within(band[key], limits) for key, limits in (
                 ('freq_hz', FILTER_FREQ_HZ), ('gain_db', MAX_CUT_DB), ('q', FILTER_Q)))
         if good:  # a steep shelf overshoots above 0 dB although its gain is negative
-            freqs = [20.0 * 1000 ** (index / 240) for index in range(241)]
+            # Also outside 20 Hz to 20 kHz: that is where a shelf with its corner at the edge overshoots.
+            span, last = RESPONSE_HIGH_SHARE * rate / RESPONSE_LOW_HZ, RESPONSE_POINTS - 1
+            freqs = [RESPONSE_LOW_HZ * span ** (index / last) for index in range(RESPONSE_POINTS)]
             highest = max(filters_response_db(filters, freqs, rate))
             if highest > RESPONSE_TOLERANCE_DB:
                 self.fail('cut_only', f'loudness.filters: together they boost by up to {highest:.2f} dB; a shelf needs '
@@ -458,7 +485,7 @@ class _Audit:
             self.fail('filter_parameters', f'loudness.{error}')
             rate = DEFAULT_SAMPLE_RATE_HZ
         good, preview = self.filters(loudness.get('filters'), rate), loudness.get('camilladsp_preview')
-        if preview is None:
+        if preview is None:  # a contour calculated in the dashboard has no preview; its filters are checked above
             return
         if not isinstance(preview, dict):
             self.fail('structure', 'loudness.camilladsp_preview: must be a dict')
@@ -474,7 +501,8 @@ class _Audit:
                 self.fail(check, f'budget.{key}: is missing')
         inputs = budget.get('inputs')
         if inputs is None:
-            self.warnings.append('budget.inputs: is missing, so the budget could not be calculated again.')
+            for check in BUDGET_RESULTS.values():  # what the budget says about itself does not count
+                self.fail(check, 'budget.inputs: is missing, so the budget could not be calculated again')
             return None
         if not isinstance(inputs, dict) or set(inputs) != set(BUDGET_FIELDS):
             self.fail('structure', f"budget.inputs: must have exactly {', '.join(BUDGET_FIELDS)}")
@@ -514,6 +542,8 @@ class _Audit:
             if not isinstance(part, dict):
                 self.fail('structure', f'{name}: is missing or not a dict')
         loudness, budget = (part if isinstance(part, dict) else {} for part in parts)
+        if 'applied' not in plan and 'applied' not in loudness:  # a contour next to a budget states it itself
+            self.fail('not_applied', 'applied: is missing; it must be false')
         self.loudness(loudness)
         expected = self.budget(budget)
         if expected:

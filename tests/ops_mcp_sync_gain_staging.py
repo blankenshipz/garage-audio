@@ -337,6 +337,7 @@ class SyncAudit(Case):
                 self.changed(lambda plan: plan['zones'][0].update(compensation_delay_ms=value), 'delay_bounds',
                              'zones[0].compensation_delay_ms')
         self.changed(lambda plan: plan['zones'][0].update(compensation_samples=1), 'delay_bounds')
+        self.changed(lambda plan: plan.update(extra_preview={'delay': 60000}), 'preview', 'extra_preview.delay')
         self.changed(lambda plan: [item.update(compensation_delay_ms=5, compensation_samples=240)
                                    for item in plan['zones']], 'anchoring', 'slowest zone')
 
@@ -523,6 +524,7 @@ class GainAudit(Case):
     def test_overdrive(self):
         self.unsafe(self.call('gain_staging_analyze', dac_max_vrms=4)['analysis'], 'amp_clipping', 'must be false')
         self.analysis(lambda plan: plan['inputs'].update(dac_max_vrms=10), 'amp_clipping', 'the DAC delivers')
+        self.analysis(lambda plan: plan['inputs'].update(dac_max_dbu=24), 'amp_clipping', 'the DAC delivers')
 
     def test_boosts(self):
         for name in ('digital_trim_db', 'analog_pad_db'):
@@ -537,6 +539,7 @@ class GainAudit(Case):
         self.matrix(lambda plan: plan['channels'][2].update(tweeter_protection_required=False), 'tweeter_protection')
         self.matrix(lambda plan: plan['tweeter_protection'].update(required=False), 'tweeter_protection')
         self.matrix(lambda plan: plan.update(tweeter_hpf_hz=500), 'tweeter_protection', '800')
+        self.matrix(lambda plan: plan.update(tweeter_hpf_hz=1e12), 'tweeter_protection', '20000')
 
     def test_channels(self):
         self.matrix(lambda plan: plan['channels'][1].update(dac_channel_0based=0), 'channel_assignment', 'used twice')
