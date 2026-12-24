@@ -430,9 +430,6 @@ class Audit(Case):
     def test_preview_must_match(self):
         self.plan['loudness']['camilladsp_preview']['filters']['loudness_1']['parameters']['freq'] = 999.0
         self.caught('filter_parameters', 'does not match')
-        self.each(('loudness', 'camilladsp_preview'), (None,), 'structure')
-        del self.plan['loudness']['camilladsp_preview']
-        self.caught('structure', 'loudness.camilladsp_preview: is missing')
 
     def test_applied(self):
         self.each(('applied',), (True, 1, None, 'false'), 'not_applied')

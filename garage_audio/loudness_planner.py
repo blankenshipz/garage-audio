@@ -485,8 +485,7 @@ class _Audit:
             self.fail('filter_parameters', f'loudness.{error}')
             rate = DEFAULT_SAMPLE_RATE_HZ
         good, preview = self.filters(loudness.get('filters'), rate), loudness.get('camilladsp_preview')
-        if preview is None:
-            self.fail('structure', 'loudness.camilladsp_preview: is missing')
+        if preview is None:  # a contour calculated in the dashboard has no preview; its filters are checked above
             return
         if not isinstance(preview, dict):
             self.fail('structure', 'loudness.camilladsp_preview: must be a dict')
