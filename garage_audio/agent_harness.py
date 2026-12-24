@@ -6,6 +6,7 @@ without holding any lock, then saves the tool calls and the reply. One run per c
 from __future__ import annotations
 
 import copy
+import datetime
 import json
 import os
 import re
@@ -15,7 +16,8 @@ import time
 import uuid
 from pathlib import Path
 
-from . import acoustic_history, agent_guard, agent_runtime, fleet_profiles, private_records
+from . import acoustic_history, agent_guard, agent_runtime, audit_report, fleet_profiles, private_records
+from . import source_routing, target_curves
 from .agent_runtime import MAX_TIMEOUT, MAX_TURNS, PROVIDERS, AgentFailure, Cancelled
 from .ops_mcp.errors import OpsError
 from .ops_mcp.schema import validate
@@ -53,6 +55,24 @@ SCHEMAS = {
     'fleet.plan_sync': (['bundle'], ['target_ids']),
     'fleet.history': ([], ['target_id', 'limit']),
     'fleet.record_sync': (['target_id', 'bundle_digest', 'backup_id', 'status'], ['mode', 'bundle_name', 'notes']),
+    'routing.list': ([], []),
+    'routing.get': ([], ['rule_id', 'id']),
+    'routing.upsert': (['rule'], []),
+    'routing.delete': ([], ['rule_id', 'id']),
+    'routing.simulate': (['source'], ['timestamp', 'day', 'time', 'merge_safety_caps']),
+    'routing.templates': ([], []),
+    'routing.apply_template': (['template_id'], ['overrides', 'replace']),
+    'routing.conflicts': ([], []),        # the name the dashboard looks for
+    'routing.check_conflicts': ([], []),  # the same operation
+    'target.list': ([], []),
+    'target.get': ([], ['curve_id', 'id']),
+    'target.upsert': (['curve'], []),
+    'target.delete': ([], ['curve_id', 'id']),
+    'target.synthesize': (['measurement'], ['target_curve', 'target_id', 'max_bands', 'min_freq_hz', 'max_freq_hz',
+                                            'max_cut_db', 'min_peak_db', 'q_range', 'sample_rate_hz',
+                                            'reference_level_db', 'tweeter_floor_hz']),
+    'audit.generate': ([], ['include_markdown']),
+    'audit.export': ([], ['format', 'filename', 'overwrite']),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
@@ -130,11 +150,115 @@ _TYPES.update({
     'status': {'type': 'string', 'enum': list(fleet_profiles.SYNC_STATUSES)},
     'mode': {'type': 'string', 'enum': list(fleet_profiles.SYNC_MODES)},
 })
-OPERATION_SCHEMAS = {
-    op: {'type': 'object', 'properties': {k: _TYPES[k] for k in required + optional},
-         'required': required, 'additionalProperties': False}
-    for op, (required, optional) in SCHEMAS.items()
+
+
+def _bounded(kind, limits):
+    return {'type': kind, 'minimum': limits[0], 'maximum': limits[1]}
+
+
+def _nullable(schema):
+    return {**schema, 'type': [schema['type'], 'null']}
+
+
+def _slug(pattern):
+    return {'type': 'string', 'pattern': f'^{pattern.pattern}$'}
+
+
+# The bounds come from the modules that enforce them, which check every value once more.
+_RULE_ID, _HHMM = _slug(source_routing.RULE_ID), _slug(source_routing.HHMM)
+_SOURCE = {'type': 'string', 'enum': list(source_routing.CANONICAL_SOURCES)}
+_DAY = {'type': 'string', 'enum': list(source_routing.DAYS)}
+_WINDOW = {'start_hhmm': _HHMM, 'end_hhmm': _HHMM,
+           'days': _nullable({'type': 'array', 'minItems': 1, 'maxItems': len(source_routing.DAYS), 'items': _DAY})}
+_RULE = {
+    'id': _RULE_ID,
+    'name': _string(source_routing.MAX_NAME),
+    'enabled': {'type': 'boolean'},
+    'priority': _bounded('integer', source_routing.PRIORITY),
+    'source': _SOURCE,
+    'window': _nullable(_object(_WINDOW, ['start_hhmm', 'end_hhmm'])),
+    'actions': _object({name: _nullable(schema) for name, schema in {
+        'scene_id': _slug(source_routing.SCENE_ID),
+        'max_volume_pct': _bounded('integer', source_routing.VOLUME_PCT),
+        'default_volume_pct': _bounded('integer', source_routing.VOLUME_PCT),
+        'max_play_minutes': _bounded('integer', source_routing.PLAY_MINUTES),
+        'cut_only_trim_db': _bounded('number', source_routing.TRIM_DB),
+        'notes': _string(source_routing.MAX_NOTES)}.items()}),
 }
+_CURVE_ID = _slug(target_curves.CURVE_ID)
+_CURVE = _object({
+    'id': _CURVE_ID,
+    'name': _string(target_curves.MAX_NAME),
+    'description': _string(target_curves.MAX_DESCRIPTION, 0),
+    'points': {'type': 'array', 'minItems': 2, 'maxItems': target_curves.MAX_POINTS,
+               'items': _object({'freq_hz': _bounded('number', target_curves.FREQ_HZ),
+                                 'db': _bounded('number', target_curves.TARGET_DB)}, ['freq_hz', 'db'])},
+}, ['id', 'name', 'points'])
+_LEVEL = _bounded('number', (-target_curves.MAX_LEVEL_DB, target_curves.MAX_LEVEL_DB))
+_MEASURED_HZ = {'type': 'number', 'exclusiveMinimum': 0, 'maximum': target_curves.MAX_MEASURED_HZ}
+
+
+def _measured(items):
+    return {'type': 'array', 'minItems': 3, 'maxItems': target_curves.MAX_MEASUREMENT_POINTS, 'items': items}
+
+
+def _any_length(array):
+    """The array schema without its minItems. ``Store._target_plan`` refuses a list that is too short."""
+    return {name: value for name, value in array.items() if name != 'minItems'}
+
+
+AUDIT_DIRECTORY, MAX_AUDIT_FILES = 'audit-reports', 128
+# Arguments of one group of operations. Here a name may mean something else than in _TYPES.
+_GROUP_TYPES = {
+    'routing': {
+        'id': _RULE_ID, 'rule_id': _RULE_ID, 'template_id': _RULE_ID, 'source': _SOURCE, 'day': _DAY, 'time': _HHMM,
+        'rule': _object(_RULE, ['id', 'name', 'source', 'actions']),
+        'overrides': _object({**_RULE, 'window': _nullable(_object(_WINDOW))}),  # merged with the template by field
+        'timestamp': _string(40),
+        'merge_safety_caps': {'type': 'boolean'},
+        'replace': {'type': 'boolean'},
+    },
+    'target': {
+        'id': _CURVE_ID, 'curve_id': _CURVE_ID, 'target_id': _CURVE_ID, 'curve': _CURVE,
+        'target_curve': {**_CURVE, 'properties': {
+            **_CURVE['properties'], 'points': _any_length(_CURVE['properties']['points'])}},
+        # Not closed: a snapshot of acoustic.history is a measurement as it is.
+        'measurement': {'type': 'object', 'properties': {
+            'freqs_hz': _measured(_MEASURED_HZ), 'db': _measured(_LEVEL),
+            'bands': _any_length(_measured(_object({'freq_hz': _MEASURED_HZ, 'db': _LEVEL}, ['freq_hz', 'db'])))}},
+        'max_bands': _bounded('integer', (0, target_curves.MAX_BANDS)),
+        'min_freq_hz': _bounded('number', target_curves.FREQ_HZ),
+        'max_freq_hz': _bounded('number', target_curves.FREQ_HZ),
+        'max_cut_db': {'type': 'number', 'minimum': target_curves.GAIN_DB[0], 'exclusiveMaximum': 0},
+        'min_peak_db': _bounded('number', target_curves.MIN_PEAK_DB),
+        'q_range': {'type': 'array', 'minItems': 2, 'maxItems': 2, 'items': _bounded('number', target_curves.Q)},
+        'sample_rate_hz': _bounded('integer', target_curves.SAMPLE_RATE_HZ),
+        'reference_level_db': _LEVEL,
+        'tweeter_floor_hz': _bounded('number', (target_curves.TWEETER_FLOOR_HZ, target_curves.FREQ_HZ[1])),
+    },
+    'audit': {
+        'include_markdown': {'type': 'boolean'},
+        'format': {'type': 'string', 'enum': ['both', *audit_report.FORMATS]},
+        # A plain name without a dot or a slash, so it cannot leave the directory.
+        'filename': {'type': 'string', 'pattern': '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'},
+        'overwrite': {'type': 'boolean'},
+    },
+}
+
+
+def _operation_schema(operation, required, optional):
+    types = {**_TYPES, **_GROUP_TYPES.get(operation.split('.')[0], {})}
+    return _object({name: types[name] for name in required + optional}, required)
+
+
+OPERATION_SCHEMAS = {op: _operation_schema(op, *fields) for op, fields in SCHEMAS.items()}
+for _operation, _names in (('routing.get', ('rule_id', 'id')), ('routing.delete', ('rule_id', 'id')),
+                           ('target.get', ('curve_id', 'id')), ('target.delete', ('curve_id', 'id'))):
+    # Exactly one of the two names.
+    OPERATION_SCHEMAS[_operation]['oneOf'] = [{'type': 'object', 'required': [name]} for name in _names]
+# At least one of the two. _target_plan refuses both together.
+OPERATION_SCHEMAS['target.synthesize']['anyOf'] = [
+    {'type': 'object', 'required': [name]} for name in ('target_curve', 'target_id')]
 # The rollout log is longer than the acoustic history, whose limit has the same name.
 OPERATION_SCHEMAS['fleet.history']['properties']['limit'] = {
     'type': 'integer', 'minimum': 1, 'maximum': fleet_profiles.DEFAULT_MAX_EVENTS}
@@ -202,6 +326,30 @@ def _statistics(record):
             'mutating_tool_call_count': sum(agent_runtime.is_mutating(item.get('name'), arguments)
                                             for item, arguments in _calls(record)),
             'last_activity': max(t for t in times if isinstance(t, (int, float)))}
+
+
+# Refusals of source_routing and target_curves that are not plain invalid values.
+_REFUSALS = {'rule_not_found': 'not_found', 'unknown_target': 'not_found', 'rule_limit': 'storage_limit',
+             'curve_limit': 'storage_limit', 'rules_unreadable': 'storage_invalid',
+             'store_unreadable': 'storage_invalid', 'state_busy': 'state_busy',
+             'builtin_protected': 'builtin_protected', 'safety_violation': 'safety_violation'}
+
+
+def _refusal(error):
+    """The AgentFailure for a refusal of source_routing or target_curves, whose messages hold no private value."""
+    return AgentFailure(_REFUSALS.get(error.code, 'invalid_request'), str(error))
+
+
+def _moment(text):
+    """A datetime from ISO 8601 text with a date and a time. Without an offset it is local time."""
+    try:
+        if len(text) <= 10:  # only a date, which would silently mean midnight
+            raise ValueError
+        moment = datetime.datetime.fromisoformat(text)
+        return moment.astimezone() if moment.tzinfo else moment
+    except (ValueError, OverflowError, OSError):
+        raise AgentFailure('invalid_request',
+                           'timestamp: a date and time in ISO 8601, such as 2026-01-31T22:30') from None
 
 
 def _valid(operation, args):
@@ -477,6 +625,145 @@ class Store:
         except OSError:
             raise AgentFailure('storage_invalid', 'Private fleet registry unavailable') from None
 
+    def _routing(self, operation, args):
+        """Stored routing rules. A change is saved at once; no scene is applied and no volume is set."""
+        call = {'routing.list': self._routing_list, 'routing.get': self._routing_get,
+                'routing.upsert': self._routing_save, 'routing.delete': self._routing_delete,
+                'routing.simulate': self._routing_simulate, 'routing.apply_template': self._routing_template,
+                'routing.templates': lambda: {'templates': source_routing.list_templates()},
+                **dict.fromkeys(('routing.conflicts', 'routing.check_conflicts'),
+                                lambda: source_routing.detect_conflicts(self.root))}[operation]
+        try:
+            return call(**args)
+        except (source_routing.RoutingError, source_routing.RuleNotFound) as error:
+            raise _refusal(error) from None
+        except OSError:
+            raise AgentFailure('storage_invalid', 'Private routing rules unavailable') from None
+
+    def _routing_list(self):
+        rules = source_routing.list_rules(self.root)
+        return {**source_routing.detect_conflicts(self.root), 'max_rules': source_routing.MAX_RULES, 'rules': rules,
+                'warnings': source_routing.scene_warnings(self.root, rules)}
+
+    def _routing_get(self, rule_id=None, id=None):
+        rule = source_routing.get_rule(self.root, rule_id or id)
+        if rule is None:
+            raise source_routing.RuleNotFound('rule', rule_id or id)
+        return {'rule': rule, 'warnings': source_routing.scene_warnings(self.root, [rule])}
+
+    def _routing_save(self, rule):
+        saved, created = source_routing._save(self.root, rule)
+        return {'created': created, 'rule': saved, 'warnings': source_routing.scene_warnings(self.root, [saved])}
+
+    def _routing_delete(self, rule_id=None, id=None):
+        rule = source_routing.delete_rule(self.root, rule_id or id)
+        return {'deleted': True, 'rule_id': rule['id'], 'rule': rule}
+
+    def _routing_simulate(self, source, timestamp=None, day=None, time=None, merge_safety_caps=True):
+        if timestamp is not None:
+            if day is not None or time is not None:
+                raise AgentFailure('invalid_request', 'Give either timestamp, or day and time')
+            time = _moment(timestamp)
+        return source_routing.evaluate_source(self.root, source, time, day, merge_safety_caps)
+
+    def _routing_template(self, template_id, overrides=None, replace=True):
+        rule = source_routing.from_template(template_id, overrides)
+        # The application lock keeps other operations out between this check and the save.
+        if not replace and source_routing.get_rule(self.root, rule['id']) is not None:
+            raise AgentFailure('already_exists', f"There is already a rule {rule['id']}; it was left as it is",
+                               ['Set overrides.id to another id, or leave replace out'])
+        return {'template_id': template_id, **self._routing_save(rule)}
+
+    def _target(self, operation, args):
+        """Target curves and cut-only plans. A curve is saved at once; a plan is returned, never applied."""
+        call = {'target.list': self._target_list, 'target.get': self._target_get, 'target.upsert': self._target_save,
+                'target.delete': self._target_delete, 'target.synthesize': self._target_plan}[operation]
+        try:
+            return call(**args)
+        except target_curves.TargetCurveError as error:
+            raise _refusal(error) from None
+        except OSError:
+            raise AgentFailure('storage_invalid', 'Private target curves unavailable') from None
+
+    def _target_list(self):
+        curves = target_curves.list_curves(self.root)
+        builtin = len(target_curves.BUILTIN_CURVES)
+        return {'builtin_count': builtin, 'custom_count': len(curves) - builtin,
+                'max_custom': target_curves.MAX_CURVES, 'curves': curves}
+
+    def _target_get(self, curve_id=None, id=None):
+        curve = target_curves.resolve_target_curve(curve_id or id, self.root)
+        return {'curve': {**curve, 'builtin': curve['id'] in target_curves.BUILTIN_IDS}}
+
+    def _target_save(self, curve):
+        saved, created = target_curves._save(self.root, curve)
+        return {'created': created, 'curve': {**saved, 'builtin': False}}
+
+    def _target_delete(self, curve_id=None, id=None):
+        curve = target_curves.delete_curve(self.root, curve_id or id)
+        return {'deleted': True, 'curve_id': curve['id'], 'curve': {**curve, 'builtin': False}}
+
+    def _target_plan(self, measurement, target_curve=None, target_id=None, **options):
+        # The limits that the schema leaves out, refused like every other invalid argument.
+        if (target_curve is None) == (target_id is None) \
+                or 'bands' in measurement and len(measurement['bands']) < 3 \
+                or target_curve is not None and len(target_curve['points']) < 2:
+            raise ValueError('Invalid agent operation arguments')
+        freqs, levels = target_curves.load_measurement(measurement)
+        plan = target_curves.synthesize_cut_only_peq(
+            freqs, levels, target_id if target_curve is None else target_curve, state_dir=self.root, **options)
+        # Peaking cuts only: nothing that could replace a limiter or a high-pass, or raise a level.
+        floor = options.get('tweeter_floor_hz', 0)
+        for entry in plan['camilladsp_filters']:
+            values = entry['parameters']
+            if (entry['type'], values['type']) != ('Biquad', 'Peaking') or not values['gain'] <= 0 \
+                    or not values['freq'] >= floor:
+                raise AgentFailure('safety_violation', 'A filter broke a safety limit; no plan was made')
+        plan['safety_checks']['limiter_preserved'] = True
+        return {'applied': False, **plan}
+
+    def _audit(self, operation, args):
+        """The share-safe audit of the state directory. It reads the state files and changes none of them."""
+        report = audit_report.generate_audit_report(self.root, clock=self.clock)
+        markdown = report.pop('markdown')
+        checked = report['domains']['sanitization']
+        if checked['share_safe'] is not True or not audit_report.is_share_safe(report, markdown):
+            raise AgentFailure('report_not_share_safe', 'The report may hold a private value, so it was withheld',
+                               ['Rename stored records that hold addresses, host names or credentials'])
+        result = {'share_safe': True, 'redactions_applied': checked['redactions_applied'],
+                  'status': report['status'], 'score': report['score']}
+        if operation == 'audit.export':
+            return {**result, **self._audit_export(report, markdown, **args)}
+        return {**result, 'report': report, **({'markdown': markdown} if args.get('include_markdown', True) else {})}
+
+    def _audit_export(self, report, markdown, format='both', filename=None, overwrite=False):
+        stem = filename or time.strftime('audit-report-%Y%m%dT%H%M%SZ', time.gmtime(self.clock()))
+        documents = {}
+        if format != 'markdown':
+            documents[stem + '.json'] = (json.dumps(report, indent=2, allow_nan=False) + '\n').encode()
+        if format != 'json':
+            documents[stem + '.md'] = markdown.encode()
+        try:
+            # Opened without following a link, and refused unless it is private. Files get mode 0600.
+            with private_records.directory(self.root, AUDIT_DIRECTORY) as fd:
+                for name in documents:  # all of them before the first write
+                    try:
+                        private_records.check(os.stat(name, dir_fd=fd, follow_symlinks=False))
+                    except FileNotFoundError:
+                        continue
+                    if not overwrite:
+                        raise AgentFailure('already_exists', f'There is already a report {name}; it was left as it is',
+                                           ['Choose another filename, or set overwrite'])
+                if len({*os.listdir(fd), *documents}) > MAX_AUDIT_FILES:
+                    raise AgentFailure('storage_limit', f'There are already {MAX_AUDIT_FILES} report files',
+                                       [f'Remove old files from {AUDIT_DIRECTORY} in the state directory'])
+                for name, data in documents.items():
+                    private_records.write(fd, name, data)
+        except (OSError, ValueError):
+            raise AgentFailure('storage_invalid', 'Private audit report storage unavailable') from None
+        return {'directory': AUDIT_DIRECTORY,
+                'files': [{'name': name, 'bytes': len(data)} for name, data in documents.items()]}
+
     def execute(self, operation, args, application):
         """Every operation except ``agent.run``. The caller holds the application lock."""
         if operation not in SCHEMAS or not _valid(operation, args):
@@ -485,6 +772,12 @@ class Store:
             return self._acoustic(operation, args)
         if operation.startswith('fleet.'):
             return self._fleet(operation, args)
+        if operation.startswith('routing.'):
+            return self._routing(operation, args)
+        if operation.startswith('target.'):
+            return self._target(operation, args)
+        if operation.startswith('audit.'):
+            return self._audit(operation, args)
         if operation == 'agent.status':
             return self.status()
         if operation == 'agent.context':

@@ -137,6 +137,108 @@ Errors: `invalid_arguments` (schema), `invalid_request` (refused values, a full 
 is never overwritten), `not_found` (unknown target), `storage_invalid` (the file cannot be read or written, is a
 link or is not private).
 
+### Source routing operations
+
+Nine agent harness operations keep the source routing rules and answer which one applies. A change is saved at
+once, without a confirmation step. A rule is data: none of these applies a scene, sets a volume, plays sound or
+changes the DSP. They need an operator session; MCP uses `garage_operation`.
+[Source routing](docs/source-routing.md) has the rules, templates and examples.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `routing.list` | | | `{rule_count,enabled_count,max_rules,rules,conflict_count,conflicts,warnings}`; rules by priority, then id |
+| `routing.get` | `rule_id` or `id` | | `{rule,warnings}` |
+| `routing.upsert` | `rule` | | `{created,rule,warnings}` |
+| `routing.delete` | `rule_id` or `id` | | `{deleted,rule_id,rule}`, with the rule that was removed |
+| `routing.simulate` | `source` | `timestamp`, or `day` and `time` (default: now); `merge_safety_caps` (default `true`) | `{source,at_time,day,merge_safety_caps,matched_rules,winning_rule,effective_actions,safety_clamps,explanation}` |
+| `routing.templates` | | | `{templates}`; each one is a complete rule |
+| `routing.apply_template` | `template_id` | `overrides`, `replace` (default `true`) | `{template_id,created,rule,warnings}` |
+| `routing.conflicts`, `routing.check_conflicts` | | | `{rule_count,enabled_count,conflict_count,conflicts}`; two names of one operation |
+
+- `rule_id` and `id` are two names of one argument: give exactly one.
+- A rule is `{id,name,enabled,priority,source,window,actions}`. `id`, `name`, `source` and `actions` are required.
+  `routing.upsert` replaces a rule with the same id as a whole.
+- `source` is `spotify`, `airplay`, `music_assistant`, `line_in`, `optical`, `bluetooth` or `any`. `priority` is 1
+  to 1000 (default 100); the lowest number wins, then the lowest id. `window` is null or `{start_hhmm,end_hhmm,days}`.
+- `actions` has at least one of `scene_id`, `max_volume_pct` and `default_volume_pct` (1 to 100),
+  `max_play_minutes` (1 to 240, the 4-hour play cap), `cut_only_trim_db` (-24 to 0) and `notes`. A value outside
+  these limits is refused, never clamped.
+- `timestamp` is an ISO 8601 date and time. With an offset it is converted to the local time of the server. `day`
+  is `mon` to `sun` and `time` is `HH:MM`; one that is missing is taken from the clock.
+- In a simulation the strictest `max_volume_pct`, `max_play_minutes` and `cut_only_trim_db` of all matching rules
+  apply, whichever rule wins; `safety_clamps` lists what that changed. `winning_rule` is null without a match.
+- `overrides` takes the fields of a rule; `window` and `actions` are merged with the template by field. The result
+  is checked like any other rule. With `replace` false an existing rule with that id is refused.
+- A conflict is `{kind,severity,rule_ids,higher_rule_id,lower_rule_id,sources,summary,recommendation}` with kind
+  `priority_tie` or `shadowed_rule`. A warning is `{code,rule_id,scene_id,message}` with code `unknown_scene`.
+- The dashboard finds `routing.list` and `routing.conflicts` by name and calls them without arguments.
+
+Errors: `invalid_arguments` (schema, which includes every limit above), `invalid_request` (a rule that is refused
+for another reason, or an unusable timestamp), `not_found` (unknown rule or template), `already_exists`
+(`replace` false), `storage_limit` (32 rules), `state_busy` (another program holds the state directory),
+`storage_invalid` (the file is damaged, a link or not private; it is never overwritten).
+
+### Target curve operations
+
+Five agent harness operations keep target curves and plan cut-only EQ filters. A curve is saved at once. A plan is
+only returned: `target.synthesize` stores nothing, applies nothing and plays no sound. They need an operator
+session; MCP uses `garage_operation`. [Target curves](docs/target-curves.md) has the built-in curves and the method.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `target.list` | | | `{builtin_count,custom_count,max_custom,curves}`, built-in ones first |
+| `target.get` | `curve_id` or `id` | | `{curve}` |
+| `target.upsert` | `curve` | | `{created,curve}` |
+| `target.delete` | `curve_id` or `id` | | `{deleted,curve_id,curve}`, with the curve that was removed |
+| `target.synthesize` | `measurement`, and `target_curve` or `target_id` | `max_bands` (0 to 16, default 8), `min_freq_hz` (30), `max_freq_hz` (16000), `max_cut_db` (-12 to below 0, default -12), `min_peak_db` (0.1 to 24, default 1.5), `q_range` (two numbers from 0.5 to 10, default `[0.7,8]`), `sample_rate_hz` (44100 to 192000, default 48000), `reference_level_db`, `tweeter_floor_hz` (800 to 20000) | `{applied,target_id,alignment_offset_db,analysed_range_hz,sample_rate_hz,bands,before_rms_error_db,after_rms_error_db,improvement_db,max_peak_before_db,max_peak_after_db,predicted_curve,camilladsp_filters,safety_checks}` |
+
+- `curve_id` and `id` are two names of one argument: give exactly one. Give exactly one of `target_curve` (a curve)
+  and `target_id` (the id of a stored or built-in one).
+- A curve is `{id,name,description,points}`; `description` is optional and results add `builtin`. `points` is a list
+  of 2 to 256 `{freq_hz,db}` with increasing frequencies from 20 to 20000 Hz and levels from -18 to 12 dB. A target
+  level above 0 dB is a shape to aim for and never becomes a boost.
+- `measurement` is `{freqs_hz,db}` or `{bands:[{freq_hz,db}]}`, with 3 to 20000 points in increasing frequency.
+  A snapshot of `acoustic.history` with its bands can be passed as it is.
+- A band is `{freq_hz,gain_db,q,filter_type}`. `camilladsp_filters` previews the same bands as `Biquad`/`Peaking`
+  filters. `applied` is always false.
+- Safety: every gain is at or below 0 dB, and a `max_cut_db` of 0 or more is refused. With `tweeter_floor_hz` no
+  filter is centred below it, and a floor below 800 Hz is refused; give it for the tweeter output of a bi-amplified
+  system. The plan has no limiter, high-pass or level setting, so those of the running configuration stay.
+  `safety_checks` is `{cut_only_verified,max_cut_db,band_count,max_combined_cut_db,tweeter_floor_preserved,limiter_preserved}`.
+- Whatever applies a plan goes through the checks of the DSP tools, which include the limiter and the high-pass.
+
+Errors: `invalid_arguments` (schema, which includes every limit above), `invalid_request` (an unusable curve,
+measurement or frequency range), `not_found` (unknown curve), `builtin_protected` (a built-in curve cannot be
+replaced or deleted), `storage_limit` (32 custom curves), `state_busy`, `storage_invalid` (as for source routing),
+`safety_violation` (a computed filter failed the final check; no plan is returned).
+
+### Audit report operations
+
+Two agent harness operations check the stored state against the speaker-safety limits and return a report that can
+be shared. They read the state files and change none of them, and they do not check the running system. They need an
+operator session; MCP uses `garage_operation`. [Audit report](docs/audit-report.md) has the fields, the limits and
+what is masked.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `audit.generate` | | `include_markdown` (default `true`) | `{share_safe,redactions_applied,status,score,report,markdown}` |
+| `audit.export` | | `format` (`both`, `json` or `markdown`; default `both`), `filename`, `overwrite` (default `false`) | `{share_safe,redactions_applied,status,score,directory,files}` |
+
+- `status` is `pass`, `warn` or `fail`; `score` is 0 to 100. `report` has the findings and `generated_at`.
+- The limits checked include: EQ gain and trims at most 0 dB, the limiter on, a tweeter high-pass of at least 800 Hz,
+  measurement level at most -12 dBFS, identify level at most -20 dBFS, and play time at most 240 minutes.
+- Addresses, local host names, private paths and credentials are masked in every string, keys included. The finished
+  report is scanned again. If a private value may remain, both operations fail and return or write nothing of it.
+- `audit.export` writes `<filename>.json` and `<filename>.md` into `audit-reports` in the state directory (mode
+  0700, files 0600). Each file is replaced as a whole. `files` is a list of `{name,bytes}`; no path of the host is
+  returned.
+- `filename` is 1 to 64 letters, digits, `_` or `-`, without an extension; the default has the time in UTC. A dot, a
+  slash or a null byte is refused, so a name cannot leave the directory. Links are never followed.
+
+Errors: `invalid_arguments` (schema, which includes the file name), `already_exists` (without `overwrite`),
+`report_not_share_safe`, `storage_limit` (128 files), `storage_invalid` (the directory or a file is a link, not
+private or cannot be written).
+
 ## Executable file/null measurement jobs (next journey)
 
 Implemented additive manifest revision2: disposable pinned CamillaDSP4.1.3 FILE route,
