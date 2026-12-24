@@ -114,6 +114,7 @@ TESTS = (
     'ops_mcp_sync_gain_staging.py',
     'ops_mcp_measurement_qa.py',
     'ops_mcp_limiter.py',
+    'ops_mcp_amp_matching.py',
     'test_inventory.py',
     'measurement_signal.py',
     'trusted_lan.py',

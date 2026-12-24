@@ -28,15 +28,16 @@ import logging
 from dataclasses import dataclass
 from typing import Callable
 
-from .. import (acoustic_history, audit_report, crossover_advisor, fleet_profiles, gain_staging, limiter_advisor,
-               loudness_planner, measurement_qa, multisub_optimizer, placement_advisor, room_acoustics, room_decay,
-               source_routing, target_curves, zone_sync)
+from .. import (acoustic_history, amp_matching, audit_report, crossover_advisor, fleet_profiles, gain_staging,
+               limiter_advisor, loudness_planner, measurement_qa, multisub_optimizer, placement_advisor, room_acoustics,
+               room_decay, source_routing, target_curves, zone_sync)
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
-from . import (acoustics_ops, approval, automation_ops, bundles, diagnostics, discovery, dsp, guided_tuning, health,
-               history_ops, limiter_ops, loudness_ops, measure, measure_cal, measure_session, measurement_qa_ops,
-               music, placement_ops, recovery, room, room_model, room_multisub_ops, scenes, sync_gain_ops, worker_dsp)
+from . import (acoustics_ops, amp_matching_ops, approval, automation_ops, bundles, diagnostics, discovery, dsp,
+               guided_tuning, health, history_ops, limiter_ops, loudness_ops, measure, measure_cal, measure_session,
+               measurement_qa_ops, music, placement_ops, recovery, room, room_model, room_multisub_ops, scenes,
+               sync_gain_ops, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -472,6 +473,27 @@ LIMITER_DESIGN = {
                                f'enclosure at least {limiter_advisor.SUBSONIC_FACTOR:g} times the port tuning, and added '
                                'if not given.')}
 LIMITER_DRIVE = _within(limiter_advisor.LEVEL_DBFS, 'dBFS', ' Level of a sine before the limiter.')
+
+
+def _amp_number(limits, unit, text=''):
+    """A number whose range is only text, so that the engine refuses it like the values inside the open objects."""
+    return {**NUM, 'description': _range(limits, unit) + text}
+
+
+# Amplifier matching. The handler checks the names inside the open objects, the engine their values.
+AMP_AMPLIFIER = {'type': 'object', 'description': (
+    'Ratings of one amplifier channel. Required: min_rated_impedance_ohm ({:g} to {:g}) and rated_power_8ohm_w, '
+    'rated_power_4ohm_w or both ({:g} to {:g}). Optional: name, and either damping_factor with damping_reference_ohm '
+    '(default {:g}) or output_impedance_ohm.').format(*amp_matching.AMP_MIN_IMPEDANCE_OHM, *amp_matching.POWER_W,
+                                                      amp_matching.DEFAULT_DAMPING_REFERENCE_OHM)}
+AMP_SPEAKERS = {'type': 'array', 'items': {'type': 'object'}, 'description': (
+    f'1 to {amp_matching.MAX_SPEAKER_ENTRIES} entries, in wiring order. Required in each: nominal_impedance_ohm, rms_power_w '
+    'and either sensitivity_db_1w1m or sensitivity_db_2v83_1m. Optional: min_impedance_ohm (without it, '
+    f'{amp_matching.MIN_IMPEDANCE_RATIO:g} times the nominal one is assumed), max_impedance_ohm, peak_power_w, name and count '
+    f'(default 1, at most {amp_matching.MAX_SPEAKERS} speakers in total).')}
+AMP_CABLE = {'type': 'object', 'description': (
+    'One run that carries the whole load. Required: awg and length. Optional: length_unit, conductor_material, target_loss_db '
+    'and target_resistance_pct. All as in amp_match_cable_loss. Without cable, its loss is not checked.')}
 
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
@@ -1274,6 +1296,63 @@ TOOLS = [
          obj({'plan': {'type': 'object', 'description': 'Result of limiter_design, the plan in it, or a hand-made plan.'},
               'digital_drive_dbfs': LIMITER_DRIVE}, ['plan']),
          limiter_ops.audit),
+    Tool('amp_match_evaluate', READ, 'Whether one amplifier channel suits its speakers and their cable: impedance of the '
+         'wired load against the minimum of the amplifier, power for each speaker, level at the listener, headroom and cable '
+         'loss, with warnings and recommendations. An overload or a near short circuit is a normal result with safe false and '
+         'the verdict fail.' + PLAN_NOTE,
+         obj({'amplifier': AMP_AMPLIFIER, 'speakers': AMP_SPEAKERS,
+              'wiring': {'type': 'string', 'enum': list(amp_matching.WIRING_MODES),
+                         'description': 'Default parallel. series_parallel: strings of speakers in series, the strings in '
+                                        'parallel.'},
+              'speakers_per_string': {'type': 'integer', 'description': (
+                  f'Only for series_parallel: 2 to {amp_matching.MAX_SPEAKERS // 2} speakers in series in each string, '
+                  f'default {amp_matching.DEFAULT_SPEAKERS_PER_STRING}. At least two full strings.')},
+              'cable': AMP_CABLE,
+              'distance_m': _amp_number(amp_matching.DISTANCE_M, 'm', ' Speakers to the listener. Default '
+                                        f'{amp_matching.DEFAULT_DISTANCE_M:g}.'),
+              'target_spl_db': _amp_number(amp_matching.TARGET_SPL_DB, 'dB SPL', ' Average level wanted at the listener. '
+                                           'Without it, the headroom is not checked.'),
+              'crest_factor_db': _amp_number(amp_matching.CREST_FACTOR_DB, 'dB', ' Peaks above the average level. Default '
+                                             f'{amp_matching.DEFAULT_CREST_FACTOR_DB:g}.'),
+              'room_gain_db': _amp_number(amp_matching.ROOM_GAIN_DB, 'dB', ' Level that the room adds at the listener. '
+                                                                           'Default 0.')},
+             ['amplifier', 'speakers']),
+         amp_matching_ops.evaluate),
+    Tool('amp_match_cable_loss', READ, 'What one speaker cable takes away: resistance, level and power loss, effective damping '
+         'factor, change of the frequency response, the thinnest gauge that is good enough and the longest run of this one. A '
+         'cable that is far too thin is a normal result with safe false and the verdict fail.' + PLAN_NOTE,
+         obj({'awg': {'type': 'integer', 'description': '{} to {}, whole numbers. A smaller number is a thicker '
+                                                        'cable.'.format(*amp_matching.AWG)},
+              'length': {**NUM, 'description': 'One way, in length_unit: above 0 and at most '
+                                               f'{amp_matching.MAX_LENGTH_M:g} m or {amp_matching.MAX_LENGTH:g} ft.'},
+              'length_unit': {'type': 'string', 'enum': list(amp_matching.LENGTH_UNITS), 'description': 'Default m.'},
+              'conductor_material': {'type': 'string', 'enum': list(amp_matching.CONDUCTOR_MATERIALS),
+                                     'description': 'Default copper. cca is copper-clad aluminium.'},
+              'load_impedance_ohm': _amp_number(amp_matching.IMPEDANCE_OHM, 'ohm', ' Nominal, of the whole load. Default 8.'),
+              'load_min_impedance_ohm': _amp_number(amp_matching.IMPEDANCE_OHM, 'ohm', ' Default '
+                                                    f'{amp_matching.MIN_IMPEDANCE_RATIO:g} times load_impedance_ohm.'),
+              'load_max_impedance_ohm': _amp_number(amp_matching.IMPEDANCE_OHM, 'ohm', ' Default '
+                                                    f'{amp_matching.MAX_IMPEDANCE_RATIO:g} times load_impedance_ohm.'),
+              'amp_damping_factor': _amp_number(amp_matching.DAMPING_FACTOR, 'at damping_reference_ohm', ' Default '
+                                                f'{amp_matching.DEFAULT_DAMPING_FACTOR:g}.'),
+              'damping_reference_ohm': _amp_number(amp_matching.IMPEDANCE_OHM, 'ohm', ' Only with amp_damping_factor. Default '
+                                                   f'{amp_matching.DEFAULT_DAMPING_REFERENCE_OHM:g}.'),
+              'amp_output_impedance_ohm': _amp_number(amp_matching.OUTPUT_IMPEDANCE_OHM, 'ohm', ' Instead of '
+                                                                                                'amp_damping_factor.'),
+              'target_loss_db': _amp_number(amp_matching.TARGET_LOSS_DB, 'dB', ' Largest loss that is good enough. Default '
+                                            f'{amp_matching.DEFAULT_TARGET_LOSS_DB:g}.'),
+              'target_resistance_pct': _amp_number(amp_matching.RESISTANCE_PCT, '% of the load', ' Largest cable resistance '
+                                                   'that is good enough. Default '
+                                                   f'{amp_matching.DEFAULT_TARGET_RESISTANCE_PCT:g}.')},
+             ['awg', 'length']),
+         amp_matching_ops.cable_loss),
+    Tool('amp_match_audit', READ, 'Check any plan for an amplifier, its speakers and their cable, also a hand-made one. '
+         'Everything is worked out again: a load below the minimum of the amplifier, too much power, a changed result, a plan '
+         'marked as applied and one that cannot be read all fail. An unsafe plan is a normal result with safe false and the '
+         'violations in audit.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': 'The evaluation in the result of amp_match_evaluate, or an object with '
+                                                        'the arguments of that tool.'}}, ['plan']),
+         amp_matching_ops.audit),
     # 14 Measurement history ----------------------------------------------------------
     Tool('acoustic_history_list', READ, 'Recorded measurement snapshots, newest first, with their metrics but without the '
          'frequency response. total counts the whole history, matching those that fit the filters.' + HISTORY_NOTE,
