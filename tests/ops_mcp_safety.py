@@ -56,6 +56,9 @@ WRITE_CALLS = {
     'routing_rule_save': {'template': 'late-night-spotify'},
     'routing_rule_delete': {'rule_id': 'late-night-spotify'},
     'fleet_target_upsert': {'target': {'target_id': 'bench', 'name': 'Bench', 'topology': '2.0'}},
+    'target_curve_save': {'curve': {'id': 'bench', 'name': 'Bench', 'points': [
+        {'freq_hz': 20, 'db': 0}, {'freq_hz': 20000, 'db': 0}]}},
+    'target_curve_delete': {'curve_id': 'bench'},
     'room_confirm_correction': {'proposal_id': 'a' * 64},
     'room_revert_correction': {'proposal_id': 'a' * 64},
     'room_apply_correction': {'proposal_id': ID},
