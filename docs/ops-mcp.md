@@ -527,7 +527,7 @@ in `state_dir`.
 | `measure_session_finish` | local | Average across positions and store the result |
 | `measure_session_cancel` | local | Cancel a session (aborts its running measurement) |
 
-The server has 179 tools, 118 of them read-only. The ones below came later, and a few more planners are only in the
+The server has 188 tools, 127 of them read-only. The ones below came later, and a few more planners are only in the
 MCP guide, which [lists every ops tool](guides/mcp.md#ops-tools) with its arguments and the
 differences between the modes:
 
@@ -565,6 +565,9 @@ differences between the modes:
 | `bom_check_compatibility`, `bom_budget_plan`, `bom_audit` | read | [Hardware list](bom-advisor.md): whether the parts fit together, and what they cost against a budget |
 | `dsp_lint_check`, `dsp_lint_chain_response`, `dsp_lint_diff` | read | [DSP linter](dsp-linter.md): check, response and comparison of CamillaDSP configurations given as arguments, not of the active one |
 | `abx_level_match` | read | [Listening tests](listening-test-advisor.md): the cuts that make configurations equally loud before a blind test |
+| `maintenance_drift`, `maintenance_schedule`, `maintenance_audit` | read | [Maintenance](maintenance-advisor.md): how far a checkup drifted from the baseline, and which maintenance task is due ([arguments](guides/mcp.md#maintenance-cables-and-profile-comparison)) |
+| `cabling_speaker_run`, `cabling_interconnect_run`, `cabling_audit` | read | [Cabling](cabling-advisor.md): gauge, loss and jacket of a speaker cable, and treble loss and hum risk of a signal cable |
+| `profile_diff_compare`, `profile_diff_migration_plan`, `profile_diff_audit` | read | [Profile comparison](profile-diff-advisor.md): whether a new audio profile given as an argument protects the speakers less, and a safe order for the change |
 
 The server also exposes seven read-only resources and four prompts:
 
