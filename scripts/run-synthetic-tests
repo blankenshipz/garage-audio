@@ -49,6 +49,7 @@ TESTS = (
     'zone_sync.py',
     'gain_staging.py',
     'measurement_qa.py',
+    'limiter_advisor.py',
     'room_diagnostics.py',
     'audio_device_identity.py',
     'audio_device_policy.py',
