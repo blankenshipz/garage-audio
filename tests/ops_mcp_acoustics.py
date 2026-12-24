@@ -358,18 +358,19 @@ class Crossover(Case):
         self.assertIs(self.audit(h, {})['safe'], False)
 
     def test_audit_reports_missing_subsonic_protection(self):
-        """The engine makes this a warning, not a violation: the plan stays safe, but the gap is named."""
+        """A ported sub without a subsonic high-pass is a violation, matching multisub_optimizer."""
         h = self.harness()
         good = self.plan(h, '2.1', sub_driver='ported-sub-15')['plan']
         self.assertGreater(good['subsonic_hpf_hz'], 0)
-        self.assertFalse(any('subsonic' in item for item in self.audit(h, good)['warnings']))
+        self.assertFalse(any('subsonic' in item for item in self.audit(h, good)['violations']))
         plan = copy.deepcopy(good)
         subsonic = [name for name in plan['bands']['sub']
                     if 'Highpass' in plan['camilladsp_filters'][name]['parameters'].get('type', '')]
         self.assertEqual(len(subsonic), 1)
         plan['bands']['sub'].remove(subsonic[0])
         report = self.audit(h, plan)
-        self.assertTrue(any('no subsonic high-pass' in item for item in report['warnings']), report)
+        self.assertIs(report['safe'], False, report)
+        self.assertTrue(any('no subsonic high-pass' in item for item in report['violations']), report)
 
     def test_audit_compares_the_polarity_with_the_recommendation(self):
         h = self.harness()
