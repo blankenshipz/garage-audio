@@ -141,8 +141,18 @@ class TargetTests(Case):
     def test_adc_target_without_adc(self):
         self.assertEqual(self.refused('adc_full_scale_dbu', interface=None, target='adc').code, 'missing_field')
 
-    def test_interface_and_full_scale_conflict(self):
-        self.assertEqual(self.refused('adc_full_scale_dbu', adc_full_scale_dbu=22).code, 'conflict')
+    def test_stated_full_scale_replaces_the_one_of_the_preset(self):
+        both = gain_only(interface='scarlett_2i2', adc_full_scale_dbu=12)
+        alone = gain_only(adc_full_scale_dbu=12)
+        self.assertEqual((both.gain, both.headroom, both.findings), (alone.gain, alone.headroom, alone.findings))
+        self.assertAlmostEqual(both.gain.target_dbu, 12 - 18)
+        self.assertEqual(audit({}, **both.to_dict()['inputs']), both)
+
+    def test_a_stated_full_scale_of_0_dbu_counts(self):
+        self.assertAlmostEqual(gain_only(interface='scarlett_2i2', adc_full_scale_dbu=0).gain.target_dbu, -18)
+
+    def test_a_stated_full_scale_does_not_hide_a_wrong_preset(self):
+        self.refused('interface', interface='unknown', adc_full_scale_dbu=12)
 
     def test_headroom_only_for_the_adc_target(self):
         self.refused('nominal_headroom_dbfs', interface=None, nominal_headroom_dbfs=-18)
@@ -171,6 +181,11 @@ class GainTests(Case):
 
     def test_ideal_gain_function(self):
         self.assertAlmostEqual(pc.ideal_gain_db(5, 0.5), 40.0)
+
+    def test_ideal_gain_function_is_finite_for_the_smallest_floats(self):
+        for arguments in ((5e-324, 1e6), (1e6, 5e-324), (5e-324, 5e-324)):
+            with self.subTest(arguments=arguments):
+                self.assertTrue(math.isfinite(pc.ideal_gain_db(*arguments)))
 
     def test_ideal_gain_function_refuses(self):
         for value in (*NOT_NUMBERS, 0, -1, None):
@@ -712,6 +727,15 @@ class HeadroomTests(Case):
     def test_adc_peak(self):
         self.assertAlmostEqual(gain_only(interface='umc1820').headroom.adc_peak_dbfs, db(3 / DBU) - 11)
 
+    def test_divider_loss_counts_the_same_for_nominal_and_peak(self):
+        light = audit(MC, load_resistance_ohm=1000).headroom
+        heavy = audit(MC, load_resistance_ohm=20).headroom
+        coil = MC['coil_resistance_ohm']
+        loss = db((1000 / (1000 + coil)) / (20 / (20 + coil)))
+        self.assertAlmostEqual(light.adc_peak_dbfs - heavy.adc_peak_dbfs, loss)
+        self.assertAlmostEqual(db(light.cartridge_peak_mv / heavy.cartridge_peak_mv), loss)
+        self.assertAlmostEqual(light.peak_output_dbu - heavy.peak_output_dbu, loss)
+
     def test_adc_not_judged_without_an_adc(self):
         report = gain_only()
         self.assertIsNone(report.headroom.adc_peak_dbfs)
@@ -768,6 +792,20 @@ class ClickTests(Case):
 
     def test_small_clicks_pass(self):
         self.has(audit(click_above_peak_db=1), 'CLICKS_OK', 'PASS')
+
+    def test_clicks_without_any_limit_are_not_judged(self):
+        report = gain_only(click_above_peak_db=10)
+        self.lacks(report, 'CLICKS_OK', 'CLICK_ADC_CLIPPING', 'CLICK_PREAMP_OVERLOAD')
+        self.assertTrue(any(text.startswith('clicks:') for text in report.not_judged))
+        self.assertFalse(any(text.startswith('clicks:') for text in gain_only().not_judged))
+
+    def test_passing_clicks_name_only_what_was_judged(self):
+        for changes, judged in (({'interface': None}, 'the preamp input.'),
+                                ({'preamp_input_overload_mv': None}, 'the ADC.'),
+                                ({}, 'the preamp input or the ADC.')):
+            with self.subTest(judged=judged):
+                text = self.finding(audit(click_above_peak_db=1, **changes), 'CLICKS_OK').message
+                self.assertTrue(text.endswith('do not clip ' + judged), text)
 
     def test_adc_clicks_only_warn(self):
         report = audit(click_above_peak_db=30)
@@ -956,7 +994,10 @@ class RumbleTests(Case):
                     {'l': {'type': 'Limiter', 'parameters': {'clip_limit': 0.0}}},
                     {'l': {'type': 'Limiter', 'parameters': {}}},
                     {'h': {'type': 'BiquadCombo', 'parameters': {
-                        'type': 'ButterworthHighpass', 'freq': 20, 'order': 4, 'gain': 2}}}):
+                        'type': 'ButterworthHighpass', 'freq': 20, 'order': 4, 'gain': 2}}},
+                    {'h': {'type': 'BiquadCombo', 'parameters': {
+                        'type': 'ButterworthHighpass', 'freq': 20, 'order': 4.0}}},
+                    {'l': {'type': 'Limiter', 'parameters': {'clip_limit': -1.0, 'soft_clip': 'no'}}}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 pc.assert_cut_only(bad)
 
@@ -1216,6 +1257,12 @@ class CommandLineTests(Case):
     def test_negative_values(self):
         code, out, _ = self.run_main(*self.MM, '--limiter-dbfs', '-6', '--nominal-headroom-dbfs', '-20', '--json')
         self.assertEqual((code, json.loads(out)['inputs']['limiter_dbfs']), (0, -6))
+
+    def test_full_scale_option_replaces_the_one_of_the_preset(self):
+        code, out, err = self.run_main(*self.MM, '--adc-full-scale-dbu', '12', '--json')
+        report = json.loads(out)
+        self.assertEqual((code, err, report['gain']['target_dbu']), (1, '', -6.0))
+        self.assertIn('ADC_CLIPPING', [item['code'] for item in report['findings']])
 
     def test_text_shows_all_parts(self):
         argv = []

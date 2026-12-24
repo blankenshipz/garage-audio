@@ -17,7 +17,8 @@ Levels and gain:
 * dBV = 20 log10(Vrms) and dBu = 20 log10(Vrms / sqrt(0.6)). So -10 dBV = 0.316228 Vrms and +4 dBu = 1.227653 Vrms.
 * Delivered output = rated output * R_load / (R_load + R_coil). The rated output is taken as the one without a load.
 * Ideal gain = 20 log10(target Vrms / delivered Vrms), and gain error = gain - ideal gain.
-* An ADC target is its full scale in dBu plus the nominal level in dBFS, -18 unless given.
+* An ADC target is its full scale in dBu plus the nominal level in dBFS, -18 unless given. A stated full scale replaces
+  the one of the interface preset, for example because the input gain is not at its minimum.
 * Recommended gain = the ideal gain, or less if the peaks of the groove need it to stay at or below -1 dBFS.
 * More than 6 dB above the ideal gain warns and more than 12 dB fails. More than 6 dB below the recommended gain warns
   and more than 15 dB fails. A low-output MC at 48 dB or less, or another type at 55 dB or more, also fails as a wrong
@@ -200,7 +201,7 @@ def ideal_gain_db(delivered_mv, target_vrms):
     for value, name in ((delivered_mv, 'delivered_mv'), (target_vrms, 'target_vrms')):
         if type(value) not in (int, float) or not 0 < value <= 1e6:
             raise PhonoCartridgeAdvisorError(f'{name}: must be a finite number above 0')
-    return _db(target_vrms * 1000 / delivered_mv)
+    return _db(target_vrms) + 60 - _db(delivered_mv)        # no quotient, which could overflow
 
 
 def divider_attenuation_db(load_resistance_ohm, coil_resistance_ohm):
@@ -294,10 +295,12 @@ def assert_cut_only(filters):
         if type(parameters) is not dict:
             raise PhonoCartridgeAdvisorError(f'filters: {name} has no parameters', 'unsafe_filter')
         kind = item.get('type')
-        if kind == 'Limiter' and set(parameters) <= {'clip_limit', 'soft_clip'}:
+        if (kind == 'Limiter' and set(parameters) <= {'clip_limit', 'soft_clip'}
+                and type(parameters.get('soft_clip', False)) is bool):
             _number(parameters.get('clip_limit'), 'limiter_dbfs')
         elif (kind == 'BiquadCombo' and parameters.get('type') == 'ButterworthHighpass'
-              and set(parameters) == {'type', 'freq', 'order'} and parameters['order'] == HIGHPASS_ORDER):
+              and set(parameters) == {'type', 'freq', 'order'} and type(parameters['order']) is int
+              and parameters['order'] == HIGHPASS_ORDER):
             _number(parameters['freq'], 'highpass_hz')
         else:
             raise PhonoCartridgeAdvisorError(f'filters: {name} is not known to only cut', 'unsafe_filter')
@@ -319,6 +322,7 @@ class PhonoChain:
     """The stated values of one turntable chain, validated. None stands for a value that is not given.
 
     ``target`` is ``adc`` if an interface or an ADC full scale is given, and ``consumer_minus10dbv`` otherwise.
+    ``adc_full_scale_dbu`` replaces the full scale of ``interface`` if both are given.
     ``click_above_peak_db`` is how much louder than the peak groove velocity a click is. The load is 47000 ohm unless
     given, except for ``mc_low``, where it has to be stated together with the coil resistance.
     """
@@ -379,8 +383,6 @@ class PhonoChain:
     def _check_adc(self):
         if self.interface is not None:
             _choice(self.interface, 'interface', tuple(INTERFACES))
-            if self.adc_full_scale_dbu is not None:
-                _conflict('adc_full_scale_dbu', 'interface')
         if self.target is not None:
             _choice(self.target, 'target', TARGETS)
         if self.resolved_target == 'adc':
@@ -413,8 +415,10 @@ class PhonoChain:
 
     @property
     def full_scale_dbu(self):
-        """The full scale of the ADC in dBu, or None."""
-        return self.adc_full_scale_dbu if self.interface is None else INTERFACES[self.interface]['adc_full_scale_dbu']
+        """The full scale of the ADC in dBu, or None. A stated one goes before the one of the interface."""
+        if self.adc_full_scale_dbu is not None or self.interface is None:
+            return self.adc_full_scale_dbu
+        return INTERFACES[self.interface]['adc_full_scale_dbu']
 
     @property
     def resolved_target(self):
@@ -854,6 +858,9 @@ def _judge_headroom(found, chain, gain, peaks, wanted):
 def _judge_clicks(found, chain, gain, peaks, wanted):
     if chain.click_above_peak_db is None:
         return
+    if peaks.preamp_margin_click_db is None and peaks.adc_click_dbfs is None:
+        found.not_judged.append('clicks: neither the input overload of the preamp nor an ADC is given.')
+        return
     text = f'Clicks {chain.click_above_peak_db:g} dB above the groove peaks'
     clipped = False
     if peaks.preamp_margin_click_db is not None and _tidy(peaks.preamp_margin_click_db) < 0:
@@ -867,8 +874,10 @@ def _judge_clicks(found, chain, gain, peaks, wanted):
                   'Clean the record and accept that such clicks clip for a moment: a gain that is low enough for them '
                   'would be too noisy.')
         found.add('headroom', 'WARN', 'CLICK_ADC_CLIPPING', f'{text} reach {peaks.adc_click_dbfs:.1f} dBFS.', advice)
-    if not clipped and (peaks.preamp_margin_click_db, peaks.adc_click_dbfs) != (None, None):
-        found.add('headroom', 'PASS', 'CLICKS_OK', f'{text} do not clip.')
+    if not clipped:
+        judged = [name for name, value in (('the preamp input', peaks.preamp_margin_click_db),
+                                           ('the ADC', peaks.adc_click_dbfs)) if value is not None]
+        found.add('headroom', 'PASS', 'CLICKS_OK', f"{text} do not clip {' or '.join(judged)}.")
 
 
 def _judge_tonearm(found, arm):
@@ -1006,7 +1015,8 @@ _HELP = {
     'cartridge_type': ', '.join(CARTRIDGE_TYPES), 'rated_output_mv': 'rated output at 1 kHz',
     'preamp_gain_db': 'gain of the phono preamp at 1 kHz', 'reference_velocity_cm_s': 'velocity of the rated output',
     'target': f"{', '.join(TARGETS)} (default: adc with an ADC, else consumer_minus10dbv)",
-    'interface': f"ADC preset: {', '.join(INTERFACES)}", 'adc_full_scale_dbu': 'level of a sine at 0 dBFS',
+    'interface': f"ADC preset: {', '.join(INTERFACES)}",
+    'adc_full_scale_dbu': 'replaces the preset: level of a sine at 0 dBFS',
     'nominal_headroom_dbfs': f'nominal level in the ADC (default {DEFAULT_NOMINAL_DBFS:g})',
     'coil_inductance_mh': 'inductance of the coil', 'coil_resistance_ohm': 'resistance of the coil',
     'load_resistance_ohm': 'load of the preamp input (default 47000, none for mc_low)',
