@@ -27,7 +27,7 @@ If the project is useful to you, [star it or contribute](#contributing).
   PipeWire graph and CamillaDSP, driving a USB DAC (a Behringer UMC1820 on the reference host). A
   supervisor stops it on faults and recovers it within limits.
 * **The agent tools:** the Garage Audio MCP server (116 tools) controls the whole system. The
-  [ops MCP server](docs/ops-mcp.md) (145 tools) runs on the audio host and adds microphone capture,
+  [ops MCP server](docs/ops-mcp.md) (148 tools) runs on the audio host and adds microphone capture,
   guided measurement and acoustic planning.
 * **For people:** a web dashboard without third-party frontend code, and the `garage-audio` command.
 
