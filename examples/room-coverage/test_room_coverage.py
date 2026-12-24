@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'examples' / 'room-coverage' / 'plan_room_coverage.py'
 sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
+from garage_audio import audio_config  # noqa: E402
 from garage_audio import coverage_advisor as advisor  # noqa: E402
 
 EXPECTED = {
@@ -162,6 +163,15 @@ class Presets(Case):
     def test_delayed_fill_passes_as_aligned(self):
         result = self.assert_preset(DELAYED, 'PASS', 'PASS')
         self.assertEqual([row['status'] for row in result['evaluation']['zones'][1]['interference']], ['aligned'])
+
+    def test_every_delay_can_be_stored(self):
+        low, high = audio_config.ALIGNMENT_LIMITS['delay_ms']
+        self.assertEqual(planner.MAX_STORED_DELAY_MS, high)
+        for name, preset in planner.PRESETS.items():
+            for speaker in preset['speakers']:
+                self.assertTrue(low <= speaker.get('delay_ms', 0) <= high, (name, speaker['name']))
+        self.assertEqual(planner.PRESETS[DELAYED]['speakers'][1]['delay_ms'], 20)
+        self.assertIn('delayed by 20 ms', planner.PRESETS[DELAYED]['description'])
 
     def test_undelayed_fill_warns_for_the_comb(self):
         result = self.assert_preset(UNDELAYED, 'WARN', 'PASS')
@@ -598,7 +608,7 @@ class SpeakerValues(Case):
         self.assert_plan(data('--preset', PAIR, '--ear-height', 'Car hood=1.2'), payload)
 
     def test_the_delay_repairs_the_fill(self):
-        self.assertEqual(data('--preset', UNDELAYED, '--delay', 'Fill=24')['evaluation'],
+        self.assertEqual(data('--preset', UNDELAYED, '--delay', 'Fill=20')['evaluation'],
                          data('--preset', DELAYED)['evaluation'])
 
     def test_a_value_replaces_that_of_the_preset(self):
@@ -642,6 +652,37 @@ class SpeakerValues(Case):
         result = data(*ROOM, '--speaker', json.dumps({**SPEAKER_VALUE, 'name': 'A=B, C'}), '--zone', ZONE, '--level',
                       'A=B, C=-3')
         self.assertEqual(result['inputs']['evaluate']['speakers'][0]['level_db'], -3)
+
+
+class StoredDelay(Case):
+    LIMIT = 'Garage Audio stores at most 20 ms of alignment delay per speaker'
+    LONG = ('--length-m', '20', '--width-m', '6', '--height-m', '3', '--surface-class', 'treated', '--speaker',
+            'name=Main,type=piston,x=0.3,y=3,z=2.6,azimuth=0,elevation=-12,woofer=130,tweeter=25,crossover=2500',
+            '--speaker', 'name=Fill,type=piston,x=10,y=3,z=2.6,azimuth=0,elevation=-20,woofer=130,tweeter=25,'
+            'crossover=2500,level=-8', '--zone', 'name=Far,x=12.2,y=3,ear=1.6,primary=true')
+
+    def notes(self, *args):
+        found = [note for note in data(*args)['notes'] if self.LIMIT in note]
+        self.assertEqual(self.LIMIT in words(text(*args)), bool(found))
+        return found
+
+    def test_a_stated_delay(self):
+        note, = self.notes('--preset', DELAYED, '--delay', 'Fill=24')
+        self.assertIn('Delays above 20 ms require an external processor or a separate player zone.', note)
+        self.assertIn('Fill 24 ms (stated)', note)
+        self.assertEqual(data('--preset', DELAYED, '--delay', 'Fill=24')['status'], 'PASS')
+
+    def test_a_suggested_delay(self):
+        suggested = [item['delay_fill_ms'] for item in data(*self.LONG)['evaluation']['adjustments']
+                     if item['speaker'] == 'Fill']
+        self.assertGreater(suggested[0], 20)
+        note, = self.notes(*self.LONG)
+        self.assertIn(f'Fill {suggested[0]:g} ms (suggested)', note)
+
+    def test_no_note_up_to_the_limit(self):
+        for name in EXPECTED:
+            self.assertEqual(self.notes('--preset', name), [], name)
+        self.assertEqual(len(self.notes('--preset', DELAYED, '--delay', 'Fill=20.01')), 1)
 
 
 class OwnLayout(Case):
@@ -775,6 +816,21 @@ class Specs(Case):
             self.refused(json.dumps({**SPEAKER_VALUE, 'x_m': value}), message='x_m')
         for value in (3, None, '', 'a' * 65, 'two\nlines', '\ud800'):
             self.refused(json.dumps({**SPEAKER_VALUE, 'name': value}), message='name')
+
+    def test_json_lists_and_objects_are_refused(self):
+        for value in ([], {}, [3], {'a': 1}):
+            self.refused(json.dumps({**SPEAKER_VALUE, 'x_m': value}),
+                         message='argument --speaker: x_m: must be a single value, not a list or object')
+            self.refused(zone=json.dumps({**ZONE_VALUE, 'primary': value}),
+                         message='argument --zone: primary: must be a single value, not a list or object')
+
+    def test_deeply_nested_json(self):
+        nested = '{"name": ' + '[' * 1000 + ']' * 1000 + '}'
+        for option in ('--speaker', '--zone'):
+            result = run('--preset', PAIR, option, nested)
+            self.assertEqual((result.returncode, result.stdout), (2, ''), option)
+            self.assertRegex(result.stderr, ERROR)
+            self.assertIn(f'argument {option}: name: must be a single value', result.stderr)
 
     def test_missing_fields(self):
         self.refused('name=A,type=piston', message='speakers[0]: x_m is missing')
@@ -957,7 +1013,12 @@ class ReadOnly(Case):
             elif isinstance(node, ast.ImportFrom):
                 found.add(node.module.split('.')[0])
         self.assertEqual(found - {'garage_audio'} - set(sys.stdlib_module_names), set())
-        self.assertFalse(found & {'socket', 'urllib', 'http', 'subprocess', 'os', 'shutil'})
+        self.assertFalse(found & {'socket', 'urllib', 'http', 'subprocess', 'shutil'})
+
+    def test_os_is_only_used_for_a_closed_pipe(self):
+        used = {node.attr for node in ast.walk(ast.parse(SCRIPT.read_text(encoding='utf-8')))
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == 'os'}
+        self.assertEqual(used, {'open', 'devnull', 'O_WRONLY', 'dup2', 'close'})
 
     def test_only_public_names_of_the_advisor(self):
         self.assertNotRegex(SCRIPT.read_text(encoding='utf-8'), r'advisor\._')
@@ -969,6 +1030,24 @@ class ReadOnly(Case):
 
 
 class Process(Case):
+    def closed_pipe(self, *args):
+        """(exit status, stderr) if nobody reads stdout any more, as after "| head"."""
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            done = subprocess.run([sys.executable, '-B', str(SCRIPT), *args], cwd=ROOT, stdin=subprocess.DEVNULL,
+                                  stdout=writer, stderr=subprocess.PIPE, text=True, timeout=120)
+        finally:
+            os.close(writer)
+        return done.returncode, done.stderr
+
+    def test_a_closed_pipe_keeps_the_exit_status(self):
+        for args, code in ((('--preset', PAIR), 0), (('--preset', NARROW), 1), (('--list-presets',), 0),
+                           (('--all',), 1)):
+            for more in ((), ('--json',)):
+                with self.subTest(args=args, more=more):
+                    self.assertEqual(self.closed_pipe(*args, *more), (code, ''))
+
     def test_exit_status(self):
         for args, code in ((('--preset', PAIR), 0), (('--preset', WIDE), 0), (('--preset', NARROW), 1),
                            (('--list-presets',), 0), (('--all',), 1)):

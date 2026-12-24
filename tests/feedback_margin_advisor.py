@@ -12,6 +12,7 @@ import io
 import itertools
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -1238,6 +1239,17 @@ class CommandLineTests(Case):
         return subprocess.run([sys.executable, '-B', '-m', 'garage_audio.feedback_margin_advisor', *argv], cwd=ROOT,
                               capture_output=True, text=True, timeout=60)
 
+    def closed_pipe(self, *args):
+        """(exit status, stderr) if nobody reads stdout any more, as after "| head"."""
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            done = subprocess.run([sys.executable, '-B', '-m', 'garage_audio.feedback_margin_advisor', *args], cwd=ROOT, stdin=subprocess.DEVNULL,
+                                  stdout=writer, stderr=subprocess.PIPE, text=True, timeout=120)
+        finally:
+            os.close(writer)
+        return done.returncode, done.stderr
+
     def test_exit_status_of_every_preset(self):
         for name, status in STATUS.items():
             code, out, err = self.run_main('--preset', name)
@@ -1356,6 +1368,18 @@ class CommandLineTests(Case):
             done = self.module('--preset', name, '--json')
             self.assertEqual((done.returncode, done.stderr), (wanted, ''))
             self.assertEqual(json.loads(done.stdout)['status'], STATUS[name])
+
+    def test_a_closed_pipe_keeps_the_exit_status(self):
+        for args, code in ((('--preset', 'close-cardioid-workshop-pa-pass'), 0),
+                           (('--preset', 'karaoke-close-to-speaker-fail'), 1), (('--list-presets',), 0)):
+            for more in ((), ('--json',)):
+                with self.subTest(args=args, more=more):
+                    self.assertEqual(self.closed_pipe(*args, *more), (code, ''))
+
+    def test_a_closed_pipe_keeps_the_error(self):
+        code, err = self.closed_pipe('--preset', 'unknown', '--json')
+        self.assertEqual((code, err.count('\n')), (2, 1), err)
+        self.assertTrue(err.startswith('error: preset:'))
 
     def test_invalid_as_a_module(self):
         done = self.module('--preset', 'unknown')

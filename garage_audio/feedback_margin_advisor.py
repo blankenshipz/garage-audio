@@ -62,6 +62,7 @@ import argparse
 import dataclasses
 import json
 import math
+import os
 import sys
 from typing import Optional
 
@@ -1161,21 +1162,33 @@ def _parser():
     return parser
 
 
+def _emit(text: str) -> None:
+    """Print to stdout. A closed pipe, such as "| head", keeps the exit status and gives no traceback."""
+    try:
+        print(text, flush=True)
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, sys.stdout.fileno())   # what is still buffered goes there when Python exits
+        finally:
+            os.close(devnull)
+
+
 def main(argv=None):
     """Audit the given values and print the report. 0 is pass or warn, 1 fail, 2 invalid values."""
     options = vars(_parser().parse_args(argv))
     as_json, listing = options.pop('json'), options.pop('list_presets')
     if listing:
-        print(json.dumps(list_presets(), indent=2, allow_nan=False) if as_json else _presets_text())
+        _emit(json.dumps(list_presets(), indent=2, allow_nan=False) if as_json else _presets_text())
         return 0
     try:
         report = audit_feedback_margin(**options).to_dict()
     except FeedbackMarginAdvisorError as error:
         if as_json:
-            print(json.dumps(error_payload(error), indent=2, allow_nan=False))
+            _emit(json.dumps(error_payload(error), indent=2, allow_nan=False))
         print(f'error: {error.message}', file=sys.stderr)
         return 2
-    print(json.dumps(report, indent=2, allow_nan=False) if as_json else _report_text(report))
+    _emit(json.dumps(report, indent=2, allow_nan=False) if as_json else _report_text(report))
     return 0 if report['ok'] else 1
 
 

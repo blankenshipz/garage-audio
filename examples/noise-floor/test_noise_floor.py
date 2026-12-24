@@ -13,6 +13,7 @@ import importlib.util
 import io
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -24,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'examples' / 'noise-floor' / 'audit_noise_floor.py'
 sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
+from garage_audio import feedback_margin_advisor  # noqa: E402
 from garage_audio import gain_staging as gain  # noqa: E402
 from garage_audio import noise_floor_advisor as noise  # noqa: E402
 
@@ -645,9 +647,25 @@ class Boundaries(Case):
             self.assertEqual(statuses(result)['overdrive'], status)
 
     def test_limiter_ceiling(self):
-        for ceiling, status in (('-0.1', 'PASS'), ('-0.05', 'WARN'), ('0', 'WARN')):
-            result = data('--limiter-ceiling-db', ceiling)
-            self.assertEqual((statuses(result)['limiter_ceiling'], result['status']), (status, status))
+        for ceiling, status in (('0.0', 'FAIL'), ('-0.05', 'FAIL'), ('-0.1', 'PASS'), ('-12.0', 'PASS'),
+                                ('-12.1', 'WARN'), ('-30.0', 'WARN')):
+            with self.subTest(ceiling):
+                result = data('--limiter-ceiling-db', ceiling)
+                self.assertEqual((statuses(result)['limiter_ceiling'], result['status']), (status, status))
+                self.assertEqual(result['exit_code'], int(status == 'FAIL'))      # data() compares it with main()
+
+    def test_limiter_ceiling_messages(self):
+        for ceiling, parts in (
+                ('0', ('safety bound requires a limiter ceiling between -12.0 and -0.1 dBFS',
+                       'no protection against inter-sample clipping')),
+                ('-30', ('below the Garage Audio stored range of -12.0 to -0.1 dBFS',))):
+            message, = (item['message'] for item in data('--limiter-ceiling-db', ceiling)['findings']
+                        if item['check'] == 'limiter_ceiling')
+            for part in parts:
+                self.assertIn(part, message)
+
+    def test_limiter_bound_is_that_of_the_feedback_advisor(self):
+        self.assertEqual(auditor.LIMITER_CEILING_DB, feedback_margin_advisor.LIMITS['limiter_dbfs'][:2])
 
     def test_hiss_risk(self):
         # The hiss of the default preset, lifted by the sensitivity of the speaker, which changes it dB for dB.
@@ -913,6 +931,23 @@ class Invalid(Case):
 
 
 class Process(Case):
+    def closed_pipe(self, *args):
+        """(exit status, stderr) if nobody reads stdout any more, as after "| head"."""
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            done = subprocess.run([sys.executable, '-B', str(SCRIPT), *args], cwd=ROOT, stdin=subprocess.DEVNULL,
+                                  stdout=writer, stderr=subprocess.PIPE, text=True, timeout=120)
+        finally:
+            os.close(writer)
+        return done.returncode, done.stderr
+
+    def test_a_closed_pipe_keeps_the_exit_status(self):
+        for args, code in (((), 0), (('--preset', LOOP), 1), (('--list-presets',), 0)):
+            for more in ((), ('--json',)):
+                with self.subTest(args=args, more=more):
+                    self.assertEqual(self.closed_pipe(*args, *more), (code, ''))
+
     def test_json(self):
         done = run('--json', '--preset', RCA, '--analog-pad-db', '-12')
         self.assertEqual((done.returncode, done.stderr), (0, ''))

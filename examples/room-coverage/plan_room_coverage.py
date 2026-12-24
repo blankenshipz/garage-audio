@@ -74,6 +74,7 @@ import copy
 import itertools
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
@@ -82,6 +83,7 @@ import textwrap
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))    # so that it also runs from another directory
 sys.dont_write_bytecode = True
 from garage_audio import coverage_advisor as advisor  # noqa: E402
+from garage_audio.audio_config import ALIGNMENT_LIMITS  # noqa: E402
 
 SCHEMA_VERSION = 1
 WIDTH = 110
@@ -92,6 +94,9 @@ LEVEL_NOTE = ('Levels are relative: 0 dB is a speaker without a cut at 1 m on it
               'pressure levels.')
 VALUES_NOTE = 'The presets are illustrative, made-up example values, not measurements. Replace them with your own.'
 SAFETY_NOTE = advisor.SAFETY_RULE
+MAX_STORED_DELAY_MS = ALIGNMENT_LIMITS['delay_ms'][1]    # the advisor itself takes longer delays
+DELAY_NOTE = (f'Garage Audio stores at most {MAX_STORED_DELAY_MS:g} ms of alignment delay per speaker. Delays above '
+              f'{MAX_STORED_DELAY_MS:g} ms require an external processor or a separate player zone.')
 
 ROOM_NUMBERS = {'length_m': 'length of the room, along x', 'width_m': 'width of the room, along y',
                 'height_m': 'height of the ceiling',
@@ -161,7 +166,7 @@ PRESETS = {
         'speakers': [piston('Shelf', (2.75, 0.3, 2.45), 90, -25)],
         'zones': [zone('Workbench', 2.75, 2.8, True)]},
     'three-bay-delayed-fill': three_bay(
-        'Three-bay shop with a fill speaker delayed by 24 ms, so that bay 3 hears the main speaker first', delay_ms=24),
+        'Three-bay shop with a fill speaker delayed by 20 ms, so that bay 3 hears the main speaker first', delay_ms=20),
     'three-bay-undelayed-fill': three_bay(
         'The same shop without the delay: main and fill comb at the lift in bay 3; a fill needs a delay'),
     'one-bay-bare-drywall': {
@@ -312,6 +317,12 @@ def build_plan(preset=None, overrides=None):
     notes = [LEVEL_NOTE, 'These are estimates to aim speakers by. Listen and measure afterwards.']
     if evaluation['adjustments']:
         notes.append('The projected verdict is about the zones only. Plan the changed layout to see its floor map.')
+    delays = [(item['name'], 'stated', item['delay_ms']) for item in evaluation['inputs']['speakers']]
+    delays += [(item['speaker'], 'suggested', item['delay_fill_ms']) for item in evaluation['adjustments']]
+    too_long = [f'{name} {value:g} ms ({source})' for name, source, value in delays
+                if value is not None and value > MAX_STORED_DELAY_MS]
+    if too_long:
+        notes.append(f"{DELAY_NOTE} Here: {', '.join(too_long)}.")
     if preset:
         notes.append(VALUES_NOTE)
     if preset and overrides:
@@ -585,6 +596,9 @@ def spec(keys):
         unknown = [key for key, _ in pairs if key not in allowed]
         if unknown:
             raise argparse.ArgumentTypeError(f"{short(unknown[0])} is unknown; allowed: {', '.join(preferred)}")
+        for key, value in pairs:                    # only JSON has these; nesting could be too deep to copy
+            if isinstance(value, (list, dict)):
+                raise argparse.ArgumentTypeError(f'{key}: must be a single value, not a list or object')
         return unique((keys.get(key, key), value) for key, value in pairs)
 
     fields = advisor.SPEAKER_FIELDS if keys is SPEAKER_KEYS else advisor.ZONE_FIELDS
@@ -647,6 +661,18 @@ def make_parser():
     return parser
 
 
+def emit(text: str) -> None:
+    """Print to stdout. A closed pipe, such as "| head", keeps the exit status and gives no traceback."""
+    try:
+        print(text, flush=True)
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, sys.stdout.fileno())   # what is still buffered goes there when Python exits
+        finally:
+            os.close(devnull)
+
+
 def main(argv=None):
     parser = make_parser()
     overrides = vars(parser.parse_args(argv))
@@ -661,10 +687,10 @@ def main(argv=None):
             parser.error(f"{flag(next(iter(overrides)))}: cannot be combined with "
                          f"{'--all' if every else '--list-presets'}")
         if listing:
-            print(list_presets(as_json))
+            emit(list_presets(as_json))
             return 0
         result = build_all()
-        print(as_json_text(result) if as_json else render_all(result))
+        emit(as_json_text(result) if as_json else render_all(result))
         return result['exit_code']
     for option in (*SPEAKER_VALUES, *TURNS, 'ear_height'):
         if option in overrides:
@@ -676,7 +702,7 @@ def main(argv=None):
         plan = build_plan(preset, overrides)
     except advisor.CoverageAdvisorError as error:
         parser.error(error.message)                     # exits with 2
-    print(as_json_text(plan) if as_json else render_text(plan))
+    emit(as_json_text(plan) if as_json else render_text(plan))
     return plan['exit_code']
 
 

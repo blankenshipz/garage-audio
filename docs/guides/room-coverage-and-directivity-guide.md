@@ -100,7 +100,7 @@ python3 examples/room-coverage/plan_room_coverage.py --list-presets
 Presets (illustrative, made-up example values, not measurements):
   two-bay-bench-pair             PASS  Two-bay workshop, pair high on the end wall, toed in and tilted at the bench: aim first, and nothing else is needed
   one-bay-single-speaker         PASS  One-bay garage, one speaker high in the middle of the long wall: a single speaker cannot comb with another and is enough
-  three-bay-delayed-fill         PASS  Three-bay shop with a fill speaker delayed by 24 ms, so that bay 3 hears the main speaker first
+  three-bay-delayed-fill         PASS  Three-bay shop with a fill speaker delayed by 20 ms, so that bay 3 hears the main speaker first
   three-bay-undelayed-fill       WARN  The same shop without the delay: main and fill comb at the lift in bay 3; a fill needs a delay
   one-bay-bare-drywall           WARN  The one-bay garage with bare drywall: the aim is right, but the room blurs speech; only absorption or a shorter distance helps
   wide-spacing-center-gap        WARN  Two narrow horns 9 m apart on a long wall: both work zones are fine, but the floor between them is a dead zone
@@ -1039,11 +1039,11 @@ OVERALL STATUS: PASS (zones PASS, floor map PASS, audits PASS)
 |---|---|---|---|
 | 0 ms | Combs | Combs | The fill is first in both |
 | 14.72 ms | Exactly together | **Combs** | Right for one spot only |
-| 20 ms | Main first by 5.28 ms | Main first by 9.25 ms | `aligned` in both |
-| 24 ms | Main first by 9.28 ms | Main first by 13.25 ms | `aligned` in both, the value of the preset `three-bay-delayed-fill` |
+| 20 ms | Main first by 5.28 ms | Main first by 9.25 ms | `aligned` in both, the value of the preset `three-bay-delayed-fill` |
+| 24 ms | Main first by 9.28 ms | Main first by 13.25 ms | `aligned` in both, but only with an external processor |
 
-- **Garage Audio itself delays a speaker by 20 ms at most** ([safety invariants](safety-invariants.md#delays)). So take 20 ms there. The 24 ms of
-  the preset need another processor, or a zone with its own player, see [zone sync](../zone-sync.md).
+- **Garage Audio itself delays a speaker by 20 ms at most** ([safety invariants](safety-invariants.md#delays)). So the preset takes 20 ms. Anything
+  longer, such as the 24 ms here, needs an external processor, or a zone with its own player, see [zone sync](../zone-sync.md).
 - **Do not turn the fill up.** The effect gets lost when the late sound is more than about 10 dB louder than the first. At the lift it is already
   9.8 dB louder. `--level Fill=-3` makes it 6.8 dB.
 - **Check the bench as well.** With 24 ms the fill arrives there 27.3 ms after the main speaker. It is 12.4 dB quieter, because the bench is behind
