@@ -48,6 +48,7 @@ TESTS = (
     'loudness_planner.py',
     'zone_sync.py',
     'gain_staging.py',
+    'amp_matching.py',
     'measurement_qa.py',
     'room_diagnostics.py',
     'audio_device_identity.py',

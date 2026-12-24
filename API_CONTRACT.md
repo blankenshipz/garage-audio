@@ -599,6 +599,49 @@ Errors: `invalid_arguments` (schema, which includes the number of sweeps, but no
 `calibration_report`), `invalid_request` (an unusable value in one of these, text that is too long, or not exactly one
 calibration where one is needed), `safety_violation` (a result marked as applied; none is returned).
 
+### Amplifier matching operations
+
+Three agent harness operations match one amplifier channel to its speakers and its speaker cable, and check a proposed
+system. They compute only: nothing is stored, applied or played, and they always return `applied: false`. They need an
+operator session; MCP uses `garage_operation`.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `amp_match.evaluate` | `amplifier`, `speakers` (1 to 32) | `wiring` (default `parallel`), `speakers_per_string` (2 to 32, default 2), `cable`, `distance_m` (0.1 to 1000, default 2.5), `target_spl_db` (30 to 140), `crest_factor_db` (0 to 30, default 12), `room_gain_db` (0 to 12, default 0) | `{applied,schema_version,ok,verdict,inputs,load,power,spl,cable,checks,violations,warnings,recommendations}` |
+| `amp_match.cable_loss` | `awg` (10 to 22), `length` (one way, above 0 to 1000 m) | the cable arguments below | `{applied,schema_version,ok,verdict,cable,checks,violations,warnings,recommendations}` |
+| `amp_match.audit` | `plan` | | `{applied,schema_version,ok,verdict,checks,violations,warnings,recommendations}` |
+
+- `amplifier` has `min_rated_impedance_ohm` (0.5 to 8) and `rated_power_8ohm_w`, `rated_power_4ohm_w` or both, for one
+  channel. Optional are `name` and either `damping_factor` with `damping_reference_ohm` (default 8) or
+  `output_impedance_ohm`. A damping factor of 100 is assumed without them.
+- A speaker has `nominal_impedance_ohm`, `rms_power_w` and exactly one of `sensitivity_db_1w1m` and
+  `sensitivity_db_2v83_1m`. Optional are `name`, `count` (default 1, at most 64 speakers in all), `min_impedance_ohm`
+  (assumed: 0.8 times nominal), `max_impedance_ohm` (assumed: 4 times nominal) and `peak_power_w` (assumed: twice
+  `rms_power_w`).
+- `wiring` is `series`, `parallel` or `series_parallel`. Only the last takes `speakers_per_string`: so many speakers, in
+  the order of the list, are in series, and those strings are in parallel.
+- `cable` has `awg` and `length`, and optionally `length_unit`, `conductor_material`, `target_loss_db` and
+  `target_resistance_pct`, as below. It is one run that carries the whole load. Without it `cable` in the result is null.
+- The cable arguments are `length_unit` (`m`, the default, or `ft`), `conductor_material` (`copper`, the default, or
+  `cca`), `load_impedance_ohm` (0.1 to 1000, default 8), `load_min_impedance_ohm`, `load_max_impedance_ohm`,
+  `amp_damping_factor` (0.1 to 100000) with `damping_reference_ohm`, or `amp_output_impedance_ohm` (0.00001 to 100),
+  `target_loss_db` (0.01 to 3, default 0.5) and `target_resistance_pct` (0.1 to 40, default 5).
+- `cable.recommended_awg` is the thinnest gauge that stays within both targets, or null if even 10 AWG does not. Whether
+  a cable gets hot is not checked.
+- The power follows the two ratings between 4 and 8 ohm. Above them the voltage stays the same, below them the current:
+  more current than at the lowest rating is never assumed. Speakers add up by power, 3 dB for two equal ones.
+- `amp_match.audit` takes any object: the arguments of `amp_match.evaluate`, or its result. Everything is calculated
+  again, and a result that differs from its own `inputs` fails. A plan that cannot be read fails too.
+- An unsafe system is a result, not an error: `verdict` is `pass`, `warn` or `fail`, `ok` is false only for `fail`, and
+  `violations` and `recommendations` say why and what to do. A check without its value is `skipped`, never passed.
+- Safety: a load whose minimum impedance is below `min_rated_impedance_ohm` always fails. So does more than 4 times the
+  continuous rating of a speaker, a target level whose average alone is too much for the speakers or the amplifier, and
+  a cable that is over its target and loses more than 3 dB.
+
+Errors: `invalid_arguments` (schema, which includes the numbers above that are arguments, but not what is inside
+`amplifier`, a speaker, `cable` or `plan`), `invalid_request` (an unusable value in one of the first three, or values
+that contradict each other), `safety_violation` (a result marked as applied; none is returned).
+
 ## Executable file/null measurement jobs (next journey)
 
 Implemented additive manifest revision2: disposable pinned CamillaDSP4.1.3 FILE route,

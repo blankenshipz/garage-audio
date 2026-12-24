@@ -17,7 +17,8 @@ import time
 import uuid
 from pathlib import Path
 
-from . import acoustic_history, agent_guard, agent_runtime, audit_report, crossover_advisor, fleet_profiles
+from . import acoustic_history, agent_guard, agent_runtime, amp_matching, audit_report, crossover_advisor
+from . import fleet_profiles
 from . import gain_staging, listening_scenes, loudness_planner, measurement_qa, multisub_optimizer, playback_schedules
 from . import private_records, profile_bundles, room_acoustics, room_decay, source_routing, target_curves, zone_sync
 from .agent_runtime import MAX_TIMEOUT, MAX_TURNS, PROVIDERS, AgentFailure, Cancelled
@@ -128,6 +129,13 @@ SCHEMAS = {
     'mic_check.calibration': ([], ['calibration_text', 'points', 'expected_orientation']),
     'mic_check.sweep': (['sweep'], []),
     'mic_check.session': (['sweeps'], ['calibration_text', 'calibration_report']),
+    'amp_match.evaluate': (['amplifier', 'speakers'], [name for name in amp_matching.PLAN_FIELDS
+                                                       if name not in ('amplifier', 'speakers')]),
+    'amp_match.cable_loss': (['awg', 'length'], [
+        'length_unit', 'conductor_material', 'load_impedance_ohm', 'load_min_impedance_ohm', 'load_max_impedance_ohm',
+        'amp_damping_factor', 'damping_reference_ohm', 'amp_output_impedance_ohm', 'target_loss_db',
+        'target_resistance_pct']),
+    'amp_match.audit': (['plan'], []),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
@@ -485,6 +493,28 @@ _GROUP_TYPES = {
         # Plain objects here too: measurement_qa checks every field that it uses.
         'sweep': {'type': 'object'}, 'sweeps': _list({'type': 'object'}, measurement_qa.SWEEP_COUNT),
         'calibration_report': {'type': 'object'},
+    },
+    'amp_match': {
+        # Plain objects here too: amp_matching checks every field in them.
+        'amplifier': {'type': 'object'}, 'cable': {'type': 'object'},
+        'speakers': _list({'type': 'object'}, (1, amp_matching.MAX_SPEAKER_ENTRIES)),
+        'wiring': {'type': 'string', 'enum': list(amp_matching.WIRING_MODES)},
+        'speakers_per_string': _bounded('integer', (2, amp_matching.MAX_SPEAKERS // 2)),
+        'distance_m': _bounded('number', amp_matching.DISTANCE_M),
+        'target_spl_db': _bounded('number', amp_matching.TARGET_SPL_DB),
+        'crest_factor_db': _bounded('number', amp_matching.CREST_FACTOR_DB),
+        'room_gain_db': _bounded('number', amp_matching.ROOM_GAIN_DB),
+        'awg': _bounded('integer', amp_matching.AWG),
+        'length': _up_to(amp_matching.MAX_LENGTH),  # in feet; amp_matching has the limit in metres
+        'length_unit': {'type': 'string', 'enum': list(amp_matching.LENGTH_UNITS)},
+        'conductor_material': {'type': 'string', 'enum': list(amp_matching.CONDUCTOR_MATERIALS)},
+        **dict.fromkeys(('load_impedance_ohm', 'load_min_impedance_ohm', 'load_max_impedance_ohm',
+                         'damping_reference_ohm'), _bounded('number', amp_matching.IMPEDANCE_OHM)),
+        'amp_damping_factor': _bounded('number', amp_matching.DAMPING_FACTOR),
+        'amp_output_impedance_ohm': _bounded('number', amp_matching.OUTPUT_IMPEDANCE_OHM),
+        'target_loss_db': _bounded('number', amp_matching.TARGET_LOSS_DB),
+        'target_resistance_pct': _bounded('number', amp_matching.RESISTANCE_PCT),
+        'plan': {'type': 'object'},  # amp_matching.audit_amp_matching_plan reports what is wrong with it
     },
 }
 
@@ -1393,6 +1423,18 @@ class Store:
             calibration_report = self._calibration_text(calibration_text)
         return measurement_qa.audit_measurement_session(sweeps, calibration_report=calibration_report)
 
+    @staticmethod
+    def _amp_match(operation, args):
+        """The load, power and cable of an amplifier channel. Nothing is stored, played or applied.
+        A system that does not fit is a result with the verdict fail, not a refusal."""
+        call = {'amp_match.evaluate': amp_matching.evaluate_amp_matching,
+                'amp_match.cable_loss': amp_matching.calculate_cable_loss,
+                'amp_match.audit': amp_matching.audit_amp_matching_plan}[operation]
+        try:
+            return _verified(call(**args), True)
+        except amp_matching.AmpMatchingError as error:
+            raise _refusal(error) from None
+
     def _schedule(self, operation, args, application):
         """Quiet hours and the stored sleep timer. A change is saved at once; no sound and no volume is changed."""
         # The same file as the schedule tools of the dashboard, which do not take the application lock: share the
@@ -1548,6 +1590,8 @@ class Store:
             return self._gain_staging(operation, args)
         if operation.startswith('mic_check.'):
             return self._mic_check(operation, args)
+        if operation.startswith('amp_match.'):
+            return self._amp_match(operation, args)
         if operation.startswith(('schedule.', 'sleep_timer.')):
             return self._schedule(operation, args, application)
         if operation.startswith('bundle.'):
