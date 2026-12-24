@@ -20,7 +20,8 @@ guaranteed response time.
 Report it privately through GitHub's private vulnerability reporting: open the
 repository's **Security** tab and choose **Report a vulnerability**. That creates a
 private advisory visible only to you and the maintainer (Zach Blankenship, the repository
-owner).
+owner). The direct link is
+[github.com/blankenshipz/garage-audio/security/advisories/new](https://github.com/blankenshipz/garage-audio/security/advisories/new).
 
 If the Security tab does not offer that button, private reporting has not been enabled for
 the repository. In that case open a public issue that says only "I have a security report
@@ -53,6 +54,8 @@ In scope:
 * escaping the limits of a container role, or making a root component (the lifecycle
   owner, the guard, an installer or bootstrap script) act on attacker-chosen paths, images
   or devices;
+* an advisor audit that accepts a plan which was tampered with or breaks a
+  [documented bound](docs/guides/safety-invariants.md);
 * leaking a credential into logs, receipts, tool results or error messages;
 * path traversal, unsafe archive handling or command injection anywhere.
 
@@ -93,6 +96,30 @@ None of it has had an independent security review, and the project has run on on
 | Dashboard to the audio path | The dashboard container has no Docker socket and no sound device. It reaches the worker only through a control socket that accepts status, pause, stop, configuration and measurement operations. The worker checks its own limits on each one |
 | Agent to sound | **There is no approval step by default.** Access is the boundary: SSH, the bearer token or the dashboard token. Whoever has it can play sound and change settings, inside [limits that no tool can raise](#what-an-agent-can-do) |
 | Unprivileged to root | Root-run code reads its inputs only from root-owned, non-writable paths, pins them by sha256, and accepts only local image ids (`garage_audio/audio_boot.py`) |
+
+### Calculating is not controlling
+
+The code has two halves with very different risk. A review goes faster if you know which one you are in:
+
+| | Read-only advisors | Live control |
+|---|---|---|
+| What it is | Planners and audits, such as `garage_audio/rack_thermal_advisor.py` | The device worker, CamillaDSP and the supervisor: `garage_audio/audio_*.py`, `scripts/audio-lifecycle*.py` |
+| What it can do | Calculate from the numbers it is given. Standard library only, no device, no network | Play sound, change the DSP, run containers |
+| The worst case | **Wrong advice that a person or an agent then follows** | Sound at an unexpected level, damaged speakers, control of the host |
+| What protects you | Strict input checks and [audits that fail closed](docs/guides/safety-invariants.md#the-audit-contract) | Fixed limits in the worker, checked again on the finished configuration before the DAC opens |
+
+The worker does not trust the advisors, and does not run their audits. A few planners keep records in a state directory that the
+caller names, such as `target_curves.py` and `source_routing.py`.
+
+### Free inside hard limits
+
+An agent works without approval steps. In return, on the supported Docker stack no agent, tool or dashboard can get past the
+live limits: the limiter, cut-only EQ,
+the ceilings for test signals, the high-pass of a bi-amp tweeter and the 4-hour playback cap.
+**[Safety invariants](docs/guides/safety-invariants.md) lists every limit** with its value, the code that enforces it and what happens
+on a violation. Electrical, thermal and structural rules are in it too, but only advisors check those.
+
+A way past a live limit is a vulnerability, also if no attacker is involved. So is an audit that passes a plan which breaks its rules.
 
 ## Things you should know before deploying
 
@@ -173,13 +200,17 @@ the device worker, and no tool can raise them:
 
 | Limit | Value |
 |---|---|
-| Correction EQ | Cut-only: -12 to 0 dB, at most six filters per channel |
+| Correction EQ | Cut-only: -12 to 0 dB, at most six filters per channel, shelves included |
 | Protection limiter | Always the last stage on every output, at -1 dBFS by default; only the root-owned policy can move it, between -12 and -0.1 dBFS |
-| Measurement signals | Peak at -12 dBFS or lower |
+| Measurement signals | Peak at -12 dBFS or lower; -20 dBFS or lower for the tones that identify a speaker |
+| Bi-amp tweeters | A high-pass at 800 Hz or higher is required. The root-owned policy can only raise that floor |
+| Delays | 0 to 20 ms, never negative |
 | Playback | The worker stops the music 4 hours after it started. Pausing does not extend that, and a pause of more than 10 minutes ends playback. A new Play after a stop starts a new 4 hours |
 
-These are electrical and digital limits, not a loudness guarantee: they do not know your
-amplifier's gain or your speakers. Set the amplifier so that full volume is safe.
+These limits bound the digital signal. They are not a loudness guarantee: they do not know your
+amplifier's gain or your speakers. Set the amplifier so that full volume is safe. The worker also does not know whether a sub is
+ported, so it cannot check its subsonic filter. The code behind each limit is in the
+[safety invariants](docs/guides/safety-invariants.md#the-table).
 
 **To allow less:**
 
@@ -194,6 +225,23 @@ amplifier's gain or your speakers. Set the amplifier so that full volume is safe
 * For the remote connector: `GARAGE_REMOTE_READ_ONLY=true`, or tokens without `garage:control`.
 
 The Garage Audio MCP server has no read-only mode of its own.
+
+### Which address to listen on
+
+Loopback is the default everywhere, and the best choice. For access from another computer, use an SSH tunnel or a private network
+such as a tailnet:
+
+| Service | Default | Token | From another computer |
+|---|---|---|---|
+| Dashboard | Loopback if you start it by hand. `compose.dashboard.yaml` publishes port 8098 on loopback and on the LAN address you set | Token login, except view-only sessions in trusted-LAN mode | SSH tunnel, or a proxy with TLS. Each address must be listed in `GARAGE_APP_AUTHORITIES`; there are no wildcards. [Tailnet addresses and names always need the token](docs/dashboard.md#tailscale-hostnames-and-https) |
+| Garage Audio MCP | stdio, without a listener; HTTP on `127.0.0.1:8770` | HTTP: always, 32 characters or more | `scripts/dashboard-mcp` over SSH, or an SSH tunnel. Behind a proxy, add its name with `--allowed-host` |
+| Ops MCP | stdio, without a listener; HTTP on `127.0.0.1:8766` | HTTP: always, 32 characters or more | The same; the names go into `server.allowed_hosts` |
+
+* **A bind address other than loopback only logs a warning.** The MCP servers do not stop you, so check it yourself.
+* Use a different random token for each service, for example from
+  `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`. Write it straight into a file with mode 0600, not to the screen.
+* Never use a public port forward, Tailscale Funnel or a similar public tunnel.
+* On a tailnet, limit with its access rules which devices reach the audio host. The project does not do that for you.
 
 ### MCP servers
 
@@ -253,10 +301,28 @@ port, or the PipeWire socket. They are unauthenticated and control the signal th
 your amplifier. Some ops MCP tools report `camilladsp_unreachable` in the Docker topology
 for exactly this reason; that is the intended state.
 
+### A stop that needs a person stays stopped
+
+The service that owns the audio containers does not restart after a security, ownership, device identity or policy stop. It exits
+with status 1, and `config/system/garage-audio-network.service` has `Restart=no`. An automatic restart would open the
+DAC again, and possibly play, in a state that somebody has to look at first.
+
+* The recovery drop-in `garage-audio-network.service.d-recovery.conf` retries **only exit status 75**, a temporary failure before
+  anything depended on it: after 60 seconds, and at most 4 starts in 30 minutes.
+* The containers of the audio stack have `restart: "no"`. Never start them by hand.
+* The legacy service that owns the DAC, `config/system/garage-audio-dsp.service`, has `Restart=no` too.
+* Services that never open the DAC may restart: the dashboard container has `restart: unless-stopped`, and the example unit
+  of the ops MCP server has `Restart=on-failure`, except after a configuration error (exit status 2).
+
+Do not add `Restart=always` or `Restart=on-failure` to the first unit
+([why](docs/audio-recovery.md#why-systemd-restart-is-not-the-safety-net)). A pull request that does is a security change.
+
 ### Credentials
 
-**Never commit a credential**, and keep them out of issue reports, chat, MCP arguments and
-client configuration files.
+**Never commit a credential**, and keep them out of logs, command lines, issue reports, chat, MCP arguments and
+client configuration files. Any local account may be able to read a command line, and `docker inspect` shows those of containers.
+The MCP servers have no option that takes a token itself, only the path of a token file. They also read
+`GARAGE_MCP_TOKEN` and `GARAGE_OPS_MCP_TOKEN` from the environment; prefer the file.
 
 * **Tokens** (dashboard, Music Assistant, MCP) belong in private files: mode 0600, owned by the
   account that reads them. The configuration refers to them by path.
