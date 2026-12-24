@@ -160,6 +160,9 @@ and routing rules. The other seven have guides of their own: [`limiter`](../limi
 [`coverage`](../coverage-advisor.md), [`imaging`](../imaging-advisor.md),
 [`phase`](../phase-advisor.md) and [`profile-diff`](../profile-diff-advisor.md).
 
+Planning a system from the parts up? [From parts list to maintenance](#from-parts-list-to-maintenance)
+puts the advisors in order.
+
 ### Read the recovery status command
 
 This command is read-only. On a machine without the stack it reports that nothing is there:
@@ -408,6 +411,25 @@ Host prerequisites you will have to satisfy, from the code:
 retained Spotify session can resume audibly. Turn the amplifier down first.
 
 ## Where to go next
+
+### From parts list to maintenance
+
+These read-only advisors follow a build from start to finish. None of them plays or applies anything:
+
+1. **Before you buy:** the [BOM advisor](../bom-advisor.md), from Python, `garage-audio bom`, the ops MCP tools or in the
+   [`#bom` panel](../dashboard.md#hardware-bom-budget--signal-chain-compatibility) of the dashboard, checks
+   whether the parts fit together and fit the budget
+   ([recipe 18](use-cases.md#18-hardware-bom-signal-chain-compatibility--budget-pre-purchase-check)).
+2. **Wiring:** the [cabling advisor](../cabling-advisor.md), from Python only, checks the wire gauge, the
+   CL2 or CL3 jacket, and RCA against balanced XLR
+   ([recipe 17](use-cases.md#17-long-garage-speaker-wire--interconnect-run-check)). Then follow
+   [hardware wiring and safety](hardware-wiring-and-safety.md) **before the first power-on**.
+3. **DSP:** the dashboard panels for [stereo imaging](../dashboard.md#stereo-imaging-early-reflections--comb-filtering)
+   (`#imaging`) and [phase and polarity](../dashboard.md#phase-polarity--crossover-group-delay) (`#phase`).
+4. **Maintenance:** the [maintenance advisor](../maintenance-advisor.md), from Python only, compares a
+   checkup with your baseline and says which task is due.
+
+### More pages
 
 * [Troubleshooting](troubleshooting.md)
 * [Architecture](../design/architecture.md)

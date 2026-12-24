@@ -36,9 +36,10 @@ Nobody has run it on a second system yet, so [your test report, issue or pull re
   read-only planner panels, such as [speaker and seat placement](docs/dashboard.md#speaker--seat-placement-optimizer)
   (`#placement`), [room treatment](docs/dashboard.md#room-treatment-planner) (`#treatment`),
   [speaker enclosure and port tuning](docs/dashboard.md#speaker-enclosure--port-tuning) (`#enclosure`),
-  [phase, polarity and crossover group delay](docs/dashboard.md#phase-polarity--crossover-group-delay) (`#phase`) and
+  [phase, polarity and crossover group delay](docs/dashboard.md#phase-polarity--crossover-group-delay) (`#phase`),
   [stereo imaging, early reflections and comb filtering](docs/dashboard.md#stereo-imaging-early-reflections--comb-filtering)
-  (`#imaging`). The command has checks for a stereo pair, a new profile, a cabinet, a mains circuit and shop noise:
+  (`#imaging`) and [hardware BOM, budget and signal-chain compatibility](docs/dashboard.md#hardware-bom-budget--signal-chain-compatibility)
+  (`#bom`). The command has checks for a stereo pair, a new profile, a cabinet, a mains circuit and shop noise:
   `garage-audio imaging`, `phase`, `profile-diff`, `enclosure`, `power` and `noise-floor`.
 
 It started as one person's working garage stereo and is still an early, single-installation
@@ -831,7 +832,7 @@ Ways to help, easiest first:
 * **Try it without hardware**: start with the [five-minute
   sandbox](docs/guides/open-source-adoption.md#five-minute-sandbox-without-hardware), which needs only Python: no DAC, no
   speakers and no microphone. Then put the values of your own garage into one of the
-  [seventeen recipes](docs/guides/use-cases.md), such as the
+  [eighteen recipes](docs/guides/use-cases.md), such as the
   [winter garage checkup](docs/guides/use-cases.md#15-winter-garage-checkup--hardware-bom-safety-frost-point-condensation-guard--acoustic-drift-check).
   Their output is copied from live runs of the commands with made-up numbers, not from a real garage. Open an issue with
   what was unclear or gave another output.

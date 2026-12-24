@@ -6,6 +6,7 @@ topology, which cables, which output drives what, and what to check **before** a
 | You want to | Go to |
 |---|---|
 | Choose a system | [Topologies compared](#topologies-compared) |
+| Check a parts list before you buy | [BOM advisor](../bom-advisor.md), or its read-only [dashboard panel](../dashboard.md#hardware-bom-budget--signal-chain-compatibility) (`#bom`) |
 | Keep a tweeter alive | [Bi-amp: protect the tweeters](#bi-amp-protect-the-tweeters) |
 | Choose and route line cables, or cure hum | [Line cables](#line-cables-in-a-noisy-workshop), [ground loops](#ground-loops-and-the-safety-ground) |
 | Get the right signal to the right driver | [DAC levels and channels](#dac-levels-and-channels) |
@@ -110,6 +111,9 @@ the DAC and the amplifiers pick it up most easily, because their signal is small
 - **A headphone lead is not a balanced cable.** A stereo jack carries left and right on the same three contacts.
 - **Never connect an amplifier's speaker output to a line input**, and keep phantom power (48 V) off everything but the
   microphone that needs it.
+
+The [cabling advisor](../cabling-advisor.md#interconnect-run) compares RCA with balanced XLR for your run: the treble it loses, and its
+hum risk near mains wiring.
 
 ### Route them
 
@@ -256,6 +260,11 @@ bi-amp system it looks like this, with your own values for the placeholders:
 - [ ] **Minus terminals of different amplifier channels are not joined**, and none is connected to ground, unless the manual of
       the amplifier allows it.
 - [ ] **Speaker cable, never a mains or instrument cable**, and no connector that fits a mains outlet.
+- [ ] **A CL2 or CL3 jacket for every concealed run**, in a wall or above a ceiling. That is the usual rule in the US; your local
+      code prevails.
+
+The [cabling advisor](../cabling-advisor.md#speaker-run) checks the gauge, the conductor and the jacket of a run, from Python only.
+[Recipe 17](use-cases.md#17-long-garage-speaker-wire--interconnect-run-check) is an example.
 
 **The cable limits the damping factor.** An amplifier with a damping factor of 100 (at 8 ohm) has an output impedance of only
 0.08 ohm, and a long thin cable adds several times that. The effective damping factor is
@@ -447,7 +456,13 @@ More: [what this does not promise](architecture-and-safety.md#what-this-does-not
 
 ## Where next
 
-- [DSP workflow from placement to backup](dsp-workflow-end-to-end.md)
+- Before you buy: the [BOM advisor](../bom-advisor.md) and its [`#bom` panel](../dashboard.md#hardware-bom-budget--signal-chain-compatibility), with
+  [recipe 18](use-cases.md#18-hardware-bom-signal-chain-compatibility--budget-pre-purchase-check)
+- Before you pull cable: the [cabling advisor](../cabling-advisor.md)
+- [DSP workflow from placement to backup](dsp-workflow-end-to-end.md), and the read-only dashboard panels for
+  [stereo imaging](../dashboard.md#stereo-imaging-early-reflections--comb-filtering) (`#imaging`) and
+  [phase and polarity](../dashboard.md#phase-polarity--crossover-group-delay) (`#phase`)
+- When it plays: the [maintenance advisor](../maintenance-advisor.md), for drift from a baseline and the tasks that are due
 - [Recipes](../recipes/README.md): configuration and first power-on for each layout
 - [Hardware compatibility](../hardware-compatibility.md): what to check before you buy a DAC
 - [Sound troubleshooting](sound-troubleshooting.md): start from what you hear
