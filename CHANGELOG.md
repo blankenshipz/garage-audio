@@ -28,6 +28,79 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Added: room treatment planner in the dashboard
+
+- **Room treatment planner** (`#treatment`) on **Measure** estimates what a porous panel absorbs, sizes a bass trap, compares
+  the RT60 of a room before and after a treatment, and audits a plan
+  ([dashboard](docs/dashboard.md#room-treatment-planner)). It calculates in the browser with the rules of
+  `garage_audio/treatment_planner.py`; tests compare the two.
+- The panel is read-only: it plays, saves and applies nothing. What the audit cannot read is a violation.
+- Tested with synthetic data only (PR #101).
+
+### Added: CamillaDSP config safety linter, chain response analyzer and config diff
+
+- `garage-audio lint-dsp check`, `response` and `diff` check a CamillaDSP configuration for boosts, unstable filters and a
+  missing limiter or high-pass, show the response of every output, and say what changes between two configurations
+  ([DSP linter](docs/dsp-linter.md)). Agents have the harness operations `dsp_lint.check`, `dsp_lint.chain_response` and
+  `dsp_lint.diff`.
+- A chain that gets above 0 dB at any frequency fails, and so does everything that cannot be evaluated.
+- Read-only: every report is marked `applied: false`. Tested with synthetic data only (PR #99).
+
+### Added: room treatment and acoustic panel tools in the ops MCP server
+
+- `treatment_porous`, `treatment_plan` and `treatment_audit` give agents the read-only treatment planner
+  ([treatment planner](docs/treatment-planner.md)). The server now has 151 tools instead of 148.
+- They compute from their arguments only, store nothing and always return `applied: false`. Tested with synthetic data only
+  (PR #97).
+
+### Added: amplifier matching and cable loss in the dashboard
+
+- **Amplifier matching & cable loss** (`#amp-match`) on **Measure** checks whether one amplifier channel suits its speakers in any
+  wiring, works out what the speaker cable loses and which gauge would do, and audits an edited plan
+  ([dashboard](docs/dashboard.md#amplifier-matching-and-cable-loss)). It calculates in the browser with the rules of
+  `garage_audio/amp_matching.py`; tests compare the two.
+- The panel is read-only: it plays, saves and applies nothing. What the audit cannot read is a violation.
+- Tested with synthetic data only (PR #96).
+
+### Added: speaker enclosure, port tuning and excursion planner in the ops MCP server
+
+- `enclosure_design`, `enclosure_compare` and `enclosure_audit` work out sealed and ported cabinets from the data sheet of the
+  driver ([enclosure advisor](docs/enclosure-advisor.md)). The server now has 148 tools instead of 145.
+- A ported cabinet without a subsonic high-pass always fails the audit. So do port air above 25 m/s, power above the thermal
+  rating, and too much excursion in the usable range.
+- All three are read-only and return `applied: false`. There is no command for them. Tested with synthetic data only (PR #95).
+
+### Changed: architecture and speaker safety guide, and refreshed agent evaluation
+
+- [Architecture and speaker safety](docs/guides/architecture-and-safety.md) shows the stack on one page, how a request becomes sound,
+  and every speaker-safety limit with where it is enforced.
+- [Evaluating an agent](docs/guides/agent-evaluation.md) says that the missing `untrusted_text` note on `dsp_snapshot_list` is fixed.
+  The README has the current tool count and links to the newer guides.
+- Documentation only (PR #94).
+
+### Added: acoustic panel, bass trap and room treatment planner
+
+- `garage-audio treatment porous`, `trap`, `plan` and `audit` estimate the absorption of a porous panel, size a membrane or
+  Helmholtz bass trap, compare the Sabine and Eyring RT60 of a room before and after, and check a plan
+  ([treatment planner](docs/treatment-planner.md)). Agents have the harness operations `treatment.porous`, `treatment.plan` and
+  `treatment.audit`.
+- A plan that states that something blocks an exit, a vent or electrical equipment always fails, and so does material near a heat
+  source without a known fire rating.
+- Read-only: every report is marked `applied: false`. Tested with synthetic data only (PR #92).
+
+### Changed: stricter limiter, placement and measurement audits
+
+- **Limiter audit:** a plan that states a safety margin of 3.01 dB or more fails if a clamped square wave could still exceed the
+  rated power of the driver. With a smaller margin, such as the default of 2 dB, it gets a warning instead. High-pass and low-pass
+  filters in the preview may not have a Q above 0.7072, so they cannot boost at the corner. Designed ceilings are unchanged.
+- **Placement:** sources that are 0.3 m apart or less are refused. The audit also refuses unknown fields, `subwoofer` together with
+  `subwoofers`, and positive values under names that end in `db` or `dbfs`.
+- **Measurement QA:** calibration rows with a decimal comma are malformed, an incomplete or contradictory calibration report is not
+  ready for PEQ, and the broadband peak of repeated sweeps is always compared.
+- The dashboard panels for the limiter and the microphone check follow the same rules. The measurement QA and placement tools of
+  the ops MCP server are on the list of tools whose results the on-platform agent would get marked as untrusted text.
+- Tested with synthetic data only (PR #91).
+
 ### Changed: agent integration guide and a complete documentation index
 
 - [Connect an AI agent to Garage Audio](docs/guides/agent-integration.md) has client entries for Claude Desktop, Cursor and
