@@ -31,7 +31,8 @@ DOMAINS = {
                   'loudness compensation, SPL budget, multi-zone sync and gain staging, measurement quality, '
                   'speaker and seat placement, speaker protection and limiter calibration, amplifier matching '
                   'and cable loss, speaker enclosures and port tuning, room treatment and acoustic panels, '
-                  'power circuit budget and ground-loop safety', (
+                  'power circuit budget and ground-loop safety, blind ABX listening tests, '
+                  'garage climate drift and equipment endurance, shop noise floor and hearing safety', (
         'target_curves_list', 'target_curve_save', 'target_curve_delete', 'target_peq_synthesize',
         'crossover_plan_generate', 'crossover_plan_audit', 'room_modes_analyze', 'room_sbir_analyze',
         'room_response_classify', 'room_decay_analyze', 'room_decay_compare', 'room_decay_treatment',
@@ -43,7 +44,9 @@ DOMAINS = {
         'limiter_simulate', 'limiter_audit', 'amp_match_evaluate', 'amp_match_cable_loss',
         'amp_match_audit', 'enclosure_design', 'enclosure_compare', 'enclosure_audit',
         'treatment_porous', 'treatment_plan', 'treatment_audit', 'power_circuit_budget',
-        'ground_loop_diagnose', 'power_plan_audit')),
+        'ground_loop_diagnose', 'power_plan_audit', 'abx_test_plan', 'abx_test_score', 'abx_test_audit',
+        'environment_drift_analyze', 'environment_endurance_assess', 'environment_plan_audit',
+        'noise_floor_assess', 'noise_exposure_plan', 'noise_plan_audit')),
     'history': ('Acoustic measurement history, before/after comparison and room drift', (
         'acoustic_history_list', 'acoustic_history_get', 'acoustic_history_record', 'acoustic_history_compare',
         'acoustic_history_drift')),
