@@ -15,6 +15,7 @@ enter the token to do more ([view-only and operator sessions](#view-only-and-ope
 - [Target curves and audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report): reference curves, cut-only filter preview and a report you can share
 - [Room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench): room modes, boundary nulls, bi-amp crossover and subwoofer delay
 - [Room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment): RT60 against a target, what to treat, and 2 to 4 subwoofers for 1 to 6 seats
+- [Loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer): cut-only loudness for low volumes, a safe SPL budget, quiet hours and a sleep timer
 - [Chat](#chat): ask the on-platform agent, once a provider is configured
 
 The rest of this page is for the person who runs the server: [releases](#release-preparation),
@@ -249,7 +250,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment) and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -585,6 +586,84 @@ the server's answers and keeps what you typed.
 |---|---|
 | `routing.*`, `target.*`, `audit.*`, `crossover.*`, `room.*` | Yes |
 | `decay.*`, `multisub.*` | Not yet: calculated in the browser |
+
+### Cut-only loudness, safe SPL headroom, quiet hours and sleep timer
+
+**Loudness, headroom & quiet hours** on **Measure** · Measurements (`#loudness-schedules`) keeps the tonal balance at a low
+volume, shows how much headroom is left, and plans quiet hours and a sleep timer. The levels are calculated, not measured. It
+never plays sound, and has no control that applies a filter or raises a volume.
+
+**Cut-only loudness & safe headroom.** At a low level the ear loses bass and treble. The page compares the ISO 226:2003
+contours of the listening level and the reference level, and gives the balance back by lowering everything else. Choose a
+listening situation or move the sliders, which changes it to *My own*:
+
+| Listening situation | Listening level | Reference level | Strength | Crest factor |
+|---|---|---|---|---|
+| Late night | 55 dB SPL | 80 dB SPL | 0.75 | 14 dB |
+| Garage background (default) | 65 dB SPL | 80 dB SPL | 0.60 | 12 dB |
+| Focused listening | 75 dB SPL | 83 dB SPL | 0.75 | 15 dB |
+| Workshop moderate | 78 dB SPL | 83 dB SPL | 0.50 | 10 dB |
+
+- **Speakers and amplifier.** Enter the sensitivity, amplifier power and thermal rating per speaker, distance, one or two
+  speakers, boundary gain and crest factor. A preset sets only the crest factor of these. Without a thermal rating, the
+  thermal load is not checked, and a badge says so.
+- **Chart.** The curve from 20 Hz to 12.5 kHz, and dashed the response of the filters that follow it. The top of the axis is
+  0 dB. Point at it to read a frequency; **Filters and values** holds the numbers.
+- **Headroom at the seat.** Maximum continuous and peak level, average and peak power needed per speaker, headroom margin,
+  and the highest limiter threshold and digital volume. The average level of the budget is the listening level.
+- **Alerts.** *Clipping* means that the peaks need more than the system has; *Thermal overload* means that the average power
+  is above the thermal rating. A red box says how far to lower the level. Another warning appears when the cuts at 1 kHz are
+  larger than the headroom, because turning the volume up to make up for them would clip.
+
+These limits always hold:
+
+| Value | Limit |
+|---|---|
+| Loudness curve and filters | -24 to 0 dB; the highest point of the curve is exactly 0 dB. A positive *Largest cut* counts as 0 |
+| Limiter threshold | -12 to -1 dBFS, lower with less headroom |
+| Digital volume | At most 0 dBFS |
+| Volume limit of a rule | -90 to 0 dB, or 1 to 100 % of the player volume |
+| Sleep timer | 1 to 240 whole minutes, the 4-hour play cap |
+
+The [loudness planner](loudness-planner.md) explains the formulas; `garage-audio loudness` gives the same numbers.
+
+**Quiet hours.** A rule has a name, the days on which its window starts, a start and an end, and optionally a volume limit
+in dB, a player volume limit in percent and a [scene](listening-scenes.md). It can also stop playback. An end before the
+start is the next morning, which belongs to the day before. The start is included and the end is not. There can be 32 rules.
+**Delete** needs a second press. **Check what applies** shows the rules, limit, scene and playback action now or at a time
+you choose: the lowest limit counts, a stop wins, and the scene of the first rule is used. It is always a dry run.
+
+**Sleep timer.** Enter the minutes or press 15m, 30m, 60m, 120m or 240m, which only fill in the number. Choose *Pause* or
+*Stop* and press **Set sleep timer**. 0, negative values, fractions and more than 240 minutes are refused, not rounded, and
+nothing is sent.
+
+**Ask agent to tune low-volume loudness** and **Ask agent to set up quiet hours** open Chat and send a ready-made message at
+once. It holds the checked numbers and the limits, never the rule name you typed or the ID of a custom scene. The agent is
+told to show its plan first, not to play anything, and to wait for your yes before it saves a rule. Both need a configured AI
+provider.
+
+The panel can use the operations below, each only if the server lists it under exactly this name. The rules need
+`schedule.list`; the timer needs `sleep_timer.set` or `sleep_timer.status`. A server can have only one of the two parts.
+
+| Operation | Used for |
+|---|---|
+| `schedule.list` | Reading the rules |
+| `schedule.upsert`, `schedule.delete` | Saving and deleting a rule. Without them the rules are read-only |
+| `schedule.evaluate` | **Check what applies**, always with `apply: false` |
+| `sleep_timer.set`, `sleep_timer.status`, `sleep_timer.clear` | Setting, reading and clearing the timer |
+
+**The dashboard server does not list these names yet, so the panel is in preview mode.** It has the
+[same functions for agents](playback-schedules.md#tools) as `schedule_list`, `schedule_save`, `sleep_timer_cancel` and so on,
+which this panel does not call. In the preview, rules and countdown exist only in this page, are gone after a reload, and
+change no sound: **a preview rule does not limit the volume, and a preview timer does not stop the music.**
+
+With a server that lists the operations, a stored rule or timer still acts only when something evaluates and applies it; this
+page never does. A limit in dB is never converted to percent: if the server stores only percent, the page asks for that value
+and sends nothing. Rules of the server that are not valid, for example with a limit above 0 dB, are counted and not shown.
+
+Changing rules, the timer and the agent buttons need an operator session. In a locked or view-only session they are off, and
+the loudness and headroom calculation works. Locking removes what came from the server and keeps the loudness settings and
+the preview. The panel is hidden in native mode.
 
 ### Listening scenes and source routing
 
