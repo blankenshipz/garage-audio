@@ -14,12 +14,15 @@ not redact, `status-page` cannot listen on its address, `tune` refuses a step, `
 a bundle, a file or a state directory, `routing` refuses a rule, a value or a file, `target`
 cannot use a file or the state directory, `room-modes`, `decay`, `multisub`, `sync`, `gain-staging`,
 `mic-check`, `limiter`, `treatment`, `lint-dsp`, `coverage`, `imaging`, `phase`, `profile-diff`, `power`,
-`noise-floor` or `enclosure` cannot read an input file, `multisub audit`, `sync audit`,
-`gain-staging audit`, `limiter audit`, `treatment audit` or `treatment plan` finds an unsafe plan,
-`lint-dsp` finds an unsafe configuration or one it cannot calculate, `coverage` finds an unsafe or unsuitable layout,
+`noise-floor`, `enclosure`, `bom`, `dsp-linter` or `listening-test` cannot read an input file,
+`multisub audit`, `sync audit`, `gain-staging audit`, `limiter audit`, `treatment audit` or `treatment plan` finds an
+unsafe plan, `lint-dsp` or `dsp-linter` finds an unsafe configuration or one it cannot calculate, `coverage` finds an
+unsafe or unsuitable layout,
 `imaging audit` or `phase audit` cannot confirm a plan, `phase` cannot use a value, `profile-diff` finds a lost
 protection or a result it cannot confirm, `power` finds an unsafe circuit, fix or plan, `noise-floor` finds unsafe
 noise or exposure or a result it cannot confirm, `enclosure` finds an unsafe cabinet or plan or no safe candidate,
+`bom` finds gear that does not fit together, a budget that fails or a result it cannot confirm, `listening-test` finds
+levels too far apart, an unsafe session or a result it cannot confirm,
 `loudness plan` gives one that fails its safety audit or
 `mic-check` fails a calibration, a sweep or a session,
 2 on a usage error or an invalid value, 130 when interrupted.
@@ -503,10 +506,12 @@ def _printable(text):
     return ''.join(char if char.isprintable() else char.encode('unicode_escape').decode() for char in text)
 
 
-def _run_advisor(group, action, call, format_report, args, refusals=(), passed='ok'):
+def _run_advisor(group, action, call, format_report, args, refusals=(), passed='ok',
+                 runtime_codes=ADVISOR_RUNTIME_CODES):
     """Read the input, print what ``call`` makes of it and return the exit status.
 
-    ``passed`` names the field of the report that decides between 0 and 1.
+    ``passed`` names the field of the report that decides between 0 and 1. A refusal gives 1 for a code in
+    ``runtime_codes`` and 2 for any other.
     """
     try:
         report = call(_read_advisor_input(args))
@@ -515,7 +520,7 @@ def _run_advisor(group, action, call, format_report, args, refusals=(), passed='
             print(json.dumps({'ok': False, 'error': {'code': error.code, 'message': error.message}}, indent=2))
         else:
             print(f'garage-audio {group} {action}: {_printable(error.message)} [{error.code}]', file=sys.stderr)
-        return 1 if error.code in ADVISOR_RUNTIME_CODES else 2
+        return 1 if error.code in runtime_codes else 2
     if args.json:
         print(json.dumps(report, indent=2))
     else:
@@ -825,6 +830,146 @@ def run_enclosure(args, host):
 
     return _run_advisor('enclosure', args.enclosure_command, call, _format_enclosure, args,
                         (advisor.EnclosureAdvisorError,), 'safe')
+
+
+def _format_bom_chain(report):
+    yield (f"Topology: {report['topology']}, needs {report['required_channels']} channels; the DAC has "
+           f"{report['dac_channels']}, the amplifiers have {report['amp_channels']}")
+    for row in report['speakers']:
+        if row['amp_name'] is None:
+            yield f"  {row['name']} ({row['role']}): no amplifier channel"
+        else:
+            yield (f"  {row['name']} ({row['role']}): {row['nominal_ohm']:g} ohm on {row['amp_name']}, "
+                   f"{row['amp_watts']:.0f} W, cable loss {-row['cable_loss_db']:.2f} dB")
+    for row in report['tweeter_protection']['tweeters']:
+        yield (f"  Protection capacitor for {row['name']}: about {row['recommended_cap_uf']:.1f} uF, first-order "
+               f"corner at {report['tweeter_protection']['f_protect_hz']:g} Hz")
+    spl = report['spl']
+    yield (f"Highest level: {spl['system_max_spl_db']:.1f} dB at {spl['distance_m']:g} m, limited by the role "
+           f"{spl['limiting_role']}")
+    yield f"Compatible: {'yes' if report['compatible'] else 'no'}"
+
+
+def _format_bom_budget(report):
+    delta = report['budget_delta_usd']
+    yield f"Budget: {report['budget_usd']:.2f} USD for {report['topology']}"
+    yield (f"Total cost: {report['total_cost_usd']:.2f} USD, {abs(delta):.2f} USD "
+           f"{'over' if delta > 0 else 'under'} the budget")
+    yield from (f"  {name.replace('_', ' ')}: {part['cost_usd']:.2f} USD, {part['percent_of_total']:.0f} %"
+                for name, part in report['categories'].items() if part['items'])
+    yield f"Verdict: {report['verdict'].replace('_', ' ')}"
+
+
+def _format_bom(action, report):
+    if action == 'audit':
+        yield from _check_lines(report)
+        yield f"Status from the inputs: {(report['recomputed_status'] or 'not known').upper()}"
+    else:
+        yield from {'chain': _format_bom_chain, 'budget': _format_bom_budget}[action](report)
+    yield from _advice_lines(report)
+    yield f"Status: {report['status'].upper()}"
+    yield report['safety_note']
+
+
+def run_bom(args, host):
+    from . import bom_advisor
+    action = args.bom_command
+    call = {'chain': bom_advisor.validate_signal_chain, 'budget': bom_advisor.evaluate_bom_budget,
+            'audit': lambda value: bom_advisor.audit_bom_plan(_plan_to_audit(value))}[action]
+    return _run_advisor('bom', action, call, _format_bom, args, (bom_advisor.BomAdvisorError,))
+
+
+DSP_LINTER_OPTIONS = ('sample_rate_hz', 'speaker_mode', 'tweeter_channels', 'tweeter_hpf_floor_hz',
+                      'ported_sub_channels', 'port_tuning_hz', 'max_gain_db')
+
+
+def run_dsp_linter(args, host):
+    from . import dsp_linter
+    action = args.dsp_linter_command
+
+    def call(value):
+        function, required, optional = {
+            'check': (dsp_linter.lint_dsp_config, ('config',), DSP_LINTER_OPTIONS),
+            'response': (dsp_linter.analyze_chain_response, ('config',), ('sample_rate_hz', 'frequencies_hz')),
+            'diff': (dsp_linter.diff_dsp_configs, ('before_config', 'after_config'), DSP_LINTER_OPTIONS)}[action]
+        # What is inside a configuration, even one that is not an object, is for the linter to judge.
+        return function(**_advisor_arguments(value, required + optional, required, dsp_linter.DspLinterError))
+
+    return _run_advisor('dsp-linter', action, call,
+                        lambda name, report: dsp_linter.format_report(name, report).split('\n'), args,
+                        (dsp_linter.DspLinterError,), runtime_codes=dsp_linter.RUNTIME_CODES)
+
+
+def _format_level_match(report):
+    unit = 'LUFS' if report['metric'] == 'lufs' else 'dB SPL'
+    yield f"Target level: {report['target_level_db']:g} {unit}, that of the quietest configuration"
+    yield from (f"  {row['id']} ({row['label']}): {row['measured_level_db']:g} {unit}, trim {row['trim_db']:g} dB"
+                for row in report['configs'])
+
+
+def _format_listening_plan(report):
+    """The plan without the schedule and the seed: the listener may see this text, and both reveal the answers."""
+    numbers, session, worksheet = report['statistics'], report['session'], report['worksheet']
+    yield f"Test: {report['test_type']}, {numbers['trials']} trials"
+    if numbers['k_critical'] is None:
+        yield f"No score is significant at alpha {numbers['alpha']:g}"
+    else:
+        what = 'preferences for the same one' if report['test_type'] == 'ab_preference' else 'right answers'
+        yield (f"Significant from {numbers['k_critical']} {what} (p = {numbers['p_at_k_critical']:.4g}, alpha "
+               f"{numbers['alpha']:g})")
+    yield (f"Power: {numbers['power']:.2f} at an accuracy of {numbers['expected_accuracy']:g}; the target is "
+           f"{numbers['target_power']:g}")
+    if numbers['recommended_trials'] is not None:
+        yield f"Fewest trials for the target: {numbers['recommended_trials']}"
+    yield (f"Session: {session['total_minutes']:.0f} minutes at {session['listening_spl_dba']:g} dBA, "
+           f"{100 * session['niosh_dose']:.1f} % of the daily noise dose")
+    if report['level_match']:
+        yield from _format_level_match(report['level_match'])
+    yield f"Worksheet: {len(worksheet)} times \"{worksheet[0]['prompt']}\" ({' / '.join(worksheet[0]['choices'])})"
+    yield 'The answer key is only in the output of --json; keep it from the listener'
+
+
+def _format_listening_evaluation(report):
+    yield f"Verdict: {report['verdict'].replace('_', ' ')}"
+    yield (f"Test: {report['test_type']}, {report['counted_trials']} counted trials"
+           + (f", {report['ties']} ties" if report['ties'] else ''))
+    yield f"p-value: {report['p_value']:.4g} (alpha {report['alpha']:g})"
+    if report['proportion'] is not None:
+        interval = report['wilson_ci_95']
+        yield (f"{'Preferred A' if report['test_type'] == 'ab_preference' else 'Right answers'}: "
+               f"{100 * report['proportion']:.1f} %, 95 % interval {100 * interval['low']:.1f} to "
+               f"{100 * interval['high']:.1f} %; chance is {100 * report['chance_probability']:.1f} %")
+
+
+def _format_listening_test(action, report):
+    from .listening_test_advisor import SAFETY_RULE
+    yield from {'level-match': _format_level_match, 'plan': _format_listening_plan,
+                'evaluate': _format_listening_evaluation, 'audit': _check_lines}[action](report)
+    yield from _advice_lines(report)
+    if report.get('recommendation'):  # an evaluation has one text instead of a list
+        yield f"Recommended: {report['recommendation']}"
+    yield f"Status: {report['status'].upper()}"
+    yield report.get('safety_note') or SAFETY_RULE
+
+
+def run_listening_test(args, host):
+    from . import listening_test_advisor as advisor
+    action = args.listening_test_command
+
+    def call(value):
+        if action == 'audit':
+            return advisor.audit_listening_test(_plan_to_audit(value))
+        function, fields, required = {
+            'level-match': (advisor.compute_level_match, ('configs', 'tolerance_db', 'max_cut_db'), ('configs',)),
+            'plan': (advisor.plan_listening_test,
+                     ('test_type', 'trials', 'alpha', 'target_power', 'expected_accuracy', 'seed',
+                      'listening_spl_dba', 'clip_seconds', 'rest_seconds', 'configs'), ()),
+            'evaluate': (advisor.evaluate_listening_results,
+                         ('test_type', 'trials', 'correct', 'prefer_a', 'prefer_b', 'alpha'), ('trials',))}[action]
+        return function(**_advisor_arguments(value, fields, required, advisor.ListeningTestAdvisorError))
+
+    return _run_advisor('listening-test', action, call, _format_listening_test, args,
+                        (advisor.ListeningTestAdvisorError,))
 
 
 class RefuseToken(argparse.Action):
@@ -1691,6 +1836,64 @@ def add_enclosure(commands):
         ('audit', 'work out a proposed cabinet again from its inputs and check it')))
 
 
+def add_bom(commands):
+    command = commands.add_parser(
+        'bom', help='check whether audio hardware fits together and what it costs', allow_abbrev=False,
+        description='Check a chain of DAC, amplifiers, speakers and cables, compare a bill of materials with a budget, '
+                    'or audit such a result. Read-only: writes nothing, plays nothing, applies nothing and buys '
+                    'nothing.',
+        epilog='The input is a JSON object. `chain` needs topology, dac, amps and speakers, and takes cables, '
+               'bringup_accessories, distance_m and f_protect_hz. `budget` needs items, budget_usd and topology, and '
+               'takes measurement_mic and tweeter_protection_cap. `audit` takes an object with kind (signal_chain or '
+               'bom_budget), inputs, the input of that action, and result, its whole JSON result, or an object with '
+               'only plan that holds these three; it passes a genuine result with a warning even if that has the '
+               'status fail. Exit status: 0 for the status pass or warn, 1 for the status fail, or if a file cannot be '
+               'read or is not JSON, 2 on a usage error or a refused value.')
+    _add_advisor_actions(command, 'bom_command', run_bom, (
+        ('chain', 'channels, loads, power, levels, cables and tweeter protection of a signal chain'),
+        ('budget', 'the cost against a budget, what is missing and what could be left out'),
+        ('audit', 'compute a chain or budget result again from its inputs and check it')))
+
+
+def add_dsp_linter(commands):
+    command = commands.add_parser(
+        'dsp-linter', help='the same as lint-dsp, with configuration and options in one JSON object',
+        allow_abbrev=False,
+        description='Check a CamillaDSP configuration for speaker safety, show the response of its outputs, or compare '
+                    'two configurations, like `lint-dsp`, but with the options in the input. Read-only: writes '
+                    'nothing, plays nothing, applies nothing.',
+        epilog='The input is a JSON object. `check` needs config, `diff` needs before_config and after_config, and '
+               'both take sample_rate_hz, speaker_mode, tweeter_channels, tweeter_hpf_floor_hz, ported_sub_channels, '
+               'port_tuning_hz and max_gain_db. `response` needs config and takes sample_rate_hz and frequencies_hz. '
+               'Exit status: 0 for the verdict pass or warn, 1 for the verdict fail, or if a file cannot be read, is '
+               'not JSON or has a configuration that cannot be calculated, 2 on a usage error or a refused value.')
+    _add_advisor_actions(command, 'dsp_linter_command', run_dsp_linter, (
+        ('check', 'judge one configuration'),
+        ('response', 'magnitude and phase of every output'),
+        ('diff', 'compare two configurations and their safety')))
+
+
+def add_listening_test(commands):
+    command = commands.add_parser(
+        'listening-test', help='plan and judge blind listening tests', allow_abbrev=False,
+        description='Match the levels of configurations by cuts only, plan a blind test, judge its answers, or audit '
+                    'such a result. Read-only: writes nothing, plays nothing, applies nothing, and never suggests a '
+                    'boost.',
+        epilog='The input is a JSON object. `level-match` needs configs, 2 to 6 objects with id, label and '
+               'measured_spl_db or measured_lufs, and takes tolerance_db and max_cut_db. `plan` needs nothing and '
+               'takes test_type (abx, ab_preference or abc_hr), trials, alpha, target_power, expected_accuracy, seed, '
+               'listening_spl_dba, clip_seconds, rest_seconds and configs; only its JSON output has the answer key. '
+               '`evaluate` needs trials, and correct, or for ab_preference prefer_a and prefer_b, and takes test_type '
+               'and alpha. `audit` takes the whole JSON result of any of them, or an object with only plan that holds '
+               'it. Exit status: 0 for the status pass or warn, 1 for the status fail, or if a file cannot be read or '
+               'is not JSON, 2 on a usage error or a refused value.')
+    _add_advisor_actions(command, 'listening_test_command', run_listening_test, (
+        ('level-match', 'the cuts that make every configuration as loud as the quietest one'),
+        ('plan', 'number of trials, blind schedule and sound exposure of a test'),
+        ('evaluate', 'what the answers of a finished test show'),
+        ('audit', 'compute a result again from its inputs and check it')))
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -1766,6 +1969,9 @@ def build_parser():
     add_power(commands)
     add_noise_floor(commands)
     add_enclosure(commands)
+    add_bom(commands)
+    add_dsp_linter(commands)
+    add_listening_test(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')

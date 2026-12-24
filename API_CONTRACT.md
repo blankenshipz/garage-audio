@@ -731,6 +731,13 @@ configuration), `invalid_request` (a frequency too high for the sample rate, a c
 ported subwoofer, or a configuration that has no response), `safety_violation` (a result marked as applied; none is
 returned).
 
+The commands `garage-audio dsp-linter check`, `response` and `diff` do the same with one JSON file, or `-` for the standard
+input: an object with the configuration or configurations and the options, named like these arguments. `garage-audio
+lint-dsp` gives the same results, but takes the configuration as a file and the options as options of the command. Both are
+read-only. Exit status of both: 0 for the verdict `pass` or `warn` or a complete response, 1 for the verdict `fail`, a
+response that is not complete, a configuration that has no response or an input that cannot be read, 2 on a usage error or
+a refused value.
+
 ### Speaker coverage operations
 
 Three agent harness operations estimate where aimed speakers can be heard clearly in a garage, and check a proposed
@@ -1056,6 +1063,99 @@ is returned).
 The commands `garage-audio enclosure design`, `compare` and `audit` do the same with one JSON file, or `-` for the standard
 input: an object with these arguments, and for `audit` the plan itself or an object with only `plan`. Exit status: 0 if
 `safe`, 1 if not or if the input cannot be read, 2 on a usage error or a refused value.
+
+### BOM operations
+
+Three agent harness operations say whether a DAC, amplifiers, speakers and cables fit together, compare a bill of materials
+with a budget, and check such a report. They compute only: nothing is stored, bought, applied or played, and they always
+return `applied: false` and `live_sound_changed: false`. They need an operator session; MCP uses `garage_operation`. The
+ratings and prices are taken as stated.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `bom.validate_signal_chain` | `topology` (`2.0`, `2.1`, `biamp` or `biamp_sub`), `dac`, `amps`, `speakers` | `cables`, `bringup_accessories`, `distance_m` (0.5 to 30, default 3), `f_protect_hz` (100 to 20000, default 1000) | `{applied,live_sound_changed,schema_version,kind,ok,status,compatible,topology,required_channels,dac_channels,amp_channels,amps,speakers,interconnect_balanced,speaker_cable,tweeter_protection,spl,inputs,checks,recommendations,warnings,violations,safety_note}` |
+| `bom.evaluate_budget` | `items`, `budget_usd` (1 to 10000000), `topology` | `measurement_mic`, `tweeter_protection_cap` | `{applied,live_sound_changed,schema_version,kind,ok,status,verdict,topology,budget_usd,total_cost_usd,required_cost_usd,optional_cost_usd,within_budget,budget_delta_usd,budget_delta_pct,items,categories,missing_categories,measurement_planned,tweeter_protection_planned,largest_category,bottlenecks,drop_candidates,cost_after_drops_usd,inputs,checks,recommendations,warnings,violations,safety_note}` |
+| `bom.audit_plan` | `plan` | | `{applied,live_sound_changed,schema_version,kind,ok,status,audited_kind,recomputed_status,checks,recommendations,warnings,violations,safety_note}` |
+
+The argument schemas are flat: `dac`, `cables`, `bringup_accessories` and `plan` are `{"type": "object"}`, and `amps`,
+`speakers` and `items` are `{"type": "array", "items": {"type": "object"}}`. What is inside is checked by the operation,
+which refuses unknown fields, booleans as numbers and numbers that are not finite:
+
+| Object | Fields |
+|---|---|
+| `dac` | `channels`, `output_type` (`balanced` or `unbalanced`), `max_output_vrms`, `sample_rate_hz` |
+| entry of `amps` (1 to 16) | `name`, `channels`, `rated_watts_8ohm`, `rated_watts_4ohm`, `min_load_ohm`, `input_sensitivity_vrms`, `input_type` |
+| entry of `speakers` (1 to 32) | `name`, `role` (`main`, `sub`, `woofer` or `tweeter`), `nominal_ohm`, `rms_watts`, `sensitivity_db_1w1m` |
+| `cables`, all optional | `interconnect_length_m`, `interconnect_type`, `speaker_run_m`, `speaker_awg` |
+| `bringup_accessories`, all optional | `tweeter_protection_cap_uf`, `measurement_mic`, `gfci_circuit` |
+| entry of `items` (1 to 100) | `category`, `name`, `qty`, `unit_price_usd`, and optionally `required` (default true) |
+| `plan` | `kind` (`signal_chain` or `bom_budget`), `inputs`, `result` |
+
+- Every speaker is an entry of its own on an amplifier channel of its own. List the amplifiers in the order of the roles.
+- A `category` is `host_dac`, `amplification`, `speakers`, `cables_wiring`, `measurement_calibration` or
+  `acoustic_treatment`. A price of 0 stands for something that is already there.
+- `status` is `pass`, `warn` or `fail`, and `ok` is false only for `fail`. Gear that does not fit together, for which
+  `compatible` is false too, or a budget that fails is such a result, not an error.
+- A biamp chain without a stated tweeter protection capacitor is a warning: install one before the first power-up.
+- `verdict` is `within_budget`, `over_budget_optional` (a warning: `drop_candidates` would cure it), `over_budget` or
+  `incomplete`. `budget_delta_usd` is the cost minus the budget, so it is positive when over the budget.
+- `bom.audit_plan` takes the arguments of one of the other two as `inputs` and its whole result as `result`, and works it
+  out again. Whatever is missing, malformed, different or marked as applied is a violation with `ok: false`, not an error.
+- **`ok` of `bom.audit_plan` says that the result is genuine, not that the plan is good.** An honest result with the status
+  `fail` has `ok: true` with warnings; read `recomputed_status`, which is null if it could not be worked out.
+
+Errors: `invalid_arguments` (schema, which includes the numbers and choices that are arguments), `invalid_request` (a
+refused value inside an object or list; never for what is in `plan`), `safety_violation` (a result that is not marked as
+not applied; none is returned).
+
+The commands `garage-audio bom chain`, `budget` and `audit` do the same with one JSON file, or `-` for the standard input:
+an object with these arguments, and for `audit` the plan itself or an object with only `plan`. Exit status: 0 if `ok`, 1 if
+not or if the input cannot be read, 2 on a usage error or a refused value.
+
+### Listening test operations
+
+Four agent harness operations match the levels of configurations, plan a blind listening test, judge its answers, and check
+such a report. They compute only: nothing is stored, applied or played, and they always return `applied: false` and
+`live_sound_changed: false`. They need an operator session; MCP uses `garage_operation`. Nothing is measured; levels and
+answers are taken as stated.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `listening_test.level_match` | `configs` | `tolerance_db` (0 to 3, default 0.2), `max_cut_db` (1 to 60, default 24) | `{applied,live_sound_changed,schema_version,kind,ok,status,metric,target_level_db,spread_db,tolerance_db,max_cut_db,configs,inputs,warnings,violations}` |
+| `listening_test.plan` | | `test_type` (`abx`, the default, `ab_preference` or `abc_hr`), `trials` (1 to 500, default 16), `alpha` (above 0, below 0.5, default 0.05), `target_power` (above 0, below 1, default 0.8), `expected_accuracy` (above chance, at most 1, default 0.85), `seed` (0 or more), `listening_spl_dba` (30 to 130, default 78), `clip_seconds` (1 to 600, default 30), `rest_seconds` (0 to 600, default 10), `configs` | `{applied,live_sound_changed,schema_version,kind,ok,status,test_type,inputs,statistics,seed,schedule,worksheet,session,level_match,recommendations,warnings,violations}` |
+| `listening_test.evaluate` | `trials` (1 to 100000) | `test_type` (as above), `correct` (0 to 100000), `prefer_a` (0 to 100000), `prefer_b` (0 to 100000), `alpha` (as above) | `{applied,live_sound_changed,schema_version,kind,ok,status,test_type,inputs,chance_probability,tails,counted_trials,ties,p_value,alpha,proportion,wilson_ci_95,verdict,recommended_trials,recommendation,warnings,violations}` |
+| `listening_test.audit` | `plan` | | `{applied,live_sound_changed,schema_version,kind,ok,status,checks,recommendations,warnings,violations}` |
+
+The argument schemas are flat: `plan` is `{"type": "object"}` and `configs` is
+`{"type": "array", "items": {"type": "object"}}`. What is inside is checked by the operation, which refuses unknown fields,
+booleans as numbers and numbers that are not finite.
+
+- `configs` has 2 to 6 entries with a unique `id`, a `label` and either `measured_spl_db` or `measured_lufs` (-120 to 140),
+  the same one for all.
+- The quietest configuration is the target. `trim_db` is 0 or a cut, never a boost.
+- **`schedule`, `seed` and `inputs` of a plan reveal the answers: show the listener only `worksheet`.** Without a `seed` the
+  schedule is always the same; give one that the listener does not know. A seed above 2^53 is refused, as is every such
+  integer in an argument.
+- A plan without `configs` is at best a `warn`, because nothing shows that the levels are equal.
+- `abx` and `abc_hr` need `correct`, `ab_preference` needs `prefer_a` and `prefer_b`; what is missing there from `trials` is
+  a tie. Chance is 1/2, and 1/3 for `abc_hr`.
+- `verdict` is `statistically_significant`, `inconclusive` or `underpowered`. The last two are warnings, not failures.
+- `status` is `pass`, `warn` or `fail`, and `ok` is false only for `fail`: levels more than `max_cut_db` apart or not matched
+  to within `tolerance_db`; a listening level above 100 dBA; a matched SPL above 100 dB that is also more than 3 dB above the
+  planned level; or a session above 240 minutes or the daily noise dose of NIOSH. That is a result, not an error.
+- `listening_test.audit` takes a whole result of one of the other three and works it out again from its `inputs`. Whatever is
+  missing, malformed, different, marked as applied or a boost is a violation with `ok: false`, not an error. Unlike for
+  `bom.audit_plan`, an honest result with the status `fail` fails the audit too.
+
+Errors: `invalid_arguments` (schema, which includes the ranges of the numbers that are arguments), `invalid_request` (a
+refused value inside `configs`, an `expected_accuracy` not above chance, or answers that do not fit the test or are more than
+its trials; never for what is in `plan`), `safety_violation` (a result that is not marked as not applied, or has a trim above
+0; none is returned).
+
+The commands `garage-audio listening-test level-match`, `plan`, `evaluate` and `audit` do the same with one JSON file, or `-`
+for the standard input: an object with these arguments, and for `audit` the plan itself or an object with only `plan`. The
+text output of `plan` leaves out the schedule and the seed; only `--json` has them. Exit status: 0 if `ok`, 1 if not or if
+the input cannot be read, 2 on a usage error or a refused value.
 
 ## Executable file/null measurement jobs (next journey)
 
