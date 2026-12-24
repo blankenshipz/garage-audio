@@ -8,7 +8,10 @@ by the `garage-audio-network` supervisor ([audio recovery](audio-recovery.md)).
 **For normal use, connect to the [Garage Audio MCP server](guides/mcp.md) instead.** It is the
 canonical server and controls the whole system. This one adds host-side detail that a
 container cannot offer: microphone capture and guided measurement, a legacy native
-CamillaDSP, and supervisor and container inspection. Its `agent_ask` tool hands a request to
+CamillaDSP, and supervisor and container inspection. It also has read-only planners for
+[placement](placement-advisor.md), [limiters](limiter-advisor.md),
+[amplifiers and cables](amp-matching.md) and [speaker enclosures](enclosure-advisor.md), which need
+no audio hardware. Its `agent_ask` tool hands a request to
 the on-platform agent through the dashboard.
 
 **Changes apply directly by default.** No human record or confirmation is needed. The
@@ -352,8 +355,12 @@ startup instead of being clamped.
 
 **Without `require_approval`, EQ and channel gain are cut-only**: `max_boost_db` and
 `channel_gain_max_db` count as 0 dB whatever the file says. In every mode a write that would
-remove or weaken an active limiter is refused, measurement signals never exceed −12 dBFS,
-and playback stops after 4 hours.
+remove or weaken an active limiter is refused, and measurement signals never exceed −12 dBFS.
+
+**The 4-hour play cap is enforced by the device worker, not by this server.** It holds on the
+Docker stack, for the music that the worker plays, and no tool can extend it. In legacy mode
+there is no device worker, and this server does not enforce the cap itself: nothing here stops
+the music after 4 hours. `system_capabilities` reports this under `play_cap`.
 
 | Limit | Hard cap | Shipped default |
 |---|---|---|
@@ -520,8 +527,9 @@ in `state_dir`.
 | `measure_session_finish` | local | Average across positions and store the result |
 | `measure_session_cancel` | local | Cancel a session (aborts its running measurement) |
 
-These came later. Arguments and the differences between the modes are in the MCP guide, which
-[lists every ops tool](guides/mcp.md#ops-tools):
+The server has 148 tools. The ones below came later, and a few more planners are only in the
+MCP guide, which [lists every ops tool](guides/mcp.md#ops-tools) with its arguments and the
+differences between the modes:
 
 | Tools | Access | Purpose |
 |---|---|---|
@@ -545,6 +553,10 @@ These came later. Arguments and the differences between the modes are in the MCP
 | `target_curve_save`, `target_curve_delete` | write | Change the custom curves |
 | `crossover_plan_generate`, `crossover_plan_audit` | read | [Crossover advisor](crossover-advisor.md) |
 | `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify` | read | [Room acoustics](room-acoustics.md) |
+| `placement_evaluate`, `placement_optimize`, `placement_audit` | read | [Placement](placement-advisor.md) of two speakers and the seat |
+| `limiter_design`, `limiter_simulate`, `limiter_audit` | read | [Limiter advisor](limiter-advisor.md): protection limiter and high-pass filters for a driver |
+| `amp_match_evaluate`, `amp_match_cable_loss`, `amp_match_audit` | read | [Amplifier matching](amp-matching.md) and cable loss |
+| `enclosure_design`, `enclosure_compare`, `enclosure_audit` | read | [Speaker enclosures](enclosure-advisor.md), port tuning and excursion |
 
 The server also exposes seven read-only resources and four prompts:
 

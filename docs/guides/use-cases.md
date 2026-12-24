@@ -1,6 +1,6 @@
 # Real-world use-case cookbook
 
-Eight recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
+Ten recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
 risk. Each one has a goal, a situation, commands you can copy, what the agent does, what stays with you, and safety notes.
 
 These are intended uses, not reports of results. Most of this has been tested with fakes and synthetic data only
@@ -20,6 +20,8 @@ A file such as `plan.json` below exists only because the shell saves the output 
 | [6. Move settings between rooms or shops](#6-move-settings-between-rooms-or-shops) | One tuning, several systems, and a way back |
 | [7. Protect vintage or DIY speakers](#7-protect-vintage-or-diy-speakers) | No burnt voice coil, no torn cone |
 | [8. Check a budget USB microphone before auto-PEQ](#8-check-a-budget-usb-microphone-before-auto-peq) | Know whether a cheap microphone and your sweeps can be trusted |
+| [9. Design a ported garage subwoofer before cutting plywood](#9-design-a-ported-garage-subwoofer-before-cutting-plywood) | No chuffing port, no cone without its filter |
+| [10. Calm the echo of a concrete garage](#10-calm-the-echo-of-a-concrete-garage) | Panels and bass traps that suit the room, and block nothing |
 
 [Rules that hold in every recipe](#rules-that-hold-in-every-recipe) are at the end.
 
@@ -866,6 +868,359 @@ than 3 dB fails.
 
 More: [measurement QA](../measurement-qa.md), [target curves](../target-curves.md),
 [rejected sweeps](troubleshooting.md#measurement-sweep-rejected).
+
+## 9. Design a ported garage subwoofer before cutting plywood
+
+**Goal:** a cabinet whose size, port and filter fit the driver, with a noisy port or a missing filter found on paper.
+
+**Situation:** you want to build a subwoofer for the garage with a 12-inch or a 15-inch driver. A plan from a forum names a volume
+and one 100 mm tube, and says nothing about a filter.
+
+There is no command for the [enclosure advisor](../enclosure-advisor.md). An agent uses the ops MCP tools `enclosure_design`,
+`enclosure_compare` and `enclosure_audit`; the Python functions below do the same calculations. The presets are generic classes of
+drivers, not products. **For a real cabinet, use the data sheet of your driver.**
+
+### Compare a few cabinets
+
+The same 12-inch driver in a sealed and in a ported cabinet, and a 15-inch one in a ported cabinet. Volume, tuning, port and
+filter are not stated, so they are worked out:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.enclosure_advisor import compare_enclosures
+
+result = compare_enclosures([
+    {'name': 'sealed 12', 'preset': 'sealed_sub_12in', 'alignment': 'sealed', 'input_power_watts': 150},
+    {'name': 'ported 12', 'preset': 'sealed_sub_12in', 'alignment': 'ported', 'input_power_watts': 150},
+    {'name': 'ported 15', 'preset': 'ported_sub_15in', 'alignment': 'ported', 'input_power_watts': 200},
+], goal='deepest_bass')
+for item in result['candidates']:
+    print(item['name'], item['verdict'], 'f3', item['f3_hz'], 'Hz,', item['vb_liters'], 'liters, port',
+          item['port_velocity_mps'], 'm/s, high-pass', item['subsonic_hpf_hz'], 'Hz')
+print('ranking:', result['ranking'])
+EOF
+```
+
+```text
+sealed 12 pass f3 44.0 Hz, 40.86 liters, port None m/s, high-pass None Hz
+ported 12 warn f3 22.73 Hz, 90.98 liters, port 21.0853 m/s, high-pass 19.3 Hz
+ported 15 pass f3 24.83 Hz, 147.43 liters, port 16.3184 m/s, high-pass 19.0 Hz
+ranking: ['ported 12', 'ported 15', 'sealed 12']
+```
+
+The ported 12 goes deepest, but only with a warning: above 17 m/s a port can chuff. The sealed one has no port that can make noise
+and no filter that it must have, and is less than half the size, but its bass ends almost an octave earlier. A ranking does not
+replace reading the verdict and the warnings.
+
+### Audit the plan from the forum
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.enclosure_advisor import audit_enclosure_plan
+
+plan = {'preset': 'ported_sub_15in', 'alignment': 'ported', 'vb_liters': 150, 'fb_hz': 24,
+        'port': {'port_diameter_mm': 100}, 'input_power_watts': 200}
+report = audit_enclosure_plan(plan)
+print('safe:', report['safe'], report['verdict'])
+for kind in ('violations', 'warnings', 'recommendations'):
+    for message in report[kind]:
+        print(f'  {kind}: {message}')
+EOF
+```
+
+```text
+safe: False fail
+  violations: The ported cabinet has no subsonic high-pass filter, and below the tuning nothing holds the cone.
+  violations: At 200 W the air in the port reaches 37.4 m/s, above 25 m/s: it chuffs loudly and compresses the bass.
+  warnings: At 200 W the cone moves 27.4 mm at 10 Hz, below its tuning, above the 14 mm of xmax.
+  recommendations: Limit the input power to 52.2 W, or use a driver with more excursion.
+  recommendations: Set a subsonic high-pass filter of 24 dB per octave at 19.2 Hz.
+  recommendations: Use at least 173 cm2 of port area, which needs a longer port, or at most 41.2 W.
+```
+
+Both faults are expensive after the cabinet is built. **Below its tuning, nothing holds the cone of a ported cabinet**, so a plan
+without a subsonic high-pass always fails. And air faster than 25 m/s in the port fails, because it chuffs loudly and compresses the
+bass.
+
+### Correct the filter, then the port
+
+The first line adds only the filter. The next ones also make the tube wider:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.enclosure_advisor import audit_enclosure_plan, design_enclosure
+
+for diameter in (100, 125, 150):
+    design = design_enclosure('ported_sub_15in', alignment='ported', vb_liters=150, fb_hz=24, input_power_watts=200,
+                              port={'port_diameter_mm': diameter}, subsonic_hpf_hz=19.2)
+    report = audit_enclosure_plan(design)
+    print(diameter, 'mm:', report['verdict'], design['port']['peak_velocity_mps'], 'm/s, port length',
+          design['port']['length_mm'], 'mm, inside depth', design['cabinet']['depth_mm'], 'mm')
+print('cone:', design['excursion']['peak_mm'], 'mm with the filter,', design['excursion']['peak_without_hpf_mm'],
+      'mm without, xmax', design['excursion']['xmax_mm'], 'mm')
+EOF
+```
+
+```text
+100 mm: fail 33.1694 m/s, port length 197.7 mm, inside depth 430.0 mm
+125 mm: warn 21.2284 m/s, port length 331.8 mm, inside depth 432.6 mm
+150 mm: pass 14.7419 m/s, port length 499.7 mm, inside depth 699.8 mm
+cone: 7.8573 mm with the filter, 27.3921 mm without, xmax 14.0 mm
+```
+
+A wider port is quieter, but it has to be longer for the same tuning, and the proposed cabinet gets deeper to hold it. With less
+power, the smaller tube can do: the audit names the limit.
+
+### The same with an agent
+
+The arguments of `enclosure_audit` for the corrected plan:
+
+```json
+{
+  "plan": {
+    "preset": "ported_sub_15in",
+    "alignment": "ported",
+    "vb_liters": 150,
+    "fb_hz": 24,
+    "port": {"port_diameter_mm": 150},
+    "input_power_watts": 200,
+    "subsonic_hpf_hz": 19.2
+  }
+}
+```
+
+The result has `"safe": true`, and `verdict` is `pass` in `audit`. An unsafe plan is a result too, not an error: `ok` is then still
+true, and only `safe` is false.
+
+### Who does what
+
+| | |
+|---|---|
+| **The agent** | Ops MCP only: `enclosure_design`, `enclosure_compare` and `enclosure_audit`. All are read-only. It should ask for the data sheet, name every value in `defaults_used`, report the warnings too, and audit every edited plan |
+| **You** | Read the data sheet, choose the size, cut and glue, **set the high-pass filter in the DSP**, and measure the impedance of the finished cabinet to find its real tuning |
+| **Safety** | A ported cabinet needs its subsonic high-pass at 0.65 times the tuning or higher; 0.8 is recommended. Port air above 17 m/s gives a warning, above 25 m/s it fails. The power may not exceed the thermal rating |
+
+- **The design does not set the filter.** Set it before the cabinet gets any power, start quietly, and listen for distress.
+- **On the Docker stack, the filter is weaker than the plan assumes.** `protection.sub_highpass_hz` in the root-owned
+  [tuning policy](../operations/install.md#10b-tuning-policy) is a single second-order filter, 12 dB per octave, and the plan counts
+  on 24. Its default of 20 Hz does not know your tuning. Leave a margin in power.
+- **Cut the port a little long**, measure, and shorten it. Allow for braces: they are not in the volume.
+- **A pass means that the numbers fit**, not that the cabinet is safe at any volume. The model has been tested with synthetic data
+  only, and leaves out the room, heat in the voice coil and port compression.
+
+More: [enclosure advisor](../enclosure-advisor.md), [the limiter for the driver](#7-protect-vintage-or-diy-speakers),
+[amplifier matching](../amp-matching.md).
+
+## 10. Calm the echo of a concrete garage
+
+**Goal:** know how much panel and bass trap a hard room needs, and whether the plan is safe, before you buy material.
+
+**Situation:** a garage of 6 x 6 x 2.6 m with bare concrete. Speech echoes, and the bass booms near 57 Hz, where the second modes of
+the length and the width fall together.
+
+### Compare the building blocks
+
+```sh
+garage-audio treatment porous --preset mineral_wool_45kg --thickness-mm 50
+garage-audio treatment porous --preset mineral_wool_45kg --thickness-mm 100 --air-gap-mm 100
+garage-audio treatment trap --target-hz 57 --trap-type membrane --depth-mm 150
+garage-audio treatment trap --target-hz 57 --trap-type helmholtz --depth-mm 200
+```
+
+The thin panel, then the thick one with a gap behind it, in the bass:
+
+```text
+       63      0.02             0.05
+      125      0.07             0.14
+      250      0.22             0.34
+```
+
+```text
+       63      0.30             0.29
+      125      0.61             0.59
+      250      0.82             0.83
+```
+
+The columns are the frequency, and the absorption of sound that arrives straight and from everywhere. The NRC, 0.70 and 0.90, hides
+most of this difference, because it leaves out everything below 250 Hz. For 57 Hz, the two bass traps come out as:
+
+```text
+Bass trap, membrane, for 57 Hz
+  Resonance         57.0 Hz, works from about 49 to 67 Hz (Q 3.2)
+  Cavity depth      150 mm
+  Panel mass        7.387 kg/m2 (worked out)
+```
+
+```text
+Bass trap, helmholtz, for 57 Hz
+  Resonance         57.0 Hz, works from about 46 to 70 Hz (Q 2.4)
+  Cavity depth      200 mm
+  Open area         0.3663 % (worked out)
+  Hole diameter     6 mm (assumed)
+  Hole spacing      87.85 mm
+  Panel thickness   12 mm (assumed)
+```
+
+A membrane trap is a closed box behind a limp panel, a Helmholtz trap one behind a panel with small holes. What you leave out is
+worked out or assumed, and the output says which.
+
+### Plan with thin panels only
+
+The surfaces are `garage_concrete` unless you say otherwise. A measured RT60 is better than any preset: add it with
+`--baseline-rt60`.
+
+```sh
+cat > thin.json <<'EOF'
+{
+  "room_dimensions_m": [6, 6, 2.6],
+  "surface_preset": "garage_concrete",
+  "target_rt60_s": 0.6,
+  "target_mode_hz": 57,
+  "panels": [
+    {"name": "Walls", "preset": "mineral_wool_45kg", "thickness_mm": 50, "width_m": 0.6, "height_m": 1.2, "count": 24,
+     "blocks_egress": false, "blocks_ventilation": false, "blocks_electrical": false}
+  ]
+}
+EOF
+garage-audio treatment plan --plan-json thin.json
+```
+
+```text
+       Hz  Sabine before  after  Eyring before  after  (RT60 in s)
+       63          11.22   7.72          11.16   7.66
+      125          10.92   4.21          10.86   4.16
+      250          10.36   2.12          10.31   2.06
+      500           5.18   1.12           5.13   1.07
+     1000           4.92   0.85           4.88   0.80
+     2000           4.44   0.78           4.40   0.73
+     4000           2.43   0.68           2.41   0.63
+  500 and 1000 Hz: 5.01 s before, 0.93 s after, target 0.6 s
+Verdict: WARN
+```
+
+```text
+Warning: All panels are too thin for bass: they absorb only treble, which leaves the room dull and boomy.
+Warning: The bass (125 and 250 Hz) lasts 3.6 times as long as the mid and high frequencies: the room sounds boomy.
+Warning: The RT60 at 500 and 1000 Hz is 0.93 s, above the target of 0.6 s.
+Warning: Nothing in the plan absorbs the room mode at 57 Hz.
+```
+
+Speech gets much clearer, but the bass still takes more than 4 seconds to die away at 125 Hz. Warnings do not change the exit
+status, so read the verdict.
+
+### Plan with thick panels and bass traps
+
+```sh
+cat > treatment.json <<'EOF'
+{
+  "room_dimensions_m": [6, 6, 2.6],
+  "surface_preset": "garage_concrete",
+  "target_rt60_s": 0.6,
+  "target_mode_hz": 57,
+  "panels": [
+    {"name": "Walls and ceiling", "preset": "mineral_wool_45kg", "thickness_mm": 100, "air_gap_mm": 100,
+     "width_m": 0.6, "height_m": 1.2, "count": 32,
+     "blocks_egress": false, "blocks_ventilation": false, "blocks_electrical": false}
+  ],
+  "bass_traps": [
+    {"name": "Membrane traps", "trap_type": "membrane", "depth_mm": 150, "placement": "corner",
+     "width_m": 0.6, "height_m": 1.2, "count": 4, "fire_rated": true,
+     "blocks_egress": false, "blocks_ventilation": false, "blocks_electrical": false},
+    {"name": "Helmholtz traps", "trap_type": "helmholtz", "depth_mm": 200, "placement": "corner",
+     "width_m": 0.6, "height_m": 1.2, "count": 4, "fire_rated": true,
+     "blocks_egress": false, "blocks_ventilation": false, "blocks_electrical": false}
+  ]
+}
+EOF
+garage-audio treatment plan --plan-json treatment.json
+garage-audio treatment plan --plan-json treatment.json --json > treated.json
+garage-audio treatment audit --plan-json treated.json
+```
+
+```text
+       Hz  Sabine before  after  Eyring before  after  (RT60 in s)
+       63          11.22   1.53          11.16   1.47
+      125          10.92   1.01          10.86   0.95
+      250          10.36   0.73          10.31   0.68
+      500           5.18   0.65           5.13   0.59
+     1000           4.92   0.62           4.88   0.57
+     2000           4.44   0.61           4.40   0.55
+     4000           2.43   0.55           2.41   0.50
+  500 and 1000 Hz: 5.01 s before, 0.58 s after, target 0.6 s
+Verdict: PASS
+```
+
+Sabine and Eyring are two formulas for the same time. Eyring is shorter, and more so the more the room absorbs, so **the Eyring values
+are judged**. Take those at 63 and 125 Hz as a direction only: in a small room, single modes decide there.
+
+### Catch an unsafe plan
+
+Somebody hangs the panels over the garage door, and puts the membrane traps next to the heater without knowing their fire rating. This
+block **exits with 1 on purpose:**
+
+```sh
+cat > unsafe.json <<'EOF'
+{
+  "room_dimensions_m": [6, 6, 2.6],
+  "surface_preset": "garage_concrete",
+  "target_mode_hz": 57,
+  "panels": [
+    {"preset": "mineral_wool_45kg", "thickness_mm": 100, "air_gap_mm": 100, "area_m2": 0.72, "count": 32,
+     "blocks_egress": true, "blocks_ventilation": false, "blocks_electrical": false}
+  ],
+  "bass_traps": [
+    {"trap_type": "membrane", "depth_mm": 150, "area_m2": 0.72, "count": 4, "near_heat_source": true,
+     "blocks_egress": false, "blocks_ventilation": false, "blocks_electrical": false}
+  ]
+}
+EOF
+garage-audio treatment audit --plan-json unsafe.json
+```
+
+```text
+Violation: panels[0]: blocks an exit.
+Violation: bass_traps[0]: is near a heat source and has no known fire rating.
+Warning: bass_traps[0]: the fire rating is not known.
+```
+
+### The same with an agent
+
+On the Garage Audio MCP server, `garage_operation` takes the plan as arguments:
+
+```json
+{
+  "operation": "treatment.plan",
+  "args": {
+    "room_dimensions_m": [6, 6, 2.6],
+    "surface_preset": "garage_concrete",
+    "target_rt60_s": 0.6,
+    "panels": [
+      {"preset": "mineral_wool_45kg", "thickness_mm": 100, "air_gap_mm": 100, "area_m2": 0.72, "count": 32,
+       "blocks_egress": false, "blocks_ventilation": false, "blocks_electrical": false}
+    ]
+  }
+}
+```
+
+`treatment.audit` takes the plan, or the whole result of `treatment.plan`, as `plan`.
+
+### Who does what
+
+| | |
+|---|---|
+| **The agent** | Garage Audio MCP: `treatment.porous`, `treatment.plan` and `treatment.audit`. There is no operation for a trap alone: put it in `bass_traps` of a plan. The ops MCP server does not have these tools; its `room_decay_treatment` suggests treatment for a room, but does not take your list of panels and traps. From a shell it runs `garage-audio treatment` with `--json`. It must ask you for the `blocks_` fields and the fire ratings, not fill them in |
+| **You** | Look at the walls before you answer, buy certified material, fix it to the structure, and measure the RT60 before and after |
+| **Safety** | A plan that blocks an exit, a vent or electrical equipment always fails. So does material near a heat source without a known fire rating |
+
+- **Fire:** use only products with a fire certificate, also for fabric and frame. Never use polyurethane or packing foam.
+- **Heat:** keep the clearance that the maker of a heater, a flue or a lamp demands. Remember sparks from welding and grinding.
+- **Exits:** keep every door, the garage door and its emergency release free.
+- **Ventilation:** never cover a vent or an air intake. With a gas appliance or a running engine, carbon monoxide can kill.
+- **The planner sees only what the plan states**, and has been tested with synthetic data only. The numbers are estimates to choose
+  between options. Panels do not keep the sound from the neighbours.
+
+More: [treatment planner](../treatment-planner.md) with the full [safety list](../treatment-planner.md#safety),
+[room acoustics](../room-acoustics.md), [room decay](../room-decay.md).
 
 ## Rules that hold in every recipe
 

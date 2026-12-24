@@ -227,8 +227,6 @@ class HostileNames(SafetyCase):
         self.read('dsp_snapshot_list')
         self.assertEqual(self.operations, ['audio.config.get'])
 
-    @unittest.skip('Defect: dsp_snapshot_list returns snapshot names and notes, but agent_guard.UNTRUSTED_TOOLS does '
-                   'not list it, so mark_untrusted neither labels nor cleans the result as it does for room_list')
     def test_snapshot_name_is_marked_as_untrusted(self):
         self.save()
         self.assertIn('untrusted_text', self.read('dsp_snapshot_list'))
