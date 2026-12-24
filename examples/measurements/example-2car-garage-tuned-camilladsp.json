@@ -1,0 +1,38 @@
+{
+  "title": "SYNTHETIC EXAMPLE DATA: 2-car garage, bookshelf speakers and one sealed sub (2.1)",
+  "description": "Derived from examples/dsp-profiles/21-bookshelf-sealed-sub.yml. The three room cuts were fitted to calculated data, not to a real room. Do not play music through it. Guide: docs/guides/measurement-walkthrough.md",
+  "devices": {
+    "samplerate": 48000,
+    "chunksize": 1024,
+    "capture": {"type": "Alsa", "channels": 2, "device": "hw:CAPTURE_PLACEHOLDER", "format": "S32_LE"},
+    "playback": {"type": "Alsa", "channels": 3, "device": "hw:PLAYBACK_PLACEHOLDER", "format": "S32_LE"}
+  },
+  "filters": {
+    "room_cut_1": {"type": "Biquad", "parameters": {"type": "Peaking", "freq": 54.96, "gain": -8.769, "q": 4.982}},
+    "room_cut_2": {"type": "Biquad", "parameters": {"type": "Peaking", "freq": 109.92, "gain": -6.291, "q": 5.699}},
+    "room_cut_3": {"type": "Biquad", "parameters": {"type": "Peaking", "freq": 169.51, "gain": -2.745, "q": 7.653}},
+    "bookshelf_highpass": {"type": "BiquadCombo", "parameters": {"type": "LinkwitzRileyHighpass", "freq": 80, "order": 4}},
+    "bookshelf_delay": {"type": "Delay", "parameters": {"delay": 4.46, "unit": "ms"}},
+    "sub_subsonic": {"type": "BiquadCombo", "parameters": {"type": "ButterworthHighpass", "freq": 20, "order": 4}},
+    "sub_lowpass": {"type": "BiquadCombo", "parameters": {"type": "LinkwitzRileyLowpass", "freq": 80, "order": 4}},
+    "output_limiter": {"type": "Limiter", "parameters": {"clip_limit": -0.5, "soft_clip": true}}
+  },
+  "mixers": {
+    "stereo_to_2_1": {
+      "channels": {"in": 2, "out": 3},
+      "labels": ["bookshelf_left", "bookshelf_right", "sub"],
+      "mapping": [
+        {"dest": 0, "sources": [{"channel": 0, "gain": 0}]},
+        {"dest": 1, "sources": [{"channel": 1, "gain": 0}]},
+        {"dest": 2, "sources": [{"channel": 0, "gain": -6.02}, {"channel": 1, "gain": -6.02}]}
+      ]
+    }
+  },
+  "pipeline": [
+    {"type": "Filter", "description": "Room cuts, the same for every speaker", "channels": [0, 1], "names": ["room_cut_1", "room_cut_2", "room_cut_3"]},
+    {"type": "Mixer", "name": "stereo_to_2_1"},
+    {"type": "Filter", "description": "Left bookshelf", "channels": [0], "names": ["bookshelf_highpass", "bookshelf_delay", "output_limiter"]},
+    {"type": "Filter", "description": "Right bookshelf", "channels": [1], "names": ["bookshelf_highpass", "bookshelf_delay", "output_limiter"]},
+    {"type": "Filter", "description": "Sealed sub", "channels": [2], "names": ["sub_subsonic", "sub_lowpass", "output_limiter"]}
+  ]
+}

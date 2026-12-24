@@ -1,0 +1,14 @@
+{
+  "pair": "sub_main",
+  "crossover_topology": "LR4",
+  "crossover_hz": 80,
+  "measured_phase_difference": [
+    {"freq_hz": 40, "phase_deg": 63.3},
+    {"freq_hz": 50, "phase_deg": 81.8},
+    {"freq_hz": 63, "phase_deg": 103.7},
+    {"freq_hz": 80, "phase_deg": 129.2},
+    {"freq_hz": 100, "phase_deg": 160.1},
+    {"freq_hz": 125, "phase_deg": 203.2},
+    {"freq_hz": 160, "phase_deg": 260.4}
+  ]
+}
