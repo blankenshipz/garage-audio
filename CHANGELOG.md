@@ -28,6 +28,91 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Added: amplifier matching and cable loss advisor for agents
+
+- Three read-only agent harness operations in `garage_audio/amp_matching.py` check whether one amplifier channel suits its
+  speakers and speaker cable: the load against the amplifier's minimum impedance, too much or too little power, the level, and
+  the loss in the cable ([amplifier matching](docs/amp-matching.md)).
+- A load whose minimum impedance is below the amplifier's minimum always fails. They calculate from data sheet values, apply
+  nothing and always return `applied: false`. Tested with synthetic data only (PR #86).
+
+### Fixed: stricter loudness, zone sync and gain staging audits
+
+- After a safety review, the audits of the loudness planner, the zone sync planner and the gain staging planner refuse more
+  unsafe or malformed plans: shelf overshoot and shelf Q, a budget without inputs, linear gain scales, stray DSP or player
+  settings, a tweeter high-pass outside 800 to 20000 Hz, DAC levels in dBu, unknown channel roles without a topology, and mono
+  sums above full scale.
+- Audit messages no longer repeat unsafe caller keys, and the number of findings is capped. The dashboard copy of the zone sync
+  and gain staging audits follows the same rules (PR #81).
+
+### Added: speaker and listening seat placement advisor
+
+- `garage_audio/placement_advisor.py` judges the stereo triangle, boundary and stacked nulls and room modes at the seat, scores
+  a placement from 0 to 100, searches for better symmetric placements, and audits a plan
+  ([placement advisor](docs/placement-advisor.md)).
+- Three read-only Ops MCP tools, `placement_evaluate`, `placement_optimize` and `placement_audit`, expose it. A null is never
+  boosted; it is fixed by moving a speaker, a subwoofer or the seat. They always return `applied: false`. Tested with synthetic
+  data only (PR #84).
+
+### Changed: hardware blueprints, an adoption guide and a longer CONTRIBUTING
+
+- [Hardware blueprints](docs/guides/hardware-setups.md) describe four example systems, from a stereo pair to a garage and a
+  patio in step, with parts, signal flow, safety notes and offline checks. The numbers are synthetic examples, not measured
+  results.
+- [Adopt or integrate Garage Audio](docs/guides/open-source-adoption.md) covers a sandbox without hardware, connecting an MCP
+  client, and the safety guarantees.
+- [CONTRIBUTING](CONTRIBUTING.md) says where things live, which checks to run before a push, and what a new advisor, tool,
+  operation or dashboard panel has to touch.
+- Documentation only (PR #85).
+
+### Added: speaker protection and limiter advisor
+
+- `garage-audio limiter design` works out a limiter ceiling and the high-pass filters for a driver, `simulate` shows heat, peaks
+  and excursion risk at one level, and `audit` checks a plan against fixed limits. There are six driver presets
+  ([limiter advisor](docs/limiter-advisor.md)).
+- The ceiling is at most 0 dBFS, a ported box always needs a subsonic high-pass, and a tweeter one of at least 800 Hz. No gain is
+  above 0 dB.
+- It is read-only and applies nothing. A plan is a calculation from data sheets: excursion is not calculated. Tested with
+  synthetic data only (PR #83).
+
+### Added: microphone and sweep checks in the dashboard
+
+- **Mic calibration & sweep QA** on **Measure** checks a calibration file, one sweep, and how well 2 to 16 sweeps agree
+  ([dashboard](docs/dashboard.md#microphone-calibration-check-sweep-quality-and-session-repeatability)). It calculates in the
+  browser with the rules of `garage-audio mic-check`; tests compare the two.
+- A sweep played above -12 dBFS always fails. The panel plays, records, saves and applies nothing.
+- Tested with synthetic data only (PR #82).
+
+### Added: gain staging and microphone check operations for agents
+
+- Six read-only operations: `gain_staging.analyze`, `gain_staging.matrix`, `gain_staging.audit`, `mic_check.calibration`,
+  `mic_check.sweep` and `mic_check.session` ([contract](API_CONTRACT.md#gain-staging-operations)). MCP clients reach them through
+  `garage_operation`.
+- They only calculate, read no files and always return `applied: false`. Calibration data is passed as text or points. Tested with
+  synthetic data only (PR #80).
+
+### Changed: guides cover the newer planners, with a use-case cookbook
+
+- The [use-case cookbook](docs/guides/use-cases.md) is new, with six worked recipes at first. The README, the command reference
+  and the agent guides now cover zone sync, gain staging and measurement QA.
+- Documentation only (PR #79).
+
+### Added: measurement quality tools in the ops MCP server
+
+- `mic_calibration_audit`, `sweep_quality_audit` and `measurement_session_audit` check a microphone calibration, a sweep and the
+  agreement of 2 to 16 sweeps ([measurement quality](docs/guides/mcp.md#measurement-quality)).
+- They are read-only, take their data inline and open no file. A failed check is a result with `safe: false`, not an error. Tested
+  with synthetic data only (PR #78).
+
+### Added: zone sync, gain staging and DAC channels in the dashboard
+
+- **Zone sync & gain staging** on **Measure** plans the alignment of 2 to 16 zones, matches a DAC to its amplifier, lays out 2 to
+  18 DAC channels, and audits edited plans
+  ([dashboard](docs/dashboard.md#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix)).
+- It calculates in the browser with the rules of the Python planners; tests compare the two. Nothing is measured, saved or
+  applied. The mixer preview has no tweeter high-pass: set it yourself before you play anything.
+- Tested with synthetic data only (PR #77).
+
 ### Fixed: sound stopped as soon as playback had started
 
 - The audio worker started its capture and CamillaDSP processes from the thread that answered the
