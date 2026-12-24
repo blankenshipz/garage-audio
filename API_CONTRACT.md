@@ -928,6 +928,135 @@ of a profile is optional, null means not stated, and `after` must state at least
 Errors: `invalid_arguments` (schema), `invalid_request` (a refused value inside a profile; never for what is in `inputs`
 or `result`), `safety_violation` (a result that is marked as applied, or a plan with an EQ boost; none is returned).
 
+### Power and grounding operations
+
+Three agent harness operations add up what shares one branch circuit, rank the causes of hum with safe remedies, and
+check such a report. They compute only: nothing is stored, switched, applied or played, and they always return
+`applied: false` and `live_sound_changed: false`. They need an operator session; MCP uses `garage_operation`.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `power.circuit_budget` | `loads` | `circuit` (`us_15a_120v`, the default, `us_20a_120v`, `eu_16a_230v` or `uk_13a_230v`), `voltage_v` (100 to 250), `breaker_amps` (5 to 20), `length_m` (0.5 to 150, default 15), `wire_awg` (14 or 12), `gfci` (default true) | `{applied,live_sound_changed,schema_version,ok,safe,verdict,kind,inputs,circuit,loads,totals,starting,voltage_drop,gfci_risks,power_on_sequence,power_off_sequence,critical_violations,checks,violations,warnings,recommendations,safety_note}` |
+| `power.ground_loop` | `interconnect` (`balanced_xlr_trs`, `unbalanced_rca_ts`, `mixed` or `optical_spdif`) | `symptom` (`mains_fundamental`, `second_harmonic`, `usb_whine_digital`, `rf_buzz`, `dimmer_buzz` or `turn_on_thump`), `observed_hz` (20 to 20000), `mains_hz` (50 or 60, the default), `ac_circuits` (1 to 16, default 1), `usb_connection` (`usb_direct`, `usb_isolated` or `none`, the default), `cable_tv_or_antenna_connected` (default false), `parallel_power_cable_run_m` (0 to 200, default 0), `proposed_fixes` | `{applied,live_sound_changed,schema_version,ok,safe,verdict,kind,inputs,assessment,causes,remediation,screened_fixes,safe_alternatives,critical_violations,checks,violations,warnings,recommendations,safety_note}` |
+| `power.audit_plan` | `plan` | | `{applied,live_sound_changed,schema_version,ok,safe,verdict,recalculated,checks,violations,warnings,recommendations,safety_note}` |
+
+The argument schemas are flat: `plan` is `{"type": "object"}`, `loads` is `{"type": "array", "items": {"type": "object"}}`,
+and an item of `proposed_fixes` is a string or an object. How many there are and what is inside is checked by the
+operation, which refuses unknown fields, booleans as numbers and numbers that are not finite:
+
+| Entry of | Fields |
+|---|---|
+| `loads` (1 to 32), with a preset | `preset`, and optionally any field of the next row except another `category` |
+| `loads`, without one | `name` (up to 64 characters), `category`, `continuous_watts` (0.1 to 10000), and optionally `quantity` (1 to 20), `peak_watts`, `inrush_multiplier` (1 to 30), `power_factor` (0.3 to 1), `continuous_duty`, `gfci_sensitive` |
+| `proposed_fixes` (up to 16) | text of up to 500 characters, or `action` and optionally `target` and `description` |
+
+- A `category` is `lighting`, `appliance`, `workshop_heater`, `workshop_motor`, `audio_source`, `dac_dsp`, `power_amp` or
+  `subwoofer`. The presets are in `docs/power-grounding-advisor.md`. The values of a load are for one unit.
+- Give either `circuit`, or both `voltage_v` and `breaker_amps`. `length_m` is one way. `wire_awg` is 14 up to 15 A and 12
+  above, unless stated. `power.ground_loop` needs `symptom`, or an `observed_hz` at once or twice `mains_hz`.
+- `ok` is always true, because the calculation worked. **`safe` is the answer**: it is false exactly if `verdict` is `fail`
+  and not `pass` or `warn`. An overloaded circuit or a dangerous fix is such a result, not an error.
+- A proposed fix that would lift the safety earth, bypass ground-fault protection or fit a larger breaker is `rejected` in
+  `screened_fixes` and listed in `critical_violations`. `not_flagged` means only that no such thing was recognized.
+- `power.audit_plan` takes a whole result of one of the other two and calculates it again from its `inputs`. Whatever is
+  missing, malformed, different, marked as applied or dangerous is a violation with `safe: false`, not an error.
+  `recalculated` has the main figures, or is null if the inputs cannot be evaluated.
+
+Errors: `invalid_arguments` (schema, which includes the numbers and choices that are arguments), `invalid_request` (a
+refused value inside a load or fix, or arguments that do not go together; never for what is in `plan`),
+`safety_violation` (a result that is marked as applied, or whose recommendations name a way around the safety earth,
+ground-fault protection or a breaker, which a load with such a name can cause; none is returned).
+
+The commands `garage-audio power budget`, `ground-loop` and `audit` do the same with one JSON file, or `-` for the standard
+input: an object with these arguments, and for `audit` the plan itself or an object with only `plan`. Exit status: 0 if
+`safe`, 1 if not or if the input cannot be read, 2 on a usage error or a refused value.
+
+### Noise floor operations
+
+Three agent harness operations rate the background noise and what it masks, add up the noise dose of a day, and check such
+a report. They compute only: nothing is stored, applied or played, and they always return `applied: false` and
+`live_sound_changed: false`. They need an operator session; MCP uses `garage_operation`. Nothing is measured; the levels
+are taken as stated, at the ear of the listener.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `noise_floor.evaluate` | | exactly one of `preset`, `octave_bands_db` and `ambient_dba` (0 to 140); `ambient_dbc` (0 to 140), `target_listening_dba` (30 to 110, default 75), `session_minutes` (0.001 to 240, default 60), `safe_ceiling_dba` (30 to 85, default 85) | `{applied,live_sound_changed,schema_version,kind,ok,status,ambient_source,preset,ambient_is_estimate,octave_bands_db,nc,ambient_dba,ambient_dbc,c_minus_a_db,dynamic_range_window_db,broadband_margin_db,masking_margins,target_listening_dba,safe_ceiling_dba,combined_leq_dba,niosh_allowed_minutes,session_minutes,dose_pct,remaining_safe_minutes,remaining_playback_minutes,max_leq_for_session_dba,recommended_trim_db,pause_music_recommended,hearing_protection_recommended,inputs,checks,recommendations,warnings,violations,safety_note}` |
+| `noise_floor.session_exposure` | `segments` | `target_spl_dba` (30 to 110, default 75), `hearing_protection_nrr` (0 to 40) | `{applied,live_sound_changed,schema_version,kind,ok,status,segments,total_minutes,music_minutes,average_level_dba,dose_pct,twa_dba,protected_dose_pct,protected_twa_dba,target_spl_dba,target_allowed_minutes,remaining_safe_minutes,remaining_limited_by,remaining_limits_minutes,recommended_trim_db,pause_music_recommended,hearing_protection_recommended,inputs,checks,recommendations,warnings,violations,safety_note}` |
+| `noise_floor.audit_plan` | `plan` | | `{applied,live_sound_changed,schema_version,kind,ok,status,audited_kind,recomputed_status,checks,recommendations,warnings,violations,safety_note}` |
+
+The argument schemas are flat: `plan` is `{"type": "object"}`, `segments` is `{"type": "array", "items": {"type": "object"}}`,
+and `octave_bands_db` is an object or an array of numbers (0 to 140). What is inside is checked by the operation, which
+refuses unknown fields, booleans as numbers and numbers that are not finite.
+
+- `preset` is `idle_garage`, `mini_split_hvac`, `box_fan`, `open_bay_street`, `dust_collector`, `air_compressor` or
+  `table_saw`: typical estimates, not measurements. `ambient_dbc` does not go with it.
+- `octave_bands_db` has all eight unweighted levels, by the names `63`, `125`, `250`, `500`, `1000`, `2000`, `4000` and `8000`
+  or as a list in this order.
+- `segments` has 1 to 32 entries with `minutes`, exactly one of `level_dba`, `preset` and `octave_bands_db` for the noise,
+  and optionally `label` (up to 64 characters), `music_dba` and `hearing_protection_nrr`. Together they are at most 960
+  minutes, of which 240 with music.
+- `status` is `pass`, `warn` or `fail`, and `ok` is false only for `fail`: noise of 80 dBA or more at the ear, or more than
+  100 % of the daily noise dose of NIOSH. That is a result, not an error.
+- `recommended_trim_db` is 0 or a cut, never a boost; -60 stands for `pause_music_recommended`. Noise is never a reason to
+  play louder.
+- `noise_floor.audit_plan` takes a whole result of one of the other two and works it out again from its `inputs`. Whatever
+  is missing, malformed, different, marked as applied or a boost is a violation with `ok: false`, not an error.
+- **`ok` of `noise_floor.audit_plan` says that the result is genuine, not that the noise is safe.** An honest result with the
+  status `fail` has `ok: true` with warnings; read `recomputed_status`, which is null if it could not be worked out.
+
+Errors: `invalid_arguments` (schema, which includes the ranges of the numbers that are arguments), `invalid_request` (no or
+more than one source of the noise, or a refused value inside an object; never for what is in `plan`), `safety_violation` (a
+result that is marked as applied or has a trim above 0; none is returned).
+
+The commands `garage-audio noise-floor floor`, `exposure` and `audit` do the same with one JSON file, or `-` for the
+standard input: an object with these arguments, and for `audit` the plan itself. Exit status: 0 if `ok`, 1 if not or if
+the input cannot be read, 2 on a usage error or a refused value.
+
+### Enclosure operations
+
+Three agent harness operations work out a sealed or ported speaker cabinet, rank several of them, and check a proposed one.
+They compute only: nothing is stored, applied or played, and they always return `applied: false` and
+`live_sound_changed: false`. They need an operator session; MCP uses `garage_operation`.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `enclosure.design` | | `preset`, `driver` (at least one of the two), `alignment` (`sealed` or `ported`), `vb_liters` (0.5 to 3000), `fb_hz` (10 to 200), `port`, `input_power_watts` (0.1 to 10000), `subsonic_hpf_hz` (5 to 200), `subsonic_hpf_type` (`butterworth_24`, the default, or `linkwitz_riley_24`), `target_qtc` (0.5 to 1.2) | `{applied,live_sound_changed,schema_version,ok,safe,verdict,inputs,defaults_used,alignment,alignment_label,vb_liters,fb_hz,alpha,fc_hz,qtc,f3_hz,response_peak_db,port,port_velocity_mps,subsonic_hpf_hz,subsonic_filter,excursion,power,max_safe_power_watts,max_spl_db,driver,cabinet,frequency_response,checks,violations,warnings,recommendations,safety_note}` |
+| `enclosure.compare` | `candidates` | `goal` (`deepest_bass`, `compact`, `max_spl` or `balanced`, the default) | `{applied,live_sound_changed,schema_version,ok,safe,goal,best,ranking,candidates,recommendations,safety_note}` |
+| `enclosure.audit_plan` | `plan` | | `{applied,live_sound_changed,schema_version,ok,safe,verdict,recalculated,checks,violations,warnings,recommendations,safety_note}` |
+
+The argument schemas are flat: `driver`, `port` and `plan` are `{"type": "object"}`, and `candidates` is
+`{"type": "array", "items": {"type": "object"}}`. What is inside is checked by the operation, which refuses unknown fields,
+booleans as numbers and numbers that are not finite:
+
+| Object | Fields |
+|---|---|
+| `driver` | `fs_hz`, `qts`, `vas_liters`, `sd_cm2`, `xmax_mm`, `pe_watts`, `re_ohm`, `sensitivity_db_1w1m`, all needed without a preset, and optionally `name`, `qes`, `qms`, `le_mh` |
+| `port` | `port_diameter_mm`, or `port_width_mm` and `port_height_mm`; optionally `port_length_mm`, `port_count` (1 to 8), `flared` |
+| entry of `candidates` (2 to 6) | the arguments of `enclosure.design`, and optionally a unique `name` |
+
+- `preset` is `mini_workshop_5in`, `compact_bookshelf_6in`, `garage_two_way_8in`, `pa_midbass_10in`, `sealed_sub_12in` or
+  `ported_sub_15in`. Values of `driver` replace those of the preset.
+- `fb_hz` and `port` are only for a ported cabinet. `target_qtc` is only for a sealed one, and not together with `vb_liters`.
+  `defaults_used` names what was filled in.
+- A ported design always has a subsonic high-pass filter, by default at 0.8 times the tuning.
+- `ok` is always true, because the calculation worked. **`safe` is the answer**: for a design and an audit it is false exactly
+  if `verdict` is `fail` and not `pass` or `warn`. An unsafe cabinet is such a result, not an error.
+- `enclosure.compare` ranks unsafe candidates last. `best` is null and `safe` false only if no candidate is safe; each
+  candidate has its own `safe`.
+- `enclosure.audit_plan` takes the arguments of `enclosure.design` or its whole result and works everything out again. It
+  fills nothing in: a plan without its volume or power, or a ported one without its tuning, port or subsonic filter, fails.
+  Whatever is missing, malformed, different or marked as applied is a violation with `safe: false`, not an error.
+  `recalculated` has the main figures, or is null if the plan cannot be evaluated.
+
+Errors: `invalid_arguments` (schema, which includes the numbers and choices that are arguments), `invalid_request` (a
+refused value inside an object, arguments that do not go together or a cabinet that cannot be worked out; never for what
+is in `plan`), `safety_violation` (a result that is marked as applied, or a ported cabinet without a subsonic filter; none
+is returned).
+
+The commands `garage-audio enclosure design`, `compare` and `audit` do the same with one JSON file, or `-` for the standard
+input: an object with these arguments, and for `audit` the plan itself or an object with only `plan`. Exit status: 0 if
+`safe`, 1 if not or if the input cannot be read, 2 on a usage error or a refused value.
+
 ## Executable file/null measurement jobs (next journey)
 
 Implemented additive manifest revision2: disposable pinned CamillaDSP4.1.3 FILE route,
