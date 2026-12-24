@@ -1,6 +1,6 @@
 # Real-world use-case cookbook
 
-Fifteen recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
+Seventeen recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
 risk. Each one has a goal, a situation, commands you can copy, what the agent does, what stays with you, and safety notes.
 
 These are intended uses, not reports of results. Most of this has been tested with fakes and synthetic data only
@@ -27,6 +27,8 @@ A file such as `plan.json` below exists only because the shell saves the output 
 | [13. Compare Two DSP Profiles & Plan a Rollback-Safe Migration](#13-compare-two-dsp-profiles--plan-a-rollback-safe-migration) | No lost tweeter protection, no hidden boost, and a way back |
 | [14. Stereo Imaging & Sub/Main Phase Alignment Check](#14-stereo-imaging--submain-phase-alignment-check) | A centred voice, and a sub that adds instead of cancelling |
 | [15. Winter Garage Checkup — Hardware BOM Safety, Frost-Point Condensation Guard & Acoustic Drift Check](#15-winter-garage-checkup--hardware-bom-safety-frost-point-condensation-guard--acoustic-drift-check) | No unprotected tweeter, no power on frost, and drift found before it grows |
+| [16. Stereo Imaging, Power Circuit & Subwoofer Enclosure Pre-Flight Check](#16-stereo-imaging-power-circuit--subwoofer-enclosure-pre-flight-check) | A centred seat, a circuit that holds, and a cabinet that protects its cone |
+| [17. Long Garage Speaker Wire & Interconnect Run Check](#17-long-garage-speaker-wire--interconnect-run-check) | Wire that is thick enough and allowed overhead, and a signal cable that does not hum |
 
 [Rules that hold in every recipe](#rules-that-hold-in-every-recipe) are at the end.
 
@@ -881,9 +883,9 @@ More: [measurement QA](../measurement-qa.md), [target curves](../target-curves.m
 **Situation:** you want to build a subwoofer for the garage with a 12-inch or a 15-inch driver. A plan from a forum names a volume
 and one 100 mm tube, and says nothing about a filter.
 
-There is no command for the [enclosure advisor](../enclosure-advisor.md). An agent uses the ops MCP tools `enclosure_design`,
-`enclosure_compare` and `enclosure_audit`; the Python functions below do the same calculations. The presets are generic classes of
-drivers, not products. **For a real cabinet, use the data sheet of your driver.**
+The commands of the [enclosure advisor](../enclosure-advisor.md) are `garage-audio enclosure design`, `compare` and `audit`. An
+agent uses the ops MCP tools `enclosure_design`, `enclosure_compare` and `enclosure_audit`; the Python functions below do the same
+calculations. The presets are generic classes of drivers, not products. **For a real cabinet, use the data sheet of your driver.**
 
 ### Compare a few cabinets
 
@@ -1251,9 +1253,9 @@ of a working day within what NIOSH recommends.
 **Situation:** a garage with one 15 A circuit at 120 V. A streamer, a DAC, an amplifier and a powered subwoofer share it with the
 lights, a space heater and an air compressor. The speakers hum at 60 Hz, and somebody suggests a cheater plug.
 
-There is no `garage-audio` command for either advisor. The [power and grounding advisor](../power-grounding-advisor.md) has three
-ops MCP tools, and so has the [noise floor advisor](../noise-floor-advisor.md): `noise_floor_assess`, `noise_exposure_plan` and
-`noise_plan_audit`. The Python functions below do the same calculations. The presets are typical values: **use the nameplates of your devices and a sound level meter.**
+The commands are `garage-audio power budget`, `ground-loop` and `audit`, and `garage-audio noise-floor floor`, `exposure` and
+`audit`. The [power and grounding advisor](../power-grounding-advisor.md) has three ops MCP tools, and so has the
+[noise floor advisor](../noise-floor-advisor.md): `noise_floor_assess`, `noise_exposure_plan` and `noise_plan_audit`. The Python functions below do the same calculations. The presets are typical values: **use the nameplates of your devices and a sound level meter.**
 
 ### Add up the circuit
 
@@ -2179,6 +2181,426 @@ The parts list and the maintenance have no tool and no command. An agent with a 
 More: [BOM advisor](../bom-advisor.md), [environment advisor](../environment-advisor.md),
 [maintenance advisor](../maintenance-advisor.md), [hardware wiring and safety](hardware-wiring-and-safety.md),
 [recipe 12](#12-garage-climate-endurance--off-axis-workbench-coverage) for summer heat and dust.
+
+## 16. Stereo Imaging, Power Circuit & Subwoofer Enclosure Pre-Flight Check
+
+**Goal:** before you hang a panel, plug in an amplifier or cut plywood, know that the seat is centred, the circuit holds and the new
+subwoofer does not destroy itself.
+
+**Situation:** the garage of [recipe 14](#14-stereo-imaging--submain-phase-alignment-check), 6 × 5 × 2.6 m. The speakers now stand
+1.2 m from their side walls, but a workbench pushed the seat 20 cm to the right. You want to add a passive subwoofer with a second
+amplifier. Everything hangs on one 15 A circuit at 120 V, and in winter so does a space heater.
+
+All three advisors read JSON and only calculate. The presets are typical values: **use your nameplates and data sheets.**
+
+### Is the seat in the middle?
+
+```sh
+cat > seat.json <<'EOF'
+{"room": {"length_m": 6, "width_m": 5, "height_m": 2.6},
+ "speakers": {"left": {"x_m": 1.2, "y_m": 1, "z_m": 1.2}, "right": {"x_m": 3.8, "y_m": 1, "z_m": 1.2}},
+ "listener": {"x_m": 2.7, "y_m": 3.2, "z_m": 1.2}}
+EOF
+garage-audio imaging symmetry seat.json
+echo "exit $?"
+garage-audio imaging reflections seat.json | grep -E 'severe|Verdict'
+```
+
+```text
+Direct paths: left 2.66 m, right 2.46 m; stereo angle 61 degrees
+Left minus right: arrival +0.59 ms, level -0.7 dB
+Side wall reflections: +0.41 ms apart
+Phantom centre: right, shift moderate
+Warning: The right speaker is nearer: it arrives 0.59 ms earlier and is 0.7 dB louder, which pulls the phantom centre to the right
+Recommended:
+  - Best: move the seat 20 cm to the left, to 2.50 m from the left wall, where both speakers are equally far
+  - If nothing can be moved: delay the right speaker by 0.59 ms and turn it down by 0.7 dB. Leave the other speaker as it is
+  - Do not combine the two: after moving something, evaluate again before using a delay or trim
+Verdict: asymmetric
+Advice only: nothing was applied, played or recorded. Never boost a null: move the speaker or the seat, or treat the surface.
+exit 0
+* left speaker, floor: 2.69 ms, -2.7 dB, first null 186 Hz, severe_comb_filtering
+* left speaker, ceiling: 3.50 ms, -3.5 dB, first null 143 Hz, severe_comb_filtering
+* right speaker, right wall: 4.88 ms, -4.7 dB, first null 102 Hz, severe_comb_filtering
+* right speaker, floor: 2.85 ms, -3.0 dB, first null 176 Hz, severe_comb_filtering
+* right speaker, ceiling: 3.69 ms, -3.8 dB, first null 135 Hz, severe_comb_filtering
+Verdict: comb_filtering_risk
+```
+
+20 cm are enough to pull the voice to the right. **Move the seat back** to 2.50 m; the delay and the trim are only for a seat that
+cannot move. The floor and the ceiling are the strongest reflections on both sides, so start with a rug and a ceiling panel.
+
+`imaging symmetry` exits with 0 although the verdict is `asymmetric`: the report was calculated. A script has to read the verdict. The
+commands below are different: they exit with 1 if the result is unsafe.
+
+### Does the audio gear fit on the circuit?
+
+The streamer, the DAC, two amplifiers and the lights, 12 m from the panel:
+
+```sh
+cat > audio.json <<'EOF'
+{"circuit": "us_15a_120v", "length_m": 12,
+ "loads": [{"preset": "mini_pc_streamer"}, {"preset": "usb_dac_interface"},
+           {"preset": "class_d_stereo_amp", "quantity": 2}, {"preset": "led_shop_lights"}]}
+EOF
+garage-audio power budget audio.json
+echo "exit $?"
+```
+
+```text
+Circuit: 15 A at 120 V
+Running load: 225 W, 2.6 A, 18 % of the breaker; +9.4 A to the 80 % limit
+Worst start: led_shop_lights, 9.3 A, 0.6 times the breaker rating
+Voltage drop: 0.4 % running, 1.5 % at the worst start (12 m of AWG 14)
+Switch on in this order, and off in the reverse order:
+  1. led_shop_lights
+  2. mini_pc_streamer
+  3. usb_dac_interface
+  4. class_d_stereo_amp x 2
+Recommended:
+  - Switch on and off in the order of the sequences, with the volume turned down.
+Verdict: PASS
+Read-only: nothing was switched or applied. These are planning figures, not an inspection. Keep the safety earth of every device connected and ground-fault protection in service. Let a licensed electrician do all work on fixed wiring, and stop using anything that shocks, smells or gets hot.
+exit 0
+```
+
+The amplifiers come on last and go off first, so the other devices send no thump into them.
+
+### And with the space heater?
+
+```sh
+cat > heater.json <<'EOF'
+{"circuit": "us_15a_120v", "length_m": 12,
+ "loads": [{"preset": "mini_pc_streamer"}, {"preset": "usb_dac_interface"},
+           {"preset": "class_d_stereo_amp", "quantity": 2}, {"preset": "led_shop_lights"},
+           {"preset": "space_heater_1500w"}]}
+EOF
+garage-audio power budget heater.json > heater.txt
+echo "exit $?"
+grep -E 'Running|Violation|Warning|larger|Verdict' heater.txt
+```
+
+```text
+exit 1
+Running load: 1725 W, 15.1 A, 101 % of the breaker; -3.1 A to the 80 % limit
+Violation: Everything together draws 15.1 A, more than the 15 A of the breaker.
+Violation: Loads that run for hours draw 15.1 A, above the 12 A (80 % of the breaker, NEC) for continuous loads.
+Warning: Peaks of all loads at once reach 27.2 A, above the 15 A of the breaker.
+Warning: Nuisance trips are likely: space_heater_1500w shares a GFCI with other loads, and one trip switches everything off.
+Warning: The audio gear shares the circuit with space_heater_1500w: clicks, dips and hum are likely.
+  - Do not fit a larger breaker or fuse: it protects the wire in the wall.
+Verdict: FAIL
+```
+
+**The heater needs another circuit, not a larger breaker.** If there is no other circuit, an electrician has to add one. Until then,
+the heater and the audio system do not run together.
+
+### Which cabinet?
+
+A sealed 12-inch and a ported 15-inch subwoofer at 150 W, and the ported one again with the 75 mm tube that is still on the shelf:
+
+```sh
+garage-audio enclosure compare - <<'EOF'
+{"goal": "deepest_bass", "candidates": [
+  {"name": "sealed 12", "preset": "sealed_sub_12in", "alignment": "sealed", "input_power_watts": 150},
+  {"name": "ported 15", "preset": "ported_sub_15in", "alignment": "ported", "input_power_watts": 150},
+  {"name": "ported 15, small tube", "preset": "ported_sub_15in", "alignment": "ported", "input_power_watts": 150,
+   "port": {"port_diameter_mm": 75}}]}
+EOF
+echo "exit $?"
+```
+
+```text
+Ranking for deepest_bass:
+  1. ported 15: PASS, ported, 147.4 liters, f3 24.8 Hz, 115.0 dB at 400 W
+  2. sealed 12: PASS, sealed, 40.9 liters, f3 44.0 Hz, 110.5 dB at 278.73 W
+  3. ported 15, small tube: FAIL, ported, 147.4 liters, f3 24.8 Hz, 104.7 dB at 37.13 W
+     Violation: At 150 W the air in the port reaches 50.2 m/s, above 25 m/s: it chuffs loudly and compresses the bass.
+Recommended:
+  - ported 15 is the best safe candidate for deepest_bass.
+  - Do not build as proposed: ported 15, small tube.
+Best safe candidate: ported 15
+Read-only: nothing was played or applied. The figures come from a small-signal model of the data sheet values. Set the subsonic high-pass filter before a ported cabinet gets any power, start quietly, and measure the impedance to confirm the tuning.
+exit 0
+```
+
+The status is 0 because at least one candidate is safe. **It does not mean that all of them are:** the small tube fails.
+
+### Work out the cabinet and audit it
+
+Save the design of the winner, look at it, and check the saved file:
+
+```sh
+echo '{"preset": "ported_sub_15in", "alignment": "ported", "input_power_watts": 150}' > sub.json
+garage-audio enclosure design sub.json
+garage-audio enclosure design sub.json --json > cabinet.json
+garage-audio enclosure audit cabinet.json > audit.txt
+echo "exit $?"
+grep Verdict audit.txt
+```
+
+```text
+Driver: ported_sub_15in
+Cabinet: ported, 147.4 liters, tuned to 23.8 Hz, f3 24.8 Hz
+Air in the port: 14.1 m/s
+Subsonic high-pass filter: 19 Hz
+Highest safe power: 400 W, for 115.0 dB at 1 m
+Port: 2 x circular, 100 mm wide, 487 mm long
+Inside: 434 x 542 x 694 mm (width x height x depth)
+Cone excursion: 6.8 of 14 mm at 150 W
+Verdict: PASS
+Read-only: nothing was played or applied. The figures come from a small-signal model of the data sheet values. Set the subsonic high-pass filter before a ported cabinet gets any power, start quietly, and measure the impedance to confirm the tuning.
+exit 0
+Verdict: PASS
+```
+
+Two tubes of 100 mm keep the air at 14.1 m/s. **The 19 Hz filter is part of the cabinet**: set it before the subwoofer gets any power.
+
+### See an edited and an unsafe plan fail
+
+First somebody changes the verdict in a saved budget with the heater from `fail` to `pass`. Then somebody copies the cabinet, but
+leaves out the filter:
+
+```sh
+cat > loads.json <<'EOF'
+{"circuit": "us_15a_120v", "loads": [{"preset": "class_d_stereo_amp", "quantity": 2}, {"preset": "space_heater_1500w"}]}
+EOF
+garage-audio power budget loads.json --json > budget.json
+sed 's/"verdict": "fail"/"verdict": "pass"/' budget.json > edited.json
+garage-audio power audit edited.json > audit.txt
+echo "exit $?"
+grep -E 'Violation|Verdict' audit.txt
+garage-audio enclosure audit - > audit.txt <<'EOF'
+{"preset": "ported_sub_15in", "alignment": "ported", "vb_liters": 147.4, "fb_hz": 23.8,
+ "port": {"port_diameter_mm": 100, "port_count": 2}, "input_power_watts": 150}
+EOF
+echo "exit $?"
+grep -E 'Violation|Highest|Verdict' audit.txt
+```
+
+```text
+exit 1
+Verdict from the inputs: FAIL
+Violation: The plan claims a different status than its own inputs give, which is fail.
+Violation: Loads that run for hours draw 14.0 A, above the 12 A (80 % of the breaker, NEC) for continuous loads.
+Verdict: FAIL
+exit 1
+Highest safe power: 37.52 W, for 104.7 dB at 1 m
+Violation: At 150 W the cone moves 28.0 mm at 7 Hz, below its tuning, above the 14 mm of xmax.
+Violation: The ported cabinet has no subsonic high-pass filter, and below the tuning nothing holds the cone.
+Verdict: FAIL
+```
+
+The audits work everything out again, so an edited verdict does not help. Without the filter the same cabinet takes only a fraction of
+the power, because nothing holds the cone below the tuning. An unedited budget with the heater fails its audit too: a `pass` here
+means genuine and not unsafe.
+
+### The same with an agent
+
+On the Garage Audio MCP server, `garage_operation` takes the same fields as arguments:
+
+```json
+{
+  "operation": "power.circuit_budget",
+  "args": {
+    "circuit": "us_15a_120v",
+    "length_m": 12,
+    "loads": [{"preset": "class_d_stereo_amp", "quantity": 2}, {"preset": "space_heater_1500w"}]
+  }
+}
+```
+
+In its result, **`safe` is the answer**; `ok` only says that the calculation worked. To look at the room and the cabinet yourself,
+open the dashboard at `#imaging` and `#enclosure` ([dashboard](../dashboard.md#stereo-imaging-early-reflections--comb-filtering)).
+
+### Who does what
+
+| | |
+|---|---|
+| **The agent** | Garage Audio MCP: the operations `imaging.stereo_symmetry`, `imaging.early_reflections`, `power.circuit_budget`, `enclosure.compare`, `enclosure.design`, and `imaging.audit_plan`, `power.audit_plan` and `enclosure.audit_plan`. Ops MCP: `imaging_comb_filter`, `imaging_mirror_points`, `power_circuit_budget`, `enclosure_compare`, `enclosure_design` and the audits. All are read-only. It should ask for nameplates and data sheets, and stop at a `fail` |
+| **You** | Measure the room, read the nameplates, find out what else hangs on the circuit, move the seat, build the cabinet, set the filter and the limiter, and measure the impedance |
+| **Safety** | Nothing here switches, plays or applies anything. No larger breaker, no lifted safety earth, no bypassed GFCI, and no ported cabinet without its subsonic filter |
+
+- **Leave fixed wiring to a licensed electrician.** A `pass` is a planning figure, not an inspection.
+- **Switch everything off and unplug it before you connect the subwoofer**, and start quietly.
+- **The highest safe power is a limit, not a target.** Set the limiter for the driver with the
+  [limiter advisor](../limiter-advisor.md) and check the amplifier with [amplifier matching](../amp-matching.md).
+- **Never boost a null or the bass below the tuning.** Move the seat or treat the surface instead.
+- **All three advisors calculate from the values you enter** and have been tested with synthetic data only.
+
+More: [imaging advisor](../imaging-advisor.md), [power and grounding advisor](../power-grounding-advisor.md),
+[enclosure advisor](../enclosure-advisor.md), [recipe 9](#9-design-a-ported-garage-subwoofer-before-cutting-plywood) for the cabinet
+and [recipe 11](#11-shop-ac-power-circuit-budget-ground-loop-triage--niosh-hearing-safety) for hum and noise.
+
+## 17. Long Garage Speaker Wire & Interconnect Run Check
+
+**Goal:** before you pull a cable over the garage ceiling, know that it is thick enough, that its jacket may run there, and that the
+signal cable will not pick up the compressor.
+
+**Situation:** the amplifier stands at the front of the garage, and a second pair of speakers goes to the back, 60 ft of cable away.
+The speakers are rated at 8 ohm and fall to 6 ohm. On the shelf lies a cheap roll of 16 AWG CCA, which is copper-clad aluminum. The
+DAC is 40 ft of cable from the amplifier, and the shortest way for the RCA cable is along the 240 V circuit of the compressor.
+
+The [cabling advisor](../cabling-advisor.md) is available from Python only. It calculates from the values you type in: **take them from
+the print on the cable and the data sheets**, and measure along the path of the cable, one way.
+
+### Which speaker wire for the overhead run?
+
+The roll from the shelf against three cables with a CL2 jacket:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.cabling_advisor import evaluate_speaker_run
+
+run = {'length_ft': 60, 'nominal_impedance_ohm': 8, 'min_impedance_ohm': 6, 'continuous_power_w': 100,
+       'routing': 'overhead_garage'}
+cables = {
+    '16 AWG CCA, unrated': {'awg': 16, 'conductor': 'cca', 'jacket_rating': 'none'},
+    '16 AWG copper, CL2': {'awg': 16, 'conductor': 'copper', 'jacket_rating': 'cl2'},
+    '12 AWG CCA, CL2': {'awg': 12, 'conductor': 'cca', 'jacket_rating': 'cl2'},
+    '12 AWG copper, CL2': {'awg': 12, 'conductor': 'copper', 'jacket_rating': 'cl2'},
+}
+for name, cable in cables.items():
+    report = evaluate_speaker_run({**run, **cable})
+    print(f"{name}: {report['verdict']}, {report['round_trip_resistance_ohm']:.3f} ohm, "
+          f"loss {report['loss_db_min']:.2f} dB, damping factor {report['damping_factor_speaker']:.1f}, "
+          f"{report['cable_loss_w']:.1f} W lost")
+    print('  ', report['flags'])
+print(f"Thinnest copper within the limits: {report['recommended_copper_awg']} AWG")
+EOF
+```
+
+```text
+16 AWG CCA, unrated: do_not_use_as_is, 0.761 ohm, loss 1.04 dB, damping factor 10.0, 8.7 W lost
+   ['cca_conductor', 'undersized_gauge', 'excessive_loss', 'unrated_concealed_cable']
+16 AWG copper, CL2: improve, 0.482 ohm, loss 0.67 dB, damping factor 15.3, 5.7 W lost
+   ['undersized_gauge']
+12 AWG CCA, CL2: improve, 0.301 ohm, loss 0.43 dB, damping factor 23.5, 3.6 W lost
+   ['cca_conductor', 'undersized_gauge']
+12 AWG copper, CL2: suitable, 0.191 ohm, loss 0.27 dB, damping factor 34.7, 2.3 W lost
+   []
+Thinnest copper within the limits: 13 AWG
+```
+
+**Only the 12 AWG copper suits the run.** The CCA from the shelf loses more than 1 dB at 6 ohm, and its jacket has no rating for a
+concealed run. Copper of the same gauge is better, but still too thin. 12 AWG CCA has 5.02 % of the 6 ohm as resistance, just over the
+limit of 5 %: it behaves like copper that is about 2 AWG thinner. Shops rarely stock 13 AWG, so take the next thicker one, 12 AWG.
+
+The jacket counts on its own. An unrated cable that is thick enough gets `improve`, and `ok` stays `true`. **Do not close a ceiling over
+it all the same.**
+
+### Will the signal cable hum?
+
+The RCA cable along the compressor circuit, a balanced XLR line on the same path, and the XLR line on another path without AC wiring
+alongside:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.cabling_advisor import evaluate_interconnect_run
+
+cable = {'length_ft': 40, 'source_impedance_ohm': 600, 'load_impedance_ohm': 10000, 'capacitance_pf_per_m': 150}
+runs = {
+    'RCA along the 240 V circuit': ('unbalanced_rca', 'near_240v_compressor_or_welder'),
+    'XLR along the 240 V circuit': ('balanced_xlr', 'near_240v_compressor_or_welder'),
+    'XLR on another path': ('balanced_xlr', 'none'),
+}
+for name, (topology, exposure) in runs.items():
+    report = evaluate_interconnect_run({**cable, 'topology': topology, 'parallel_ac_exposure': exposure})
+    print(f"{name}: {report['verdict']}, hum risk {report['hum_risk']}, "
+          f"{report['attenuation_20khz_db']:.2f} dB lost at 20 kHz")
+    for text in report['recommendations']:
+        print('  *', text)
+EOF
+```
+
+```text
+RCA along the 240 V circuit: do_not_use_as_is, hum risk high, 0.07 dB lost at 20 kHz
+  * Convert the run to a balanced line, with a balanced driver or a DI box at the source.
+  * If it has to stay unbalanced, put a line-level isolation transformer in it against ground loops, and never lift a safety ground.
+  * Keep the signal cable at least 30 cm (1 ft) away from AC wiring, ballasts and motors, and never in one conduit with AC.
+  * Where the signal cable has to cross AC wiring, cross it at 90 degrees.
+XLR along the 240 V circuit: improve, hum risk moderate, 0.07 dB lost at 20 kHz
+  * Keep the signal cable at least 30 cm (1 ft) away from AC wiring, ballasts and motors, and never in one conduit with AC.
+  * Where the signal cable has to cross AC wiring, cross it at 90 degrees.
+XLR on another path: suitable, hum risk low, 0.07 dB lost at 20 kHz
+  * The cable suits the run. Keep it away from AC wiring if that is ever changed.
+```
+
+The treble is no problem in any of them: 0.07 dB. The hum is. **A balanced line helps, but the distance from the 240 V circuit is needed
+too**: on the same path the XLR line still has a moderate risk. The line is balanced only if both devices are. An XLR adapter on the
+RCA output of the DAC changes nothing; that needs a balanced output, a balanced driver or a DI box.
+
+The hum risk is a rule of thumb, not a measured level, and it does not find a ground loop.
+
+### Can a saved result be trusted?
+
+A result may come from a file, a forum or an agent. The audit works it out again from its inputs. Here it sees the CCA run as it was
+calculated, with a verdict that somebody changed, with a claim that it was applied, and cut off in the middle:
+
+```sh
+python3 -B - <<'EOF'
+import json
+from garage_audio.cabling_advisor import audit_cabling_plan, evaluate_speaker_run
+
+inputs = {'awg': 16, 'conductor': 'cca', 'length_ft': 60, 'nominal_impedance_ohm': 8, 'min_impedance_ohm': 6,
+          'routing': 'overhead_garage'}
+result = evaluate_speaker_run(inputs)
+copies = {
+    'as calculated': result,
+    'verdict edited': {**result, 'verdict': 'suitable'},
+    'claims to be applied': {**result, 'applied': True},
+    'cut off': json.dumps(result)[:200],
+}
+for name, copy in copies.items():
+    audit = audit_cabling_plan({'inputs': inputs, 'result': copy})
+    print(f"{name}: ok {audit['ok']}, {audit['status']}, the run itself: {audit['recomputed_verdict']}")
+    for message in audit['violations']:
+        print('  ', message)
+    skipped = [check['name'] for check in audit['checks'] if check['status'] == 'skipped']
+    if skipped:
+        print('   skipped:', skipped)
+EOF
+```
+
+```text
+as calculated: ok True, warn, the run itself: do_not_use_as_is
+verdict edited: ok False, fail, the run itself: do_not_use_as_is
+   verdict: does not match what the inputs give.
+claims to be applied: ok False, fail, the run itself: do_not_use_as_is
+   payload.result.applied: must be false; this advisor never changes anything.
+cut off: ok False, fail, the run itself: None
+   the result: must be an object from one of the functions of this module
+   skipped: ['read_only', 'figures', 'verdict']
+```
+
+**`ok True` means that the result is genuine, not that the cable is good.** The first copy is honest about a bad run, so read
+`recomputed_verdict` as well. The audit never raises: what it cannot read fails, and a `skipped` check did not pass.
+
+### The same with an agent
+
+The cabling advisor has no command, no MCP tool, no agent operation and no dashboard panel. An agent that is connected only through MCP
+cannot run it. An agent with a shell in the checkout can run the Python blocks above with your values.
+
+### Who does what
+
+| | |
+|---|---|
+| **The agent** | With a shell only: the three Python functions, all read-only. It should ask for the gauge, the conductor, the jacket rating, the path and the AC wiring alongside, and not guess them. It should stop at `do_not_use_as_is`, and at an unrated cable in a concealed run |
+| **You** | Measure the path, read the print on the jacket, look up the lowest impedance and the capacitance, choose a path away from AC wiring, and pull and connect the cable |
+| **Safety** | Nothing here plays, measures or applies anything. No unrated cable in a wall or ceiling, no lifted safety ground, and no wiring work while the system has power |
+
+- **Turn the system off, unplug it and wait a few minutes before you touch any wiring.** A short circuit at a binding post can destroy an
+  amplifier.
+- **Use CL2 or CL3 rated cable for every concealed run**, and never lamp cord or zip cord. That is the usual rule in the US; your local
+  code prevails.
+- **Never lift a safety ground to cure hum**, not even for a test. Use a balanced line or a line-level isolation transformer.
+- **Leave mains wiring to an electrician**, and never run speaker or signal cable in one conduit or box with it.
+- **`suitable` does not mean safe.** The advisor judges only the values you enter, and has been tested with synthetic data only. Cheap
+  cable is often thinner than printed, or CCA without saying so.
+
+More: [cabling advisor](../cabling-advisor.md), [amplifier matching](../amp-matching.md) for the load and the power,
+[hardware wiring and safety](hardware-wiring-and-safety.md), and
+[recipe 11](#11-shop-ac-power-circuit-budget-ground-loop-triage--niosh-hearing-safety) for hum that is already there.
 
 ## Rules that hold in every recipe
 

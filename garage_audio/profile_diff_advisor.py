@@ -15,7 +15,8 @@ A profile that no longer states a protection has lost it. The rules for the prof
   been lowered is a warning, and so is any other lowered slope or one that is no longer stated.
 * Subsonic high-pass: a ported sub fails without one, or with one below 0.65 times the port tuning. Without a known
   tuning there is a warning. A sub counts as ported unless ``after`` says otherwise, as soon as either profile calls it
-  ported or gives a port tuning; a tuning that ``after`` leaves out is taken from ``before``.
+  ported or gives a port tuning; a tuning that ``after`` leaves out is taken from ``before``. Only a change from 2.1 to
+  2.0 that leaves out all about the sub removes it: that is a warning. Any other 2.0 profile has to state the sub.
 * EQ: cuts only. Any band above 0 dB fails.
 * Limiter: a ceiling above 0 dBFS or ``max_safe_ceiling_dbfs`` fails, and so does a ceiling that is no longer stated.
   Any raised ceiling is a warning, because even a small step gives the speakers more power.
@@ -412,7 +413,12 @@ def _subsonic_check(before, after, _):
     old, new = before['subsonic_highpass_hz'], after['subsonic_highpass_hz']
     stated, tuning = after['sub_ported'], after['port_tuning_hz']
     if after['topology'] == '2.0' and stated is None and tuning is None and new is None:
-        return [], 'The new profile has no sub.'
+        if not before['sub_ported'] and before['port_tuning_hz'] is None and not _on(old):
+            return [], 'The new profile has no sub.'
+        if before['topology'] == '2.1':  # the change of topology says that the sub is gone
+            return [('warn', 'The sub is gone with the change from 2.1 to 2.0, and so is what protected it.',
+                     'Check that the sub is disconnected. If it still plays, state it with its subsonic high-pass.')
+                    ], ''
     if stated is False:
         if before['sub_ported'] or tuning is not None or (
                 before['sub_ported'] is None and before['port_tuning_hz'] is not None):

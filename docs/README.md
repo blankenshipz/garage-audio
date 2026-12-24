@@ -32,7 +32,7 @@ How to read the classes:
 | [guides/open-source-adoption.md](guides/open-source-adoption.md) | Adopting or integrating the project: who it suits, a five-minute sandbox without hardware, connecting an MCP client, the safety guarantees, and how to take part |
 | [guides/contributing-advisors.md](guides/contributing-advisors.md) | Contributing an advisor: a complete small example with its test, the input and speaker-safety rules, parity between Python and the dashboard, the ops MCP tool, and the checks before a pull request |
 | [guides/agent-integration.md](guides/agent-integration.md) | Connecting an AI agent: client entries for both MCP servers, raw JSON-RPC, how tools, operations and fixed limits fit together, and four walkthroughs from prompt to report |
-| [guides/use-cases.md](guides/use-cases.md) | Cookbook: fifteen tasks with commands to copy, what the agent does and what stays with you |
+| [guides/use-cases.md](guides/use-cases.md) | Cookbook: seventeen tasks with commands to copy, what the agent does and what stays with you |
 | [guides/hardware-setups.md](guides/hardware-setups.md) | Four example systems, from a stereo pair to a garage and a patio in step, with parts, signal flow and checks. Example numbers, not measured results |
 | [guides/hardware-wiring-and-safety.md](guides/hardware-wiring-and-safety.md) | Wiring a 2.0, 2.1 or bi-amp system: topologies, cables, grounding, tweeter protection, and a checklist before an amplifier is switched on |
 | [guides/building-your-own-system.md](guides/building-your-own-system.md) | Planning hardware, sources and the path from wiring to DSP |
@@ -63,6 +63,7 @@ How to read the classes:
 | [profile-diff-advisor.md](profile-diff-advisor.md) | Profile diff advisor: what is different between two audio profiles, whether the new one protects the speakers less, and in which order a person should make the change. `garage-audio profile-diff` or Python |
 | [bom-advisor.md](bom-advisor.md) | BOM advisor: whether the DAC, amplifiers, speakers and cables of a parts list fit together, and whether the list fits the budget with nothing essential left out. Python only |
 | [maintenance-advisor.md](maintenance-advisor.md) | Maintenance advisor: whether the sound drifted away from a baseline checkup, with likely causes and an inspection checklist, which maintenance task is due, and an audit of a result. Read-only, Python only |
+| [cabling-advisor.md](cabling-advisor.md) | Cabling advisor: whether speaker wire is thick enough and its jacket allowed where it runs, what a long signal cable loses in treble, its hum risk near AC wiring, and an audit of a result. Read-only, Python only |
 | [acoustic-history.md](acoustic-history.md) | Acoustic history: keeping measurements, comparing two of them, and reporting drift from a reference |
 | [room-decay.md](room-decay.md) | Room decay (RT60, EDT), clarity and echoes: targets per room type, treatment advice with estimated effect, and before/after comparison |
 | [treatment-planner.md](treatment-planner.md) | Treatment planner: how much acoustic panels absorb, the size of a bass trap, the RT60 before and after, and an audit of a plan for exits, vents, heat and fire |
@@ -74,10 +75,10 @@ How to read the classes:
 | [amp-matching.md](amp-matching.md) | Amplifier matching: whether an amplifier channel suits the impedance and power of its speakers, the level it reaches, and what the cable loses |
 | [dsp-linter.md](dsp-linter.md) | DSP linter: checks a CamillaDSP configuration for boosts, unstable filters and a missing limiter or high-pass, shows the response of every output, and compares two configurations |
 | [limiter-advisor.md](limiter-advisor.md) | Limiter advisor: the limiter ceiling and the high-pass filters that protect a speaker driver from heat and excursion, a simulation of one level, and a safety audit of a plan |
-| [enclosure-advisor.md](enclosure-advisor.md) | Enclosure advisor: a sealed or ported cabinet from the data sheet of its driver, with port tuning, air velocity, cone excursion and the subsonic filter, a comparison, and a safety audit of a plan |
-| [power-grounding-advisor.md](power-grounding-advisor.md) | Power and grounding advisor: whether the gear fits on one mains circuit, the order to switch it on and off, and safe cures for hum. Never lift the safety earth |
+| [enclosure-advisor.md](enclosure-advisor.md) | Enclosure advisor: a sealed or ported cabinet from the data sheet of its driver, with port tuning, air velocity, cone excursion and the subsonic filter, a comparison, and a safety audit of a plan. `garage-audio enclosure`, the ops MCP server, or Python |
+| [power-grounding-advisor.md](power-grounding-advisor.md) | Power and grounding advisor: whether the gear fits on one mains circuit, the order to switch it on and off, and safe cures for hum. Never lift the safety earth. `garage-audio power`, the ops MCP server, or Python |
 | [environment-advisor.md](environment-advisor.md) | Environment advisor: what heat, cold, humidity and dust do to the sound and the equipment, when condensation means "leave it off", and winter against summer. From Python or the ops MCP server |
-| [noise-floor-advisor.md](noise-floor-advisor.md) | Noise floor advisor: how loud the shop is, what of the music it masks, and the daily noise dose by the NIOSH limit, with and without hearing protection. From Python or the ops MCP server |
+| [noise-floor-advisor.md](noise-floor-advisor.md) | Noise floor advisor: how loud the shop is, what of the music it masks, and the daily noise dose by the NIOSH limit, with and without hearing protection. `garage-audio noise-floor`, the ops MCP server, or Python |
 | [measurement-qa.md](measurement-qa.md) | Measurement QA: whether a microphone calibration file is usable, a sweep is clean and played at or below -12 dBFS, and repeated sweeps agree well enough for PEQ |
 | [listening-test-advisor.md](listening-test-advisor.md) | Listening test advisor: match levels by cuts only, plan a blind test (ABX, preference or ABC/HR), and see whether the answers beat chance. From Python or the ops MCP server |
 | [guides/mcp.md](guides/mcp.md) | The canonical MCP server and its endpoints, client entries, tokens, every tool, and the two special-case servers |
@@ -113,7 +114,7 @@ One page per speaker layout, all with the same sections, from the parts to the w
 | [audio-recovery.md](audio-recovery.md) | Reference | The lifecycle owner, what recovers, heartbeat tolerance, startup sound risk. The first half is reference; from "Frozen deployment and rollback" onward it is a record of the reference host |
 | [audio-boot.md](audio-boot.md) | Reference | The root-owned boot configuration schema and the frozen boot transaction |
 | [container-audio.md](container-audio.md) | Reference | Container topology, sockets and volumes. Its opening status lines predate the hardware implementation |
-| [dashboard.md](dashboard.md) | Reference | [Using the dashboard](dashboard.md#using-the-dashboard): Now playing, listening presets, A/B compare, measurement report viewer, and the read-only planner panels such as `#placement` and `#treatment`. Then deployment, access, trusted-LAN mode, rollback |
+| [dashboard.md](dashboard.md) | Reference | [Using the dashboard](dashboard.md#using-the-dashboard): Now playing, listening presets, A/B compare, measurement report viewer, and the read-only planner panels such as `#placement`, `#treatment` and `#imaging`. Then deployment, access, trusted-LAN mode, rollback |
 | [docker-install.md](docker-install.md) | Reference | Packaging and installation gates. Mostly gates and decisions for the reference host, not a step list |
 | [docker-rollback.md](docker-rollback.md) | Reference | Rollback contract. Headed "procedure not yet release-verified" |
 | [dac-isolation.md](dac-isolation.md) | Reference | Device policy boundary for the legacy, unsupported native generation A. Headed "staged, not installed" |

@@ -2,9 +2,19 @@
 
 A garage is rarely quiet: a fan runs, the bay door is open, or someone starts a saw. The noise floor advisor answers three
 questions about that: how loud is the background, what of the music does it mask, and is it safe to keep listening. The code
-is in `garage_audio/noise_floor_advisor.py` (standard library only). Use it from Python, or through the read-only
-[ops MCP tools](guides/mcp.md#blind-listening-tests-garage-climate-and-shop-noise) `noise_floor_assess`, `noise_exposure_plan`
-and `noise_plan_audit`. There is no command for it.
+is in `garage_audio/noise_floor_advisor.py` (standard library only). There are four ways to use it:
+
+- **Command:** `garage-audio noise-floor floor`, `garage-audio noise-floor exposure` and `garage-audio noise-floor audit`. Each
+  reads one JSON object from a file, or from standard input with `-`, and prints a summary, or with `--json` the whole
+  result. The exit status is 0 for the status `pass` or `warn`; 1 for the status `fail`, or if a file cannot be read or is
+  not JSON; and 2 for a usage error or a refused value. `audit` takes the whole JSON result of one of the other two. It
+  passes a genuine result with a warning, and so with 0, even if that has the status `fail` ([audit](#audit)).
+- **Agent harness operations:** `noise_floor.evaluate`, `noise_floor.session_exposure` and `noise_floor.audit_plan`. MCP
+  clients call them through `garage_operation`, with the name as `operation` and the arguments as `args`. They need an
+  operator session. The [API contract](../API_CONTRACT.md#noise-floor-operations) lists the arguments and results.
+- **Ops MCP tools:** `noise_floor_assess`, `noise_exposure_plan` and `noise_plan_audit`
+  ([MCP guide](guides/mcp.md#blind-listening-tests-garage-climate-and-shop-noise)).
+- **Python:** see [below](#functions).
 
 It is read-only: it plays nothing, records nothing, opens no file or device and applies nothing. Every result is marked
 `"applied": false` and `"live_sound_changed": false`. It calculates from the values you give it and measures nothing.

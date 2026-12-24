@@ -128,7 +128,7 @@ A value exactly on a limit passes.
 | `topology_change` | The topology changes | None |
 | `tweeter_hpf_regression` | Lowered by up to 1/3 octave | Missing, off, below 800 Hz, or lowered by more than 1/3 octave |
 | `tweeter_hpf_slope` | Lowered, no longer stated, or below 12 dB/oct as before | Off, or lowered to less than 12 dB/oct |
-| `subsonic_hpf_regression` | Port tuning unknown or lowered, or it is unclear whether the sub is ported | Ported sub without the filter, or with one below 0.65 times the tuning |
+| `subsonic_hpf_regression` | Port tuning unknown or lowered, it is unclear whether the sub is ported, or the sub is gone with a change from `2.1` to `2.0` | Ported sub without the filter, or with one below 0.65 times the tuning |
 | `positive_peq_boost` | None | Any band above 0 dB |
 | `limiter_headroom_regression` | Raised at all, or not stated although `max_safe_ceiling_dbfs` is given | Above 0 dBFS or `max_safe_ceiling_dbfs`, or no longer stated |
 | `play_cap_violation` | No longer stated | 0 or less, or above 240 minutes |
@@ -138,6 +138,10 @@ A value exactly on a limit passes.
 The tweeter checks apply to a biamp, and wherever a tweeter high-pass was in use. The sub counts as ported if either profile
 says so or gives a port tuning, unless the new profile states `"sub_ported": false`; then there is a warning to look at the box.
 If the new profile leaves out the port tuning, the old one is used.
+
+The topology `2.0` alone does not mean that there is no sub to protect. If the old profile states a ported sub, a port tuning or
+a subsonic high-pass and the new one leaves all of it out, only a change from `2.1` to `2.0` counts as taking the sub away, and
+that is a warning. With any other old topology the protection counts as lost.
 
 ## Verdicts
 
