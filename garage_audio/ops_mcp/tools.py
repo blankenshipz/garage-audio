@@ -30,13 +30,13 @@ from typing import Callable
 
 from .. import (acoustic_history, amp_matching, audit_report, crossover_advisor, enclosure_advisor, fleet_profiles,
                gain_staging, limiter_advisor, loudness_planner, measurement_qa, multisub_optimizer, placement_advisor,
-               room_acoustics, room_decay, source_routing, target_curves, treatment_planner, zone_sync)
+               power_grounding_advisor, room_acoustics, room_decay, source_routing, target_curves, treatment_planner, zone_sync)
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
 from . import (acoustics_ops, amp_matching_ops, approval, automation_ops, bundles, diagnostics, discovery, dsp,
                enclosure_ops, guided_tuning, health, history_ops, limiter_ops, loudness_ops, measure, measure_cal, measure_session,
-               measurement_qa_ops, music, placement_ops, recovery, room, room_model, room_multisub_ops, scenes,
+               measurement_qa_ops, music, placement_ops, power_ops, recovery, room, room_model, room_multisub_ops, scenes,
                sync_gain_ops, treatment_ops, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
@@ -555,6 +555,43 @@ TREATMENT_PLAN = {
           'helmholtz) and depth_mm; for membrane panel_mass_kg_m2; for helmholtz perforation_pct, hole_diameter_mm and '
           'panel_thickness_mm. A missing size is worked out for target_hz.')},
     'target_mode_hz': _amp_number(treatment_planner.TRAP_HZ, 'Hz', ' Room mode that the treatment should absorb.')}
+# Power and hum. The engine checks what is inside a load or a proposed fix, and every range.
+POWER_BUDGET = {
+    'loads': {'type': 'array', 'items': {'type': 'object'}, 'description': (
+        f'1 to {power_grounding_advisor.MAX_LOADS} kinds of load, each for one unit. Required in each: preset '
+        f"({', '.join(power_grounding_advisor.LOAD_PRESETS)}), or else name, category "
+        f"({', '.join(power_grounding_advisor.CATEGORIES)}) and continuous_watts. Optional, also on top of a preset: name, "
+        f'quantity (1 to {power_grounding_advisor.MAX_QUANTITY}, default 1), continuous_watts, peak_watts, inrush_multiplier '
+        '(starting over running current), power_factor, and true or false for continuous_duty (runs three hours or more) and '
+        'gfci_sensitive. Use the nameplate values if they are known.')},
+    'circuit': {'type': 'string', 'enum': list(power_grounding_advisor.CIRCUIT_PRESETS),
+                'description': f'Default {power_grounding_advisor.DEFAULT_CIRCUIT}. Not together with voltage_v and '
+                               'breaker_amps.'},
+    'voltage_v': _amp_number(power_grounding_advisor.VOLTAGE_V, 'V', ' Only with breaker_amps, instead of circuit.'),
+    'breaker_amps': _amp_number(power_grounding_advisor.BREAKER_AMPS, 'A', ' Only with voltage_v, instead of circuit.'),
+    'length_m': _amp_number(power_grounding_advisor.LENGTH_M, 'm', ' One way, from the panel to the outlets. Default '
+                                                                  f'{power_grounding_advisor.DEFAULT_LENGTH_M:g}.'),
+    'wire_awg': {'type': 'integer', 'enum': list(power_grounding_advisor.COPPER_OHM_PER_M),
+                 'description': 'Copper wire in the wall. Default 14 up to 15 A, otherwise 12.'},
+    'gfci': {'type': 'boolean', 'description': 'Whether a GFCI or RCD protects the circuit. Default true.'}}
+GROUND_LOOP = {
+    'interconnect': {'type': 'string', 'enum': list(power_grounding_advisor.INTERCONNECTS),
+                     'description': 'Signal connection between the audio devices.'},
+    'symptom': {'type': 'string', 'enum': list(power_grounding_advisor.SYMPTOMS),
+                'description': 'What is heard. Required unless observed_hz is once or twice mains_hz.'},
+    'observed_hz': _amp_number(power_grounding_advisor.OBSERVED_HZ, 'Hz', ' Measured frequency of the hum.'),
+    'mains_hz': {'type': 'integer', 'enum': list(power_grounding_advisor.MAINS_HZ), 'description': 'Default 60.'},
+    'ac_circuits': {'type': 'integer', 'description': (
+        'Circuits, outlets or subpanels that feed the audio gear, {} to {}. Default 1.').format(
+            *power_grounding_advisor.AC_CIRCUITS)},
+    'usb_connection': {'type': 'string', 'enum': list(power_grounding_advisor.USB_CONNECTIONS),
+                       'description': 'Between the computer and the DAC. Default none.'},
+    'cable_tv_or_antenna_connected': {'type': 'boolean', 'description': 'Default false.'},
+    'parallel_power_cable_run_m': _amp_number(power_grounding_advisor.PARALLEL_RUN_M, 'm', ' How far signal and power cables '
+                                                                                          'lie side by side. Default 0.'),
+    'proposed_fixes': {'type': 'array', 'items': {'anyOf': [{'type': 'string'}, {'type': 'object'}]}, 'description': (
+        f'Up to {power_grounding_advisor.MAX_FIXES} actions to screen before anyone does them, in English: texts, or objects '
+        f'with action and optionally target and description, each up to {power_grounding_advisor.MAX_FIX_TEXT} characters.')}}
 
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
@@ -1453,6 +1490,24 @@ TOOLS = [
              'The plan in the result of treatment_plan, the inputs in it, or an object with the arguments of that tool. It needs '
              'room_dimensions_m, and panels or bass_traps.')}}, ['plan']),
          treatment_ops.audit),
+    Tool('power_circuit_budget', READ, 'What shares one AC branch circuit in a garage: continuous and peak load against the '
+         'breaker and the 80 % rule of the NEC, starting current of motors and amplifiers, voltage drop, GFCI nuisance trips, '
+         'and the order for switching everything on and off without a thump in the speakers. An overloaded circuit is a normal '
+         'result with safe false and the verdict fail. An estimate, not an inspection.' + PLAN_NOTE,
+         obj(POWER_BUDGET, ['loads']), power_ops.budget),
+    Tool('ground_loop_diagnose', READ, 'Likely causes of hum, buzz, digital whine or a switch-on thump, ranked, with safe '
+         'remedies in order of priority. Also screens proposed fixes: one that lifts the safety earth (cheater plug, cut ground '
+         'pin) or bypasses a GFCI gives safe false, the verdict fail and a critical violation; never carry it out. not_flagged '
+         'does not prove that a fix is safe.' + PLAN_NOTE,
+         obj(GROUND_LOOP, ['interconnect']), power_ops.diagnose),
+    Tool('power_plan_audit', READ, 'Check a result of power_circuit_budget or ground_loop_diagnose. Everything is worked out '
+         'again from its inputs: a changed or missing result, a wrong verdict, a plan marked as applied, and any text that '
+         'suggests lifting the safety earth or bypassing a GFCI all fail. An unsafe plan is a normal result with safe false and '
+         'the violations in audit.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': (
+             'Whole result of one of the two tools, or the budget or diagnosis in it, with its inputs and all results. '
+             'Optional: claimed_status (pass, warn or fail).')}}, ['plan']),
+         power_ops.audit),
     # 14 Measurement history ----------------------------------------------------------
     Tool('acoustic_history_list', READ, 'Recorded measurement snapshots, newest first, with their metrics but without the '
          'frequency response. total counts the whole history, matching those that fit the filters.' + HISTORY_NOTE,

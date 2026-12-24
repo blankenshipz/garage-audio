@@ -17,8 +17,8 @@ import time
 import uuid
 from pathlib import Path
 
-from . import acoustic_history, agent_guard, agent_runtime, amp_matching, audit_report, crossover_advisor
-from . import dsp_linter, fleet_profiles
+from . import acoustic_history, agent_guard, agent_runtime, amp_matching, audit_report, coverage_advisor
+from . import crossover_advisor, dsp_linter, fleet_profiles
 from . import gain_staging, listening_scenes, loudness_planner, measurement_qa, multisub_optimizer, playback_schedules
 from . import private_records, profile_bundles, room_acoustics, room_decay, source_routing, target_curves
 from . import treatment_planner, zone_sync
@@ -145,6 +145,10 @@ SCHEMAS = {
                                       'ported_sub_channels', 'port_tuning_hz', 'max_gain_db'])
        for name, configs in (('check', ['config']), ('diff', ['before_config', 'after_config']))},
     'dsp_lint.chain_response': (['config'], ['sample_rate_hz', 'frequencies_hz']),
+    'coverage.evaluate': (list(coverage_advisor.EVALUATE_FIELDS), []),
+    'coverage.coverage_map': (['room', 'speakers'], [name for name in coverage_advisor.MAP_FIELDS
+                                                     if name not in ('room', 'speakers')]),
+    'coverage.audit_plan': (['plan'], []),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
@@ -555,6 +559,15 @@ _GROUP_TYPES = {
         'tweeter_hpf_floor_hz': _bounded('number', dsp_linter.TWEETER_FLOOR_HZ),
         'port_tuning_hz': _bounded('number', dsp_linter.PORT_TUNING_HZ),
         'max_gain_db': _bounded('number', dsp_linter.MAX_GAIN_DB),
+    },
+    'coverage': {
+        # Plain objects here too: coverage_advisor checks every field in them.
+        'room': {'type': 'object'},
+        'speakers': _list({'type': 'object'}, (1, coverage_advisor.MAX_SPEAKERS)),
+        'zones': _list({'type': 'object'}, (1, coverage_advisor.MAX_ZONES)),
+        **dict.fromkeys(('grid_x', 'grid_y'), _bounded('integer', coverage_advisor.GRID_CELLS)),
+        'listener_height_m': _bounded('number', coverage_advisor.EAR_HEIGHT_M),
+        'plan': {'type': 'object'},  # coverage_advisor.audit_coverage_plan reports what is wrong with it
     },
 }
 
@@ -1500,6 +1513,22 @@ class Store:
             raise _refusal(error) from None
         return _verified(report, report.get('live_sound_changed') is False)
 
+    @staticmethod
+    def _coverage(operation, args):
+        """Where aimed speakers can be heard. Nothing is stored, played or applied.
+        An unsafe or unsuitable layout is a result with the verdict fail, not a refusal."""
+        try:
+            if operation == 'coverage.audit_plan':
+                report = coverage_advisor.audit_coverage_plan(args['plan'])
+            else:
+                report = {'coverage.evaluate': coverage_advisor.evaluate_coverage,
+                          'coverage.coverage_map': coverage_advisor.build_coverage_map}[operation](args)
+        except coverage_advisor.CoverageAdvisorError as error:
+            raise _refusal(error) from None
+        delays = [item['delay_fill_ms'] for item in report.get('adjustments', ()) if item['delay_fill_ms'] is not None]
+        return _verified(report, report.get('live_sound_changed') is False, [report.get('max_recommended_gain_db', 0)],
+                         delays, coverage_advisor.DELAY_MS[1])
+
     def _schedule(self, operation, args, application):
         """Quiet hours and the stored sleep timer. A change is saved at once; no sound and no volume is changed."""
         # The same file as the schedule tools of the dashboard, which do not take the application lock: share the
@@ -1661,6 +1690,8 @@ class Store:
             return self._treatment(operation, args)
         if operation.startswith('dsp_lint.'):
             return self._dsp_lint(operation, args)
+        if operation.startswith('coverage.'):
+            return self._coverage(operation, args)
         if operation.startswith(('schedule.', 'sleep_timer.')):
             return self._schedule(operation, args, application)
         if operation.startswith('bundle.'):

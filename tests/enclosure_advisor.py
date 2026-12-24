@@ -909,7 +909,7 @@ class Tools(ToolCase):
 
     def test_registration_and_schemas(self):
         listed, order = {item['name']: item for item in tools.registry()}, list(tools.TOOL_NAMES)
-        self.assertEqual((len(tools.TOOLS), len(set(order))), (151, 151))
+        self.assertEqual((len(tools.TOOLS), len(set(order))), (154, 154))
         first = order.index('amp_match_audit') + 1
         self.assertEqual(tuple(order[first:first + 3]), NAMES)
         for name, fields in FIELDS.items():
@@ -950,20 +950,6 @@ class Tools(ToolCase):
 
 
 class Repository(ToolCase):
-    # What the page does not show yet as it is now: {example: {place: value}}.
-    UPDATED = {
-        'enclosure_design': {('design', 'excursion', 'peak_without_hpf_mm'): 24.3738},
-        'enclosure_audit': {
-            ('audit', 'violations'): [
-                'At 200 W the cone moves 32.2 mm at 7 Hz, below its tuning, above the 14 mm of xmax.',
-                'The ported cabinet has no subsonic high-pass filter, and below the tuning nothing holds the cone.',
-                'At 200 W the air in the port reaches 66.5 m/s, above 25 m/s: it chuffs loudly and compresses the bass.'],
-            ('audit', 'warnings'): [],
-            ('audit', 'recommendations'): [
-                'Limit the input power to 37.6 W, or use a driver with more excursion.',
-                'Set a subsonic high-pass filter of 24 dB per octave at 19.2 Hz.',
-                'Use at least 173 cm2 of port area, which needs a longer port, or at most 13.0 W.']}}
-
     def test_the_examples_in_the_documentation(self):
         """Every JSON example that is followed by a result gives that result, as far as it is shown."""
         page = (ROOT / 'docs/enclosure-advisor.md').read_text(encoding='utf-8')
@@ -971,10 +957,7 @@ class Repository(ToolCase):
         self.assertEqual({name for name, *_ in examples}, set(NAMES))
         for name, args, shown in examples:
             with self.subTest(name=name):
-                shown = json.loads(shown)
-                for place, value in self.UPDATED.get(name, {}).items():
-                    shown = replaced(shown, place, value)
-                self.contains(self.call(name, **json.loads(args)), shown)
+                self.contains(self.call(name, **json.loads(args)), json.loads(shown))
 
     def contains(self, result, shown):
         if isinstance(shown, dict):
