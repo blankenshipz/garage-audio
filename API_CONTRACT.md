@@ -426,6 +426,110 @@ Errors: `invalid_arguments` (schema), `invalid_request` (a bundle that is refuse
 host-specific value), `storage_limit` (no room for the records), `state_busy` (another program holds the state
 directory), `storage_invalid` (a stored file is damaged or not private, or the backup or a write failed).
 
+### Multi-subwoofer operations
+
+Three agent harness operations align 2 to 4 subwoofers for 1 to 6 seats, calculate the result of an alignment and check
+a plan. They compute only: nothing is stored, applied or played, and they always return `applied: false`. They need an
+operator session; MCP uses `garage_operation`. [Multi-subwoofer optimizer](docs/multisub-optimizer.md) has the method
+and the limits. Lengths are in metres.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `multisub.optimize` | one of: `responses`; `preset`; `dimensions_m`, `subs_m` and `seats_m` | `dimensions_m` (with `preset`), `rt60_s` (without `responses`), `max_peq` (0 to 6, default 0), `ported_tuning_hz`, `sample_rate_hz` (default 48000) | `{applied,sample_rate_hz,source,subwoofers,shared_peq,subsonic_filters,before,after,improvement,camilladsp,notes,safety_rule,safety}` |
+| `multisub.simulate` | as for `multisub.optimize` | `dimensions_m` and `rt60_s` as above, `alignment`, `shared_peq`, `sample_rate_hz` | `{applied,aligned,seat_std_db,flatness_std_db,spread_db,seat_spread_db,headroom_delta_db,summation_loss_db,sub_names,freqs_hz,mean_db,seats,notes}` |
+| `multisub.audit` | `plan` | `ported_tuning_hz` | `{applied,status,safe,violations,warnings,checked_subwoofers,checked_peq_bands}` |
+
+- `responses` is an object with `freqs_hz` (3 to 4096 increasing frequencies), `responses` (a list for each sub, with a
+  curve for each seat) and optionally `sub_names`, `seat_names`, `source` and `room`. A curve has `mag_db` and
+  `phase_deg`, or `re` and `im`. Without phase it is refused. Only points from 20 to 120 Hz count.
+- `preset` is `garage_dual_corners`, `living_room_opposing` or `theater_quad_midpoints`, and has its own positions.
+  `dimensions_m` is `[length,width,height]`: 1.5 to 20, 1.5 to 20 and 1.5 to 8. Every position in `subs_m` and `seats_m`
+  is `[x,y,z]` inside the room. `rt60_s` is 0.05 to 10 s (default 0.5). A calculated room is an estimate; measure before
+  relying on it.
+- `ported_tuning_hz` is 10 to 80: one value for all subs, a list with a value or null for each, or an object by sub
+  name.
+- `alignment` is a list with an object for each sub (`delay_ms`, `polarity`, `trim_db`, `subsonic_hpf`, `peq`; what is
+  missing is neutral) or a whole plan, which already has its `shared_peq`. `shared_peq` is at most 6 of
+  `{type,freq_hz,gain_db,q}`, where `type` is `Peaking`. `aligned` is false if neither was given.
+- `multisub.audit` takes any object. An unsafe plan is a result, not an error: `status` is `fail` instead of `pass`,
+  `safe` is false and `violations` says why. What the plan says about its own safety is ignored.
+- Safety: a delay is 0 to 25 ms, a trim and an EQ gain are -12 to 0 dB and polarity is `normal` or `inverted`. A ported
+  sub always gets its subsonic high-pass, also in `before`. A null is never boosted. `multisub.optimize` checks its plan
+  before it returns it, and `multisub.simulate` refuses an alignment outside these limits.
+
+Errors: `invalid_arguments` (schema, which includes the numbers and list sizes above, but not what is inside
+`responses`, `alignment`, `shared_peq` or `plan`), `invalid_request` (unusable responses, a position outside the room,
+or arguments that do not go together), `safety_violation` (an unsafe alignment or `shared_peq`, or a plan that broke a
+safety limit; no result is returned).
+
+### Loudness operations
+
+Three agent harness operations calculate loudness compensation for quiet listening and the headroom that a system has.
+They compute only: nothing is stored, applied or played, and they always return `applied: false`. They need an operator
+session; MCP uses `garage_operation`. [Loudness planner](docs/loudness-planner.md) has the method and the limits. Levels
+are in dB SPL at the seat.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `loudness.contour` | `listening_spl_db` (45 to 85) | `reference_spl_db` (70 to 85, default 80), `strength` (0 to 1, default 0.75), `max_cut_db` (-24 to 0, default -12), `sample_rate_hz` (44100 to 192000, default 48000) | `{applied,listening_spl_db,reference_spl_db,strength,max_cut_db,sample_rate_hz,frequencies_hz,curve_db,max_gain_db,min_gain_db,level_change_1khz_db,filters,predicted_db,fit_rms_db,camilladsp_preview,notes}` |
+| `loudness.budget` | | the budget arguments below | `{applied,inputs,distance_loss_db,speaker_summing_db,spl_1w_at_seat_db,continuous_power_limit_watts,max_continuous_spl_db,max_peak_spl_db,reachable_peak_spl_db,target_peak_spl_db,required_avg_watts,required_peak_watts,headroom_margin_db,thermal_margin_db,clipping_risk,thermal_overload_risk,required_attenuation_db,limiter_threshold_dbfs,safe_volume_trim_dbfs,guidance}` |
+| `loudness.plan` | | `preset`, every argument of the other two | `{applied,preset,description,loudness,budget,headroom_with_loudness_db,notes,safety_rule,safety}` |
+
+- The budget arguments are `sensitivity_db_1w1m` (70 to 115, default 88), `amp_power_watts` (above 0 to 100000, default
+  100), `distance_m` (above 0 to 1000, default 3), `speaker_count` (1 or 2, default 2), `boundary_gain_db` (0, 3 or 6,
+  default 0), `crest_factor_db` (6 to 20, default 12), `target_avg_spl_db` (40 to 120, default 78),
+  `thermal_power_limit_watts` (above 0 to 100000, or null) and `pre_attenuation_db` (-60 to 0, default 0). Powers are
+  per speaker.
+- `preset` is `late_night`, `garage_background`, `focused_listening` or `workshop_moderate`. An argument wins over the
+  preset. Without either, `loudness.plan` uses a `listening_spl_db` of 65, and `target_avg_spl_db` is the listening
+  level.
+- The curve keeps the tonal balance of the reference level (ISO 226) by lowering the midrange, not by raising the bass.
+  At or above the reference level it is flat.
+- A target that the system cannot reach is a result, not an error: `clipping_risk` or `thermal_overload_risk` is true,
+  `guidance` says what to change, and in `loudness.plan` `safety.safe` is false. Look at `safety.safe` before using a
+  plan.
+- Safety: no gain, limiter threshold or volume trim is above 0 dB. This is checked once more before a result is
+  returned. The levels are calculated, not measured.
+
+Errors: `invalid_arguments` (schema, which includes every limit above), `invalid_request` (arguments that cannot be used
+together), `safety_violation` (a result that broke a safety limit; none is returned).
+
+### Zone sync operations
+
+Three agent harness operations calculate the delays with which 2 to 16 zones are heard at the same time, from settings
+or from measurements, and check a plan. They compute only: nothing is stored, applied or played, and they always return
+`applied: false`. They need an operator session; MCP uses `garage_operation`. [Zone sync](docs/zone-sync.md) has the
+method and the limits.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `sync.plan` | `zones` (2 to 16) | `mode` (default `music`), `adjacent_pairs` (at most 64), `sample_rate_hz` (8000 to 384000, default 48000) | `{applied,mode,sample_rate_hz,zone_count,anchor_zone_id,min_compensation_delay_ms,max_compensation_delay_ms,max_residual_error_ms,max_gain_db,anchor_latency_ms,group_latency_limit_ms,excessive_group_latency,zones,bleed_assessments,warnings,notes,safety_rule,safety}` |
+| `sync.calibrate` | `reference_zone`, `measurements` (1 to 15 zones) | `unit` (`ms` or `samples`, default `ms`), `sample_rate_hz` | `{applied,reference_zone,unit,sample_rate_hz,zone_count,anchor_zone_id,min_compensation_delay_ms,max_compensation_delay_ms,max_residual_error_ms,max_gain_db,zones,warnings,notes,safety_rule,safety}` |
+| `sync.audit` | `plan` | | `{status,passed,errors,warnings,checks,applied}` |
+
+- A zone has a `zone_id` (1 to 64 characters) and optionally `name`, `description`, `preset`, `sample_rate_hz`,
+  `network_jitter_ms`, `snapcast_buffer_ms`, `camilladsp_chunk_ms` or `chunksize`, `fir_taps`, `dac_latency_ms`,
+  `acoustic_distance_m` and `adjacent_to`, a list of `{zone_id,doorway_distance_m}`. Null counts as not given, and
+  without a preset a missing latency is 0. An unknown field is refused.
+- A zone's `preset` is `snapcast_local`, `airplay2`, `spotify_connect`, `usb_dac_direct` or `bluetooth_sbc`. A given
+  field wins over it. Presets are starting points, not measurements.
+- `mode` is `music`, `video_lipsync` or `open_doorway`. A group latency above 500, 150 or 500 ms gives a warning.
+  `adjacent_pairs` is a list of `{zone_a,zone_b,doorway_distance_m}`; `bleed_assessments` judges each doorway.
+- `measurements` is an object with a list of offsets for each zone, or a list of objects with `zone_id` and exactly one
+  of `offsets_ms`, `offsets_samples` and `offsets` (in `unit`). An offset says how much later than `reference_zone` a
+  zone is heard; negative is earlier. A zone has 1 to 10000 offsets, each from -60000 to 60000 ms. The reference zone is
+  not in it.
+- `confidence` of a calibrated zone is `high`, `medium` or `low`, and `reference` for the reference zone. The delays
+  come on top of those that were active during the measurement.
+- `sync.audit` takes any object. A plan that fails is a result, not an error: `status` is `fail` instead of `pass`,
+  `errors` says why and `checks` has the result of each group of limits.
+- Safety: a zone is only ever delayed, by 0 to 1000 ms, the slowest zone by 0, and `max_gain_db` is 0. A plan that needs
+  a longer delay is refused, never clamped. Use the CamillaDSP delay or the Snapcast latency of a zone, never both.
+
+Errors: `invalid_arguments` (schema, which includes the list sizes and `sample_rate_hz`, but not what is inside a zone,
+a pair, a measurement or `plan`), `invalid_request` (an unusable zone, pair or measurement, or a delay above 1000 ms),
+`safety_violation` (a plan that broke a safety limit; none is returned).
+
 ## Executable file/null measurement jobs (next journey)
 
 Implemented additive manifest revision2: disposable pinned CamillaDSP4.1.3 FILE route,

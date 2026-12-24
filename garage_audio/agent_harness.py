@@ -18,8 +18,8 @@ import uuid
 from pathlib import Path
 
 from . import acoustic_history, agent_guard, agent_runtime, audit_report, crossover_advisor, fleet_profiles
-from . import listening_scenes, playback_schedules, private_records, profile_bundles, room_acoustics, room_decay
-from . import source_routing, target_curves
+from . import listening_scenes, loudness_planner, multisub_optimizer, playback_schedules, private_records
+from . import profile_bundles, room_acoustics, room_decay, source_routing, target_curves, zone_sync
 from .agent_runtime import MAX_TIMEOUT, MAX_TURNS, PROVIDERS, AgentFailure, Cancelled
 from .capability_registry import CapabilityError
 from .ops_mcp.bundles import SAFETY_CODES
@@ -106,6 +106,18 @@ SCHEMAS = {
     'bundle.inspect': (['bundle'], []),
     'bundle.diff': (['bundle'], []),
     'bundle.import': (['bundle'], ['mode']),
+    'multisub.optimize': ([], ['responses', 'preset', 'dimensions_m', 'subs_m', 'seats_m', 'rt60_s', 'max_peq',
+                               'ported_tuning_hz', 'sample_rate_hz']),
+    'multisub.simulate': ([], ['responses', 'preset', 'dimensions_m', 'subs_m', 'seats_m', 'rt60_s', 'alignment',
+                               'shared_peq', 'sample_rate_hz']),
+    'multisub.audit': (['plan'], ['ported_tuning_hz']),
+    'loudness.contour': (['listening_spl_db'], [name for name in loudness_planner.CONTOUR_FIELDS
+                                                if name != 'listening_spl_db']),
+    'loudness.budget': ([], list(loudness_planner.BUDGET_FIELDS)),
+    'loudness.plan': ([], ['preset', *loudness_planner.CONTOUR_FIELDS, *loudness_planner.BUDGET_FIELDS]),
+    'sync.plan': (['zones'], ['mode', 'adjacent_pairs', 'sample_rate_hz']),
+    'sync.calibrate': (['reference_zone', 'measurements'], ['unit', 'sample_rate_hz']),
+    'sync.audit': (['plan'], []),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
@@ -274,6 +286,22 @@ _SCHEDULE_ID = {'type': 'string', 'pattern': f'^{playback_schedules.RULE_ID}$'}
 _CLOCK_TIME = {'type': 'string', 'pattern': f'^{playback_schedules.HHMM}$'}
 _NOW = _string(64)  # playback_schedules.local_time checks the format
 
+
+def _list(items, limits):
+    return {'type': 'array', 'minItems': limits[0], 'maxItems': limits[1], 'items': items}
+
+
+def _up_to(high):
+    return {'type': 'number', 'exclusiveMinimum': 0, 'maximum': high}
+
+
+_SUBS, _SEATS = multisub_optimizer.SUB_COUNT, multisub_optimizer.SEAT_COUNT
+# A position or the size of a room; multisub_optimizer checks each axis.
+_METRES_3 = _list(_bounded('number', (0, max(high for _, high in multisub_optimizer.ROOM_M))), (3, 3))
+_PORT_TUNING = _bounded('number', multisub_optimizer.PORT_TUNING_HZ)
+_SYNC_NAME, _SYNC_RATE = _string(zone_sync.MAX_NAME), _bounded('number', zone_sync.SAMPLE_RATE_HZ)
+MAX_DOORWAYS = 64
+
 AUDIT_DIRECTORY, MAX_AUDIT_FILES = 'audit-reports', 128
 # Arguments of one group of operations. Here a name may mean something else than in _TYPES.
 _GROUP_TYPES = {
@@ -368,6 +396,53 @@ _GROUP_TYPES = {
         **dict.fromkeys(('name', 'bundle_name'), _string(profile_bundles.MAX_NAME)),
         'mode': {'type': 'string', 'enum': list(profile_bundles.MODES)},
     },
+    'multisub': {
+        # Items are plain objects: multisub_optimizer checks every field in them, and nested schemas are slow to check.
+        'responses': {'type': 'object'},
+        'preset': {'type': 'string', 'enum': list(multisub_optimizer.ROOM_PRESETS)},
+        'dimensions_m': _METRES_3, 'subs_m': _list(_METRES_3, _SUBS), 'seats_m': _list(_METRES_3, _SEATS),
+        'rt60_s': _bounded('number', multisub_optimizer.RT60_S),
+        'max_peq': _bounded('integer', (0, multisub_optimizer.MAX_PEQ)),
+        # One value for all subs, one for each, or an object by name.
+        'ported_tuning_hz': {'anyOf': [_PORT_TUNING, _list(_nullable(_PORT_TUNING), _SUBS), {'type': 'object'}]},
+        'sample_rate_hz': _bounded('integer', multisub_optimizer.SAMPLE_RATE_HZ),
+        # multisub_optimizer audits these: a delay, polarity or trim outside the limits is a safety violation.
+        'alignment': {'anyOf': [{'type': 'object'}, _list({'type': 'object'}, _SUBS)]},
+        'plan': {'type': 'object'},
+        'shared_peq': _list({'type': 'object'}, (0, multisub_optimizer.MAX_PEQ)),
+    },
+    'loudness': {
+        'preset': {'type': 'string', 'enum': list(loudness_planner.LISTENING_PRESETS)},
+        'listening_spl_db': _bounded('number', loudness_planner.LISTENING_SPL_DB),
+        'reference_spl_db': _bounded('number', loudness_planner.REFERENCE_SPL_DB),
+        'strength': _bounded('number', loudness_planner.STRENGTH),
+        'max_cut_db': _bounded('number', loudness_planner.MAX_CUT_DB),
+        'sample_rate_hz': _bounded('integer', loudness_planner.SAMPLE_RATE_HZ),
+        'sensitivity_db_1w1m': _bounded('number', loudness_planner.SENSITIVITY_DB),
+        'amp_power_watts': _up_to(loudness_planner.AMP_WATTS),
+        'distance_m': _up_to(loudness_planner.DISTANCE_M),
+        'speaker_count': {'type': 'integer', 'enum': list(loudness_planner.SPEAKER_COUNTS)},
+        'boundary_gain_db': {'type': 'number', 'enum': list(loudness_planner.BOUNDARY_GAINS_DB)},
+        'crest_factor_db': _bounded('number', loudness_planner.CREST_FACTOR_DB),
+        'target_avg_spl_db': _bounded('number', loudness_planner.TARGET_SPL_DB),
+        # Null as in the inputs of a budget, so that they can be sent again as they are.
+        'thermal_power_limit_watts': _nullable(_up_to(loudness_planner.AMP_WATTS)),
+        'pre_attenuation_db': _bounded('number', loudness_planner.PRE_ATTENUATION_DB),
+    },
+    'sync': {
+        # Items are plain objects here too: zone_sync checks them, except the type of a zone's name and description.
+        'zones': _list({'type': 'object'}, (zone_sync.MIN_ZONES, zone_sync.MAX_ZONES)),
+        'mode': {'type': 'string', 'enum': list(zone_sync.SYNC_MODES)},
+        'adjacent_pairs': _list({'type': 'object'}, (0, MAX_DOORWAYS)),
+        'sample_rate_hz': _SYNC_RATE,
+        'reference_zone': _SYNC_NAME,
+        # By zone name, or a list. zone_sync checks the offsets, and that a zone has exactly one kind of them.
+        'measurements': {'anyOf': [
+            {'type': 'object', 'minProperties': zone_sync.MIN_ZONES - 1, 'maxProperties': zone_sync.MAX_ZONES - 1},
+            _list({'type': 'object'}, (zone_sync.MIN_ZONES - 1, zone_sync.MAX_ZONES - 1))]},
+        'unit': {'type': 'string', 'enum': list(zone_sync.UNITS)},
+        'plan': {'type': 'object'},  # zone_sync.audit_zone_sync_plan reports what is wrong with it
+    },
 }
 
 
@@ -458,6 +533,7 @@ _REFUSALS = {'rule_not_found': 'not_found', 'unknown_target': 'not_found', 'rule
              'curve_limit': 'storage_limit', 'rules_unreadable': 'storage_invalid',
              'store_unreadable': 'storage_invalid', 'state_busy': 'state_busy',
              'builtin_protected': 'builtin_protected', 'safety_violation': 'safety_violation',
+             'unsafe_plan': 'safety_violation',
              **dict.fromkeys(('schedule_not_found', 'scene_not_found'), 'not_found'),
              **dict.fromkeys(('schedule_limit', 'store_full'), 'storage_limit'),
              **dict.fromkeys(('schedules_unreadable', 'schedules_not_saved', 'scenes_unreadable', 'state_dir_missing',
@@ -466,7 +542,7 @@ _REFUSALS = {'rule_not_found': 'not_found', 'unknown_target': 'not_found', 'rule
 
 
 def _refusal(error):
-    """The AgentFailure for a refusal of a store, whose messages and requirements hold no private value."""
+    """The AgentFailure for a refusal of a store or planner, whose messages and requirements hold no private value."""
     return AgentFailure(_REFUSALS.get(error.code, 'invalid_request'), str(error), getattr(error, 'requirements', ()))
 
 
@@ -495,6 +571,23 @@ def _decay_input(samples=None, sample_rate_hz=None, bands=None, broadband=None):
     if samples is not None:
         return {'samples': samples, 'sample_rate_hz': sample_rate_hz}
     return None if bands is None else {'bands': bands, 'broadband': broadband}
+
+
+def _verified(plan, passed, cuts=(), delays=(), longest_ms=0.0):
+    """The plan, if its own audit passed and, checked again here, nothing in it boosts or has a delay out of range."""
+    if not passed or plan.get('applied', False) is not False or not all(gain <= 0 for gain in cuts) \
+            or not all(0 <= delay <= longest_ms for delay in delays):
+        raise AgentFailure('safety_violation', 'The plan broke a safety limit; no plan was made')
+    return {'applied': False, **plan}
+
+
+def _loudness_cuts(contour):
+    return [contour['max_gain_db'], *contour['curve_db'], *contour['predicted_db'],
+            *(band['gain_db'] for band in contour['filters'])]
+
+
+def _budget_levels(budget):
+    return [budget[name] for name in ('limiter_threshold_dbfs', 'safe_volume_trim_dbfs', 'required_attenuation_db')]
 
 
 def _audit_crossover(plan):
@@ -1122,6 +1215,78 @@ class Store:
             raise AgentFailure('safety_violation', 'The advice broke a safety limit; no advice was made')
         return {'applied': False, **advice, 'safety_checks': {'cut_only_verified': True, 'max_eq_gain_db': max(gains)}}
 
+    def _multisub(self, operation, args):
+        """Alignment of 2 to 4 subwoofers. Everything is computed from the arguments; nothing is stored or applied."""
+        call = {'multisub.optimize': self._multisub_optimize, 'multisub.simulate': self._multisub_simulate,
+                'multisub.audit': self._multisub_audit}[operation]
+        try:
+            return call(**args)
+        except multisub_optimizer.MultisubError as error:
+            raise _refusal(error) from None
+
+    @staticmethod
+    def _multisub_system(responses=None, **room):
+        """The measured responses, or those calculated for the room."""
+        if (responses is None) == (not room):
+            raise multisub_optimizer.MultisubError(
+                'Give either responses, or a room: preset, or dimensions_m with subs_m and seats_m')
+        return multisub_optimizer.generate_synthetic_room_responses(**room) if responses is None else responses
+
+    def _multisub_optimize(self, max_peq=0, ported_tuning_hz=None,
+                           sample_rate_hz=multisub_optimizer.DEFAULT_SAMPLE_RATE_HZ, **system):
+        plan = multisub_optimizer.optimize_multisub(self._multisub_system(**system), max_peq=max_peq,
+                                                    ported_tuning_hz=ported_tuning_hz, sample_rate_hz=sample_rate_hz)
+        subs = plan['subwoofers']
+        bands = [band for group in (plan['shared_peq'], *(sub['peq'] for sub in subs)) for band in group]
+        return _verified(plan, plan['safety']['safe']
+                         and all(sub['polarity'] in multisub_optimizer.POLARITIES for sub in subs)
+                         and all(sub['subsonic_hpf'] for sub in subs if sub['port_tuning_hz'] is not None),
+                         [sub['trim_db'] for sub in subs] + [band['gain_db'] for band in bands],
+                         [sub['delay_ms'] for sub in subs], multisub_optimizer.DELAY_MS[1])
+
+    def _multisub_simulate(self, alignment=None, shared_peq=None, sample_rate_hz=None, **system):
+        """An alignment outside the safety limits is refused, not simulated."""
+        result = multisub_optimizer.simulate_multisub_response(
+            self._multisub_system(**system), alignment, shared_peq=shared_peq, sample_rate_hz=sample_rate_hz)
+        return {'applied': False, 'aligned': alignment is not None or bool(shared_peq), **result}
+
+    @staticmethod
+    def _multisub_audit(plan, ported_tuning_hz=None):  # an unsafe plan is a result here, not a refusal
+        report = multisub_optimizer.audit_multisub_plan(plan, ported_tuning_hz=ported_tuning_hz)
+        return {'applied': False, 'status': 'pass' if report.pop('ok') else 'fail', **report}
+
+    @staticmethod
+    def _loudness(operation, args):
+        """Cut-only loudness compensation and the headroom for it. Nothing is stored, played or applied."""
+        try:
+            if operation == 'loudness.contour':
+                contour = loudness_planner.compute_cut_only_loudness_curve(**args)
+                return _verified(contour, True, _loudness_cuts(contour))
+            if operation == 'loudness.budget':
+                budget = loudness_planner.compute_spl_budget(**args)
+                return _verified(budget, True, _budget_levels(budget))
+            plan = loudness_planner.plan_safe_listening(**args)
+        except loudness_planner.LoudnessError as error:
+            raise _refusal(error) from None
+        # A target that the system cannot reach is a result, with what to change in the guidance. Anything else that
+        # the audit finds is a broken plan.
+        broken = [name for name, passed in plan['safety']['checks'].items()
+                  if not passed and name not in ('headroom', 'clipping', 'thermal')]
+        return _verified(plan, not broken, _loudness_cuts(plan['loudness']) + _budget_levels(plan['budget']))
+
+    @staticmethod
+    def _sync(operation, args):
+        """Delays that make 2 to 16 zones sound at the same time. Nothing is stored, played or applied."""
+        if operation == 'sync.audit':  # a plan that fails is a result here, not a refusal
+            report = zone_sync.audit_zone_sync_plan(**args)
+            return {'status': 'pass' if report.pop('ok') else 'fail', **report}
+        try:
+            plan = (zone_sync.plan_zone_sync if operation == 'sync.plan' else zone_sync.calibrate_zone_offsets)(**args)
+        except zone_sync.ZoneSyncError as error:
+            raise _refusal(error) from None
+        return _verified(plan, plan['safety']['passed'], [plan['max_gain_db']],
+                         [zone['compensation_delay_ms'] for zone in plan['zones']], zone_sync.MAX_DELAY_MS)
+
     def _schedule(self, operation, args, application):
         """Quiet hours and the stored sleep timer. A change is saved at once; no sound and no volume is changed."""
         # The same file as the schedule tools of the dashboard, which do not take the application lock: share the
@@ -1267,6 +1432,12 @@ class Store:
             return self._room(operation, args)
         if operation.startswith('decay.'):
             return self._decay(operation, args)
+        if operation.startswith('multisub.'):
+            return self._multisub(operation, args)
+        if operation.startswith('loudness.'):
+            return self._loudness(operation, args)
+        if operation.startswith('sync.'):
+            return self._sync(operation, args)
         if operation.startswith(('schedule.', 'sleep_timer.')):
             return self._schedule(operation, args, application)
         if operation.startswith('bundle.'):
