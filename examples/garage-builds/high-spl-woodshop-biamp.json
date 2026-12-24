@@ -1,0 +1,247 @@
+{
+  "schema": "garage-audio/garage-build-blueprint",
+  "schema_version": 1,
+  "id": "high-spl-woodshop-biamp",
+  "title": "High-SPL woodshop, active bi-amped tops with two ported 15 inch subs",
+  "summary": "Two efficient 2-way PA tops, driven actively, and two ported subwoofers in a woodworking shop whose dust collector is louder than most music should be.",
+  "room": {
+    "length_m": 7.5,
+    "width_m": 6.5,
+    "height_m": 3.2,
+    "notes": "Woodworking shop with fine sawdust and hard surfaces; the dust collector gives about 82 dBA at the ear, and the more cautious preset assumes 86.7 dBA."
+  },
+  "system": {
+    "sources": "Mini-PC streamer and an audio interface with 8 balanced outputs, 6 of them used",
+    "amplifiers": "Class D stereo amplifiers for woofers, compression drivers and subwoofers",
+    "speakers": "Two passive 2-way PA tops, 12 inch woofer and horn, without their passive crossover",
+    "subwoofers": "Two ported 15 inch subwoofers, each with a subsonic high-pass in the DSP",
+    "protection": "Tweeter high-pass in the DSP at 1600 Hz, never below 800 Hz; a 25 uF series capacitor per tweeter",
+    "power": "Dedicated 20 A GFCI circuit at 120 V for the audio gear and the dust collector, nothing else"
+  },
+  "customize": [
+    "Set the tweeter high-pass to the lowest crossover frequency that the maker of the driver allows, and never below 800 Hz.",
+    "Work out the capacitor again for the impedance of your tweeter.",
+    "Measure the dust collector at your ear with a sound level meter, and enter it as level_dba instead of the preset.",
+    "Enter the real minutes of a working day, and the NRR printed on your hearing protection.",
+    "Enter the watts of the nameplate of the dust collector, or remove it if it has a circuit of its own."
+  ],
+  "checks": [
+    {
+      "name": "signal_chain",
+      "advisor": "bom",
+      "function": "validate_signal_chain",
+      "cli": [
+        "bom",
+        "chain"
+      ],
+      "mcp_tool": "bom_check_compatibility",
+      "expect_not_fail": true,
+      "payload": {
+        "topology": "biamp_sub",
+        "dac": {
+          "channels": 8,
+          "output_type": "balanced",
+          "max_output_vrms": 4.0,
+          "sample_rate_hz": 48000
+        },
+        "amps": [
+          {
+            "name": "Woofer amplifier",
+            "channels": 2,
+            "rated_watts_8ohm": 300,
+            "rated_watts_4ohm": 500,
+            "min_load_ohm": 4,
+            "input_sensitivity_vrms": 1.4,
+            "input_type": "balanced"
+          },
+          {
+            "name": "Compression driver amplifier",
+            "channels": 2,
+            "rated_watts_8ohm": 60,
+            "rated_watts_4ohm": 100,
+            "min_load_ohm": 4,
+            "input_sensitivity_vrms": 1.4,
+            "input_type": "balanced"
+          },
+          {
+            "name": "Subwoofer amplifier",
+            "channels": 2,
+            "rated_watts_8ohm": 500,
+            "rated_watts_4ohm": 800,
+            "min_load_ohm": 4,
+            "input_sensitivity_vrms": 1.4,
+            "input_type": "balanced"
+          }
+        ],
+        "speakers": [
+          {
+            "name": "Left 12 inch woofer",
+            "role": "woofer",
+            "nominal_ohm": 8,
+            "rms_watts": 300,
+            "sensitivity_db_1w1m": 97
+          },
+          {
+            "name": "Right 12 inch woofer",
+            "role": "woofer",
+            "nominal_ohm": 8,
+            "rms_watts": 300,
+            "sensitivity_db_1w1m": 97
+          },
+          {
+            "name": "Left compression driver",
+            "role": "tweeter",
+            "nominal_ohm": 8,
+            "rms_watts": 40,
+            "sensitivity_db_1w1m": 106
+          },
+          {
+            "name": "Right compression driver",
+            "role": "tweeter",
+            "nominal_ohm": 8,
+            "rms_watts": 40,
+            "sensitivity_db_1w1m": 106
+          },
+          {
+            "name": "Left ported 15 inch subwoofer",
+            "role": "sub",
+            "nominal_ohm": 8,
+            "rms_watts": 500,
+            "sensitivity_db_1w1m": 96
+          },
+          {
+            "name": "Right ported 15 inch subwoofer",
+            "role": "sub",
+            "nominal_ohm": 8,
+            "rms_watts": 500,
+            "sensitivity_db_1w1m": 96
+          }
+        ],
+        "cables": {
+          "interconnect_length_m": 5,
+          "interconnect_type": "balanced",
+          "speaker_run_m": 10,
+          "speaker_awg": 12
+        },
+        "bringup_accessories": {
+          "tweeter_protection_cap_uf": 25,
+          "measurement_mic": true,
+          "gfci_circuit": true
+        },
+        "distance_m": 4,
+        "f_protect_hz": 800
+      }
+    },
+    {
+      "name": "power_circuit",
+      "advisor": "power_grounding",
+      "function": "evaluate_circuit_budget",
+      "cli": [
+        "power",
+        "budget"
+      ],
+      "mcp_tool": "power_circuit_budget",
+      "expect_not_fail": true,
+      "payload": {
+        "circuit": "us_20a_120v",
+        "length_m": 18,
+        "wire_awg": 12,
+        "gfci": true,
+        "loads": [
+          {
+            "name": "Dust collector, 1 hp",
+            "category": "workshop_motor",
+            "continuous_watts": 900,
+            "peak_watts": 1100,
+            "inrush_multiplier": 5,
+            "power_factor": 0.85,
+            "continuous_duty": true
+          },
+          {
+            "preset": "mini_pc_streamer"
+          },
+          {
+            "preset": "usb_dac_interface"
+          },
+          {
+            "preset": "class_d_stereo_amp",
+            "name": "Woofer amplifier",
+            "continuous_watts": 90,
+            "peak_watts": 600
+          },
+          {
+            "preset": "class_d_stereo_amp",
+            "name": "Compression driver amplifier",
+            "continuous_watts": 25,
+            "peak_watts": 120
+          },
+          {
+            "preset": "class_d_stereo_amp",
+            "name": "Subwoofer amplifier",
+            "continuous_watts": 120,
+            "peak_watts": 900
+          }
+        ]
+      }
+    },
+    {
+      "name": "noise_exposure",
+      "advisor": "noise_floor",
+      "function": "compute_session_exposure",
+      "cli": [
+        "noise-floor",
+        "exposure"
+      ],
+      "mcp_tool": "noise_exposure_plan",
+      "expect_not_fail": true,
+      "payload": {
+        "target_spl_dba": 78,
+        "segments": [
+          {
+            "label": "Milling with the dust collector",
+            "preset": "dust_collector",
+            "minutes": 120,
+            "hearing_protection_nrr": 27
+          },
+          {
+            "label": "Sanding and trimming",
+            "level_dba": 90,
+            "minutes": 20,
+            "hearing_protection_nrr": 33
+          },
+          {
+            "label": "Assembly with music, tools off",
+            "preset": "idle_garage",
+            "minutes": 120,
+            "music_dba": 78
+          }
+        ]
+      }
+    },
+    {
+      "name": "climate",
+      "advisor": "environment",
+      "function": "evaluate_environment",
+      "cli": [
+        "environment",
+        "evaluate"
+      ],
+      "mcp_tool": "environment_endurance_assess",
+      "expect_not_fail": true,
+      "payload": {
+        "ambient_temp_c": 24,
+        "relative_humidity_pct": 45,
+        "dust_class": "woodshop",
+        "equipment_ip_rating": "IP20",
+        "has_fan_or_filter": true,
+        "amp_topology": "class_d",
+        "enclosure_type": "ported",
+        "surround_material": "cloth",
+        "amp_max_ambient_c": 40,
+        "amp_min_operating_c": 0,
+        "ventilation_clearance_cm": 15,
+        "duty_hours": 6
+      }
+    }
+  ]
+}

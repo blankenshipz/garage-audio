@@ -1,0 +1,174 @@
+{
+  "schema": "garage-audio/garage-build-blueprint",
+  "schema_version": 1,
+  "id": "compact-1car-nearfield-workbench",
+  "title": "Compact 1-car workbench, nearfield 2.1",
+  "summary": "Small monitors at arm's length and a compact 10 inch subwoofer in a narrow detail and electronics shop, with a fanless Class D stack in a vented wooden cabinet.",
+  "room": {
+    "length_m": 5.5,
+    "width_m": 3.2,
+    "height_m": 2.5,
+    "notes": "Narrow 1-car shop; the monitors stand on a bench close to the wall, so reflections arrive early."
+  },
+  "system": {
+    "sources": "Fanless mini-PC streamer and a USB DAC with 4 line outputs, 3 of them used",
+    "amplifiers": "Fanless Class D stereo amplifier, 2 x 50 W; plate amplifier in the subwoofer",
+    "speakers": "Two small 8 ohm monitors with a 5 inch woofer, about 1 m from the ear",
+    "subwoofers": "One sealed 10 inch subwoofer under the bench",
+    "cabinet": "Vented wooden cabinet, 450 x 250 x 350 mm, without a fan"
+  },
+  "customize": [
+    "Measure the distance from the woofer to the wall, the side wall and the bench top, and run the SBIR command with it.",
+    "Enter the size and the free vent area of your cabinet; a dust filter reduces the airflow.",
+    "Use the hottest room temperature of the summer as ambient_c.",
+    "Replace the noise preset with a level measured at the bench."
+  ],
+  "checks": [
+    {
+      "name": "signal_chain",
+      "advisor": "bom",
+      "function": "validate_signal_chain",
+      "cli": [
+        "bom",
+        "chain"
+      ],
+      "mcp_tool": "bom_check_compatibility",
+      "expect_not_fail": true,
+      "payload": {
+        "topology": "2.1",
+        "dac": {
+          "channels": 4,
+          "output_type": "unbalanced",
+          "max_output_vrms": 2.0,
+          "sample_rate_hz": 48000
+        },
+        "amps": [
+          {
+            "name": "Fanless Class D stereo amplifier",
+            "channels": 2,
+            "rated_watts_8ohm": 50,
+            "rated_watts_4ohm": 80,
+            "min_load_ohm": 4,
+            "input_sensitivity_vrms": 1.4,
+            "input_type": "unbalanced"
+          },
+          {
+            "name": "Subwoofer plate amplifier",
+            "channels": 1,
+            "rated_watts_8ohm": 100,
+            "rated_watts_4ohm": 150,
+            "min_load_ohm": 4,
+            "input_sensitivity_vrms": 1.0,
+            "input_type": "unbalanced"
+          }
+        ],
+        "speakers": [
+          {
+            "name": "Left 5 inch monitor",
+            "role": "main",
+            "nominal_ohm": 8,
+            "rms_watts": 50,
+            "sensitivity_db_1w1m": 86
+          },
+          {
+            "name": "Right 5 inch monitor",
+            "role": "main",
+            "nominal_ohm": 8,
+            "rms_watts": 50,
+            "sensitivity_db_1w1m": 86
+          },
+          {
+            "name": "Sealed 10 inch subwoofer",
+            "role": "sub",
+            "nominal_ohm": 4,
+            "rms_watts": 150,
+            "sensitivity_db_1w1m": 86
+          }
+        ],
+        "cables": {
+          "interconnect_length_m": 1.5,
+          "interconnect_type": "unbalanced",
+          "speaker_run_m": 3,
+          "speaker_awg": 16
+        },
+        "bringup_accessories": {
+          "measurement_mic": true,
+          "gfci_circuit": true
+        },
+        "distance_m": 1
+      }
+    },
+    {
+      "name": "cabinet_heat",
+      "advisor": "rack_thermal",
+      "function": "plan_cabinet_ventilation",
+      "cli": [
+        "rack-thermal",
+        "ventilation"
+      ],
+      "mcp_tool": null,
+      "expect_not_fail": true,
+      "payload": {
+        "devices": [
+          {
+            "kind": "amp_class_d",
+            "name": "Fanless Class D stereo amplifier",
+            "rated_output_w": 100,
+            "idle_w": 6
+          },
+          {
+            "kind": "sbc_host",
+            "name": "Fanless mini-PC streamer",
+            "load_w": 12
+          },
+          {
+            "kind": "dsp_dac",
+            "name": "USB DAC",
+            "load_w": 5
+          }
+        ],
+        "ambient_c": 32,
+        "cabinet_width_mm": 450,
+        "cabinet_height_mm": 250,
+        "cabinet_depth_mm": 350,
+        "cabinet_material": "wood",
+        "target_max_internal_c": 42,
+        "dust_filter_class": "coarse_mesh",
+        "intake_exhaust_layout": "passive_vents",
+        "vent_area_cm2": 200
+      }
+    },
+    {
+      "name": "line_cable",
+      "advisor": "cabling",
+      "function": "evaluate_interconnect_run",
+      "cli": null,
+      "mcp_tool": "cabling_interconnect_run",
+      "expect_not_fail": true,
+      "payload": {
+        "topology": "unbalanced_rca",
+        "length_m": 1.5,
+        "source_impedance_ohm": 200,
+        "load_impedance_ohm": 10000,
+        "capacitance_pf_per_m": 150,
+        "parallel_ac_exposure": "none"
+      }
+    },
+    {
+      "name": "noise_floor",
+      "advisor": "noise_floor",
+      "function": "evaluate_noise_floor",
+      "cli": [
+        "noise-floor",
+        "floor"
+      ],
+      "mcp_tool": "noise_floor_assess",
+      "expect_not_fail": true,
+      "payload": {
+        "preset": "mini_split_hvac",
+        "target_listening_dba": 72,
+        "session_minutes": 180
+      }
+    }
+  ]
+}
