@@ -530,6 +530,75 @@ Errors: `invalid_arguments` (schema, which includes the list sizes and `sample_r
 a pair, a measurement or `plan`), `invalid_request` (an unusable zone, pair or measurement, or a delay above 1000 ms),
 `safety_violation` (a plan that broke a safety limit; none is returned).
 
+### Gain staging operations
+
+Three agent harness operations calculate the levels from a DAC through the amplifier to the listener, give every speaker
+driver its own DAC channel, and check a plan. They compute only: nothing is stored, applied or played, and they always
+return `applied: false`. They need an operator session; MCP uses `garage_operation`.
+[Gain staging planner](docs/gain-staging.md) has the method and the limits.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `gain_staging.analyze` | | the level arguments below | `{applied,schema_version,inputs,dac_output,amp_interface,noise_floor,recommendations,warnings}` |
+| `gain_staging.matrix` | | `topology` (default `stereo`), `dac_channels` (2 to 18, default 2), `channel_map`, `channel_trims_db`, `index_base` (0 or 1, default 0), `multi_zone_count` (2 to 9, default 2), `tweeter_hpf_hz` (800 to 20000) | `{applied,schema_version,topology,dac_channels,index_base,channel_indexing,tweeter_hpf_hz,channels,tweeter_protection,camilladsp_preview,warnings}` |
+| `gain_staging.audit` | `plan` | | `{applied,status,checks,violations,warnings}` |
+
+- The level arguments are `dac_preset`, `dac_max_vrms` (0.000001 to 100), `dac_max_dbu` (-60 to 40),
+  `dac_dynamic_range_db` (above 0 to 150), `digital_trim_db` (-200 to 0, default 0), `limiter_ceiling_db` (-200 to 0,
+  default -1), `analog_pad_db` (-200 to 0, default 0), `amp_input_sensitivity_vrms` (0.000001 to 100, default 1.4),
+  `amp_gain_db` (0 to 100, default 26), `speaker_sensitivity_db_1w1m` (above 0 to 130, default 88),
+  `speaker_impedance_ohm` (above 0 to 10000, default 8) and `distance_m` (above 0 to 1000, default 2.5).
+- `dac_preset` is `usb_dongle_1vrms`, `consumer_2vrms` (the default), `balanced_pro_4dbu` or `studio_interface_16dbu`.
+  `dac_max_vrms` or `dac_max_dbu` wins over its level. Both together are refused unless they agree.
+- A DAC that overdrives the amplifier is a result, not an error: `amp_interface.clips_amp_before_0dbfs` is true, and
+  `warnings` and `recommendations` say what to change. The noise is calculated, not measured.
+- `topology` is `stereo`, `2.1`, `2.2`, `biamp_2way`, `biamp_2way_sub` or `multi_zone`; only the last takes
+  `multi_zone_count`. `channel_map` is an object with a channel for every role, counted from `index_base`. Without it
+  the roles take the first channels in order. `channel_trims_db` is an object with a trim of -200 to 0 dB for any of
+  the roles. The result always counts from 0; `dac_channel_1based` is there for labels.
+- `tweeter_hpf_hz` only states the high-pass that protects the tweeters. `camilladsp_preview` does not contain one.
+- `gain_staging.audit` takes any object: a result of the other two, or both as `{analysis,matrix}`. An unsafe plan is a
+  result, not an error: `status` is `fail` instead of `pass`, `violations` says why and `checks` has the result of each
+  group of limits. An analysis in which the DAC overdrives the amplifier fails too.
+- Safety: no trim, pad, limiter ceiling or mixer gain is above 0 dB. A subwoofer gets each of its two inputs 6.02 dB
+  lower, and a tweeter channel always demands a high-pass of at least 800 Hz. This is checked once more before a result
+  is returned.
+
+Errors: `invalid_arguments` (schema, which includes the numbers above, but not what is inside `channel_map`,
+`channel_trims_db` or `plan`), `invalid_request` (levels that contradict each other, too few DAC channels, or an
+unusable map or trim), `safety_violation` (a result that broke a safety limit; none is returned).
+
+### Microphone check operations
+
+Three agent harness operations check a microphone calibration, a sweep and a set of sweeps before a correction is built
+on them. They judge only the values they are given: nothing is stored, applied, played or recorded, no file is read, and
+they always return `applied: false`. They need an operator session; MCP uses `garage_operation`.
+[Measurement QA](docs/measurement-qa.md) has the checks and the limits.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `mic_check.calibration` | one of: `calibration_text`; `points` | `expected_orientation` (`0deg` or `90deg`) | `{applied,schema_version,ok,verdict,summary,checks,violations,warnings,recommendations}` |
+| `mic_check.sweep` | `sweep` | | `{applied,schema_version,ok,verdict,safety_violation,label,metrics,band_snr_db,checks,violations,warnings,recommendations}` |
+| `mic_check.session` | `sweeps` (2 to 16) | one of: `calibration_text`; `calibration_report` | `{applied,schema_version,ok,ready_for_peq,verdict,safety_violation,sweep_count,repeatability,outlier_sweeps,sweep_reports,calibration_verdict,violations,warnings,recommendations}` |
+
+- `calibration_text` is the contents of a calibration file, at most 262144 characters and 256 in a line. A path is not
+  opened; it is text without calibration points, which fails.
+- `points` is a list of `{freq_hz,offset_db}` or `[freq_hz,offset_db]`, each optionally with `phase_deg` as the third
+  value. Points have no heading, so their orientation is not known: with `expected_orientation` they give a warning.
+- A sweep has `playback_level_dbfs` and `peak_input_dbfs`, and optionally `noise_floor_dbfs`, `loopback_drift_ms`,
+  `timing_jitter_ms`, `thd_pct`, `label` (at most 64 characters) and `bands`. `bands` is an object with `sub_bass`,
+  `bass`, `mid` or `treble`, each with `signal_db` and `noise_db` together, `snr_db` or `level_db`.
+- `calibration_report` is a result of `mic_check.calibration`. Its verdict is taken as it is, not checked again.
+- What fails a check is a result, not an error: `verdict` is `pass`, `warn` or `fail`, `ok` is false only for `fail`,
+  and `violations` and `recommendations` say why and what to do. A check without its value is `skipped`, never passed.
+  Look at `ready_for_peq` before building a correction on a session.
+- Safety: a sweep played above -12 dBFS always fails, with `safety_violation` true, also for its session. No argument
+  raises this ceiling.
+
+Errors: `invalid_arguments` (schema, which includes the number of sweeps, but not what is inside a sweep, a point or
+`calibration_report`), `invalid_request` (an unusable value in one of these, text that is too long, or not exactly one
+calibration where one is needed), `safety_violation` (a result marked as applied; none is returned).
+
 ## Executable file/null measurement jobs (next journey)
 
 Implemented additive manifest revision2: disposable pinned CamillaDSP4.1.3 FILE route,

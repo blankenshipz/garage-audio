@@ -74,6 +74,7 @@ TESTS = (
     'agent_harness_acoustics.py',
     'agent_harness_decay_schedules_bundles.py',
     'agent_harness_multisub_loudness_sync.py',
+    'agent_harness_gain_mic_check.py',
     'agent_sessions_audit.py',
     'agent_context_timeline.py',
     'acoustic_history.py',
