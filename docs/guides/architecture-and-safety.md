@@ -119,7 +119,7 @@ a violation.
 | **EQ only cuts** | Each filter from -12 to 0 dB, at most 6 per speaker | No filter gain above 0 dB | Both | [Configuration](../audio-configuration.md#runtime-correction-contract), [target curves](../target-curves.md#safety-limits) |
 | **Shelf Q** | 0.4 to 0.7071, and at most one low and one high shelf per speaker | Loudness planner: at most 0.707. The crossover and limiter audits accept no shelf | Both | [Shelves](../agent-tools.md#shelves), [loudness audit](../loudness-planner.md#safety-audit) |
 | **No overshoot of all filters together** | Not calculated: the shelf Q above rules out an overshoot | Loudness audit: the response at 401 frequencies, from 1 Hz to 0.49 times the sample rate, may not exceed 0 dB by more than 0.01 dB | Planners | [Loudness audit](../loudness-planner.md#safety-audit) |
-| **Q of high-pass and low-pass** | Fixed by the crossover type; a client cannot set it | Crossover and limiter audits: above 0 and at most 1.5 for a `Biquad` | Both | [Filter types](../crossover-advisor.md#filter-types) |
+| **Q of high-pass and low-pass** | Fixed by the crossover type; a client cannot set it | Limiter audit: above 0 and at most 0.7072 for a `Biquad` high-pass or low-pass. Crossover audit: above 0 and at most 1.5 | Both | [Filter types](../crossover-advisor.md#filter-types) |
 | **Trims only cut** | -24 to 0 dB | At most 0 dB | Both | [Configuration](../audio-configuration.md#role-based-topologies), [gain staging](../gain-staging.md#safety-audit) |
 | **Headroom** | At least 6 dB is taken off before the filters | - | Live DSP | [Configuration](../audio-configuration.md) |
 | **Limiter** | Always the last step on every output, at -12 to -0.1 dBFS (default -1). No "off" | A ceiling of at most 0 dBFS. In the limiter audit also no higher than the driver takes, and last on every channel | Both | [Limiter advisor](../limiter-advisor.md#safety-audit) |
@@ -167,9 +167,11 @@ The worker does not know your amplifier. Only the planners check this, from the 
 - **0.7071 and 0.707.** The worker has `SHELF_LIMITS` in `garage_audio/audio_config.py`, the loudness planner `SHELF_MAX_Q` in
   `garage_audio/loudness_planner.py`. Both are just below 1/√2, where a shelf starts to overshoot. A shelf with a Q of 0.7071 is
   accepted by the worker, but not by the loudness audit.
-- **A Q of 1.5 is not free of boost.** One steep section of a fourth-order Butterworth filter needs a Q of 1.31, so the audits have to allow
-  it. A single high-pass with a Q of 1.5 rises about 4 dB at its corner, and the crossover and limiter audits accept it. The
-  worker is not affected, because no client can set that Q.
+- **A Q above 0.7072 boosts at the corner.** Since PR #91, the limiter audit allows a `Biquad` high-pass or low-pass a Q of at most
+  0.7072 (`MAX_PASS_Q` in `garage_audio/limiter_advisor.py`), so such a filter cannot rise above its pass band. The crossover audit
+  still allows up to 1.5, because one steep section of a fourth-order Butterworth filter needs a Q of 1.31. A single high-pass with
+  a Q of 1.5 rises about 4 dB at its corner, and the crossover audit accepts it. The worker is not affected, because no client can
+  set that Q.
 
 ## What this does not promise
 
