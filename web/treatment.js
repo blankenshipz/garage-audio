@@ -420,6 +420,7 @@ function checkFire(items,findings){
   const found=[],certificate='Use only material with a fire certificate for walls and ceilings, and keep the certificate.';
   for(const [label,{fire_rated:rated,near_heat_source:hot}] of items){
     if(rated===false)found.push(['warn',`${label}: the material is not fire-rated.`,certificate]);else if(rated===null)found.push(['warn',`${label}: the fire rating is not known.`,certificate]);
+    if(rated!==true&&hot===null)found.push(['warn',`${label}: it is not stated whether this material without a known fire rating is near a heat source.`,'State near_heat_source for every material without a fire rating: near heat it is not safe.']);
     if(hot)found.push([rated?'warn':'fail',`${label}: is near a heat source${rated?'.':' and has no known fire rating.'}`,'Keep the clearance that the maker of the heater, the flue or the lamp demands.']);
   }
   findings.add('fire_safety',found,items.length?'Every material has a fire rating.':'There is no material to check.');
@@ -502,6 +503,7 @@ function auditOf(plan){
 
   const findings=new Findings(),found=[];
   if(items.some(item=>CLEARANCE_NAMES.some(name=>item[name]===null)))found.push(['warn','The plan does not state for everything whether it blocks an exit, a vent or electrical equipment.',`Look at the place and state ${CLEARANCE_NAMES.join(', ')} for every entry.`]);
+  if(items.some(item=>item.near_heat_source===null))found.push(['warn','The plan does not state for everything whether it is near a heat source.','Look at the place and state near_heat_source for every entry.']);
   if(!has(given,'baseline_rt60_s')&&!has(given,'surface_preset'))found.push(['warn','Neither the surfaces nor a measured RT60 are stated; bare concrete was assumed.','Measure the RT60 of the room or state its surfaces.']);
   findings.add('structure',found,'The plan is complete.');
   for(const name of ['checks','violations','warnings','recommendations'])findings[name].push(...report[name].filter(item=>!findings[name].includes(item)));
