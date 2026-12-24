@@ -1985,8 +1985,9 @@ More: [imaging advisor](../imaging-advisor.md), [phase advisor](../phase-advisor
 maybe no capacitors for the tweeters. The present system stands in freezing fog. A checkup from autumn is the baseline.
 
 The [maintenance advisor](../maintenance-advisor.md) is available from Python only, and the [BOM advisor](../bom-advisor.md) from Python,
-as a read-only [dashboard panel](../dashboard.md#hardware-bom-budget--signal-chain-compatibility), and through the ops MCP tools
-`bom_budget_plan` and `bom_audit`. The [environment
+from the command `garage-audio bom`, as a read-only
+[dashboard panel](../dashboard.md#hardware-bom-budget--signal-chain-compatibility), and through the ops MCP tools `bom_budget_plan`
+and `bom_audit`. The [environment
 advisor](../environment-advisor.md) also has ops MCP tools.
 
 ### Are the tweeters protected?
@@ -2617,7 +2618,7 @@ of cable from the DAC and from the speakers. You want to spend 2050 USD.
 **The Docker stack does not support bi-amp together with a subwoofer**: a layout has [at most four outputs](../recipes/README.md#not-supported).
 The advisor can plan it all the same, for a CamillaDSP that you configure yourself. There the limits are yours to keep.
 
-The [BOM advisor](../bom-advisor.md) is available from Python, and as a read-only
+The [BOM advisor](../bom-advisor.md) is available from Python, from `garage-audio bom` and the ops MCP tools, and as a read-only
 [dashboard panel](../dashboard.md#hardware-bom-budget--signal-chain-compatibility) (`#bom`) with the same rules. It looks up no prices
 and no data sheets: **the numbers below are made up, so replace them with those of your own parts.**
 
@@ -2823,7 +2824,9 @@ cannot tell whether the inputs describe your real parts.
 
 ### The same with an agent
 
-The BOM advisor has no command and no agent operation, but since PR #137 the ops MCP server has three read-only tools for it:
+The BOM advisor also has the command `garage-audio bom`, with `chain`, `budget` and `audit`, and the agent operations
+`bom.validate_signal_chain`, `bom.evaluate_budget` and `bom.audit_plan` (PR #140). Since PR #137 the ops MCP server has three read-only
+tools for it:
 `bom_check_compatibility`, `bom_budget_plan` and `bom_audit` ([ops MCP](../ops-mcp.md)). They take the same inputs as the Python
 functions, and wrap the result with a `safe` flag. For the signal chain and the budget, `safe` is `false` not only on a failure, but also
 when the tweeter protection or the electrical safety check warns. So a chain without a stated capacitor is `compatible`, but not `safe`.
@@ -2837,7 +2840,7 @@ a chat that is ready.
 
 | | |
 |---|---|
-| **The agent** | With a shell: the three Python functions, all read-only. It should ask for the values of the data sheets and the crossover frequency, and not guess them. It should stop at `fail`, and at every warning about the tweeters |
+| **The agent** | The ops MCP tools `bom_check_compatibility`, `bom_budget_plan` and `bom_audit`, the command `garage-audio bom`, the agent operations `bom.*`, or with a shell the three Python functions, all read-only. It should ask for the values of the data sheets and the crossover frequency, and not guess them. It should stop at `fail`, and at every warning about the tweeters |
 | **You** | Read the data sheets, look up the prices with tax and shipping, decide what to leave out, order the parts, and check the capacitors when they arrive |
 | **Safety** | Nothing here buys, plays, measures or applies anything. No bi-amp system without a capacitor in series with each tweeter, and no speaker below the minimum load of its amplifier |
 
