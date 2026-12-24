@@ -28,9 +28,9 @@ from garage_audio.ops_mcp.tools import TOOL_NAMES  # noqa: E402
 
 PAGE = 'docs/guides/mcp.md'
 # Section heading -> tool-shaped names it mentions on purpose that are not listed tools there:
-# a prompt, and two registry aliases that work when called but are not listed.
+# a prompt, two registry aliases that work when called but are not listed, and two field names.
 NOT_TOOLS = {'Garage Audio MCP': {'measurement_next_action', 'diagnose', 'ma_search'},
-             'Ops MCP': set(),
+             'Ops MCP': {'phase_deg', 'coverage_pct'},
              'Remote MCP': set()}
 # Headers of the table columns that list tools. Other columns only refer to them.
 TOOL_COLUMNS = {'Tools', 'Legacy name'}

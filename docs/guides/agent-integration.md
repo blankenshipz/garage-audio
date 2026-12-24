@@ -213,13 +213,18 @@ This is the Docker stack. There the device worker is the only process that opens
 
 ### Tools and operations
 
-- **Ops MCP has 163 tools.** 102 only read, and most planners are among them. The others are 11 that write local records, 38 that
+- **Ops MCP has 172 tools.** 111 only read, and most planners are among them. The others are 11 that write local records, 38 that
   write, 6 for playback, 4 that measure, 1 that stops a measurement and 1 that hands a request to the on-platform agent.
+  Nine of the read-only tools check [coverage, stereo imaging and phase](mcp.md#speaker-coverage-stereo-imaging-and-phase):
+  `coverage_evaluate`, `coverage_map`, `coverage_plan_audit`, `imaging_mirror_points`, `imaging_comb_filter`,
+  `imaging_plan_audit`, `phase_crossover_align`, `phase_group_delay` and `phase_plan_audit`.
 - **Garage Audio MCP has the canonical tools** for playback, sound, scenes, rooms, measuring, schedules and diagnosis, such as
   `playback_play`, `dsp_eq_set` and `dsp_revert`.
 - **`garage_operation` on that server reaches the typed operations of the dashboard**, also those of the agent harness. Their
   names have a dot, such as `amp_match.evaluate` or `schedule.upsert`. The [API contract](../../API_CONTRACT.md) lists them with
-  every argument and limit.
+  every argument and limit. Nine read-only ones check a stereo pair, a crossover or a new profile:
+  `imaging.early_reflections`, `imaging.stereo_symmetry`, `imaging.audit_plan`, `phase.polarity_summation`,
+  `phase.group_delay`, `phase.audit_plan`, `profile_diff.diff`, `profile_diff.migration_plan` and `profile_diff.audit`.
 
 An operation is called like this:
 

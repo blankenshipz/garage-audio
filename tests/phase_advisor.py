@@ -668,7 +668,7 @@ class Documentation(unittest.TestCase):
 
     def test_the_safety_rules_and_fields_are_stated(self):
         for text in ('read-only', 'A null is never boosted', '0 dB or less', 'A delay is never negative',
-                     '0 ms or more', 'high-pass of at least 800 Hz', '"live_sound_changed": false', 'There is no command'):
+                     '0 ms or more', 'high-pass of at least 800 Hz', '"live_sound_changed": false', 'garage-audio phase'):
             self.assertIn(text, self.PAGE)
         fields = {*pa.SUM_FIELDS, *pa.DELAY_FIELDS, *pa.SECTION_FIELDS,
                   *(name for names in pa.SECTION_FIELDS.values() for name in names)}

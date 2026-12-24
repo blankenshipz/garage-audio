@@ -28,6 +28,53 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Changed: guides for the new commands and tools, and a stereo and phase recipe
+
+- The [use-case cookbook](docs/guides/use-cases.md#14-stereo-imaging--submain-phase-alignment-check) has a recipe for stereo imaging and
+  the alignment of sub and main speakers (14), with output from live runs. Recipe 13 names the new `profile-diff` command.
+- The README, the [documentation index](docs/README.md), the [agent integration guide](docs/guides/agent-integration.md) and the phase,
+  noise floor and profile diff pages name the commands and MCP tools that exist now. The index lists the BOM advisor.
+- `scripts/check-mcp-docs.py` accepts the field names `phase_deg` and `coverage_pct`. Otherwise documentation only.
+
+### Added: speaker coverage, stereo imaging and phase tools in the ops MCP server
+
+- Nine read-only tools: `coverage_evaluate`, `coverage_map`, `coverage_plan_audit`, `imaging_mirror_points`, `imaging_comb_filter`,
+  `imaging_plan_audit`, `phase_crossover_align`, `phase_group_delay` and `phase_plan_audit`
+  ([MCP guide](docs/guides/mcp.md#speaker-coverage-stereo-imaging-and-phase)). The server now has 172 tools instead of 163, and 111 of
+  them are read-only.
+- They compute from their arguments only, store nothing, play nothing and measure nothing. Tested with synthetic data only (PR #125).
+
+### Added: phase, polarity and crossover group delay in the dashboard
+
+- **Phase, polarity & crossover group delay** (`#phase`) on **Measure** shows how two channels add up around a crossover, compares the
+  group delay of a filter chain with what is audible, classifies measured dips and audits an edited plan
+  ([dashboard](docs/dashboard.md#phase-polarity--crossover-group-delay)). It calculates in the browser with the rules of
+  `garage_audio/phase_advisor.py`; tests compare the two.
+- The panel is read-only: it plays, saves and applies nothing. What the audit cannot read fails. Tested with synthetic data only
+  (PR #124).
+
+### Added: commands and agent operations for stereo imaging, phase and profile diffs
+
+- `garage-audio imaging` (`reflections`, `symmetry`, `audit`), `garage-audio phase` (`summation`, `group-delay`, `audit`) and
+  `garage-audio profile-diff` (`diff`, `plan`, `audit`) read JSON and print a summary, or the whole result with `--json`.
+- Nine read-only operations for agents: `imaging.early_reflections`, `imaging.stereo_symmetry`, `imaging.audit_plan`,
+  `phase.polarity_summation`, `phase.group_delay`, `phase.audit_plan`, `profile_diff.diff`, `profile_diff.migration_plan` and
+  `profile_diff.audit` ([API contract](API_CONTRACT.md)).
+- They store, play and apply nothing. Tested with synthetic data only (PR #123).
+
+### Changed: limiter troubleshooting, safety guide and a recipe for comparing profiles
+
+- The troubleshooting guide shows the current limiter ceiling of -8.99 dBFS, and the
+  [architecture and safety guide](docs/guides/architecture-and-safety.md) describes the stricter power and noise rules of PR #119.
+- The [use-case cookbook](docs/guides/use-cases.md) has a recipe for comparing two profiles and planning a change with a way back (13).
+- This changelog has the entries for PRs #115 to #120. Documentation only (PR #122).
+
+### Added: hardware BOM, budget and signal chain advisor
+
+- `garage_audio/bom_advisor.py` checks a parts list before you buy: whether the DAC, amplifiers, speakers and cables fit together, and
+  whether the list fits the budget without leaving out something you need ([BOM advisor](docs/bom-advisor.md)). It also audits a result.
+- Python only, with no command and no MCP tool. It looks up no prices and buys nothing. Tested with synthetic data only (PR #121).
+
 ### Changed: limiter, DSP linter and measurement guides follow the safety review, and a guide for new advisors
 
 - The [limiter](docs/limiter-advisor.md), [DSP linter](docs/dsp-linter.md) and [measurement QA](docs/measurement-qa.md) guides describe

@@ -30,12 +30,14 @@ Nobody has run it on a second system yet, so [your test report, issue or pull re
   PipeWire graph and CamillaDSP, driving a USB DAC (a Behringer UMC1820 on the reference host). A
   supervisor stops it on faults and recovers it within limits.
 * **The agent tools:** the Garage Audio MCP server (116 tools) controls the whole system. The
-  [ops MCP server](docs/ops-mcp.md) (163 tools, 102 of them read-only) runs on the audio host and adds microphone capture,
+  [ops MCP server](docs/ops-mcp.md) (172 tools, 111 of them read-only) runs on the audio host and adds microphone capture,
   guided measurement, acoustic planning, and mains power and hum checks.
 * **For people:** a web dashboard without third-party frontend code, and the `garage-audio` command. The dashboard has
   read-only planner panels, such as [speaker and seat placement](docs/dashboard.md#speaker--seat-placement-optimizer)
-  (`#placement`), [room treatment](docs/dashboard.md#room-treatment-planner) (`#treatment`) and
-  [speaker enclosure and port tuning](docs/dashboard.md#speaker-enclosure--port-tuning) (`#enclosure`).
+  (`#placement`), [room treatment](docs/dashboard.md#room-treatment-planner) (`#treatment`),
+  [speaker enclosure and port tuning](docs/dashboard.md#speaker-enclosure--port-tuning) (`#enclosure`) and
+  [phase, polarity and crossover group delay](docs/dashboard.md#phase-polarity--crossover-group-delay) (`#phase`). The command has the
+  matching checks for a stereo pair and a new profile: `garage-audio imaging`, `phase` and `profile-diff`.
 
 It started as one person's working garage stereo and is still an early, single-installation
 integration. It is **not** a plug-and-play receiver. The per-install values (install root, DAC identity
@@ -294,9 +296,9 @@ use.
 | **Speakers** | [2.0, 2.1, 2.2 and bi-amp layouts](docs/audio-configuration.md#role-based-topologies) with crossovers, and trim and delay per speaker; a [crossover, polarity and sub alignment advisor](docs/crossover-advisor.md) (planner) |
 | **DACs** | A root-owned [device policy and six built-in USB DAC profiles](docs/hardware-profiles.md) |
 | **Measuring and tuning** | [Sweeps, decay and distortion](docs/ops-mcp-measurement.md), a measurement report viewer in the [dashboard](docs/dashboard.md), [cut-only room correction](docs/ops-mcp-room-correction.md), [named DSP snapshots](docs/agent-tools.md#speaker-alignment-and-snapshots) |
-| **Acoustic planners** | [Guided room tuning](docs/guided-room-tuning.md) (`garage-audio tune`), [target curves and cut-only auto-PEQ](docs/target-curves.md) (`target`), [room modes and SBIR](docs/room-acoustics.md) (`room-modes`), [RT60, clarity and treatment](docs/room-decay.md) (`decay`), [multi-sub alignment](docs/multisub-optimizer.md) (`multisub`), [loudness and headroom](docs/loudness-planner.md) (`loudness`), [zone sync](docs/zone-sync.md) (`sync`), [DAC-to-amplifier gain staging and channel matrix](docs/gain-staging.md) (`gain-staging`), [limiter and driver protection](docs/limiter-advisor.md) (`limiter`), [microphone and sweep checks](docs/measurement-qa.md) (`mic-check`), [acoustic panels and bass traps](docs/treatment-planner.md) (`treatment`, and a read-only [dashboard panel](docs/dashboard.md#room-treatment-planner)), [speaker coverage of the work zones](docs/coverage-advisor.md) (`coverage`). Without a command: [amplifier matching and cable loss](docs/amp-matching.md), [speaker enclosures and port tuning](docs/enclosure-advisor.md) (with a read-only [dashboard panel](docs/dashboard.md#speaker-enclosure--port-tuning)), [speaker and seat placement](docs/placement-advisor.md) (with a read-only [dashboard panel](docs/dashboard.md#speaker--seat-placement-optimizer)) |
+| **Acoustic planners** | [Guided room tuning](docs/guided-room-tuning.md) (`garage-audio tune`), [target curves and cut-only auto-PEQ](docs/target-curves.md) (`target`), [room modes and SBIR](docs/room-acoustics.md) (`room-modes`), [RT60, clarity and treatment](docs/room-decay.md) (`decay`), [multi-sub alignment](docs/multisub-optimizer.md) (`multisub`), [loudness and headroom](docs/loudness-planner.md) (`loudness`), [zone sync](docs/zone-sync.md) (`sync`), [DAC-to-amplifier gain staging and channel matrix](docs/gain-staging.md) (`gain-staging`), [limiter and driver protection](docs/limiter-advisor.md) (`limiter`), [microphone and sweep checks](docs/measurement-qa.md) (`mic-check`), [acoustic panels and bass traps](docs/treatment-planner.md) (`treatment`, and a read-only [dashboard panel](docs/dashboard.md#room-treatment-planner)), [speaker coverage of the work zones](docs/coverage-advisor.md) (`coverage`), [early reflections and stereo symmetry](docs/imaging-advisor.md) (`imaging`), [phase, polarity and group delay](docs/phase-advisor.md) (`phase`, and a read-only [dashboard panel](docs/dashboard.md#phase-polarity--crossover-group-delay)). Without a command: [amplifier matching and cable loss](docs/amp-matching.md), [speaker enclosures and port tuning](docs/enclosure-advisor.md) (with a read-only [dashboard panel](docs/dashboard.md#speaker-enclosure--port-tuning)), [speaker and seat placement](docs/placement-advisor.md) (with a read-only [dashboard panel](docs/dashboard.md#speaker--seat-placement-optimizer)) |
 | **Garage and listening checks** | [Mains circuit load, switching order and hum](docs/power-grounding-advisor.md) (ops MCP). Also from the ops MCP server, or from Python: [shop noise, masking and daily noise dose](docs/noise-floor-advisor.md), [heat, cold, condensation and dust](docs/environment-advisor.md), [level-matched blind listening tests](docs/listening-test-advisor.md). All read-only |
-| **Configuration checks** | A read-only [CamillaDSP safety linter](docs/dsp-linter.md) (`garage-audio lint-dsp`) with the response of every output and a comparison of two configurations; a read-only [profile diff, preset comparison and safe migration advisor](docs/profile-diff-advisor.md) (Python only) |
+| **Configuration checks** | A read-only [CamillaDSP safety linter](docs/dsp-linter.md) (`garage-audio lint-dsp`) with the response of every output and a comparison of two configurations; a read-only [profile diff, preset comparison and safe migration advisor](docs/profile-diff-advisor.md) (`garage-audio profile-diff`) |
 | **Keeping it that way** | [Acoustic history and drift detection](docs/acoustic-history.md) against a pinned reference; [share-safe audit reports](docs/audit-report.md) |
 | **Several systems** | [Portable profile bundles](docs/profile-bundles.md) (`garage-audio bundle`); a [fleet sync planner](docs/fleet-profiles.md) that knows each system's speaker layout |
 | **Agents** | [MCP](docs/guides/mcp.md) over stdio or HTTP, an optional [on-platform agent](docs/agent-sdk.md) with a chat page, [smart diagnostics](docs/smart-diagnostics.md), and an [activity log](docs/agent-tools.md#activity-log) of what the tools changed |
@@ -404,6 +406,9 @@ measurements as files:
 | `mic-check` | Check a microphone calibration file, one sweep, and how well 2 to 16 repeated sweeps agree; a sweep above -12 dBFS fails ([guide](docs/measurement-qa.md)) | Nothing |
 | `treatment` | What acoustic panels and bass traps do to the RT60 of a room; audit a plan for exits, vents, electrical equipment and fire safety ([guide](docs/treatment-planner.md)) | Nothing |
 | `coverage` | Where aimed speakers can be heard clearly, and how to turn, tilt, move or delay them; a floor map; audit a plan ([guide](docs/coverage-advisor.md)) | Nothing |
+| `imaging` | Early reflections of a stereo pair and where to treat them; how alike both channels are at the seat; audit a report ([guide](docs/imaging-advisor.md)) | Nothing |
+| `phase` | Whether two channels add up or cancel around a crossover, with the best delay and polarity; group delay; audit a plan ([guide](docs/phase-advisor.md)) | Nothing |
+| `profile-diff` | What a new audio profile changes and whether it protects the speakers less; an ordered checklist for the change; audit a result ([guide](docs/profile-diff-advisor.md)) | Nothing |
 | `lint-dsp` | Check a CamillaDSP configuration for boosts, unstable filters and a missing limiter or high-pass; show its response; compare two ([guide](docs/dsp-linter.md)) | Nothing |
 | `routing` | Rules that choose a scene and limits by source and time; simulate them and find conflicts ([guide](docs/source-routing.md)) | The stored rules |
 | `bundle` | Export scenes, snapshots and room profiles without host values; check, compare, import and roll back ([guide](docs/profile-bundles.md)) | The bundle file, or the stored records after a backup |
@@ -815,9 +820,11 @@ Ways to help, easiest first:
 
 * **Star the repository** at [github.com/blankenshipz/garage-audio](https://github.com/blankenshipz/garage-audio), so
   that others find it.
-* **Try it without hardware**: plan your own room, subwoofer cabinet, panels or amplifier with the [offline
-  planners](docs/guides/open-source-adoption.md#five-minute-sandbox-without-hardware), which need only Python, or follow the
-  [DSP workflow](docs/guides/dsp-workflow-end-to-end.md), and say what was unclear or gave another output.
+* **Try it without hardware**: start with the [five-minute
+  sandbox](docs/guides/open-source-adoption.md#five-minute-sandbox-without-hardware), which needs only Python. Then put the
+  sizes of your own room into [one of the recipes](docs/guides/use-cases.md), such as the
+  [stereo and sub alignment check](docs/guides/use-cases.md#14-stereo-imaging--submain-phase-alignment-check), and open an
+  issue with what was unclear or gave another output.
 * **Connect what you already have**: point the
   [ops MCP server](#2-use-the-ops-mcp-server-with-your-own-music-assistant-or-camilladsp) at your own Music Assistant or
   CamillaDSP, read-only at first. It has been tested against fakes only, so your result is news.
