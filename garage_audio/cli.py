@@ -12,9 +12,10 @@ Exit status: 0 on success, 1 when `doctor` finds a failed check, `init` refuses 
 file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds something it could
 not redact, `status-page` cannot listen on its address, `tune` refuses a step, `bundle` refuses
 a bundle, a file or a state directory, `routing` refuses a rule, a value or a file, `target`
-cannot use a file or the state directory, `room-modes`, `decay`, `multisub`, `sync` or `gain-staging`
-cannot read an input file, `multisub audit`, `sync audit` or `gain-staging audit` finds an unsafe
-plan or `loudness plan` gives one that fails its safety audit,
+cannot use a file or the state directory, `room-modes`, `decay`, `multisub`, `sync`, `gain-staging`
+or `mic-check` cannot read an input file, `multisub audit`, `sync audit` or `gain-staging audit` finds
+an unsafe plan, `loudness plan` gives one that fails its safety audit or `mic-check` fails a
+calibration, a sweep or a session,
 2 on a usage error or an invalid value, 130 when interrupted.
 """
 import argparse
@@ -369,6 +370,22 @@ def run_gain_staging(args, host):
             print(f"garage-audio gain-staging {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
         return 1 if payload['code'] in gain_staging.RUNTIME_CODES else 2
     print(json.dumps(report, indent=2) if args.json else gain_staging.format_report(action, report))
+    return 0 if report['ok'] else 1
+
+
+def run_mic_check(args, host):
+    from . import measurement_qa
+    action = args.mic_check_command
+    try:
+        report = measurement_qa.run_action(action, args)
+    except measurement_qa.MeasurementQAError as error:
+        payload = measurement_qa.error_payload(error)
+        if args.json:
+            print(json.dumps({'ok': False, 'error': payload}, indent=2))
+        else:
+            print(f"garage-audio mic-check {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
+        return 1 if payload['code'] in measurement_qa.RUNTIME_CODES else 2
+    print(json.dumps(report, indent=2) if args.json else measurement_qa.format_report(action, report))
     return 0 if report['ok'] else 1
 
 
@@ -908,6 +925,48 @@ def add_gain_staging(commands):
         action.set_defaults(run=run_gain_staging)
 
 
+def add_mic_check(commands):
+    command = commands.add_parser(
+        'mic-check', help='check a microphone calibration and sweeps before tuning', allow_abbrev=False,
+        description='Check a microphone calibration file, the quality of one sweep, or whether repeated sweeps agree '
+                    'well enough for PEQ. Read-only: writes nothing, plays nothing, records nothing, applies nothing. '
+                    'A sweep played above -12 dBFS always fails.',
+        epilog='Every --...-json option takes a file or the JSON itself. Exit status: 0 on success, also with '
+               'warnings, 1 if a check fails or an input file cannot be read or is not JSON, 2 on a usage error or a '
+               'refused value.')
+    actions = command.add_subparsers(dest='mic_check_command', required=True, metavar='ACTION')
+    values = (('--playback-level-dbfs', 'DBFS', 'playback level of the sweep, at most -12'),
+              ('--peak-input-dbfs', 'DBFS', 'highest level at the microphone input'),
+              ('--noise-floor-dbfs', 'DBFS', 'level at the microphone input without the sweep'),
+              ('--loopback-drift-ms', 'MS', 'drift against the loopback reference'),
+              ('--timing-jitter-ms', 'MS', 'timing jitter'),
+              ('--thd-pct', 'PERCENT', 'total harmonic distortion'))
+    for name, text in (('calibration', 'check a microphone calibration file'),
+                       ('sweep', 'check the levels, noise and timing of one sweep'),
+                       ('session', 'check 2 to 16 sweeps and how well they agree')):
+        action = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False)
+        if name == 'calibration':
+            action.add_argument('--file', metavar='PATH', required=True,
+                                help='calibration text file of REW, a UMIK-1 or another microphone')
+        elif name == 'sweep':
+            action.add_argument('--sweep-json', metavar='JSON_OR_PATH',
+                                help='object with the values of the sweep, instead of the options below')
+            for option, metavar, meaning in values:
+                action.add_argument(option, metavar=metavar, type=float, help=meaning)
+            action.add_argument('--bands-json', metavar='JSON_OR_PATH',
+                                help='object with sub_bass, bass, mid and treble, each with signal_db and noise_db, '
+                                     'snr_db or level_db')
+        else:
+            action.add_argument('--session-json', metavar='JSON_OR_PATH', required=True,
+                                help='list of sweeps, or an object with sweeps')
+            action.add_argument('--calibration-file', metavar='PATH', help='calibration file used for the sweeps')
+        if name != 'sweep':
+            action.add_argument('--expected-orientation', choices=('0deg', '90deg'),
+                                help='orientation the calibration has to be for')
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal')
+        action.set_defaults(run=run_mic_check)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -972,6 +1031,7 @@ def build_parser():
     add_loudness(commands)
     add_sync(commands)
     add_gain_staging(commands)
+    add_mic_check(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')
