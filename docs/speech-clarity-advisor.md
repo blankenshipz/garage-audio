@@ -17,7 +17,9 @@ the [noise floor advisor](noise-floor-advisor.md). To write an advisor of your o
 ## Safety
 
 - **Never use it for alarm or evacuation systems.** Those need certified equipment, a qualified designer and a real measurement.
-- **Do not drown out tools with speakers.** Above 85 dBA the advisor tells you to reduce the noise, never to turn up.
+- **Do not drown out tools with speakers.** The advisor never tells you to turn up if that takes the speech to 85 dBA or more.
+- **The total level counts for your ears**, so the direct sound plus the reverberation of the room. From 85 dBA in total the report warns,
+  and from 95 dBA it fails. See [Speech level](#speech-level).
 - **Wear hearing protection near loud tools**, also while you listen to something.
 - **Keep warnings independent of the speakers.** A person with ear muffs next to a saw may not hear an intercom, whatever the numbers say.
 - **An open microphone near a speaker can feed back** and get very loud at once. Start with the level all the way down.
@@ -113,6 +115,8 @@ Speech clarity: PASS
   Critical distance  1.18 m
   DRR                +1.5 dB
   SNR                +40.0 dB
+  Direct speech      75.0 dBA at the listener
+  Total speech       77.3 dBA at the listener (direct + reverberant)
   Required speech    50.0 dBA at the listener
 Checks:
   [pass] intelligibility: The estimated STI is 0.736, rated good.
@@ -136,8 +140,8 @@ Read-only: nothing was changed. This is an estimate from stated values and no ce
 | `--noise` | `noise` | A [noise preset](#workshop-noise), default `quiet_garage` |
 | `--ambient` | `ambient_dba` | The noise at the listener in dBA, instead of `--noise` |
 | `--speech-level-1m` | `speech_level_1m_dba` | Speech at 1 m from the speaker in dBA, default 75 |
-| `--speech-spl` | `speech_spl_dba` | Speech measured at the listener in dBA, instead of the level at 1 m |
-| `--snr` | `snr_db` | Speech over noise at the listener in dB, instead of a speech level |
+| `--speech-spl` | `speech_spl_dba` | Speech measured at the listener in dBA, room included, instead of the level at 1 m |
+| `--snr` | `snr_db` | Speech over noise at the listener in dB, room included, instead of a speech level |
 | `--target-snr` | `target_snr_db` | The wanted speech over noise in dB, default 15 |
 | `--mode` | `mode` | `podcast`, `sports` or `pa`, default `podcast`. Only changes the EQ |
 | `--harsh-highs` | `harsh_highs` | Also cut sibilance and hiss |
@@ -172,7 +176,7 @@ Modes (high-pass):
 | Exit status | Meaning |
 |---|---|
 | 0 | `pass` or `warn`, and for `--list-presets` |
-| 1 | `fail` |
+| 1 | `fail`: speech that cannot be followed, or that is a hazard to hearing |
 | 2 | A [refused value](#input-limits-and-errors) or wrong arguments |
 
 **A `warn` also exits with 0.** To stop on warnings too, look at `status` in the JSON report:
@@ -277,15 +281,37 @@ D50 is the share of the energy that arrives within the first 50 ms. The ear adds
 ### Speech level
 
 ```text
-speech at the listener = level at 1 m - 20 * log10(d)
-required speech        = noise + target SNR
+direct speech      = level at 1 m - 20 * log10(d)
+reverberant speech = direct speech - DRR
+total speech       = direct speech + 10 * log10(1 + 10^(-DRR / 10))
+SNR                = direct speech - noise
+required speech    = noise + target SNR
 ```
+
+The total is the energy sum of the direct sound and the reverberant field. At the critical distance it is 3 dB above the direct sound. Far
+outside, the room is nearly all of it: at a DRR of -12 dB the total is 12.3 dB above the direct sound.
+
+If you state the speech at the listener, with `speech_spl_dba` or `snr_db`, that level already contains the room. It is the total itself,
+and nothing is added. `total_speech_source` in the [report](#report) says which of the two it was.
 
 - **The target is 15 dB over the noise** unless you give another one. 10 to 15 dB is recommended, and below 10 dB the report says that the
   target is low.
-- **Only the direct sound counts for the level.** In a real room the reverberation adds some, so this is cautious.
-- **Above 85 dBA the level warns.** With a target of 15 dB, that is any noise above 70 dBA. Then the advice is less noise, a shorter distance
-  or a more directional speaker, and never to turn up.
+  A target that is missed by less than 0.05 dB counts as reached.
+- **For the SNR and the STI only the direct sound counts**, if you state the level at 1 m. That is cautious, because reverberation
+  adds level but little clarity.
+- **For your ears the total counts.** Leaving out the room would not be cautious there.
+
+| Total speech at the listener | `playback_level` | Exit status from this check |
+|---|---|---|
+| Below 85 dBA | `pass` | 0 |
+| 85 to below 95 dBA | `warn`: tiring and, over hours, harmful | 0 |
+| 95 dBA and above | `fail`: a hazard to hearing | 1 |
+
+A required speech level above 85 dBA warns too, however quiet the speech is now. With a target of 15 dB, that is any noise above 70 dBA.
+
+**When the advice is to raise the speech:** only if the total at the listener then stays below 85 dBA. If you state the level at 1 m, that
+one has to stay below 85 dBA too, for anyone near the speaker. Otherwise the advice is less noise, a shorter distance, absorption or a more
+directional speaker, and never to turn up.
 
 ## Presets
 
@@ -425,6 +451,8 @@ Speech clarity: PASS
   Critical distance  1.46 m
   DRR                +7.7 dB
   SNR                +31.4 dB
+  Direct speech      79.4 dBA at the listener
+  Total speech       80.1 dBA at the listener (direct + reverberant)
   Required speech    63.0 dBA at the listener
 Checks:
   [pass] intelligibility: The estimated STI is 0.612, rated good.
@@ -461,6 +489,8 @@ Speech clarity: WARN
   Critical distance  0.86 m
   DRR                -13.3 dB
   SNR                +1.0 dB
+  Direct speech      63.0 dBA at the listener
+  Total speech       76.5 dBA at the listener (direct + reverberant)
   Required speech    77.0 dBA at the listener
 Checks:
   [warn] intelligibility: The estimated STI is 0.370, rated poor.
@@ -473,15 +503,15 @@ EQ (cut-only):
   speech_mud_cut: Peaking 300 Hz, Q 1, -2.5 dB
 Recommendations:
   - Add about 16 m^2 of full absorption (area times absorption coefficient) to bring the RT60 from 1.10 s down to 0.6 s: thick mineral wool panels on walls and ceiling, heavy curtains over the bay door, rugs and filled open shelves.
-  - Raise the speech by 14.0 dB to 77.0 dBA at the listener, which is 89.0 dBA at 1 m, or reduce the noise by as much.
-  - That is above 85 dBA for anyone near the speaker. Rather move the speaker closer than 4.00 m to the listener.
+  - Reduce the noise by 14.0 dB at its source, or move the speaker and the listener closer together, or add absorption, which lowers the reverberant level. More level is no way out: the total speech level at the listener would be 90.5 dBA, and it takes 89.0 dBA at 1 m, which is too loud for anyone near the speaker.
   - The listener is at 4.00 m, outside the critical distance of 0.86 m. Move the speaker or the listener closer, or add a second speaker near the listener.
   - Use a more directional speaker, such as a horn, and point it at the listener. Q 12 instead of 2 raises the direct-to-reverberant ratio by 7.8 dB.
 Read-only: nothing was changed. This is an estimate from stated values and no certified STI measurement. Do not use it for alarm or evacuation systems. Wear hearing protection near loud tools, and do not try to drown them out with speakers.
 ```
 
-The commentary drowns twice, in the rain and in the room. Turning up alone would take 89 dBA at 1 m, too loud for whoever sits in front. So
-change three things: the panels, a more directional speaker 1.5 m from the chairs, and only then 81 dBA at 1 m instead of 75.
+The commentary drowns twice, in the rain and in the room. Turning up alone would take 89 dBA at 1 m, too loud for whoever sits in front, and
+the room would make it 90.5 dBA in total at the chairs. So change three things: the panels, a more directional speaker 1.5 m from the
+chairs, and only then 81 dBA at 1 m instead of 75.
 
 ```sh
 python3 -m garage_audio.speech_clarity_advisor --length 7 --width 6 --height 3 --rt60 0.6 --distance 1.5 --speaker coaxial_monitor --noise rain_metal_roof --speech-level-1m 81 --mode sports
@@ -495,6 +525,8 @@ Speech clarity: PASS
   Critical distance  1.94 m
   DRR                +2.2 dB
   SNR                +15.5 dB
+  Direct speech      77.5 dBA at the listener
+  Total speech       79.5 dBA at the listener (direct + reverberant)
   Required speech    77.0 dBA at the listener
 Checks:
   [pass] intelligibility: The estimated STI is 0.670, rated good.
@@ -527,11 +559,13 @@ Speech clarity: WARN
   Critical distance  2.99 m
   DRR                -6.1 dB
   SNR                +7.4 dB
+  Direct speech      79.4 dBA at the listener
+  Total speech       86.5 dBA at the listener (direct + reverberant)
   Required speech    87.0 dBA at the listener
 Checks:
   [warn] intelligibility: The estimated STI is 0.447, rated poor.
   [warn] signal_to_noise: The speech is 7.4 dB above the noise; the target is 15 dB.
-  [warn] playback_level: The target needs 87.0 dBA at the listener, above the 85 dBA at which listening gets tiring and, over hours, harmful.
+  [warn] playback_level: The total speech level at the listener is 86.5 dBA (direct + reverberant; the direct sound alone is 79.4 dBA). From 85 dBA it is tiring and, over hours, harmful. The target needs 87.0 dBA at the listener, above the 85 dBA at which listening gets tiring and, over hours, harmful.
   [pass] early_energy: 51.0 % of the energy arrives within 50 ms (D50).
   [pass] geometry: The distance fits the room.
 EQ (cut-only):
@@ -543,11 +577,13 @@ Recommendations:
   - Move the speaker closer to the listener, so that it can play at a lower level for everyone else.
   - Use a more directional speaker that points at the listener and away from walls and microphones.
   - If the noise has to stay, wear hearing protection, with a headset for speech.
+  - Turn down the speech to less than 85 dBA in total at the listener. To still follow it, reduce the noise, move the speaker and the listener closer together, or add absorption. Wear hearing protection for as long as it is this loud.
   - The listener is at 6.00 m, outside the critical distance of 2.99 m. Move the speaker or the listener closer, or add a second speaker near the listener.
 Read-only: nothing was changed. This is an estimate from stated values and no certified STI measurement. Do not use it for alarm or evacuation systems. Wear hearing protection near loud tools, and do not try to drown them out with speakers.
 ```
 
-Even the horn is not enough, and the target would need 87 dBA at the bench. **The fix is not a bigger amplifier.** With the wide default
+Even the horn is not enough, and the target would need 87 dBA at the bench. The direct sound is only 79.4 dBA there, but with the room it is
+86.5 dBA in total, which already warns. **The fix is not a bigger amplifier.** With the wide default
 speaker at its default level, the same shop fails:
 
 ```sh
@@ -577,6 +613,8 @@ Speech clarity: PASS
   Critical distance  4.22 m
   DRR                +3.0 dB
   SNR                +15.5 dB
+  Direct speech      75.5 dBA at the listener
+  Total speech       77.2 dBA at the listener (direct + reverberant)
   Required speech    75.0 dBA at the listener
 Checks:
   [pass] intelligibility: The estimated STI is 0.639, rated good.
@@ -598,6 +636,43 @@ Read-only: nothing was changed. This is an estimate from stated values and no ce
 - **With ear muffs on, use a headset** made for that, not a louder speaker.
 - **Do not rely on it for emergencies.** See [Safety](#safety).
 
+### A horn down a long bay
+
+A horn plays 106 dBA at 1 m to somebody at the other end of a narrow bay, 12 m away. Nothing else runs:
+
+```sh
+python3 -m garage_audio.speech_clarity_advisor --length 12 --width 4 --height 2.5 --rt60 0.5 --distance 12 --speaker horn_pa --speech-level-1m 106 --mode pa; echo "exit $?"
+```
+
+```text
+Speech clarity: FAIL
+  STI (proxy)        0.736  good
+  with direct sound  0.737  good
+  D50                76.4 %
+  Critical distance  3.06 m
+  DRR                -11.9 dB
+  SNR                +49.4 dB
+  Direct speech      84.4 dBA at the listener
+  Total speech       96.6 dBA at the listener (direct + reverberant)
+  Required speech    50.0 dBA at the listener
+Checks:
+  [pass] intelligibility: The estimated STI is 0.736, rated good.
+  [pass] signal_to_noise: The speech is 49.4 dB above the noise; the target is 15 dB.
+  [fail] playback_level: The total speech level at the listener is 96.6 dBA (direct + reverberant; the direct sound alone is 84.4 dBA). From 95 dBA it is a hazard to hearing.
+  [pass] early_energy: 76.4 % of the energy arrives within 50 ms (D50).
+  [pass] geometry: The distance fits the room.
+EQ (cut-only):
+  speech_highpass: Highpass 120 Hz, Q 0.7071
+Recommendations:
+  - Turn down the speech to less than 85 dBA in total at the listener. To still follow it, reduce the noise, move the speaker and the listener closer together, or add absorption. Wear hearing protection for as long as it is this loud. 50.0 dBA of direct sound reaches the target.
+Read-only: nothing was changed. This is an estimate from stated values and no certified STI measurement. Do not use it for alarm or evacuation systems. Wear hearing protection near loud tools, and do not try to drown them out with speakers.
+exit 1
+```
+
+**Every word is clear, and it still fails.** The direct sound is 84.4 dBA, which looks just about fine. But the listener is far outside the
+critical distance, so the room adds 12.2 dB, and 96.6 dBA reach the ears. In the quiet bay 50 dBA of direct sound is enough, so turn it
+down.
+
 ## Report
 
 | Field | Meaning |
@@ -610,7 +685,10 @@ Read-only: nothing was changed. This is an estimate from stated values and no ce
 | `sti_with_direct_sound`, `iec_rating_with_direct_sound` | The same with the direct sound. Only reported |
 | `d50_pct` | The D50 in percent |
 | `critical_distance_m`, `drr_db` | See [Formulas](#direct-and-reverberant-sound) |
-| `snr_db`, `speech_spl_dba` | The speech at the listener, over the noise and as a level |
+| `snr_db`, `speech_spl_dba` | The speech at the listener, over the noise and as a level: the direct sound, or the level that you stated there |
+| `total_speech_spl_dba` | The speech at the listener with the room, which is judged for loudness. See [Speech level](#speech-level) |
+| `reverberant_speech_spl_dba` | The part of the total that comes from the room. For a stated level it is the share that follows from the DRR |
+| `total_speech_source` | `direct_plus_reverberant` if it was calculated from the level at 1 m, `stated_at_listener` if you stated `speech_spl_dba` or `snr_db` |
 | `required_spl_dba`, `required_level_1m_dba` | The speech that the target needs, at the listener and at 1 m from the speaker |
 | `inputs` | The values used, with the defaults. `speaker` or `noise` is `null` if you gave a number instead. `speech_source` names the field that the speech level came from |
 | `eq` | The [voice EQ](#voice-eq) |
@@ -627,12 +705,13 @@ Calculated values are rounded to 6 decimals and judged as reported.
 | Check | Fails | Warns |
 |---|---|---|
 | `intelligibility` | `sti` below 0.30 | `sti` below 0.60 |
-| `signal_to_noise` | The speech is below the noise | The speech is less than the target over the noise |
-| `playback_level` | | The required speech or the speech itself is above 85 dBA at the listener |
+| `signal_to_noise` | The speech is below the noise | The speech misses the target by 0.05 dB or more |
+| `playback_level` | The total speech is 95 dBA or more at the listener | The total speech is 85 dBA or more, or the required speech is above 85 dBA |
 | `early_energy` | | D50 below 50 % |
 | `geometry` | | The distance is longer than the diagonal of the room. Only checked if you give the three sides |
 
-The worst check decides the status. Exactly at a limit, the milder one holds: speech as loud as the noise warns, and exactly 85 dBA passes.
+The worst check decides the status. Exactly at a limit, the milder one holds: speech as loud as the noise warns, and a required level of
+exactly 85 dBA passes. **The total speech level is the exception:** exactly 85 dBA warns, and exactly 95 dBA fails.
 
 ## Input limits and errors
 
@@ -705,6 +784,8 @@ number at all is refused with the usage.
   noise is mostly low or mostly high.
 - **The absorption area is an estimate after Sabine** for 0.6 s. It is the area times the absorption coefficient, so real panels need more
   square metres.
+- **The total level is calculated, not measured.** It assumes the same diffuse field, and it is the speech alone: the noise comes on top at
+  the ear. Check it with a sound level meter.
 - **85 dBA is a warning, not a dose.** How long you can listen safely is a matter for the [noise floor advisor](noise-floor-advisor.md).
 
 ## Related pages
