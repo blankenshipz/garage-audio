@@ -2,8 +2,9 @@
 
 A garage is rarely quiet: a fan runs, the bay door is open, or someone starts a saw. The noise floor advisor answers three
 questions about that: how loud is the background, what of the music does it mask, and is it safe to keep listening. The code
-is in `garage_audio/noise_floor_advisor.py` (standard library only). It is available from Python only; there is no command
-and no MCP tool for it.
+is in `garage_audio/noise_floor_advisor.py` (standard library only). Use it from Python, or through the read-only
+[ops MCP tools](guides/mcp.md#blind-listening-tests-garage-climate-and-shop-noise) `noise_floor_assess`, `noise_exposure_plan`
+and `noise_plan_audit`. There is no command for it.
 
 It is read-only: it plays nothing, records nothing, opens no file or device and applies nothing. Every result is marked
 `"applied": false` and `"live_sound_changed": false`. It calculates from the values you give it and measures nothing.

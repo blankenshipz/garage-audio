@@ -14,8 +14,8 @@ and `"live_sound_changed": false`. It calculates from the values you give it and
   a mode that moved.
 - **Never defeat a limiter or a thermal protection.** The trims come on top of them, not instead of them. See the
   [limiter advisor](limiter-advisor.md) and [gain staging](gain-staging.md).
-- **Condensation is a lockout.** If the coldest surface is at or below the dew point, `power_on_allowed` is `false`. Leave the
-  equipment off and unplugged until it is warm and dry, inside and outside.
+- **Condensation is a lockout.** If the coldest surface is at or below the dew point, or below freezing the frost point,
+  `power_on_allowed` is `false`. Leave the equipment off and unplugged until it is warm and dry, inside and outside.
 - **Unknown is not safe.** An unknown IP rating counts as an unsealed device.
 - **The data sheet comes first** wherever it is stricter.
 
@@ -123,13 +123,20 @@ alpha = 8.686 * f^2 * (1.84e-11 / q * t^0.5
 total = alpha * distance_m                                                  (dB)
 ```
 
-**Dew point**, Magnus-Tetens:
+**Dew point and frost point**, Magnus-Tetens over water and over ice:
 
 ```text
 g = ln(RH / 100) + 17.62 * T / (243.12 + T)
 dew point = 243.12 * g / (17.62 - g)
-margin = min(air, equipment surface) - dew point
+frost point = 272.62 * g / (22.46 - g)                  (only if the dew point is below 0)
+margin = min(air, equipment surface) - the higher of the two
 ```
+
+Below 0 degrees C frost forms on a surface that is still a little above the dew point, because ice holds less vapour over it
+than water does. So `dew_point_margin_c` is then counted from the frost point. `dew_point_c` stays the value over water, and
+`frost_point_c` is `null` if the dew point is 0 degrees C or above. `RH` is always over water, also below 0 degrees C, as
+weather services and most sensors state it. In very humid freezing air the frost point is above the air temperature itself,
+at -10 degrees C from about 91 %. Then the equipment stays off.
 
 ## Thresholds
 
@@ -231,7 +238,8 @@ A narrow cut at 57.2 Hz now sits 1.5 Hz beside its mode. Measure again before yo
   "status": "warn",
   "power_on_allowed": true,
   "dew_point_c": -4.96,
-  "dew_point_margin_c": 6.96,
+  "frost_point_c": -4.38,
+  "dew_point_margin_c": 6.38,
   "cold_trim_db": -4.0,
   "warm_up_minutes": 26,
   "recommended_trim_db": -4.0,

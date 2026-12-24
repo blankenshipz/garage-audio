@@ -2,8 +2,8 @@
 
 You have a working audio profile and a new one that should replace it. The profile diff advisor answers three questions
 before you switch: what is different, does the new profile protect the speakers less, and in which order should a person make
-the change. The code is in `garage_audio/profile_diff_advisor.py` (standard library only). It is available from Python only;
-there is no command and no MCP tool for it.
+the change. The code is in `garage_audio/profile_diff_advisor.py` (standard library only). Use it from Python or with a
+[command](#command). The ops MCP server has no tool for it.
 
 It is read-only: it plays nothing, records nothing, opens no file or device and applies nothing. Every result is marked
 `"applied": false` and `"live_sound_changed": false`. It compares the values you give it and does not read the real settings.
@@ -28,6 +28,26 @@ It is read-only: it plays nothing, records nothing, opens no file or device and 
 
 Each takes one dict. The first two take the same input and refuse bad input with a `ProfileDiffAdvisorError`; the
 [audit](#audit) never raises.
+
+## Command
+
+| Command | Function | Reads |
+|---|---|---|
+| `garage-audio profile-diff diff` | `diff_audio_profiles` | An object with `before` and `after` |
+| `garage-audio profile-diff plan` | `plan_safe_migration` | The same |
+| `garage-audio profile-diff audit` | `audit_profile_diff` | An object with `inputs` and `result` |
+
+Each takes a JSON file, or `-` for standard input, and `--json` prints the whole result:
+
+```sh
+echo '{"before": {"limiter_ceiling_dbfs": -3}, "after": {"limiter_ceiling_dbfs": -4}}' | garage-audio profile-diff diff -
+```
+
+The exit status is 0 for the status `pass` or `warn`, 1 for `fail`, a blocked plan or a file that cannot be read, and 2 for a
+usage error or a refused value.
+
+An agent on the Garage Audio MCP server calls the same functions through `garage_operation`, as the read-only operations
+`profile_diff.diff`, `profile_diff.migration_plan` and `profile_diff.audit` ([API contract](../API_CONTRACT.md)).
 
 ## Input
 

@@ -408,6 +408,25 @@ class TweeterProtection(Base):
         self.status(report, 'tweeter_protection', 'warn')
 
 
+    def test_f02_a_capacitor_without_a_listed_tweeter_does_not_pass(self):
+        for topology in BIAMP:
+            for value in (20, 1000):
+                payload = chain(topology, speakers=[speaker('woofer'), speaker('woofer')],
+                                extras={'tweeter_protection_cap_uf': value})
+                report = bom.validate_signal_chain(payload)
+                self.status(report, 'tweeter_protection', 'warn')
+                reason = check(report, 'tweeter_protection')['reason']
+                self.assertEqual(reason, 'No speaker with the role tweeter is listed, so the capacitor cannot be '
+                                         'checked.')
+                self.assertIn(reason, report['warnings'])
+                self.assertEqual(report['tweeter_protection']['tweeters'], [])
+                self.assertIs(bom.audit_bom_plan(plan(payload))['ok'], True)
+        report = bom.validate_signal_chain(chain('biamp', speakers=[speaker('woofer')],
+                                                 extras={'tweeter_protection_cap_uf': None}))
+        self.assertIn('none is stated', check(report, 'tweeter_protection')['reason'])
+        self.assertNotIn('cannot be checked', check(report, 'tweeter_protection')['reason'])
+
+
 class Level(Base):
     def test_the_formula(self):
         for watts, rms, distance, sensitivity in ((50, 100, 1, 90), (100, 60, 3, 87), (60, 60, 0.5, 104),
@@ -547,6 +566,36 @@ class Budget(Base):
                 report = bom.evaluate_bom_budget(payload)
                 self.assertIs(report['tweeter_protection_planned'], planned)
                 self.status(report, 'tweeter_protection', 'pass' if planned else 'warn')
+
+    def test_f01_a_stated_lack_of_capacitors_wins_over_names(self):
+        for topology in BIAMP:
+            for name in ('Speaker wire', 'Wire end caps', 'Film capacitors', 'Tweeter protection capacitor'):
+                with self.subTest(topology=topology, name=name):
+                    payload = shopping(item('cables_wiring', 9, name), topology=topology, tweeter_protection_cap=False)
+                    report = bom.evaluate_bom_budget(payload)
+                    self.assertIs(report['tweeter_protection_planned'], False)
+                    self.status(report, 'tweeter_protection', 'warn')
+                    self.assertIs(bom.audit_bom_plan(plan(payload, 'bom_budget'))['ok'], True)
+
+    def test_f01_only_capacitors_count_by_name(self):
+        for planned, names in (
+                (True, ('Film capacitors', 'Series cap', 'Tweeter protection capacitor', '4.7 uF capacitors',
+                        'Tweeter protection', 'CAPS 20uF', 'End caps and film capacitors', 'No-name film capacitor',
+                        'Capacitor kit, no soldering')),
+                (False, ('Wire end caps', 'End-cap', 'Cap screws M4', 'Socket head cap screw', 'Banana plug dust caps',
+                         'Dust cap', 'No tweeter protection yet', 'Crossover without capacitors', 'Missing series cap',
+                         'Tweeter protection: missing', 'Capable cable'))):
+            for name in names:
+                with self.subTest(name):
+                    report = bom.evaluate_bom_budget(shopping(item('cables_wiring', 9, name), topology='biamp'))
+                    self.assertIs(report['tweeter_protection_planned'], planned)
+                    self.status(report, 'tweeter_protection', 'pass' if planned else 'warn')
+
+    def test_f01_other_caps_can_be_dropped(self):
+        for name, dropped in (('Wire end caps', ['Wire end caps']), ('Film capacitors', [])):
+            report = bom.evaluate_bom_budget(shopping(item('cables_wiring', 20, name, required=False),
+                                                      topology='biamp', budget_usd=800))
+            self.assertEqual([row['name'] for row in report['drop_candidates']], dropped)
 
     def test_bottlenecks(self):
         report = bom.evaluate_bom_budget({'budget_usd': 2000, 'topology': '2.0', 'items': [
