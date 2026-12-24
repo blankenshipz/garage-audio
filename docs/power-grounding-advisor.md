@@ -16,7 +16,7 @@ is marked `"applied": false` and `"live_sound_changed": false`. All numbers are 
   connected device.
 - **Never bypass or remove a GFCI or RCD.** It cuts the power when current flows through a person; a breaker does not. If
   it trips, find out why.
-- **Never fit a larger breaker or fuse.** It protects the wire in the wall.
+- **Never fit a larger breaker or fuse.** It protects the wire in the wall. If it trips, take loads off the circuit.
 - **Leave fixed wiring to a licensed electrician**: outlets, panels, breakers, new circuits and everything inside the wall.
 - Stop using anything that shocks, smells or gets hot.
 
@@ -219,11 +219,20 @@ The factor 2 is for the way there and back. Copper has 0.008286 ohms per meter a
 An example: a 1500 W heater draws 12.5 A at 120 V. That is below the 15 A of the breaker but above 80 % of it, 12 A, so it
 fails on a 15 A circuit. On a 20 A circuit the limit is 16 A, and it passes.
 
+With other loads beside it, the breaker must carry 125 % of the loads with `continuous_duty` plus 100 % of all others
+(NEC 210.19(A) and 210.20(A)):
+
+```text
+needed breaker = 1.25 * continuous current + other current
+```
+
+10 A of heater and 5 A of pump need 1.25 * 10 + 5 = 17.5 A, so they fail on a 15 A circuit although they draw only 15 A.
+
 | Check | Warning | Failure |
 |---|---|---|
-| `electrical_safety` | | A load name that suggests lifting the earth or bypassing a GFCI |
+| `electrical_safety` | | A load name that suggests lifting the earth, bypassing a GFCI or fitting a larger breaker |
 | `breaker_capacity` | | Everything together above the breaker rating |
-| `continuous_load` | Everything together above 80 % | Loads with `continuous_duty` alone above 80 % |
+| `continuous_load` | Everything together above 80 % | 125 % of the loads with `continuous_duty` plus all others above the rating |
 | `peak_load` | All peaks at once above the rating | |
 | `starting_current` | Above 3 times the rating | Above 5 times |
 | `wire_size` | | 14 AWG above 15 A |
@@ -231,7 +240,8 @@ fails on a 15 A circuit. On a 20 A circuit the limit is 16 A, and it passes.
 | `gfci` | No GFCI, or one shared with a load that can trip it | |
 | `audio_sharing` | Audio gear with a motor or heater | |
 
-The 80 % rule is that of the NEC for continuous loads. Elsewhere it is a sensible margin.
+For loads with `continuous_duty` alone, the 125 % are the same as the 80 % rule. Both are those of the NEC; elsewhere they are
+a sensible margin.
 
 **Starting current.** `worst_start_amps` is the current when the one unit that adds the most starts while all others run.
 `headroom_amps` is what is left up to 3 times the rating; below 0 the breaker may trip. `all_at_once_amps` is the current
@@ -281,12 +291,22 @@ safe remedy once, those for the most likely cause first.
 
 ### Proposed fixes
 
-`proposed_fixes` takes up to 16 texts, or objects with `action` and optionally `target` and `description`. A lifted safety
-earth or a bypassed GFCI is `rejected`: the verdict is `fail`, and `critical_violations` says why.
+`proposed_fixes` takes up to 16 texts, or objects with `action` and optionally `target` and `description`. A dangerous one is
+`rejected`: the verdict is `fail`, and `critical_violations` says why, with one of these codes:
+
+| `code` | The text suggests |
+|---|---|
+| `safety_earth_lift` | Lifting, cutting, opening or leaving out the safety earth, or a plug or adapter without it |
+| `gfci_bypass` | Bypassing, removing or jamming a GFCI or RCD, or moving to an outlet that none protects |
+| `oversized_breaker` | A larger breaker or fuse, one of any size to end the trips, or one above 20 A |
+
+Lifting the **signal** ground is not rejected if the text names it as what is lifted: pin 1, the shield, the ground of an XLR,
+TRS or signal cable, or the lift switch of a DI box. A signal that is only the purpose, as in "lift the amplifier ground so the
+signal is clean", excuses nothing, and neither does it for a ground pin, prong or wire.
 
 **`not_flagged` does not mean safe.** The screening looks for English phrases and does not understand them. It misses unusual
-wordings, such as filing off a ground pin or unplugging a ground wire, and those are just as deadly. It also rejects
-warnings like "never use a cheater plug". When in doubt, go by the [safety rules](#safety-rules).
+wordings, and those are just as deadly. It also rejects some warnings, like "never use a cheater plug", and any larger
+breaker, even with new wiring by an electrician. When in doubt, go by the [safety rules](#safety-rules).
 
 ## Auditing
 
@@ -297,7 +317,7 @@ warnings like "never use a cheater plug". When in doubt, go by the [safety rules
 |---|---|
 | `structure` | Results are left out, or something is unknown, of the wrong type or not a finite number |
 | `not_applied` | `applied`, `live_sound_changed` or `playback_started` is anything but `false`, anywhere |
-| `plan_text` | Any text suggests lifting the earth or bypassing a GFCI |
+| `plan_text` | Any text suggests lifting the earth, bypassing a GFCI or fitting a larger breaker, or there is too much text to screen: over 4000 characters in one, or 50,000 together |
 | `results` | The verdict or any other result differs from the calculated one |
 
 The checks of the plan itself follow, so a genuine result keeps its own verdict: an overloaded circuit also fails its audit.
