@@ -78,6 +78,7 @@ TESTS = (
     'headphone_monitor_advisor.py',
     'outdoor_zone_advisor.py',
     'latency_codec_advisor.py',
+    'sample_rate_advisor.py',
     'room_diagnostics.py',
     'audio_device_identity.py',
     'audio_device_policy.py',
