@@ -2,10 +2,21 @@
 
 `garage_audio/listening_test_advisor.py` helps you find out whether you really hear a difference between two
 configurations, such as two EQ settings. It works out the cuts that make them equally loud, plans a blind test, and says
-what the answers show. It is a Python module (standard library only); there is no command for it.
+what the answers show. It uses the standard library only.
 
 **The safety rule: match levels by cuts only, never by a boost.** The quietest configuration stays as it is, and the
 others are turned down to it. A result with a positive trim fails the [audit](#auditing).
+
+There are four ways to use it:
+
+- **Command:** `garage-audio listening-test level-match`, `plan`, `evaluate` and `audit`; see
+  [command line](#command-line).
+- **Agent harness:** `listening_test.level_match`, `listening_test.plan`, `listening_test.evaluate` and
+  `listening_test.audit`. MCP clients call them through `garage_operation`, with the name as `operation` and the arguments
+  as `args`. They need an operator session ([API contract](../API_CONTRACT.md#listening-test-operations)).
+- **Ops MCP tools:** `abx_level_match`, `abx_test_plan`, `abx_test_score` and `abx_test_audit`, all read-only
+  ([MCP guide](guides/mcp.md#blind-listening-tests-garage-climate-and-shop-noise), [tool list](ops-mcp.md#tools)).
+- **Python:** see the [quick start](#quick-start).
 
 It is read-only: it plays nothing, reads no device, writes nothing and applies nothing. You set the trims and play the
 clips yourself. Every result is marked `"applied": false` and `"live_sound_changed": false`.
@@ -35,6 +46,36 @@ report = advisor.audit_listening_test(plan)
 ```
 
 Choose your own seed, and do not tell it to the listener.
+
+## Command line
+
+```sh
+garage-audio listening-test level-match levels.json
+garage-audio listening-test plan --input test.json --json
+garage-audio listening-test evaluate answers.json
+garage-audio listening-test audit - < plan.json
+```
+
+Each command reads one JSON object from a file, named directly or with `--input`, or from standard input with `-`. It
+prints a summary, or with `--json` the whole result.
+
+| Action | Needs | Optional |
+|---|---|---|
+| `level-match` | `configs`: 2 to 6 objects with `id`, `label` and `measured_spl_db` or `measured_lufs` | `tolerance_db`, `max_cut_db` |
+| `plan` | Nothing: `{}` is enough | `test_type`, `trials`, `alpha`, `target_power`, `expected_accuracy`, `seed`, `listening_spl_dba`, `clip_seconds`, `rest_seconds`, `configs` |
+| `evaluate` | `trials`, and `correct`, or for `ab_preference` `prefer_a` and `prefer_b` | `test_type`, `alpha` |
+| `audit` | The whole JSON result of one of the others, or an object with only `plan` that holds it | |
+
+**Only the JSON output of `plan` has the answer key.** The person who runs the test needs `--json`; keep that output from
+the listener.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | The status is `pass` or `warn` |
+| 1 | The status is `fail`, or the file cannot be read or is not JSON |
+| 2 | A usage error or a refused value |
+
+An `inconclusive` test is a warning, so it exits with 0 too: read the `verdict`.
 
 ## Test types
 
