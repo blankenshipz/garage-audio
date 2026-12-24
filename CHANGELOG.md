@@ -28,6 +28,70 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Changed: guides for the power, noise floor and enclosure commands, and a pre-flight recipe
+
+- The [power and grounding](docs/power-grounding-advisor.md), [noise floor](docs/noise-floor-advisor.md) and
+  [enclosure](docs/enclosure-advisor.md) pages describe the commands, exit statuses and agent operations of PR #131. The
+  [environment](docs/environment-advisor.md) page names its three ops MCP tools.
+- The README and the [documentation index](docs/README.md) list the new commands and the `#imaging` panel of PR #132.
+- The [use-case cookbook](docs/guides/use-cases.md#16-stereo-imaging-power-circuit--subwoofer-enclosure-pre-flight-check)
+  has a recipe that checks stereo imaging, the mains circuit and a subwoofer cabinet before anything is built (16), with output
+  from live runs.
+- This changelog has the entries for PRs #131 and #132. Documentation only.
+
+### Changed: a winter checkup recipe, and the safety rules of the read-only advisors
+
+- The [use-case cookbook](docs/guides/use-cases.md#15-winter-garage-checkup--hardware-bom-safety-frost-point-condensation-guard--acoustic-drift-check)
+  has a recipe for a winter garage checkup (15): tweeter protection in a parts list, frost on the equipment, due maintenance and
+  acoustic drift, with output from live runs.
+- The [architecture and safety guide](docs/guides/architecture-and-safety.md#parts-list-climate-and-listening-tests) describes the rules
+  of PR #128. The README and the [documentation index](docs/README.md) list the maintenance advisor.
+- This changelog has the entries for PRs #126, #128 and #129. Documentation only (PR #134).
+
+### Added: commands and agent operations for the power, noise floor and enclosure advisors
+
+- `garage-audio power` (`budget`, `ground-loop`, `audit`), `garage-audio noise-floor` (`floor`, `exposure`, `audit`) and
+  `garage-audio enclosure` (`design`, `compare`, `audit`) read JSON and print a summary, or the whole result with `--json`. An
+  unsafe result exits with 1.
+- Nine read-only operations for agents: `power.circuit_budget`, `power.ground_loop`, `power.audit_plan`, `noise_floor.evaluate`,
+  `noise_floor.session_exposure`, `noise_floor.audit_plan`, `enclosure.design`, `enclosure.compare` and `enclosure.audit_plan`
+  ([API contract](API_CONTRACT.md)).
+- They store, switch, play and apply nothing. Tested with synthetic data only (PR #131).
+
+### Added: stereo imaging, early reflections and comb filtering in the dashboard
+
+- **Stereo imaging, early reflections & comb filtering** (`#imaging`) on **Measure** shows where the first reflections of two
+  speakers come from, which frequencies they cancel at the seat and whether both channels are alike there, and audits an edited plan
+  ([dashboard](docs/dashboard.md#stereo-imaging-early-reflections--comb-filtering)). It calculates in the browser with the rules of
+  `garage_audio/imaging_advisor.py`; tests compare the two.
+- The panel is read-only: it plays, saves and applies nothing. What the audit cannot confirm fails. Tested with synthetic data only
+  (PR #132).
+
+### Changed: ops MCP tool counts, advisor access and quickstart
+
+- The [ops MCP page](docs/ops-mcp.md) and the architecture guide give the current count of 172 tools, 111 of them read-only. The
+  [imaging](docs/imaging-advisor.md) and [coverage](docs/coverage-advisor.md) pages name the ways to use each advisor.
+- The [quickstart](docs/guides/quickstart.md) and the [contributor guide for advisors](docs/guides/contributing-advisors.md) are updated.
+  Documentation only (PR #129).
+
+### Fixed: safety of the BOM, environment and listening test advisors
+
+Findings of a safety review. Plans that passed before can now warn or fail (PR #128).
+
+- **BOM:** `tweeter_protection_cap: false` wins over item names. End caps, dust caps, cap screws and names that state a lack no longer
+  count as capacitors. A stated tweeter capacitor without a listed tweeter gives a warning.
+- **Environment:** with a dew point below 0 degrees C, the condensation margin counts from the higher of the dew point and the frost
+  point. New field: `frost_point_c`.
+- **Listening test:** a matched `measured_spl_db` more than 3 dB above the planned level gives a warning, and fails above 100 dB.
+- Tested with synthetic data only.
+
+### Added: system health, baseline drift and preventive maintenance advisor
+
+- `garage_audio/maintenance_advisor.py` compares a checkup with a baseline, names likely causes with an inspection checklist, and says
+  which maintenance task is due ([maintenance advisor](docs/maintenance-advisor.md)). It also audits a result.
+- Python only, with no command and no MCP tool. Read-only: it measures, plays and applies nothing, and keeps no record. Tested with
+  synthetic data only (PR #126).
+
 ### Changed: guides for the new commands and tools, and a stereo and phase recipe
 
 - The [use-case cookbook](docs/guides/use-cases.md#14-stereo-imaging--submain-phase-alignment-check) has a recipe for stereo imaging and

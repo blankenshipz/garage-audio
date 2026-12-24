@@ -1,8 +1,9 @@
 # Power and grounding advisor
 
-Three Ops MCP tools look at the AC side of a garage system: whether the audio gear and the workshop loads fit on one
-branch circuit, in which order to switch them, and where hum comes from. The code is in
-`garage_audio/power_grounding_advisor.py` (standard library only).
+The power and grounding advisor looks at the AC side of a garage system: whether the audio gear and the workshop loads fit
+on one branch circuit, in which order to switch them, and where hum comes from. The code is in
+`garage_audio/power_grounding_advisor.py` (standard library only). Use it through the [ops MCP tools](#tools), the
+[command](#command), the [agent harness operations](#agent-harness-operations) or [from Python](#from-python).
 
 It is advice only: it switches nothing, plays nothing, reads no device, writes nothing and applies nothing. Every result
 is marked `"applied": false` and `"live_sound_changed": false`. All numbers are calculated from the values you give.
@@ -33,7 +34,28 @@ ground.
 | `power_plan_audit` | Checks a result of one of the other two |
 
 They are on the [operator MCP server](ops-mcp.md) only, read-only, and work the same in both of its modes. The
-[MCP guide](guides/mcp.md#power-circuit-budget-and-ground-loop-safety) lists their arguments. There is no command for them.
+[MCP guide](guides/mcp.md#power-circuit-budget-and-ground-loop-safety) lists their arguments.
+
+### Command
+
+| Command | The same as |
+|---|---|
+| `garage-audio power budget` | `power_circuit_budget` |
+| `garage-audio power ground-loop` | `ground_loop_diagnose` |
+| `garage-audio power audit` | `power_plan_audit` |
+
+Each reads one JSON object from a file, or from standard input with `-`, and prints a summary, or with `--json` the whole
+result. `audit` takes the whole JSON result of one of the other two, or an object with only `plan` that holds it.
+
+The exit status is 0 for the verdict `pass` or `warn`; 1 for the verdict `fail`, which includes anything `audit` cannot
+confirm, or if a file cannot be read or is not JSON; and 2 for a usage error or a refused value. So an overloaded circuit or a
+dangerous fix exits with 1, unlike the analyses of `garage-audio imaging`, which exit with 0 whatever their verdict.
+
+### Agent harness operations
+
+`power.circuit_budget`, `power.ground_loop` and `power.audit_plan` are read-only. MCP clients call them through
+`garage_operation`, with the name as `operation` and the arguments as `args`. They need an operator session. The
+[API contract](../API_CONTRACT.md#power-and-grounding-operations) lists the arguments and results.
 
 ## Examples
 

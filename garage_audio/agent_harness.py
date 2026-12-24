@@ -18,9 +18,10 @@ import uuid
 from pathlib import Path
 
 from . import acoustic_history, agent_guard, agent_runtime, amp_matching, audit_report, coverage_advisor
-from . import crossover_advisor, dsp_linter, fleet_profiles
+from . import crossover_advisor, dsp_linter, enclosure_advisor, fleet_profiles
 from . import gain_staging, imaging_advisor, listening_scenes, loudness_planner, measurement_qa, multisub_optimizer
-from . import phase_advisor, playback_schedules, private_records, profile_bundles, profile_diff_advisor
+from . import noise_floor_advisor, phase_advisor, playback_schedules, power_grounding_advisor, private_records
+from . import profile_bundles, profile_diff_advisor
 from . import room_acoustics, room_decay, source_routing, target_curves
 from . import treatment_planner, zone_sync
 from .agent_runtime import MAX_TIMEOUT, MAX_TURNS, PROVIDERS, AgentFailure, Cancelled
@@ -160,6 +161,17 @@ SCHEMAS = {
     **dict.fromkeys(('profile_diff.diff', 'profile_diff.migration_plan'),
                     (['before', 'after'], ['max_safe_ceiling_dbfs', 'notes'])),
     'profile_diff.audit': (['inputs', 'result'], []),
+    'power.circuit_budget': (['loads'], [name for name in power_grounding_advisor.BUDGET_FIELDS if name != 'loads']),
+    'power.ground_loop': (['interconnect'], [name for name in power_grounding_advisor.GROUND_LOOP_FIELDS
+                                             if name != 'interconnect']),
+    'power.audit_plan': (['plan'], []),
+    'noise_floor.evaluate': ([], ['preset', 'octave_bands_db', 'ambient_dba', 'ambient_dbc', 'target_listening_dba',
+                                  'session_minutes', 'safe_ceiling_dba']),
+    'noise_floor.session_exposure': (['segments'], ['target_spl_dba', 'hearing_protection_nrr']),
+    'noise_floor.audit_plan': (['plan'], []),
+    'enclosure.design': ([], list(enclosure_advisor.PLAN_FIELDS)),
+    'enclosure.compare': (['candidates'], ['goal']),
+    'enclosure.audit_plan': (['plan'], []),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
@@ -608,6 +620,54 @@ _GROUP_TYPES = {
         **dict.fromkeys(('before', 'after', 'inputs', 'result'), {'type': 'object'}),
         'max_safe_ceiling_dbfs': _bounded('number', profile_diff_advisor.SAFE_CEILING_DBFS),
         'notes': _string(profile_diff_advisor.MAX_NOTES),
+    },
+    'power': {
+        # power_grounding_advisor checks how many loads and fixes there are and every field in them.
+        'loads': {'type': 'array', 'items': {'type': 'object'}},
+        'circuit': {'type': 'string', 'enum': list(power_grounding_advisor.CIRCUIT_PRESETS)},
+        'voltage_v': _bounded('number', power_grounding_advisor.VOLTAGE_V),
+        'breaker_amps': _bounded('number', power_grounding_advisor.BREAKER_AMPS),
+        'length_m': _bounded('number', power_grounding_advisor.LENGTH_M),
+        'wire_awg': {'type': 'integer', 'enum': list(power_grounding_advisor.COPPER_OHM_PER_M)},
+        **dict.fromkeys(('gfci', 'cable_tv_or_antenna_connected'), {'type': 'boolean'}),
+        'interconnect': {'type': 'string', 'enum': list(power_grounding_advisor.INTERCONNECTS)},
+        'symptom': {'type': 'string', 'enum': list(power_grounding_advisor.SYMPTOMS)},
+        'observed_hz': _bounded('number', power_grounding_advisor.OBSERVED_HZ),
+        'mains_hz': {'type': 'integer', 'enum': list(power_grounding_advisor.MAINS_HZ)},
+        'ac_circuits': _bounded('integer', power_grounding_advisor.AC_CIRCUITS),
+        'usb_connection': {'type': 'string', 'enum': list(power_grounding_advisor.USB_CONNECTIONS)},
+        'parallel_power_cable_run_m': _bounded('number', power_grounding_advisor.PARALLEL_RUN_M),
+        'proposed_fixes': {'type': 'array', 'items': {'anyOf': [{'type': 'string'}, {'type': 'object'}]}},
+        'plan': {'type': 'object'},  # power_grounding_advisor.audit_power_plan reports what is wrong with it
+    },
+    'noise_floor': {
+        'preset': {'type': 'string', 'enum': list(noise_floor_advisor.NOISE_PRESETS)},
+        # By band, or a list from 63 Hz to 8 kHz. noise_floor_advisor checks that all eight are there.
+        'octave_bands_db': {'anyOf': [{'type': 'object'},  # by band, or a list from 63 Hz to 8 kHz
+                                       {'type': 'array', 'items': _bounded('number', noise_floor_advisor.LEVEL_DB)}]},
+        **dict.fromkeys(('ambient_dba', 'ambient_dbc'), _bounded('number', noise_floor_advisor.LEVEL_DB)),
+        **dict.fromkeys(('target_listening_dba', 'target_spl_dba'), _bounded('number', noise_floor_advisor.TARGET_DBA)),
+        'session_minutes': _bounded('number', (noise_floor_advisor.MIN_MINUTES, noise_floor_advisor.MAX_SESSION_MINUTES)),
+        'safe_ceiling_dba': _bounded('number', noise_floor_advisor.SAFE_CEILING_DBA),
+        'hearing_protection_nrr': _bounded('number', noise_floor_advisor.NRR_DB),
+        # noise_floor_advisor checks how many there are and every field in them.
+        'segments': {'type': 'array', 'items': {'type': 'object'}},
+        'plan': {'type': 'object'},  # noise_floor_advisor.audit_noise_plan reports what is wrong with it
+    },
+    'enclosure': {
+        'preset': {'type': 'string', 'enum': list(enclosure_advisor.DRIVER_PRESETS)},
+        # enclosure_advisor checks every field in the objects, and how many candidates there are.
+        **dict.fromkeys(('driver', 'port'), {'type': 'object'}),
+        'candidates': {'type': 'array', 'items': {'type': 'object'}},
+        'alignment': {'type': 'string', 'enum': list(enclosure_advisor.ALIGNMENTS)},
+        'vb_liters': _bounded('number', enclosure_advisor.VB_LITERS),
+        'fb_hz': _bounded('number', enclosure_advisor.FB_HZ),
+        'input_power_watts': _bounded('number', enclosure_advisor.INPUT_POWER_W),
+        'subsonic_hpf_hz': _bounded('number', enclosure_advisor.SUBSONIC_HPF_HZ),
+        'subsonic_hpf_type': {'type': 'string', 'enum': list(enclosure_advisor.HPF_TYPES)},
+        'target_qtc': _bounded('number', enclosure_advisor.TARGET_QTC),
+        'goal': {'type': 'string', 'enum': list(enclosure_advisor.GOALS)},
+        'plan': {'type': 'object'},  # enclosure_advisor.audit_enclosure_plan reports what is wrong with it
     },
 }
 
@@ -1619,6 +1679,52 @@ class Store:
                  if change['field'] == 'peq_bands' for band in change['after'] or ()]
         return _verified(report, report.get('live_sound_changed') is False, bands)
 
+    @staticmethod
+    def _power(operation, args):
+        """Circuit load, switching order and causes of hum. Nothing is stored, switched or applied.
+        An unsafe circuit, fix or plan is a result with safe false, not a refusal."""
+        call = {'power.circuit_budget': power_grounding_advisor.evaluate_circuit_budget,
+                'power.ground_loop': power_grounding_advisor.diagnose_ground_loop,
+                'power.audit_plan': power_grounding_advisor.audit_power_plan}[operation]
+        try:
+            report = call(**args)
+        except power_grounding_advisor.PowerGroundingError as error:
+            raise _refusal(error) from None
+        # Whatever was asked, the advice must not lift the safety earth or bypass ground-fault protection.
+        hazardous = any(map(power_grounding_advisor.screen_action, report.get('recommendations', ())))
+        return _verified(report, report.get('live_sound_changed') is False and not hazardous)
+
+    @staticmethod
+    def _noise_floor(operation, args):
+        """Background noise and the daily noise dose. Nothing is stored, played or applied.
+        Too much noise is a result with ok false, not a refusal."""
+        try:
+            if operation == 'noise_floor.audit_plan':
+                report = noise_floor_advisor.audit_noise_plan(args['plan'])
+            else:
+                report = {'noise_floor.evaluate': noise_floor_advisor.evaluate_noise_floor,
+                          'noise_floor.session_exposure': noise_floor_advisor.compute_session_exposure}[operation](args)
+        except noise_floor_advisor.NoiseFloorAdvisorError as error:
+            raise _refusal(error) from None
+        return _verified(report, report.get('live_sound_changed') is False,
+                         [part.get('recommended_trim_db', 0) for part in (report, *report.get('segments', ()))])
+
+    @staticmethod
+    def _enclosure(operation, args):
+        """Sealed and ported cabinets. Nothing is stored, played or applied.
+        An unsafe cabinet or plan is a result with safe false, not a refusal."""
+        call = {'enclosure.design': enclosure_advisor.design_enclosure,
+                'enclosure.compare': enclosure_advisor.compare_enclosures,
+                'enclosure.audit_plan': enclosure_advisor.audit_enclosure_plan}[operation]
+        try:
+            report = call(**args)
+        except enclosure_advisor.EnclosureAdvisorError as error:
+            raise _refusal(error) from None
+        # A ported design always comes with its subsonic high-pass filter.
+        unprotected = any(part.get('alignment') == 'ported' and part.get('subsonic_hpf_hz') is None
+                          for part in (report, *report.get('candidates', ())))
+        return _verified(report, report.get('live_sound_changed') is False and not unprotected)
+
     def _schedule(self, operation, args, application):
         """Quiet hours and the stored sleep timer. A change is saved at once; no sound and no volume is changed."""
         # The same file as the schedule tools of the dashboard, which do not take the application lock: share the
@@ -1788,6 +1894,12 @@ class Store:
             return self._phase(operation, args)
         if operation.startswith('profile_diff.'):
             return self._profile_diff(operation, args)
+        if operation.startswith('power.'):
+            return self._power(operation, args)
+        if operation.startswith('noise_floor.'):
+            return self._noise_floor(operation, args)
+        if operation.startswith('enclosure.'):
+            return self._enclosure(operation, args)
         if operation.startswith(('schedule.', 'sleep_timer.')):
             return self._schedule(operation, args, application)
         if operation.startswith('bundle.'):

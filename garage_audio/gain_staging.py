@@ -380,6 +380,7 @@ def _listed(channels):
 MAX_DEPTH, MAX_NODES, MAX_FINDINGS = 32, 100_000, 100
 MAX_PATH, SAFE_KEY = 160, re.compile(r'[A-Za-z0-9_]{1,40}')  # what a message may repeat of a plan
 STATED_TOLERANCE = 1e-6                     # relative; the voltages in a report are rounded
+STATED_TOLERANCE_DB = _db(1 + STATED_TOLERANCE)
 CHECKS = ('structure', 'finite_numbers', 'not_applied', 'zero_gain', 'limiter_ceiling', 'amp_clipping',
           'channel_assignment', 'mono_sum', 'tweeter_protection')
 ANALYSIS_CHECKS, MATRIX_CHECKS = CHECKS[4:6], CHECKS[6:]
@@ -390,6 +391,10 @@ SECTIONS = ('analysis', 'matrix')           # as printed with --json, or both in
 ANALYSIS_PARTS = ('inputs', 'dac_output', 'amp_interface')
 ANALYSIS_KEYS = (*ANALYSIS_PARTS, 'digital_trim_db', 'limiter_ceiling_db', 'analog_pad_db', 'post_trim_vrms',
                  'clips_amp_before_0dbfs')
+# Any of these makes a dict an analysis, wherever it is in a plan.
+LEVEL_KEYS = ('dac_output', 'amp_interface', 'dac_max_vrms', 'dac_max_dbu', 'peak_0dbfs_vrms', 'peak_0dbfs_dbu',
+              'post_trim_vrms', 'post_trim_dbu', 'amp_input_sensitivity_vrms', 'amp_input_sensitivity_dbu',
+              'clips_amp_before_0dbfs', 'overdrive_db', 'headroom_margin_db', 'digital_clip_point_dbfs')
 MATRIX_KEYS = ('channels', 'camilladsp_preview', 'topology', 'dac_channels', 'tweeter_protection')
 KNOWN_ROLES = frozenset(role for roles in TOPOLOGY_ROLES.values() if roles for role in roles)
 ZONE_ROLE = re.compile(r'zone[1-9]_(left|right)')
@@ -402,6 +407,23 @@ def _is_cut(value):
 
 def _is_tweeter_hpf(value):
     return _within(value, TWEETER_HPF_HZ)
+
+
+def _has_levels(value):
+    """Whether this is an analysis, or enough of one to say how the DAC drives the amplifier."""
+    inputs = value.get('inputs')
+    return any(key in value or isinstance(inputs, dict) and key in inputs for key in LEVEL_KEYS)
+
+
+def _has_sources(value):
+    """Whether this says which inputs an output plays, as an entry of a mixer mapping or of a channel list does."""
+    if 'sources' not in value:
+        return False
+    sources = value['sources']
+    if isinstance(sources, dict):
+        sources = list(sources.values())
+    return 'dest' in value or isinstance(sources, (list, tuple)) and any(
+        isinstance(source, dict) and ('channel' in source or 'gain' in source) for source in sources)
 
 
 def _at(where, key):
@@ -417,6 +439,8 @@ class _Audit:
     def __init__(self):
         self.violations, self.warnings, self.failed, self.nodes = [], [], set(), 0
         self.applicable = set(CHECKS[:4])
+        self.analyses, self.routes = [], []     # (value, place) of all that the sweep finds
+        self.checked = set()                    # the id() of those that were checked as part of a section
 
     def fail(self, check, message):
         self.failed.add(check)
@@ -427,12 +451,20 @@ class _Audit:
         if not _is_cut(value):
             self.fail('zero_gain', f'{at}: must be a finite number of at most 0 dB')
 
-    def sweep(self, value, where='', depth=0):
-        """Check every gain, every ``applied`` and every number, wherever it is: somebody may copy it."""
+    def sweep(self, value, where='', depth=0, part=False):
+        """Check every gain, every ``applied`` and every number, wherever it is: somebody may copy it.
+
+        Analyses and mixer sources are only collected, for ``strays``. ``part`` is true for a part of an analysis.
+        """
         self.nodes += 1
         if depth > MAX_DEPTH or self.nodes > MAX_NODES:
             raise ValueError('too deep or too large')
         if isinstance(value, dict):
+            whole = _has_levels(value) and not (part and not any(key in value for key in ANALYSIS_PARTS))
+            if whole:
+                self.analyses.append((value, f'{where}.' if where else ''))
+            if _has_sources(value):
+                self.routes.append((value['sources'], _at(where, 'sources')))
             for key, item in value.items():
                 at = _at(where, key)
                 if key in CUT_KEYS:
@@ -448,12 +480,22 @@ class _Audit:
                     self.applicable.add('tweeter_protection')
                     self.fail('tweeter_protection', '{}: must be a number from {:g} to {:g} Hz'.format(
                         at, *TWEETER_HPF_HZ))
-                self.sweep(item, at, depth + 1)
+                self.sweep(item, at, depth + 1, whole and key in ANALYSIS_PARTS)
         elif isinstance(value, (list, tuple)):
             for index, item in enumerate(value):
                 self.sweep(item, f'{where}[{index}]', depth + 1)
         elif type(value) in (int, float) and not _is_number(value):
             self.fail('finite_numbers', f'{where}: is not a finite number')
+
+    def strays(self):
+        """Check the analyses and mixer sources outside the usual places: somebody may copy them too."""
+        for section, at in self.analyses:
+            if id(section) not in self.checked:
+                self.levels(section, at)
+        for sources, at in self.routes:
+            if id(sources) not in self.checked:
+                self.applicable.add('mono_sum')
+                self.sources(sources, at, DAC_CHANNELS[1])  # such a mixer may come after another one
 
     def not_applied(self, section, at):
         if 'applied' not in section:
@@ -461,8 +503,12 @@ class _Audit:
 
     # ---- analysis
     def analysis(self, section, at):
-        self.applicable.update(ANALYSIS_CHECKS)
         self.not_applied(section, at)
+        self.levels(section, at)
+
+    def levels(self, section, at):
+        self.checked.add(id(section))
+        self.applicable.update(ANALYSIS_CHECKS)
         parts = [section]
         for name in ANALYSIS_PARTS:
             if isinstance(section.get(name), dict):
@@ -488,23 +534,30 @@ class _Audit:
         """Of values that contradict each other, the worst one counts."""
         if any(flag is not False for flag in stated('clips_amp_before_0dbfs')):
             self.fail('amp_clipping', f'{at}clips_amp_before_0dbfs: must be false; use an analog pad or a digital trim')
+        for key, sign in (('overdrive_db', 1), ('headroom_margin_db', -1), ('digital_clip_point_dbfs', -1)):
+            for value in stated(key):
+                if value is not None and not (_is_number(value) and sign * value <= STATED_TOLERANCE_DB):
+                    self.fail('amp_clipping', f"{at}{key}: must be a number of at {'most' if sign > 0 else 'least'} "
+                                              '0 dB; anything else means that the amplifier input clips')
         limits, levels = stated('amp_input_sensitivity_vrms'), stated('post_trim_vrms')
+        limits_dbu = stated('amp_input_sensitivity_dbu')
         peaks = stated('dac_max_vrms', 'peak_0dbfs_vrms')
         peaks_dbu, levels_dbu = stated('dac_max_dbu', 'peak_0dbfs_dbu'), stated('post_trim_dbu')
         cuts = [stated(key) for key in ('digital_trim_db', 'analog_pad_db')]
         if not all(_is_number(volts) and volts > 0 for volts in limits + levels + peaks):
             self.fail('amp_clipping', f'{at}voltages: must be finite numbers above 0')
             return
-        if not all(_within(level, DBU_RANGE) for level in peaks_dbu + levels_dbu):
+        if not all(_within(level, DBU_RANGE) for level in limits_dbu + peaks_dbu + levels_dbu):
             self.fail('amp_clipping', '{}levels in dBu: must be numbers from {:g} to {:g}'.format(at, *DBU_RANGE))
             return
+        limits += map(dbu_to_vrms, limits_dbu)
         peaks += map(dbu_to_vrms, peaks_dbu)
         levels += map(dbu_to_vrms, levels_dbu)
         if peaks and all(_is_cut(value) for values in cuts for value in values):
             levels.append(max(peaks) * _ratio(sum(max(values, default=0.0) for values in cuts)))
         if not limits or not levels:
             self.fail('amp_clipping', f'{at}amplifier input: cannot be checked without the DAC level and '
-                                      'amp_input_sensitivity_vrms')
+                                      'amp_input_sensitivity_vrms or amp_input_sensitivity_dbu')
         elif max(levels) > min(limits) * (1 + STATED_TOLERANCE):
             self.fail('amp_clipping', f'{at}amplifier input: the DAC delivers up to {max(levels):.4g} Vrms, but the '
                                       f'input takes {min(limits):.4g} Vrms; use an analog pad or a digital trim')
@@ -536,7 +589,8 @@ class _Audit:
             self.fail('structure', f'{at}channels: must be a list of channels')
             self.fail('tweeter_protection', f'{at}channels: without them, the tweeters are not known')
             return None
-        used, roles, tweeters, unknown, good = set(), set(), set(), False, True
+        used, roles, tweeters, floors, unknown, good = set(), set(), set(), [], False, True
+        highpasses = []
         for index, entry in enumerate(channels):
             where = f'{at}channels[{index}]'
             if not isinstance(entry, dict):
@@ -549,12 +603,15 @@ class _Audit:
                 role = ''
             roles.add(role)
             if self.destination(channel, f'{where}.dac_channel_0based', count, used):
-                if entry.get('dac_channel_1based', channel + 1) != channel + 1:
+                label = entry.get('dac_channel_1based', channel + 1)
+                if type(label) is not int or label != channel + 1:
                     self.fail('channel_assignment', f'{where}.dac_channel_1based: does not match dac_channel_0based')
             else:
                 good = False
             if entry.get('is_tweeter', False) is not False or _is_tweeter(role):
                 tweeters.add(channel if _is_index(channel, count) else None)
+                floors.append(entry.get('min_hpf_hz'))
+                highpasses.append(entry.get('tweeter_hpf_hz'))
                 if entry.get('tweeter_protection_required') is not True or not _is_tweeter_hpf(entry.get('min_hpf_hz')):
                     self.fail('tweeter_protection', f'{where}: a tweeter must have tweeter_protection_required and a '
                                                     'min_hpf_hz from {:g} to {:g}'.format(*TWEETER_HPF_HZ))
@@ -563,7 +620,7 @@ class _Audit:
             if 'sources' in entry:
                 self.sources(entry['sources'], f'{where}.sources', len(INPUTS))
         self.topology(section, at, roles, unknown)
-        self.protection(section, at, tweeters)
+        self.protection(section, at, tweeters, floors, highpasses)
         return used if good else None
 
     def topology(self, section, at, roles, unknown):
@@ -580,8 +637,23 @@ class _Audit:
         elif topology == 'multi_zone' and not all(map(ZONE_ROLE.fullmatch, roles)):
             self.fail('structure', f'{at}channels: multi_zone has the roles zone1_left, zone1_right and so on')
 
-    def protection(self, section, at, tweeters):
+    def protection(self, section, at, tweeters, floors, highpasses):
+        """``floors`` and ``highpasses`` are what the tweeter channels state themselves. The highest floor counts."""
         protection = section.get('tweeter_protection')
+        floor = max(filter(_is_tweeter_hpf, floors), default=TWEETER_HPF_HZ[0])
+        highpasses = [*highpasses, section.get('tweeter_hpf_hz')]
+        if isinstance(protection, dict):
+            stated = protection.get('min_hpf_hz')
+            if _is_tweeter_hpf(stated):
+                if stated < floor * (1 - STATED_TOLERANCE):
+                    self.fail('tweeter_protection', f'{at}tweeter_protection.min_hpf_hz: {stated:g} Hz is below the '
+                                                    f'{floor:g} Hz that a tweeter channel needs')
+                floor = max(floor, stated)
+            highpasses.append(protection.get('tweeter_hpf_hz'))
+        for highpass in filter(_is_tweeter_hpf, highpasses):  # the sweep reports what is outside the range
+            if highpass < floor * (1 - STATED_TOLERANCE):
+                self.fail('tweeter_protection', f'{at}tweeter_hpf_hz: {highpass:g} Hz is below the min_hpf_hz of '
+                                                f'{floor:g} Hz')
         if tweeters and protection is not None:
             listed = protection.get('tweeter_channels') if isinstance(protection, dict) else None
             if not isinstance(listed, (list, tuple)) or protection.get('required') is not True \
@@ -591,7 +663,7 @@ class _Audit:
                                                 'with a min_hpf_hz from {:g} to {:g}'.format(*TWEETER_HPF_HZ))
         if tweeters and section.get('tweeter_hpf_hz') is None:
             self.warnings.append(f'{at}tweeter_hpf_hz: is not stated. Set a high-pass of at least '
-                                 f'{TWEETER_HPF_HZ[0]:g} Hz for the tweeters before anything is played.')
+                                 f'{floor:g} Hz for the tweeters before anything is played.')
 
     def destination(self, channel, at, count, used):
         if not _is_index(channel, count):
@@ -609,7 +681,7 @@ class _Audit:
             self.fail('structure', f'{at}.mapping: must be a list of destinations')
             return
         size, used, good = mixer.get('channels'), set(), True
-        if size != {'in': len(INPUTS), 'out': count}:
+        if size != {'in': len(INPUTS), 'out': count} or any(type(number) is not int for number in size.values()):
             self.fail('channel_assignment', f'{at}.channels: must be {len(INPUTS)} in and {count} out')
         for index, entry in enumerate(mapping):
             where = f'{at}.mapping[{index}]'
@@ -624,6 +696,7 @@ class _Audit:
 
     def sources(self, sources, at, inputs):
         """The inputs of one output. A sum must stay below full scale even if all of them are the same signal."""
+        self.checked.add(id(sources))
         if not isinstance(sources, (list, tuple)) or not sources \
                 or not all(isinstance(source, dict) and _is_index(source.get('channel'), inputs) for source in sources):
             self.fail('structure', f'{at}: must be a list of sources with a channel from 0 to {inputs - 1}')
@@ -655,13 +728,15 @@ class _Audit:
             if not is_analysis and not is_matrix and (at or len(found) == 1):
                 self.not_applied(section, at)
                 self.fail('structure', f"{at or 'the plan'}: is neither a gain staging analysis nor a channel matrix")
+        self.strays()
 
 
 def audit_gain_staging_plan(plan):
     """Check a plan against the fixed limits: ``{'ok', 'applied', 'checks', 'violations', 'warnings'}``.
 
     The plan may be the result of ``analyze_gain_staging`` or ``plan_channel_matrix``, both as
-    ``{'analysis': ..., 'matrix': ...}``, or come from anywhere else. Clipping is worked out again from the voltages.
+    ``{'analysis': ..., 'matrix': ...}``, or come from anywhere else. Clipping is worked out again from the levels, and
+    an analysis or a mixer is checked wherever it is in the plan.
     This never raises: what cannot be read is a violation. ``checks`` lists for each group of limits whether it passed;
     one with ``applicable`` false had nothing to look at.
     """

@@ -248,12 +248,20 @@ plan that was written by hand. These are violations:
 | `not_applied` | `applied` is missing, or anything but `false` anywhere in the plan |
 | `zero_gain` | A trim, pad, limiter ceiling or mixer gain is above 0 dB or not a number, or a gain is linear instead of in dB |
 | `limiter_ceiling` | The ceiling is missing or above 0 dBFS. Above -0.1 dBFS gives a warning |
-| `amp_clipping` | The DAC overdrives the amplifier input, going by its levels in volts or in dBu, or that cannot be told |
-| `channel_assignment` | A DAC channel is used twice, does not exist or is not a whole number (`true` is not 1), or the mixer and the channel list do not agree |
+| `amp_clipping` | The DAC overdrives the amplifier input, going by the levels of both in volts or in dBu, or that cannot be told. Also an `overdrive_db` above 0, or a `headroom_margin_db` or `digital_clip_point_dbfs` below 0 |
+| `channel_assignment` | A DAC channel is used twice, does not exist or is not a whole number (`true` is not 1, and neither is `1.0`; this includes `dac_channel_1based` and the `in` and `out` of a mixer), or the mixer and the channel list do not agree |
 | `mono_sum` | An output with two or more sources has one above -6 dB, or together they can exceed 0 dBFS. Two equal ones need -6.0206 dB each |
-| `tweeter_protection` | A tweeter channel without `tweeter_protection_required` and a `min_hpf_hz` from 800 to 20000, a `tweeter_hpf_hz` outside that range, or an unknown role in a matrix without a `topology` |
+| `tweeter_protection` | A tweeter channel without `tweeter_protection_required` and a `min_hpf_hz` from 800 to 20000, a `tweeter_hpf_hz` outside that range or below the highest stated `min_hpf_hz`, a `min_hpf_hz` of `tweeter_protection` below that of a tweeter channel, or an unknown role in a matrix without a `topology` |
 
-The audit works out clipping again from the levels, and the worst of contradicting values counts. A channel whose role
+The audit works out clipping again from the levels, and the worst of contradicting values counts: the highest DAC level and
+the lowest input sensitivity.
+
+**An analysis or a mixer is checked wherever it is in the plan**, because somebody may copy it from there. Any object with
+`amp_interface`, `dac_output` or one of their levels has to pass `limiter_ceiling` and `amp_clipping`, so a fragment without
+a limiter ceiling fails. The `sources` of any output have to pass `mono_sum`. The other checks of a matrix need it in its
+usual place.
+
+A channel whose role
 contains `tweeter` is a tweeter, whatever its flags say. Without a `topology`, every role must be one from the
 [channel matrix](#channel-matrix) or be marked with `is_tweeter`, because another name could hide a tweeter. It never raises:
 what cannot be read is a violation.
