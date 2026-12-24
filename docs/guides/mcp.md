@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (87)**
+**Read-only (90)**
 
 | Area | Tools |
 |---|---|
@@ -495,7 +495,7 @@ Do not run it as root.
 | Guided room tuning | `guided_tuning_status` |
 | Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
 | Routing, fleet and audit | `routing_rules_list`, `routing_simulate`, `fleet_targets_list`, `fleet_sync_plan`, `audit_report_generate` |
-| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit`, `limiter_design`, `limiter_simulate`, `limiter_audit`, `amp_match_evaluate`, `amp_match_cable_loss`, `amp_match_audit`, `enclosure_design`, `enclosure_compare`, `enclosure_audit` |
+| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit`, `limiter_design`, `limiter_simulate`, `limiter_audit`, `amp_match_evaluate`, `amp_match_cable_loss`, `amp_match_audit`, `enclosure_design`, `enclosure_compare`, `enclosure_audit`, `treatment_porous`, `treatment_plan`, `treatment_audit` |
 | Measurement history | `acoustic_history_list`, `acoustic_history_get`, `acoustic_history_compare`, `acoustic_history_drift` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
@@ -548,6 +548,7 @@ Which DSP tools apply depends on the mode:
 | Speaker and seat placement | The three [placement tools](#speaker-and-seat-placement), on their arguments only | The same |
 | Speaker protection and limiter calibration | The three [limiter tools](#speaker-protection-and-limiter-calibration), on their arguments only | The same |
 | Amplifier matching and cable loss | The three [amplifier tools](#amplifier-matching-and-cable-loss), on their arguments only | The same |
+| Room treatment and acoustic panels | The three [treatment tools](#room-treatment-and-acoustic-panels), on their arguments only | The same |
 | Measurement history | The five [history tools](#acoustic-measurement-history-comparison-and-drift), on this server's own snapshots | The same |
 | Keep (only with `require_approval`; otherwise a change just stays) | `room_confirm_correction` | `dsp_confirm_change` |
 | Undo | `room_revert_correction` | `dsp_restore_backup` |
@@ -796,7 +797,7 @@ live sound. The levels are calculated, not measured. `system_capabilities` lists
   `invalid_argument`.
 * **The audit is a result.** For `loudness_plan_audit` an unsafe or unreadable plan is a normal result: `ok` is true, `safe` is
   false and `violations` says why. Pass the `plan` from `safe_listening_plan`, not its whole result, or an object with
-  `loudness` (a `contour`) and `budget`. The budget is calculated again from its `inputs`; without them there is only a warning.
+  `loudness` (a `contour`) and `budget`. The budget is calculated again from its `inputs`; without them the audit fails.
 
 The Garage Audio MCP server and the on-platform agent do not have these tools.
 
@@ -1006,6 +1007,48 @@ change the live sound. They measure nothing themselves. `system_capabilities` li
   `port` or a candidate, `reason` is `unknown_field`; for a Qtc that the driver cannot reach, it is `infeasible`.
 
 The Garage Audio MCP server and the on-platform agent do not have these tools.
+
+#### Room treatment and acoustic panels
+
+These tools use the calculations of the [treatment planner](../treatment-planner.md): how much a porous panel absorbs, how the
+reverberation time (RT60) of a room changes with panels and bass traps, and whether a finished plan is safe. All three are
+read-only and work the same in both modes. They use only their arguments: they store nothing, play nothing, contact no other
+system and never change the live sound. They measure nothing themselves. `system_capabilities` lists them in the domain
+`acoustics`.
+
+| Tools | Needs | Key arguments | Returns |
+|---|---|---|---|
+| `treatment_porous` | Thickness and material of the panel | `thickness_mm: 100` (5 to 600), and either `preset: "mineral_wool_45kg"` or `flow_resistivity_pa_s_m2: 14000`; optional `air_gap_mm: 50` (default 0), `frequencies_hz: [63, 125, 250]` (up to 64; default third octaves from 50 to 5000 Hz) | `safe`, and `porous`: `verdict`, `nrc`, `quarter_wave_hz`, `octave_bands` and `absorption` with `alpha_normal` and `alpha_random` at each frequency, `material` (null without a preset), `checks`, `warnings` and `recommendations` |
+| `treatment_plan` | Size of the room | `room_dimensions_m: [6, 5, 2.6]` or `{"length_m": 6, "width_m": 5, "height_m": 2.6}`; optional `surface_preset: "garage_concrete"` (default), `"drywall_workshop"` or `"treated_studio"`, `baseline_rt60_s: 1.4` (measured), `target_rt60_s: 0.5`, `target_mode_hz: 57`, `panels: [{"preset": "mineral_wool_45kg", "thickness_mm": 100, "air_gap_mm": 100, "width_m": 0.6, "height_m": 1.2, "count": 8}]`, `bass_traps: [{"trap_type": "membrane", "target_hz": 57, "depth_mm": 150, "area_m2": 1, "count": 4}]` | `safe`, and `plan`: `verdict` (`pass`, `warn` or `fail`), `inputs`, `rt60` with the Sabine and Eyring values per octave band before and after, `treatment` with `coverage_pct` and the finished sizes, `target` with `met` and `needed_extra_absorption_m2`, `checks`, `violations`, `warnings` and `recommendations` |
+| `treatment_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: `verdict`, `violations`, `warnings`, `recommendations`, and `checks`: a list with `name`, `status` and `message` |
+
+* **Presets.** The materials are `mineral_wool_45kg`, `mineral_wool_60kg`, `rigid_fiberglass_48kg`, `rigid_fiberglass_96kg`,
+  `recycled_cotton_40kg` (not fire-rated) and `melamine_foam_10kg`. They are typical values, not those of one product: see
+  [material presets](../treatment-planner.md#material-presets).
+* **Panels and traps.** Each entry needs `area_m2`, or `width_m` and `height_m`, of one piece. A trap without a target frequency
+  takes the room mode of the plan, and a missing size is worked out for that frequency. All fields are in the
+  [plan format](../treatment-planner.md#plan-format).
+* **Only a plan.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. Somebody has to
+  build and hang the treatment.
+* **State the clearance.** Give `blocks_egress`, `blocks_ventilation` and `blocks_electrical` for every panel and trap, true or
+  false. If one is missing, the check `clearance` is `skipped`, which does not make `safe` false; the audit warns about it.
+* **An unsafe treatment is a result.** `ok` is true and `safe` is false if the verdict is `fail`: something blocks an exit, a vent
+  or electrical equipment, material without a known fire rating is near a heat source, or the treatment does not fit the room.
+  `safe` is true for `warn`, so read the `warnings` too. A missed target RT60 and too much damping are only warnings. One panel
+  alone can only give warnings, so `safe` in the result of `treatment_porous` says nothing about the place or the fire safety.
+* **An estimate.** The RT60 formulas assume an even sound field, which a small room does not have in the bass. Measure the room
+  before and after.
+* **The audit is a result.** It never refuses the contents of a plan: an unsafe, changed or unreadable one has `ok` true and
+  `safe` false, and `violations` in `audit` say why. Everything is worked out again, and a verdict in the plan does not count.
+  Pass the `plan` from `treatment_plan`, not the whole result around it, its `inputs`, or a plan of your own with the arguments of
+  that tool and at least one panel or trap.
+* **Refusals.** For the other two tools, a value out of range or of the wrong type, true or false instead of a number, a missing
+  required value, an unknown field (also inside the room, a panel or a trap), and both or neither of `preset` and
+  `flow_resistivity_pa_s_m2` are refused with `invalid_argument`. For a trap that cannot reach its frequency, `reason` is
+  `no_solution`.
+
+The Garage Audio MCP server and the on-platform agent do not have these tools. The agent harness has the same calculations as
+[operations](../treatment-planner.md#agent-harness).
 
 #### Acoustic measurement history, comparison and drift
 

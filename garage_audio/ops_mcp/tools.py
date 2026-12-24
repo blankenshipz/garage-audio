@@ -30,14 +30,14 @@ from typing import Callable
 
 from .. import (acoustic_history, amp_matching, audit_report, crossover_advisor, enclosure_advisor, fleet_profiles,
                gain_staging, limiter_advisor, loudness_planner, measurement_qa, multisub_optimizer, placement_advisor,
-               room_acoustics, room_decay, source_routing, target_curves, zone_sync)
+               room_acoustics, room_decay, source_routing, target_curves, treatment_planner, zone_sync)
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
 from ..capability_registry import BOUNDS, REGISTRY, CapabilityError
 from . import (acoustics_ops, amp_matching_ops, approval, automation_ops, bundles, diagnostics, discovery, dsp,
                enclosure_ops, guided_tuning, health, history_ops, limiter_ops, loudness_ops, measure, measure_cal, measure_session,
                measurement_qa_ops, music, placement_ops, recovery, room, room_model, room_multisub_ops, scenes,
-               sync_gain_ops, worker_dsp)
+               sync_gain_ops, treatment_ops, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -520,6 +520,41 @@ ENCLOSURE_DESIGN = {
                                    'fb_hz.'),
     'subsonic_hpf_type': {'type': 'string', 'enum': list(enclosure_advisor.HPF_TYPES),
                           'description': f'24 dB per octave. Default {enclosure_advisor.HPF_TYPES[0]}. Only with a filter.'}}
+# Room treatment. The engine checks the room and what is inside a panel or a trap, and every range.
+_TREATMENT_COMMON = (
+    'Required in each: either area_m2, or width_m and height_m, of one piece. Optional: name, count (1 to '
+    f"{treatment_planner.MAX_COUNT}, default 1), placement ({', '.join(treatment_planner.PLACEMENTS)}), and true or false for "
+    'fire_rated, blocks_egress, blocks_ventilation, blocks_electrical and near_heat_source. ')
+TREATMENT_POROUS = {
+    'thickness_mm': _amp_number(treatment_planner.THICKNESS_MM, 'mm', ' Without the air gap.'),
+    'preset': {'type': 'string', 'enum': list(treatment_planner.MATERIAL_PRESETS),
+               'description': 'Typical material. Give either this or flow_resistivity_pa_s_m2.'},
+    'flow_resistivity_pa_s_m2': _amp_number(treatment_planner.FLOW_RESISTIVITY, 'Pa s/m2', ' From the data sheet, instead of '
+                                                                                          'preset.'),
+    'air_gap_mm': _amp_number(treatment_planner.AIR_GAP_MM, 'mm', ' Between the panel and the wall. Default 0.'),
+    'frequencies_hz': {'type': 'array', 'items': NUM, 'description': (
+        f'1 to {treatment_planner.MAX_FREQUENCIES} frequencies, each {_range(treatment_planner.FREQUENCY_HZ, "Hz")} Default: '
+        'third octaves from {:g} to {:g} Hz.'.format(treatment_planner.THIRD_OCTAVES_HZ[0],
+                                                     treatment_planner.THIRD_OCTAVES_HZ[-1]))}}
+TREATMENT_PLAN = {
+    'room_dimensions_m': {'anyOf': [{'type': 'object'}, {'type': 'array', 'items': NUM}], 'description': (
+        '[length, width, height], or an object with length_m, width_m and height_m. Each '
+        + _range(room_acoustics.ROOM_M, 'm'))},
+    'baseline_rt60_s': _amp_number(treatment_planner.BASELINE_RT60_S, 's', ' Measured RT60 at 500 and 1000 Hz. Default: '
+                                                                           'estimated from surface_preset.'),
+    'target_rt60_s': _amp_number(treatment_planner.TARGET_RT60_S, 's', ' RT60 wanted at 500 and 1000 Hz.'),
+    'surface_preset': {'type': 'string', 'enum': list(treatment_planner.SURFACE_PRESETS),
+                       'description': f'Surfaces of the untreated room. Default {treatment_planner.DEFAULT_SURFACE}.'},
+    'panels': {'type': 'array', 'items': {'type': 'object'}, 'description': (
+        f'Up to {treatment_planner.MAX_ENTRIES} kinds of porous panel. ' + _TREATMENT_COMMON
+        + 'Also required: thickness_mm, and either preset or flow_resistivity_pa_s_m2. Also optional: air_gap_mm. These as in '
+          'treatment_porous.')},
+    'bass_traps': {'type': 'array', 'items': {'type': 'object'}, 'description': (
+        f'Up to {treatment_planner.MAX_ENTRIES} kinds of bass trap. ' + _TREATMENT_COMMON
+        + 'Also optional: target_hz (default target_mode_hz, required without it), trap_type (membrane, the default, or '
+          'helmholtz) and depth_mm; for membrane panel_mass_kg_m2; for helmholtz perforation_pct, hole_diameter_mm and '
+          'panel_thickness_mm. A missing size is worked out for target_hz.')},
+    'target_mode_hz': _amp_number(treatment_planner.TRAP_HZ, 'Hz', ' Room mode that the treatment should absorb.')}
 
 TOOLS = [
     # 1 Health -----------------------------------------------------------------------
@@ -1401,6 +1436,23 @@ TOOLS = [
              'filled in: preset or driver, alignment, vb_liters and input_power_watts are required, and for a ported cabinet '
              'also fb_hz, port and subsonic_hpf_hz.')}}, ['plan']),
          enclosure_ops.audit),
+    Tool('treatment_porous', READ, 'Sound absorption of one porous panel with an optional air gap in front of a hard wall, per '
+         'frequency: for sound that arrives straight (Miki model) and from everywhere (Paris formula), with the NRC and the '
+         'frequency from which it works best. An estimate, not a laboratory value.' + PLAN_NOTE,
+         obj(TREATMENT_POROUS, ['thickness_mm']), treatment_ops.porous),
+    Tool('treatment_plan', READ, 'Reverberation (RT60, Sabine and Eyring) of a room before and after adding porous panels and '
+         'membrane or Helmholtz bass traps, per octave band, with checks of coverage, fire safety, clearance, over-damping, bass '
+         'balance, the target RT60 and a room mode. An unsafe treatment is a normal result with safe false and the verdict '
+         'fail. Clearance that is not stated is skipped, not passed.' + PLAN_NOTE,
+         obj(TREATMENT_PLAN, ['room_dimensions_m']), treatment_ops.plan),
+    Tool('treatment_audit', READ, 'Check any plan for room treatment, also a hand-made one. Everything is worked out again: a '
+         'blocked exit, vent or electrical panel, unrated material near a heat source, treatment that does not fit, a changed '
+         'result, a plan marked as applied and one that cannot be read all fail. An unsafe plan is a normal result with safe '
+         'false and the violations in audit.' + PLAN_NOTE,
+         obj({'plan': {'type': 'object', 'description': (
+             'The plan in the result of treatment_plan, the inputs in it, or an object with the arguments of that tool. It needs '
+             'room_dimensions_m, and panels or bass_traps.')}}, ['plan']),
+         treatment_ops.audit),
     # 14 Measurement history ----------------------------------------------------------
     Tool('acoustic_history_list', READ, 'Recorded measurement snapshots, newest first, with their metrics but without the '
          'frequency response. total counts the whole history, matching those that fit the filters.' + HISTORY_NOTE,
