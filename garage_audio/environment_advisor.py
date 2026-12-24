@@ -16,7 +16,9 @@ The models:
 * Absorption: the pure-tone coefficient of ISO 9613-1, stated for -20 to 50 degrees C.
 * Room modes (c / 2L) and the tuning of a port (Helmholtz) both follow c. The tuning of a sealed cabinet or a passive
   radiator does not: the stiffness of the air depends on its pressure, not on its temperature.
-* Dew point: Magnus-Tetens with 17.62 and 243.12 degrees C.
+* Dew point: Magnus-Tetens over water with 17.62 and 243.12 degrees C.
+* Frost point: the same over ice, with 22.46 and 272.62 degrees C. Below 0 degrees C frost forms on a surface that is
+  still above the dew point, so there the higher of the two is the limit for condensation.
 
 The trims for cold and heat and the warm-up time are cautious rules of thumb, not data of a manufacturer; the data
 sheet of the equipment always comes first. A trim is a cut or 0, never a boost.
@@ -48,7 +50,8 @@ T_ZERO_C, T0, T01, PR_KPA = 273.15, 293.15, 273.16, 101.325
 BANDS_HZ = (1000, 2000, 4000, 8000, 16000)
 ISO_TEMPERATURE_C = (-20.0, 50.0)
 GAS_CONSTANT, DRY_AIR_KG, WATER_KG = 8.314462618, 0.0289652, 0.01801528    # J/(mol K), kg/mol
-MAGNUS_A, MAGNUS_B = 17.62, 243.12
+MAGNUS_A, MAGNUS_B = 17.62, 243.12          # over water
+ICE_A, ICE_B = 22.46, 272.62                # over ice
 
 # Judgements. A value exactly on a limit is still on the better side, except a dew point margin of 0.
 DEW_MARGIN_C = 3.0
@@ -342,24 +345,30 @@ def _check_condensation(inputs, findings):
     temp, surface = inputs['ambient_temp_c'], inputs['equipment_surface_temp_c']
     gamma = math.log(inputs['relative_humidity_pct'] / 100) + MAGNUS_A * temp / (MAGNUS_B + temp)
     dew_point = MAGNUS_B * gamma / (MAGNUS_A - gamma)
+    # Both formulas have the same vapour pressure at 0 degrees C, so gamma serves for both.
+    frost_point = ICE_B * gamma / (ICE_A - gamma) if dew_point < 0 else None
+    limit, name = dew_point, 'dew point'
+    if frost_point is not None and frost_point > dew_point:
+        limit, name = frost_point, 'frost point'
     coldest = temp if surface is None else min(temp, surface)
-    margin = _tidy(coldest - dew_point)
+    margin = _tidy(coldest - limit)
     found = []
     if margin <= 0:
-        found.append(('fail', f'Condensation: the coldest surface, at {coldest:.1f} degrees C, is not above the dew '
-                              f'point of {dew_point:.1f} degrees C. Do not switch the equipment on.',
+        found.append(('fail', f'Condensation: the coldest surface, at {coldest:.1f} degrees C, is not above the '
+                              f'{name} of {limit:.1f} degrees C. Do not switch the equipment on.',
                       'Keep the equipment off and unplugged until it has warmed up to at least 3 degrees C above the '
-                      'dew point and is dry inside and outside.'))
+                      f'{name} and is dry inside and outside.'))
     elif margin < DEW_MARGIN_C:
-        found.append(('warn', f'The coldest surface is only {margin:.1f} degrees C above the dew point of '
-                              f'{dew_point:.1f} degrees C.',
+        found.append(('warn', f'The coldest surface is only {margin:.1f} degrees C above the {name} of '
+                              f'{limit:.1f} degrees C.',
                       'Let cold equipment warm up before use, and warm the garage slowly: a fast or unvented heater '
                       'brings moisture to cold surfaces.'))
-    findings.add('condensation', found, f'The coldest surface is {margin:.1f} degrees C above the dew point.')
+    findings.add('condensation', found, f'The coldest surface is {margin:.1f} degrees C above the {name}.')
     if surface is None:
         findings.advise('Measure the surface of equipment that was moved or stood in the cold: without '
                         'equipment_surface_temp_c it is taken to be as warm as the air.')
-    return {'dew_point_c': _tidy(dew_point), 'dew_point_margin_c': margin}
+    return {'dew_point_c': _tidy(dew_point), 'frost_point_c': None if frost_point is None else _tidy(frost_point),
+            'dew_point_margin_c': margin}
 
 
 def _check_cold(inputs, findings):
@@ -485,14 +494,16 @@ def evaluate_environment(payload):
 
     The checks are ``air_acoustics``, ``condensation``, ``cold_surround``, ``thermal_derating``, ``dust_ingress`` and
     ``humidity``. ``recommended_trim_db`` is the deeper of the trims for cold and heat, never above 0.
-    ``power_on_allowed`` is false if any check fails.
+    ``power_on_allowed`` is false if any check fails. ``frost_point_c`` is None unless the dew point is below 0
+    degrees C; ``dew_point_margin_c`` is counted from the higher of the two.
     """
     return _environment(payload)
 
 
 # ---- seasons -------------------------------------------------------------------------------------
-_SUMMARY = ('status', 'power_on_allowed', 'dew_point_c', 'dew_point_margin_c', 'cold_trim_db', 'warm_up_minutes',
-            'thermal_derating_factor', 'thermal_trim_db', 'recommended_trim_db', 'warnings', 'violations')
+_SUMMARY = ('status', 'power_on_allowed', 'dew_point_c', 'frost_point_c', 'dew_point_margin_c', 'cold_trim_db',
+            'warm_up_minutes', 'thermal_derating_factor', 'thermal_trim_db', 'recommended_trim_db', 'warnings',
+            'violations')
 
 
 def _seasonal_profile(names, reports, drift, rows):

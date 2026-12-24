@@ -250,6 +250,11 @@ niosh_dose = hours of the session / niosh_permitted_hours
 | Listening level | Above 85 dBA | Above 100 dBA |
 | Length of the session | Above 45 minutes, because ears get tired | Above 240 minutes |
 | `niosh_dose` | | Above 1 |
+| Matched level, from `measured_spl_db` | More than 3 dB above `listening_spl_dba` | The same, and above 100 dB |
+
+The dose is worked out from the planned `listening_spl_dba`. The matched level is that of the quietest configuration. If it
+is well above the plan, the dose is too low for what is really played: turn the volume down, or plan with the real level.
+`measured_lufs` is not a level at the ears and cannot be checked this way.
 
 The rests count as if they were loud. The dose is for this session alone: work, tools and other music on the same day
 come on top. 70 to 80 dBA is enough to hear differences. This replaces neither a sound level meter nor medical advice;

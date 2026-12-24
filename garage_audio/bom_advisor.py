@@ -71,7 +71,12 @@ CATEGORY_SHARES_PCT = {'host_dac': (5, 30), 'amplification': (10, 40), 'speakers
                        'measurement_calibration': (3, 20), 'acoustic_treatment': (0, 25)}
 CATEGORIES = tuple(CATEGORY_SHARES_PCT)
 ESSENTIAL_CATEGORIES = CATEGORIES[:4]
+# A tweeter protection capacitor is known by its name. End caps and cap screws are none, nor is a stated lack.
 _CAPACITOR_NAME = re.compile(r'capacitor|\bcaps?\b|tweeter protection', re.IGNORECASE)
+_OTHER_CAPS = re.compile(r'\b(?:end|dust|screw)[\s-]*caps?\b|\bcaps?[\s-]*(?:head[\s-]*)?(?:screw|bolt|nut)s?\b',
+                         re.IGNORECASE)
+_NO_CAPACITOR = re.compile(r'\b(?:no(?!\.|-name\b)|without|missing)\b.*(?:capacitor|\bcaps?\b|tweeter protection)'
+                           r'|(?:capacitor|\bcaps?\b|tweeter protection).*\bmissing\b', re.IGNORECASE)
 
 RELATIVE_TOLERANCE = 1e-12                  # for a number that went through JSON
 MAX_DEPTH, MAX_NODES, MAX_TEXT, MAX_KEY = 12, 10_000, 16_384, 64        # of a plan to audit
@@ -463,6 +468,9 @@ def _check_tweeters(inputs, findings):
                               'is stated.',
                       'Before the first power-up, install a non-polarised capacitor in series with every tweeter'
                       + (f': about {values}.' if values else '.')))
+    elif required and not rows:
+        found.append(('warn', 'No speaker with the role tweeter is listed, so the capacitor cannot be checked.',
+                      'List every tweeter with its impedance under speakers, then check the capacitor again.'))
     for row in rows:
         if row['installed_ok'] is False:
             effect = ('is too large and lets too much bass through' if row['installed_ratio'] > 1
@@ -547,6 +555,13 @@ def validate_signal_chain(payload):
 
 
 # ---- budget --------------------------------------------------------------------------------------
+def _is_capacitor(row):
+    """Whether a row counts as tweeter protection. Only the name can tell; when in doubt it does not count."""
+    name = _OTHER_CAPS.sub(' ', row['name'])
+    return (row['category'] == 'cables_wiring' and bool(_CAPACITOR_NAME.search(name))
+            and not _NO_CAPACITOR.search(name))
+
+
 def _drop_order(candidates, excess):
     """Few and small items that bring the cost down by ``excess``; all of them if that is not enough."""
     left, chosen = sorted(candidates, key=lambda row: row['cost_usd']), []      # stable
@@ -581,7 +596,8 @@ def evaluate_bom_budget(payload):
     Required are ``items`` (1 to 100), ``budget_usd`` and ``topology``. An item has ``category`` (see ``CATEGORIES``),
     ``name``, ``qty``, ``unit_price_usd`` and optionally ``required`` (true). A price of 0 stands for something that is
     already there. ``measurement_mic`` and ``tweeter_protection_cap`` say whether these are there without being in the
-    list; otherwise the category ``measurement_calibration`` and a capacitor named in ``cables_wiring`` count.
+    list; otherwise the category ``measurement_calibration`` and a capacitor named in ``cables_wiring`` count. A
+    ``tweeter_protection_cap`` of false always wins: then no name in the list counts as protection.
 
     The checks are ``BUDGET_CHECKS``. A missing essential category fails, and so does a cost above the budget that
     remains without the optional items; an overspend that dropping optional items can cure is a warning.
@@ -603,7 +619,7 @@ def evaluate_bom_budget(payload):
                             'percent_of_budget': _tidy(100 * cost / budget)}
 
     # Optional items may go, unless they are all there is of something that is needed.
-    capacitors = [row for row in rows if row['category'] == 'cables_wiring' and _CAPACITOR_NAME.search(row['name'])]
+    capacitors = [row for row in rows if _is_capacitor(row)]
     kept = {row['category'] for row in rows if row['required']}
     if owned_mic:
         kept.add('measurement_calibration')
@@ -633,8 +649,12 @@ def evaluate_bom_budget(payload):
         ('warn', 'No measurement microphone is planned; DSP room calibration needs one.',
          'Add a measurement microphone to measurement_calibration.')], 'Measurement gear is planned or there.')
     if topology in BIAMP_TOPOLOGIES:
-        protected = inputs['tweeter_protection_cap'] is True or bool(capacitors)
+        stated = inputs['tweeter_protection_cap']
+        protected = stated is True or (stated is not False and bool(capacitors))
         findings.add('tweeter_protection', [] if protected else [
+            ('warn', f'tweeter_protection_cap is false, so {_names(capacitors)} in the list does not count; {topology} '
+                     'needs tweeter protection capacitors before the first power-up.',
+             'If the listed capacitors are for the tweeters, leave tweeter_protection_cap out.') if capacitors else
             ('warn', f'No tweeter protection capacitors are planned; {topology} needs them before the first power-up.',
              'Add series tweeter protection capacitors to cables_wiring.')],
             'Tweeter protection capacitors are planned or there.')
