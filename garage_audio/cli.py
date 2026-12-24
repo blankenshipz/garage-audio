@@ -13,9 +13,9 @@ file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds some
 not redact, `status-page` cannot listen on its address, `tune` refuses a step, `bundle` refuses
 a bundle, a file or a state directory, `routing` refuses a rule, a value or a file, `target`
 cannot use a file or the state directory, `room-modes`, `decay`, `multisub`, `sync`, `gain-staging`,
-`mic-check`, `limiter`, `treatment` or `lint-dsp` cannot read an input file, `multisub audit`, `sync audit`,
+`mic-check`, `limiter`, `treatment`, `lint-dsp` or `coverage` cannot read an input file, `multisub audit`, `sync audit`,
 `gain-staging audit`, `limiter audit`, `treatment audit` or `treatment plan` finds an unsafe plan,
-`lint-dsp` finds an unsafe configuration or one it cannot calculate,
+`lint-dsp` finds an unsafe configuration or one it cannot calculate, `coverage` finds an unsafe or unsuitable layout,
 `loudness plan` gives one that fails its safety audit or
 `mic-check` fails a calibration, a sweep or a session,
 2 on a usage error or an invalid value, 130 when interrupted.
@@ -436,6 +436,22 @@ def run_lint_dsp(args, host):
             print(f"garage-audio lint-dsp {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
         return 1 if payload['code'] in dsp_linter.RUNTIME_CODES else 2
     print(json.dumps(report, indent=2) if args.json else dsp_linter.format_report(action, report))
+    return 0 if report['ok'] else 1
+
+
+def run_coverage(args, host):
+    from . import coverage_advisor
+    action = args.coverage_command
+    try:
+        report = coverage_advisor.run_action(action, args)
+    except coverage_advisor.CoverageAdvisorError as error:
+        payload = coverage_advisor.error_payload(error)
+        if args.json:
+            print(json.dumps({'ok': False, 'error': payload}, indent=2))
+        else:
+            print(f"garage-audio coverage {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
+        return 1 if payload['code'] in coverage_advisor.RUNTIME_CODES else 2
+    print(json.dumps(report, indent=2) if args.json else coverage_advisor.format_report(action, report))
     return 0 if report['ok'] else 1
 
 
@@ -1173,6 +1189,26 @@ def add_lint_dsp(commands):
         action.set_defaults(run=run_lint_dsp)
 
 
+def add_coverage(commands):
+    command = commands.add_parser(
+        'coverage', help='check where aimed speakers can be heard clearly', allow_abbrev=False,
+        description='Estimate what aimed speakers give in the work zones of a garage or over its floor, and what to '
+                    'turn, tilt, move or delay, or audit such a plan. Read-only: writes nothing, plays nothing, '
+                    'applies nothing, and never suggests a boost.',
+        epilog='The input is a JSON object with room, speakers and zones. Exit status: 0 for the verdict pass or warn, '
+               '1 for the verdict fail, or if a file cannot be read or is not JSON, 2 on a usage error or a refused '
+               'value. `audit` reports a plan with a refused value as the verdict fail.')
+    actions = command.add_subparsers(dest='coverage_command', required=True, metavar='ACTION')
+    for name, text in (('evaluate', 'judge the speakers for every work zone and suggest adjustments'),
+                       ('map', 'level, treble and direct sound on a grid over the floor'),
+                       ('audit', 'check a plan with its adjustments, filters and claimed results')):
+        action = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False)
+        action.add_argument('input_file', metavar='INPUT', nargs='?', help='the JSON file, or - for standard input')
+        action.add_argument('--input', metavar='PATH', help='the same as INPUT')
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal')
+        action.set_defaults(run=run_coverage)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -1241,6 +1277,7 @@ def build_parser():
     add_limiter(commands)
     add_treatment(commands)
     add_lint_dsp(commands)
+    add_coverage(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')

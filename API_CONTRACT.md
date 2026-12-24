@@ -731,6 +731,61 @@ configuration), `invalid_request` (a frequency too high for the sample rate, a c
 ported subwoofer, or a configuration that has no response), `safety_violation` (a result marked as applied; none is
 returned).
 
+### Speaker coverage operations
+
+Three agent harness operations estimate where aimed speakers can be heard clearly in a garage, and check a proposed
+plan. They compute only: nothing is stored, applied or played, and they always return `applied: false` and
+`live_sound_changed: false`. They need an operator session; MCP uses `garage_operation`.
+
+| Operation | Required | Optional | Result |
+|---|---|---|---|
+| `coverage.evaluate` | `room`, `speakers` (1 to 8), `zones` (1 to 12) | | `{applied,live_sound_changed,schema_version,ok,verdict,inputs,room,speakers,zones,adjustments,projected,max_recommended_gain_db,checks,violations,warnings,recommendations}` |
+| `coverage.coverage_map` | `room`, `speakers` | `zones`, `grid_x` and `grid_y` (2 to 20, default 10), `listener_height_m` (0.2 to 3, default 1.2) | `{applied,live_sound_changed,schema_version,ok,verdict,inputs,grid,cells,zones,summary,max_recommended_gain_db,checks,violations,warnings,recommendations}` |
+| `coverage.audit_plan` | `plan` | | `{applied,live_sound_changed,schema_version,ok,verdict,evaluation_verdict,checks,violations,warnings,recommendations}` |
+
+The argument schemas are flat: `room` and `plan` are `{"type": "object"}`, `speakers` and `zones` are
+`{"type": "array", "items": {"type": "object"}}` with the lengths above. What is inside is checked by the operation,
+which refuses unknown fields, booleans as numbers and numbers that are not finite:
+
+| Object | Required | Optional |
+|---|---|---|
+| `room` | `length_m`, `width_m` (1 to 50), `height_m` (1.8 to 12) | one of: `rt60_s` (0.1 to 15); `surface_class` (`concrete`, `drywall`, `furnished` or `treated`) |
+| a speaker | `name`, `type` (`piston`, `waveguide` or `horn`), `x_m`, `y_m`, `z_m`, `azimuth_deg` (-180 to 180), `elevation_deg` (-90 to 90) | `level_db` (-40 to 0), `delay_ms` (0 to 50) |
+| a `piston`, also | `woofer_diameter_mm` (50 to 500), `tweeter_diameter_mm` (10 to 200), `crossover_hz` (300 to 8000) | |
+| a `waveguide` or `horn`, also | `horizontal_deg`, `vertical_deg` (10 to 180, the full angles), and one of: `di_db` (0 to 25); `q` (1 to 316) | `pattern_control_hz` (250 to 8000, default 1000) |
+| a zone | `name`, `x_m`, `y_m`, `ear_height_m` (0.2 to 3) | `primary`; if no zone is primary, all are |
+| `plan` | `room`, `speakers`, `zones` | `adjustments`, `eq`, `claimed`, `schema_version`, `applied` and `live_sound_changed` (only `false`) |
+
+- Positions are metres from a floor corner: x along the length, y along the width, z up. Azimuth 0 looks along x and 90
+  along y; a speaker that is tilted down has a negative elevation. Everything must be inside the room, names must
+  differ, and two positions must be at least 0.1 m apart.
+- Levels are relative to 1 m on the axis of a speaker without a cut. Bands are the octaves from 250 to 8000 Hz; single
+  numbers are means over 500 to 4000 Hz. `level_db` never goes above 0.
+- A piston beams by its size, the woofer below `crossover_hz` and the tweeter from it up. A waveguide or horn is 6 dB
+  down at half its nominal angle. Without `rt60_s` and `surface_class`, bare concrete is assumed, with a warning.
+- A zone has `direct_db`, `spl_db`, `hf_drop_4khz_db`, `direct_to_reverberant_db`, `clarity_c50_db`, `intelligibility`
+  (`high`, `moderate`, `reverberant` or `poor`), `strongest_speaker`, `bands`, `paths` (one for each speaker, with
+  distance, angles and arrival) and `interference`.
+- `interference` lists pairs of speakers that arrive 1 to 35 ms apart and within 10 dB: `severe` within 3 dB, `comb`
+  otherwise, or `aligned` if the nearer one is delayed to arrive 5 to 20 ms after the other.
+- An entry of `adjustments` is `{speaker,toe_in_delta_deg,downward_tilt_delta_deg,mounting_height_m,delay_fill_ms,reasons}`,
+  with null for what stays. A positive toe-in turns counter-clockwise from above. `delay_fill_ms` replaces `delay_ms`.
+  `projected` is what all of them together give, or null. No operation suggests a gain: `max_recommended_gain_db` is 0.
+- `cells` of a map are ordered by `row` (y), then `column` (x), and have
+  `{row,column,x_m,y_m,spl_db,direct_db,hf_drop_4khz_db,direct_to_reverberant_db,spot}`. `spot` is `dead` (6 dB below the
+  median, or more than 12 dB lost at 4 kHz), `hot` (6 dB above it) or null.
+- `coverage.evaluate` fails for a speaker less than 0.1 m below the ceiling, less than 0.15 m above the floor or in the
+  way of a person, and for a primary zone with severe comb filtering or more than 12 dB lost at 4 kHz.
+- `coverage.audit_plan` takes any object: a plan, or a result of `coverage.evaluate`. It makes the `adjustments` and
+  calculates everything again. It fails for whatever fails there, a refused value, `applied: true`, an entry of `eq`
+  (`{speaker,freq_hz,gain_db,q}`) above 0 dB, and a part of `claimed`, or of a result, that differs from the calculation.
+- An unsafe or unsuitable layout is a result, not an error: `verdict` is `pass`, `warn` or `fail`, and `ok` is false only
+  for `fail`.
+
+Errors: `invalid_arguments` (schema, which includes the numbers above that are arguments, but not what is inside an
+object), `invalid_request` (a refused value inside one, except in `plan`), `safety_violation` (a result marked as
+applied; none is returned).
+
 ## Executable file/null measurement jobs (next journey)
 
 Implemented additive manifest revision2: disposable pinned CamillaDSP4.1.3 FILE route,
