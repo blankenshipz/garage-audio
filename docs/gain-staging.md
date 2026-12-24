@@ -115,7 +115,7 @@ twice or does not exist, and a DAC with too few channels are refused.
 Low frequencies destroy a tweeter. Every tweeter channel therefore has `"tweeter_protection_required": true` and
 `"min_hpf_hz": 800.0`, and the plan has a warning. **The mixer preview does not contain the high-pass.** Set it, and check
 it with the tweeters disconnected, before you play anything. The [crossover advisor](crossover-advisor.md) helps to choose
-the frequency. From Python, state it with `tweeter_hpf_hz`; less than 800 Hz is refused.
+the frequency. From Python, state it with `tweeter_hpf_hz`; a value outside 800 to 20000 Hz is refused.
 
 ### CamillaDSP preview
 
@@ -248,13 +248,18 @@ plan that was written by hand. These are violations:
 | `not_applied` | `applied` is missing, or anything but `false` anywhere in the plan |
 | `zero_gain` | A trim, pad, limiter ceiling or mixer gain is above 0 dB or not a number, or a gain is linear instead of in dB |
 | `limiter_ceiling` | The ceiling is missing or above 0 dBFS. Above -0.1 dBFS gives a warning |
-| `amp_clipping` | The DAC overdrives the amplifier input, or that cannot be told |
-| `channel_assignment` | A DAC channel is used twice or does not exist, or the mixer and the channel list do not agree |
-| `mono_sum` | An output with two or more sources has one above -6 dB, or together they can exceed 0 dBFS |
-| `tweeter_protection` | A tweeter channel without `tweeter_protection_required` and a `min_hpf_hz` of at least 800, or a `tweeter_hpf_hz` below 800 |
+| `amp_clipping` | The DAC overdrives the amplifier input, going by its levels in volts or in dBu, or that cannot be told |
+| `channel_assignment` | A DAC channel is used twice, does not exist or is not a whole number (`true` is not 1), or the mixer and the channel list do not agree |
+| `mono_sum` | An output with two or more sources has one above -6 dB, or together they can exceed 0 dBFS. Two equal ones need -6.0206 dB each |
+| `tweeter_protection` | A tweeter channel without `tweeter_protection_required` and a `min_hpf_hz` from 800 to 20000, a `tweeter_hpf_hz` outside that range, or an unknown role in a matrix without a `topology` |
 
-The audit works out clipping again from the voltages, and the worst of contradicting values counts. A channel whose role
-contains `tweeter` is a tweeter, whatever its flags say. It never raises: what cannot be read is a violation.
+The audit works out clipping again from the levels, and the worst of contradicting values counts. A channel whose role
+contains `tweeter` is a tweeter, whatever its flags say. Without a `topology`, every role must be one from the
+[channel matrix](#channel-matrix) or be marked with `is_tweeter`, because another name could hide a tweeter. It never raises:
+what cannot be read is a violation.
+
+A key that is not a plain name (up to 40 letters, digits and `_`) is shown as `<key>` in the messages. At most 100 violations
+and 100 warnings are listed.
 
 `checks` is a list of `{"name", "ok", "applicable"}`; `applicable` is `false` if the plan has nothing to look at for that
 check. A matrix without a stated `tweeter_hpf_hz` passes with a warning.

@@ -244,13 +244,19 @@ edited by hand. These are errors:
 | `not_applied` | `applied` is missing, or anything but `false` anywhere in the plan |
 | `zone_ids` | A `zone_id` is empty, invalid or used twice |
 | `sample_rates` | A `sample_rate_hz` outside 8000 to 384000 Hz |
-| `delay_bounds` | A delay below 0 or above 1000 ms, or a number of samples that does not match it |
+| `delay_bounds` | A delay below 0 or above 1000 ms, or a `compensation_samples` that is not a whole number from 0 to the samples of 1000 ms, or is more than half a sample from the delay |
 | `anchoring` | No zone has a delay of 0, `anchor_zone_id` names another one, or the zones are not lined up with these delays |
-| `zero_gain` | `max_gain_db` is missing, or a gain anywhere is above 0 dB |
-| `preview` | A CamillaDSP or Snapcast preview does not match the delay of its zone |
+| `zero_gain` | `max_gain_db` is missing, a gain anywhere is above 0 dB, or a `scale` is anything but `dB` |
+| `preview` | A CamillaDSP or Snapcast preview does not match the delay of its zone, or DSP or player settings stand in any other place |
 
 The audit ignores what a plan says about its own safety. It never raises: what cannot be read is an error. A high group
 latency and sound through a doorway are worked out again from the zones, and only give warnings.
+
+- **DSP and player settings** are the previews themselves, `filters`, `mixers`, `pipeline`, `processors`, `parameters`,
+  `delay`, `added_delay_ms` and `client_latency_change_ms`. They may stand only in the `camilladsp_preview` and
+  `snapcast_preview` of a zone, where they are compared with its delay.
+- **Messages.** A key that is not a plain name (up to 40 letters, digits and `_`) is shown as `<key>`, and a zone with such an
+  id as its place, for example `zones[0]`. At most 100 errors and 100 warnings are listed.
 
 ## JSON output
 

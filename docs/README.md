@@ -28,11 +28,18 @@ How to read the classes:
 
 | Document | What it is |
 |---|---|
+| [guides/open-source-adoption.md](guides/open-source-adoption.md) | Adopting or integrating the project: who it suits, a five-minute sandbox without hardware, connecting an MCP client, the safety guarantees, and how to take part |
+| [guides/agent-integration.md](guides/agent-integration.md) | Connecting an AI agent: client entries for both MCP servers, raw JSON-RPC, how tools, operations and fixed limits fit together, and four walkthroughs from prompt to report |
+| [guides/use-cases.md](guides/use-cases.md) | Cookbook: eight tasks with commands to copy, what the agent does and what stays with you |
+| [guides/hardware-setups.md](guides/hardware-setups.md) | Four example systems, from a stereo pair to a garage and a patio in step, with parts, signal flow and checks. Example numbers, not measured results |
 | [guides/building-your-own-system.md](guides/building-your-own-system.md) | Planning hardware, sources and the path from wiring to DSP |
 | [guides/everyday-operations.md](guides/everyday-operations.md) | What to do after a router restart, a power cut or with the DAC off; reading the status page, disk space, and a DHCP reservation |
 | [hardware-profiles.md](hardware-profiles.md) | Using your own USB DAC: built-in hardware profiles, inspecting a device, the version 2 device policy, adding a profile |
+| [hardware-compatibility.md](hardware-compatibility.md) | What is known about each USB DAC with a built-in profile, and what to check before you buy one |
+| [guides/sound-troubleshooting.md](guides/sound-troubleshooting.md) | For the person in front of the speakers: start from what you hear and follow the steps |
 | [guides/why-not-an-avr.md](guides/why-not-an-avr.md) | Motivation and the tradeoff against a conventional receiver |
 | [guides/agent-workflows.md](guides/agent-workflows.md) | What to ask an MCP-connected agent, and what stays with you |
+| [guides/agent-evaluation.md](guides/agent-evaluation.md) | How the fixed limits are tested against an agent, how to add a scenario, and a checklist for trying a real model |
 | [guides/measure-improve-verify.md](guides/measure-improve-verify.md) | The intended measurement and correction workflow, with its limits |
 | [agent-tools.md](agent-tools.md) | The shared agent tools: limits, listening presets and A/B compare, speaker alignment, snapshots, other rooms, sleep timer, activity log, speaker layouts |
 | [listening-scenes.md](listening-scenes.md) | Listening scenes: the built-in ones, your own, preview, one-call revert, and the limits |
@@ -41,13 +48,19 @@ How to read the classes:
 | [guided-room-tuning.md](guided-room-tuning.md) | Guided room tuning: a session that can be resumed, from measurement to a saved cut-only correction, for people and agents |
 | [profile-bundles.md](profile-bundles.md) | Profile bundles: moving scenes, DSP snapshots, room profiles and guided-tuning profiles between systems, with validation, dry run, backup and rollback |
 | [source-routing.md](source-routing.md) | Source-aware routing rules: which scene, volume limits, play time and cut suit a source at a time of the week, with templates, conflict checks and a dry run |
+| [fleet-profiles.md](fleet-profiles.md) | Fleet profiles: a list of several systems, a dry run of which ones a bundle suits, and a log of what was rolled out |
+| [audit-report.md](audit-report.md) | Audit report: whether the stored settings respect the safety limits, with private values masked for sharing |
 | [target-curves.md](target-curves.md) | Target curves: the built-in ones, your own, and a cut-only EQ plan worked out from a measurement |
 | [room-acoustics.md](room-acoustics.md) | Room modes, boundary nulls (SBIR) and placement: predictions from the room size, and what the peaks and dips of a measurement probably are |
+| [placement-advisor.md](placement-advisor.md) | Placement advisor: a score for a placement of two speakers and the seat, a search for better ones, and an audit of a plan |
+| [acoustic-history.md](acoustic-history.md) | Acoustic history: keeping measurements, comparing two of them, and reporting drift from a reference |
 | [room-decay.md](room-decay.md) | Room decay (RT60, EDT), clarity and echoes: targets per room type, treatment advice with estimated effect, and before/after comparison |
+| [crossover-advisor.md](crossover-advisor.md) | Crossover advisor: crossover frequencies, polarity and subwoofer delay for the drivers you describe, and a safety audit of a plan |
 | [multisub-optimizer.md](multisub-optimizer.md) | Multi-subwoofer optimizer: delay, polarity and cut-only trim for 2 to 4 subs so that the bass is alike at every seat, simulation, and a safety audit of a plan |
 | [loudness-planner.md](loudness-planner.md) | Loudness planner: cut-only ISO 226 compensation for quiet listening, an SPL and headroom budget for amplifier and speakers, presets, and a safety audit |
 | [zone-sync.md](zone-sync.md) | Zone sync planner: the delay that lines 2 to 16 zones up with the slowest one, from settings or measured offsets, sound through open doorways, and a safety audit of a plan |
 | [gain-staging.md](gain-staging.md) | Gain staging planner: whether a DAC overdrives the amplifier, its hiss at the seat, a DAC channel for every speaker driver with tweeter protection, and a safety audit of a plan |
+| [amp-matching.md](amp-matching.md) | Amplifier matching: whether an amplifier channel suits the impedance and power of its speakers, the level it reaches, and what the cable loses |
 | [limiter-advisor.md](limiter-advisor.md) | Limiter advisor: the limiter ceiling and the high-pass filters that protect a speaker driver from heat and excursion, a simulation of one level, and a safety audit of a plan |
 | [measurement-qa.md](measurement-qa.md) | Measurement QA: whether a microphone calibration file is usable, a sweep is clean and played at or below -12 dBFS, and repeated sweeps agree well enough for PEQ |
 | [guides/mcp.md](guides/mcp.md) | The canonical MCP server and its endpoints, client entries, tokens, every tool, and the two special-case servers |
@@ -58,6 +71,18 @@ How to read the classes:
 | [ops-mcp-measurement.md](ops-mcp-measurement.md) | Ops MCP: built-in sweeps, decay and distortion, guided microphone placement, calibration files. The dashboard's [report viewer](dashboard.md#measurement-report-viewer) shows the results |
 | [audio-configuration.md](audio-configuration.md) | The declarative DSP configuration: speaker layouts 2.0, 2.1, 2.2 and bi-amp, crossovers, correction limits, protection, and the powered sub on OUT5 |
 | [measurement-workflow.md](measurement-workflow.md) | The offline measurement workflow in the dashboard application. Opens with a dated "source update" preamble |
+
+## Recipes
+
+One page per speaker layout, all with the same sections, from the parts to the way back.
+
+| Document | What it is |
+|---|---|
+| [recipes/README.md](recipes/README.md) | Which recipe fits your speakers, and what to check before the first Play |
+| [recipes/stereo-2.0.md](recipes/stereo-2.0.md) | Two full-range speakers. The simplest layout and the best place to start |
+| [recipes/sub-2.1.md](recipes/sub-2.1.md) | Two speakers and one powered subwoofer. Not tested on real hardware |
+| [recipes/dual-sub-2.2.md](recipes/dual-sub-2.2.md) | Two speakers and two powered subwoofers. Not tested on real hardware |
+| [recipes/bi-amp.md](recipes/bi-amp.md) | Two two-way speakers with an amplifier channel per driver. Not tested on real hardware; a mistake can destroy a tweeter |
 
 ## Operations
 
