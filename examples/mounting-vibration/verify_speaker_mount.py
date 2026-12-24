@@ -325,20 +325,29 @@ def notes_for(sections):
 def verify(preset, overrides=None):
     """The whole report, ready for JSON. ``overrides`` is {option: value}; a refused value raises an InputError."""
     overrides = overrides or {}
-    payloads, sections = merge(preset, overrides), {}
+    payloads, sections, extra_notes = merge(preset, overrides), {}, []
     for section in SECTIONS:
         if section not in payloads:
             continue
         payload = payloads[section]
         if section == 'rattle' and 'isolation' in sections:
-            payload.update(isolation_used=True,
-                           natural_frequency_hz=sections['isolation']['result']['natural_frequency_hz'])
+            raw_hz = sections['isolation']['result']['natural_frequency_hz']
+            lo_hz, hi_hz = vibration.NATURAL_HZ
+            clamped_hz = min(max(raw_hz, lo_hz), hi_hz)
+            payload.update(isolation_used=True, natural_frequency_hz=clamped_hz)
+            if clamped_hz != raw_hz:
+                extra_notes.append(
+                    f'Rattle check clamped the isolation natural frequency from {raw_hz:.3g} Hz to '
+                    f'{clamped_hz:g} Hz (the rattle advisor accepts {lo_hz:g} to {hi_hz:g} Hz); '
+                    'see the isolation section for the actual value.'
+                )
         sections[section] = judge(section, payload)
     status = max((part['status'] for part in sections.values()), key=STATUSES.index)
     return {'schema_version': SCHEMA_VERSION, 'applied': False, 'live_sound_changed': False, 'preset': preset,
             'about': PRESETS[preset]['about'], 'status': status, 'exit_code': int(status == 'FAIL'),
             'overrides': overrides, 'sections': sections,
-            'audits_ok': all(part['audit']['ok'] for part in sections.values()), 'notes': notes_for(sections),
+            'audits_ok': all(part['audit']['ok'] for part in sections.values()),
+            'notes': notes_for(sections) + extra_notes,
             'safety_notes': list(dict.fromkeys(part['result']['safety_note'] for part in sections.values()))}
 
 

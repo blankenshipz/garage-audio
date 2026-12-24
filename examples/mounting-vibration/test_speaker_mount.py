@@ -508,6 +508,36 @@ class RattleTests(Case):
         result = self.rattle('--stiffness', 400000, status='FAIL')[1]
         self.assertTrue(result['flags']['mount_amplifies_rattle_band'])
 
+    def test_extreme_stiff_and_soft_mounts_clamp_for_rattle_instead_of_exiting_2(self):
+        lo_hz, hi_hz = vibration.NATURAL_HZ
+        for preset in (FLOOR_SUB, SHOP):
+            for stiffness, bound in (('1e8', hi_hz), ('1', lo_hz)):
+                with self.subTest(preset=preset, stiffness=stiffness):
+                    text_code, text_out, text_err = call('--preset', preset, '--stiffness', stiffness)
+                    json_code, json_out, json_err = call('--preset', preset, '--stiffness', stiffness, '--json')
+                    self.assertEqual((text_code, json_code), (1, 1))
+                    self.assertEqual((text_err, json_err), ('', ''))
+                    self.assertIn('Status: FAIL', text_out)
+                    data = json.loads(json_out)
+                    self.assertEqual(data['status'], 'FAIL')
+                    self.assertEqual(data['exit_code'], 1)
+                    self.assertTrue(data['audits_ok'])
+                    self.assertEqual(data['sections']['isolation']['status'], 'FAIL')
+                    self.assertEqual(data['sections']['rattle']['payload']['natural_frequency_hz'], bound)
+                    self.assertTrue(any('clamped the isolation natural frequency' in n for n in data['notes']))
+
+    def test_full_stiffness_range_never_exits_2_with_rattle_section(self):
+        for preset in (FLOOR_SUB, SHOP):
+            for exponent in range(0, 11):
+                stiffness = str(10 ** exponent)
+                with self.subTest(preset=preset, stiffness=stiffness):
+                    code, out, err = call('--preset', preset, '--stiffness', stiffness, '--json')
+                    self.assertIn(code, (0, 1), f'unexpected exit {code}: {err}')
+                    self.assertEqual(err, '')
+                    data = json.loads(out)
+                    self.assertTrue(data['audits_ok'])
+                    self.assertEqual(data['exit_code'], code)
+
 
 class InvalidInputTests(Case):
     def test_nan_and_infinities(self):
