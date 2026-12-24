@@ -1,17 +1,26 @@
 # Garage Audio
 
-Garage Audio is one person's working garage stereo, published as source. A Linux host runs
-Music Assistant with its Spotify Connect plugin, a Squeezelite player, a private PipeWire
-graph and CamillaDSP driving a USB audio interface, a Behringer UMC1820 on the reference
-host. Around that sit a fail-closed supervisor, a dependency-free web dashboard, one MCP
-server for the whole system and an optional on-platform AI agent. An agent can play music,
-change volume and EQ, measure the room and correct it. Its changes apply directly, inside
-fixed speaker-safety limits.
+**An open-source, self-hosted audio platform for Linux and Docker that an AI agent can operate, with
+the speaker-safety limits enforced in code.**
 
-It is an early, single-installation integration. It is **not** a plug-and-play receiver.
-The per-install values (install root, DAC identity and outputs, network interface, carrier
-MAC, carrier image) are configuration in root-owned files, but nobody has installed it on a
-second machine and no images are published.
+Connect an MCP client, or use the optional on-platform agent, and ask in plain words. The agent can
+play music, measure the room, tune the EQ, set crossovers and delays, and find out why there is no
+sound. Its changes apply directly, without an approval step. What it cannot do is boost the EQ, remove
+the limiter or play a loud test signal: see [the limits](#hard-speaker-safety-guarantees).
+
+* **The audio stack:** Music Assistant with its Spotify Connect plugin, a Squeezelite player, a private
+  PipeWire graph and CamillaDSP, driving a USB DAC (a Behringer UMC1820 on the reference host). A
+  supervisor stops it on faults and recovers it within limits.
+* **The agent tools:** the Garage Audio MCP server (116 tools) controls the whole system. The
+  [ops MCP server](docs/ops-mcp.md) (112 tools) runs on the audio host and adds microphone capture,
+  guided measurement and acoustic planning.
+* **For people:** a web dashboard without third-party frontend code, and the `garage-audio` command.
+
+It started as one person's working garage stereo and is still an early, single-installation
+integration. It is **not** a plug-and-play receiver. The per-install values (install root, DAC identity
+and outputs, network interface, carrier MAC, carrier image) are configuration in root-owned files, but
+nobody has installed it on a second machine and no images are published. You can
+[try the tests, the planners and the ops MCP server](#what-you-can-do-today) today without audio hardware.
 
 ## Status
 
@@ -34,25 +43,128 @@ generation A (the systemd units in `config/garage-*.service`,
 kept in the tree for reference, unsupported, and not part of any guide. Questions that are
 still open are listed in the [documentation index](docs/README.md#open-questions).
 
+## Hard speaker-safety guarantees
+
+An agent may change the sound without asking, so the limits are in the code and not in its prompt. On the
+Docker stack the device worker, the only process that opens the DAC, checks them again. No agent tool can
+raise them.
+
+| Limit | Value |
+|---|---|
+| **Correction EQ only cuts** | Every filter has a gain of −12 to 0 dB. A boost is refused, not clamped |
+| **The limiter is always there** | It is the last step on every routed output, at −12 to −0.1 dBFS (default −1), and has no "off" |
+| **Measurement signals** | Peak at −12 dBFS or lower |
+| **Speaker-identify tones** | −20 dBFS or lower |
+| **Bi-amp tweeter high-pass** | Mandatory, at 800 Hz or higher; the owner's policy can raise that floor. Without one a bi-amp system does not play |
+| **Music playback** | Stops after 4 hours (240 minutes). No timer, scene or rule extends it |
+
+The worker does not know your driver. The [crossover advisor](docs/crossover-advisor.md) does the stricter
+check: at least 800 Hz **and** at least twice the tweeter's resonance (`fs`), if you give it that figure.
+Set the floor in the owner policy to match.
+
+**Undo.** `dsp_revert` goes back one DSP change. The chat page lists what the agent changed in each turn
+(`changes_made`) and offers **Undo DSP change**. Volume, playback and room changes have no undo button.
+
+**What this does not promise.** The limits bound the digital signal. They are not a loudness guarantee and do
+not protect a driver from sustained power or a wrong amplifier setting. They are tested in software, not yet on
+real hardware. The ops server's legacy mode, for a native CamillaDSP without the worker, has
+[limits of its own](docs/ops-mcp.md#speaker-protection-limits); only there can an owner who turns on
+`require_approval` allow a boost.
+
+## Use cases
+
+These show what the tools are for. They are not reports of results: most of this has run only with fakes and
+synthetic data ([status](#status)).
+
+### Tune a reflective garage
+
+You have a concrete garage or workshop, a stereo or multi-channel USB DAC, and active or bi-amped speakers. The
+bass booms at one spot, disappears at another, and everything rings.
+
+```sh
+garage-audio room-modes analyze --length 6 --width 4 --height 3 --front-wall 0.6 --side-wall 1.0
+garage-audio decay treatment --length 6 --width 4 --height 3
+garage-audio target synthesize --measurement ./measurement.json --target harman-garage \
+  --max-bands 6 --max-freq 1000
+```
+
+1. [Room modes and boundary nulls (SBIR)](docs/room-acoustics.md) say which problems come from the room and
+   where to move speakers, sub or seat.
+2. [Decay and treatment](docs/room-decay.md) says how long the room rings (RT60) and what absorption or bass
+   traps to add. From dimensions alone this is a rough estimate; an impulse response is better.
+3. A [cut-only EQ plan](docs/target-curves.md) brings the remaining peaks down to a target curve.
+
+A null is never filled with a boost: that costs amplifier power and driver travel, and the null stays. The three
+commands play nothing and apply nothing. Applying the filters is a separate step, inside the limits above.
+
+### Ask an agent
+
+> Switch to the late-night scene, set a 45-minute sleep timer, and check why Spotify Connect has no sound.
+
+| Request | Tool | What happens |
+|---|---|---|
+| Late-night scene | `scene_apply` | Less bass and a volume ceiling of 40%. Playback stops, and the new sound starts at the next Play. `scene_revert` goes back ([scenes](docs/listening-scenes.md)) |
+| Sleep timer | `playback_sleep_timer_set` | Stops playback after 45 minutes |
+| No sound | `diagnostics_analyze` | Reads every layer, from the player to the DAC, and names the one that fails. `diagnostics_remediate` applies only known-safe fixes ([diagnostics](docs/smart-diagnostics.md)) |
+
+Use the [on-platform agent](docs/agent-sdk.md) in the dashboard, or [your own MCP client](docs/guides/mcp.md).
+
+### Several sources, rooms and systems
+
+* **Sources.** Play from Spotify Connect or through Music Assistant.
+  [Routing rules](docs/source-routing.md) say which scene, volume limit and play time suit a source at a time of
+  the week, and a simulator shows which rule wins. Nothing applies the rules by itself yet.
+* **Rooms.** [Group other Music Assistant players](docs/agent-tools.md#other-rooms-and-the-sleep-timer) with the
+  garage.
+* **Evenings.** [Quiet-hours rules](docs/playback-schedules.md) cap the volume, choose a scene or stop playback.
+  They act when an agent or a scheduled job calls `schedule_evaluate`.
+* **More than one system.** Move scenes, snapshots and room profiles in a
+  [profile bundle](docs/profile-bundles.md). The [fleet planner](docs/fleet-profiles.md) checks a bundle against
+  every system you registered. A bi-amp bundle is `incompatible` with a system that is not bi-amped; a 2.0, 2.1 or
+  2.2 configuration for a bi-amped system is marked `needs_review`, because it could feed a tweeter without a
+  high-pass. The planner contacts no system; you import the bundle on each one.
+
+### Share a calibration for a second opinion
+
+An [audit report](docs/audit-report.md) (`audit_report_generate` in the ops MCP server, or the Python API) checks the stored settings against the speaker-safety limits, looks for
+acoustic drift and conflicting rules, and masks addresses, host names, paths, serial numbers and credentials. Paste
+it into an issue or give it to an agent. Masking works by pattern, so read the report before you publish it.
+
 ## What it does
 
-Most of this is tested with fakes and synthetic data only; the table above says what has run on
-real hardware.
+Most of this is tested with fakes and synthetic data only; the [status table](#status) says what has run on
+real hardware. "Planner" means that it calculates or stores records, and never plays sound or changes the sound in
+use.
 
 | Area | Features |
 |---|---|
-| **Listening** | Spotify Connect; a [Now playing card](docs/dashboard.md#page-layout) with transport, source volume, mute and Up next; built-in listening presets with a one-click A/B switch to the previous sound ([dashboard](docs/dashboard.md)) |
-| **Rooms and timers** | [Grouping other Music Assistant players with the garage, and a sleep timer](docs/agent-tools.md#other-rooms-and-the-sleep-timer) |
-| **Speakers** | [2.0, 2.1, 2.2 and bi-amp layouts](docs/audio-configuration.md#role-based-topologies) with crossovers, and trim and delay per speaker |
+| **Listening** | Spotify Connect; a [Now playing card](docs/dashboard.md#page-layout) with transport, source volume, mute and Up next; built-in listening presets with a one-click A/B switch to the previous sound ([dashboard](docs/dashboard.md)); [listening scenes](docs/listening-scenes.md) |
+| **Rooms and timers** | [Grouping other Music Assistant players with the garage, and a sleep timer](docs/agent-tools.md#other-rooms-and-the-sleep-timer); [quiet hours](docs/playback-schedules.md); [source routing rules](docs/source-routing.md) (planner, `garage-audio routing`) |
+| **Speakers** | [2.0, 2.1, 2.2 and bi-amp layouts](docs/audio-configuration.md#role-based-topologies) with crossovers, and trim and delay per speaker; a [crossover, polarity and sub alignment advisor](docs/crossover-advisor.md) (planner) |
 | **DACs** | A root-owned [device policy and six built-in USB DAC profiles](docs/hardware-profiles.md) |
 | **Measuring and tuning** | [Sweeps, decay and distortion](docs/ops-mcp-measurement.md), a measurement report viewer in the [dashboard](docs/dashboard.md), [cut-only room correction](docs/ops-mcp-room-correction.md), [named DSP snapshots](docs/agent-tools.md#speaker-alignment-and-snapshots) |
-| **Agents** | [One MCP server](docs/guides/mcp.md) over stdio or HTTP, an optional [on-platform agent](docs/agent-sdk.md) with a chat page, and an [activity log](docs/agent-tools.md#activity-log) of what the tools changed |
+| **Acoustic planners** | [Guided room tuning](docs/guided-room-tuning.md) (`garage-audio tune`), [target curves and cut-only auto-PEQ](docs/target-curves.md) (`target`), [room modes and SBIR](docs/room-acoustics.md) (`room-modes`), [RT60, clarity and treatment](docs/room-decay.md) (`decay`) |
+| **Keeping it that way** | [Acoustic history and drift detection](docs/acoustic-history.md) against a pinned reference; [share-safe audit reports](docs/audit-report.md) |
+| **Several systems** | [Portable profile bundles](docs/profile-bundles.md) (`garage-audio bundle`); a [fleet sync planner](docs/fleet-profiles.md) that knows each system's speaker layout |
+| **Agents** | [MCP](docs/guides/mcp.md) over stdio or HTTP, an optional [on-platform agent](docs/agent-sdk.md) with a chat page, [smart diagnostics](docs/smart-diagnostics.md), and an [activity log](docs/agent-tools.md#activity-log) of what the tools changed |
 | **Operations** | [Bounded recovery](docs/audio-recovery.md) after network, device and host faults; the [`garage-audio` command](docs/guides/cli.md) with host checks, [backup and restore](docs/operations/backup-restore.md) and a redacted support bundle |
 
 ## What you can do today
 
+| You want to | You need | Path |
+|---|---|---|
+| Read the code and run the tests | Python 3.13 | [1](#1-look-dont-touch) |
+| Give an agent tools for your own Music Assistant or CamillaDSP | The above and the pinned dependencies | [2](#2-use-the-ops-mcp-server-with-your-own-music-assistant-or-camilladsp) |
+| Check a host, or use the acoustic planners | Python 3.13 | [3](#3-check-a-host-and-prepare-its-configuration) |
+| Run the whole stack on your speakers | A Linux host, a USB DAC, and time to port it | [4](#4-the-full-stack-is-a-porting-job) |
+
 Full detail, prerequisites and expected output are in the
-[quickstart](docs/guides/quickstart.md).
+[quickstart](docs/guides/quickstart.md). Every path starts with a checkout:
+
+```sh
+git clone https://github.com/blankenshipz/garage-audio
+cd garage-audio
+```
 
 ### 1. Look, don't touch
 
@@ -108,7 +220,9 @@ scripts/install.sh               # write candidates to ./garage-audio-setup, the
 ```
 
 This installs nothing in `/etc` and starts nothing. No DAC is needed; `--dashboard-only`
-prepares the dashboard alone. The [`garage-audio` command](docs/guides/cli.md) behind it has:
+prepares the dashboard alone. `scripts/install.sh --venv .venv` also installs the
+[`garage-audio` command](docs/guides/cli.md) as `.venv/bin/garage-audio`. Without installing anything, write
+`PYTHONPATH=. python3 -B -m garage_audio.cli` instead of `garage-audio`.
 
 | Command | What it does |
 |---|---|
@@ -119,6 +233,18 @@ prepares the dashboard alone. The [`garage-audio` command](docs/guides/cli.md) b
 | `backup`, `backup verify`, `restore` | Save rooms, measurements, profiles and policies to one file, check it, and unpack it for review. Credentials and Music Assistant's own data are not included ([guide](docs/operations/backup-restore.md)) |
 | `support-bundle` | Write redacted diagnostics to attach to an issue |
 | `version` | Print the version |
+
+These are offline planners. They play nothing, contact nothing and do not change the sound in use. You supply
+measurements as files:
+
+| Command | What it does | Writes |
+|---|---|---|
+| `tune` | Guided room tuning in steps you can interrupt: record a measurement, propose cuts, compare, save ([guide](docs/guided-room-tuning.md)) | Its session and saved profiles |
+| `target` | List, show, save and delete target curves; work out a cut-only EQ plan from a measurement ([guide](docs/target-curves.md)) | Custom curves |
+| `room-modes` | Room modes, boundary nulls and placement; what the peaks and dips of a measurement probably are ([guide](docs/room-acoustics.md)) | Nothing |
+| `decay` | Reverberation time and clarity, before/after comparison, treatment advice ([guide](docs/room-decay.md)) | Nothing |
+| `routing` | Rules that choose a scene and limits by source and time; simulate them and find conflicts ([guide](docs/source-routing.md)) | The stored rules |
+| `bundle` | Export scenes, snapshots and room profiles without host values; check, compare, import and roll back ([guide](docs/profile-bundles.md)) | The bundle file, or the stored records after a backup |
 
 ### 4. The full stack is a porting job
 
@@ -132,7 +258,10 @@ every blocker with its file. [Architecture](docs/design/architecture.md#10-what-
 lists what is compiled in and what is configuration. The
 [porting guide](docs/operations/porting.md) gives every key, its format and its error
 message, and the [install procedure](docs/operations/install.md) says how far an
-installation on another host can get today and where it is known to break. A host that ran
+installation on another host can get today and where it is known to break.
+[Docker packaging and gates](docs/docker-install.md) and
+[everyday Spotify playback](docs/spotify-only-quickstart.md) describe the reference
+installation; read them as background, not as install steps. A host that ran
 the earlier, compiled-in version must follow the
 [host configuration migration](docs/operations/host-config-migration.md) before its next
 redeploy.
@@ -272,8 +401,7 @@ Compose project name and the player id) are listed in
 
 It controls playback, volume, presets, EQ and crossover, snapshots, rooms, measurement, room
 correction, health, recovery and setup ([agent tools](docs/agent-tools.md)), and `agent_ask` hands a request to the on-platform agent. **Changes apply
-directly, without an approval step.** Fixed limits stay: cut-only EQ, a limiter that is always
-on, measurement signals at −12 dBFS or lower, and a 4-hour playback cap.
+directly, without an approval step.** The [fixed limits](#hard-speaker-safety-guarantees) stay.
 
 Client entry:
 
@@ -293,7 +421,8 @@ The dashboard's own "copy configuration" text contains the placeholder
 Two more entrypoints exist for special cases:
 
 * **Ops MCP** (`python -m garage_audio.ops_mcp`; stdio, or HTTP on `127.0.0.1:8766`) runs on the
-  audio host. It adds microphone capture, guided measurement and a legacy native CamillaDSP.
+  audio host. It adds microphone capture, guided measurement, a legacy native CamillaDSP, and tools for
+  target curves, crossover plans, room modes, bundles, routing rules, fleet planning and audit reports.
   See [ops-mcp.md](docs/ops-mcp.md).
 * **Remote MCP** offers the same tools to a hosted assistant over OAuth. It is not deployed
   ("source only, unactivated"). See [remote-mcp.md](docs/remote-mcp.md) and
@@ -507,7 +636,22 @@ A built package is not a commissioned audio system.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).
+Nobody has run this on a second system yet, so a report from yours is worth a lot, also when the install got stuck.
+Ways to help, easiest first:
+
+* **Star the repository** at [github.com/blankenshipz/garage-audio](https://github.com/blankenshipz/garage-audio), so
+  that others find it.
+* **Try it without hardware**: run the [tests](#1-look-dont-touch) or the
+  [ops MCP server](#2-use-the-ops-mcp-server-with-your-own-music-assistant-or-camilladsp), and say what was unclear.
+* **Share a tuning**: a [profile bundle](docs/profile-bundles.md) or an [audit report](docs/audit-report.md) from your
+  room. Both leave out or mask host-specific values, but names you chose are included, so read the file first.
+* **[Open an issue](https://github.com/blankenshipz/garage-audio/issues)** for a bug, an idea, or an install that got
+  stuck. Attach the output of `garage-audio support-bundle`; it is redacted and sends nothing by itself, but review it
+  first. Report vulnerabilities through [SECURITY.md](SECURITY.md) instead.
+* **Send a pull request.** Documentation, the ops MCP server, the dashboard, the acoustics math and tests can all be
+  verified without hardware.
+
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).
 Changes are recorded in [CHANGELOG.md](CHANGELOG.md). Never commit host-specific values;
 use `192.0.2.10`, `<user>@<audio-host>`, `/srv/garage-audio` and `<SERIAL>`.
 
