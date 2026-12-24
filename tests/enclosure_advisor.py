@@ -312,6 +312,30 @@ class Ported(Case):
                 for name in ('f3_hz', 'excursion', 'power', 'port_velocity_mps', 'subsonic_filter', 'frequency_response'):
                     self.assertEqual(design[name], exact[name])
 
+    def test_the_default_filter_follows_the_length_of_the_port(self):
+        """The filter that is filled in is 0.8 times the tuning that the port really gives, not times a stated fb_hz."""
+        port = {'port_diameter_mm': 75, 'port_count': 1, 'flared': False, 'port_length_mm': 105.6}
+        plan = {'preset': 'garage_two_way_8in', 'alignment': 'ported', 'vb_liters': 40, 'input_power_watts': 15, 'port': port}
+        tuning = helmholtz(math.pi * 0.0375 ** 2, 40, 105.6, 2 * 0.732 * 37.5)
+        exact = self.design(**plan)
+        for stated in (40, 43, 47, 51):
+            with self.subTest(stated=stated):
+                design = self.design(**{**plan, 'fb_hz': stated})
+                self.assertIn('subsonic_hpf_hz', design['defaults_used'])
+                self.assertAlmostEqual(design['subsonic_hpf_hz'], 0.8 * tuning, delta=0.1)
+                self.assertEqual(statuses(design)['subsonic_filter'], 'pass')
+                self.assertEqual(design['subsonic_filter']['recommended_hz'], design['subsonic_hpf_hz'])
+                for name in ('subsonic_hpf_hz', 'excursion', 'power', 'port_velocity_mps', 'frequency_response'):
+                    self.assertEqual(design[name], exact[name])
+                self.assertEqual(statuses(ea.audit_enclosure_plan(design))['structure'], 'pass')
+        # Far outside the limits of fb_hz the filter stays a value that a plan may state, and is never called safe.
+        for wide in ({'port_diameter_mm': 5, 'port_length_mm': 5000}, {'port_diameter_mm': 1000, 'port_length_mm': 1}):
+            with self.subTest(port=wide):
+                design = self.design(**{**plan, 'fb_hz': 40, 'port': wide})
+                self.assertTrue(5 <= design['subsonic_hpf_hz'] <= 200)
+                self.assertFalse(design['safe'])
+                self.assertEqual(statuses(ea.audit_enclosure_plan(design))['structure'], 'pass')
+
     def test_a_tuning_that_is_far_off(self):
         """F-01: far outside the limits of fb_hz the report is still finite, and never safe."""
         for port in ({'port_diameter_mm': 5, 'port_length_mm': 5000}, {'port_diameter_mm': 1000, 'port_length_mm': 1},
