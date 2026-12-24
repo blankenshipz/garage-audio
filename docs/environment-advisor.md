@@ -216,15 +216,15 @@ prints a summary, or with `--json` the whole result.
 
 For example, `air.json`, `climate.json` and `seasons.json`:
 
-```json
+```text
 {"ambient_temp_c": 35, "relative_humidity_pct": 60, "room_modes_hz": [28.6, 42.9], "port_tuning_hz": 30}
 ```
 
-```json
+```text
 {"ambient_temp_c": 2, "relative_humidity_pct": 85, "equipment_surface_temp_c": -3, "amp_topology": "class_d"}
 ```
 
-```json
+```text
 {"winter": {"ambient_temp_c": 2, "relative_humidity_pct": 60},
  "summer": {"ambient_temp_c": 35, "relative_humidity_pct": 50}, "room_modes_hz": [28.6]}
 ```
