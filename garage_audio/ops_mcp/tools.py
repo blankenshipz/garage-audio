@@ -29,9 +29,10 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .. import (acoustic_history, amp_matching, audit_report, bom_advisor, cabling_advisor, coverage_advisor, crossover_advisor,
-               dsp_linter, enclosure_advisor, environment_advisor, fleet_profiles, gain_staging, imaging_advisor, limiter_advisor, listening_test_advisor,
-               loudness_planner, maintenance_advisor, measurement_qa, multisub_optimizer, noise_floor_advisor, phase_advisor,
-               placement_advisor, power_grounding_advisor, profile_diff_advisor, room_acoustics, room_decay, source_routing,
+               diffuser_advisor, dsp_linter, enclosure_advisor, environment_advisor, fleet_profiles, gain_staging, imaging_advisor, limiter_advisor, listening_test_advisor,
+               loudness_planner, maintenance_advisor, measurement_qa, multisub_optimizer, noise_floor_advisor,
+               passive_crossover_advisor, phase_advisor, placement_advisor, power_grounding_advisor, profile_diff_advisor,
+               rack_thermal_advisor, room_acoustics, room_decay, source_routing,
                target_curves, treatment_planner, zone_sync)
 from ..agent_runtime import RUN_SECONDS
 from ..audio_config import CROSSOVER_TYPES, FILTER_TYPES
@@ -40,7 +41,7 @@ from . import (acoustics_ops, amp_matching_ops, approval, automation_ops, bom_li
                enclosure_ops, field_advisor_ops, guided_tuning, health, history_ops, limiter_ops, loudness_ops,
                maintenance_cabling_ops, measure, measure_cal, measure_session,
                measurement_qa_ops, music, placement_ops, power_ops, recovery, room, room_model, room_multisub_ops, scenes,
-               spatial_advisor_ops, sync_gain_ops, treatment_ops, worker_dsp)
+               spatial_advisor_ops, sync_gain_ops, thermal_xover_diffuser_ops, treatment_ops, worker_dsp)
 from .config import CHANNELS, MEASURE_CHANNELS, SMOOTHING
 from .errors import OpsError
 from .schema import validate
@@ -941,6 +942,131 @@ def _advisor_result(first, second, kinds):
     return {'plan': {'type': 'object', 'description': (
         f'Whole result of one of the two tools, or the {first} or {second} in it, unchanged; or an object with inputs (the '
         f"arguments) and result (the inner object, of kind {kinds}).")}}
+
+
+# Rack heat, passive crossovers and diffusers. The engines check what is inside the open objects, and every range.
+
+
+def _default(limits, unit, default, text=''):
+    return _amp_number(limits, unit, f'{text} Default {default:.10g}.')
+
+
+def _rack_devices(text):
+    engine = rack_thermal_advisor
+    return {'type': 'array', 'items': {'type': 'object'}, 'description': (
+        f"{text} 1 to {engine.MAX_DEVICES} entries, each with kind ({', '.join(engine.DEVICE_KINDS)}) and optionally name and "
+        f"count ({engine.DEVICE_COUNT[0]} to {engine.DEVICE_COUNT[1]}, default 1). {', '.join(engine.AMPLIFIERS)} need "
+        f'rated_output_w, all channels together; the other kinds need load_w or idle_w. Optional: idle_w, duty_cycle (0 to 1, '
+        f'the average output or load as a fraction; default {engine.DEFAULT_AMP_DUTY:g} for amplifiers and '
+        f'{engine.DEFAULT_LOAD_DUTY:g} for the rest), efficiency (0.01 to 0.99, for amplifiers and power_supply), sub_class '
+        f"({' or '.join(engine.SUB_CLASSES)}, for sub_plate_amp). heat_w, the measured heat of one device, replaces all that.")}
+
+
+RACK_PLACE = {
+    'ambient_c': _default(rack_thermal_advisor.AMBIENT_C, 'degrees C', rack_thermal_advisor.DEFAULT_AMBIENT_C,
+                          ' The room on its hottest day. Give either this or ambient_f.'),
+    'ambient_f': _amp_number(rack_thermal_advisor.AMBIENT_F, 'degrees F', ' Instead of ambient_c.'),
+    'cabinet_width_mm': _amp_number(rack_thermal_advisor.CABINET_MM, 'mm', ' Width, height and depth belong together.'),
+    'cabinet_height_mm': _amp_number(rack_thermal_advisor.CABINET_MM, 'mm'),
+    'cabinet_depth_mm': _amp_number(rack_thermal_advisor.CABINET_MM, 'mm'),
+    'cabinet_volume_l': _amp_number(rack_thermal_advisor.CABINET_L, 'litres', ' Instead of the three dimensions.'),
+    'cabinet_surface_m2': _amp_number(rack_thermal_advisor.CABINET_M2, 'm2', ' Surface that is free to give off heat. Give it '
+                                      'if a wall or the floor blocks sides; it replaces the calculated one.'),
+    'cabinet_material': {'type': 'string', 'enum': list(rack_thermal_advisor.SURFACE_W_PER_M2K),
+                         'description': 'Default steel_sheet.'}}
+RACK_HEAT_LOAD = {'devices': _rack_devices('Everything in the rack that gives off heat.'), **RACK_PLACE}
+RACK_VENTILATION = {
+    'total_heat_w': _amp_number(rack_thermal_advisor.TOTAL_HEAT_W, 'W', ' Such as heat_load.total_heat_w. Give either this or '
+                                'devices.'),
+    'devices': _rack_devices('Instead of total_heat_w.'), **RACK_PLACE,
+    'target_max_internal_c': _default(rack_thermal_advisor.TARGET_C, 'degrees C', rack_thermal_advisor.DEFAULT_TARGET_C,
+                                      ' Highest temperature permitted in the cabinet.'),
+    'dust_filter_class': {'type': 'string', 'enum': list(rack_thermal_advisor.FILTER_FACTORS), 'description': (
+        'Dust filter in the way of the air. Default none.')},
+    'intake_exhaust_layout': {'type': 'string', 'enum': list(rack_thermal_advisor.LAYOUTS), 'description': (
+        'Default passive_vents, which counts vent_area_cm2 only; active_exhaust and push_pull count the fans only.')},
+    'vent_area_cm2': _amp_number(rack_thermal_advisor.VENT_CM2, 'cm2', ' Free area of intake and exhaust vents together.'),
+    'fan_cfm': _amp_number(rack_thermal_advisor.FAN_CFM, 'CFM', ' Of one fan, in free air.'),
+    'fan_count': {'type': 'integer', 'description': (
+        '{} to {}. With push_pull only the fans of one side. Default 1.'.format(*rack_thermal_advisor.FAN_COUNT))},
+    'fan_dba_at_1m': _amp_number(rack_thermal_advisor.FAN_DBA, 'dBA', ' Noise of one fan at 1 m.')}
+TWEETER_CAP = {
+    'tweeter_impedance_ohm': _amp_number(passive_crossover_advisor.IMPEDANCE_OHM, 'ohm', ' Best measured at the crossover. One '
+                                         'of the three impedance fields is needed; they mean the same.'),
+    'tweeter_re_ohm': _amp_number(passive_crossover_advisor.IMPEDANCE_OHM, 'ohm', ' Instead of tweeter_impedance_ohm.'),
+    'tweeter_z_at_crossover_ohm': _amp_number(passive_crossover_advisor.IMPEDANCE_OHM, 'ohm', ' Instead of '
+                                              'tweeter_impedance_ohm.'),
+    'dsp_crossover_hz': _amp_number(passive_crossover_advisor.CROSSOVER_HZ, 'Hz', ' High-pass of the tweeter in the DSP. Below '
+                                    f'{passive_crossover_advisor.TWEETER_FLOOR_HZ:g} is reported as unsafe.'),
+    'cap_corner_ratio': _default(passive_crossover_advisor.CORNER_RATIO, 'as a ratio',
+                                 passive_crossover_advisor.DEFAULT_CORNER_RATIO, ' Corner of the capacitor divided by '
+                                 'dsp_crossover_hz. Give either this or target_corner_hz.'),
+    'target_corner_hz': _amp_number(passive_crossover_advisor.CORNER_HZ, 'Hz', ' Instead of cap_corner_ratio; below '
+                                    'dsp_crossover_hz.'),
+    'amp_rated_w': _amp_number(passive_crossover_advisor.AMP_W, 'W', ' Into the tweeter. Without it the voltage that the '
+                               'capacitor must stand is not worked out.'),
+    'cap_type': {'type': 'string', 'enum': list(passive_crossover_advisor.CAP_TYPES), 'description': (
+        f'{passive_crossover_advisor.POLARIZED_CAP} is reported as unsafe. Without it the type is not checked.')},
+    'cap_voltage_rating_v': _amp_number(passive_crossover_advisor.CAP_V, 'V', ' Printed on the capacitor.'),
+    'e_series': {'type': 'integer', 'enum': sorted(passive_crossover_advisor.E_SERIES), 'description': (
+        f'Series of standard values. Default {passive_crossover_advisor.DEFAULT_E_SERIES}.')}}
+PASSIVE_NETWORK = {
+    'crossover_hz': _amp_number(passive_crossover_advisor.CROSSOVER_HZ, 'Hz', ' Below '
+                                f'{passive_crossover_advisor.TWEETER_FLOOR_HZ:g} is reported as unsafe.'),
+    'topology': {'type': 'string', 'enum': list(passive_crossover_advisor.TOPOLOGIES), 'description': (
+        'Butterworth of first or second order, or Linkwitz-Riley of second order.')},
+    'woofer_impedance_ohm': _amp_number(passive_crossover_advisor.IMPEDANCE_OHM, 'ohm', ' At the crossover.'),
+    'tweeter_impedance_ohm': _amp_number(passive_crossover_advisor.IMPEDANCE_OHM, 'ohm', ' At the crossover.'),
+    'tweeter_attenuation_db': _default(passive_crossover_advisor.ATTENUATION_DB, 'dB', 0, ' Level of the tweeter through an '
+                                       'L-pad: a cut is negative, and a boost is reported as unsafe.'),
+    'attenuation_db': _amp_number(passive_crossover_advisor.ATTENUATION_DB, 'dB', ' The same with the other sign, where a cut is '
+                                  'positive. Give only one of the two.'),
+    'woofer_re_ohm': _amp_number(passive_crossover_advisor.IMPEDANCE_OHM, 'ohm', ' For a Zobel network, together with '
+                                 'woofer_le_mh.'),
+    'woofer_le_mh': _amp_number(passive_crossover_advisor.INDUCTANCE_MH, 'mH', ' Voice coil inductance, together with '
+                                'woofer_re_ohm.'),
+    'amp_rated_w': _amp_number(passive_crossover_advisor.AMP_W, 'W', ' Without it no voltage and power ratings are worked out.'),
+    'inductor_dcr_ohm': _amp_number(passive_crossover_advisor.DCR_OHM, 'ohm', ' DC resistance of the woofer inductor.')}
+DIFFUSER_COMMON = {
+    'speed_of_sound_m_s': _default(diffuser_advisor.SOUND_M_S, 'm/s', diffuser_advisor.DEFAULT_SOUND_M_S,
+                                   ' Give either this or temperature_c.'),
+    'temperature_c': _amp_number(diffuser_advisor.TEMPERATURE_C, 'degrees C', ' Instead of speed_of_sound_m_s.'),
+    'material': {'type': 'string', 'enum': list(diffuser_advisor.MATERIAL_KG_M3), 'description': (
+        f'Default {diffuser_advisor.DEFAULT_MATERIAL}. Give either this or material_density_kg_m3.')},
+    'material_density_kg_m3': _amp_number(diffuser_advisor.DENSITY_KG_M3, 'kg/m3', ' Instead of material.'),
+    'listener_distance_m': _amp_number(diffuser_advisor.DISTANCE_M, 'm', ' From the panel. Without it the distance is not '
+                                       'checked.'),
+    'mounting': {'type': 'string', 'enum': list(diffuser_advisor.MOUNTINGS), 'description': (
+        f'Where the panel hangs. Default {diffuser_advisor.DEFAULT_MOUNTING}: say so if it is a ceiling.')},
+    'joist_lag_bolts': {'type': 'boolean', 'description': (
+        'Whether the panel is bolted to studs or joists. Default false; say true only if it is.')},
+    'drywall_anchor_limit_kg': _default(diffuser_advisor.LOAD_KG, 'kg', diffuser_advisor.DEFAULT_DRYWALL_KG,
+                                        ' Most that may hang on a wall without studs.'),
+    'ceiling_unsupported_limit_kg': _default(diffuser_advisor.LOAD_KG, 'kg', diffuser_advisor.DEFAULT_CEILING_KG,
+                                             ' Most that may hang from a ceiling without bolts into the joists.')}
+
+
+def _diffuser_order(orders):
+    return {'type': 'integer', 'enum': list(orders), 'description': 'Prime number of the sequence.'}
+
+
+DIFFUSER_HZ = _amp_number(diffuser_advisor.DESIGN_HZ, 'Hz', ' Design frequency. A lower one makes a deeper and heavier panel.')
+DIFFUSER_QRD = {
+    'order_n': _diffuser_order(diffuser_advisor.QRD_ORDERS), 'design_frequency_hz': DIFFUSER_HZ,
+    'well_width_m': _amp_number(diffuser_advisor.WIDTH_M, 'm', ' Of one well, without the fins.'),
+    'fin_thickness_m': _default(diffuser_advisor.FIN_M, 'm', diffuser_advisor.DEFAULT_FIN_M),
+    'periods': {'type': 'integer', 'description': (
+        '{} to {} repetitions of the sequence. Default 1.'.format(*diffuser_advisor.PERIODS))},
+    'panel_height_m': _default(diffuser_advisor.HEIGHT_M, 'm', diffuser_advisor.DEFAULT_HEIGHT_M),
+    'back_thickness_m': _default(diffuser_advisor.BOARD_M, 'm', diffuser_advisor.DEFAULT_BACK_M),
+    'end_cap_thickness_m': _default(diffuser_advisor.CAP_M, 'm', diffuser_advisor.DEFAULT_CAP_M, ' 0 for no end caps.'),
+    **DIFFUSER_COMMON}
+DIFFUSER_SKYLINE = {
+    'order_n': _diffuser_order(diffuser_advisor.SKYLINE_ORDERS), 'design_frequency_hz': DIFFUSER_HZ,
+    'block_width_m': _amp_number(diffuser_advisor.WIDTH_M, 'm', ' Side of the square blocks.'),
+    'backing_thickness_m': _default(diffuser_advisor.BOARD_M, 'm', diffuser_advisor.DEFAULT_BACKING_M),
+    'backing_density_kg_m3': _amp_number(diffuser_advisor.DENSITY_KG_M3, 'kg/m3', ' Default: that of the blocks.'),
+    **DIFFUSER_COMMON}
 
 
 TOOLS = [
@@ -2046,6 +2172,55 @@ TOOLS = [
          'migration in it to be safe.' + PLAN_NOTE,
          obj(_advisor_result('diff', 'migration', 'profile_diff or migration_plan'), ['plan']),
          maintenance_cabling_ops.profile_diff_audit),
+    Tool('rack_thermal_heat_load', READ, 'How much heat the devices of a rack give off, and whether the closed cabinet loses it '
+         'without a fan. A cabinet that does not, or a room that is too hot, is a normal result with safe false and the '
+         'violations in heat_load. safe true can still have warnings: without a cabinet, cooling_needed is unknown and nothing '
+         'says that the rack stays cool. It reads no sensor.' + PLAN_NOTE,
+         obj(RACK_HEAT_LOAD, ['devices']), thermal_xover_diffuser_ops.rack_thermal_heat_load),
+    Tool('rack_thermal_ventilation', READ, 'How much air a cabinet needs, and how warm it gets with the vents, fans and dust '
+         'filter that are planned. Needs one of total_heat_w and devices. Too little air or too much heat is a normal result '
+         'with safe false and the violations in ventilation. safe true can still have warnings: if effective_cfm or internal_c '
+         'is null, that value is unknown and not fine. It switches no fan.' + PLAN_NOTE,
+         obj(RACK_VENTILATION), thermal_xover_diffuser_ops.rack_thermal_ventilation),
+    Tool('rack_thermal_audit', READ, 'Check a result of rack_thermal_heat_load or rack_thermal_ventilation. Everything is worked out again '
+         'from its inputs: a changed or missing value, a hidden risk and a result marked as applied all fail. audit.ok only '
+         'says that the result is genuine; safe also needs the rack in it to be safe.' + PLAN_NOTE,
+         obj(_advisor_result('heat_load', 'ventilation', 'rack_heat_load or cabinet_ventilation'), ['plan']),
+         thermal_xover_diffuser_ops.rack_thermal_audit),
+    Tool('passive_crossover_tweeter_cap', READ, 'The series capacitor that protects a tweeter behind an active DSP crossover: '
+         'standard value, corner, voltage rating, and what it does to level and phase. A crossover below 800 Hz, a polarized '
+         'capacitor or too low a voltage rating is a normal result with safe false and the violations in tweeter_cap. safe true '
+         'can still have warnings, and says nothing about a cap_type or amp_rated_w that was not given. The capacitor never '
+         'replaces the DSP high-pass.' + PLAN_NOTE,
+         obj(TWEETER_CAP, ['dsp_crossover_hz']), thermal_xover_diffuser_ops.passive_crossover_tweeter_cap),
+    Tool('passive_crossover_network', READ, 'The parts of a passive two-way crossover, with L-pad and Zobel network if asked for, '
+         'and their ratings. A crossover below 800 Hz or a boost of the tweeter is a normal result with safe false, the '
+         'violations in network and no parts. safe true can still have warnings. For the active crossover in the DSP use '
+         'crossover_plan_generate.' + PLAN_NOTE,
+         obj(PASSIVE_NETWORK, ['crossover_hz', 'topology', 'woofer_impedance_ohm', 'tweeter_impedance_ohm']),
+         thermal_xover_diffuser_ops.passive_crossover_network),
+    Tool('passive_crossover_audit', READ, 'Check a result of passive_crossover_tweeter_cap or passive_crossover_network. Everything is worked out again '
+         'from its inputs: a changed or missing value, a hidden risk and a result marked as applied all fail. audit.ok only '
+         'says that the result is genuine; safe also needs the circuit in it to be safe.' + PLAN_NOTE,
+         obj(_advisor_result('tweeter_cap', 'network', 'tweeter_protection_cap or passive_network'), ['plan']),
+         thermal_xover_diffuser_ops.passive_crossover_audit),
+    Tool('diffuser_qrd_design', READ, 'A 1D quadratic residue diffuser: well depths, band, cut list, weight, listening distance and '
+         'how it must be fastened. Wells too wide for any band, or a panel too heavy for a ceiling without bolts into the '
+         'joists, is a normal result with safe false and the violations in qrd. safe true can still have warnings: with '
+         'stud_mounting_required the panel is too heavy for drywall anchors.' + PLAN_NOTE,
+         obj(DIFFUSER_QRD, ['order_n', 'design_frequency_hz', 'well_width_m']),
+         thermal_xover_diffuser_ops.diffuser_qrd_design),
+    Tool('diffuser_skyline_design', READ, 'A 2D skyline diffuser of square blocks on a board: block heights, band, cut list, '
+         'weight, listening distance and how it must be fastened. Blocks too wide for the design frequency, or a panel too '
+         'heavy for a ceiling without bolts into the joists, is a normal result with safe false and the violations in skyline. '
+         'safe true can still have warnings: with stud_mounting_required the panel is too heavy for drywall anchors.' + PLAN_NOTE,
+         obj(DIFFUSER_SKYLINE, ['order_n', 'design_frequency_hz', 'block_width_m']),
+         thermal_xover_diffuser_ops.diffuser_skyline_design),
+    Tool('diffuser_audit', READ, 'Check a result of diffuser_qrd_design or diffuser_skyline_design. Everything is worked out again '
+         'from its inputs: a changed or missing value, a hidden risk and a result marked as applied all fail. audit.ok only '
+         'says that the result is genuine; safe also needs the panel in it to be safe.' + PLAN_NOTE,
+         obj(_advisor_result('qrd', 'skyline', 'qrd_diffuser or skyline_diffuser'), ['plan']),
+         thermal_xover_diffuser_ops.diffuser_audit),
     # 14 Measurement history ----------------------------------------------------------
     Tool('acoustic_history_list', READ, 'Recorded measurement snapshots, newest first, with their metrics but without the '
          'frequency response. total counts the whole history, matching those that fit the filters.' + HISTORY_NOTE,

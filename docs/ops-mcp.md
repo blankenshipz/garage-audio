@@ -527,7 +527,7 @@ in `state_dir`.
 | `measure_session_finish` | local | Average across positions and store the result |
 | `measure_session_cancel` | local | Cancel a session (aborts its running measurement) |
 
-The server has 188 tools, 127 of them read-only. The ones below came later, and a few more planners are only in the
+The server has 197 tools, 136 of them read-only. The ones below came later, and a few more planners are only in the
 MCP guide, which [lists every ops tool](guides/mcp.md#ops-tools) with its arguments and the
 differences between the modes:
 
@@ -568,6 +568,9 @@ differences between the modes:
 | `maintenance_drift`, `maintenance_schedule`, `maintenance_audit` | read | [Maintenance](maintenance-advisor.md): how far a checkup drifted from the baseline, and which maintenance task is due ([arguments](guides/mcp.md#maintenance-cables-and-profile-comparison)) |
 | `cabling_speaker_run`, `cabling_interconnect_run`, `cabling_audit` | read | [Cabling](cabling-advisor.md): gauge, loss and jacket of a speaker cable, and treble loss and hum risk of a signal cable |
 | `profile_diff_compare`, `profile_diff_migration_plan`, `profile_diff_audit` | read | [Profile comparison](profile-diff-advisor.md): whether a new audio profile given as an argument protects the speakers less, and a safe order for the change |
+| `rack_thermal_heat_load`, `rack_thermal_ventilation`, `rack_thermal_audit` | read | [Rack heat](rack-thermal-advisor.md): how much heat the devices of a rack give off, and whether vents, fans and filter get rid of it ([arguments](guides/mcp.md#rack-heat-passive-crossovers-and-diffusers)) |
+| `passive_crossover_tweeter_cap`, `passive_crossover_network`, `passive_crossover_audit` | read | [Passive crossover](passive-crossover-advisor.md): the capacitor that protects a tweeter, and the parts of a passive two-way crossover |
+| `diffuser_qrd_design`, `diffuser_skyline_design`, `diffuser_audit` | read | [Diffusers](diffuser-advisor.md): cut list, weight, band and mounting of a QRD or skyline panel |
 
 The server also exposes seven read-only resources and four prompts:
 
