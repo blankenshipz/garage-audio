@@ -41,6 +41,11 @@ const EVALUATIONS=[GOOD,EXAMPLE,without(GOOD,'cable'),without(GOOD,'wiring','tar
   ...[[4,8],[4,4,8,8],[4,8,4,8],[16,16,8]].flatMap(ohms=>WIRING_MODES.map(wiring=>system({speakers:ohms.map(ohm=>speaker(ohm)),wiring}))),system({speakers:[speaker(),speaker(8,{min_impedance_ohm:6})],wiring:'series'}),
   // The minimum, at and around it, and half of it
   ...[8,5,5*(1-1e-10),5*(1-1e-8),4.99,4,2.5,2.49,1,.1].map(ohm=>system({speakers:[speaker(ohm)]})),...[4,8,16].flatMap(ohm=>[.5,.25,1.5,1.51].map(part=>system({speakers:[speaker(ohm,{min_impedance_ohm:ohm*part})]}))),
+  // A minimum above the nominal impedance would hide an overload
+  ...[8,8.0001,10,12].map(min_impedance_ohm=>system({amplifier:{...AMP,rated_power_4ohm_w:160},speakers:[speaker(8,{min_impedance_ohm,count:3})]})),
+  // Below the lowest rating: the heat by the full voltage, with and without a cable
+  ...[10,40,50,51,100,133,134,400].flatMap(rms_power_w=>[2,3.9,4,6,7.99].flatMap(ohm=>[CABLE,null].map(cable=>system({amplifier:{...without(AMP,'rated_power_4ohm_w'),min_rated_impedance_ohm:2},speakers:[speaker(ohm,{min_impedance_ohm:ohm,rms_power_w})],cable})))),
+  system({amplifier:{min_rated_impedance_ohm:2,rated_power_8ohm_w:500},speakers:[speaker(8,{min_impedance_ohm:8,count:4})]}),
   // Power ratings, thermal limits, levels
   ...[1,2,4,6,8,16,32,1000].flatMap(ohm=>[AMP,without(AMP,'rated_power_4ohm_w'),without(AMP,'rated_power_8ohm_w'),{...AMP,min_rated_impedance_ohm:.5}].map(amplifier=>({amplifier,speakers:[speaker(ohm)]}))),
   ...[1000,201,200,100,100/1.5,66,50,25,24.9,1,.01].map(rms_power_w=>({amplifier:AMP,speakers:[speaker(8,{rms_power_w})]})),...[[80,90],[80,100],[80,80],[80,79]].map(([rms_power_w,peak_power_w])=>system({speakers:[speaker(8,{rms_power_w,peak_power_w})]})),system({speakers:[speaker(),speaker(8,{rms_power_w:20,peak_power_w:30})]}),
@@ -64,7 +69,7 @@ function randomCable(random){
 }
 function randomSpeaker(random){
   const {pick,whole,between}=random,nominal=pick([2,4,4,6,8,8,8,16,Number(between(2,32).toFixed(2)),between(1,40)]),rms=spread(random,[5,1000]);
-  return {nominal_impedance_ohm:nominal,rms_power_w:rms,[pick(['sensitivity_db_1w1m','sensitivity_db_2v83_1m'])]:randomNumber(random,[78,106]),...some(random,.3,()=>({min_impedance_ohm:nominal*between(.4,1.3)})),...some(random,.2,()=>({max_impedance_ohm:nominal*between(1.3,9)})),
+  return {nominal_impedance_ohm:nominal,rms_power_w:rms,[pick(['sensitivity_db_1w1m','sensitivity_db_2v83_1m'])]:randomNumber(random,[78,106]),...some(random,.3,()=>({min_impedance_ohm:nominal*between(.4,1.02)})),...some(random,.2,()=>({max_impedance_ohm:nominal*between(1.3,9)})),
     ...some(random,.3,()=>({peak_power_w:typeof rms==='number'?rms*between(1,5):rms})),...some(random,.5,()=>({count:pick([1,2,2,3,4,whole(1,12)])})),...some(random,.3,()=>({name:pick(NAMES)}))};
 }
 function randomSystem(random){
@@ -90,7 +95,7 @@ const CABLES=[{},{awg:14},{length:5},{...CABLE,bogus:1},{awg:18,length:50,length
   ...[1000,1000.001,1e-9,5e-324].map(length=>({awg:14,length})),...[1000/.3048,3280.84,3280.8398950131236].map(length=>({awg:14,length,length_unit:'ft'})),...['km','M','toString',''].map(length_unit=>({...CABLE,length_unit})),...['steel','CCA','__proto__'].map(conductor_material=>({...CABLE,conductor_material})),
   ...[{amp_damping_factor:20},{amp_damping_factor:20,damping_reference_ohm:4},{damping_reference_ohm:4},{amp_output_impedance_ohm:.5},{amp_output_impedance_ohm:.5,amp_damping_factor:20},{amp_output_impedance_ohm:1e-5},{load_min_impedance_ohm:3,load_max_impedance_ohm:60},{load_min_impedance_ohm:13},{load_max_impedance_ohm:7},{load_min_impedance_ohm:12,load_max_impedance_ohm:12}].map(more=>({...CABLE,...more})),
   ...CABLE_LOSS_FIELDS.flatMap(field=>ODD.map(value=>({...CABLE,[field]:value}))),
-  ...range(700).map(seed=>{const random=generator(seed+60000),{between,pick,chance}=random,load=pick([2,4,6,8,16,between(1,40)]);return {...randomCable(random),...some(random,.7,()=>({load_impedance_ohm:load,...some(random,.3,()=>({load_min_impedance_ohm:load*between(.3,1.4)})),...some(random,.3,()=>({load_max_impedance_ohm:load*between(1.4,9)}))})),
+  ...range(700).map(seed=>{const random=generator(seed+60000),{between,pick,chance}=random,load=pick([2,4,6,8,16,between(1,40)]);return {...randomCable(random),...some(random,.7,()=>({load_impedance_ohm:load,...some(random,.3,()=>({load_min_impedance_ohm:load*between(.3,1.02)})),...some(random,.3,()=>({load_max_impedance_ohm:load*between(1.4,9)}))})),
     ...some(random,.5,()=>chance(.5)?{amp_damping_factor:spread(random,[5,2000]),...some(random,.3,()=>({damping_reference_ohm:pick([4,8])}))}:{amp_output_impedance_ohm:spread(random,[.001,2])})};})];
 const wired=input=>outcome(()=>calculateCableLoss(input));
 
@@ -147,7 +152,7 @@ const evaluatedText=text=>outcome(()=>{const plan=parsePlanJson(text);return eva
 const PYTHON=!spawnSync('python3',['--version']).error,parity={skip:PYTHON?false:'python3 is not installed'};
 // JSON has no NaN and no infinity, and JSON.stringify writes -0 as 0, but Python reads all of them.
 const encode=input=>JSON.stringify(input,(_,value)=>typeof value==='number'&&(!Number.isFinite(value)||Object.is(value,-0))?`@@${Object.is(value,-0)?'-0.0':value}@@`:value).replace(/"@@(NaN|-?Infinity|-0\.0)@@"/g,'$1');
-const CONSTANTS=['SCHEMA_VERSION','IMPEDANCE_OHM','AMP_MIN_IMPEDANCE_OHM','POWER_W','SENSITIVITY_DB','DAMPING_FACTOR','OUTPUT_IMPEDANCE_OHM','DISTANCE_M','TARGET_SPL_DB','CREST_FACTOR_DB','ROOM_GAIN_DB','AWG','MAX_LENGTH_M','TARGET_LOSS_DB','RESISTANCE_PCT','MAX_SPEAKER_ENTRIES','MAX_SPEAKERS','MAX_NAME','WIRING_MODES','LENGTH_UNITS','CONDUCTOR_RESISTIVITY','MIN_IMPEDANCE_RATIO','MAX_MIN_IMPEDANCE_RATIO','MAX_IMPEDANCE_RATIO','PEAK_POWER_RATIO','DEFAULT_DAMPING_FACTOR','DEFAULT_DAMPING_REFERENCE_OHM','DEFAULT_DISTANCE_M','DEFAULT_CREST_FACTOR_DB','DEFAULT_SPEAKERS_PER_STRING','DEFAULT_TARGET_LOSS_DB','DEFAULT_TARGET_RESISTANCE_PCT',
+const CONSTANTS=['SCHEMA_VERSION','IMPEDANCE_OHM','AMP_MIN_IMPEDANCE_OHM','POWER_W','SENSITIVITY_DB','DAMPING_FACTOR','OUTPUT_IMPEDANCE_OHM','DISTANCE_M','TARGET_SPL_DB','CREST_FACTOR_DB','ROOM_GAIN_DB','AWG','MAX_LENGTH_M','TARGET_LOSS_DB','RESISTANCE_PCT','MAX_SPEAKER_ENTRIES','MAX_SPEAKERS','MAX_NAME','WIRING_MODES','LENGTH_UNITS','CONDUCTOR_RESISTIVITY','MIN_IMPEDANCE_RATIO','MAX_IMPEDANCE_RATIO','PEAK_POWER_RATIO','DEFAULT_DAMPING_FACTOR','DEFAULT_DAMPING_REFERENCE_OHM','DEFAULT_DISTANCE_M','DEFAULT_CREST_FACTOR_DB','DEFAULT_SPEAKERS_PER_STRING','DEFAULT_TARGET_LOSS_DB','DEFAULT_TARGET_RESISTANCE_PCT',
   'OVERPOWER_RATIO','UNDERPOWER_RATIO','SHORT_CIRCUIT_RATIO','MAX_RATED_POWER_STEP','CABLE_FAIL_LOSS_DB','MIN_DAMPING_FACTOR','MAX_TILT_DB','TOLERANCE','CHECKS','SAFETY_RULE','SPEAKER_FIELDS','AMPLIFIER_FIELDS','CABLE_FIELDS','PLAN_FIELDS','REPORT_FIELDS'];
 let answers=null; // starting Python is the slow part, so one run answers everything
 function python(){
@@ -246,6 +251,19 @@ test('the power follows the ratings, and stays at the current of the lowest one'
 test('too much power is a warning, far too much a failure, and too little a warning',()=>{
   for(const [rms_power_w,peak_power_w,status] of [[100,undefined,'pass'],[100/1.5,undefined,'pass'],[66,undefined,'warn'],[25,undefined,'warn'],[24.9,undefined,'fail'],[80,90,'warn'],[80,100,'pass'],[201,undefined,'warn'],[200,undefined,'pass']]){const report=alone([speaker(8,{rms_power_w,peak_power_w})]);assert.equal(statuses(report).amplifier_power,status,`${rms_power_w} ${peak_power_w}`);assert.equal(report.power.overpowered,status!=='pass'&&rms_power_w<200);assert.equal(report.power.underpowered,rms_power_w===201);}
   const {power}=alone([speaker(),speaker(8,{rms_power_w:20,peak_power_w:30})]);near(power.safe_continuous_power_w,40);near(power.safe_peak_power_w,60);
+});
+test('below the lowest rating the heat is judged by the full voltage, and the level by the current',()=>{
+  const report=matchAmplifierPower({amplifier:{min_rated_impedance_ohm:4,rated_power_8ohm_w:100},speakers:[speaker(4,{min_impedance_ohm:4,rms_power_w:40})]}),{power}=report;
+  near(power.amp_power_w,50);near(power.speakers[0].power_ratio,1.25);assert.deepEqual([power.limited_by,power.overpowered,report.verdict],['current',true,'fail']);assert.match(report.violations[0],/can get 200\.0 W, 5\.0 times its continuous rating of 40 W/);
+  const four=matchAmplifierPower({amplifier:{min_rated_impedance_ohm:2,rated_power_8ohm_w:500},speakers:[speaker(8,{min_impedance_ohm:8,count:4})]});near(four.power.speaker_power_w,125);assert.match(four.violations[0],/can get 500\.0 W, 5\.0 times/);
+});
+test('a minimum above the nominal impedance is refused, so it hides no overload',()=>{
+  const plan=more=>({amplifier:{...AMP,rated_power_4ohm_w:160},speakers:[speaker(8,{count:3,...more})],wiring:'parallel',cable:CABLE});
+  for(const min_impedance_ohm of [8.01,12]){
+    refusal(()=>evaluateAmpMatching(plan({min_impedance_ohm})),'speakers[0].min_impedance_ohm: must not be above the nominal impedance');
+    const audit=auditAmpMatchingPlan(plan({min_impedance_ohm}));assert.equal(audit.verdict,'fail');assert.match(audit.violations[0],/must not be above the nominal impedance/);
+  }
+  for(const more of [{},{min_impedance_ohm:8}])assert.equal(evaluateAmpMatching(plan(more)).load.overload_severity,'overload');
 });
 test('headroom follows from the target, the distance, the crest factor and the room',()=>{
   const at=more=>alone([SPEAKER],{distance_m:1,...more}),report=at({target_spl_db:88});near(report.power.required_average_power_w,1);near(report.power.required_peak_power_w,10**1.2);near(report.spl.headroom_db,8);near(at({target_spl_db:88,crest_factor_db:0}).spl.headroom_db,20);
