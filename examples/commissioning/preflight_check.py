@@ -193,7 +193,9 @@ class _Yaml:
         for number, line in enumerate(self.text.removeprefix('\ufeff').replace('\r\n', '\n').split('\n'), 1):
             self.number = number
             content = line.lstrip(' ')
-            bad = _FORBIDDEN.search(content.partition('#')[0] if content.startswith('#') else content)
+            # A whole comment line is checked too, except for tabs: a lone CR, NEL, LS or PS in it ends the
+            # comment for other YAML readers, and what follows would be YAML that this parser never sees.
+            bad = _FORBIDDEN.search(content.replace('\t', '') if content.startswith('#') else content)
             if bad:
                 raise YamlError('a tab is not supported; use spaces' if bad.group() == '\t'
                                 else 'a control character is not allowed')
