@@ -4,6 +4,9 @@
 missing limiter or high-pass. It also shows the frequency response of every output, and says what changes between two
 configurations. The code is in `garage_audio/dsp_linter.py` (standard library only).
 
+The same checks are available as a [command with JSON input](#command-with-json-input), `garage-audio dsp-linter`, as
+[operations of the agent harness](#agent-harness), as [ops MCP tools](#ops-mcp-tools) and [from Python](#from-python).
+
 **The safety rule: only cut, and end every output with a limiter.** A chain that gets above 0 dB at any frequency fails.
 So does everything that cannot be evaluated.
 
@@ -79,6 +82,25 @@ garage-audio lint-dsp check active.json --tweeter-channel tweeter || exit 1
 ```
 
 A warning is also exit status 0. To stop there too, read `verdict` from the output of `--json`.
+
+### Command with JSON input
+
+`garage-audio dsp-linter` has the same three actions as `lint-dsp`, but takes the configuration and the options in one
+JSON object. It is read from a file, named directly or with `--input`, or from standard input with `-`:
+
+```sh
+garage-audio dsp-linter check request.json
+garage-audio dsp-linter diff --input request.json --json
+```
+
+| Action | Needs | Optional |
+|---|---|---|
+| `check` | `config` | `sample_rate_hz`, `speaker_mode`, `tweeter_channels`, `tweeter_hpf_floor_hz`, `ported_sub_channels`, `port_tuning_hz`, `max_gain_db` |
+| `response` | `config` | `sample_rate_hz`, `frequencies_hz` |
+| `diff` | `before_config`, `after_config` | The same as for `check` |
+
+The configurations are objects, not paths of files. The only options are `--input` and `--json`, which prints the whole
+result. The [exit statuses](#exit-status) are those of `lint-dsp`.
 
 ## Checks
 
@@ -521,6 +543,11 @@ error. These are refused:
 | `invalid_request` | A frequency above half the sample rate, a channel that is both a tweeter and a ported subwoofer, or a configuration for `dsp_lint.chain_response` that is not valid |
 
 `true`, NaN and infinite values are never accepted as numbers.
+
+## Ops MCP tools
+
+The [ops MCP server](ops-mcp.md#tools) has `dsp_lint_check`, `dsp_lint_chain_response` and `dsp_lint_diff`. All three are
+read-only. They check configurations given as arguments, **not the active one**.
 
 ## From Python
 

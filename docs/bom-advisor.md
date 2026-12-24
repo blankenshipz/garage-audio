@@ -2,12 +2,21 @@
 
 The BOM advisor looks at a parts list before you buy it. It answers two questions: do the DAC, amplifiers, speakers and
 cables fit together, and does the whole list fit the budget without leaving out something you need. It also checks a
-finished result. The code is in `garage_audio/bom_advisor.py` (standard library only) and is used
-[from Python](#from-python). There is no command.
+finished result. The code is in `garage_audio/bom_advisor.py` (standard library only). There are five ways to use it:
 
-It is read-only: it buys nothing, looks up no prices, plays nothing, opens no file or device, writes nothing and applies
-nothing. Every result is marked `"applied": false` and `"live_sound_changed": false`. It calculates only from the numbers
-you type in, so it is as good as the data sheets they come from.
+- **Command:** `garage-audio bom chain`, `budget` and `audit`; see [command line](#command-line).
+- **Agent harness:** `bom.validate_signal_chain`, `bom.evaluate_budget` and `bom.audit_plan`. MCP clients call them through
+  `garage_operation`, with the name as `operation` and the arguments as `args`. They need an operator session
+  ([API contract](../API_CONTRACT.md#bom-operations)).
+- **Ops MCP tools:** `bom_check_compatibility`, `bom_budget_plan` and `bom_audit`, all read-only
+  ([tool list](ops-mcp.md#tools)). Their `safe` is stricter than `ok`: it is also `false` if the check of the tweeter
+  protection or of the ground-fault protection only warns.
+- **Dashboard:** the read-only [`#bom` panel](dashboard.md#hardware-bom-budget--signal-chain-compatibility).
+- **Python:** see [below](#from-python).
+
+It is read-only: it buys nothing, looks up no prices, plays nothing, opens no device, writes nothing and applies
+nothing. Every result is marked `"applied": false` and `"live_sound_changed": false`. It calculates only from the
+numbers you type in, so it is as good as the data sheets they come from.
 
 For what to look for in a DAC, see [hardware compatibility](hardware-compatibility.md#what-to-look-for-when-buying); for
 the wiring itself, the [hardware wiring and safety guide](guides/hardware-wiring-and-safety.md).
@@ -531,6 +540,32 @@ Once a check cannot be made, the ones after it are `skipped`.
 **`ok` means that the result is genuine, not that the plan is good.** An honest report about a bad plan is `ok`; its warnings
 and violations are passed on as `warnings`, and `recomputed_status` is the status of the plan itself. The audit cannot know
 whether the inputs describe your real hardware.
+
+## Command line
+
+```sh
+garage-audio bom chain chain.json
+garage-audio bom budget --input budget.json --json
+garage-audio bom audit - < plan.json
+```
+
+Each command reads one JSON object from a file, named directly or with `--input`, or from standard input with `-`. It
+prints a summary, or with `--json` the whole result.
+
+| Action | Needs | Optional |
+|---|---|---|
+| `chain` | `topology`, `dac`, `amps`, `speakers` | `cables`, `bringup_accessories`, `distance_m`, `f_protect_hz` |
+| `budget` | `items`, `budget_usd`, `topology` | `measurement_mic`, `tweeter_protection_cap` |
+| `audit` | `kind` (`signal_chain` or `bom_budget`), `inputs` and `result`, or only `plan` with these three in it | |
+
+| Exit status | Meaning |
+|---|---|
+| 0 | The status is `pass` or `warn` |
+| 1 | The status is `fail`, or the file cannot be read or is not JSON |
+| 2 | A usage error or a refused value |
+
+**An exit status of 0 is not a permission to switch on.** A missing tweeter capacitor is only a warning, so read the
+`warnings`. An audit also exits with 0 for a genuine result with the status `fail`; look at `recomputed_status`.
 
 ## From Python
 
