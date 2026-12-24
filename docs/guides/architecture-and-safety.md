@@ -30,7 +30,7 @@ flowchart TB
     BRIDGE["Control bridge<br/>LIMITS: first check"]
   end
 
-  OPS["Ops MCP server (host)<br/>172 tools, 111 read-only"]
+  OPS["Ops MCP server (host)<br/>179 tools, 118 read-only"]
   PLAN["Offline planners and audits<br/>LIMITS: plans only"]
 
   subgraph sources["Sources"]
@@ -178,7 +178,7 @@ for the amplifier. Several of these rules were added or made stricter after a sa
 ### Parts list, climate and listening tests
 
 These read-only advisors judge only what you enter. They switch nothing, and the worker checks none of it. The rules below were added or
-made stricter after a safety review (PR #128).
+made stricter after a safety review (PR #128). The commands `garage-audio bom` and `garage-audio listening-test` follow them too.
 
 | Rule | What holds | More |
 |---|---|---|
@@ -210,8 +210,9 @@ One difference remains: a browser reads `1.0` in a JSON text as 1, so only Pytho
 
 ### A CamillaDSP configuration of your own
 
-The [DSP linter](../dsp-linter.md) (`garage-audio lint-dsp`) checks a configuration file. It is read-only, does not read the running
-configuration, and the worker does not use it: the worker has its own checks.
+The [DSP linter](../dsp-linter.md) (`garage-audio lint-dsp`, or `garage-audio dsp-linter` with the options in a JSON input) checks a
+configuration that you give it. It is read-only, does not read the running configuration, and the worker does not use it: the worker
+has its own checks.
 
 - An output that can get above 0 dB fails. The limit can be changed with `--max-gain-db`, and the report then says so.
 - Every output needs a limiter with a ceiling of at most 0 dBFS.

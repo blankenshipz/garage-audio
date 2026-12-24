@@ -213,11 +213,14 @@ This is the Docker stack. There the device worker is the only process that opens
 
 ### Tools and operations
 
-- **Ops MCP has 172 tools.** 111 only read, and most planners are among them. The others are 11 that write local records, 38 that
+- **Ops MCP has 179 tools.** 118 only read, and most planners are among them. The others are 11 that write local records, 38 that
   write, 6 for playback, 4 that measure, 1 that stops a measurement and 1 that hands a request to the on-platform agent.
   Nine of the read-only tools check [coverage, stereo imaging and phase](mcp.md#speaker-coverage-stereo-imaging-and-phase):
   `coverage_evaluate`, `coverage_map`, `coverage_plan_audit`, `imaging_mirror_points`, `imaging_comb_filter`,
   `imaging_plan_audit`, `phase_crossover_align`, `phase_group_delay` and `phase_plan_audit`.
+  Seven more check a [parts list](../bom-advisor.md) (`bom_check_compatibility`, `bom_budget_plan`, `bom_audit`), a
+  [CamillaDSP configuration](../dsp-linter.md) that you pass in (`dsp_lint_check`, `dsp_lint_chain_response`, `dsp_lint_diff`),
+  and the levels before a [blind listening test](../listening-test-advisor.md) (`abx_level_match`).
 - **Garage Audio MCP has the canonical tools** for playback, sound, scenes, rooms, measuring, schedules and diagnosis, such as
   `playback_play`, `dsp_eq_set` and `dsp_revert`.
 - **`garage_operation` on that server reaches the typed operations of the dashboard**, also those of the agent harness. Their
@@ -225,6 +228,9 @@ This is the Docker stack. There the device worker is the only process that opens
   every argument and limit. Nine read-only ones check a stereo pair, a crossover or a new profile:
   `imaging.early_reflections`, `imaging.stereo_symmetry`, `imaging.audit_plan`, `phase.polarity_summation`,
   `phase.group_delay`, `phase.audit_plan`, `profile_diff.diff`, `profile_diff.migration_plan` and `profile_diff.audit`.
+  Seven more check a [parts list](../bom-advisor.md) (`bom.validate_signal_chain`, `bom.evaluate_budget`, `bom.audit_plan`) and
+  plan and judge a [listening test](../listening-test-advisor.md) (`listening_test.level_match`, `listening_test.plan`,
+  `listening_test.evaluate`, `listening_test.audit`).
 
 An operation is called like this:
 
