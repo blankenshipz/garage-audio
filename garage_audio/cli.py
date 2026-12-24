@@ -12,9 +12,9 @@ Exit status: 0 on success, 1 when `doctor` finds a failed check, `init` refuses 
 file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds something it could
 not redact, `status-page` cannot listen on its address, `tune` refuses a step, `bundle` refuses
 a bundle, a file or a state directory, `routing` refuses a rule, a value or a file, `target`
-cannot use a file or the state directory, `room-modes`, `decay`, `multisub` or `sync` cannot read an
-input file, `multisub audit` or `sync audit` finds an unsafe plan or `loudness plan` gives one that
-fails its safety audit,
+cannot use a file or the state directory, `room-modes`, `decay`, `multisub`, `sync` or `gain-staging`
+cannot read an input file, `multisub audit`, `sync audit` or `gain-staging audit` finds an unsafe
+plan or `loudness plan` gives one that fails its safety audit,
 2 on a usage error or an invalid value, 130 when interrupted.
 """
 import argparse
@@ -353,6 +353,22 @@ def run_sync(args, host):
             print(f"garage-audio sync {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
         return 1 if payload['code'] in zone_sync.RUNTIME_CODES else 2
     print(json.dumps(report, indent=2) if args.json else zone_sync.format_report(action, report))
+    return 0 if report['ok'] else 1
+
+
+def run_gain_staging(args, host):
+    from . import gain_staging
+    action = args.gain_staging_command
+    try:
+        report = gain_staging.run_action(action, args)
+    except gain_staging.GainStagingError as error:
+        payload = gain_staging.error_payload(error)
+        if args.json:
+            print(json.dumps({'ok': False, 'error': payload}, indent=2))
+        else:
+            print(f"garage-audio gain-staging {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
+        return 1 if payload['code'] in gain_staging.RUNTIME_CODES else 2
+    print(json.dumps(report, indent=2) if args.json else gain_staging.format_report(action, report))
     return 0 if report['ok'] else 1
 
 
@@ -839,6 +855,59 @@ def add_sync(commands):
         action.set_defaults(run=run_sync)
 
 
+def add_gain_staging(commands):
+    command = commands.add_parser(
+        'gain-staging', help='match a DAC to an amplifier and lay out its channels', allow_abbrev=False,
+        description='Work out whether a DAC overdrives the amplifier and how loud its hiss is at the seat, give every '
+                    'speaker driver its own DAC channel, or audit such a plan. Read-only: writes nothing, plays '
+                    'nothing, applies nothing. Nothing is ever boosted, and a tweeter always needs a high-pass.',
+        epilog='Every --...-json option takes a file or the JSON itself. Exit status: 0 on success, 1 if `audit` finds '
+               'a safety violation or an input file cannot be read or is not JSON, 2 on a usage error or a refused '
+               'value.')
+    actions = command.add_subparsers(dest='gain_staging_command', required=True, metavar='ACTION')
+    levels = (('--dac-vrms', 'VRMS', 'DAC output at 0 dBFS in volts; wins over the preset', 'that of the preset'),
+              ('--dac-dbu', 'DBU', 'the same in dBu; give only one of them', 'that of the preset'),
+              ('--dac-dynamic-range-db', 'DB', 'dynamic range of the DAC, at most 150 dB',
+               'that of the preset, otherwise 112'),
+              ('--digital-trim-db', 'DB', 'digital trim before the limiter, at most 0 dB', '0'),
+              ('--limiter-ceiling-db', 'DB', 'limiter ceiling, at most 0 dBFS', '-1'),
+              ('--analog-pad-db', 'DB', 'analog pad between DAC and amplifier, at most 0 dB', '0'),
+              ('--amp-sensitivity', 'VRMS', 'amplifier input for full power, in volts', '1.4'),
+              ('--amp-gain-db', 'DB', 'voltage gain of the amplifier', '26'),
+              ('--speaker-sensitivity', 'DB', 'sensitivity of the speaker at 1 W and 1 m', '88'),
+              ('--speaker-impedance', 'OHM', 'impedance of the speaker', '8'),
+              ('--distance-m', 'M', 'distance from the speaker to the seat', '2.5'))
+    for name, text in (('analyze', 'clipping, headroom and hiss from the DAC to the seat'),
+                       ('matrix', 'which DAC channel plays what, as a mixer preview'),
+                       ('audit', 'check a plan against the safety limits')):
+        action = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False)
+        if name == 'analyze':
+            action.add_argument('--dac-preset', choices=('usb_dongle_1vrms', 'consumer_2vrms', 'balanced_pro_4dbu',
+                                                         'studio_interface_16dbu'),
+                                help='class of the DAC (default: consumer_2vrms, unless a level is given)')
+            for option, metavar, meaning, default in levels:
+                action.add_argument(option, metavar=metavar, type=float, help=f'{meaning} (default: {default})')
+        elif name == 'matrix':
+            action.add_argument('--topology', choices=('stereo', '2.1', '2.2', 'biamp_2way', 'biamp_2way_sub',
+                                                       'multi_zone'), help='what is connected (default: stereo)')
+            action.add_argument('--dac-channels', metavar='N', type=int,
+                                help='output channels of the DAC, 2 to 18 (default: 2)')
+            action.add_argument('--map-json', metavar='JSON_OR_PATH',
+                                help='object with the channel of every role (default: the first channels in order)')
+            action.add_argument('--trims-json', metavar='JSON_OR_PATH',
+                                help='object with trims in dB per role, at most 0 (default: 0)')
+            action.add_argument('--index-base', type=int, choices=(0, 1),
+                                help='whether --map-json counts channels from 0 or 1 (default: 0)')
+            action.add_argument('--multi-zone-count', metavar='N', type=int,
+                                help='stereo zones of multi_zone, 2 to 9 (default: 2)')
+        else:
+            action.add_argument('--plan-json', metavar='JSON_OR_PATH', required=True,
+                                help='the plan, also as printed by the other actions with --json, or an object with '
+                                     'both as analysis and matrix')
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal')
+        action.set_defaults(run=run_gain_staging)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -902,6 +971,7 @@ def build_parser():
     add_multisub(commands)
     add_loudness(commands)
     add_sync(commands)
+    add_gain_staging(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')
