@@ -2,8 +2,16 @@
 
 The phase advisor answers three questions about two channels that play the same sound: do they add up or cancel, does the
 filter chain delay some frequencies audibly more than others, and is a measured dip something EQ could touch at all. It
-also checks a finished plan. The code is in `garage_audio/phase_advisor.py` (standard library only) and is used
-[from Python](#from-python). There is no command.
+also checks a finished plan. The code is in `garage_audio/phase_advisor.py` (standard library only). There are four ways to
+use it:
+
+- **Command:** `garage-audio phase summation`, `group-delay` and `audit`. Each reads one JSON object from a file, or from
+  standard input with `-`, and prints a summary, or with `--json` the whole result. The exit status is 1 if the result has `ok`
+  `false`, which includes a refused value and a failed audit. A `cancellation` is a result and exits with 0.
+- **Ops MCP tools:** `phase_crossover_align`, `phase_group_delay` and `phase_plan_audit`
+  ([MCP guide](guides/mcp.md#speaker-coverage-stereo-imaging-and-phase)).
+- **Dashboard:** the read-only [`#phase` panel](dashboard.md#phase-polarity--crossover-group-delay).
+- **Python:** see [below](#from-python).
 
 It is read-only: it plays nothing, records nothing, opens no file or device, writes nothing and applies nothing. Every
 result is marked `"applied": false` and `"live_sound_changed": false`. It calculates from ideal filters and from the

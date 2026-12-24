@@ -483,7 +483,7 @@ Do not run it as root.
 
 ### Ops tools
 
-**Read-only (102)**
+**Read-only (111)**
 
 | Area | Tools |
 |---|---|
@@ -495,7 +495,7 @@ Do not run it as root.
 | Guided room tuning | `guided_tuning_status` |
 | Profile bundles | `bundle_export`, `bundle_validate`, `bundle_diff` |
 | Routing, fleet and audit | `routing_rules_list`, `routing_simulate`, `fleet_targets_list`, `fleet_sync_plan`, `audit_report_generate` |
-| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit`, `limiter_design`, `limiter_simulate`, `limiter_audit`, `amp_match_evaluate`, `amp_match_cable_loss`, `amp_match_audit`, `enclosure_design`, `enclosure_compare`, `enclosure_audit`, `treatment_porous`, `treatment_plan`, `treatment_audit`, `power_circuit_budget`, `ground_loop_diagnose`, `power_plan_audit`, `abx_test_plan`, `abx_test_score`, `abx_test_audit`, `environment_drift_analyze`, `environment_endurance_assess`, `environment_plan_audit`, `noise_floor_assess`, `noise_exposure_plan`, `noise_plan_audit` |
+| Acoustics | `target_curves_list`, `target_peq_synthesize`, `crossover_plan_generate`, `crossover_plan_audit`, `room_modes_analyze`, `room_sbir_analyze`, `room_response_classify`, `room_decay_analyze`, `room_decay_compare`, `room_decay_treatment`, `multisub_optimize`, `multisub_simulate`, `multisub_audit`, `loudness_contour_plan`, `spl_headroom_budget`, `safe_listening_plan`, `loudness_plan_audit`, `zone_sync_plan`, `zone_sync_calibrate`, `zone_sync_audit`, `gain_staging_analyze`, `dac_channel_matrix`, `gain_staging_audit`, `mic_calibration_audit`, `sweep_quality_audit`, `measurement_session_audit`, `placement_evaluate`, `placement_optimize`, `placement_audit`, `limiter_design`, `limiter_simulate`, `limiter_audit`, `amp_match_evaluate`, `amp_match_cable_loss`, `amp_match_audit`, `enclosure_design`, `enclosure_compare`, `enclosure_audit`, `treatment_porous`, `treatment_plan`, `treatment_audit`, `power_circuit_budget`, `ground_loop_diagnose`, `power_plan_audit`, `abx_test_plan`, `abx_test_score`, `abx_test_audit`, `environment_drift_analyze`, `environment_endurance_assess`, `environment_plan_audit`, `noise_floor_assess`, `noise_exposure_plan`, `noise_plan_audit`, `coverage_evaluate`, `coverage_map`, `coverage_plan_audit`, `imaging_mirror_points`, `imaging_comb_filter`, `imaging_plan_audit`, `phase_crossover_align`, `phase_group_delay`, `phase_plan_audit` |
 | Measurement history | `acoustic_history_list`, `acoustic_history_get`, `acoustic_history_compare`, `acoustic_history_drift` |
 | Room correction | `room_list_measurements`, `room_compare_to_target`, `room_preview_yaml`, `room_profile_get`, `room_modes`, `tuning_status` |
 | Measurement | `measure_plan`, `measure_status`, `measure_list_devices`, `measure_list_calibrations`, `measure_calibration_status`, `measure_mic_detect`, `measure_get`, `measure_session_status` |
@@ -551,6 +551,7 @@ Which DSP tools apply depends on the mode:
 | Room treatment and acoustic panels | The three [treatment tools](#room-treatment-and-acoustic-panels), on their arguments only | The same |
 | Power circuit budget and ground-loop safety | The three [power tools](#power-circuit-budget-and-ground-loop-safety), on their arguments only | The same |
 | Blind tests, garage climate and shop noise | The nine [field advisor tools](#blind-listening-tests-garage-climate-and-shop-noise), on their arguments only | The same |
+| Speaker coverage, stereo imaging and phase | The nine [spatial advisor tools](#speaker-coverage-stereo-imaging-and-phase), on their arguments only | The same |
 | Measurement history | The five [history tools](#acoustic-measurement-history-comparison-and-drift), on this server's own snapshots | The same |
 | Keep (only with `require_approval`; otherwise a change just stays) | `room_confirm_correction` | `dsp_confirm_change` |
 | Undo | `room_revert_correction` | `dsp_restore_backup` |
@@ -1137,6 +1138,51 @@ measure nothing themselves. `system_capabilities` lists them in the domain `acou
   `unknown_field`, `missing_field`, `conflicting_fields` or `too_long`.
 * **Only a plan.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. The figures are
   estimates: no medical advice, no workplace noise assessment and no substitute for the data sheet of the equipment.
+
+The Garage Audio MCP server and the on-platform agent do not have these tools.
+
+#### Speaker coverage, stereo imaging and phase
+
+These tools say where aimed speakers can be heard clearly, where the first reflections of a stereo pair hit the walls, how alike its
+two channels are at the seat, and whether two channels add up or cancel around a crossover. All nine are read-only and work the same
+in both modes. They use only their arguments: they store nothing, play nothing, contact no other system and never change the live
+sound. They measure nothing themselves. `system_capabilities` lists them in the domain `acoustics`. The calculations and all input
+fields are described under [coverage](../coverage-advisor.md), [imaging](../imaging-advisor.md) and [phase](../phase-advisor.md).
+
+| Tools | Needs | Key arguments | Returns |
+|---|---|---|---|
+| `coverage_evaluate` | Room size, and the position and aim of each speaker | `room: {"length_m": 7, "width_m": 6, "height_m": 2.8, "surface_class": "drywall"}` (or a measured `rt60_s`), `speakers: [{"name": "Left", "type": "piston", "x_m": 0.3, "y_m": 1, "z_m": 2.2, "azimuth_deg": 0, "elevation_deg": -10, "woofer_diameter_mm": 165, "tweeter_diameter_mm": 25, "crossover_hz": 2500}]` (1 to 8; a `waveguide` or `horn` has `horizontal_deg`, `vertical_deg` and `di_db` or `q` instead; optional `level_db` of 0 or less and `delay_ms`), `zones: [{"name": "Workbench", "x_m": 2.5, "y_m": 2.6, "ear_height_m": 1.6, "primary": true}]` (1 to 12) | `safe`, and `coverage`: `verdict` (`pass`, `warn` or `fail`), `zones` with `hf_drop_4khz_db`, `direct_to_reverberant_db`, `intelligibility` and `interference`, `adjustments` per speaker, `projected`, `checks`, `violations`, `warnings` and `recommendations` |
+| `coverage_map` | The same, without zones | `room` and `speakers` as above; optional `zones`, `grid_x: 10` and `grid_y: 10` (default, 2 to 20), `listener_height_m: 1.2` (default) | `safe`, and `map`: `verdict`, `grid`, `cells` with spl_db, `direct_db`, `hf_drop_4khz_db` and `spot` (`dead`, `hot` or null), `summary`, `checks`, `violations`, `warnings` and `recommendations` |
+| `coverage_plan_audit` | Nothing | `plan: {...}`: a result of `coverage_evaluate`, or `room`, `speakers` and `zones` with optional `adjustments`, `eq: [{"freq_hz": 250, "gain_db": -3, "q": 2}]` and `claimed` | `safe`, and `audit`: `verdict`, `evaluation_verdict`, `violations`, `warnings`, `recommendations`, and `checks`: a list with `name`, `status` and `message` |
+| `imaging_mirror_points` | Room size, and the positions of both speakers and the head | `room: {"length_m": 6, "width_m": 5, "height_m": 2.6}`, `speakers: {"left": {"x_m": 1.5, "y_m": 1, "z_m": 1.2}, "right": {"x_m": 3.5, "y_m": 1, "z_m": 1.2}}`, `listener: {"x_m": 2.5, "y_m": 2.7, "z_m": 1.2}`; optional `workbench_height_m: 0.9`, `absorption: {"left_wall": 0.6}` (0 to 1), `speed_of_sound_mps` | `safe`, and `reflections`: `verdict` (`well_controlled`, `early_reflections_present` or `comb_filtering_risk`), `reflections` with `mirror_point`, `delay_ms`, `relative_level_db`, `f_null_1_hz` and `haas_zone`, `prioritized` with what to do, `summary`, `warnings` and `notes` |
+| `imaging_comb_filter` | The same | As for `imaging_mirror_points`, without `workbench_height_m` | `safe`, and `symmetry`: `verdict` (`symmetric`, `slightly_asymmetric` or `asymmetric`), `itd_ms`, `ild_db`, `stereo_angle_deg`, `delta_t_sidewall_diff_ms`, `phantom_center`, `seat_offset_cm`, `recommended_delay_ms`, `recommended_trim_db`, `warnings` and `recommendations` |
+| `imaging_plan_audit` | Nothing | `plan: {...}` | `safe`, and `audit`: `violations`, `warnings`, and `checks`: for each check, `ok` and `message` |
+| `phase_crossover_align` | The crossover, and how much later the second channel arrives | `pair: "sub_main"`, `"stereo"` or `"biamp"`; for the first and the last also `crossover_topology: "LR4"` (`LR2`, `LR4`, `BW2`, `BW4` or `none`) and `crossover_hz: 80`; optional `delay_ms: 3` (0 or more), `polarity_a`, `polarity_b: "inverted"`, `level_a_db` and `level_b_db` (0 or less), `tweeter_hpf_hz` (800 or more, only for `biamp`), `measured_phase_difference: [{"freq_hz": 80, "phase_deg": -90}]` | `safe`, and `summation`: `verdict` (`aligned`, `partial_loss` or `cancellation`), `null_depth_db`, `sum_at_crossover_db`, `summed_ripple_db`, `recommended` with the delay and polarity to set, `curve`, `warnings` and `recommendations` |
+| `phase_group_delay` | A list of filters, a measurement, or both | `sections: [{"type": "highpass", "topology": "BW4", "freq_hz": 25}, {"type": "ported", "fb_hz": 35, "ql": 7}]` (also `lowpass`, `sealed` and `allpass`), `measured: [{"freq_hz": 50, "magnitude_db": 0, "phase_deg": 0}, ...]` (8 to 512); optional `freq_min_hz: 20`, `freq_max_hz: 20000`, `points: 121` | `safe`, and `group_delay`: `verdict` (`below_threshold`, `bass_overhang`, `transient_smear`, both, or `not_evaluated` without sections), `group_delay` with `peak`, `worst`, `audible_ranges` and `curve`, `measured_dips` with a `classification`, `warnings` and `recommendations` |
+| `phase_plan_audit` | Nothing | `plan: {...}`: a result of one of the two, or `summation`, `group_delay` or both, with optional `eq` | `safe`, and `audit`: `violations` and `warnings` |
+
+* **Two sets of coordinates.** For coverage, `x_m` runs along the length of the room and `y_m` along the width, from one corner. For
+  imaging, `x_m` runs along the width from the left wall, and `y_m` along the length from the wall behind the speakers.
+* **Cuts only, and never boost a comb null.** Every trim and gain is 0 or negative. A null grows with the direct sound, so a boost only
+  costs headroom: move the speaker or the seat, treat the surface, or correct the delay or polarity.
+* **An unsafe layout is a result.** `ok` is true and `safe` is false in these cases:
+  * coverage: the `verdict` is `fail`, such as a speaker in the way of a head, or severe comb filtering in a primary zone. For a map only
+    the mounting can fail; dead spots are warnings;
+  * imaging: the `verdict` is `comb_filtering_risk`, as in most bare garages, or `asymmetric`;
+  * phase: a `cancellation`, a tweeter without a high-pass, audible group delay, or a measured dip that is `non_minimum_phase`.
+
+  `safe` is true for smaller problems, so read the `warnings` too. For `phase_crossover_align` it is about the values given, not about
+  `recommended`.
+* **The audits are results.** They never refuse the contents of a plan. Pass the whole result of one of the other tools of the same
+  group, or the object in it, unchanged and with its `inputs`. Everything is worked out again: changed values, a boost, and `applied` or
+  `live_sound_changed` that is not false all fail. A result of `coverage_map` cannot be audited.
+* **What `safe` means in an audit.** For coverage, the plan is genuine and its layout does not fail. For imaging, only that the report is
+  genuine: a true report of a room with comb filtering passes. For phase, the result is genuine, a tweeter has its high-pass, and no
+  cancellation is left with the `recommended` change; audible group delay does not fail it.
+* **Refusals.** For the other six tools, a value out of range or of the wrong type, a missing value and an unknown field are refused with
+  `invalid_argument`. Where the calculation names a more exact cause, it is in `reason`, such as `missing_parameter`.
+* **Only a plan.** Every result has `applied` and `live_sound_changed` false, and says that no playback started. The figures are estimates
+  from simple models: change one thing at a time by hand, then measure and listen.
 
 The Garage Audio MCP server and the on-platform agent do not have these tools.
 

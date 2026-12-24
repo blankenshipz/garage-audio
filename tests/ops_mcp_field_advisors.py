@@ -1,9 +1,11 @@
-"""The nine field advisor tools of the Ops MCP: blind listening tests, garage climate and shop noise.
+"""The field and spatial advisor tools of the Ops MCP: blind listening tests, garage climate and shop noise, and
+speaker coverage, stereo imaging and phase (the classes with Spatial in their name).
 
 The engines have their own tests; here it is the tools: registration, schemas, discovery, results in both modes,
 refusals, audits, and that nothing is ever contacted, stored, played or applied. Synthetic data only.
 """
 import ast
+import cmath
 import copy
 import importlib.util
 import inspect
@@ -17,11 +19,14 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from garage_audio import coverage_advisor as ca  # noqa: E402
 from garage_audio import environment_advisor as ea  # noqa: E402
+from garage_audio import imaging_advisor as ia  # noqa: E402
 from garage_audio import listening_test_advisor as lt  # noqa: E402
 from garage_audio import noise_floor_advisor as nf  # noqa: E402
+from garage_audio import phase_advisor as pa  # noqa: E402
 from garage_audio.capability_registry import REGISTRY  # noqa: E402
-from garage_audio.ops_mcp import discovery, field_advisor_ops, tools, transport  # noqa: E402
+from garage_audio.ops_mcp import discovery, field_advisor_ops, spatial_advisor_ops, tools, transport  # noqa: E402
 from garage_audio.ops_mcp.errors import OpsError  # noqa: E402
 from garage_audio.ops_mcp.schema import check_schema, validate  # noqa: E402
 
@@ -175,7 +180,7 @@ class ToolCase(unittest.TestCase):
 class Registration(ToolCase):
     def test_order_and_count(self):
         order = list(tools.TOOL_NAMES)
-        self.assertEqual((len(order), len(set(order))), (163, 163))
+        self.assertEqual((len(order), len(set(order))), (172, 172))
         first = order.index('power_plan_audit') + 1
         self.assertEqual(tuple(order[first:first + 9]), NAMES)
 
@@ -548,6 +553,608 @@ class Transport(ToolCase):
                 answer = rpc('tools/call', name=name, arguments=args)
                 self.assertFalse(answer['isError'])
                 self.assertIs(self.answered(name, answer['structuredContent'])['safe'], False)
+            self.silent(h)
+
+
+# ---- speaker coverage, stereo imaging and phase ----------------------------------------------
+SPATIAL_NAMES = ('coverage_evaluate', 'coverage_map', 'coverage_plan_audit',
+                 'imaging_mirror_points', 'imaging_comb_filter', 'imaging_plan_audit',
+                 'phase_crossover_align', 'phase_group_delay', 'phase_plan_audit')
+COVERAGE, MAP, COVERAGE_AUDIT, MIRROR, COMB, IMAGING_AUDIT, ALIGN, GROUP_DELAY, PHASE_AUDIT = SPATIAL_NAMES
+SPATIAL_AUDITS = {COVERAGE: COVERAGE_AUDIT, MIRROR: IMAGING_AUDIT, COMB: IMAGING_AUDIT,
+                  ALIGN: PHASE_AUDIT, GROUP_DELAY: PHASE_AUDIT}  # nothing audits a map
+AUDIT_NAMES = (COVERAGE_AUDIT, IMAGING_AUDIT, PHASE_AUDIT)
+SPATIAL_RESULTS = {COVERAGE: 'coverage', MAP: 'map', MIRROR: 'reflections', COMB: 'symmetry', ALIGN: 'summation',
+                   GROUP_DELAY: 'group_delay', **dict.fromkeys(AUDIT_NAMES, 'audit')}
+SPATIAL_ENGINE = {COVERAGE: (ca, 'evaluate_coverage'), MAP: (ca, 'build_coverage_map'),
+                  COVERAGE_AUDIT: (ca, 'audit_coverage_plan'), MIRROR: (ia, 'analyze_early_reflections'),
+                  COMB: (ia, 'evaluate_stereo_symmetry'), IMAGING_AUDIT: (ia, 'audit_imaging_plan'),
+                  ALIGN: (pa, 'evaluate_polarity_and_summation'), GROUP_DELAY: (pa, 'analyze_group_delay'),
+                  PHASE_AUDIT: (pa, 'audit_phase_plan')}
+IMAGING_FIELDS = {'room', 'speakers', 'listener', 'absorption', 'speed_of_sound_mps'}
+SPATIAL_FIELDS = {COVERAGE: set(ca.EVALUATE_FIELDS), MAP: set(ca.MAP_FIELDS), MIRROR: IMAGING_FIELDS | {'workbench_height_m'},
+                  COMB: IMAGING_FIELDS, ALIGN: set(pa.SUM_FIELDS), GROUP_DELAY: set(pa.DELAY_FIELDS),
+                  **dict.fromkeys(AUDIT_NAMES, {'plan'})}
+SPATIAL_NEEDED = {COVERAGE: ['room', 'speakers', 'zones'], MAP: ['room', 'speakers'],
+                  MIRROR: ['room', 'speakers', 'listener'], COMB: ['room', 'speakers', 'listener'], ALIGN: ['pair'],
+                  GROUP_DELAY: [], **dict.fromkeys(AUDIT_NAMES, ['plan'])}
+
+
+def waveguide(name, x, y, azimuth, **options):
+    return {'name': name, 'type': 'waveguide', 'x_m': x, 'y_m': y, 'z_m': 2.2, 'azimuth_deg': azimuth, 'elevation_deg': -25,
+            'horizontal_deg': 90, 'vertical_deg': 60, 'di_db': 8, **options}
+
+
+def bookshelf(name, y):
+    return {'name': name, 'type': 'piston', 'x_m': 0.3, 'y_m': y, 'z_m': 2.2, 'azimuth_deg': 0, 'elevation_deg': 0,
+            'woofer_diameter_mm': 165, 'tweeter_diameter_mm': 25, 'crossover_hz': 2500}
+
+
+def spot(x, y, z=1.2):
+    return {'x_m': x, 'y_m': y, 'z_m': z}
+
+
+def reflected(strength):
+    """A measurement of the direct sound plus one reflection 5 ms later: the first dip is at 100 Hz."""
+    rows = []
+    for index in range(121):
+        freq = 40 * (250 / 40) ** (index / 120)
+        value = 1 + strength * cmath.exp(-2j * math.pi * freq * 0.005)
+        rows.append({'freq_hz': freq, 'magnitude_db': 20 * math.log10(max(abs(value), 1e-7)),
+                     'phase_deg': math.degrees(cmath.phase(value))})
+    return rows
+
+
+GARAGE = {'length_m': 7, 'width_m': 6, 'height_m': 2.8, 'surface_class': 'treated'}
+LAYOUT = {'room': GARAGE, 'speakers': [waveguide('Bench', 0.3, 1.5, 0), waveguide('Car bay', 6.7, 4.8, 180, level_db=-3)],
+          'zones': [{'name': 'Workbench', 'x_m': 1.8, 'y_m': 1.5, 'ear_height_m': 1.6, 'primary': True},
+                    {'name': 'Car hood', 'x_m': 5, 'y_m': 4.8, 'ear_height_m': 1.6}]}
+DULL = {**LAYOUT, 'speakers': [waveguide('Bench', 0.3, 1.5, 150)]}
+COMBED = {'room': {**GARAGE, 'surface_class': 'drywall'}, 'speakers': [bookshelf('Left', 1), bookshelf('Right', 5)],
+          'zones': [{'name': 'Workbench', 'x_m': 2.5, 'y_m': 2.6, 'ear_height_m': 1.6, 'primary': True}]}
+LOW = replaced(LAYOUT, ('speakers', 0, 'z_m'), 0.05)
+STEREO = {'room': {'length_m': 6, 'width_m': 4, 'height_m': 2.5}, 'speakers': {'left': spot(1, 0.8), 'right': spot(3, 0.8)},
+          'listener': spot(2, 0.8 + math.sqrt(3))}
+PADDED = {**STEREO, 'absorption': dict.fromkeys(ia.DEFAULT_ABSORPTION, 1.0)}
+HALL = {'room': {'length_m': 12, 'width_m': 12, 'height_m': 8}, 'speakers': {'left': spot(5, 4, 3), 'right': spot(7, 4, 3)},
+        'listener': spot(6, 5.7, 3)}
+OFFSET = {**STEREO, 'listener': spot(2.6, 2.5)}
+SUB = {'pair': 'sub_main', 'crossover_topology': 'LR4', 'crossover_hz': 80}
+FLIPPED = {**SUB, 'polarity_b': 'inverted'}
+NO_HIGHPASS = {'pair': 'biamp', 'crossover_topology': 'none'}
+HIGHPASS = {'type': 'highpass', 'topology': 'LR4', 'freq_hz': 80}
+BOOMY = {'sections': [{'type': 'ported', 'fb_hz': 30}, {'type': 'highpass', 'topology': 'BW4', 'freq_hz': 25}]}
+# (tool, arguments, verdict, safe, whether the audit of the result is safe)
+SPATIAL_CASES = (
+    (COVERAGE, LAYOUT, 'pass', True, True), (COVERAGE, DULL, 'fail', False, False), (COVERAGE, COMBED, 'fail', False, False),
+    (COVERAGE, LOW, 'fail', False, False),
+    (MAP, without(LAYOUT, 'zones'), 'warn', True, False), (MAP, without(LOW, 'zones'), 'fail', False, False),
+    (MIRROR, PADDED, 'well_controlled', True, True), (MIRROR, HALL, 'early_reflections_present', True, True),
+    (MIRROR, STEREO, 'comb_filtering_risk', False, True),
+    (COMB, STEREO, 'symmetric', True, True), (COMB, {**STEREO, 'listener': spot(2.05, 2.5)}, 'slightly_asymmetric', True, True),
+    (COMB, OFFSET, 'asymmetric', False, True),
+    (ALIGN, SUB, 'aligned', True, True), (ALIGN, {**SUB, 'delay_ms': 3.3}, 'partial_loss', True, True),
+    (ALIGN, FLIPPED, 'cancellation', False, True),  # judged with the recommended change, which repairs it
+    (ALIGN, NO_HIGHPASS, 'aligned', False, False), (ALIGN, {**NO_HIGHPASS, 'tweeter_hpf_hz': 2000}, 'aligned', True, True),
+    (GROUP_DELAY, {'sections': [HIGHPASS]}, 'below_threshold', True, True), (GROUP_DELAY, BOOMY, 'bass_overhang', False, True),
+    (GROUP_DELAY, {'measured': reflected(0.5)}, 'not_evaluated', True, True),
+    (GROUP_DELAY, {'measured': reflected(1)}, 'not_evaluated', False, True))
+SPATIAL_VALID = {COVERAGE: LAYOUT, MAP: {**LAYOUT, 'grid_x': 4, 'grid_y': 3}, MIRROR: PADDED, COMB: STEREO, ALIGN: SUB,
+                 GROUP_DELAY: {'sections': [HIGHPASS], 'measured': reflected(0.5)}}
+
+
+def run_spatial(name, args):
+    module, function = SPATIAL_ENGINE[name]
+    return getattr(module, function)(args['plan'] if name in AUDIT_NAMES else args)
+
+
+SPATIAL_VALID.update({audit: {'plan': run_spatial(name, SPATIAL_VALID[name])}
+                      for name, audit in ((COVERAGE, COVERAGE_AUDIT), (MIRROR, IMAGING_AUDIT), (ALIGN, PHASE_AUDIT))})
+
+
+class SpatialCase(ToolCase):
+    def nothing_applied(self, value):
+        """As for the field tools; here a trim can also be a map with a number for each channel."""
+        json.dumps(value, allow_nan=False)
+        stack = [(value, False)]
+        while stack:
+            item, gain = stack.pop()
+            if isinstance(item, dict):
+                for name in ('applied', 'live_sound_changed', 'playback_started'):
+                    self.assertIs(item.get(name, False), False)
+                stack.extend((inner, gain or name.endswith(('trim_db', 'gain_db'))) for name, inner in item.items())
+            elif isinstance(item, (list, tuple)):
+                stack.extend((inner, gain) for inner in item)
+            elif gain:
+                self.assertLessEqual(item, 0)
+
+    def answered(self, tool, result):
+        inner = result[SPATIAL_RESULTS[tool]]
+        self.assertEqual(set(result), {'ok', 'safe', SPATIAL_RESULTS[tool], 'applied', 'playback_started',
+                                       'live_sound_changed'})
+        self.assertIs(result['ok'], True)
+        self.assertIs(type(result['safe']), bool)
+        for name in ('applied', 'playback_started', 'live_sound_changed'):
+            self.assertIs(result[name], False)
+        for name in ('applied', 'live_sound_changed'):
+            self.assertIs(inner[name], False)
+        if inner.get('violations'):
+            self.assertIs(result['safe'], False)
+        if tool in AUDIT_NAMES:
+            self.assertEqual((result['safe'], bool(inner['violations'])), (inner['ok'], not inner['ok']))
+        self.nothing_applied(result)
+        return result
+
+    def audited(self, tool, plan, safe):
+        result = self.call(tool, plan=plan)
+        self.assertIs(result['safe'], safe, result['audit']['violations'])
+        return result['audit']
+
+
+class SpatialRegistration(SpatialCase):
+    def test_order_and_count(self):
+        order = list(tools.TOOL_NAMES)
+        self.assertEqual((len(order), len(set(order))), (172, 172))
+        first = order.index('noise_plan_audit') + 1
+        self.assertEqual(tuple(order[first:first + 9]), SPATIAL_NAMES)
+        self.assertEqual(sum(tool.access == tools.READ for tool in tools.TOOLS), 111)
+
+    def test_read_only_in_every_mode(self):
+        for h in self.servers():
+            listed = {item['name']: item for item in tools.describe(h.config)}
+            for name in SPATIAL_NAMES:
+                self.assertEqual((listed[name]['access'], listed[name]['enabled']), (tools.READ, True))
+                self.assertIs(listed[name]['annotations']['readOnlyHint'], True)
+                self.assertIs(listed[name]['annotations']['destructiveHint'], False)
+                self.assertIs(listed[name]['annotations']['openWorldHint'], False)
+
+    def test_schemas(self):
+        listed = {item['name']: item for item in tools.registry()}
+        for name in SPATIAL_NAMES:
+            with self.subTest(name=name):
+                tool = tools.BY_NAME[name]
+                check_schema(tool.schema)
+                validate(tool.schema, SPATIAL_VALID[name])
+                self.assertEqual((set(tool.schema['properties']), list(tool.schema.get('required', []))),
+                                 (SPATIAL_FIELDS[name], SPATIAL_NEEDED[name]))
+                self.assertIs(tool.schema['additionalProperties'], False)
+                self.assertTrue(all(item.get('description') for item in tool.schema['properties'].values()))
+                self.assertTrue(tool.description.endswith(tools.PLAN_NOTE))
+                self.assertIsNone(listed[name]['canonical'])
+                self.assertNotIn(name, REGISTRY.names())
+
+    def test_nested_values_are_flat(self):
+        objects, arrays = set(), set()
+        for name in SPATIAL_NAMES:
+            for field, item in tools.BY_NAME[name].schema['properties'].items():
+                if item['type'] == 'object':
+                    objects.add((name, field))
+                    self.assertEqual(set(item), {'type', 'description'}, field)
+                elif item['type'] == 'array':
+                    arrays.add((name, field))
+                    self.assertEqual((set(item), item['items']), ({'type', 'items', 'description'}, {'type': 'object'}), field)
+        self.assertEqual(objects, {(COVERAGE, 'room'), (MAP, 'room'), *((name, 'plan') for name in AUDIT_NAMES),
+                                   *((name, field) for name in (MIRROR, COMB)
+                                     for field in ('room', 'speakers', 'listener', 'absorption'))})
+        self.assertEqual(arrays, {*((name, field) for name in (COVERAGE, MAP) for field in ('speakers', 'zones')),
+                                  (ALIGN, 'measured_phase_difference'), (GROUP_DELAY, 'sections'), (GROUP_DELAY, 'measured')})
+
+    def test_the_descriptions_name_the_inner_fields(self):
+        sections = {*pa.SECTION_FIELDS, *(field for fields in pa.SECTION_FIELDS.values() for field in fields)}
+        for tool, field, names in (
+                *((tool, 'room', (*ca.ROOM_FIELDS, *ca.SURFACE_CLASSES)) for tool in (COVERAGE, MAP)),
+                *((tool, 'speakers', (*ca.SPEAKER_FIELDS, *ca.SPEAKER_TYPES)) for tool in (COVERAGE, MAP)),
+                *((tool, 'zones', ca.ZONE_FIELDS) for tool in (COVERAGE, MAP)),
+                *((tool, 'room', ia.ROOM_FIELDS) for tool in (MIRROR, COMB)),
+                *((tool, 'speakers', (*ia.SIDES, *ia.AXES)) for tool in (MIRROR, COMB)),
+                *((tool, 'listener', ia.AXES) for tool in (MIRROR, COMB)),
+                *((tool, 'absorption', ia.DEFAULT_ABSORPTION) for tool in (MIRROR, COMB)),
+                (ALIGN, 'measured_phase_difference', ('freq_hz', 'phase_deg')),
+                (GROUP_DELAY, 'sections', (*sections, *pa.TOPOLOGIES[:-1])),
+                (GROUP_DELAY, 'measured', ('freq_hz', 'magnitude_db', 'phase_deg', 'excess_phase_deg'))):
+            text = tools.BY_NAME[tool].schema['properties'][field]['description']
+            for name in names:
+                with self.subTest(tool=tool, field=field, name=name):
+                    self.assertRegex(text, rf'\b{name}\b')
+
+    def test_the_choices_are_those_of_the_engine(self):
+        for field, choices in (('pair', pa.PAIRS), ('crossover_topology', pa.TOPOLOGIES), ('polarity_a', pa.POLARITIES),
+                               ('polarity_b', pa.POLARITIES)):
+            self.assertEqual(tools.BY_NAME[ALIGN].schema['properties'][field]['enum'], list(choices))
+            for choice in choices:
+                args = {**SUB, 'crossover_hz': 1000, field: choice}
+                self.assertEqual(self.call(ALIGN, **args)['summation']['inputs'][field], choice)
+
+    def test_discovery(self):
+        for h in self.servers():
+            acoustics = tools.call(h.ctx, 'system_capabilities', {'domain': 'acoustics'})['domains']['acoustics']
+            for topic in ('speaker coverage and aiming', 'stereo imaging and early reflections',
+                          'phase alignment and group delay'):
+                self.assertIn(topic, acoustics['title'])
+            listed = {tool['name']: tool for tool in acoustics['tools']}
+            for name in SPATIAL_NAMES:
+                self.assertEqual([domain for domain, (_, names) in discovery.DOMAINS.items() if name in names], ['acoustics'])
+                self.assertEqual((listed[name]['access'], listed[name]['available_in_current_mode'], listed[name]['enabled']),
+                                 ('read', True, True))
+
+    def test_the_module_opens_nothing(self):
+        nodes = list(ast.walk(ast.parse(Path(spatial_advisor_ops.__file__).read_text(encoding='utf-8'))))
+        plain = {alias.name for node in nodes if isinstance(node, ast.Import) for alias in node.names}
+        relative = {(node.level, node.module or alias.name) for node in nodes if isinstance(node, ast.ImportFrom)
+                    for alias in node.names}
+        self.assertEqual(plain, {'contextlib'})
+        self.assertEqual(relative, {(2, 'coverage_advisor'), (2, 'imaging_advisor'), (2, 'phase_advisor'),
+                                    (1, 'acoustics_ops'), (1, 'errors'), (1, 'field_advisor_ops'), (1, 'loudness_ops')})
+        self.assertFalse({node.id for node in nodes if isinstance(node, ast.Name)} & {'open', 'exec', 'eval', '__import__'})
+
+    def test_the_calls_open_nothing(self):
+        refused = AssertionError('the tool opened something')
+        with mock.patch('builtins.open', side_effect=refused), mock.patch('os.open', side_effect=refused), \
+                mock.patch('socket.socket', side_effect=refused), mock.patch('subprocess.Popen', side_effect=refused):
+            for name in SPATIAL_NAMES:
+                self.assertIs(tools.BY_NAME[name].handler(None, copy.deepcopy(SPATIAL_VALID[name]))['safe'], True, name)
+
+
+class SpatialResults(SpatialCase):
+    def test_the_same_in_every_mode(self):
+        answers = []
+        for h in self.servers():
+            answers.append([self.call(name, h, **SPATIAL_VALID[name]) for name in SPATIAL_NAMES]
+                           + [self.call(name, h, **args) for name, args, *_ in SPATIAL_CASES])
+            self.assertTrue(all(answer['safe'] for answer in answers[-1][:9]))
+        self.assertEqual(len(answers), 4)
+        for other in answers[1:]:
+            self.assertEqual(other, answers[0])
+
+    def test_verdicts_and_results_of_the_engines(self):
+        for name, args, verdict, safe, _ in SPATIAL_CASES:
+            with self.subTest(name=name, verdict=verdict, safe=safe):
+                answer = self.call(name, **args)
+                result = answer[SPATIAL_RESULTS[name]]
+                self.assertEqual((result['verdict'], answer['safe']), (verdict, safe))
+                self.assertEqual(result, run_spatial(name, args))
+        for name in SPATIAL_NAMES:
+            self.assertEqual(self.call(name, **SPATIAL_VALID[name])[SPATIAL_RESULTS[name]],
+                             run_spatial(name, SPATIAL_VALID[name]))
+
+    def test_every_option_reaches_the_engine(self):
+        for name, args in (
+                (MAP, {**LAYOUT, 'grid_x': 3, 'grid_y': 5, 'listener_height_m': 1.7}),
+                (MIRROR, {**STEREO, 'absorption': {'floor': 0.5}, 'speed_of_sound_mps': 346, 'workbench_height_m': 0.9}),
+                (COMB, {**STEREO, 'absorption': {'left_wall': 0.5}, 'speed_of_sound_mps': 346}),
+                (ALIGN, {'pair': 'biamp', 'crossover_topology': 'LR2', 'crossover_hz': 2000, 'delay_ms': 0.1,
+                         'polarity_a': 'inverted', 'polarity_b': 'normal', 'level_a_db': -1, 'level_b_db': -4,
+                         'tweeter_hpf_hz': 2500, 'measured_phase_difference': [{'freq_hz': 1500, 'phase_deg': 20},
+                                                                               {'freq_hz': 3000, 'phase_deg': 40}]}),
+                (GROUP_DELAY, {'sections': [HIGHPASS, {'type': 'sealed', 'fc_hz': 45, 'qtc': 0.7},
+                                            {'type': 'allpass', 'order': 2, 'freq_hz': 300, 'q': 4}],
+                               'freq_min_hz': 30, 'freq_max_hz': 5000, 'points': 20, 'measured': reflected(0.5)})):
+            result = self.call(name, **args)[SPATIAL_RESULTS[name]]
+            self.assertEqual(set(args), SPATIAL_FIELDS[name])
+            self.assertEqual(result, run_spatial(name, args))
+            for field, value in args.items():
+                if type(value) in (int, float, str):
+                    self.assertEqual(result['inputs'][field], value)
+                else:
+                    self.assertTrue(result['inputs'][field])
+
+    def test_coverage(self):
+        good = self.call(COVERAGE, **LAYOUT)['coverage']
+        self.assertEqual(([zone['name'] for zone in good['zones']], good['max_recommended_gain_db']),
+                         (['Workbench', 'Car hood'], 0))
+        for args, text in ((DULL, 'off the axis'), (COMBED, 'comb filtering'), (LOW, 'above the garage floor')):
+            self.assertIn(text, ' '.join(self.call(COVERAGE, **args)['coverage']['violations']))
+        grid = self.call(MAP, **SPATIAL_VALID[MAP])['map']
+        self.assertEqual((len(grid['cells']), grid['grid']['columns'], grid['grid']['rows']), (12, 4, 3))
+        self.assertEqual(len(self.call(MAP, **without(LAYOUT, 'zones'))['map']['cells']), 100)
+
+    def test_dead_spots_are_only_a_warning(self):
+        answer = self.call(MAP, **without(DULL, 'zones'))
+        self.assertGreater(answer['map']['summary']['dead_spot_count'], 0)
+        self.assertTrue(answer['map']['warnings'])
+        self.assertIs(answer['safe'], True)
+
+    def test_imaging(self):
+        bare = self.call(MIRROR, **STEREO)['reflections']
+        self.assertEqual(len(bare['reflections']), 12)
+        self.assertTrue(bare['prioritized'])
+        benched = self.call(MIRROR, **STEREO, workbench_height_m=0.9)['reflections']
+        self.assertEqual(len(benched['reflections']), 14)
+        centred = self.call(COMB, **STEREO)['symmetry']
+        self.assertEqual((centred['itd_ms'], centred['ild_db'], centred['stereo_angle_deg']), (0, 0, 60))
+        shifted = self.call(COMB, **OFFSET)['symmetry']
+        self.assertEqual((shifted['earlier_speaker'], shifted['recommended_delay_ms']['left']), ('right', 0))
+        self.assertLess(shifted['recommended_trim_db']['right'], 0)
+        self.assertGreater(shifted['recommended_delay_ms']['right'], 0)
+        self.assertLess(shifted['seat_offset_cm'], 0)
+
+    def test_phase(self):
+        self.assertAlmostEqual(self.call(ALIGN, **SUB)['summation']['sum_at_crossover_db'], 0, places=3)
+        flipped = self.call(ALIGN, **FLIPPED)['summation']['recommended']
+        self.assertEqual((flipped['change_needed'], flipped['flip_channel'], flipped['polarity_b']), (True, 'b', 'normal'))
+        # A sound recommendation does not make the given values safe.
+        self.assertLess(flipped['null_depth_db'], 1)
+        self.assertIs(self.call(ALIGN, pair='stereo')['safe'], True)
+        for strength, kind in ((0.5, 'minimum_phase'), (1, 'non_minimum_phase')):
+            result = self.call(GROUP_DELAY, measured=reflected(strength))['group_delay']
+            self.assertIn(kind, [dip['classification'] for dip in result['measured_dips']])
+            self.assertIsNone(result['group_delay'])
+        both = self.call(GROUP_DELAY, sections=[HIGHPASS], measured=reflected(1))
+        self.assertEqual((both['group_delay']['verdict'], both['safe']), ('below_threshold', False))
+
+
+class SpatialRefusals(SpatialCase):
+    def test_wrong_types_and_ranges(self):
+        numbers = {MAP: ('grid_x', 'grid_y', 'listener_height_m'), MIRROR: ('workbench_height_m', 'speed_of_sound_mps'),
+                   COMB: ('speed_of_sound_mps',),
+                   ALIGN: ('crossover_hz', 'delay_ms', 'level_a_db', 'level_b_db', 'tweeter_hpf_hz'),
+                   GROUP_DELAY: ('freq_min_hz', 'freq_max_hz', 'points')}
+        cases = [(tool, name, NOT_NUMBERS) for tool, names in numbers.items() for name in names]
+        cases += [(tool, name, NOT_OBJECTS) for tool in SPATIAL_NAMES
+                  for name, item in tools.BY_NAME[tool].schema['properties'].items() if item['type'] == 'object']
+        cases += [(tool, name, (None, {}, 'a', 5, True, NAN, [5], [None])) for tool in SPATIAL_NAMES
+                  for name, item in tools.BY_NAME[tool].schema['properties'].items() if item['type'] == 'array']
+        cases += [(ALIGN, name, NOT_CHOICES) for name in ('pair', 'crossover_topology', 'polarity_a', 'polarity_b')]
+        cases += [(MAP, 'grid_x', (1, 21, 4.5)), (MAP, 'grid_y', (1, 21)), (MAP, 'listener_height_m', (0.1, 2.9, 3.1)),
+                  (COVERAGE, 'speakers', ([], LAYOUT['speakers'] * 5)), (COVERAGE, 'zones', ([], LAYOUT['zones'] * 7)),
+                  (MIRROR, 'workbench_height_m', (-1, 0, 2.5)), (COMB, 'speed_of_sound_mps', (0, 3430)),
+                  (ALIGN, 'delay_ms', (-0.001, -5, 200.1)), (ALIGN, 'level_a_db', (0.1, 6, -61)),
+                  (ALIGN, 'level_b_db', (0.1, -61)), (ALIGN, 'crossover_hz', (0, 19, 20001)),
+                  (ALIGN, 'measured_phase_difference', ([],)),
+                  (GROUP_DELAY, 'freq_min_hz', (0, -20, 20000, 100001)), (GROUP_DELAY, 'freq_max_hz', (20, 100001)),
+                  (GROUP_DELAY, 'points', (7, 513, 20.5)), (GROUP_DELAY, 'sections', ([HIGHPASS] * 33,)),
+                  (GROUP_DELAY, 'measured', ([], reflected(0.5)[:7], reflected(0.5)[::-1]))]
+        for tool, name, values in cases:
+            for value in values:
+                with self.subTest(tool=tool, name=name, value=str(value)[:20] if type(value) is not int else 'int'):
+                    self.assertIn(name, self.denied(tool, **{**SPATIAL_VALID[tool], name: value}).message)
+
+    def test_wrong_inner_values(self):
+        """The schema leaves these to the engines."""
+        measured = [{'freq_hz': 80, 'phase_deg': 10}]
+        paths = [(COVERAGE, LAYOUT, path) for path in (
+            ('room', 'length_m'), ('speakers', 0, 'x_m'), ('speakers', 0, 'di_db'), ('speakers', 1, 'level_db'),
+            ('zones', 0, 'ear_height_m'))]
+        paths += [(MAP, SPATIAL_VALID[MAP], ('speakers', 0, 'azimuth_deg')),
+                  (ALIGN, {**SUB, 'measured_phase_difference': measured}, ('measured_phase_difference', 0, 'phase_deg')),
+                  (GROUP_DELAY, SPATIAL_VALID[GROUP_DELAY], ('sections', 0, 'freq_hz')),
+                  (GROUP_DELAY, SPATIAL_VALID[GROUP_DELAY], ('measured', 3, 'magnitude_db'))]
+        paths += [(tool, PADDED, path) for tool in (MIRROR, COMB) for path in (
+            ('room', 'height_m'), ('speakers', 'left', 'x_m'), ('listener', 'z_m'), ('absorption', 'floor'))]
+        for tool, args, path in paths:
+            for value in NOT_NUMBERS:
+                if value is None and path[-1] == 'level_db':
+                    continue  # for this engine None is an optional value that is not given
+                with self.subTest(tool=tool, path=path, value=str(value)[:8]):
+                    self.denied(tool, **replaced(args, path, value))
+
+    def test_missing_and_unknown_fields(self):
+        for name in SPATIAL_NAMES:
+            for field in SPATIAL_NEEDED[name]:
+                self.assertIn(field, self.denied(name, **without(SPATIAL_VALID[name], field)).message)
+            for field in ('apply', 'applied', 'path', 'playback', 'gain_db'):
+                self.assertIn(field, self.denied(name, **SPATIAL_VALID[name], **{field: True}).message)
+        self.assertIn('workbench_height_m', self.denied(COMB, **STEREO, workbench_height_m=0.9).message)
+        self.assertIn('listener_height_m', self.denied(COVERAGE, **LAYOUT, listener_height_m=1.2).message)
+
+    def test_inner_fields_and_reasons(self):
+        bench, twin = LAYOUT['speakers'][0], replaced(LAYOUT, ('speakers', 1, 'name'), 'Bench')
+        for tool, args, text, reason in (
+                (COVERAGE, replaced(LAYOUT, ('speakers', 0, 'level_db'), 3), 'boost', None),
+                (COVERAGE, replaced(LAYOUT, ('speakers', 0, 'delay_ms'), -1), 'delay_ms', None),
+                (COVERAGE, replaced(LAYOUT, ('speakers', 0, 'x_m'), 8), 'outside the room', None),
+                (COVERAGE, replaced(LAYOUT, ('speakers', 0, 'type'), 'laser'), 'type', None),
+                (COVERAGE, replaced(LAYOUT, ('speakers', 0, 'gain_db'), 3), 'unknown field', None),
+                (COVERAGE, replaced(LAYOUT, ('speakers', 0), {**bench, 'q': 5}), 'either di_db or q', None),
+                (COVERAGE, replaced(LAYOUT, ('speakers', 0), without(bench, 'z_m')), 'z_m', 'missing_parameter'),
+                (COVERAGE, replaced(LAYOUT, ('zones', 0, 'primary'), 1), 'primary', None),
+                (COVERAGE, twin, 'every name must be different', None),
+                (MAP, {**LAYOUT, 'room': without(GARAGE, 'height_m')}, 'height_m', 'missing_parameter'),
+                (MIRROR, {**STEREO, 'listener': spot(2, 0.5)}, 'listener.y_m', None),
+                (MIRROR, {**STEREO, 'absorption': {'floor': 1.1}}, 'absorption.floor', None),
+                (MIRROR, {**STEREO, 'absorption': {'window': 0.5}}, 'absorption', None),
+                (COMB, {**STEREO, 'speakers': {'left': spot(3, 0.8), 'right': spot(1, 0.8)}}, 'left.x_m', None),
+                (COMB, {**STEREO, 'speakers': {'left': spot(1, 0.8)}}, 'right', None),
+                (COMB, {**STEREO, 'room': {**STEREO['room'], 'rt60_s': 1}}, 'room', None),
+                (ALIGN, {'pair': 'sub_main'}, 'crossover_topology', None),
+                (ALIGN, without(SUB, 'crossover_hz'), 'crossover_hz', None),
+                (ALIGN, {**SUB, 'tweeter_hpf_hz': 2000}, 'biamp', None),
+                (ALIGN, {'pair': 'biamp', 'crossover_topology': 'LR4', 'crossover_hz': 700}, '800 Hz', None),
+                (ALIGN, {**NO_HIGHPASS, 'tweeter_hpf_hz': 799}, 'tweeter_hpf_hz', None),
+                (GROUP_DELAY, {}, 'sections or measured', None), (GROUP_DELAY, {'sections': []}, 'sections', None),
+                (GROUP_DELAY, {'sections': [{'type': 'peq'}]}, 'sections[0].type', None),
+                (GROUP_DELAY, {'sections': [{**HIGHPASS, 'gain_db': 3}]}, 'unknown key', None),
+                (GROUP_DELAY, {'sections': [{'type': 'allpass', 'order': 1, 'freq_hz': 80, 'q': 1}]}, 'second-order', None)):
+            with self.subTest(tool=tool, text=text):
+                error = self.denied(tool, **args)
+                self.assertIn(text, error.message)
+                self.assertEqual(error.details, {'reason': reason} if reason else {})
+
+    def test_the_limits_themselves_are_accepted(self):
+        for tool, args in ((MAP, {**LAYOUT, 'grid_x': 2, 'grid_y': 20, 'listener_height_m': 0.2}),
+                           (ALIGN, {**SUB, 'delay_ms': 0, 'level_a_db': 0, 'level_b_db': -60}),
+                           (ALIGN, {**SUB, 'delay_ms': 200}), (ALIGN, {**SUB, 'crossover_hz': 20}),
+                           (ALIGN, {**NO_HIGHPASS, 'tweeter_hpf_hz': 800}),
+                           (GROUP_DELAY, {'sections': [HIGHPASS], 'points': 8, 'freq_min_hz': 1, 'freq_max_hz': 100000})):
+            self.call(tool, **args)
+
+    def test_a_wrong_engine_result_is_not_returned(self):
+        for name in SPATIAL_NAMES:
+            good = run_spatial(name, SPATIAL_VALID[name])
+            for broken, bad in (('applied', {**good, 'applied': True}), ('applied', without(good, 'applied')),
+                                ('live_sound_changed', {**good, 'live_sound_changed': None}),
+                                ('live_sound_changed', without(good, 'live_sound_changed')),
+                                ('applied', {**good, 'extra': [{'applied': True}]}),
+                                ('trim_db', {**good, 'extra': [{'trim_db': 0.1}]}),
+                                ('recommended_trim_db', {**good, 'recommended_trim_db': {'left': 0.0, 'right': 0.1}}),
+                                ('max_eq_gain_db', {**good, 'max_eq_gain_db': 3.0}),
+                                ('max_recommended_gain_db', {**good, 'max_recommended_gain_db': NAN})):
+                with self.subTest(name=name, broken=broken), \
+                        mock.patch.object(*SPATIAL_ENGINE[name], return_value=bad):
+                    error = self.denied(name, 'unsafe_parameter', **SPATIAL_VALID[name])
+                    self.assertEqual(error.details['broken_limits'], [broken])
+
+
+class SpatialAudits(SpatialCase):
+    CASES = [case for case in SPATIAL_CASES if case[0] in SPATIAL_AUDITS]
+
+    def results(self):
+        """(tool, its audit, whole answer, engine result) of a safe case of every tool that can be audited."""
+        for name, audit in SPATIAL_AUDITS.items():
+            whole = self.call(name, **SPATIAL_VALID[name])
+            yield name, audit, whole, whole[SPATIAL_RESULTS[name]]
+
+    def test_genuine_results(self):
+        for name, args, verdict, _, safe in self.CASES:
+            whole = json.loads(json.dumps(self.call(name, **args)))
+            inner = whole[SPATIAL_RESULTS[name]]
+            with self.subTest(name=name, verdict=verdict):
+                reports = [self.audited(SPATIAL_AUDITS[name], plan, safe) for plan in (whole, inner)]
+                self.assertEqual(reports[0], reports[1])
+                self.assertEqual(reports[1], run_spatial(SPATIAL_AUDITS[name], {'plan': inner}))
+
+    def test_marked_as_applied(self):
+        for name, audit, whole, inner in self.results():
+            for flag in ('applied', 'live_sound_changed'):
+                for value in (True, None, 0, 'false'):
+                    with self.subTest(name=name, flag=flag, value=value):
+                        self.audited(audit, replaced(whole, (flag,), value), False)
+                        self.audited(audit, replaced(whole, (SPATIAL_RESULTS[name], flag), value), False)
+                        self.audited(audit, {**inner, flag: value}, False)
+
+    def test_a_changed_answer(self):
+        for name, audit, whole, inner in self.results():
+            for changed in ({**whole, 'safe': False}, {**whole, 'ok': 1}, {**whole, 'playback_started': True},
+                            {**whole, 'gain_db': 3}):
+                with self.subTest(name=name):
+                    self.audited(audit, changed, False)
+            self.audited(audit, {**inner, 'note': 'x'}, False)
+            self.audited(audit, without(inner, 'inputs'), False)
+
+    def test_changed_values(self):
+        for name, path, value in (
+                (COVERAGE, ('verdict',), 'warn'), (COVERAGE, ('zones', 0, 'spl_db'), 50.0),
+                (COVERAGE, ('max_recommended_gain_db',), 6.0), (COVERAGE, ('inputs', 'speakers', 0, 'azimuth_deg'), 90),
+                (COVERAGE, ('inputs', 'speakers', 0, 'level_db'), 3), (COVERAGE, ('warnings',), ['x']),
+                (MIRROR, ('verdict',), 'comb_filtering_risk'), (MIRROR, ('reflections', 0, 'delay_ms'), 40.0),
+                (MIRROR, ('reflections', 0, 'delay_ms'), -1.0), (MIRROR, ('reflections', 0, 'mirror_point', 'y_m'), 0.1),
+                (MIRROR, ('inputs', 'absorption', 'floor'), 0.03), (MIRROR, ('inputs', 'listener', 'x_m'), NAN),
+                (COMB, ('itd_ms',), 0.5), (COMB, ('recommended_trim_db', 'left'), 3.0),
+                (COMB, ('recommended_delay_ms', 'left'), -0.5), (COMB, ('inputs', 'listener', 'x_m'), 2.6),
+                (ALIGN, ('null_depth_db',), 3.0), (ALIGN, ('recommended', 'max_eq_gain_db'), 6.0),
+                (ALIGN, ('recommended', 'delay_adjust_ms'), -1.0), (ALIGN, ('inputs', 'polarity_b'), 'inverted'),
+                (ALIGN, ('inputs', 'level_a_db'), 3), (ALIGN, ('inputs', 'delay_ms'), -1),
+                (GROUP_DELAY, ('verdict',), 'not_evaluated'), (GROUP_DELAY, ('max_eq_gain_db',), 3.0),
+                (GROUP_DELAY, ('group_delay', 'peak', 'group_delay_ms'), 0.0),
+                (GROUP_DELAY, ('measured_dips', 0, 'classification'), 'inconclusive'),
+                (GROUP_DELAY, ('inputs', 'sections', 0, 'freq_hz'), 30)):
+            with self.subTest(name=name, path=path, value=value):
+                whole = self.call(name, **SPATIAL_VALID[name])
+                self.audited(SPATIAL_AUDITS[name], replaced(whole, (SPATIAL_RESULTS[name], *path), value), False)
+                self.audited(SPATIAL_AUDITS[name], replaced(whole[SPATIAL_RESULTS[name]], path, value), False)
+
+    def test_a_hidden_risk(self):
+        """A bad result that is made to look good."""
+        for name, args, verdict in ((COVERAGE, DULL, 'pass'), (COVERAGE, LOW, 'pass'), (MIRROR, STEREO, 'well_controlled'),
+                                    (COMB, OFFSET, 'symmetric'), (ALIGN, FLIPPED, 'aligned'),
+                                    (GROUP_DELAY, BOOMY, 'below_threshold')):
+            whole = self.call(name, **args)
+            inner = {**whole[SPATIAL_RESULTS[name]], 'verdict': verdict, 'warnings': []}
+            inner.update({key: value for key, value in (('ok', True), ('violations', [])) if key in inner})
+            with self.subTest(name=name):
+                self.audited(SPATIAL_AUDITS[name], inner, False)
+                self.audited(SPATIAL_AUDITS[name], {**whole, 'safe': True, SPATIAL_RESULTS[name]: inner}, False)
+
+    def test_imaging_results_need_every_field(self):
+        for name in (MIRROR, COMB):
+            inner = self.call(name, **SPATIAL_VALID[name])[SPATIAL_RESULTS[name]]
+            for field in inner:
+                self.audited(IMAGING_AUDIT, without(inner, field), False)
+
+    def test_coverage_plans(self):
+        self.audited(COVERAGE_AUDIT, LAYOUT, True)
+        self.audited(COVERAGE_AUDIT, DULL, False)
+        self.audited(COVERAGE_AUDIT, {**LAYOUT, 'claimed': {'verdict': 'pass'}}, True)
+        self.audited(COVERAGE_AUDIT, {**LAYOUT, 'claimed': {'verdict': 'fail'}}, False)
+        self.audited(COVERAGE_AUDIT, {**LAYOUT, 'eq': [{'freq_hz': 4000, 'gain_db': -3}]}, True)
+        boost = self.audited(COVERAGE_AUDIT, {**LAYOUT, 'eq': [{'freq_hz': 4000, 'gain_db': 0.5}]}, False)
+        self.assertEqual({check['name']: check['status'] for check in boost['checks']}['eq_cut_only'], 'fail')
+        self.audited(COVERAGE_AUDIT, {**LAYOUT, 'adjustments': [{'speaker': 'Bench', 'toe_in_delta_deg': 150}]}, False)
+
+    def test_a_map_cannot_be_audited(self):
+        whole = self.call(MAP, **SPATIAL_VALID[MAP])
+        for plan in (whole, whole['map']):
+            self.audited(COVERAGE_AUDIT, plan, False)
+
+    def test_phase_plans(self):
+        plan = {'summation': {'inputs': SUB}, 'group_delay': {'inputs': {'sections': [HIGHPASS]}},
+                'eq': [{'freq_hz': 60, 'gain_db': -3, 'q': 2}], 'applied': False}
+        self.audited(PHASE_AUDIT, plan, True)
+        self.audited(PHASE_AUDIT, {'summation': self.call(ALIGN, **SUB)['summation'],
+                                   'group_delay': self.call(GROUP_DELAY, **BOOMY)['group_delay']}, True)
+        for path, value in ((('eq', 0, 'gain_db'), 0.5), (('applied',), True), (('summation', 'inputs'), NO_HIGHPASS),
+                            (('summation', 'inputs'), {**SUB, 'delay_ms': -1}), (('group_delay', 'inputs'), {}),
+                            (('foo',), 1)):
+            with self.subTest(path=path):
+                self.audited(PHASE_AUDIT, replaced(plan, path, value), False)
+        # Without the recommended change it is the given configuration that counts.
+        violations = self.audited(PHASE_AUDIT, {'summation': {'inputs': FLIPPED}}, False)['violations']
+        self.assertIn('cancellation', ' '.join(violations))
+
+    def test_garbage_and_foreign_results(self):
+        nested = 0
+        for _ in range(60):
+            nested = {'a': nested}
+        for audit in AUDIT_NAMES:
+            foreign = [plan for _, other, whole, inner in self.results() if other != audit for plan in (whole, inner)]
+            for plan in ({}, {'foo': 1}, {'kind': []}, {'report_type': []}, {'inputs': None}, {'applied': NAN}, nested,
+                         self.call(audit, plan={}), {name: {} for name in SPATIAL_RESULTS.values()}, *foreign):
+                with self.subTest(audit=audit, plan=str(plan)[:40]):
+                    self.audited(audit, plan, False)
+
+    def test_an_engine_that_raises_is_a_failed_audit(self):
+        for name in AUDIT_NAMES:
+            for error in (RuntimeError('private text'), RecursionError()):
+                with mock.patch.object(*SPATIAL_ENGINE[name], side_effect=error):
+                    result = self.call(name, **SPATIAL_VALID[name])
+                self.assertEqual((result['safe'], result['audit']['status']), (False, 'fail'))
+                self.assertNotIn('private text', json.dumps(result))
+                usual = run_spatial(name, {'plan': {}})
+                self.assertLessEqual(set(usual), set(result['audit']))
+                if 'checks' in usual:
+                    self.assertIs(type(result['audit']['checks']), type(usual['checks']))
+                    self.assertEqual(len(result['audit']['checks']), len(usual['checks']))
+            for broken in (None, {}, []):
+                with mock.patch.object(*SPATIAL_ENGINE[name], return_value=broken):
+                    self.assertIs(self.call(name, **SPATIAL_VALID[name])['safe'], False)
+
+
+@unittest.skipUnless(HAVE_SDK, 'MCP SDK not installed in this interpreter (pip install -r requirements.txt)')
+class SpatialTransport(SpatialCase):
+    session = Transport.session
+
+    def test_round_trip_in_both_modes(self):
+        for worker in (None, fakes.FakeWorker()):
+            h = fakes.Harness(self, fakes.READ_ONLY, worker=worker)
+            rpc = self.session(h)
+            listed = {tool['name']: tool for tool in rpc('tools/list')['tools']}
+            for name in SPATIAL_NAMES:
+                with self.subTest(name=name, worker=worker is not None):
+                    self.assertIs(listed[name]['annotations']['readOnlyHint'], True)
+                    self.assertEqual(listed[name]['inputSchema'], tools.BY_NAME[name].schema)
+                    answer = rpc('tools/call', name=name, arguments=SPATIAL_VALID[name])
+                    self.assertFalse(answer['isError'])
+                    self.assertIs(self.answered(name, answer['structuredContent'])['safe'], True)
+                    if name in SPATIAL_AUDITS:
+                        audit = rpc('tools/call', name=SPATIAL_AUDITS[name], arguments={'plan': answer['structuredContent']})
+                        self.assertIs(audit['structuredContent']['safe'], True)
+                    refused = rpc('tools/call', name=name, arguments={**SPATIAL_VALID[name], 'apply': True})
+                    self.assertTrue(refused['isError'])
+                    self.assertEqual(refused['structuredContent']['error']['code'], 'invalid_argument')
+            for name, args, _, safe, _ in SPATIAL_CASES:
+                answer = rpc('tools/call', name=name, arguments=args)
+                self.assertFalse(answer['isError'])
+                self.assertIs(self.answered(name, answer['structuredContent'])['safe'], safe)
             self.silent(h)
 
 
