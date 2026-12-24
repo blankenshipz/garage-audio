@@ -65,6 +65,7 @@ TESTS = (
     'profile_diff_advisor.py',
     'bom_advisor.py',
     'maintenance_advisor.py',
+    'cabling_advisor.py',
     'room_diagnostics.py',
     'audio_device_identity.py',
     'audio_device_policy.py',
