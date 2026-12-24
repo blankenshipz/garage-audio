@@ -13,6 +13,7 @@ import importlib.util
 import io
 import json
 import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -883,6 +884,33 @@ class CommandLine(Case):
         self.assertEqual(sorted(SCRIPT.parent.rglob('*')), before)
 
 
+@unittest.skipUnless(os.name == 'posix', 'needs POSIX pipes')
+class BrokenPipeTest(Case):
+    def closed(self, *args):
+        """(exit status, stderr) with a stdout that nobody reads."""
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            done = subprocess.run([sys.executable, str(SCRIPT), *args], stdout=writer, stderr=subprocess.PIPE,
+                                  text=True, cwd=ROOT, timeout=60)
+        finally:
+            os.close(writer)
+        return done.returncode, done.stderr
+
+    def test_reports_keep_the_verdict(self):
+        for args, code in (((), 0), (('--preset', SQUARE), 1), (('--all',), 1), (('--list-presets',), 0)):
+            for more in ((), ('--json',)):
+                self.assertEqual(self.closed(*args, *more), (code, ''), (args, more))
+
+    def test_help(self):
+        self.assertEqual(self.closed('--help'), (0, ''))
+
+    def test_invalid_input_is_still_reported(self):
+        code, err = self.closed('--preset', 'x')
+        self.assertEqual(code, 2)
+        self.assertRegex(err, ERROR)
+
+
 class Source(Case):
     def test_imports_are_harmless(self):
         names = set()
@@ -891,13 +919,20 @@ class Source(Case):
                 names |= {item.name for item in node.names}
             elif isinstance(node, ast.ImportFrom):
                 names.add(node.module)
-        self.assertEqual(names, {'argparse', 'json', 'math', 'pathlib', 're', 'sys', 'textwrap', 'garage_audio'})
+        self.assertEqual(names, {'argparse', 'json', 'math', 'os', 'pathlib', 're', 'sys', 'textwrap',
+                                 'garage_audio'})
 
     def test_nothing_is_opened_or_written(self):
         tree = ast.parse(SCRIPT.read_text(encoding='utf-8'))
-        called = {getattr(node.func, 'attr', getattr(node.func, 'id', None))
-                  for node in ast.walk(tree) if isinstance(node, ast.Call)}
+        # Only os.devnull may be opened, for what is left to print when the reader of a pipe has stopped.
+        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+        sinks = [node for node in calls if ast.unparse(node) == 'os.open(os.devnull, os.O_WRONLY)']
+        self.assertEqual(len(sinks), 1)
+        called = {getattr(node.func, 'attr', getattr(node.func, 'id', None)) for node in calls if node not in sinks}
         self.assertFalse(called & {'open', 'write_text', 'write_bytes', 'unlink', 'mkdir', 'eval', 'exec', 'system'})
+        used = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name) and node.value.id == 'os'}
+        self.assertEqual(used, {'open', 'devnull', 'O_WRONLY', 'dup2', 'close'})
 
 
 if __name__ == '__main__':

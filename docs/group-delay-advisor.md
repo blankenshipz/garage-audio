@@ -478,7 +478,7 @@ The filter functions also take a `sample_rate_hz`, 48000 by default.
 | `--subsonic-topology` | `none`, `BW2`, `BW4`, `LR4`, default `none` | The subsonic high-pass. Needs `--subsonic-hz` |
 | `--subsonic-hz` | 5 to 120 Hz, below the crossover | Its corner |
 | `--peq` | `FREQ:Q:GAIN_DB`: 20 to 250 Hz, 0.3 to 20, -24 to 0 dB | A cut in the subwoofer branch, up to 16 |
-| `--sub-delay-ms`, `--main-delay-ms` | 0 to 100 ms, default 0 | Alignment delays |
+| `--sub-delay-ms`, `--main-delay-ms` | 0 to 20 ms, default 0 | Alignment delays |
 | `--main-fc-hz` | 20 to 250 Hz, default: flat | Resonance of sealed mains |
 | `--main-qtc` | 0.3 to 2, default 0.707 | Total Q of sealed mains |
 | `--limiter-dbfs` | -12.0 to -0.1 dBFS, default -1 | Limiter ceiling |
@@ -494,7 +494,6 @@ The filter functions also take a `sample_rate_hz`, 48000 by default.
 | 0 | `PASS` or `WARN` |
 | 1 | `FAIL` |
 | 2 | Invalid value or wrong option, with one `error:` line on stderr |
-| 141 | The reader of the output left early, as with `head`. It says nothing about the setup |
 
 ## Why stacked filters sound slow
 
@@ -651,7 +650,7 @@ The advisor refuses what is outside of these limits, with exit status 2. The mis
 |---|---|
 | **Cuts only** | Every PEQ gain is 0 dB or less. `assert_cut_only()` refuses a boost, however small, with the code `unsafe_filter` |
 | **A ported box has a subsonic high-pass** | None, or one below 0.55 of `fb`, always fails, however short the delay is |
-| **No negative delays** | `sub_delay_ms` and `main_delay_ms` are from 0 to 100 ms, also in recommendations |
+| **No negative delays** | `sub_delay_ms` and `main_delay_ms` are from 0 to 20 ms, also in recommendations |
 | **Limiter** | -12.0 to -0.1 dBFS |
 | **4-hour play cap** | At most 240 min |
 
