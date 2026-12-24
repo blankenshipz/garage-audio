@@ -51,6 +51,7 @@ TESTS = (
     'amp_matching.py',
     'treatment_planner.py',
     'enclosure_advisor.py',
+    'dsp_linter.py',
     'measurement_qa.py',
     'limiter_advisor.py',
     'placement_advisor.py',
