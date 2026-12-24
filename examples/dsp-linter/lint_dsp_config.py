@@ -171,7 +171,8 @@ ESCAPES = {'0': '\0', 'a': '\a', 'b': '\b', 't': '\t', 'n': '\n', 'v': '\v', 'f'
 UNSUPPORTED = {'&': 'anchors (&) are not supported', '*': 'aliases (*) are not supported',
                '!': 'tags (!) are not supported', '|': 'block text (|) is not supported',
                '>': 'block text (>) is not supported', '%': 'directives (%) are not supported'}
-FORBIDDEN = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
+# U+0085, U+2028 and U+2029 are line breaks for the YAML loader of CamillaDSP, not for the line split of this reader.
+FORBIDDEN = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029]')
 
 
 def yaml_scalar(text):
@@ -273,7 +274,7 @@ class YamlReader:
             self.fail(UNSUPPORTED[first])
         following = line[column + 1:column + 2]
         if first in ',[]{}#@`' or first in '-?:' and (following in ('', ' ', '\t')
-                                                      or flow and following in ',[]{}'):
+                                                      or flow and (first == '?' or following in ',[]{}')):
             self.fail(f'{ascii(first)} is not allowed here')
         end = (PLAIN_FLOW if flow else PLAIN_BLOCK).match(line, column).end()
         return line[column:end].rstrip(BLANK), False, end
