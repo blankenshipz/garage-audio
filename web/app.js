@@ -31,6 +31,7 @@ import {PlacementPanel} from './placement.js';
 import {EnclosurePanel} from './enclosure.js';
 import {PhasePanel} from './phase.js';
 import {ImagingPanel} from './imaging.js';
+import {BomPanel} from './bom.js';
 import {sessionAccess,operatorOnly,chatAvailable,deploymentMode,loginErrorText,VIEWER_NOTE} from './access.js';
 const $=id=>document.getElementById(id), api=new GarageAPI();
 const speakersPanel=new SpeakersPanel(api,{onUnauthorized:()=>renewSession()});
@@ -58,6 +59,7 @@ let placementPanel=null;
 let enclosurePanel=null;
 let phasePanel=null;
 let imagingPanel=null;
+let bomPanel=null;
 let proofPanel=null,roomContext={room:null,profile:null};
 const jobsPanel=new JobsPanel(api,{onState:updateJourney});
 function updateJourney(){if(!journey)return;const fresh=jobsPanel.stale?null:{...status,human_approval_available:jobsPanel.readiness?.human_approval_available,camilla_file_available:jobsPanel.fileReadiness?.available};journey.update({authenticated,status:fresh,session,...roomContext,proof:proofPanel?.proof,job:jobsPanel.job,cancelPending:jobsPanel.pending.has('cancel')});}
@@ -96,7 +98,7 @@ function setControls(){
   audioConfigPanel?.setAuthenticated(authenticated);
   reportPanel?.setAuthenticated(authenticated);
   const agentAccess={authenticated,canMutate:access.canMutate,chat:{ready:chat&&status?.agent?.inference_enabled===true,hint:chat?'Set up an AI provider for the agent to use these. Chat says what is missing.':'This server reports no agent, so these are off.'}};
-  acousticPanel?.setAccess(agentAccess);scenesRoutingPanel?.setAccess(agentAccess);tuningAuditPanel?.setAccess(agentAccess);roomCrossoverPanel?.setAccess(agentAccess);decayMultisubPanel?.setAccess(agentAccess);loudnessSchedulesPanel?.setAccess(agentAccess);syncGainPanel?.setAccess(agentAccess);micCheckPanel?.setAccess(agentAccess);limiterPanel?.setAccess(agentAccess);ampMatchingPanel?.setAccess(agentAccess);treatmentPanel?.setAccess(agentAccess);placementPanel?.setAccess(agentAccess);enclosurePanel?.setAccess(agentAccess);phasePanel?.setAccess(agentAccess);imagingPanel?.setAccess(agentAccess);
+  acousticPanel?.setAccess(agentAccess);scenesRoutingPanel?.setAccess(agentAccess);tuningAuditPanel?.setAccess(agentAccess);roomCrossoverPanel?.setAccess(agentAccess);decayMultisubPanel?.setAccess(agentAccess);loudnessSchedulesPanel?.setAccess(agentAccess);syncGainPanel?.setAccess(agentAccess);micCheckPanel?.setAccess(agentAccess);limiterPanel?.setAccess(agentAccess);ampMatchingPanel?.setAccess(agentAccess);treatmentPanel?.setAccess(agentAccess);placementPanel?.setAccess(agentAccess);enclosurePanel?.setAccess(agentAccess);phasePanel?.setAccess(agentAccess);imagingPanel?.setAccess(agentAccess);bomPanel?.setAccess(agentAccess);
   calibrationRunPanel?.setContext({authenticated,capabilities,bindingKind:audioBinding});
   if(!authenticated){sessionStorage.removeItem('garage-fit-session');roomContext={room:null,profile:null};}
   roomPanel.setContext({authenticated,capabilities,busy});
@@ -154,7 +156,7 @@ async function readback(){
 async function refreshAll(){
   await readback();
   try{capabilities=await api.operation('capabilities');capabilitiesError=null;}catch(e){capabilities=null;capabilitiesError=e;}
-  acousticPanel?.refresh(capabilities);scenesRoutingPanel?.refresh(capabilities);tuningAuditPanel?.refresh(capabilities);roomCrossoverPanel?.refresh(capabilities);decayMultisubPanel?.refresh(capabilities);loudnessSchedulesPanel?.refresh(capabilities);syncGainPanel?.refresh(capabilities);micCheckPanel?.refresh(capabilities);limiterPanel?.refresh(capabilities);ampMatchingPanel?.refresh(capabilities);treatmentPanel?.refresh(capabilities);placementPanel?.refresh(capabilities);enclosurePanel?.refresh(capabilities);phasePanel?.refresh(capabilities);imagingPanel?.refresh(capabilities); // not awaited: they report their own failures
+  acousticPanel?.refresh(capabilities);scenesRoutingPanel?.refresh(capabilities);tuningAuditPanel?.refresh(capabilities);roomCrossoverPanel?.refresh(capabilities);decayMultisubPanel?.refresh(capabilities);loudnessSchedulesPanel?.refresh(capabilities);syncGainPanel?.refresh(capabilities);micCheckPanel?.refresh(capabilities);limiterPanel?.refresh(capabilities);ampMatchingPanel?.refresh(capabilities);treatmentPanel?.refresh(capabilities);placementPanel?.refresh(capabilities);enclosurePanel?.refresh(capabilities);phasePanel?.refresh(capabilities);imagingPanel?.refresh(capabilities);bomPanel?.refresh(capabilities); // not awaited: they report their own failures
   [profiles,sessions]=await Promise.all([api.operation('profiles.list'),api.operation('sessions.list')]);
   try{players=await api.operation('playback.status');maAuthenticated=true;playbackError=null;}catch(e){players=[];maAuthenticated=false;playbackError=e;}
   renderProfiles();renderSessions();renderPlayers();renderStatus();
@@ -321,7 +323,7 @@ const roomPanel=new RoomPanel(api,{host:roomHost,onUnauthorized:()=>renewSession
 roomPanel.onChange=context=>{roomContext=context;proofPanel?.setContext({authenticated,session,...roomContext});updateJourney();};
 roomPanel.onPlan=({name,positions,orientation})=>run('Create profile measurement plan',async()=>{const created=await api.operation('calibration.plan',{name:name.slice(0,120),positions,orientation,channels:['left','right','sub'],target:'laptop-rew',sample_rate:48000});sessions=await api.operation('sessions.list');renderSessions();await loadSession(created.id);journey.activate('calibration',{focus:'heading'});});
 const quickCopies=make('div','agent-quick-actions');quickCopies.append($('copy-mcp'),$('copy-task-brief'));document.querySelector('#connect .section-heading').after(quickCopies);
-const openedAtScenes=location.hash==='#scenes-routing',openedAtAcoustic=location.hash==='#acoustic-history',openedAtTuningAudit=location.hash==='#tuning-audit',openedAtRoomCrossover=location.hash==='#room-crossover',openedAtDecayMultisub=location.hash==='#decay-multisub',openedAtLoudnessSchedules=location.hash==='#loudness-schedules',openedAtSyncGain=location.hash==='#sync-gain',openedAtMicCheck=location.hash==='#mic-check',openedAtLimiter=location.hash==='#limiter',openedAtAmpMatch=location.hash==='#amp-match',openedAtTreatment=location.hash==='#treatment',openedAtPlacement=location.hash==='#placement',openedAtEnclosure=location.hash==='#enclosure',openedAtPhase=location.hash==='#phase',openedAtImaging=location.hash==='#imaging'; // the journey replaces a hash it does not know
+const openedAtScenes=location.hash==='#scenes-routing',openedAtAcoustic=location.hash==='#acoustic-history',openedAtTuningAudit=location.hash==='#tuning-audit',openedAtRoomCrossover=location.hash==='#room-crossover',openedAtDecayMultisub=location.hash==='#decay-multisub',openedAtLoudnessSchedules=location.hash==='#loudness-schedules',openedAtSyncGain=location.hash==='#sync-gain',openedAtMicCheck=location.hash==='#mic-check',openedAtLimiter=location.hash==='#limiter',openedAtAmpMatch=location.hash==='#amp-match',openedAtTreatment=location.hash==='#treatment',openedAtPlacement=location.hash==='#placement',openedAtEnclosure=location.hash==='#enclosure',openedAtPhase=location.hash==='#phase',openedAtImaging=location.hash==='#imaging',openedAtBom=location.hash==='#bom'; // the journey replaces a hash it does not know
 journey=new Journey({onCancel:job=>{if(job)jobsPanel.action('cancel',()=>api.operation('jobs.cancel',{id:job.id}));}});
 const lifecycleHost=make('section');$('stage-verify').prepend(lifecycleHost);calibrationRunPanel=new CalibrationRunPanel(api,{host:lifecycleHost});
 document.querySelector('.authority-card>p.hint:last-child').textContent='Hardware capture needs calibrated-mic admission, commissioned routing and separate exact-manifest attended authority. Hardware correction is applied from Tune with Apply now, or by a connected agent, and always stays cut-only inside the protection limits.';
@@ -389,6 +391,8 @@ $('enclosure').after($('phase'));
 phasePanel=new PhasePanel(api,{host:$('phase'),onUnauthorized:()=>renewSession(),onHandoff:handToChat});
 $('phase').after($('imaging'));
 imagingPanel=new ImagingPanel(api,{host:$('imaging'),onUnauthorized:()=>renewSession(),onHandoff:handToChat});
+$('imaging').after($('bom'));
+bomPanel=new BomPanel(api,{host:$('bom'),onUnauthorized:()=>renewSession(),onHandoff:handToChat});
 // A scene changes the configuration, so the form rereads; a change made elsewhere shows on the active scene.
 $('listen').after($('scenes-routing'));
 scenesRoutingPanel=new ScenesRoutingPanel(api,{host:$('scenes-routing'),onUnauthorized:()=>renewSession(),onHandoff:handToChat,onChanged:()=>audioConfigPanel.run(()=>audioConfigPanel.refresh())});
@@ -423,6 +427,8 @@ function openPhase(){journey.activate('calibration',{target:'phase'});$('phase')
 window.addEventListener('hashchange',()=>{if(location.hash==='#phase')openPhase();});if(openedAtPhase)openPhase();
 function openImaging(){journey.activate('calibration',{target:'imaging'});$('imaging').scrollIntoView({block:'start'});}
 window.addEventListener('hashchange',()=>{if(location.hash==='#imaging')openImaging();});if(openedAtImaging)openImaging();
+function openBom(){journey.activate('calibration',{target:'bom'});$('bom').scrollIntoView({block:'start'});}
+window.addEventListener('hashchange',()=>{if(location.hash==='#bom')openBom();});if(openedAtBom)openBom();
 $('journey-summary').hidden=true;
 const stopBar=document.querySelector('.speaker-stop-bar');
 new ResizeObserver(()=>document.documentElement.style.setProperty('--speaker-bar-height',`${stopBar.getBoundingClientRect().height}px`)).observe(stopBar);
