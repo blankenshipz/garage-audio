@@ -12,8 +12,9 @@ Exit status: 0 on success, 1 when `doctor` finds a failed check, `init` refuses 
 file, `backup verify` or `restore` finds a mismatch, `support-bundle` finds something it could
 not redact, `status-page` cannot listen on its address, `tune` refuses a step, `bundle` refuses
 a bundle, a file or a state directory, `routing` refuses a rule, a value or a file, `target`
-cannot use a file or the state directory, `room-modes`, `decay` or `multisub` cannot read an input
-file, `multisub audit` finds an unsafe plan or `loudness plan` gives one that fails its safety audit,
+cannot use a file or the state directory, `room-modes`, `decay`, `multisub` or `sync` cannot read an
+input file, `multisub audit` or `sync audit` finds an unsafe plan or `loudness plan` gives one that
+fails its safety audit,
 2 on a usage error or an invalid value, 130 when interrupted.
 """
 import argparse
@@ -336,6 +337,22 @@ def run_loudness(args, host):
             print(f"garage-audio loudness {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
         return 2
     print(json.dumps(report, indent=2) if args.json else loudness.format_report(action, report))
+    return 0 if report['ok'] else 1
+
+
+def run_sync(args, host):
+    from . import zone_sync
+    action = args.sync_command
+    try:
+        report = zone_sync.run_action(action, args)
+    except zone_sync.ZoneSyncError as error:
+        payload = zone_sync.error_payload(error)
+        if args.json:
+            print(json.dumps({'ok': False, 'error': payload}, indent=2))
+        else:
+            print(f"garage-audio sync {action}: {payload['message']} [{payload['code']}]", file=sys.stderr)
+        return 1 if payload['code'] in zone_sync.RUNTIME_CODES else 2
+    print(json.dumps(report, indent=2) if args.json else zone_sync.format_report(action, report))
     return 0 if report['ok'] else 1
 
 
@@ -783,6 +800,45 @@ def add_loudness(commands):
         action.set_defaults(run=run_loudness)
 
 
+def add_sync(commands):
+    command = commands.add_parser(
+        'sync', help='line up the playback of 2 to 16 zones', allow_abbrev=False,
+        description='Work out the delay that lines every zone up with the slowest one, from the settings of the zones '
+                    'or from measured arrival times, or audit such a plan. Read-only: writes nothing, plays nothing, '
+                    'applies nothing. Zones are only delayed, never boosted.',
+        epilog='Every --...-json option takes a file or the JSON itself. Exit status: 0 on success, 1 if a plan fails '
+               'the safety audit or an input file cannot be read or is not JSON, 2 on a usage error or a refused '
+               'value.')
+    actions = command.add_subparsers(dest='sync_command', required=True, metavar='ACTION')
+    for name, text in (('plan', 'work out the delays from the latency of every zone'),
+                       ('calibrate', 'work out the delays from measured arrival times'),
+                       ('audit', 'check a plan against the safety limits')):
+        action = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + '.', allow_abbrev=False)
+        if name == 'plan':
+            source = action.add_mutually_exclusive_group(required=True)
+            source.add_argument('--zones-json', metavar='PATH_OR_JSON',
+                                help='list of zones, or an object with zones and optionally adjacent_pairs, mode and '
+                                     'sample_rate_hz')
+            source.add_argument('--preset-demo', action='store_true', help='use three example zones')
+            action.add_argument('--mode', choices=('music', 'video_lipsync', 'open_doorway'),
+                                help='what the group is used for (default: that of the input, otherwise music)')
+        elif name == 'calibrate':
+            action.add_argument('--measurements-json', metavar='PATH_OR_JSON', required=True,
+                                help='object with reference_zone, measurements ({zone: [offsets]}, positive if later '
+                                     'than the reference) and optionally unit and sample_rate_hz')
+            action.add_argument('--unit', choices=('ms', 'samples'),
+                                help='unit of the offsets (default: that of the input, otherwise ms)')
+        else:
+            action.add_argument('--plan-json', metavar='PATH_OR_JSON', required=True,
+                                help='the plan, also as printed by `sync plan --json` or `sync calibrate --json`')
+        if name != 'audit':
+            action.add_argument('--sample-rate', metavar='HZ', type=int,
+                                help='sample rate, 8000 to 384000 Hz (default: that of the input, otherwise 48000)'
+                                     + ('; a zone may state its own' if name == 'plan' else ''))
+        action.add_argument('--json', action='store_true', help='print JSON, also for a refusal')
+        action.set_defaults(run=run_sync)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='garage-audio', description='Check and inspect a Garage Audio host.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND')
@@ -845,6 +901,7 @@ def build_parser():
     add_decay(commands)
     add_multisub(commands)
     add_loudness(commands)
+    add_sync(commands)
 
     add_mcp_config(commands, 'mcp-config')
     group = commands.add_parser('mcp', help='same as mcp-config, spelled `mcp config`')

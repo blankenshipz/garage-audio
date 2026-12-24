@@ -46,6 +46,7 @@ TESTS = (
     'room_decay.py',
     'multisub_optimizer.py',
     'loudness_planner.py',
+    'zone_sync.py',
     'room_diagnostics.py',
     'audio_device_identity.py',
     'audio_device_policy.py',
