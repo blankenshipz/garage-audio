@@ -28,6 +28,47 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Changed: a cable run recipe, and the safety rules of gain staging and profile changes
+
+- The [use-case cookbook](docs/guides/use-cases.md#17-long-garage-speaker-wire--interconnect-run-check) has a recipe for long cable
+  runs in a garage (17): speaker wire overhead, a signal cable near a 240 V circuit, and an audit of edited results, with output from
+  live runs.
+- The [architecture and safety guide](docs/guides/architecture-and-safety.md#gain-staging-and-profile-changes) describes the rules of
+  PR #133. The README and the [documentation index](docs/README.md) list the cabling advisor.
+- This changelog has the entries for PRs #130 and #133. Documentation only.
+
+### Fixed: safety of the gain staging audit and the profile diff
+
+Five findings of a native Fable safety review; the maintenance advisor had none. Plans that passed before can now warn or fail (PR #133).
+
+- **Clipping:** the gain staging audit counts `amp_input_sensitivity_dbu`, and the worst of contradicting levels. A stated `overdrive_db`
+  above 0 fails, and so does a `headroom_margin_db` or `digital_clip_point_dbfs` below 0.
+- **Tweeter:** a stated high-pass below the highest stated `min_hpf_hz` fails.
+- **Placement:** analyses and mixer sources are checked wherever they are in a plan.
+- **Channels:** `dac_channel_1based` and the `in` and `out` of a mixer must be whole numbers, not `true` or `1.0`.
+- **Profile diff:** a `2.0` profile that leaves out the protection of a ported sub no longer passes, unless the old profile stated nothing
+  about the sub. A change from `2.1` to `2.0` gives a warning;
+  otherwise the lost protection warns or fails.
+- The dashboard audit (`web/sync_gain.js`) has the four gain staging fixes too. Tested with synthetic data only.
+
+### Added: speaker wire gauge, cable run and interconnect loss advisor
+
+- `garage_audio/cabling_advisor.py` checks the gauge, conductor and jacket of a speaker run, and the treble loss and hum risk of a signal
+  cable ([cabling advisor](docs/cabling-advisor.md)). It also audits a result.
+- Python only, with no command, no MCP tool and no dashboard panel. Read-only: it measures, plays and applies nothing. Tested with
+  synthetic data only (PR #130).
+
+### Changed: guides for the power, noise floor and enclosure commands, and a pre-flight recipe
+
+- The [power and grounding](docs/power-grounding-advisor.md), [noise floor](docs/noise-floor-advisor.md) and
+  [enclosure](docs/enclosure-advisor.md) pages describe the commands, exit statuses and agent operations of PR #131. The
+  [environment](docs/environment-advisor.md) page names its three ops MCP tools.
+- The README and the [documentation index](docs/README.md) list the new commands and the `#imaging` panel of PR #132.
+- The [use-case cookbook](docs/guides/use-cases.md#16-stereo-imaging-power-circuit--subwoofer-enclosure-pre-flight-check)
+  has a recipe that checks stereo imaging, the mains circuit and a subwoofer cabinet before anything is built (16), with output
+  from live runs.
+- This changelog has the entries for PRs #131 and #132. Documentation only (PR #135).
+
 ### Changed: a winter checkup recipe, and the safety rules of the read-only advisors
 
 - The [use-case cookbook](docs/guides/use-cases.md#15-winter-garage-checkup--hardware-bom-safety-frost-point-condensation-guard--acoustic-drift-check)
@@ -35,7 +76,26 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   acoustic drift, with output from live runs.
 - The [architecture and safety guide](docs/guides/architecture-and-safety.md#parts-list-climate-and-listening-tests) describes the rules
   of PR #128. The README and the [documentation index](docs/README.md) list the maintenance advisor.
-- This changelog has the entries for PRs #126, #128 and #129. Documentation only.
+- This changelog has the entries for PRs #126, #128 and #129. Documentation only (PR #134).
+
+### Added: commands and agent operations for the power, noise floor and enclosure advisors
+
+- `garage-audio power` (`budget`, `ground-loop`, `audit`), `garage-audio noise-floor` (`floor`, `exposure`, `audit`) and
+  `garage-audio enclosure` (`design`, `compare`, `audit`) read JSON and print a summary, or the whole result with `--json`. An
+  unsafe result exits with 1.
+- Nine read-only operations for agents: `power.circuit_budget`, `power.ground_loop`, `power.audit_plan`, `noise_floor.evaluate`,
+  `noise_floor.session_exposure`, `noise_floor.audit_plan`, `enclosure.design`, `enclosure.compare` and `enclosure.audit_plan`
+  ([API contract](API_CONTRACT.md)).
+- They store, switch, play and apply nothing. Tested with synthetic data only (PR #131).
+
+### Added: stereo imaging, early reflections and comb filtering in the dashboard
+
+- **Stereo imaging, early reflections & comb filtering** (`#imaging`) on **Measure** shows where the first reflections of two
+  speakers come from, which frequencies they cancel at the seat and whether both channels are alike there, and audits an edited plan
+  ([dashboard](docs/dashboard.md#stereo-imaging-early-reflections--comb-filtering)). It calculates in the browser with the rules of
+  `garage_audio/imaging_advisor.py`; tests compare the two.
+- The panel is read-only: it plays, saves and applies nothing. What the audit cannot confirm fails. Tested with synthetic data only
+  (PR #132).
 
 ### Changed: ops MCP tool counts, advisor access and quickstart
 

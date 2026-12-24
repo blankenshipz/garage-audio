@@ -2,8 +2,9 @@
 
 A garage is not a living room: it freezes, it bakes, and it collects dust. The environment advisor answers three questions
 about that: how does this climate change the sound, may the equipment be switched on, and what changes between winter and
-summer. The code is in `garage_audio/environment_advisor.py` (standard library only). It is available from Python only;
-there is no command and no MCP tool for it.
+summer. The code is in `garage_audio/environment_advisor.py` (standard library only). Use it from Python, or through the three
+read-only [ops MCP tools](guides/mcp.md#blind-listening-tests-garage-climate-and-shop-noise) `environment_drift_analyze`,
+`environment_endurance_assess` and `environment_plan_audit`. There is no command and no agent harness operation for it.
 
 It is read-only: it plays nothing, opens no file or device and applies nothing. Every result is marked `"applied": false`
 and `"live_sound_changed": false`. It calculates from the values you give it and measures nothing.

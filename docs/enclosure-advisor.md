@@ -1,9 +1,10 @@
 # Enclosure advisor
 
-Three Ops MCP tools work out a speaker cabinet from the data sheet of its driver: how large it is, how it is tuned, how
-long the port has to be, and how much power it takes before the cone or the air in the port moves too far. They design one
-cabinet, compare several, or check a finished plan. The code is in `garage_audio/enclosure_advisor.py` (standard library
-only).
+The enclosure advisor works out a speaker cabinet from the data sheet of its driver: how large it is, how it is tuned, how
+long the port has to be, and how much power it takes before the cone or the air in the port moves too far. It designs one
+cabinet, compares several, or checks a finished plan. The code is in `garage_audio/enclosure_advisor.py` (standard library
+only). Use it through the [ops MCP tools](#tools), the [command](#command), the
+[agent harness operations](#agent-harness-operations) or [from Python](#from-python).
 
 **The safety rule: a ported cabinet always needs a subsonic high-pass filter.** Below its tuning nothing holds the cone,
 and it can be destroyed at moderate power. A plan without the filter always fails.
@@ -24,7 +25,28 @@ and the cable, [amplifier matching](amp-matching.md); for the place of the finis
 | `enclosure_audit` | Checks a proposed cabinet, or a result of `enclosure_design` |
 
 They are on the [operator MCP server](ops-mcp.md) only, read-only, and work the same in both of its modes. The
-[MCP guide](guides/mcp.md#speaker-enclosures-and-port-tuning) lists their arguments. There is no command for them.
+[MCP guide](guides/mcp.md#speaker-enclosures-and-port-tuning) lists their arguments.
+
+### Command
+
+| Command | The same as |
+|---|---|
+| `garage-audio enclosure design` | `enclosure_design` |
+| `garage-audio enclosure compare` | `enclosure_compare` |
+| `garage-audio enclosure audit` | `enclosure_audit` |
+
+Each reads one JSON object from a file, or from standard input with `-`, and prints a summary, or with `--json` the whole
+result. `audit` takes the inputs of a design or its whole JSON result, or an object with only `plan` that holds one.
+
+The exit status is 0 for the verdict `pass` or `warn`, or if `compare` finds a safe candidate; 1 for the verdict `fail`, if no
+candidate is safe, or if a file cannot be read or is not JSON; and 2 for a usage error or a refused value. So an unsafe cabinet
+exits with 1, unlike the analyses of `garage-audio imaging`, which exit with 0 whatever their verdict.
+
+### Agent harness operations
+
+`enclosure.design`, `enclosure.compare` and `enclosure.audit_plan` are read-only. MCP clients call them through
+`garage_operation`, with the name as `operation` and the arguments as `args`. They need an operator session. The
+[API contract](../API_CONTRACT.md#enclosure-operations) lists the arguments and results.
 
 ## Examples
 
