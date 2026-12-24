@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "garage-audio-ops": {
+      "command": "ssh",
+      "args": [
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "garage-audio-host",
+        "exec /opt/garage-audio/.venv/bin/python -m garage_audio.ops_mcp --config /absolute/path/to/ops-config.json"
+      ]
+    }
+  }
+}
