@@ -65,14 +65,15 @@ def change(report, path, value):
     return report
 
 
-def magnus(temp, humidity):
-    """The dew point by bisection of the Magnus vapour pressure, not by its closed inverse."""
-    def pressure(value):
-        return 6.112 * math.exp(17.62 * value / (243.12 + value))
+def magnus(temp, humidity, ice=False):
+    """The dew point, or the frost point, by bisection of the Magnus vapour pressure, not by its closed inverse."""
+    def pressure(value, ice=False):
+        a, b = (22.46, 272.62) if ice else (17.62, 243.12)
+        return 6.112 * math.exp(a * value / (b + value))
     low, high = -200.0, temp + 1.0
     for _ in range(200):
         middle = (low + high) / 2
-        low, high = (middle, high) if pressure(middle) < pressure(temp) * humidity / 100 else (low, middle)
+        low, high = (middle, high) if pressure(middle, ice) < pressure(temp) * humidity / 100 else (low, middle)
     return low
 
 
@@ -220,6 +221,43 @@ class CondensationTest(Base):
 
     def test_a_warm_surface_does_not_help(self):
         self.assertEqual(env(20, 90, equipment_surface_temp_c=50)['dew_point_margin_c'], env(20, 90)['dew_point_margin_c'])
+
+    def test_f03_frost_forms_above_the_dew_point(self):
+        for temp, humidity, surface in ((2, 62, -4.3), (5, 40, -7.0)):
+            with self.subTest(temp):
+                report = env(temp, humidity, equipment_surface_temp_c=surface, amp_min_operating_c=-30)
+                frost = magnus(temp, humidity, ice=True)
+                self.assertGreater(surface, report['dew_point_c'])
+                self.assertAlmostEqual(report['frost_point_c'], frost, places=5)
+                self.assertAlmostEqual(report['dew_point_margin_c'], surface - frost, places=5)
+                self.assertEqual(check(report, 'condensation'), 'fail')
+                self.assertIs(report['power_on_allowed'], False)
+                self.assertIn('frost point', report['violations'][0])
+
+    def test_f03_margins_from_the_frost_point(self):
+        frost = magnus(2, 62, ice=True)
+        for margin, status in ((-0.01, 'fail'), (0.01, 'warn'), (2.99, 'warn'), (3.01, 'pass')):
+            with self.subTest(margin):
+                report = env(2, 62, equipment_surface_temp_c=frost + margin, amp_min_operating_c=-30)
+                self.assertEqual(check(report, 'condensation'), status)
+                self.assertAlmostEqual(report['dew_point_margin_c'], margin, places=5)
+
+    def test_f03_the_higher_point_counts(self):
+        for temp, humidity in itertools.product((-60, -30, -5, 0, 5, 20, 40), (1e-9, 1, 20, 50, 85, 100)):
+            with self.subTest(temp=temp, humidity=humidity):
+                report = env(temp, humidity)
+                points = [report['dew_point_c']]
+                if report['dew_point_c'] < 0:
+                    points.append(report['frost_point_c'])
+                else:
+                    self.assertIsNone(report['frost_point_c'])
+                self.assertAlmostEqual(report['dew_point_margin_c'], temp - max(points), places=5)
+
+    def test_f03_nothing_changes_above_freezing(self):
+        report = env(12, 85, equipment_surface_temp_c=3)
+        self.assertIsNone(report['frost_point_c'])
+        self.assertAlmostEqual(report['dew_point_margin_c'], 3 - report['dew_point_c'], places=5)
+        self.assertIn('dew point', report['violations'][0])
 
     def test_unknown_surface(self):
         self.assertIn('equipment_surface_temp_c', ' '.join(env()['recommendations']))
@@ -575,6 +613,26 @@ class AuditTest(Base):
                 with self.subTest(path=path, claimed=str(claimed)[:20]):
                     self.rejected(change(report, path, claimed))
             self.rejected(change(report, path, value - 0.001), 'physics')
+
+    def test_f03_the_audit_of_frost(self):
+        frosty = env(2, 62, equipment_surface_temp_c=-4.3, amp_min_operating_c=-30)
+        season = seasons(climate(2, 62, equipment_surface_temp_c=-4.3, amp_min_operating_c=-30))
+        for report in (frosty, season):
+            for result in (report, json.loads(json.dumps(report))):
+                audit = ea.audit_environment_plan(result)
+                self.assertEqual((audit['ok'], audit['recomputed_status'], audit['power_on_allowed']),
+                                 (True, 'fail', False))
+        for report, path in ((frosty, ()), (season, ('seasons', 'winter'))):
+            for claimed in (-4.526366, None, 0, '-4', NAN):
+                self.rejected(change(report, (*path, 'frost_point_c'), claimed))
+            self.rejected(change(report, (*path, 'power_on_allowed'), True), 'safety_verdict')
+        for value in (0.0, 9.55):
+            self.rejected(change(self.wet, ('frost_point_c',), value), 'physics')
+        # What the advisor said before it knew the frost point.
+        old = {**frosty, 'ok': True, 'status': 'warn', 'power_on_allowed': True, 'violations': [],
+               'dew_point_margin_c': 0.226366}
+        del old['frost_point_c']
+        self.assertIn('must stay off', ' '.join(self.rejected(old, 'safety_verdict')['violations']))
 
     def test_hidden_risks(self):
         for report in (self.wet, self.burnt, self.metal, self.cold, self.hot, self.wet_season, self.seasons):
