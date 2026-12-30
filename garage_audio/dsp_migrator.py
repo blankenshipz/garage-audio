@@ -25,7 +25,8 @@ outputs are known from ``tweeter_channels`` and ``sub_channels`` of the metadata
 the last mixer, or from the names of the filters on them. If ``after`` names none, those of ``before`` count.
 
 The hash is that of the canonical JSON of a configuration, not of the bytes of its file. So comments and key order do
-not matter. Filters whose gain cannot be told from their parameters (Conv, Free) are listed as INFO.
+not matter. New or changed filters whose gain cannot be judged from their parameters are listed as INFO: Conv, Free,
+DiffEq, Volume, GeneralNotch, a high-pass or low-pass with a resonance, and every type that is not known here.
 
 Read-only: nothing here applies a configuration, or opens a device or a network connection. The cutover plan is a text
 for whoever carries it out.
@@ -65,6 +66,7 @@ SILENCE_DB = -150.0                         # stands for a linear gain of 0
 SAFETY_NOTE = 'Read-only: nothing was applied, and the live sound was not changed.'
 
 EQ_GAIN_TYPES = ('Peaking', 'Lowshelf', 'Highshelf', 'LowshelfFO', 'HighshelfFO')
+LEVEL_BIQUADS = ('Notch', 'Bandpass', 'Allpass', 'AllpassFO')     # never above 0 dB
 FIVE_POINT_GAINS = ('gls', 'gp1', 'gp2', 'gp3', 'ghs')
 METADATA_FLAGS = ('biamp', 'ported_sub', 'require_limiter')
 METADATA_NUMBERS = {'port_tune_hz': (5.0, 200.0), 'play_cap_min': (0.0, 1e6)}
@@ -562,7 +564,7 @@ class _Filter:
     gains: tuple = ()                       # (parameter, highest gain in dB)
     threshold: float | None = None
     delay_ms: float | None = None
-    unjudged: bool = False                  # its gain cannot be told from the parameters
+    unjudged: bool = False                  # its gain cannot be judged from the parameters
 
 
 def _section(config, key):
@@ -600,8 +602,6 @@ def _parse_filter(name, spec, rate):
         if not isinstance(unit, str) or unit not in factor:
             raise DspMigratorError(f'{where}: unknown unit {_show(unit)}')
         found['delay_ms'] = _tidy(delay * factor[unit])
-    elif kind == 'Conv':
-        found['unjudged'] = True
     elif kind == 'Loudness':
         # With attenuate_mid the same curve is lowered as a whole, and nothing is above 0 dB.
         if not _flag(fields.get('attenuate_mid'), f'{where}: attenuate_mid'):
@@ -609,6 +609,8 @@ def _parse_filter(name, spec, rate):
                                    for key in ('low_boost', 'high_boost'))
     elif kind in ('Biquad', 'BiquadCombo'):
         found |= _parse_eq(kind, subtype, fields, number, where)
+    elif kind != 'Dither':                          # Conv, DiffEq, Volume, and whatever is not known here
+        found['unjudged'] = True
     if found.get('gain_db') is not None:
         found['gains'] = (('gain', found['gain_db']),)
     return _Filter(**found)
@@ -623,13 +625,15 @@ def _parse_eq(kind, subtype, fields, number, where):
                     return {'band': band, 'order': 1, 'slope': 'BW1'}
                 q = fields.get('q') or 0.0
                 known = (short for short, value in (('BW2', math.sqrt(0.5)), ('LR2', 0.5)) if abs(q - value) < 0.01)
-                return {'band': band, 'order': 2, 'slope': next(known, 'order 2')}
+                # Above the Q of BW2 it has a peak, which only the other sections of a cascade may level out.
+                return {'band': band, 'order': 2, 'slope': next(known, 'order 2'),
+                        'unjudged': q > math.sqrt(0.5) + 0.01}
         if subtype in EQ_GAIN_TYPES:
             return {'gain_db': number('gain')}
         if subtype == 'LinkwitzTransform':
             actual, target = number('freq_act', 1e-3, 1e6), number('freq_target', 1e-3, 1e6)
             return {'gains': (('freq_target', 40 * math.log10(actual / target)),)}
-        return {'unjudged': subtype == 'Free'}
+        return {'unjudged': subtype not in LEVEL_BIQUADS}
     for prefix, short in (('LinkwitzRiley', 'LR'), ('Butterworth', 'BW')):
         for band in ('Highpass', 'Lowpass'):
             if subtype == prefix + band:
@@ -646,7 +650,7 @@ def _parse_eq(kind, subtype, fields, number, where):
         return {'gains': tuple((key, number(key)) for key in FIVE_POINT_GAINS)}
     if subtype == 'Tilt':                           # half of it up at one end, and down at the other
         return {'gains': (('gain', abs(number('gain')) / 2),)}
-    return {}
+    return {'unjudged': True}
 
 
 def _rate(config):
@@ -1242,7 +1246,7 @@ class _Gate:
         for name in sorted(changed):
             if self.new.filters[name].unjudged:
                 self.add('INFO', 'GAIN_NOT_JUDGED',
-                         f'the gain of filter {name!a} cannot be told from its parameters; measure it')
+                         f'the gain of filter {name!a} cannot be judged from its parameters; measure it')
 
 
 def _load_complete(source, side):
@@ -1499,24 +1503,27 @@ def render_markdown(report: MigrationReport) -> str:
 
 # --- command line -----------------------------------------------------------------------------------------------------
 
-def _emit(text):
-    """Print a text. If the reader, like head, has stopped, that is no error, and the verdict still counts."""
+def _emit(text, stream):
+    """Print a text. If the reader, like head, has stopped, that is no error, and the exit status still counts."""
+    if stream is None:                              # closed; print would take stdout in place of a closed stderr
+        return
     try:
-        print(text, flush=True)                     # does nothing if sys.stdout is None, as with a closed stdout
+        print(text, file=stream, flush=True)
     except BrokenPipeError:
         sink = os.open(os.devnull, os.O_WRONLY)     # for the flush of the interpreter at its end
-        os.dup2(sink, sys.stdout.fileno())
+        os.dup2(sink, stream.fileno())
         os.close(sink)
 
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         """One line on stderr and no usage text."""
-        self.exit(2, f"error: {' '.join(message.split())}\n")
+        _emit(f"error: {' '.join(message.split())}", sys.stderr)
+        self.exit(2)
 
     def print_help(self, file=None):
         if file is None:
-            _emit(self.format_help().rstrip('\n'))
+            _emit(self.format_help().rstrip('\n'), sys.stdout)
         else:
             super().print_help(file)
 
@@ -1608,9 +1615,9 @@ def main(argv=None):
     try:
         text, status = _run(options)
     except DspMigratorError as error:
-        print(f"error: {' '.join(str(error).split())}", file=sys.stderr)
+        _emit(f"error: {' '.join(str(error).split())}", sys.stderr)
         return 2
-    _emit(text)
+    _emit(text, sys.stdout)
     return status
 
 

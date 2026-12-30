@@ -1146,11 +1146,23 @@ class InfoTests(Case):
     def test_filters_that_cannot_be_judged(self):
         conv = {'type': 'Conv', 'parameters': {'type': 'Values', 'values': [1.0]}}
         free = biquad('Free', a1=0.0, a2=0.0, b0=1.0, b1=0.0, b2=0.0)
-        for spec in (conv, free):
+        others = [{'type': 'DiffEq', 'parameters': {'a': [1.0], 'b': [10.0]}}, {'type': 'Volume', 'parameters': {}},
+                  {'type': 'Unknown', 'parameters': {'gain': 10}}, biquad('Unknown', freq=100, q=1, gain=10),
+                  {'type': 'BiquadCombo', 'parameters': {'type': 'Unknown', 'gain': 10}},
+                  biquad('GeneralNotch', freq_p=1000, freq_z=100, q_p=1.0),
+                  biquad('Highpass', freq=30, q=10.0), biquad('Lowpass', freq=80, q=1.31)]
+        for spec in (conv, free, *others):
             report = dm.evaluate_migration(stereo(), with_filter('c', spec))
             self.assertEqual((report.verdict, report.codes()), ('PASS', ['GAIN_NOT_JUDGED']))
             self.assertEqual(report.codes('INFO'), ['GAIN_NOT_JUDGED'])
             self.assertEqual(codes(with_filter('c', spec), with_filter('c', spec)), [])
+
+    def test_filters_that_never_boost_are_not_listed(self):
+        for spec in ({'type': 'Dither', 'parameters': {'type': 'Simple', 'bits': 16}}, biquad('Notch', freq=50, q=5),
+                     biquad('Bandpass', freq=50, q=5), biquad('Allpass', freq=50, q=5), biquad('AllpassFO', freq=50),
+                     biquad('Highpass', freq=30, q=0.7071), biquad('Lowpass', freq=80, q=0.5),
+                     biquad('HighpassFO', freq=30), combo('ButterworthHighpass', 30, 8)):
+            self.assertEqual(codes(stereo(), with_filter('c', spec)), [], spec)
 
 
 @cases([
@@ -1476,6 +1488,17 @@ class ProcessTests(CommandCase):
         self.assertEqual((done.returncode, done.stdout), (2, ''))
         self.assertRegex(done.stderr, r'\Aerror: [^\n]+\n\Z')
 
+    def test_a_closed_stderr(self):
+        # The error must not go to stdout instead, where a reader expects the report.
+        for argv in (('--preset', 'unknown'), ('--nope',)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), mock.patch.object(dm.sys, 'stderr', None):
+                try:
+                    code = dm.main(list(argv))
+                except SystemExit as stop:
+                    code = stop.code
+            self.assertEqual((code, out.getvalue()), (2, ''), argv)
+
 
 @cases([
     ('help', 0, '--help'), ('list', 0, '--list-presets'), ('list as json', 0, '--list-presets', '--json'),
@@ -1486,7 +1509,7 @@ class ProcessTests(CommandCase):
 ])
 class BrokenPipeTests(ProcessTests):
     # Only its own cases, not those of the parent class again.
-    test_exit_codes = test_deep_json = None
+    test_exit_codes = test_deep_json = test_a_closed_stderr = None
 
     def check(self, code, *argv):
         """A pipe without a reader: no traceback, and the verdict still counts."""
@@ -1507,6 +1530,17 @@ class BrokenPipeTests(ProcessTests):
             os.close(write)
         self.assertEqual(done.returncode, 2)
         self.assertRegex(done.stderr, r'\Aerror: [^\n]+\n\Z')
+
+    def test_invalid_input_with_stderr_in_the_same_pipe(self):
+        for argv in (('--preset', 'unknown'), ('--nope',)):
+            read, write = os.pipe()
+            os.close(read)
+            try:
+                done = subprocess.run([sys.executable, '-B', '-m', 'garage_audio.dsp_migrator', *argv], cwd=ROOT,
+                                      timeout=60, stdout=write, stderr=write)
+            finally:
+                os.close(write)
+            self.assertEqual(done.returncode, 2, argv)
 
 
 # --- module -----------------------------------------------------------------------------------------------------------
