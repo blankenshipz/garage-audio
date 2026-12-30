@@ -35,6 +35,7 @@ stated; the suite does not measure them.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import hashlib
 import json
@@ -377,14 +378,18 @@ def _dsp_eq(spec, checks):
 
 
 def _dsp_channels(spec, checks):
-    routed, need = spec['routed_channels'], spec['required_outputs']
+    routed, need, have = spec['routed_channels'], spec['required_outputs'], spec['dac_channels']
     twice = routed is not None and len(set(routed)) < len(routed)
     short = routed is not None and need is not None and len(routed) < need
-    checks.add('routed_channels', FAIL if not routed or twice or short else PASS,
+    over = routed is not None and have is not None and len(routed) > have
+    checks.add('routed_channels', FAIL if not routed or twice or short or over else PASS,
                'No routed channels are stated.' if not routed else 'A routed channel is listed twice.' if twice else
-               f'{len(routed)} channels are routed' + (f', but {need} outputs are required.' if short else '.'),
-               {'routed_channels': routed, 'required_outputs': need}, 'each routed output once, at least the required',
-               'List every routed output channel exactly once, so that its limiter is checked.')
+               f'{len(routed)} channels are routed' + (f', but {need} outputs are required.' if short else
+                                                    f', but the DAC has only {have}.' if over else '.'),
+               {'routed_channels': routed, 'required_outputs': need, 'dac_channels': have},
+               'each routed output once, at least the required and at most the channels of the DAC',
+               'List every routed output channel exactly once, so that its limiter is checked, and route no more '
+               'channels than the DAC has.')
     ceilings = spec['limiter_ceilings_dbfs'] or {}
     low, high = LIMITER_DBFS
     bad = [f'{name} has none' for name in dict.fromkeys(routed or ()) if ceilings.get(name) is None]
@@ -959,16 +964,37 @@ def _presets_text(markdown):
     return '\n'.join(['Presets:', *(f"  {name:<28} {item['description']}" for name, item in PRESETS.items())])
 
 
+def _discard(stream):
+    """Send what is left in a stream that cannot be written to nowhere, also the flush of the interpreter at its end."""
+    sink = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(sink, stream.fileno())
+    os.close(sink)
+
+
 def _emit(text):
-    """Print a text. If the reader, like head, has stopped, that is no error, and the verdict still counts."""
+    """Print a text. If the reader, like head, has stopped, that is no error, and the verdict still counts.
+
+    Any other failure, like a full disk, is an error: the certificate is lost, and that must not look like a verdict.
+    """
     encoding = getattr(sys.stdout, 'encoding', None) or 'utf-8'
     text = text.encode(encoding, 'backslashreplace').decode(encoding)
     try:
         print(text, flush=True)                     # does nothing if sys.stdout is None, as with a closed stdout
     except BrokenPipeError:
-        sink = os.open(os.devnull, os.O_WRONLY)     # for the flush of the interpreter at its end
-        os.dup2(sink, sys.stdout.fileno())
-        os.close(sink)
+        _discard(sys.stdout)
+    except OSError as error:
+        _discard(sys.stdout)
+        raise CommissioningError(f'stdout: cannot be written: {error.strerror or error}', 'unwritable') from None
+
+
+def _fail(message):
+    """Print one error line and return the exit status 2, which counts even if nobody can read the line."""
+    if sys.stderr is not None:                      # print would take stdout instead
+        try:
+            print(f"error: {' '.join(message.split())}", file=sys.stderr, flush=True)
+        except OSError:
+            _discard(sys.stderr)
+    return 2
 
 
 def _json(value):
@@ -978,13 +1004,16 @@ def _json(value):
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         """One line on stderr and no usage text."""
-        self.exit(2, f"error: {' '.join(message.split())}\n")
+        self.exit(_fail(message))
 
     def print_help(self, file=None):
-        if file is None:
-            _emit(self.format_help().rstrip('\n'))
-        else:
+        if file is not None:
             super().print_help(file)
+            return
+        try:
+            _emit(self.format_help().rstrip('\n'))
+        except CommissioningError as error:
+            self.error(error.message)
 
 
 def _parser():
@@ -993,7 +1022,8 @@ def _parser():
         description='Judge the commissioning evidence of a rig through seven gates and print the acceptance '
                     'certificate. Read-only.',
         epilog='Exit status: 0 certified, also with warnings, or no regressions; 1 blocked (with --all: any preset '
-               'blocked) or regressions; 2 invalid values or wrong arguments.')
+               'blocked) or regressions; 2 invalid values, wrong arguments or an output that '
+               'cannot be written.')
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument('--preset', metavar='NAME', help=', '.join(PRESETS))
     which.add_argument('--all', action='store_true', help='evaluate every preset; some are blocked on purpose')
@@ -1056,13 +1086,13 @@ def main(argv=None):
         parser.error('what-if values need --preset, --all or --input')
     try:
         text, code = _run(options, overrides)
+        _emit(text)
+        return code
     except CommissioningError as error:
         if options.json:
-            _emit(_json(error_payload(error)))
-        print(f"error: {' '.join(error.message.split())}", file=sys.stderr)
-        return 2
-    _emit(text)
-    return code
+            with contextlib.suppress(CommissioningError):       # the first error is the one to report
+                _emit(_json(error_payload(error)))
+        return _fail(error.message)
 
 
 if __name__ == '__main__':

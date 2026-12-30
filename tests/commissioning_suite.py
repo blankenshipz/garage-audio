@@ -150,6 +150,8 @@ BOUNDARIES = {
     'routed_none': (DSP, 'routed_channels', {'routed_channels': []}, F),
     'routed_twice': (DSP, 'routed_channels', {'routed_channels': ['main_left', 'sub_1', 'sub_1']}, F),
     'routed_too_few': (DSP, 'routed_channels', {'routed_channels': ['main_left', 'main_right']}, F),
+    'routed_as_many_as_the_dac_has': (DSP, 'routed_channels', {'dac_channels': 3}, P),
+    'routed_more_than_the_dac_has': (DSP, 'routed_channels', {'dac_channels': 2, 'required_outputs': 2}, F),
     'subsonic_at_0_75': (DSP, 'subsonic_hpf', {'ported_sub_fb_hz': 40, 'subsonic_hpf_hz': 0.75 * 40}, P),
     'subsonic_at_0_74': (DSP, 'subsonic_hpf', {'ported_sub_fb_hz': 40, 'subsonic_hpf_hz': 0.74 * 40}, F),
     'subsonic_just_below': (DSP, 'subsonic_hpf', {'ported_sub_fb_hz': 40, 'subsonic_hpf_hz': 29.999}, F),
@@ -981,11 +983,38 @@ class CliTests(Case):
         self.assertEqual((done.returncode, done.stderr.count('\n')), (2, 1))
         self.assertRegex(done.stderr, r'\Aerror: ')
 
-    def into_closed_pipe(self, *argv):
+    def test_errors_without_a_reader_of_stderr(self):
+        for argv in (('--preset', 'nope'), ('--preset', 'nope', '--json'), ('--boost', '3'), ('--diff', CLEAN, 'none')):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.into_closed_pipe(*argv, stdout=subprocess.PIPE, stderr=None).returncode, 2)
+
+    def test_an_error_with_a_closed_stderr_stays_out_of_stdout(self):
+        for argv in (['--preset', 'nope'], ['--boost', '3']):
+            with mock.patch.object(cs.sys, 'stderr', None), contextlib.redirect_stdout(io.StringIO()) as out:
+                try:
+                    code = cs.main(argv)
+                except SystemExit as stop:
+                    code = stop.code
+            self.assertEqual((code, out.getvalue()), (2, ''))
+
+    @unittest.skipUnless(os.path.exists('/dev/full'), 'needs /dev/full')
+    def test_a_full_disk_is_no_verdict(self):
+        for argv in (('--help',), ('--list-presets',), ('--preset', CLEAN, '--json'), ('--all', '--emit-markdown'),
+                     ('--preset', 'excessive-sweep-level'), ('--diff', CLEAN, CLEAN), ('--preset', 'nope', '--json')):
+            with self.subTest(argv=argv), open('/dev/full', 'w', encoding='utf-8') as full:
+                done = self.run_cli(*argv, capture_output=False, stdout=full, stderr=subprocess.PIPE)
+                self.assertEqual((done.returncode, done.stderr.count('\n')), (2, 1), done.stderr)
+                self.assertRegex(done.stderr, r'\Aerror: ')
+                self.assertIn('preset: must' if 'nope' in argv else 'cannot be written', done.stderr)
+
+    def into_closed_pipe(self, *argv, **streams):
+        """Run with a pipe that nobody reads as stdout, or as the stream that is None in ``streams``."""
         read, write = os.pipe()
         os.close(read)
+        streams = {'stdout': None, 'stderr': subprocess.PIPE, **streams}
         try:
-            return self.run_cli(*argv, capture_output=False, stdout=write, stderr=subprocess.PIPE)
+            return self.run_cli(*argv, capture_output=False,
+                                **{name: write if stream is None else stream for name, stream in streams.items()})
         finally:
             os.close(write)
 
