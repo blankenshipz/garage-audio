@@ -1084,6 +1084,30 @@ class CommandLineTests(Case):
         self.refused_by_cli('--preset', 'healthy-week', '--sanitize-out', str(self.folder() / 'a/b'),
                             contains='cannot write')
 
+    def test_sanitize_out_never_follows_a_link(self):
+        folder = self.folder()
+        (folder / 'target').write_text('keep')
+        for name, target in (('link', 'target'), ('dangling', 'nowhere')):
+            (folder / name).symlink_to(target)
+            self.refused_by_cli('--preset', 'healthy-week', '--sanitize-out', str(folder / name),
+                                contains='already exists')
+        self.assertEqual((folder / 'target').read_text(), 'keep')
+        self.assertFalse((folder / 'nowhere').exists())
+
+    def test_a_failed_bundle_leaves_no_file(self):
+        path = self.folder() / 'bundle.json'
+        with mock.patch.object(sl.json, 'dumps', side_effect=OSError(28, 'No space left on device')):
+            self.refused('cannot write ', sl._write_bundle, str(path), {})
+        self.assertFalse(path.exists())
+
+    @unittest.skipUnless(os.path.exists('/dev/full'), 'needs /dev/full')
+    def test_an_output_that_cannot_be_written(self):
+        for argv in (('--preset', 'healthy-week'), ('--preset', 'play-cap-violation-fail', '--json'), ('--help',)):
+            with open('/dev/full', 'w') as full:
+                done = self.module(*argv, stdout=full, stderr=subprocess.PIPE)
+            self.assertEqual(done.returncode, 2, argv)
+            self.assertRegex(done.stderr, r'\Aerror: cannot write the output: [^\n]+\n\Z')
+
     def test_sanitize_out_needs_one_ledger(self):
         for option in ('--all', '--list-presets'):
             self.refused_by_cli(option, '--sanitize-out', str(self.folder() / 'b'), contains='--sanitize-out')

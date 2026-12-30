@@ -1010,12 +1010,18 @@ def _write_bundle(path, bundle):
     """Write a new private file. One that exists stays as it is: it could be the ledger."""
     try:
         handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(handle, 'w', encoding='utf-8') as stream:
-            stream.write(json.dumps(bundle, indent=2, allow_nan=False) + '\n')
     except FileExistsError:
         raise SessionLedgerError(f'{_show(path)}: already exists and was left alone') from None
     except (OSError, ValueError) as error:
         raise SessionLedgerError(f'cannot write {_show(path)}: {_problem(error)}') from None
+    try:
+        with os.fdopen(handle, 'w', encoding='utf-8') as stream:
+            stream.write(json.dumps(bundle, indent=2, allow_nan=False) + '\n')
+    except BaseException as error:          # half a bundle would also be in the way of the next try
+        os.unlink(path)
+        if isinstance(error, (OSError, ValueError)):
+            raise SessionLedgerError(f'cannot write {_show(path)}: {_problem(error)}') from None
+        raise
 
 
 # ---- presets -------------------------------------------------------------------------------------
@@ -1095,6 +1101,9 @@ def _emit(text):
         print(text.encode(encoding, 'backslashreplace').decode(encoding), flush=True)
     except BrokenPipeError:
         _discard(sys.stdout)
+    except OSError as error:                # such as a full disk: the report is lost, so its status would mislead
+        _discard(sys.stdout)
+        raise SessionLedgerError(f'cannot write the output: {_problem(error)}') from None
 
 
 def _discard(stream):
@@ -1111,7 +1120,7 @@ def _discard(stream):
 def _complain(message):
     try:
         print(f"error: {' '.join(str(message).split())}", file=sys.stderr, flush=True)
-    except BrokenPipeError:
+    except OSError:
         _discard(sys.stderr)
 
 
@@ -1215,9 +1224,8 @@ def _run(options):
 
 def main(argv=None):
     """Judge a ledger and print the report. 0 is pass or warn, 1 fail, 2 invalid input."""
-    options = _parser().parse_args(argv)
     try:
-        return _run(options)
+        return _run(_parser().parse_args(argv))
     except SessionLedgerError as error:
         _complain(error)
         return 2
