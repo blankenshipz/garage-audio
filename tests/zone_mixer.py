@@ -469,6 +469,11 @@ class DuckingTests(Case):
         self.assertEqual(report.zone('yard'), zm.evaluate_routing(value).zone('yard'))
         self.assertEqual(warnings(report), {'ANNOUNCEMENT_NOT_HEARD'})
 
+    @cases(['intercom_announce', 'doorbell', 'phone_call'])
+    def test_every_duck_event_routes_like_intercom(self, event):
+        for value in (announce(), zm.get_preset('intercom-ducking-rig')):
+            self.assertEqual(zm.evaluate_routing(value, event).zones, zm.evaluate_routing(value, 'intercom').zones)
+
     @cases(DUCKING)
     def test_preset(self, event):
         value = zm.get_preset('intercom-ducking-rig')
@@ -606,6 +611,11 @@ class SafetyTests(Case):
 
     def test_sealed_is_exempt(self):
         self.judge(ported(ported=False))
+
+    @cases({'none': (None, False), 'low': (23.9, False), 'at': (24.0, True)})
+    def test_a_stated_tuning_counts_as_ported(self, freq, safe):
+        self.judge(ported(ported=False, port_tune_hz=32.0, subsonic_hpf_hz=freq),
+                   *([] if safe else ['SUBSONIC_UNPROTECTED']))
 
     @cases({'low': (-12.0, True), 'high': (-0.1, True), 'middle': (-6.0, True), 'zero': (0.0, False),
             'just_above': (-0.09, False), 'just_below': (-12.01, False), 'below': (-12.1, False),
@@ -776,6 +786,15 @@ class ValidationTests(Case):
             value = [value]
         for item in (value, matrix(notes=value), matrix(zones=value)):
             self.assertEqual(self.refused(item).code, 'too_deep')
+
+    def test_the_depth_limit_is_exact(self):
+        value = 0
+        for _ in range(zm.MAX_DEPTH - 1):
+            value = [value]
+        self.assertIs(zm.assert_cut_only(value), value)
+        with self.assertRaises(zm.ZoneMixerError) as caught:
+            zm.assert_cut_only([value])
+        self.assertEqual(caught.exception.code, 'too_deep')
 
     def test_large_data(self):
         self.assertEqual(self.refused(matrix(notes=[0] * 60000)).code, 'too_large')
@@ -1066,10 +1085,17 @@ class CommandTests(Case):
             'target_text': ('--preset', GOOD[0], '--target-channel', 'x'),
             'target_without_identify': ('--preset', GOOD[0], '--target-channel', '0'),
             'target_nowhere': ('--preset', GOOD[0], '--simulate-event', 'direct_identify', '--target-channel', '31'),
+            'target_negative': ('--preset', GOOD[0], '--simulate-event', 'direct_identify', '--target-channel', '-1'),
             'all_yaml': ('--all', '--emit-yaml'), 'all_target': ('--all', '--target-channel', '0'),
             'abbreviation': ('--pre', GOOD[0]), 'lines': ('--preset', GOOD[0], 'a\nb')})
     def test_bad_arguments(self, *args):
         self.one_error(self.run_main(*args))
+
+    def test_the_uncorrelated_note_is_printed(self):
+        code, out, _ = self.run_main('--input', '-', stdin=json.dumps(crowd(2, 'uncorrelated')))
+        self.assertEqual(code, 0)
+        self.assertIn('[WARN] UNCORRELATED_OVERS: 2 sources in zone "shop" are lowered by 3.01 dB each', out)
+        self.assertIn('worst-case peak is +3.01 dBFS', out)
 
     def test_help(self):
         code, out, _ = self.run_main('--help')

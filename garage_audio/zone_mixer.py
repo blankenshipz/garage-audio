@@ -691,7 +691,8 @@ def _judge_filters(matrix):
             yield Finding('TWEETER_UNPROTECTED', 'tweeter_highpass', 'FAIL',
                           f'Tweeter zone "{zone.id}" has {stated}. It needs hpf_hz of {TWEETER_HPF_MIN_HZ:g} or more.',
                           (zone.id,))
-        if zone.role != 'subwoofer' or not zone.ported:
+        # A stated tuning means a port, also where "ported" was forgotten.
+        if zone.role != 'subwoofer' or not (zone.ported or zone.port_tune_hz is not None):
             continue
         if zone.port_tune_hz is None:
             yield Finding('PORT_TUNING_MISSING', 'subsonic_highpass', 'FAIL',
