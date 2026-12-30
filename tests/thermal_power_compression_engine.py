@@ -11,11 +11,14 @@ import itertools
 import json
 import math
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -25,6 +28,7 @@ from garage_audio import thermal_power_compression_engine as engine
 from garage_audio.dsp_linter import lint_dsp_config
 
 MODULE = ROOT / 'garage_audio/thermal_power_compression_engine.py'
+DOC = ROOT / 'docs/thermal-power-compression-engine.md'
 Refusal = engine.ThermalPowerCompressionError
 NAN, INF = math.nan, math.inf
 NOT_NUMBERS = {'nan': NAN, 'inf': INF, 'minus_inf': -INF, 'true': True, 'false': False, 'text': '80', 'empty': '',
@@ -62,6 +66,26 @@ def reference_curve(item, power, seconds, steps):
         d = slope(*(value + step * rate for value, rate in zip(state, c)))
         state = tuple(value + step / 6 * (p + 2 * q + 2 * r + s) for value, p, q, r, s in zip(state, a, b, c, d))
     return state
+
+
+def reference_peak(item, power, seconds, steps):
+    """The hottest coil of the same integration."""
+    alpha, top = ALPHAS[item.wire], item.ambient_c
+    r_vc, r_mag, tau_vc, tau_mag = item.r_th_vc_c_per_w, item.r_th_mag_c_per_w, item.tau_vc_s, item.tau_mag_s
+    coil, magnet, h = item.ambient_c, item.ambient_c, seconds / steps
+
+    def slope(coil, magnet):
+        taken = power / (1 + alpha * (coil - 20))
+        return (magnet + taken * r_vc - coil) / tau_vc, (item.ambient_c + taken * r_mag - magnet) / tau_mag
+    for _ in range(steps):
+        a = slope(coil, magnet)
+        b = slope(coil + h / 2 * a[0], magnet + h / 2 * a[1])
+        c = slope(coil + h / 2 * b[0], magnet + h / 2 * b[1])
+        d = slope(coil + h * c[0], magnet + h * c[1])
+        coil += h / 6 * (a[0] + 2 * b[0] + 2 * c[0] + d[0])
+        magnet += h / 6 * (a[1] + 2 * b[1] + 2 * c[1] + d[1])
+        top = max(top, coil)
+    return top
 
 
 def scalar(text):
@@ -119,6 +143,12 @@ def run_main(*argv, stdin=b''):
             mock.patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(stdin))):
         status = engine.main(list(argv))
     return status, out.getvalue(), err.getvalue()
+
+
+def side_by_side(call, items):
+    """[(item, result)]: a few processes at a time, because most of their time is the start of Python."""
+    with ThreadPoolExecutor(4) as pool:
+        return list(zip(items, pool.map(call, items)))
 
 
 class Case(unittest.TestCase):
@@ -266,6 +296,26 @@ class Heat(Case):
                     self.assertTrue(20 <= magnet <= coil + 1e-6)
                     self.assertLess(coil - 20, 1.2 * (steady - 20) + 1e-6)
 
+    def test_a_peak_between_two_steps_is_found(self):
+        """The coil passes its steady state here, and no asked time may be hotter than the reported peak."""
+        for tau_vc, tau_mag, power in ((30, 36, 100), (100, 101, 60), (60, 90, 300), (600, 601, 150)):
+            with self.subTest(tau_vc=tau_vc, tau_mag=tau_mag, power=power):
+                item = engine.ThermalPath(1, 1, tau_vc, tau_mag)
+                times = [14400 * index / 4000 for index in range(4001)]
+                states, peak = engine._curve(item, power, times)
+                for node in (0, 1):
+                    self.assertLessEqual(max(state[node] for state in states), peak[node] + 1e-6)
+                self.assertGreater(peak[0], states[-1][0])
+
+    def test_crest_of_a_cubic(self):
+        """x * (1 - x)^2 and mirrored forms have known maxima; without a change of sign the ends count."""
+        self.assertAlmostEqual(engine._crest(0, 0, 1, -1, 1), 0.25)
+        self.assertAlmostEqual(engine._crest(5, 5, 2, -2, 3), 5 + 2 * 3 / 4)
+        self.assertAlmostEqual(engine._crest(0, 1, 3, -1e-12, 1), 1 + 0, 6)
+        for ends in ((1, 2, 1, 1), (2, 1, -1, -1), (1, 2, 0, 0), (1, 2, -1, 1)):
+            with self.subTest(ends=ends):
+                self.assertEqual(engine._crest(*ends, 1), 2)
+
     def test_refusals(self):
         self.refused('tau_mag_s', engine.ThermalPath, 1, 1, 60, 60)
         self.refused('tau_mag_s', engine.ThermalPath, 1, 1, 60, 59)
@@ -284,6 +334,38 @@ class SafeDrive(Case):
                 times = [minutes * 60 * index / 50 for index in range(51)]
                 self.assertLess(max(coil for coil, _ in engine.simulate(item, power, times)), limit)
                 self.assertGreater(max(coil for coil, _ in engine.simulate(item, power * 1.001, times)), limit - 0.02)
+
+    def test_the_safe_power_against_runge_kutta(self):
+        """An independent integration stays strictly below the limit, also in a short session of a slow coil."""
+        slow = {'slow_coil': (1.0, 0.5, 100.0, 400.0, 'copper', 20.0), 'near': (0.8, 1.2, 30.0, 36.0, 'aluminum', 40.0),
+                'slowest': (0.5, 0.5, 600.0, 2400.0, 'copper', -20.0)}
+        for (name, values), minutes, limit in itertools.product({**PATHS, **slow}.items(), (1, 5, 60), (130, 230)):
+            item = engine.ThermalPath(*values)
+            if minutes * 60 / item.tau_vc_s > 400:
+                continue
+            with self.subTest(name=name, minutes=minutes, limit=limit):
+                power = engine.max_rms_power(item, limit, minutes)
+                pieces = max(40, math.ceil(minutes * 60 / item.tau_vc_s * 4))
+                top = reference_peak(item, power, minutes * 60, pieces * 10)
+                self.assertLess(top, limit)
+                self.assertGreater(top, limit - 0.3)
+
+    def test_a_limit_next_to_ambient(self):
+        for gap in (1e-3, 0.01, 0.1, 1):
+            with self.subTest(gap=gap):
+                item = path('woofer')
+                power = engine.max_rms_power(item, 20 + gap)
+                self.assertGreater(power, 0)
+                self.assertLess(engine.simulate(item, power, [14400])[0][0], 20 + gap)
+
+    def test_the_text_never_rounds_a_power_limit_up(self):
+        for value, text in ((469.26, '469.2'), (0.99, '0.9'), (60.0, '60.0'), (0.3, '0.3'), (150.1, '150.1')):
+            with self.subTest(value=value):
+                self.assertEqual(engine._watts(value), text)
+        for name in VERDICTS:
+            with self.subTest(name=name):
+                shown = re.search(r'Safe drive +([\d.]+) W', run_main('analyze', '--preset', name)[1])[1]
+                self.assertLessEqual(float(shown), engine.analyze_thermal(name)['safe_drive']['safe_rms_power_w'])
 
     def test_a_longer_session_or_a_hotter_garage_allows_less(self):
         item = path('woofer')
@@ -419,6 +501,24 @@ class Analysis(Case):
             with self.subTest(step=str(step)[:20]):
                 self.refused('step_minutes', engine.trajectory, 'aluminum-coil-midwoofer', step)
 
+    def test_trajectory_has_no_point_twice(self):
+        for step, session in ((2.36, 106.2), (1.94, 11.64), (0.6, 4.2), (0.7, 2.1), (0.5, 240), (10, 10), (240, 1)):
+            with self.subTest(step=step, session=session):
+                points = engine.trajectory(**BASE, step_minutes=step, session_minutes=session)['points']
+                minutes = [row['minutes'] for row in points]
+                self.assertEqual((minutes[0], minutes[-1]), (0, session))
+                self.assertEqual(minutes, sorted(set(minutes)))
+                self.assertEqual(len(minutes), math.ceil(round(session / step, 6)) + 1)
+
+    def test_a_cold_coil_is_not_called_hot(self):
+        report = engine.analyze_thermal('winter-cold-garage-headroom')
+        texts = {item['check']: item['message'] for item in report['findings']}
+        self.assertLess(report['compression']['compression_db'], 0)
+        self.assertIn('0.23 dB more power', texts['compression'])
+        self.assertIn('Re falls by 5.1 %', texts['crossover'])
+        for text in texts.values():
+            self.assertNotRegex(text, r'(costs|by|up to) -')
+
     def test_compare(self):
         report = engine.compare_setups([{'preset': name} for name in VERDICTS])
         ranks = [engine.SEVERITIES.index(row['verdict']) for row in report['ranking']]
@@ -428,6 +528,7 @@ class Analysis(Case):
         for value in ([], [{}], [BASE] * 33, {}, None, 'text'):
             with self.subTest(value=str(value)[:20]):
                 self.refused('setups', engine.compare_setups, value)
+        self.refused('setups[0]', engine.compare_setups, [{1: 2}, BASE])
         self.refused('setups[1]', engine.compare_setups, [BASE, 1])
 
 
@@ -578,6 +679,14 @@ class Dsp(Case):
             with self.subTest(verdict=lint['verdict']), mock.patch.object(engine, 'lint_dsp_config', return_value=lint):
                 self.assertEqual(self.refused('dsp', engine.build_dsp_config, **BASE).code, 'lint_failed')
 
+    def test_yaml_numbers_have_no_exponent(self):
+        """YAML 1.1 reads 1e-05 as a text."""
+        result = engine.build_dsp_config(**BASE, dsp={'sub_delay_ms': 0.00001})
+        text = engine.render_yaml(result)
+        self.assertIn('delay: 0.00001\n', text)
+        self.assertNotRegex(text, r'\d[eE][-+]?\d')
+        self.assertEqual(read_yaml(text), result['config'])
+
     def test_devices_are_placeholders(self):
         devices = self.check(**BASE)['devices']
         self.assertEqual((devices['capture']['type'], devices['playback']['type']), ('Stdin', 'Stdout'))
@@ -726,15 +835,46 @@ class Process(Case):
         return done.returncode, done.stderr
 
     def test_a_closed_reader_keeps_the_status(self):
-        for argv, status in (
+        cases = (
                 (['analyze', '--preset', 'cool-garage-dynamic-rock'], 0),
                 (['analyze', '--preset', 'compressed-edm-thermal-warn', '--json'], 0),
                 (['analyze', '--preset', 'unsafe-overdrive-burnout-fail'], 1), (['analyze', '--all', '--json'], 1),
                 (['trajectory', '--preset', 'dome-tweeter-high-power-fail'], 1), (['compare', '--all'], 1),
                 (['dsp-config', '--all'], 0), (['presets'], 0), (['thresholds', '--json'], 0), (['--help'], 0),
-                (['analyze', '--json', '--preset', 'unknown'], 2), (['analyze', '--json', '--input', '-'], 2)):
+                (['analyze', '--json', '--preset', 'unknown'], 2), (['analyze', '--json', '--input', '-'], 2))
+        for (argv, status), found in side_by_side(lambda case: self.run_closed(*case[0]), cases):
             with self.subTest(argv=argv):
-                self.assertEqual(self.run_closed(*argv), (status, b''))
+                self.assertEqual(found, (status, b''))
+
+    def test_a_closed_stderr_keeps_the_status(self):
+        for argv in (['analyze', '--preset', 'unknown'], ['analyze', '--unknown'], []):
+            with self.subTest(argv=argv):
+                reader, writer = os.pipe()
+                os.close(reader)
+                try:
+                    done = subprocess.run([sys.executable, '-B', '-m', 'garage_audio.thermal_power_compression_engine',
+                                           *argv], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                          stderr=writer, timeout=60)
+                finally:
+                    os.close(writer)
+                self.assertEqual((done.returncode, done.stdout), (2, b''))
+
+    def test_without_stderr_nothing_goes_to_stdout(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(sys, 'stderr', None):
+            self.assertEqual(engine.main(['analyze', '--preset', 'unknown']), 2)
+            self.assertEqual(engine.main(['analyze', '--unknown']), 2)
+        self.assertEqual(out.getvalue(), '')
+
+    @unittest.skipUnless(os.path.exists('/dev/full'), 'needs /dev/full')
+    def test_a_full_disk_is_no_verdict(self):
+        for argv in (['presets'], ['--help'], ['analyze', '--all', '--json'],
+                     ['analyze', '--json', '--preset', 'unknown']):
+            with self.subTest(argv=argv), open('/dev/full', 'wb') as full:
+                done = subprocess.run([sys.executable, '-B', '-m', 'garage_audio.thermal_power_compression_engine',
+                                       *argv], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=full, stderr=subprocess.PIPE,
+                                      timeout=60)
+                self.assertEqual((done.returncode, done.stderr), (2, b'error: output: cannot be written\n'))
 
     def test_a_reader_that_stops_early(self):
         child = subprocess.Popen([sys.executable, '-B', '-m', 'garage_audio.thermal_power_compression_engine',
@@ -755,6 +895,80 @@ class Process(Case):
                 found.add('.' * node.level + node.module)
         self.assertEqual({name for name in found if name.startswith('.')}, {'.dsp_linter'})
         self.assertLessEqual({name for name in found if not name.startswith('.')}, sys.stdlib_module_names)
+
+
+class Documentation(Case):
+    """The guide shows the real output, so it cannot drift."""
+
+    COMMAND = 'python3 -m garage_audio.thermal_power_compression_engine '
+    PAIR = re.compile(r'^```sh\n([^\n]+)\n```\n\n```(?:text|yaml)\n(.*?)^```$', re.M | re.S)
+
+    def setUp(self):
+        self.text = DOC.read_text(encoding='utf-8')
+
+    def test_outputs_are_verbatim(self):
+        pairs = self.PAIR.findall(self.text)
+        self.assertEqual(len(pairs), len(re.findall(r'^```(?:text|yaml)$', self.text, re.M)), 'an output has no command')
+        self.assertGreaterEqual(len(pairs), 8)
+        for command, _ in pairs:
+            self.assertRegex(command, '^' + re.escape(self.COMMAND) + r'[^;|&<>$`]+(; echo "exit \$\?")?$')
+
+        def run(pair):
+            command, shows_status, _ = pair[0].partition('; echo "exit $?"')
+            done = subprocess.run([sys.executable, '-B', *shlex.split(command)[1:]], cwd=ROOT, encoding='utf-8',
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+            return done.stdout + (f'exit {done.returncode}\n' if shows_status else '')
+        for (command, expected), found in side_by_side(run, pairs):
+            with self.subTest(command=command):
+                self.assertEqual(found, expected)
+        shown = ' '.join(command for command, _ in pairs)
+        for command in engine.COMMANDS:
+            self.assertIn(self.COMMAND + command, shown)
+
+    def test_the_steps_to_lint_a_configuration(self):
+        block = next(text for text in re.findall(r'^```sh\n(.*?)^```$', self.text, re.M | re.S) if 'lint-dsp' in text)
+        create, extract, lint = block.splitlines()
+        create, _, target = create.partition(' > ')
+        with tempfile.TemporaryDirectory() as folder:
+            def run(command, **options):
+                return subprocess.run([sys.executable, '-B', *shlex.split(command)[1:]], cwd=folder, timeout=60,
+                                      env={**os.environ, 'PYTHONPATH': str(ROOT)}, stderr=subprocess.STDOUT, **options)
+            with open(Path(folder, target), 'wb') as file:
+                self.assertEqual(run(create, stdout=file).returncode, 0)
+            self.assertEqual(run(extract, stdout=subprocess.PIPE).returncode, 0)
+            done = run(lint + ' --json', stdout=subprocess.PIPE)
+            self.assertEqual(done.returncode, 0, done.stdout)
+            self.assertIn(b'"verdict": "pass"', done.stdout)
+            self.assertIn(b'"warnings": []', done.stdout)
+
+    def rows(self, heading):
+        """The cells of the first table under a heading, without its two head lines."""
+        part = self.text.split(f'\n## {heading}\n', 1)[1].split('\n## ')[0]
+        table = re.search(r'(?:^\|.*\n)+', part, re.M)[0].splitlines()[2:]
+        return [[cell.strip().strip('`') for cell in line.strip('|').split('|')] for line in table]
+
+    def test_tables(self):
+        self.assertEqual({row[0]: row[-1] for row in self.rows('Presets')}, VERDICTS)
+        self.assertEqual({row[1]: float(row[2].split()[0]) for row in self.rows('Crest factor')},
+                         engine.PROGRAM_CREST_DB)
+        for row in self.rows('Crest factor'):
+            self.assertEqual(row[3], f'{engine.rms_power(1000, float(row[2].split()[0])):.0f} W')
+        self.assertEqual({row[0]: (float(row[1].split()[0]), float(row[2].split()[0]))
+                          for row in self.rows('Former limits')}, engine.FORMER_LIMITS_C)
+        for row in self.rows('Thermal compression'):
+            coil = float(row[0].split()[0])
+            self.assertEqual(row[1:], [f'{engine.hot_resistance(1, coil):.2f}',
+                                       f'{engine.compression_loss_db(coil):.2f} dB', f'{engine.spl_loss_db(coil):.2f} dB'])
+
+    def test_links_and_safety_bounds(self):
+        for page in ('issues', 'pulls'):
+            self.assertIn(f'https://github.com/blankenshipz/garage-audio/{page}', self.text)
+        self.assertNotIn('discussions', self.text.lower())
+        for name in ('trim_db', 'limiter_dbfs', 'sweep_dbfs', 'identify_dbfs', 'session_minutes', 'shelf_gain_db',
+                     'shelf_q', 'tweeter_hpf_hz', 'sub_delay_ms'):
+            low, high, _ = {**engine.LIMITS, **engine.DSP_LIMITS}[name]
+            row = next(line for line in self.text.splitlines() if line.startswith('|') and f'`{name}`' in line)
+            self.assertIn(f'{low:g} to {high:g}', row)
 
 
 if __name__ == '__main__':

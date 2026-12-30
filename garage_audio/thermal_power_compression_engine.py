@@ -23,7 +23,9 @@ Heat, from the coil to the magnet structure to the air
     The curve is integrated with SDIRK2, an L-stable method of second order whose implicit stages are solved exactly. It
     stays stable at any step, so the steps start at a share of tau_vc and grow with time. For tau_mag of at least
     6 * tau_vc, as in every real driver, both temperatures rise monotonically. If the two are closer, the coil can pass
-    its steady state slightly; every judgement therefore uses the peak of the session and not its end.
+    its steady state slightly; every judgement therefore uses the peak of the session and not its end. A peak between
+    two steps is read from the cubic through both. The safe power aims 0.05 C below the limit, which is more than the
+    error of the integration.
 
 Losses
     ``compression_db``  10 * log10(Re(T) / Re_20): the loss of electrical power at a constant voltage.
@@ -51,6 +53,7 @@ from __future__ import annotations
 import argparse
 import copy
 import dataclasses
+import decimal
 import functools
 import json
 import math
@@ -102,8 +105,9 @@ MAX_INPUT_DEPTH = 8
 MAX_SETUPS = 32
 
 GAMMA = 1 - math.sqrt(0.5)                  # of SDIRK2
-FIRST_STEP, STEP_GROWTH, LAST_STEP = 0.05, 0.02, 0.02   # of tau_vc, of the time so far, of tau_mag
+FIRST_STEP, STEP_GROWTH, LAST_STEP = 0.01, 0.02, 0.02   # of tau_vc, of the time so far, of tau_mag
 SOLVER_TOLERANCE = 1e-6
+SOLVER_MARGIN_C = 0.05                      # more than the error of the integration near a limit
 SOLVER_MAX_W = 1e6
 
 _COMMON = {'wire': 'copper', 'program': 'rock', 'role': 'woofer'}
@@ -221,6 +225,11 @@ def _floor(value, step=0.1):
     return round(math.floor(value / step + 1e-9) * step, 6) + 0.0
 
 
+def _watts(value):
+    """A power limit as text, rounded down like the limit itself."""
+    return f'{_floor(value):.1f}'
+
+
 def _db(ratio):
     return 10 * math.log10(ratio)
 
@@ -312,6 +321,17 @@ def steady_state(path, power_w):
     return coil, path.ambient_c + power / (1 + alpha * (coil - REFERENCE_C)) * path.r_th_mag_c_per_w
 
 
+def _crest(before, after, rise, fall, step):
+    """The highest value of the cubic through two values with their slopes, where it rises first and falls then."""
+    if not rise > 0 > fall:
+        return max(before, after)
+    chord = (after - before) / step
+    # The slope at a share x of the step is rise + 2 * bend * x + 3 * twist * x^2, and it crosses zero once.
+    bend, twist = 3 * chord - 2 * rise - fall, rise + fall - 2 * chord
+    x = rise / (math.sqrt(max(0.0, bend * bend - 3 * twist * rise)) - bend)
+    return max(before, after, before + step * x * (rise + x * (bend + x * twist)))
+
+
 def _curve(path, power, times):
     """(the states at the times in s, which rise, and the highest coil and magnet temperature up to the last one)."""
     alpha, ambient = wire_alpha(path.wire), path.ambient_c
@@ -331,6 +351,15 @@ def _curve(path, power, times):
         share = (1 - GAMMA) / GAMMA
         return implicit(coil + share * (first[0] - coil), magnet + share * (first[1] - magnet), GAMMA * step)
 
+    def slopes(coil, magnet):
+        taken = power / (1 + alpha * (coil - REFERENCE_C))
+        return (magnet + taken * r_vc - coil) / tau_vc, (ambient + taken * r_mag - magnet) / tau_mag
+
+    def higher(peak, before, after, step):
+        """The peak after one more step."""
+        return tuple(max(top, _crest(*values, step)) for top, *values in
+                     zip(peak, before, after, slopes(*before), slopes(*after)))
+
     now, state, found = 0.0, (ambient, ambient), []
     peak = state
     for time in times:
@@ -338,12 +367,12 @@ def _curve(path, power, times):
             step = max(FIRST_STEP * tau_vc, min(STEP_GROWTH * now, LAST_STEP * tau_mag))
             if now + step > time:
                 break
-            state, now = advance(*state, step), now + step
-            peak = max(peak[0], state[0]), max(peak[1], state[1])
+            before, state, now = state, advance(*state, step), now + step
+            peak = higher(peak, before, state, step)
         # A side step: the asked times do not change the steps, so the same time always has the same temperature.
         found.append(advance(*state, time - now) if time > now else state)
-    if found:
-        peak = max(peak[0], found[-1][0]), max(peak[1], found[-1][1])
+    if found and times[-1] > now:
+        peak = higher(peak, state, found[-1], times[-1] - now)
     return found, peak
 
 
@@ -358,8 +387,10 @@ def simulate(path, power_w, times_s):
 
 @functools.lru_cache(maxsize=1024)
 def _solve_power(path, limit, seconds):
+    target = max(limit - SOLVER_MARGIN_C, (limit + path.ambient_c) / 2)     # the second one next to ambient
+
     def below(power):
-        return _curve(path, power, (seconds,))[1][0] < limit
+        return _curve(path, power, (seconds,))[1][0] < target
     # The power that ends there after an endless time is the first guess; a short session allows more.
     low, high = 0.0, (limit - path.ambient_c) / (path.r_th_vc_c_per_w + path.r_th_mag_c_per_w)
     while below(high):
@@ -556,19 +587,23 @@ def _findings(inputs, levels, peak, steady, compression, shift, safe):
     warn_c, max_c = FORMER_LIMITS_C[inputs.former]
     power, rated = inputs.power(), inputs.rated_power_w
     advice = (f"Set the trim to {safe['recommended_trim_db']:.1f} dB and the limiter to "
-              f"{safe['recommended_limiter_dbfs']:.1f} dBFS: at most {safe['safe_rms_power_w']:.1f} W continuous.")
+              f"{safe['recommended_limiter_dbfs']:.1f} dBFS: at most {_watts(safe['safe_rms_power_w'])} W continuous.")
     if not safe['limiter_reaches']:
         advice += ' The limiter cannot go low enough alone, so the trim has to stay.'
-    cooler = f"Below {safe['below_warn_rms_w']:.1f} W continuous the coil stays under {warn_c:g} C."
+    cooler = f"Below {_watts(safe['below_warn_rms_w'])} W continuous the coil stays under {warn_c:g} C."
+    loss = f'The hot coil costs {compression:.2f} dB of power and up to {2 * compression:.2f} dB of SPL.'
+    if compression < 0:
+        loss = (f'The coil stays below 20 C: it takes {-compression:.2f} dB more power and gives up to '
+                f'{-2 * compression:.2f} dB more SPL than at 20 C.')
     texts = {
         'coil': (f'The coil reaches {peak[0]:.1f} C in {inputs.session_minutes:g} min and {steady[0]:.1f} C in the '
                  f'steady state; the {inputs.former} former warns at {warn_c:g} C and ends at {max_c:g} C.',
                  advice if levels['coil'] == 'FAIL' else cooler),
-        'compression': (f'The hot coil costs {compression:.2f} dB of power and up to {2 * compression:.2f} dB of SPL.',
-                        'Do not turn up against the loss: that only heats the coil further.'),
+        'compression': (loss, 'Do not turn up against the loss: that only heats the coil further.'),
         'power': (f'The drive is {power:.1f} W continuous of {rated:g} W rated.', advice),
         'magnet': (f'The magnet structure reaches {peak[1]:.1f} C.', 'Take breaks or move more air past the driver.'),
-        'crossover': (f"Re rises by {shift['re_rise_pct']:.1f} %. A passive first-order high-pass moves to "
+        'crossover': (f"Re {'rises' if shift['re_rise_pct'] >= 0 else 'falls'} by {abs(shift['re_rise_pct']):.1f} %. A "
+                      f"passive first-order high-pass moves to "
                       f"{shift['highpass_factor']:.2f} and a low-pass to {shift['lowpass_factor']:.2f} of its "
                       f'frequency.', 'Lower the drive, or cross over actively before the amplifier.')}
     return [{'check': name, 'severity': levels[name], 'message': text,
@@ -623,7 +658,9 @@ def trajectory(preset=None, step_minutes=10.0, **values):
     step = _number(step_minutes, 'step_minutes', MATH_LIMITS)
     inputs = make_inputs(preset, **values)[0]
     report = _analyze(inputs, preset)
-    minutes = [index * step for index in range(math.ceil(inputs.session_minutes / step))] + [inputs.session_minutes]
+    end = inputs.session_minutes
+    # The last multiple can miss the end by a rounding error only, and then it is the same point.
+    minutes = [index * step for index in range(math.ceil(end / step)) if index * step < end - 1e-6] + [end]
     states = simulate(inputs.path(), inputs.power(), [value * 60 for value in minutes])
     points = [_point(inputs, *item) for item in zip(minutes, states)]
     return {'schema_version': SCHEMA_VERSION, 'kind': KIND + '_trajectory',
@@ -638,7 +675,7 @@ def compare_setups(setups):
         raise ThermalPowerCompressionError(f'setups: must be a list of 2 to {MAX_SETUPS} setups')
     rows = []
     for index, setup in enumerate(setups):
-        if type(setup) is not dict:
+        if type(setup) is not dict or any(type(name) is not str for name in setup):
             raise ThermalPowerCompressionError(f'setups[{index}]: must be an object')
         report = analyze_thermal(**setup)
         rows.append({'index': index, 'preset': report['preset'], 'verdict': report['verdict'],
@@ -750,6 +787,8 @@ def _scalar(value):
         return 'true' if value else 'false'
     if isinstance(value, list):
         return '[' + ', '.join(map(_scalar, value)) + ']'
+    if isinstance(value, float):
+        return format(decimal.Decimal(repr(value)), 'f')    # YAML 1.1 reads 1e-05 as a text
     return str(value)
 
 
@@ -840,7 +879,7 @@ def _analysis_text(report):
              f"  Max clean    {levels['max_clean_db']:.1f} -> {levels['derated_max_clean_db']:.1f} dB SPL peak at 1 m"]
     if drift:
         lines.append(f"  Qts          {drift['qts_cold']:.3f} -> {drift['qts_hot']:.3f}")
-    lines += [f"  Safe drive   {safe['safe_rms_power_w']:.1f} W continuous, limited by {safe['limited_by']}; trim "
+    lines += [f"  Safe drive   {_watts(safe['safe_rms_power_w'])} W continuous, limited by {safe['limited_by']}; trim "
               f"{safe['recommended_trim_db']:.1f} dB, limiter {safe['recommended_limiter_dbfs']:.1f} dBFS", 'Checks:']
     for item in report['findings']:
         lines.append(f"  [{item['severity']}] {item['check']}: {item['message']}")
@@ -862,7 +901,7 @@ def _comparison_text(report):
     return '\n'.join([
         f"Comparison: {report['verdict']}", f"  verdict  {'setup':<32}   coil C  margin C  loss dB  safe W",
         *(f"  {row['verdict']:<8} {row['preset'] or 'setup ' + str(row['index']):<32} {row['peak_coil_c']:>8.1f} "
-          f"{row['margin_c']:>9.1f} {row['compression_db']:>8.2f} {row['safe_rms_power_w']:>7.1f}"
+          f"{row['margin_c']:>9.1f} {row['compression_db']:>8.2f} {_watts(row['safe_rms_power_w']):>7}"
           for row in report['ranking'])])
 
 
@@ -886,7 +925,8 @@ def _thresholds_text(report):
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         """One line on stderr and no usage text."""
-        self.exit(2, f"error: {' '.join(message.split())}\n")
+        _write(sys.stderr, f"error: {' '.join(message.split())}\n")
+        self.exit(2)
 
 
 COMMANDS = {
@@ -900,7 +940,8 @@ def _parser():
     parser = _Parser(
         prog='python3 -m garage_audio.thermal_power_compression_engine', allow_abbrev=False,
         description='Calculate voice-coil and magnet heating and what it costs in level. Read-only.',
-        epilog='Exit status: 0 pass or warn, 1 fail (the worst of several), 2 invalid input. dsp-config ends with 0 if '
+        epilog='Exit status: 0 pass or warn, 1 fail (the worst of several), 2 invalid input or an output that '
+               'cannot be written. dsp-config ends with 0 if '
                'the configuration it prints passed the linter, whatever the verdict of the drive it corrects.')
     commands = parser.add_subparsers(dest='command', required=True, metavar='COMMAND', parser_class=_Parser)
     for name, text in COMMANDS.items():
@@ -1002,44 +1043,59 @@ def _execute(options):
     return _several(reports, command), '\n\n'.join(map(render, reports)), int(failed)
 
 
-def _silence_stdout():
-    """The reader of the output left. Keep the flush at exit from failing again."""
+def _silence(stream):
+    """The reader of the stream left. Keep the flush at exit from failing again."""
     try:
         null = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(null, sys.stdout.fileno())
+        os.dup2(null, stream.fileno())
         os.close(null)
-    except (OSError, ValueError, AttributeError):   # stdout is no file
+    except (OSError, ValueError, AttributeError):   # the stream is no file
         pass
 
 
-def _print(text):
-    """Print and flush; a reader that left early does not change the exit status."""
+def _write(stream, text):
+    """Write and flush. False if that failed, for example on a full disk; a reader that left early is no failure."""
+    if stream is None:                      # closed before the start
+        return True
     try:
-        print(text, end='', flush=True)
+        stream.write(text)
+        stream.flush()
     except BrokenPipeError:
-        _silence_stdout()
+        _silence(stream)
+    except OSError:
+        _silence(stream)
+        return False
+    return True
+
+
+def _print(text, status):
+    """Print the text and return the status, or 2 if the text could not be written."""
+    if _write(sys.stdout, text):
+        return status
+    _write(sys.stderr, 'error: output: cannot be written\n')
+    return 2
 
 
 def main(argv=None):
-    """Run the command line. 0 is pass or warn, 1 fail, 2 invalid input, also if nobody reads the output to its end."""
+    """Run the command line. 0 is pass or warn, 1 fail, 2 invalid input or an output that cannot be written.
+
+    A reader that leaves before the end does not change this.
+    """
     try:
         options = vars(_parser().parse_args(argv))
     except BrokenPipeError:                 # only --help prints here
-        _silence_stdout()
+        _silence(sys.stdout)
         return 0
     except SystemExit as leaving:
-        _print('')                          # flushes what --help printed
-        return leaving.code or 0
+        return _print('', leaving.code or 0)    # flushes what --help printed
     try:
         data, text, status = _execute(options)
     except ThermalPowerCompressionError as error:
         if options['json']:
-            _print(json.dumps({'error': {'code': error.code, 'message': error.message}}, indent=2) + '\n')
-        else:
-            print(f'error: {error.message}', file=sys.stderr)
+            return _print(json.dumps({'error': {'code': error.code, 'message': error.message}}, indent=2) + '\n', 2)
+        _write(sys.stderr, f'error: {error.message}\n')
         return 2
-    _print((json.dumps(data, indent=2, allow_nan=False) if options['json'] else text) + '\n')
-    return status
+    return _print((json.dumps(data, indent=2, allow_nan=False) if options['json'] else text) + '\n', status)
 
 
 if __name__ == '__main__':
