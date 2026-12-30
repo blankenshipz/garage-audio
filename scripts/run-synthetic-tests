@@ -88,6 +88,7 @@ TESTS = (
     'loudness_contour_advisor.py',
     'group_delay_advisor.py',
     'thermal_compression_advisor.py',
+    'multiroom_clock_sync_engine.py',
     'room_diagnostics.py',
     'audio_device_identity.py',
     'audio_device_policy.py',
