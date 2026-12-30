@@ -793,6 +793,26 @@ class CutOnlyTests(Case):
         config['pipeline'][2]['names'].pop()
         self.boosted(config, 'UNSAFE_LIMITER_CEILING')
 
+    def test_delay(self):
+        for delay, code in ((-0.001, 'NEGATIVE_DELAY_FORBIDDEN'), (20.001, 'DELAY_CAP_EXCEEDED'),
+                            *((value, 'invalid_argument') for value in NOT_NUMBERS.values())):
+            config = self.config()
+            config['filters']['main_delay']['parameters']['delay'] = delay
+            self.boosted(config, code)
+        for unit in ('samples', 'mm', None):
+            config = self.config()
+            config['filters']['main_delay']['parameters']['unit'] = unit
+            self.boosted(config, 'invalid_argument')
+        for delay in (0, 20):
+            config = self.config()
+            config['filters']['main_delay']['parameters']['delay'] = delay
+            self.assertTrue(pa.assert_cut_only(config=config))
+
+    def test_unknown_pipeline_steps(self):
+        config = self.config()
+        config['pipeline'].append({'type': 'Processor', 'name': 'compressor'})
+        self.boosted(config, 'invalid_argument')
+
     def test_unknown_filters(self):
         for item in ({'type': 'Volume', 'parameters': {}}, {'type': 'Conv', 'parameters': {}},
                      {'type': 'Biquad', 'parameters': {'type': 'Highshelf', 'gain': -1}}):
@@ -856,6 +876,18 @@ class SafetyTests(Case):
     def test_arrivals_over_20_ms(self):
         for delay, wanted in ((20, False), (20.01, True), (-20.01, True), (60, True), (-20, False)):
             self.assertEqual('PHYSICAL_DELAY_EXCEEDS_20MS_WARN' in shifted(delay).codes, wanted, delay)
+
+    def test_exactly_20_ms_of_distance_is_not_more(self):
+        """6.86 m are 20 ms, but 7.86 m less 1 m are 20.000000000000004 ms in floating point."""
+        for main in (0, 1, 2, 3):
+            report = evaluate(main_distance_m=main, sub_distance_m=main + 6.86)
+            self.assertEqual((report.arrival_delta_ms, report.codes), (20, ()), main)
+
+    def test_arrivals_that_differ_by_rounding_are_equal(self):
+        """Otherwise only one leg could be delayed, and here that would be the wrong one."""
+        report = evaluate(main_distance_m=1, sub_distance_m=0.657, sub_dsp_latency_ms=1, sub_filter_type='BW2')
+        self.assertNotEqual(report.sub_arrival_ms, report.main_arrival_ms)
+        self.assertEqual((report.arrival_delta_ms, report.solution.delay_target), (0, 'sub'))
 
     def test_the_cancellation_limit(self):
         for requested in (0, 1, 2, 3, 4, 5, 6):

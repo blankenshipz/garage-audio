@@ -271,6 +271,11 @@ def arrival_ms(distance_m, dsp_latency_ms=0.0, speed_of_sound_mps=343.0):
             + _number(dsp_latency_ms, 'dsp_latency_ms', LIMITS['main_dsp_latency_ms']))
 
 
+def _arrival_delta(main_ms, sub_ms):
+    """Subwoofer minus mains, without the last digits, in which 20 ms would be above 20 ms."""
+    return _tidy(sub_ms - main_ms, 9)
+
+
 def propagation_response(freq_hz, distance_m, dsp_latency_ms=0.0, speed_of_sound_mps=343.0):
     """exp(-j 2 pi f (distance / c + latency)): the pure delay of the way to the seat."""
     return cmath.exp(-2j * math.pi * _number(freq_hz, 'freq_hz', POINT_LIMITS['freqs_hz'])
@@ -548,6 +553,15 @@ def _checked_gain(value, label):
                                   'POSITIVE_BOOST_FORBIDDEN')
 
 
+def _checked_delay(parameters, label):
+    delay = parameters['delay']
+    if not _is_finite(delay) or parameters['unit'] != 'ms':
+        raise PhaseAlignmentError(f'{label}: the delay must be a finite number of ms')
+    if not 0 <= delay <= MAX_DELAY_MS:
+        raise PhaseAlignmentError(f'{label}: the delay must be from 0 to {MAX_DELAY_MS:g} ms',
+                                  'NEGATIVE_DELAY_FORBIDDEN' if delay < 0 else 'DELAY_CAP_EXCEEDED')
+
+
 def _checked_scale(parameters, label):
     if parameters.get('scale', 'dB') != 'dB':
         raise PhaseAlignmentError(f'{label}: the scale must be dB', 'POSITIVE_BOOST_FORBIDDEN')
@@ -565,6 +579,8 @@ def _assert_config(config):
             _choice(parameters['type'], f'{label}: type', ('Peaking',))
         if kind == 'Gain' or kind == 'Biquad' or 'gain' in parameters:
             _checked_gain(parameters['gain'], label)
+        if kind == 'Delay':
+            _checked_delay(parameters, label)
         if kind == 'Limiter':
             limiters.add(name)
             ceiling = parameters['clip_limit']
@@ -581,6 +597,8 @@ def _assert_config(config):
             if total > 1 + 1e-9:
                 raise PhaseAlignmentError(f"mixer {name}: the inputs of output {row['dest']} add up to a boost",
                                           'POSITIVE_BOOST_FORBIDDEN')
+    for step in config['pipeline']:
+        _choice(step['type'], 'pipeline: type', ('Filter', 'Mixer'))
     steps = [step['names'] for step in config['pipeline'] if step['type'] == 'Filter']
     if not steps or any(not names or names[-1] not in limiters for names in steps):
         raise PhaseAlignmentError('pipeline: every filter step must end with a limiter', 'UNSAFE_LIMITER_CEILING')
@@ -590,7 +608,8 @@ def assert_cut_only(gains_db=(), config=None):
     """True if no gain is above 0 dB; raises PhaseAlignmentError with the code POSITIVE_BOOST_FORBIDDEN otherwise.
 
     ``gains_db`` is one gain or a list of them. ``config`` is a dict as ``build_camilladsp_config`` makes it, whose
-    gains, mixers and limiters are checked as well. This is a strict check of that shape and refuses everything else.
+    gains, mixers, limiters and delays are checked as well. This is a strict check of that shape and refuses everything
+    else.
     """
     for value in gains_db if type(gains_db) in (list, tuple) else (gains_db,):
         _checked_gain(value, 'gains_db')
@@ -852,7 +871,7 @@ class PhaseAlignmentReport:
     @property
     def arrival_delta_ms(self):
         """Subwoofer minus mains, or None if the distances are not known."""
-        return None if self.main_arrival_ms is None else self.sub_arrival_ms - self.main_arrival_ms
+        return None if self.main_arrival_ms is None else _arrival_delta(self.main_arrival_ms, self.sub_arrival_ms)
 
     @property
     def dip_improvement_db(self):
@@ -1021,7 +1040,7 @@ def evaluate_phase_alignment(preset=None, *, filter_type=None, slope_order=None,
     if setup.main_distance_m is not None:
         arrivals = tuple(arrival_ms(getattr(setup, f'{leg}_distance_m'), getattr(setup, f'{leg}_dsp_latency_ms'),
                                     setup.speed_of_sound_mps) for leg in ('main', 'sub'))
-        delta = arrivals[1] - arrivals[0]
+        delta = _arrival_delta(*arrivals)
     targets = TARGETS if not delta else ('mains',) if delta > 0 else ('sub',)
     responses, step = _setup_responses(setup)
     unsafe = _safety_findings(setup)
