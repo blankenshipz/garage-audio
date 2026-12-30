@@ -290,7 +290,8 @@ def _from_rows(name, rows):
 
 
 def _content_lines(text):
-    for number, line in enumerate(text.splitlines(), 1):
+    # Not splitlines, which also splits at the byte 0x85: an ellipsis in a comment of an older REW export.
+    for number, line in enumerate(re.split(r'\r\n|\r|\n', text), 1):
         if line.strip() and line.lstrip()[0] not in '*#':
             yield number, line
 
@@ -390,7 +391,7 @@ def load_files(paths):
     for path in map(Path, paths):
         kind = FORMATS.get(path.suffix.lower())
         if kind is None:
-            raise SpatialSweepError(f"{path.name}: must be a file of type {', '.join(FORMATS)}")
+            raise SpatialSweepError(f"{path.name or path}: must be a file of type {', '.join(FORMATS)}")
         try:
             if not path.is_file():
                 raise SpatialSweepError(f'{path.name}: is not a file', 'file_unreadable')
@@ -413,12 +414,13 @@ def load_files(paths):
 def load_directory(path):
     """The sweeps of all .json, .csv and .txt files directly in a directory, ordered by file name."""
     path = Path(path)
+    name = path.name or path                # '.' has no name
     try:
         files = sorted(item for item in path.iterdir() if item.suffix.lower() in FORMATS and item.is_file())
     except (OSError, ValueError) as error:
-        raise SpatialSweepError(f'{path.name}: is not a readable directory', 'file_unreadable') from error
+        raise SpatialSweepError(f'{name}: is not a readable directory', 'file_unreadable') from error
     if not files:
-        raise SpatialSweepError(f"{path.name}: has no files of type {', '.join(FORMATS)}")
+        raise SpatialSweepError(f"{name}: has no files of type {', '.join(FORMATS)}")
     return load_files(files)
 
 
@@ -612,6 +614,8 @@ class CutFilter:
 
 def assert_cut_only(filters):
     """Return the CutFilter objects, or raise SpatialSweepSafetyError if one could boost or is out of bounds."""
+    if type(filters) not in (list, tuple):  # an iterator would be used up here and then look like no filters
+        raise SpatialSweepSafetyError('filters: must be a list of CutFilter')
     for index, item in enumerate(filters):
         name = f'filters[{index}]'
         if not isinstance(item, CutFilter) or type(item.kind) is not str or item.kind not in KINDS:
@@ -701,7 +705,8 @@ def _clamp(value, low, high):
 def _candidate(kind, freq, q, gain, max_cut):
     """A filter within the bounds, already rounded: what is judged is what is written out."""
     q = SHELF_Q if kind != 'Peaking' else round(_clamp(q, *FILTER_Q), 2)
-    return CutFilter(kind, round(_clamp(freq, *FILTER_FREQ_HZ), 1), q, round(_clamp(gain, max_cut, -MIN_GAIN_DB), 1))
+    deepest = math.ceil(max_cut * 10 - 1e-9) / 10                   # -3.16 allows -3.1, and not the rounded -3.2
+    return CutFilter(kind, round(_clamp(freq, *FILTER_FREQ_HZ), 1), q, round(_clamp(gain, deepest, -MIN_GAIN_DB), 1))
 
 
 def _first_guesses(freqs, errors, weights, max_cut, used):

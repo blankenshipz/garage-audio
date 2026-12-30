@@ -404,6 +404,17 @@ class FileTests(Case):
         path.write_bytes(b'* Phase (\xb0)\n20 71 0\n21 72 0\n')
         self.assertEqual(so.load_files([path])[0].spl_db, (71.0, 72.0))
 
+    def test_an_ellipsis_in_windows_1252_ends_no_line(self):
+        path = self.folder() / 'a.txt'
+        path.write_bytes(b'* Note: bench\x85 door\r\n20 71\r\n21 72\r\n')
+        self.assertEqual(so.load_files([path])[0].spl_db, (71.0, 72.0))
+
+    def test_a_path_without_a_name_is_still_named(self):
+        self.refused('.: must be a file', so.load_files, ['.'])
+        with contextlib.chdir(self.folder()):
+            error = self.refused('has no files of type', so.load_directory, '.')
+        self.assertTrue(error.message.startswith('.: '), error.message)
+
     def test_missing(self):
         error = self.refused('none.csv: is not a file', so.load_files, [self.folder() / 'none.csv'])
         self.assertEqual(error.code, 'file_unreadable')
@@ -776,6 +787,11 @@ class CutOnlyTests(Case):
         for function in (so.camilladsp_yaml, lambda items: so.filter_response_db(items, [100])):
             self.refused('gain_db', function, [cut(gain_db=0.1)], error=so.SpatialSweepSafetyError)
 
+    def test_an_iterator_is_refused(self):
+        """The check would use it up, and what comes after would see no filters."""
+        for function in (so.assert_cut_only, so.camilladsp_yaml, lambda items: so.filter_response_db(items, [100])):
+            self.refused('filters: must be a list', function, iter([cut()]), error=so.SpatialSweepSafetyError)
+
     @cases([-12.0, -6, -0.1])
     def test_limiter(self, value):
         self.assertEqual(so.assert_limiter_ceiling(value), value)
@@ -845,7 +861,7 @@ class OptimizerTests(Case):
         self.assertGreaterEqual(len(filters), min(count, 8))
         self.assertLess(self.rms(after), self.rms(errors))
 
-    @cases([-0.5, -3.0, -6.0, -18.0])
+    @cases([-0.5, -0.55, -3.0, -3.16, -6.0, -17.96, -18.0])
     def test_max_cut(self, limit):
         filters = self.cuts(lambda f: bell(f, 52, 5, 17), max_cut_db=limit)[0]
         self.assertTrue(filters)
