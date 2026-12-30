@@ -188,7 +188,8 @@ HOST_FIELDS = {
     'macAddress': 'river', 'IPAddress': 'river', 'HOST_IPV4': 'river', 'auth_token': 'river', 'ssh_key': 'river',
     'private_key': 'river', 'passphrase': 'river', 'credentials': {'user': 'river'}, 'user_name': 'river',
     'home_dir': 'river', 'ip': 'river', 'serial_number': 'river', 'token2': 'river', 'email': 'river',
-    'alsa_device': 'river', 'psk': 'river', 'cookie': 'river', 'tailscale': 'river'}
+    'alsa_device': 'river', 'psk': 'river', 'cookie': 'river', 'tailscale': 'river', 'machine_id': 'river', 'machineId': 'river',
+    'disk_uuid': 'river'}
 HOST_TEXTS = {
     'ipv4': ('192.0.2.10', 'ipv4'), 'ipv4_port': ('198.51.100.42:8080', 'ipv4'), 'ipv4_net': ('192.168.1.50/24', 'ipv4'),
     'ipv4_url': ('http://192.0.2.10/x', 'ipv4'), 'ipv6': ('2001:db8::10', 'ipv6'), 'ipv6_local': ('fe80::1%eth0', 'ipv6'),
@@ -212,9 +213,15 @@ HOST_TEXTS = {
     'url_login': ('rtsp://demo:quietriver@example.org/x', 'secret'), 'mail': ('demo@example.org', 'username'),
     'user_assign': ('user=quietriver', 'username'), 'serial': ('SN-DEMO-4821', 'serial'),
     'serial_assign': ('serial: DEMO4821', 'serial'), 'serial_words': ('serial number 48213377', 'serial'),
+    'uuid': ('123e4567-e89b-12d3-a456-426614174000', 'serial'), 'ssh_login': ('demo@shopbox', 'username'),
+    'scp_target': ('demo@shopbox:/srv/x', 'username'), 'media': ('/media/shopper/usb', 'home_path'),
+    'media_run': ('/run/media/shopper/usb', 'home_path'), 'gitlab': ('glpat-' + 'Ab3dEf6h' * 2, 'token'),
+    'hugging_face': ('hf_' + 'AbCdEfGh' * 4, 'token'), 'npm': ('npm_' + 'Ab3dEf6h' * 4, 'token'),
+    'google_key': ('AIza' + 'Ab3dEf6' * 5, 'token'),
     'device_path': ('/dev/snd/pcmC1D0p', 'device'), 'alsa_name': ('hw:CARD=Demo,DEV=0', 'device')}
 CLEAN_TEXTS = ('Cut 3 dB at 142 Hz, Q 3.2.', 'Measured at 12:30:45 on 2026-12-30', 'version 1.2.3', '2.1 system',
                'USB DAC with 8 channels', 'Left / right swapped', 'and/or', 'at 1.5 m: ok', 'https://example.org/guide',
+               '-3dB@142Hz', 'https://example.org/media/guide', 'npm_install', '123e4567-e89b',
                'ratio 4:1', 'home cinema', 'Speaker: 8 ohm, 90 dB', 'garage-audio.service', '[redacted-ipv4]',
                'token=[redacted-token]', 'Töne für die Werkstatt', '')
 
@@ -581,6 +588,16 @@ class RemapTests(Case):
             self.fails(load(changed(('channels', 'left_main', 'index'), index)), 'SOURCE_CHANNEL_INVALID')
         self.fails(load(changed(('channels', 'left_main', 'index'), 4)), 'SOURCE_CHANNEL_COLLISION')
 
+    def test_source_channels_without_a_stated_dac(self):
+        for index, code in ((63, None), (64, 'SOURCE_CHANNEL_INVALID'), (10 ** 5000, 'SOURCE_CHANNEL_INVALID')):
+            bundle = changed(('metadata', 'source_dac'), del_)
+            bundle['channels']['left_main']['index'] = index
+            if code is None:
+                self.passes(load(sealed(bundle)))
+            else:
+                bundle['channels']['right_main']['index'] = index
+                self.fails(load(bundle), code)
+
     def test_two_zones(self):
         source = source_21()
         source.update(layout='two-zone', filters={}, scenes=[], channels={
@@ -735,6 +752,15 @@ class SafetyTests(Case):
             self.passes(self.subsonic(enclosure=name))
         for name in ('horn', '', 3, [], True):
             self.fails(self.subsonic(enclosure=name), 'ENCLOSURE_INVALID')
+
+    def test_a_sealed_enclosure_with_a_port_tuning_counts_as_ported(self):
+        self.fails(self.subsonic(enclosure='sealed', port_tune_hz=32), 'SUBSONIC_HPF_MISSING')
+        self.fails(self.subsonic(enclosure='closed', port_tune_hz=32, subsonic_hpf_hz=20), 'SUBSONIC_HPF_LOW')
+        self.passes(self.subsonic(enclosure='sealed', port_tune_hz=32, subsonic_hpf_hz=24))
+
+    def test_a_subsonic_corner_above_half_the_rate(self):
+        for enclosure in ('ported', 'sealed'):
+            self.fails(self.subsonic(enclosure=enclosure, port_tune_hz=32, subsonic_hpf_hz=24000), 'FREQUENCY_INVALID')
 
     def test_unknown_enclosure(self):
         for bundle in (changed(('protection',), del_), changed(('protection', 'subwoofer'), del_),
@@ -948,6 +974,7 @@ class CommandLineTests(Case):
         code, out, err = self.run_main(*argv)
         self.assertEqual((code, out, err.count('\n')), (2, '', 1), err)
         self.assertTrue(err.startswith('error: '), err)
+        self.assertNotIn('\x1b', err)
         return err
 
     def module(self, *argv, **options):
@@ -991,7 +1018,7 @@ class CommandLineTests(Case):
             self.assertIn(part, out)
 
     def test_wrong_arguments(self):
-        for argv in ((), ('--unknown',), ('--preset',), ('--preset', 'unknown'), ('--preset', 'a\nb'),
+        for argv in ((), ('--unknown',), ('--preset',), ('--preset', 'unknown'), ('--preset', 'a\nb'), ('--\x1b[31m',),
                      ('--all', '--list-presets'), ('--all', '--json', '--emit-markdown'), ('--all', '--target-rate', '96000'),
                      ('--list-presets', '--channel-map', 'left_main=0'), ('--pres', 'channel_collision'),
                      ('--export', 'a', '--import', 'b')):
@@ -1131,6 +1158,36 @@ class CommandLineTests(Case):
         done = self.closed_pipe('--preset', 'unknown', '--json')
         self.assertEqual((done.returncode, done.stderr.count('\n')), (2, 1))
         self.assertTrue(done.stderr.startswith('error: preset:'))
+
+    def test_a_reader_of_stderr_that_left_keeps_the_status(self):
+        for argv in (('--preset', 'unknown'), ('--preset', 'unknown', '--json'), ('--unknown',),
+                     ('--import', str(self.folder / 'missing.json')), ('--all', '--target-rate', '96000')):
+            read, write = os.pipe()
+            os.close(read)
+            try:
+                with self.subTest(argv=argv):
+                    self.assertEqual(self.module(*argv, capture_output=False, stdout=write, stderr=write).returncode, 2)
+            finally:
+                os.close(write)
+
+    @unittest.skipUnless(os.path.exists('/dev/full'), 'needs /dev/full')
+    def test_an_output_that_cannot_be_written(self):
+        for argv in (('--help',), ('--list-presets',), ('--preset', 'remap_21_8ch_to_4ch', '--json'),
+                     ('--preset', 'channel_collision'), ('--preset', 'unknown', '--json')):
+            with self.subTest(argv=argv), open('/dev/full', 'w') as full:
+                done = self.module(*argv, capture_output=False, stdout=full, stderr=subprocess.PIPE)
+                self.assertEqual((done.returncode, done.stderr.count('\n')), (2, 1), done.stderr)
+                self.assertTrue(done.stderr.startswith('error: '))
+
+    def test_a_closed_stderr_does_not_send_errors_to_stdout(self):
+        for argv in (('--preset', 'unknown'), ('--unknown',)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(None):
+                try:
+                    code = pp.main(list(argv))
+                except SystemExit as stop:
+                    code = stop.code
+            self.assertEqual((code, out.getvalue()), (2, ''))
 
     def test_a_closed_stdout(self):
         for name, code in (('remap_21_8ch_to_4ch', 0), ('channel_collision', 1)):

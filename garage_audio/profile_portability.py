@@ -35,6 +35,7 @@ itself gives in host fields. A name that stands only in free text cannot be reco
 Nothing here plays sound, applies a configuration or contacts anything.
 """
 import argparse
+import contextlib
 import copy
 import hashlib
 import itertools
@@ -166,7 +167,7 @@ _SECRET_WORDS = {'secret', 'secrets', 'password', 'passwords', 'passwd', 'pwd', 
 _KEY_KINDS = {'private', 'access', 'encryption', 'signing', 'shared', 'client', 'secret'}
 _KEY_WORDS = (
     ('ipv4', {'ipv4'}), ('ipv6', {'ipv6'}), ('mac_address', {'mac', 'macs', 'macaddr', 'macaddress'}),
-    ('serial', {'serial', 'serials', 'serialnumber', 'serialno', 'sn'}),
+    ('serial', {'serial', 'serials', 'serialnumber', 'serialno', 'sn', 'uuid', 'uuids'}),
     ('tailnet_host', {'tailnet', 'tailscale', 'tailnethost'}),
     ('ip_address', {'ip', 'ips', 'ipaddr', 'ipaddress', 'hostip', 'lan', 'subnet', 'gateway'}),
     ('username', {'username', 'usernames', 'login', 'email', 'author', 'owner', 'operator'}),
@@ -192,6 +193,8 @@ def _key_category(key):
     for category, names in _KEY_WORDS:
         if words & names:
             return category
+    if {'machine', 'id'} <= words:
+        return 'host_name'
     if words & {'user', 'users'} and (words <= {'user', 'users'} or words & {'name', 'names', 'id', 'account'}):
         return 'username'
     if 'home' in words and (words == {'home'} or words & {'path', 'paths', 'dir', 'dirs', 'directory', 'folder'}):
@@ -210,20 +213,23 @@ _PATTERNS = tuple((category, re.compile(pattern, re.IGNORECASE)) for category, p
     ('token', rf'(?:token|cookie|api[ _-]?key|authorization)s?{_ASSIGN}{_VALUE}'),
     ('token', r'\bbearer[\s:=]+(?P<v>[a-z0-9._~+/=-]+)'),
     ('token', r'(?<![a-z0-9])(?:eyJ[\w-]{8,}(?:\.[\w-]*)*|A[KS]IA[A-Z0-9]{12,}|github_pat_\w{8,}|gh[a-z]_\w{8,}'
-              r'|tskey-[\w-]{4,}|xox[a-z]-[\w-]{8,}|sk-[\w-]{8,})'),
+              r'|tskey-[\w-]{4,}|xox[a-z]-[\w-]{8,}|sk-[\w-]{8,}|glpat-[\w-]{8,}|(?:hf|npm)_[a-z0-9]{20,}|AIza[\w-]{20,})'),
     ('token', r'(?<![a-z0-9])(?:tok|token|key|secret|pat|sk|pk|api|bearer)[_-](?=[\w-]*\d)[\w-]{6,}'),
     ('token', r'(?<![a-z0-9])[0-9a-f]{32,}(?![a-z0-9])'),
     ('token', r'(?<![\w+/-])(?=[\w+/-]*\d)(?=[\w+/-]*[a-z])[\w+-][\w+/-]{39,}={0,2}'),
     ('home_path', rf'''(?:[a-z]:)?{_SLASH}(?:home|Users){_SLASH}[^\s/\\'",;]+(?:(?: [^\s/\\]+){{1,3}}(?=[/\\]))?'''
                   r'''[^\s'",;]*'''),
     ('home_path', r'''(?<![\w./-])/root(?![\w-])[^\s'",;]*'''),
+    ('home_path', r'''(?<![\w./-])(?:/run)?/media/[^\s'",;]+'''),      # desktops mount in /media/<user>
     ('device', r'''/dev/[^\s'",;]+|\b(?:plug)?hw:[^\s'",;]+'''),
     ('username', r'[\w.%+-]{1,64}@(?:[\w-]{1,63}\.){1,8}[a-z]{2,}'),
+    ('username', r'(?<![\w.%+-])[a-z_][\w.-]{0,63}@[a-z][\w-]{1,62}(?![\w-])'),       # ssh login; not 3dB@142Hz
     ('username', rf'(?<![a-z0-9])(?:user(?:[ _-]?name)?|login){_ASSIGN}{_VALUE}'),
     ('tailnet_host', r'(?:[\w-]{1,63}\.){1,8}(?:ts|beta\.tailscale)\.net(?![\w-])'),
     ('host_name', r'(?<![\w.-])(?:[\w-]{1,63}\.){1,8}(?:local|localdomain|lan|internal|home\.arpa)(?![\w-])'),
     ('mac_address', r'(?<![0-9a-f])[0-9a-f]{2}(?:[:-][0-9a-f]{2}){5}(?![0-9a-f])'
                     r'|(?<![0-9a-z.])[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}(?![0-9a-z.])'),
+    ('serial', r'(?<![0-9a-z])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-z])'),
     ('serial', rf'serial(?:[ _-]?(?:number|num|no))?s?{_ASSIGN}{_VALUE}'),
     ('serial', r'serial(?:[ _-]?(?:number|num|no))?\.?[ #]+(?=[\w-]*\d)(?P<v>[\w-]{4,})'),
     ('serial', r'(?<![a-z0-9])s/?n[-_:# ]+(?=[\w-]*\d)[\w-]{4,}')))
@@ -497,7 +503,7 @@ def _check_channels(bundle, nyquist, out):
         if not _known_fields(channel, _CHANNEL_FIELDS, path, out):
             continue
         index = channel.get('index')
-        if type(index) is not int or index < 0 or (type(size) is int and index >= size):
+        if type(index) is not int or not 0 <= index < MAX_CHANNELS or (type(size) is int and index >= size):
             out.fail('SOURCE_CHANNEL_INVALID', path, f'{path}.index must be a channel of the source DAC, counted from '
                                                      f'0; is {_show(index)}.')
         elif index in used:
@@ -602,7 +608,7 @@ def _check_gains(bundle, out):
     out.passed(since, 'CUT_ONLY_OK', 'bundle', 'No EQ gain or trim is above 0.0 dB.')
 
 
-def _check_subwoofer(protection, out):
+def _check_subwoofer(protection, nyquist, out):
     sub = protection.get('subwoofer')
     if sub is None:
         out.warn('SUBSONIC_UNVERIFIED', 'protection.subwoofer',
@@ -623,7 +629,9 @@ def _check_subwoofer(protection, out):
     if corner is not None and not (_is_finite(corner) and corner > 0):
         out.fail('SUBSONIC_HPF_LOW', path, f'{path} must be a finite number above 0 Hz; is {_show(corner)}.')
         return
-    if enclosure in SEALED:
+    if corner is not None:
+        _check_frequency(corner, nyquist, path, out)
+    if enclosure in SEALED and tune is None:        # with a port tuning it is no sealed one, whatever it is called
         out.add('PASS', 'SUBSONIC_OK', path, 'A sealed subwoofer needs no subsonic high-pass.')
         return
     if enclosure is None and tune is None:
@@ -643,7 +651,7 @@ def _check_subwoofer(protection, out):
         out.add('PASS', 'SUBSONIC_OK', path, f'The subsonic high-pass is at or above {floor:g} Hz.')
 
 
-def _check_protection(bundle, out):
+def _check_protection(bundle, nyquist, out):
     protection, channels = bundle.get('protection'), bundle.get('channels')
     if protection is None:
         protection = {}
@@ -654,7 +662,7 @@ def _check_protection(bundle, out):
     if type(protection.get('soft_clip', False)) is not bool:
         out.fail('INVALID_STRUCTURE', 'protection.soft_clip', 'protection.soft_clip must be true or false.')
     if (isinstance(channels, dict) and 'subwoofer' in channels) or protection.get('subwoofer') is not None:
-        _check_subwoofer(protection, out)
+        _check_subwoofer(protection, nyquist, out)
 
 
 def _check_scenes(bundle, out):
@@ -712,7 +720,7 @@ def _check_safety(bundle, target_rate, out):
     _check_gains(bundle, out)
     _check_tweeters(bundle, out)
     _check_filters(bundle, nyquist, out)
-    _check_protection(bundle, out)
+    _check_protection(bundle, nyquist, out)
     _check_scenes(bundle, out)
     _check_runtime(bundle, out)
 
@@ -1074,14 +1082,19 @@ def render_markdown(report):
     return '\n'.join([*lines, '', f"> {report['safety_note']}"])
 
 
-def _emit(text):
-    """Print a text. If the reader, like head, has stopped, that is no error, and the verdict still counts."""
+def _emit(text, error=False):
+    """Print a text, to stderr if it is an error. If the reader, like head, has stopped, the verdict still counts."""
+    stream = sys.stderr if error else sys.stdout
+    if stream is None:                              # closed before the start
+        return
     try:
-        print(text, flush=True)                     # does nothing if sys.stdout is None, as with a closed stdout
-    except BrokenPipeError:
+        print(text, file=stream, flush=True)
+    except OSError as failure:
         sink = os.open(os.devnull, os.O_WRONLY)     # for the flush of the interpreter at its end
-        os.dup2(sink, sys.stdout.fileno())
+        os.dup2(sink, stream.fileno())
         os.close(sink)
+        if not error and not isinstance(failure, BrokenPipeError):      # a full disk: the report is not complete
+            raise ProfilePortabilityError(f'output: cannot be written ({failure.strerror})', 'unwritable') from None
 
 
 # ---- command line --------------------------------------------------------------------------------
@@ -1160,7 +1173,8 @@ def _import_file(path, options):
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         """One line on stderr and no usage text."""
-        self.exit(2, f"error: {' '.join(message.split())}\n")
+        _emit(f"error: {_clean(' '.join(message.split()))}", error=True)
+        self.exit(2)
 
     def print_help(self, file=None):
         if file is None:
@@ -1224,31 +1238,36 @@ def _render(reports, options):
         ['Summary:', *(f"  {item['status']}  {item['preset']}" for item in reports)])])
 
 
+def _run(options):
+    """The report, or the reports of all presets."""
+    if options.all:
+        return [audit_preset(name) for name in PRESETS]
+    if options.preset is not None:
+        return audit_preset(options.preset)
+    if options.export is not None:
+        return audit_export(_load(options.export, 'export'))
+    return _import_file(options.import_file, options)
+
+
 def main(argv=None):
-    """Run the command line. 0 is pass or warn, 1 fail, 2 invalid input."""
-    parser = _parser()
-    options = parser.parse_args(argv)
-    if options.import_file is None and any(value is not None for value in (
-            options.target_channels, options.target_rate, options.channel_map)):
-        parser.error('--target-channels, --target-rate and --channel-map need --import')
-    if options.list_presets:
-        _emit(_presets(options))
-        return 0
+    """Run the command line. 0 is pass or warn, 1 fail, 2 invalid input or an output that cannot be written."""
+    parser, options = _parser(), None
     try:
-        if options.all:
-            reports = [audit_preset(name) for name in PRESETS]
-        elif options.preset is not None:
-            reports = audit_preset(options.preset)
-        elif options.export is not None:
-            reports = audit_export(_load(options.export, 'export'))
-        else:
-            reports = _import_file(options.import_file, options)
+        options = parser.parse_args(argv)
+        if options.import_file is None and any(value is not None for value in (
+                options.target_channels, options.target_rate, options.channel_map)):
+            parser.error('--target-channels, --target-rate and --channel-map need --import')
+        if options.list_presets:
+            _emit(_presets(options))
+            return 0
+        reports = _run(options)
+        _emit(_render(reports, options))
     except ProfilePortabilityError as error:
-        if options.json:
-            _emit(json.dumps(error_payload(error), indent=2, allow_nan=False))
-        print(f'error: {_clean(error.message)}', file=sys.stderr)
+        if options is not None and options.json:
+            with contextlib.suppress(ProfilePortabilityError):
+                _emit(json.dumps(error_payload(error), indent=2, allow_nan=False))
+        _emit(f'error: {_clean(error.message)}', error=True)
         return 2
-    _emit(_render(reports, options))
     return 0 if all(item['ok'] for item in (reports if isinstance(reports, list) else [reports])) else 1
 
 
