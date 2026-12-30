@@ -625,7 +625,7 @@ class DesignTests(Case):
         for tuning, wanted in ((32, 25.6), (40, 32), (22.5, 18), (20, 18), (60, 48)):
             found = pl.recommend_highpass(setup(PORTED, fb_hz=tuning))
             self.assertEqual((found.freq_hz, found.order, found.kind), (wanted, 4, 'butterworth'))
-        for stated, wanted in ((None, 2000), (500, 800), (800, 800), (3000, 3000)):
+        for stated, wanted in ((None, 2000), (500, 2000), (799.9, 2000), (800, 800), (3000, 3000)):
             found = pl.recommend_highpass(setup(TWEETER, hpf_hz=stated))
             self.assertEqual((found.freq_hz, found.order, found.kind), (wanted, 4, 'linkwitz_riley'))
         self.assertTrue(design(PORTED).recommended_subsonic_hpf_required)
@@ -690,7 +690,7 @@ class SafetyTests(Case):
                          {'UNPROTECTED_PORTED_SUB', 'UNPROTECTED_TWEETER_HPF'})
 
     def test_the_corrected_chain_replaces_an_unsafe_highpass(self):
-        for base, stated, wanted in ((PORTED, None, 25.6), (PORTED, 12, 25.6), (TWEETER, 500, 800),
+        for base, stated, wanted in ((PORTED, None, 25.6), (PORTED, 12, 25.6), (TWEETER, 500, 2000),
                                      (TWEETER, None, 2000)):
             filters = design(base, hpf_hz=stated).camilladsp_config['filters']
             self.assertEqual(filters['protection_highpass']['parameters']['freq'], wanted)
@@ -1153,7 +1153,7 @@ class CommandLineTests(Case):
 
     def test_broken_pipe_while_printing(self):
         def broken(*_, file=None, **__):
-            if file is None:                        # and not for the error on stderr
+            if file is not sys.stderr:              # and not for the error on stderr
                 raise BrokenPipeError
 
         for argv, code in ((('--preset', 'ported-12in-garage-sub'), 0), (('--preset', 'unprotected-ported-sub'), 1),
@@ -1161,6 +1161,36 @@ class CommandLineTests(Case):
             with open(os.devnull, 'w') as target, mock.patch.object(pl.sys, 'stdout', target), \
                     mock.patch.object(pl, 'print', broken, create=True):
                 self.assertEqual(pl.main(list(argv)), code)
+
+    def test_an_error_without_a_reader(self):
+        """As with 2>&1 | head: a refusal stays a 2, wherever stderr goes."""
+        for argv in (('--preset', 'unknown'), ('--preset', 'unknown', '--json'), ('--boost',)):
+            for stdout in ('pipe', 'null'):
+                read, write = os.pipe()
+                os.close(read)
+                try:
+                    done = self.module(*argv, capture_output=False, stderr=write,
+                                       stdout=write if stdout == 'pipe' else subprocess.DEVNULL)
+                finally:
+                    os.close(write)
+                self.assertEqual(done.returncode, 2, (argv, stdout))
+
+    def test_a_closed_stderr(self):
+        with mock.patch.object(pl.sys, 'stderr', None), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(pl.main(['--preset', 'unknown']), 2)
+        self.assertEqual(out.getvalue(), '')
+
+    def test_a_name_that_the_terminal_cannot_show(self):
+        """It is escaped, and does not turn a pass into a traceback."""
+        for name, shown in (('K\u00e4lte 12\u2033', 'K\\xe4lte 12\\u2033'), ('plain', 'plain')):
+            raw = io.BytesIO()
+            with tempfile.TemporaryDirectory() as folder, io.TextIOWrapper(raw, 'ascii') as target:
+                path = Path(folder, 'setup.json')
+                path.write_text(json.dumps({**SEALED, 'name': name}))
+                with mock.patch.object(pl.sys, 'stdout', target):
+                    self.assertEqual(pl.main(['--input', str(path)]), 0)
+                self.assertIn(shown, raw.getvalue().decode('ascii'))
+                self.assertIn('Read-only:', raw.getvalue().decode('ascii'))
 
     def test_a_closed_stdout(self):
         with mock.patch.object(pl.sys, 'stdout', None):

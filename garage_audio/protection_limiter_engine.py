@@ -561,7 +561,9 @@ def recommend_highpass(setup):
     """The recommended protective HighPass. It is required for a ported box and a tweeter, and optional for others."""
     setup = _as_setup(setup)
     if setup.role == 'tweeter':
-        return HighPass(max(TWEETER_HPF_HZ, setup.hpf_hz or TWEETER_HPF_ADVISED_HZ), 4, 'linkwitz_riley')
+        # The floor is only the least that is accepted, and below the resonance of many domes: no advice.
+        safe = setup.hpf_hz is not None and setup.hpf_hz >= TWEETER_HPF_HZ
+        return HighPass(setup.hpf_hz if safe else TWEETER_HPF_ADVISED_HZ, 4, 'linkwitz_riley')
     if setup.enclosure_type == 'ported':
         return HighPass(max(SUBSONIC_FLOOR_HZ, round(PORT_HPF_ADVISED_SHARE * setup.fb_hz, 1)))
     share = 0.8 if setup.enclosure_type == 'open_baffle' else 0.5
@@ -940,20 +942,33 @@ def _yaml_text(report):
     return f"{head}\n{report['camilladsp_yaml'].rstrip()}"
 
 
-def _emit(text):
-    """Print a text. If the reader, like head, has stopped, that is no error, and the verdict still counts."""
+def _emit(text, stream=None):
+    """Print a text to stdout or ``stream``. If the reader, like head, has stopped, that is no error, and the exit status
+    still counts. What the encoding of the stream does not have, as in the name of a driver, is escaped."""
+    stream = stream or sys.stdout
+    if stream is None:                              # a closed stdout
+        return
     try:
-        print(text, flush=True)                     # does nothing if sys.stdout is None, as with a closed stdout
+        try:
+            print(text, file=stream, flush=True)
+        except UnicodeEncodeError:
+            print(text.encode(stream.encoding, 'backslashreplace').decode(stream.encoding), file=stream, flush=True)
     except BrokenPipeError:
         sink = os.open(os.devnull, os.O_WRONLY)     # for the flush of the interpreter at its end
-        os.dup2(sink, sys.stdout.fileno())
+        os.dup2(sink, stream.fileno())
         os.close(sink)
+
+
+def _emit_error(message):
+    if sys.stderr is not None:
+        _emit(f'error: {message}', sys.stderr)
 
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         """One line on stderr and no usage text."""
-        self.exit(2, f"error: {' '.join(message.split())}\n")
+        _emit_error(' '.join(message.split()))
+        self.exit(2)
 
     def print_help(self, file=None):
         if file is None:
@@ -1010,7 +1025,7 @@ def main(argv=None):
     except ProtectionLimiterError as error:
         if options.json:
             _emit(json.dumps(error_payload(error), indent=2, allow_nan=False))
-        print(f'error: {error.message}', file=sys.stderr)
+        _emit_error(error.message)
         return 2
     _emit(_output([item.to_dict() for item in reports], options))
     return 0 if all(item.ok for item in reports) else 1
