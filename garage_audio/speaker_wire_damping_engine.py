@@ -26,15 +26,18 @@ Speaker and amplifier:
 * Ripple = 20 log10((Z_max / (Z_max + R_s)) / (Z_min / (Z_min + R_s))) dB: how much louder the speaker gets where its
   impedance is highest than where it is lowest. It equals the loss at Z_min less the loss at Z_max.
 * Impedances are taken as resistive, which a speaker nearly is at the peak and at the dips of its impedance.
-* Without a Z_min, 0.8 * Z_nominal is assumed, the least that IEC 60268 allows, and without a Z_max 5 * Z_nominal.
+* Z_min must not be above Z_nominal or Z_max. Without a Z_min, 0.8 * Z_nominal is assumed, the least that IEC 60268
+  allows, and without a Z_max 5 * Z_nominal.
 
 Current:
 
 * I = sqrt(P_rms / Z_min), only judged if the power is given.
-* COPPER_AMPACITY_A is a conservative limit for a jacketed cable, far below the usual chassis wiring ratings (55 A for
-  10 AWG and 16 A for 18 AWG). 10 to 18 AWG are the overcurrent limits for small conductors of NEC 240.4(D); 20 and
-  22 AWG continue them. CCA_AMPACITY_A is at most sqrt(0.63) of copper, for the same heat. Above 30 C both are
-  multiplied with sqrt((75 - T) / 45), for insulation rated for 75 C. Below 30 C nothing is added.
+* COPPER_AMPACITY_A holds conservative limits chosen for this engine, far below the usual chassis wiring ratings (55 A
+  for 10 AWG and 16 A for 18 AWG). For 14, 12 and 10 AWG copper they are the 15, 20 and 30 A to which NEC 240.4(D)
+  limits the overcurrent protection. All others, which are 16 to 22 AWG copper and every CCA value, are chosen here and
+  are not a code rating. CCA_AMPACITY_A is at most sqrt(0.63) of copper, for the same heat. Above 30 C both are
+  multiplied with sqrt((75 - T) / 45), for insulation rated for 75 C. Below 30 C nothing is added. Neither table
+  replaces the rating of the cable or the local code.
 
 Verdicts, from values that are not rounded; meeting a limit exactly is within it:
 
@@ -55,6 +58,7 @@ Safety: EQ only cuts, the limiter is from -12.0 to -0.1 dBFS, sweeps are at most
 
 Read-only: nothing here opens a device or a network connection, plays or applies a setting. Only ``--input`` reads a
 file. Exit status of the command: 0 pass or warn, 1 fail, 2 invalid input, also if the reader of the output leaves early.
+It is 2 as well if the output cannot be written, for example to a full disk.
 """
 from __future__ import annotations
 
@@ -79,6 +83,8 @@ ALPHAS = {'copper': 0.00393, 'cca': 0.00403}
 COPPER_AMPACITY_A = {10: 30.0, 12: 20.0, 14: 15.0, 16: 10.0, 18: 7.0, 20: 5.0, 22: 3.0}
 CCA_AMPACITY_A = {10: 23.0, 12: 15.0, 14: 10.0, 16: 7.5, 18: 5.5, 20: 3.9, 22: 2.3}
 AMPACITY_BASE_C, INSULATION_C = 30.0, 75.0
+AMPACITY_BASIS = ('Conservative values chosen for this engine. Copper 14, 12 and 10 AWG equal the overcurrent limits of NEC '
+                  '240.4(D); all others are not a code rating.')
 
 VERDICTS = ('PASS', 'WARN', 'FAIL')
 TARGETS = {'standard': 0.5, 'reference': 0.25}      # the loss in dB above which there is a warning
@@ -192,6 +198,13 @@ def _number(value, name):
     return float(value) + 0.0                       # no -0.0
 
 
+def _finite(value, name):
+    """A value to judge. A NaN is neither above nor below a limit and would pass."""
+    if not _is_finite(value):
+        raise SpeakerWireDampingError(f'{name}: must be a finite number')
+    return value
+
+
 def _awg(value):
     if type(value) is not int or value not in AWGS:
         raise SpeakerWireDampingError(f"awg: must be one of {', '.join(map(str, AWGS))}")
@@ -251,9 +264,10 @@ def _setup(values, wire):
         del defaults['material']
     assumed = [name for name in defaults if name not in setup]
     setup = {**defaults, **setup}
-    if setup['z_min_ohm'] > setup['z_max_ohm']:
-        raise SpeakerWireDampingError('z_min_ohm: must not be above z_max_ohm '
-                                      f"({setup['z_min_ohm']:g} and {setup['z_max_ohm']:g} ohm)")
+    for name in ('nominal_ohm', 'z_max_ohm'):
+        if setup['z_min_ohm'] > setup[name]:
+            raise SpeakerWireDampingError(f"z_min_ohm: must not be above {name} ({setup['z_min_ohm']:g} and "
+                                          f'{setup[name]:g} ohm)')
     return {name: setup[name] for name in FIELDS if name in setup}, assumed
 
 
@@ -347,22 +361,25 @@ def _above(value, warn, fail):
 
 def loss_verdict(loss_db, target='standard'):
     """Above 0.5 dB (reference: 0.25 dB) WARN, above 1.0 dB FAIL."""
-    return _above(loss_db, TARGETS[_choice(target, 'target', TARGETS)], FAIL_LOSS_DB)
+    return _above(_finite(loss_db, 'loss_db'), TARGETS[_choice(target, 'target', TARGETS)], FAIL_LOSS_DB)
 
 
 def damping_verdict(damping_factor):
     """Below 20 WARN, below 10 FAIL. None is a source without any resistance."""
-    return 'PASS' if damping_factor is None else _above(-damping_factor, -WARN_DF, -FAIL_DF)
+    if damping_factor is None:
+        return 'PASS'
+    return _above(-_finite(damping_factor, 'damping_factor'), -WARN_DF, -FAIL_DF)
 
 
 def ripple_verdict(value_db):
     """Above 0.25 dB WARN, above 0.5 dB FAIL."""
-    return _above(value_db, WARN_RIPPLE_DB, FAIL_RIPPLE_DB)
+    return _above(_finite(value_db, 'ripple_db'), WARN_RIPPLE_DB, FAIL_RIPPLE_DB)
 
 
 def current_verdict(current_a, ampacity_a):
     """Above the ampacity FAIL."""
-    return _above(current_a, ampacity_a, ampacity_a)
+    limit = _finite(ampacity_a, 'ampacity_a')
+    return _above(_finite(current_a, 'current_a'), limit, limit)
 
 
 def thresholds():
@@ -372,7 +389,8 @@ def thresholds():
         'loss_db': {'judged_at': 'z_min_ohm', 'warn_above': dict(TARGETS), 'fail_above': FAIL_LOSS_DB},
         'effective_damping_factor': {'warn_below': WARN_DF, 'fail_below': FAIL_DF},
         'ripple_db': {'warn_above': WARN_RIPPLE_DB, 'fail_above': FAIL_RIPPLE_DB},
-        'current_a': {'fail_above': 'ampacity_a', 'derated_above_c': AMPACITY_BASE_C, 'insulation_c': INSULATION_C},
+        'current_a': {'fail_above': 'ampacity_a', 'derated_above_c': AMPACITY_BASE_C, 'insulation_c': INSULATION_C,
+                      'basis': AMPACITY_BASIS},
         'wires': [{'awg': awg, 'diameter_mm': _tidy(awg_diameter_mm(awg)), 'area_mm2': _tidy(awg_area_mm2(awg)),
                    **{f'{name}_ohm_per_1000ft': _tidy(resistance_per_1000ft(awg, name)) for name in ALPHAS},
                    **{f'{name}_ohm_per_m': _tidy(resistance_per_m(awg, name), 9) for name in ALPHAS},
@@ -458,10 +476,15 @@ def _advice(setup):
     if copper is not None:
         text = f'Use {copper} AWG copper or thicker'
         return [text + (f', or {cca} AWG CCA or thicker.' if cca is not None else '. No CCA gauge is thick enough.')]
-    blocked = _wire_free_limits(setup)
+    texts, blocked = [], _wire_free_limits(setup)
+    if _evaluate(setup, AWGS[0], 'copper')[1].get('current') == 'FAIL':     # which no shorter run would change
+        texts.append(f'The current is too much even for {AWGS[0]} AWG copper. Use less power, a speaker of higher '
+                     'impedance, or a cooler place for the wire.')
     if blocked:
-        return [f"No wire can meet the limit for {', '.join(blocked)}: the output resistance of the amplifier and the "
-                'connectors are already too much. Improve those first.']
+        texts.append(f"No wire can meet the limit for {', '.join(blocked)}: the output resistance of the amplifier and "
+                     'the connectors are already too much. Improve those first.')
+    if texts:
+        return texts
     return ['No gauge from 10 to 22 AWG is good enough. Shorten the run, for example with the amplifier next to the '
             'speaker, or use a speaker of higher impedance.']
 
@@ -676,10 +699,13 @@ def _write(text, stream):
     """Print a text. If the reader, like head, has stopped, that is no error, and the verdict still counts."""
     try:
         print(text, file=stream, flush=True)        # to sys.stdout if the stream is None, which does nothing if closed
-    except BrokenPipeError:
+    except OSError as error:
         sink = os.open(os.devnull, os.O_WRONLY)     # for the flush of the interpreter at its end
         os.dup2(sink, stream.fileno())
         os.close(sink)
+        if not isinstance(error, BrokenPipeError) and stream is not sys.stderr:     # such as a full disk
+            _complain(f"output: cannot be written ({error.strerror or 'output error'})")
+            sys.exit(2)
 
 
 def _emit(text):
@@ -688,8 +714,9 @@ def _emit(text):
 
 
 def _complain(message):
-    if sys.stderr is not None:
-        _write(f"error: {' '.join(message.split())}", sys.stderr)
+    if sys.stderr is not None:                      # an argument can have escape sequences for the terminal
+        text = ' '.join(message.split())
+        _write('error: ' + ''.join(char if char.isprintable() else '?' for char in text), sys.stderr)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -858,6 +885,7 @@ def _thresholds_text(limits):
     lines += [f"  {row['awg']:>3}  {row['diameter_mm']:>6.3f}  {row['area_mm2']:>6.3f}  "
               f"{row['copper_ohm_per_1000ft']:>18.4f}  {row['cca_ohm_per_1000ft']:>15.4f}  "
               f"{row['copper_ampacity_a']:>8g}  {row['cca_ampacity_a']:>5g}" for row in limits['wires']]
+    lines.append(f'Ampacity: {AMPACITY_BASIS}')
     lines.append('Accepted values (outside is an error):')
     for name, item in {**limits['input_limits'], **limits['safety_limits']}.items():
         lines.append(f"  {name:<19}{'' if item['min_allowed'] else 'above '}{item['min']:g} to {item['max']:g} "

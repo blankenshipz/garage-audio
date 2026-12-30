@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 from garage_audio import speaker_wire_damping_engine as sw
 
 MODULE = ROOT / 'garage_audio/speaker_wire_damping_engine.py'
+PAGE = ROOT / 'docs/speaker-wire-damping-engine.md'
 NAN, INF = math.nan, math.inf
 NOT_NUMBERS = {'nan': NAN, 'inf': INF, 'minus_inf': -INF, 'true': True, 'false': False, 'text': '8', 'empty': '',
                'list': [8], 'dict': {}, 'complex': 1j, 'bytes': b'8', 'huge': 10 ** 400}
@@ -217,6 +219,47 @@ class VerdictTests(Case):
                     self.assertEqual(report['verdict'], wanted)
 
 
+    def test_float_noise_on_the_limits(self):
+        for noise in (-1e-12, 0, 1e-12):
+            with self.subTest(noise=noise):
+                self.assertEqual([sw.loss_verdict(0.5 + noise), sw.loss_verdict(0.25 + noise, 'reference'),
+                                  sw.damping_verdict(20 + noise), sw.ripple_verdict(0.25 + noise),
+                                  sw.current_verdict(15 + noise, 15)], ['PASS'] * 5)
+                self.assertEqual([sw.loss_verdict(1 + noise), sw.damping_verdict(10 + noise),
+                                  sw.ripple_verdict(0.5 + noise)], ['WARN'] * 3)
+
+    def test_every_check_exactly_on_its_limit(self):
+        def ratio(limit):
+            return 10 ** (limit / 20)
+        for limit, target, wanted in ((0.5, 'standard', 'PASS'), (0.25, 'reference', 'PASS'), (1.0, 'standard', 'WARN')):
+            for load in (2, 3.2, 6.2, 8):
+                with self.subTest(check='loss', limit=limit, load=load):
+                    self.assertEqual(self.check('loss', load * (ratio(limit) - 1), target, load, load), wanted)
+        for limit, wanted in ((20, 'PASS'), (10, 'WARN')):
+            for nominal in (3, 4, 6, 8, 16):
+                with self.subTest(check='damping', limit=limit, nominal=nominal):
+                    self.assertEqual(self.check('damping', nominal / limit, 'standard', 2, nominal, nominal), wanted)
+        for limit, wanted in ((0.25, 'PASS'), (0.5, 'WARN')):
+            for low, high in ((3.2, 24), (6, 30), (7, 14)):
+                with self.subTest(check='ripple', limit=limit, low=low):
+                    gain = ratio(limit)             # solved for the source: (1 + s / low) / (1 + s / high) = gain
+                    source = (gain - 1) / (1 / low - gain / high)
+                    self.assertEqual(self.check('ripple', source, 'standard', low, high), wanted)
+
+    @staticmethod
+    def check(name, source, target, low, high, nominal=100):
+        report = sw.analyze(length_ft=1e-12, awg=10, nominal_ohm=nominal, z_min_ohm=low, z_max_ohm=high,
+                            amp_output_ohm=source, connector_ohm=0, target=target)
+        return next(item['verdict'] for item in report['findings'] if item['check'] == name)
+
+    def test_what_is_no_number_never_passes(self):
+        calls = {'loss_db': sw.loss_verdict, 'damping_factor': sw.damping_verdict, 'ripple_db': sw.ripple_verdict,
+                 'current_a': lambda bad: sw.current_verdict(bad, 5), 'ampacity_a': lambda bad: sw.current_verdict(5, bad)}
+        for (name, call), (label, bad) in itertools.product(calls.items(), NOT_NUMBERS.items()):
+            with self.subTest(name=name, bad=label):
+                self.refuses(name, call, bad)
+
+
 class AnalyzeTests(Case):
     def test_grid(self):
         for length, awg, material, ambient, (nominal, low, high) in itertools.product(
@@ -362,6 +405,14 @@ class ValidationTests(Case):
         self.assertEqual(self.refuses("'gauge'", sw.analyze, **BASE, gauge=12).code, 'unknown_field')
         self.refuses("'gauge'", sw.analyze, runs=[{**BASE, 'gauge': 12}])
 
+    def test_minimum_impedance_is_the_lowest(self):
+        for function in (sw.analyze, sw.recommend, sw.compare):
+            with self.subTest(function=function.__name__):
+                error = self.refuses('z_min_ohm', function, **{**BASE, 'z_min_ohm': 8.01})
+                self.assertIn('nominal_ohm', error.message)
+                self.assertIn('z_max_ohm', self.refuses('z_min_ohm', function, **{**BASE, 'z_max_ohm': 5.9}).message)
+                function(**{**BASE, 'z_min_ohm': 8})
+
     def test_bad_runs(self):
         for bad in ([], {}, 'x', 1, [1], [None], [BASE] * 65):
             with self.subTest(bad=str(bad)[:20]):
@@ -441,6 +492,16 @@ class RecommendTests(Case):
         report = sw.recommend(**{**RUN, 'amp_damping_factor': 10})
         self.assertEqual(report['verdict'], 'FAIL')
         self.assertIn('No wire can meet', report['recommendations'][0])
+
+    def test_no_gauge_because_of_the_current(self):
+        values = {'length_ft': 1, 'nominal_ohm': 4, 'amp_damping_factor': 500, 'power_w': 20000}
+        for report in (sw.recommend(**values), sw.compare(**values), sw.analyze(**values, awg=10)):
+            with self.subTest(kind=report['kind']):
+                text = ' '.join(report['recommendations'])
+                self.assertIn('Use less power', text)
+                self.assertNotIn('Shorten', text)   # which would not change the current
+        both = sw.recommend(**{**values, 'amp_damping_factor': 10})['recommendations']
+        self.assertEqual(len(both), 2)
 
     def test_only_copper_is_enough(self):
         report = sw.recommend('passive-subwoofer-40ft-10awg')
@@ -639,6 +700,17 @@ class CommandLineTests(Case):
                 with self.subTest(name=name, value=value):
                     self.assertIn(name, self.bad('analyze', *ARGS, f'{option}={value}'))
 
+    def test_no_escape_sequences_on_the_terminal(self):
+        for text in ('\x1b[31mx', '\x07', '\udcff'):
+            with self.subTest(text=ascii(text)):
+                self.assertTrue(self.bad('analyze', *ARGS, text).rstrip('\n').isprintable())
+
+    def test_ampacity_is_described_honestly(self):
+        text = self.run_main('thresholds')[1]
+        self.assertIn('Copper 14, 12 and 10 AWG equal the overcurrent limits of NEC 240.4(D); all others are not a code '
+                      'rating.', text)
+        self.assertIn(sw.thresholds()['current_a']['basis'], text)
+
     def test_help(self):
         for args in (('--help',), ('analyze', '--help'), ('thresholds', '--help')):
             status, out, err = self.run_main(*args)
@@ -697,11 +769,97 @@ class ProcessTests(Case):
                     os.close(writer)
                 self.assertEqual(done.returncode, wanted)
 
+    @unittest.skipUnless(os.path.exists('/dev/full'), 'needs /dev/full')
+    def test_full_disk(self):
+        for name in ('pass', 'fail', 'invalid', 'help'):
+            with self.subTest(name=name), open('/dev/full', 'wb') as full:
+                done = subprocess.run([*self.COMMAND, *self.CASES[name][0]], cwd=ROOT, stdin=subprocess.DEVNULL,
+                                      stdout=full, stderr=subprocess.PIPE, timeout=60)
+                self.assertEqual(done.returncode, 2)
+                self.assertRegex(done.stderr, rb'\Aerror: output: [^\n]+\n\Z')
+
+    def test_same_bytes_with_any_hash_seed(self):
+        for args in (('compare', '--all', '--json'), ('thresholds',)):
+            with self.subTest(args=args):
+                outputs = {subprocess.run([sys.executable, '-B', '-c', 'import sys; from garage_audio import '
+                                           'speaker_wire_damping_engine as sw; sys.exit(sw.main(sys.argv[1:]))', *args],
+                                          cwd=ROOT, env={'PYTHONHASHSEED': seed}, capture_output=True,
+                                          timeout=60).stdout for seed in ('0', '1', '2')}
+                self.assertEqual(len(outputs), 1)
+                self.assertTrue(outputs.pop())
+
     def test_deep_input_has_no_traceback(self):
         done = subprocess.run([*self.COMMAND, 'analyze', '--input', '-'], cwd=ROOT, input=b'[' * 60000,
                               capture_output=True, timeout=60)
         self.assertEqual((done.returncode, done.stdout), (2, b''))
         self.assertRegex(done.stderr, rb'\Aerror: input: [^\n]+\n\Z')
+
+
+class GuideTests(Case):
+    """The guide says what the engine does. Every ``console`` block is a command and all that it prints."""
+
+    TEXT = PAGE.read_text(encoding='utf-8') if PAGE.exists() else ''
+    PREFIX = 'python3 -m garage_audio.speaker_wire_damping_engine '
+    EXAMPLE = re.compile(r'^```console\n\$ ([^\n]+)\n(.*?)^```\n\nExit status: `(\d)`$', re.M | re.S)
+
+    def rows(self, header):
+        """The cells of the table that starts with this header."""
+        lines = self.TEXT.split(header + '\n', 1)[1].split('\n')[1:]
+        return [[cell.strip() for cell in line.strip('|').split('|')]
+                for line in itertools.takewhile(lambda line: line.startswith('|'), lines)]
+
+    def test_outputs_are_verbatim(self):
+        examples = self.EXAMPLE.findall(self.TEXT)
+        self.assertGreaterEqual(len(examples), 12)
+        self.assertEqual(len(examples), self.TEXT.count('```console'))
+        self.assertEqual({status for _, _, status in examples}, {'0', '1', '2'})
+        for command, output, status in examples:
+            with self.subTest(command=command):
+                self.assertTrue(command.startswith(self.PREFIX))
+                done = subprocess.run([sys.executable, '-B', *shlex.split(command)[1:]], cwd=ROOT, timeout=60,
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                self.assertEqual(done.stdout.decode(), output)
+                self.assertEqual(done.returncode, int(status))
+
+    def test_other_commands_work(self):
+        commands = [line for block in re.findall(r'^```sh\n(.*?)^```$', self.TEXT, re.M | re.S)
+                    for line in block.splitlines()]
+        self.assertGreaterEqual(len(commands), 6)
+        for command in commands:
+            with self.subTest(command=command):
+                if command.startswith(self.PREFIX):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(sw.main(shlex.split(command)[3:]), 0)
+                else:
+                    self.assertEqual(command, 'python3 scripts/run-synthetic-tests speaker_wire_damping_engine.py')
+
+    def test_json_example(self):
+        block, = re.findall(r'^```json\n(.*?)^```$', self.TEXT, re.M | re.S)
+        self.assertEqual(sw.analyze(**sw.parse_request(block.encode()))['verdict'], 'PASS')
+
+    def test_tables(self):
+        self.assertEqual({row[0].strip('`'): row[2] for row in self.rows('| Preset | Scenario | Verdict |')}, VERDICTS)
+        header = '| AWG | Copper ohm/1000 ft | Copper ohm/m | CCA ohm/1000 ft | CCA ohm/m | Copper A | CCA A |'
+        self.assertEqual(self.rows(header), [
+            [str(awg), f'{COPPER[awg]:.4f}', f'{COPPER[awg] / 304.8:.6f}', f'{COPPER[awg] / 0.63:.4f}',
+             f'{COPPER[awg] / 0.63 / 304.8:.6f}', f'{sw.ampacity(awg):g}', f"{sw.ampacity(awg, 'cca'):g}"]
+            for awg in COPPER])
+        bounds = {row[1].strip('`'): row[2] for row in self.rows('| Setting | Field | Allowed |')}
+        self.assertEqual(set(bounds), set(sw.SAFETY_LIMITS))
+        for name, (low, high, _) in sw.SAFETY_LIMITS.items():
+            stated = [float(number) for number in re.findall(r'-?\d+(?:\.\d+)?', bounds[name])]
+            with self.subTest(name=name):
+                self.assertLessEqual(set(stated), {low, high})
+                self.assertTrue(stated)
+
+    def test_links(self):
+        web = set(re.findall(r'https?://[^\s)]+', self.TEXT))
+        self.assertEqual(web, {'https://github.com/blankenshipz/garage-audio/issues',
+                               'https://github.com/blankenshipz/garage-audio/pulls'})
+
+    def test_name_is_unique_in_any_case(self):
+        names = [path.name.casefold() for path in PAGE.parent.iterdir()]
+        self.assertEqual(names.count(PAGE.name.casefold()), 1)
 
 
 class ModuleTests(Case):
