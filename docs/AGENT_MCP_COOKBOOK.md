@@ -28,7 +28,7 @@ agent you already use:
 
 **No audio hardware yet?** The planners of the Ops MCP server run on any computer with the project installed. Start with its
 [read-only entry](guides/agent-integration.md#ops-server-over-stdio-read-only), and check your parts list against the
-[hardware compatibility guide](HARDWARE_COMPATIBILITY.md).
+[hardware compatibility guide](HARDWARE_BUYERS_GUIDE.md).
 
 ### Which server
 
@@ -195,7 +195,7 @@ To change the corner later, use `audio_biamp_crossover_set`. It reports `floor_h
 **Real-World Outcome:** a crossover from the data sheet, read back from the accepted configuration, before the tweeters see an amplifier.
 
 **Stays with you:** 800 Hz is the lowest corner the code accepts, not a recommendation. [Raise the floor](hardware-profiles.md#set-the-tweeter-floor)
-to what your tweeter needs, and fit a [series capacitor](HARDWARE_COMPATIBILITY.md#bare-tweeters-a-capacitor-and-a-high-pass). The DSP cannot
+to what your tweeter needs, and fit a [series capacitor](HARDWARE_BUYERS_GUIDE.md#bare-tweeters-a-capacitor-and-a-high-pass). The DSP cannot
 protect a tweeter that is wired to the wrong output. Read the [crossover commissioning guide](guides/active-biamp-crossover-guide.md) first.
 
 ### 4. Derate for summer heat
@@ -522,7 +522,7 @@ band room or a cold barn has other problems, and the prompt you find for them ca
 
 | Page | For |
 |---|---|
-| [Hardware compatibility and buyer's guide](HARDWARE_COMPATIBILITY.md) | What to buy, and what has been verified |
+| [Hardware compatibility and buyer's guide](HARDWARE_BUYERS_GUIDE.md) | What to buy, and what has been verified |
 | [Set up your MCP client](guides/mcp-client-setup.md) | The Ops server, step by step for each client |
 | [Connecting MCP clients](guides/mcp.md) | Every tool of every server, tokens and transports |
 | [Connect an AI agent](guides/agent-integration.md) | How tools and limits fit together, with full walkthroughs |
