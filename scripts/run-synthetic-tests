@@ -58,6 +58,7 @@ TESTS = (
     'listening_test_advisor.py',
     'measurement_qa.py',
     'limiter_advisor.py',
+    'dynamic_range_compressor_engine.py',
     'placement_advisor.py',
     'imaging_advisor.py',
     'noise_floor_advisor.py',
