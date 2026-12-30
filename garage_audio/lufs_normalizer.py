@@ -187,6 +187,11 @@ def _plain(value):
     return _tidy(value) if type(value) is float else value
 
 
+def _fixed(value, width):
+    """A table cell with two decimals. A cut that rounds to nothing is 0.00 and not -0.00."""
+    return f'{_tidy(value, 2):>{width}.2f}'
+
+
 def _text(value):
     """A number as stated, without needless zeros."""
     return f'{value:.10g}'
@@ -244,9 +249,10 @@ def _sources(values):
     found, names = [], set()
     for index, value in enumerate(values):
         source = _source(value, f'sources[{index}]')
-        if source.name.casefold() in names:
+        key = unicodedata.normalize('NFC', source.name.casefold())      # one accented letter has two spellings
+        if key in names:
             raise LufsNormalizerError(f'sources[{index}].name: is a duplicate; upper and lower case do not count')
-        names.add(source.name.casefold())
+        names.add(key)
         found.append(source)
     return tuple(found)
 
@@ -601,8 +607,10 @@ def _judge_play_cap(minutes):
                    _NOTHING)
 
 
-def _judge_source(trim, ceiling, limiter):
+def _judge_source(trim, ceiling, limiter, offset):
     """The findings for one source, of which there can be none."""
+    reach = _tidy(trim.integrated_lufs - offset)        # the target_lufs that leads to the loudness of this source
+    lower = f' or lower the target to {_text(reach)} LUFS' if reach >= LIMITS['target_lufs'][0] else ''
     if trim.plr_db < MIN_PLR_DB:
         yield Finding('BRICKWALL_THERMAL_WARN', 'thermal', 'WARN', f'{trim.name}: the peak-to-loudness ratio of '
                       f'{_text(trim.plr_db)} dB is below {MIN_PLR_DB:g} dB. Such a brickwalled stream heats the voice '
@@ -613,8 +621,8 @@ def _judge_source(trim, ceiling, limiter):
                       f'{_text(trim.integrated_lufs)} LUFS it is {_text(trim.under_target_db)} dB below the target of '
                       f'{_text(trim.effective_target_lufs)} LUFS. It gets no digital boost, so it does not reach '
                       'the target.', f'Raise the gain of the analog preamplifier by {_text(trim.under_target_db)} dB '
-                      'if its peaks allow it, or cut the other sources: use the anchor mode quietest or lower the '
-                      f'target to {_text(trim.integrated_lufs)} LUFS.', trim.name)
+                      'if its peaks allow it, or cut the other sources: use the anchor mode quietest'
+                      f'{lower}.', trim.name)
     if trim.true_peak_guard_db < 0:
         yield Finding('TRUE_PEAK_GUARD_APPLIED', 'true_peak', 'PASS', f'{trim.name}: cut by a further '
                       f'{_text(-trim.true_peak_guard_db)} dB, so that its true peaks stay at or below {_text(ceiling)} '
@@ -676,7 +684,7 @@ def audit_lufs_normalizer(sources=None, *, preset=None, target_lufs=None, max_tr
     else:
         findings.append(_judge_play_cap(setup.session_minutes))
     for trim in trims:
-        findings += _judge_source(trim, setup.max_true_peak_dbtp, limiter)
+        findings += _judge_source(trim, setup.max_true_peak_dbtp, limiter, offset)
     findings.append(_judge_spread(raw, normalized))
     return LufsNormalizerReport(preset, setup, trims, trims[0].effective_target_lufs, offset, limiter, raw, normalized,
                                 tuple(findings), tuple(not_judged))
@@ -774,9 +782,9 @@ def _report_text(report):
              f"  Play cap           {'no session given' if session is None else f'{_text(session)} min'}, cap "
              f'{PLAY_CAP_MIN:g} min',
              f"  {'Source':<{width}}    LUFS   dBTP    PLR  loudness   guard  manual  trim dB  after LUFS"]
-    lines += [f"  {item['name']:<{width}} {item['integrated_lufs']:>7.2f} {item['true_peak_dbtp']:>6.2f} "
-              f"{item['plr_db']:>6.2f} {item['loudness_trim_db']:>9.2f} {item['true_peak_guard_db']:>7.2f} "
-              f"{item['manual_trim_db']:>7.2f} {item['final_trim_db']:>8.2f} {item['post_trim_lufs']:>11.2f}"
+    columns = (('integrated_lufs', 7), ('true_peak_dbtp', 6), ('plr_db', 6), ('loudness_trim_db', 9),
+               ('true_peak_guard_db', 7), ('manual_trim_db', 7), ('final_trim_db', 8), ('post_trim_lufs', 11))
+    lines += [' '.join([f"  {item['name']:<{width}}", *(_fixed(item[key], size) for key, size in columns)])
               for item in report['sources']]
     lines += ['Checks:', *(f"  [{item['severity']}] {item['code']}: {item['message']}" for item in report['findings'])]
     for title, texts in (('Not judged:', report['not_judged']), ('Recommendations:', report['recommendations']),

@@ -195,6 +195,18 @@ class TargetAnchorTests(Case):
         for part in ('analog preamplifier by 4 dB', 'quietest', '-20 LUFS'):
             self.assertIn(part, text)
 
+    def test_under_target_advice_counts_the_quiet_offset(self):
+        values = [source(lufs=-24, peak=-9)]
+        report = audit(*values, quiet_offset_db=-6)
+        self.assertIn('lower the target to -18 LUFS', report.recommendations()[0])
+        self.assertEqual(audit(*values, quiet_offset_db=-6, target_lufs=-18).status, 'PASS')
+
+    def test_under_target_advice_names_only_a_target_that_is_accepted(self):
+        for lufs, named in ((-40, True), (-40.01, False), (-70, False)):
+            text = audit(source(lufs=lufs, peak=lufs + 10)).recommendations()[0]
+            self.assertEqual('lower the target' in text, named, lufs)
+            self.assertIn('quietest', text)
+
     def test_under_target_by_a_hair(self):
         self.assertIn('UNDER_TARGET_ANALOG_TRIM_NOTE', self.codes(audit(source(lufs=-16.01, peak=-4))))
         self.assertNotIn('UNDER_TARGET_ANALOG_TRIM_NOTE', self.codes(audit(source(lufs=-16, peak=-4))))
@@ -637,7 +649,7 @@ class ValidationTests(Case):
             audit(boost=3)
 
     def test_duplicate_names(self):
-        for names in (('a', 'a'), ('Pop', 'POP'), ('Straße', 'STRASSE')):
+        for names in (('a', 'a'), ('Pop', 'POP'), ('Straße', 'STRASSE'), ('Caf\u00e9', 'CAFE\u0301')):
             self.refused('sources[1].name:', audit, *map(source, names))
 
     def test_bad_names(self):
@@ -931,6 +943,15 @@ class CommandLineTests(CommandCase):
         for part in ('Target', 'True-peak ceiling', 'Limiter', 'Spread', 'Play cap', 'Quiet Phono Aux', 'Checks:',
                      'Recommendations:', 'Assumptions:', 'CamillaDSP:', 'Read-only'):
             self.assertIn(part, out)
+
+    def test_text_has_no_negative_zero(self):
+        values = [source(lufs=-15.998, peak=-1.5), source('b', -16, -0.998), source('c', -16, -3, manual_trim_db=-0.004)]
+        code, out, _ = run_main('--input', '-', stdin=json.dumps(values))
+        self.assertEqual(code, 0)
+        self.assertNotRegex(out, r'-0\.00\b')
+
+    def test_text_shows_a_quiet_offset_of_negative_zero_as_0(self):
+        self.assertIn('quiet offset 0 dB', run_main(*self.PRESET, '--quiet-offset-db=-0.0')[1])
 
     def test_nothing_given(self):
         self.assertIn('sources:', self.bad())
