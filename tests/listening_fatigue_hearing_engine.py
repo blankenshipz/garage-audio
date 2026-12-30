@@ -6,7 +6,10 @@ import json
 import math
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -20,6 +23,7 @@ from garage_audio import listening_fatigue_hearing_engine as engine  # noqa: E40
 from garage_audio.dsp_linter import lint_dsp_config  # noqa: E402
 
 MODULE = 'garage_audio.listening_fatigue_hearing_engine'
+GUIDE = ROOT / 'docs/listening-fatigue-hearing-engine.md'
 ARCHIVE = ROOT / 'vendor/dsp/camilladsp-linux-amd64-v4.1.3.tar.gz'
 NOT_NUMBERS = (math.nan, math.inf, -math.inf, True, False, '1', '', [], {}, 1j)
 WARNING_PRESETS = {'woodshop-dust-collector-day', 'high-spl-garage-party', 'harsh-horn-tweeter-fatigue',
@@ -219,6 +223,32 @@ class LimitTests(Case):
         self.refused('segments:', engine.budget, day(music(minutes=120), music(minutes=120.01)))
         self.refused('segments:', engine.budget, day(music(minutes=240), noise(minutes=1200.01)))
 
+    def test_the_caps_have_no_slack(self):
+        for minutes in (240 + 1e-9, 240.0000001, math.nextafter(240, 300)):
+            with self.subTest(minutes=minutes):
+                self.refused('segments[0].duration_min:', engine.budget, day(music(minutes=minutes)))
+        for extra in (1e-9, 5e-10, 1e-13, 1e-300, 5e-324):
+            with self.subTest(extra=extra):
+                self.refused('segments: all music', engine.budget, day(music(minutes=240), music(minutes=extra)))
+                self.refused('segments: the day', engine.budget, day(noise(minutes=1440), noise(minutes=extra)))
+        # Decimal durations add up as they are written, without a rounding error of floats.
+        engine.budget(day(*[music(minutes=2.4)] * 100))
+        engine.budget(day(music(minutes=100.1), music(minutes=99.7), music(minutes=40.2)))
+
+    def test_a_shelf_with_a_high_q_is_refused(self):
+        for kind in ('Lowshelf', 'Highshelf'):
+            for q in (0.7072, 0.71, 1, 10):
+                with self.subTest(kind=kind, q=q):
+                    self.refused('dsp.peq[0].q:', engine.analyze,
+                                 dsp(peq=[{'type': kind, 'freq_hz': 500, 'q': q, 'gain_db': -6}]))
+            for q in (0.1, 0.5, 0.7071):
+                for gain in (0, -0.1, -24):
+                    with self.subTest(kind=kind, q=q, gain=gain):
+                        peq = [{'type': kind, 'freq_hz': freq, 'q': q, 'gain_db': gain} for freq in (10, 500, 20000)]
+                        self.assertEqual(engine.dsp_config(dsp(peq=peq))['lint'],
+                                         {'verdict': 'pass', 'warnings': 0, 'options': {'speaker_mode': 'stereo'}})
+        engine.dsp_config(dsp(peq=[{'freq_hz': 500, 'q': 10, 'gain_db': -24}]))
+
     def test_structure(self):
         for start, profile in (
                 ('profile:', []), ('profile:', None), ('segments:', {}), ('segments:', day()),
@@ -320,6 +350,29 @@ class BudgetTests(Case):
             with self.subTest(wanted=wanted):
                 left = engine.budget({**profile, 'target_dba': 60})['budget']['remaining_music']
                 self.assertEqual(left, {'target_dba': 60, 'dose_100_min': wanted, 'dose_50_min': wanted})
+
+    def test_added_music_is_accepted_and_below_the_caps(self):
+        for minutes in (0.05, 139.95, 140.00000001, 139.99999999, 239.9, 239.99999999, 240):
+            for other in (0, 1199.96, 1200):
+                with self.subTest(minutes=minutes, other=other):
+                    segments = [music(50, minutes), noise(40, other)]
+                    found = engine.budget(day(*segments, target_dba=60))['budget']
+                    left = found['remaining_music']['dose_100_min']
+                    self.assertLessEqual(math.fsum((minutes, left)), 240)
+                    again = engine.budget(day(*segments, music(60, left)))      # refused above a cap
+                    self.assertLess(again['budget']['niosh_dose_pct'], 100)
+
+    def test_no_level_is_advised_without_time_for_music(self):
+        found = engine.budget(day(noise(40, 1440)))['budget']
+        self.assertEqual(found['max_music_dba'], {'dose_100': None, 'dose_50': None})
+        self.assertEqual(found['remaining_music'], {'target_dba': 80, 'dose_100_min': 0, 'dose_50_min': 0})
+
+    def test_a_failed_day_always_has_advice(self):
+        for profile in (day(noise(85, 480)), day(noise(82, 1000)), day(music(95, 240)), day(noise(99, 60), music())):
+            with self.subTest(profile=profile):
+                found = engine.budget(profile)
+                self.assertEqual(found['verdict'], 'FAIL')
+                self.assertTrue(found['recommendations'])
 
     def test_highest_music_level_is_safe_and_the_highest(self):
         for minutes in (1, 15, 60, 120, 240):
@@ -560,6 +613,35 @@ class ConfigTests(Case):
                 found = engine.analyze(day(music(level, 240), dsp={'limiter_dbfs': stated}))['protection']
                 self.assertEqual((found['volume_change_db'], found['limiter_dbfs']), (cut, limiter))
 
+    def test_the_limiter_is_never_above_the_stated_one(self):
+        for stated in (-0.1, -0.1049, -1.004, -1.005, -3.333, -11.999, -12):
+            for level in (60, 95):
+                with self.subTest(stated=stated, level=level):
+                    found = engine.analyze(day(music(level, 240), dsp={'limiter_dbfs': stated}))['protection']
+                    self.assertLessEqual(found['limiter_dbfs'], stated)
+                    self.assertTrue(-12 <= found['limiter_dbfs'] <= -0.1)
+                    if level == 60:
+                        self.assertGreater(found['limiter_dbfs'], stated - 0.011)
+
+    def test_yaml_numbers_have_no_exponent(self):
+        peq = [{'freq_hz': 100, 'gain_db': -1e-7}, {'freq_hz': 99, 'gain_db': -0.0}]
+        profile = dsp('2.1', sub_delay_ms=1e-5, peq=peq)
+        found = engine.dsp_config(profile)
+        self.assertIn('delay: 0.00001\n', found['yaml'])
+        self.assertIn('gain: -0.0000001\n', found['yaml'])
+        self.assertNotRegex(found['yaml'], r'\d[eE][-+]?\d|: -0\.0\n')
+        self.assertEqual(read_yaml(found['yaml']), found['config'])
+        for value in (math.nan, math.inf, -math.inf):
+            with self.subTest(value=value):
+                self.refused('yaml:', engine.to_yaml, {'gain': value})
+
+    def test_yaml_quotes_texts(self):
+        for text in ('no', '1e3', 'a: b', '# c', "it's", '"', '\\', '- x', 'a\nb', '~', ''):
+            with self.subTest(text=text):
+                line = engine.to_yaml({'device': text})
+                self.assertNotIn('\n', line)
+                self.assertEqual(json.loads(line.removeprefix('device: ')), text)
+
     def test_relief_is_only_a_cut_where_it_is_needed(self):
         for values, kinds in (({}, []), ({'harshness_excess_db': 2.9}, []), ({'harshness_excess_db': 4}, ['Peaking']),
                               ({'harshness_excess_db': 40}, ['Peaking']),
@@ -680,7 +762,8 @@ class CommandTests(Case):
         found = strict_json(run('thresholds', '--json')[1])
         for name, value in (('limiter_min_dbfs', -12), ('limiter_max_dbfs', -0.1), ('eq_gain_max_db', 0),
                             ('sweep_max_dbfs', -12), ('identify_max_dbfs', -20), ('tweeter_hpf_min_hz', 800),
-                            ('sub_delay_min_ms', 0), ('sub_delay_max_ms', 20), ('playback_max_min', 240)):
+                            ('sub_delay_min_ms', 0), ('sub_delay_max_ms', 20), ('playback_max_min', 240),
+                            ('shelf_q_max', 0.7071)):
             with self.subTest(name=name):
                 self.assertEqual(found['safety'][name], value)
 
@@ -795,6 +878,48 @@ class ProcessTests(Case):
         self.assertEqual((done.returncode, done.stderr.count(b'\n')), (2, 1))
         self.assertTrue(done.stderr.startswith(b'error: preset: '))
 
+    def test_broken_stderr_keeps_the_exit_code(self):
+        for args, code in ((('analyze', '--preset', 'nope'), 2), (('dance',), 2), ((), 2), (('thresholds',), 0),
+                           (('analyze', '--preset', 'nope', '--json'), 2), (('budget', '--preset', UNSAFE), 1)):
+            for both in (False, True):
+                with self.subTest(args=args, both=both):
+                    reader, writer = os.pipe()
+                    os.close(reader)
+                    try:
+                        done = self.start(args, stdout=writer if both else subprocess.PIPE, stderr=writer)
+                    finally:
+                        os.close(writer)
+                    self.assertEqual(done.returncode, code)
+                    if not both and '--json' not in args and code == 2:
+                        self.assertEqual(done.stdout, b'')
+
+    @unittest.skipUnless(os.name == 'posix', 'needs a POSIX shell')
+    def test_streams_closed_before_the_start(self):
+        for args, code in ((('analyze', '--preset', 'nope'), 2), (('dance',), 2), (('--help',), 0),
+                           (('thresholds',), 0), (('compare', '--help'), 0), (('presets',), 0),
+                           (('compare', '--all'), 1),
+                           (('dsp-config', '--preset', UNSAFE), 0), (('analyze', '--preset', UNSAFE, '--json'), 1),
+                           (('budget', '--input', '-'), 2)):
+            for close in ('>&-', '2>&-', '<&- >&-'):
+                with self.subTest(args=args, close=close):
+                    done = subprocess.run(['sh', '-c', f'exec "$@" {close}', 'sh', sys.executable, '-m', MODULE, *args],
+                                          cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+                    self.assertEqual(done.returncode, code)
+                    self.assertNotIn(b'Traceback', done.stderr)
+                    if close != '2>&-':
+                        self.assertEqual((done.stdout, done.stderr.count(b'\n')), (b'', int(code == 2)))
+                    elif code == 2:
+                        self.assertEqual(done.stdout, b'')      # the message does not move to stdout
+
+    @unittest.skipUnless(os.name == 'posix', 'needs POSIX signals')
+    def test_interrupt_is_silent(self):
+        code = (f'import os, signal, sys; from {MODULE.rpartition(".")[0]} import {MODULE.rpartition(".")[2]} as e; '
+                'e.read_input = lambda path: os.kill(os.getpid(), signal.SIGINT) or signal.pause(); '
+                "sys.exit(e.main(['budget', '--input', '-']))")
+        done = subprocess.run([sys.executable, '-c', code], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=60, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (130, b'', b''))
+
     @unittest.skipUnless(os.path.exists('/dev/full'), 'needs /dev/full')
     def test_full_disk_is_reported(self):
         for args in (('thresholds',), ('analyze', '--preset', 'nope', '--json')):
@@ -810,6 +935,65 @@ class ProcessTests(Case):
                               env={**os.environ, 'PYTHONIOENCODING': 'ascii'})
         self.assertEqual((done.returncode, done.stderr), (0, b''))
         self.assertIn(b'Gar\\xe4ge \\u266b', done.stdout)
+
+
+class GuideTests(Case):
+    """Every output in the guide is what its command prints."""
+    WANTED = {'presets': 0, 'thresholds': 0, 'analyze --preset morning-workshop-background': 0,
+              'budget --preset woodshop-dust-collector-day': 0, 'budget --input my-day.json': 0,
+              'analyze --preset home-gym-hiit-session': 0, 'analyze --preset high-spl-garage-party': 0,
+              'compare --preset high-spl-garage-party --preset late-night-low-level': 0,
+              'dsp-config --preset harsh-horn-tweeter-fatigue': 0,
+              'analyze --preset late-night-low-level --limiter-dbfs 0 --json': 2}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = GUIDE.read_text(encoding='utf-8')
+        cls.examples = dict(re.findall(rf'^```sh\npython3 -m {re.escape(MODULE)} ([^\n]*)\n```\n\n'
+                                       r'```(?:text|yaml|json)\n(.*?)^```$', cls.text, re.M | re.S))
+
+    def test_outputs_are_verbatim(self):
+        self.assertEqual(set(self.examples), set(self.WANTED))
+        with tempfile.TemporaryDirectory() as folder:
+            own = re.search(r'`my-day\.json`:\n\n```json\n(.*?)^```$', self.text, re.M | re.S)[1]
+            (Path(folder) / 'my-day.json').write_text(own, encoding='utf-8')
+            for command, output in self.examples.items():
+                with self.subTest(command=command):
+                    done = subprocess.run([sys.executable, '-m', MODULE, *shlex.split(command)], cwd=folder, timeout=60,
+                                          env={**os.environ, 'PYTHONPATH': str(ROOT)}, capture_output=True)
+                    self.assertEqual((done.returncode, done.stderr), (self.WANTED[command], b''))
+                    self.assertEqual(done.stdout.decode(), output)
+
+    def test_other_commands_run(self):
+        commands = re.findall(rf'^python3 -m {re.escape(MODULE)} ([a-z][^\n]*)$', self.text, re.M)
+        self.assertGreater(len(commands), len(self.examples))
+        for command in commands:
+            if command not in self.examples:
+                with self.subTest(command=command):
+                    code, out, err = run(*shlex.split(command.partition(' > ')[0]))
+                    self.assertEqual((code, err), (0, ''))
+                    self.assertTrue(out)
+
+    def test_table_of_allowed_minutes(self):
+        rows = re.findall(r'^\| (\d+) dBA \| (\S+) \| (not counted|\S+) \| (\S+) \|$', self.text, re.M)
+        self.assertGreaterEqual(len(rows), 10)
+        for level, *cells in rows:
+            with self.subTest(level=level):
+                level = int(level)
+                self.assertEqual(cells, [f'{480 / 2 ** ((level - 85) / 3):.1f}',
+                                         f'{480 / 2 ** ((level - 90) / 5):.1f}' if level >= 90 else 'not counted',
+                                         f'{480 / 2 ** ((level - 85) / 5):.1f}'])
+
+    def test_every_option_and_error_code_is_there(self):
+        for action in ('analyze', 'budget', 'compare', 'dsp-config', 'presets', 'thresholds'):
+            self.assertIn(f'| `{action}` |', self.text)
+            for option in re.findall(r'--[a-z][a-z-]+', run(action, '--help')[1]):
+                with self.subTest(action=action, option=option):
+                    self.assertIn(option, self.text)
+        source = Path(engine.__file__).read_text(encoding='utf-8')
+        for code in ('invalid_argument', *re.findall(r"FatigueEngineError\([^)]*?'([a-z]+_[a-z_]+)'\)", source)):
+            with self.subTest(code=code):
+                self.assertIn(f'`{code}`', self.text)
 
 
 if __name__ == '__main__':

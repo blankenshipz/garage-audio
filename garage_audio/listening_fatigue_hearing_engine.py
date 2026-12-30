@@ -36,16 +36,19 @@ volume change is a cut of the music as it was, by the same dB in every segment, 
 
 Hard limits, all inclusive: limiter -12.0 to -0.1 dBFS, EQ gain 0 dB or less, measurement sweep -12.0 dBFS or less,
 direct identify -20.0 dBFS or less, bi-amp tweeter high-pass 800 Hz or more, sub delay 0 to 20 ms, playback 240 min or
-less.
+less. A shelf has a Q of 0.7071 or less: a steeper one boosts next to its corner, even with a negative gain.
 
 Read-only: nothing here opens an audio device, writes a file or applies a setting. Only the ``--input`` file is read.
 
 Command line exit codes: 0 PASS or WARN, 1 FAIL, 2 invalid input. ``--all`` uses the worst verdict and ``compare`` the
 one of the second day. ``dsp-config`` gives 0 if the configuration was made. With ``--json`` a refused value is reported
-on stdout instead of stderr; wrong usage always is one line on stderr.
+on stdout instead of stderr; wrong usage always is one line on stderr. A closed stdout or stderr changes no exit code.
+Ctrl-C gives 130.
 """
 import argparse
 import copy
+from decimal import Decimal
+from fractions import Fraction
 import json
 import math
 import os
@@ -59,6 +62,7 @@ _RANK = {SKIPPED: 0, PASS: 0, WARN: 1, FAIL: 2}
 
 LIMITER_MIN_DBFS, LIMITER_MAX_DBFS, DEFAULT_LIMITER_DBFS = -12.0, -0.1, -1.0
 MAX_EQ_GAIN_DB = 0.0
+MAX_SHELF_Q = 0.7071                        # above 1 / sqrt(2) a cut-only shelf overshoots into a boost
 MAX_SWEEP_DBFS, MAX_IDENTIFY_DBFS = -12.0, -20.0
 MIN_TWEETER_HPF_HZ = 800.0
 MAX_SUB_DELAY_MS = 20.0
@@ -73,7 +77,8 @@ LIMITS = {
     'harshness_excess_db': (-60.0, 60.0, 'dB'), 'target_slope_db_per_oct': (-6.0, 0.0, 'dB/octave'),
     'freq_hz': (10.0, 24000.0, 'Hz'), 'level_db': (-200.0, 200.0, 'dB'),
     'limiter_dbfs': (LIMITER_MIN_DBFS, LIMITER_MAX_DBFS, 'dBFS'), 'gain_db': (-24.0, MAX_EQ_GAIN_DB, 'dB'),
-    'q': (0.1, 10.0, ''), 'sweep_dbfs': (-120.0, MAX_SWEEP_DBFS, 'dBFS'),
+    'q': (0.1, 10.0, ''), 'shelf_q': (0.1, MAX_SHELF_Q, 'for a shelf'),
+    'sweep_dbfs': (-120.0, MAX_SWEEP_DBFS, 'dBFS'),
     'identify_dbfs': (-120.0, MAX_IDENTIFY_DBFS, 'dBFS'), 'tweeter_hpf_hz': (MIN_TWEETER_HPF_HZ, 10000.0, 'Hz'),
     'sub_delay_ms': (0.0, MAX_SUB_DELAY_MS, 'ms'), 'sub_lpf_hz': (40.0, 200.0, 'Hz'), 'subsonic_hz': (15.0, 35.0, 'Hz')}
 MAX_SEGMENTS, MAX_SPECTRUM, MAX_PEQ, MAX_LABEL = 100, 1024, 16, 80
@@ -250,9 +255,10 @@ def _peq(value, index):
     freq = check_number('freq_hz', value['freq_hz'], f'{path}.freq_hz')
     if freq > 20000:
         raise FatigueEngineError(f'{path}.freq_hz: must be 20000 Hz or less')
-    return {'type': _choice(value.get('type', 'Peaking'), f'{path}.type', PEQ_TYPES), 'freq_hz': freq,
-            'q': check_number('q', value.get('q', 1.0 if value.get('type', 'Peaking') == 'Peaking' else 0.7),
-                              f'{path}.q'),
+    kind = _choice(value.get('type', 'Peaking'), f'{path}.type', PEQ_TYPES)
+    peak = kind == 'Peaking'
+    return {'type': kind, 'freq_hz': freq,
+            'q': check_number('q' if peak else 'shelf_q', value.get('q', 1.0 if peak else 0.7), f'{path}.q'),
             'gain_db': check_number('gain_db', value['gain_db'], f'{path}.gain_db')}
 
 
@@ -296,9 +302,9 @@ def validate_profile(profile):
         raise FatigueEngineError('segments: is required', 'missing_field')
     segments = [_segment(item, index) for index, item in enumerate(_items(value['segments'], 'segments', 1,
                                                                           MAX_SEGMENTS))]
-    if math.fsum(item['duration_min'] for item in segments) > MAX_DAY_MIN + 1e-9:
+    if _minutes(segments) > MAX_DAY_MIN:
         raise FatigueEngineError('segments: the day must be 1440 min or less')
-    if _music_minutes(segments) > MAX_PLAYBACK_MIN + 1e-9:
+    if _minutes(segments, only_music=True) > MAX_PLAYBACK_MIN:
         raise FatigueEngineError('segments: all music together must be 240 min or less')
     result = {'label': _label(value.get('label', 'custom day'), 'label'), 'segments': segments}
     for name in ('measured_dba', 'measured_dbc', 'crest_factor_db', 'peak_dbfs', 'rms_dbfs', 'harshness_excess_db'):
@@ -382,8 +388,10 @@ def combine_spl_dba(*levels):
     return top + 10 * math.log10(math.fsum(10 ** ((level - top) / 10) for level in levels))
 
 
-def _music_minutes(segments):
-    return math.fsum(item['duration_min'] for item in segments if item['music_spl_dba'] is not None)
+def _minutes(segments, only_music=False):
+    """The exact sum of the durations as they are written, so that the caps need no tolerance."""
+    return sum(Fraction(repr(item['duration_min'])) for item in segments
+               if not only_music or item['music_spl_dba'] is not None)
 
 
 def _total_dose(standard, segments, music_dba=None):
@@ -413,8 +421,10 @@ def max_safe_music_dba(segments, limit_pct=DOSE_FAIL_PCT):
         return None
     music = [item for item in segments if item['music_spl_dba'] is not None and item['duration_min'] > 0]
     if not music:
-        rest = MAX_DAY_MIN - math.fsum(item['duration_min'] for item in segments)
-        music = [{'duration_min': max(0.0, min(MAX_PLAYBACK_MIN, rest)), 'music_spl_dba': 0.0, 'ambient_spl_dba': None}]
+        rest = float(min(MAX_PLAYBACK_MIN, int(MAX_DAY_MIN) - _minutes(segments)))
+        if rest <= 0:
+            return None                     # no time is left for music, so no level is advised
+        music = [{'duration_min': rest, 'music_spl_dba': 0.0, 'ambient_spl_dba': None}]
         segments = [*segments, *music]
     return _largest(int(SPL_FAIL_DBA * 10), lambda level: (
         _total_dose(NIOSH, segments, level) < limit_pct - DOSE_TOLERANCE
@@ -446,9 +456,8 @@ def remaining_music_min(segments, target_dba=DEFAULT_TARGET_DBA, limit_pct=DOSE_
     dose = _total_dose(NIOSH, segments)
     if dose >= limit_pct - DOSE_TOLERANCE:
         return 0.0
-    rest = min(MAX_PLAYBACK_MIN - _music_minutes(segments),
-               MAX_DAY_MIN - math.fsum(item['duration_min'] for item in segments))
-    top = max(0, math.floor(rest * 10 + 1e-6))
+    rest = min(int(MAX_PLAYBACK_MIN) - _minutes(segments, only_music=True), int(MAX_DAY_MIN) - _minutes(segments))
+    top = max(0, math.floor(rest * 10))
     return _largest(top, lambda minutes: dose + _dose(NIOSH, target, minutes) < limit_pct - DOSE_TOLERANCE)
 
 
@@ -580,7 +589,7 @@ def _budget(day):
                      'niosh_dose_pct': _tidy(niosh_dose_pct(level, minutes)),
                      'osha_pel_dose_pct': _tidy(osha_pel_dose_pct(level, minutes)),
                      'osha_al_dose_pct': _tidy(osha_al_dose_pct(level, minutes))})
-    music_min = _music_minutes(segments)
+    music_min = float(_minutes(segments, only_music=True))
     levels = [_at_ear(item) for item in segments if item['duration_min'] > 0]
     checks = {'niosh_dose': _dose_check(niosh, DOSE_WARN_PCT, DOSE_FAIL_PCT),
               'osha_pel_dose': _dose_check(pel, None, DOSE_FAIL_PCT),
@@ -589,7 +598,7 @@ def _budget(day):
     safe = {limit: max_safe_music_dba(segments, limit) for limit in (DOSE_FAIL_PCT, DOSE_WARN_PCT)}
     share = niosh / 100.0
     return checks, {
-        'segments': rows, 'total_min': _tidy(math.fsum(item['duration_min'] for item in segments)),
+        'segments': rows, 'total_min': _tidy(float(_minutes(segments))),
         'music_min': _tidy(music_min), 'music_cap_min': MAX_PLAYBACK_MIN,
         'music_cap_left_min': _tidy(max(0.0, MAX_PLAYBACK_MIN - music_min)),
         'niosh_dose_pct': _tidy(niosh), 'osha_pel_dose_pct': _tidy(pel), 'osha_al_dose_pct': _tidy(action),
@@ -609,6 +618,8 @@ def _budget_advice(checks, day):
         advice.append(f"Turn the music down by {-day['music_volume_change_db']:.1f} dB. The day is too loud.")
     elif checks['niosh_dose']['status'] == WARN and day['music_min'] > 0 and safe['dose_50'] is not None:
         advice.append(f"For half of the NIOSH dose, keep the music at {safe['dose_50']:.1f} dBA or less.")
+    elif checks['niosh_dose']['status'] == FAIL:
+        advice.append('Play no music today: the noise alone uses up the dose. Shorten or split the loud work.')
     if any(item['ambient_spl_dba'] is not None and item['ambient_spl_dba'] > SPL_WARN_DBA for item in day['segments']):
         advice.append('Wear hearing protection at tools above 85 dBA; it is not counted here.')
     return advice
@@ -633,7 +644,8 @@ def _protection(day, checks, result):
     """The limiter, the volume and the EQ cuts that are advised."""
     cut = result['music_volume_change_db']
     stated = day['dsp']['limiter_dbfs']
-    limiter = max(LIMITER_MIN_DBFS, min(LIMITER_MAX_DBFS, round(stated + (0.0 if cut is None else cut), 2)))
+    wanted = math.floor(round((stated + (0.0 if cut is None else cut)) * 100, 6)) / 100     # never above the stated one
+    limiter = max(LIMITER_MIN_DBFS, min(LIMITER_MAX_DBFS, wanted))
     filters = []
     excess = day['harshness_excess_db']
     if checks['harshness']['status'] in (WARN, FAIL):
@@ -764,8 +776,12 @@ def _build(dsp, protection):
 
 
 def _scalar(value):
-    # A JSON string is a YAML string as well. repr never uses an exponent for the numbers here.
-    return json.dumps(value) if isinstance(value, (str, bool)) else repr(value)
+    # A JSON string is a YAML string as well. Some YAML readers take 1e-05 for a text, so no exponent is written.
+    if isinstance(value, (str, bool)):
+        return json.dumps(value)
+    if not math.isfinite(value):
+        raise FatigueEngineError('yaml: a number must be finite')
+    return format(Decimal(repr(value)), 'f')
 
 
 def to_yaml(value, indent=0):
@@ -840,9 +856,10 @@ def thresholds():
                             'heavily_compressed_below': CREST_HEAVY_DB, 'fail_below': CREST_CLIPPED_DB},
         'driver_heat_dba': {'warn_from': HEAT_DBA, 'warn_from_if_compressed': HEAT_COMPRESSED_DBA},
         'safety': {'limiter_min_dbfs': LIMITER_MIN_DBFS, 'limiter_max_dbfs': LIMITER_MAX_DBFS,
-                   'eq_gain_max_db': MAX_EQ_GAIN_DB, 'sweep_max_dbfs': MAX_SWEEP_DBFS,
-                   'identify_max_dbfs': MAX_IDENTIFY_DBFS, 'tweeter_hpf_min_hz': MIN_TWEETER_HPF_HZ,
-                   'sub_delay_min_ms': 0.0, 'sub_delay_max_ms': MAX_SUB_DELAY_MS, 'playback_max_min': MAX_PLAYBACK_MIN},
+                   'eq_gain_max_db': MAX_EQ_GAIN_DB, 'shelf_q_max': MAX_SHELF_Q,
+                   'sweep_max_dbfs': MAX_SWEEP_DBFS, 'identify_max_dbfs': MAX_IDENTIFY_DBFS,
+                   'tweeter_hpf_min_hz': MIN_TWEETER_HPF_HZ, 'sub_delay_min_ms': 0.0,
+                   'sub_delay_max_ms': MAX_SUB_DELAY_MS, 'playback_max_min': MAX_PLAYBACK_MIN},
         'input': {'max_bytes': MAX_INPUT_BYTES, 'max_depth': MAX_INPUT_DEPTH, 'max_segments': MAX_SEGMENTS}}
 
 
@@ -965,15 +982,30 @@ def _text(report):
     return '\n'.join([*lines, *(f'Advice: {text}' for text in report['recommendations']), report['note']])
 
 
+def _silence(stream):
+    """Send what is left in a broken stream to nowhere, so that the flush of the interpreter at its end is silent."""
+    sink = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(sink, stream.fileno())
+    os.close(sink)
+
+
+def _complain(message):
+    """One line on stderr. A closed or broken stderr changes neither stdout nor the exit code."""
+    if sys.stderr is None:
+        return                              # print would use stdout instead
+    try:
+        print(f'error: {message}', file=sys.stderr, flush=True)
+    except OSError:
+        _silence(sys.stderr)
+
+
 def _emit(text):
     """Print a text. If the reader, like head, has stopped, that is no error, and the verdict still counts."""
     try:
         encoding = getattr(sys.stdout, 'encoding', None) or 'utf-8'
         print(text.encode(encoding, 'backslashreplace').decode(encoding), flush=True)
     except OSError as error:
-        sink = os.open(os.devnull, os.O_WRONLY)     # for the flush of the interpreter at its end
-        os.dup2(sink, sys.stdout.fileno())
-        os.close(sink)
+        _silence(sys.stdout)
         if not isinstance(error, BrokenPipeError):
             raise FatigueEngineError('output: cannot be written', 'output_failed') from None
 
@@ -981,7 +1013,8 @@ def _emit(text):
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         """One line on stderr and no usage text."""
-        self.exit(2, f"error: {' '.join(message.split())}\n")
+        _complain(' '.join(message.split()))
+        self.exit(2)
 
     def print_help(self, file=None):
         if file is None:
@@ -1167,8 +1200,10 @@ def main(argv=None):
                 return 2
         except FatigueEngineError as second:
             error = second
-        print(f'error: {error.message}', file=sys.stderr)
+        _complain(error.message)
         return 2
+    except KeyboardInterrupt:               # such as at --input - without a pipe
+        return 130
 
 
 if __name__ == '__main__':
