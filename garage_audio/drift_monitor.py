@@ -642,12 +642,20 @@ def analyze_trend(snapshots: Any) -> TrendReport:
     notes = []
     common = [mains for mains in MAINS_HZ if all(mains in item.hum_floor_db for item in items)]
     if common:
-        hum = [max(item.hum_floor_db[mains] for mains in common) for item in items]
-        trends['hum_floor'] = _trend('hum_floor', 'hum', 'dB/week', weeks, hum, _tidy(hum[0] + HUM_FAIL_DB))
+        # The loudest line, unless another frequency is more urgent: a steady one must not hide a rising one.
+        lines = [[max(item.hum_floor_db[mains] for mains in common) for item in items],
+                 *([item.hum_floor_db[mains] for item in items] for mains in common)]
+        fits = [_trend('hum_floor', 'hum', 'dB/week', weeks, hum, _tidy(hum[0] + HUM_FAIL_DB)) for hum in lines]
+        trends['hum_floor'] = min(fits, key=lambda fit: (
+            _RANK[fit.verdict], math.inf if fit.weeks_to_limit is None else fit.weeks_to_limit))
     if len(common) < max(len(item.hum_floor_db) for item in items) or not common:
         notes.append('hum_floor_db: only mains frequencies that are in every snapshot count for the trend.')
-    trends['channel_imbalance'] = _trend('channel_imbalance', 'imbalance', 'dB/week', weeks,
-                                         [abs(item.imbalance_db) for item in items], IMBALANCE_FAIL_DB)
+    # Towards the side that is louder at the end. Sizes alone would hide a drift from one side to the other.
+    balance = [item.imbalance_db for item in items]
+    if fit_line(weeks, balance)[1] < 0:
+        balance = [-value for value in balance]
+    trends['channel_imbalance'] = _trend('channel_imbalance', 'imbalance', 'dB/week', weeks, balance,
+                                         IMBALANCE_FAIL_DB)
     trends['xrun_rate'] = _trend('xrun_rate', 'xruns', 'xruns/min/week', weeks,
                                  [item.runtime.xruns_per_min for item in items], XRUN_FAIL_PER_MIN)
     trends['limiter_duty'] = _trend('limiter_duty', 'limiter', '%/week', weeks,
@@ -766,7 +774,7 @@ _QUANTITY = re.compile(rf'(?<![\w.])([+-]?\s?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+
 _UNIT_BEFORE = re.compile(rf'(?<!\w)({_UNITS})\s*(?:(?:to|of|at|by|is)\s+)?$')
 _RAISE = r'boost\w*|rais\w+|increas\w+|lift\w*|amplif\w+|add|turn up'
 _SUBJECTS = {
-    'limiter': re.compile(r'\b(?:limiter|clip limit|ceiling)\b'),
+    'limiter': re.compile(r'\b(?:limiter(?: threshold| level)?|clip limit|ceiling)\b'),
     'gain': re.compile(rf'\b(?:p?eq|equali[sz]er|gains?|{_RAISE})\b'),
     'tweeter': re.compile(r'\btweeters?\b'),
     'subsonic': re.compile(r'\b(?:subsonic|infrasonic|rumble)\b'),
@@ -775,6 +783,12 @@ _SUBJECTS = {
 }
 _RAISES = re.compile(rf'\b(?:{_RAISE})\b')
 _CUTS = re.compile(r'\b(?:cut|cuts|reduc\w+|lower\w*|attenuat\w+|trim down|turn down)\b')
+# A protection that is taken away needs no number. "Never bypass the limiter" is fine.
+_PROTECTION = r'(?:limiter|hpf|high ?pass|subsonic|infrasonic|play\w* (?:time )?cap)'
+_REMOVES = re.compile(
+    r'(?<!not )(?<!never )(?<!don t )\b(?:disabl\w+|bypass\w*|remov\w+|defeat\w*|delet\w+|(?:turn|switch)\w* off)'
+    rf'(?: \w+){{0,3}}? {_PROTECTION}\b'
+    rf'|\b{_PROTECTION}(?: (?!not\b|never\b)\w+){{0,2}}? (?:off|none|null|false|unlimited|disabled|bypassed|removed)\b')
 _RESTART_SETTING = re.compile(r'restart["\']?\s*[=:]\s*["\']?([\w-]+)', re.IGNORECASE)
 _RESTART_WORDS = re.compile(r'\brestart (?:policy )?(?:(?:is |set )?(?:to )?)(always|on (?:failure|success|abnormal|'
                             r'abort|watchdog)|unless stopped)\b')
@@ -802,6 +816,8 @@ def _check_text(text: Any, where: str, tuning: float | None) -> None:
         clause = ' '.join(clause.split())
         if match := _RESTART_WORDS.search(clause):
             _refuse(where, f'proposes the systemd restart policy "{match[1]}"; only "no" is allowed')
+        if match := _REMOVES.search(clause):
+            _refuse(where, f'proposes to take a protection away ({_short(match[0])})')
         for match in _QUANTITY.finditer(clause):
             value, unit = float(match[1].replace(' ', '')), match[2]
             before = clause[:match.start()]
@@ -1084,7 +1100,7 @@ def report_markdown(report: DriftReport | TrendReport, name: str | None = None) 
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         """One line on stderr and no usage text."""
-        self.exit(2, f"error: {' '.join(message.split())}\n")
+        sys.exit(_error(message))
 
     def print_help(self, file=None):
         if file is None:
@@ -1097,7 +1113,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog='python3 -m garage_audio.drift_monitor', allow_abbrev=False,
         description='Find acoustic drift, hardware faults and broken safety limits in stored snapshots. Read-only.',
-        epilog='Exit status: 0 pass or warn, 1 fail (with --all: any preset fails), 2 invalid input or arguments.')
+        epilog='Exit status: 0 pass or warn, 1 fail (with --all: any preset fails), 2 invalid input or arguments, or '
+               'output that cannot be written.')
     parser.add_argument('--list-presets', action='store_true', help='print the presets and exit')
     parser.add_argument('--preset', metavar='NAME', help=', '.join(PRESETS))
     parser.add_argument('--all', action='store_true', help='run every preset')
@@ -1110,19 +1127,39 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _discard(stream: Any) -> None:
+    """What is still buffered goes to the null device when Python exits, and cannot change the exit status."""
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull, stream.fileno())
+    finally:
+        os.close(devnull)
+
+
+def _error(message: str) -> int:
+    """One line on stderr. Returns 2, also if nobody can read it."""
+    try:
+        print(f"error: {' '.join(message.split())}", file=sys.stderr, flush=True)
+    except OSError:
+        _discard(sys.stderr)
+    return 2
+
+
 def _emit(text: str) -> None:
-    """Print to stdout. A closed pipe, such as "| head", keeps the exit status and gives no traceback."""
+    """Print to stdout. A closed pipe, such as "| head", keeps the exit status and gives no traceback.
+
+    Any other failure, such as a full disk, ends with status 2: a report that was lost must not look like a pass.
+    """
     try:
         try:
             print(text, flush=True)
         except UnicodeEncodeError:      # a label that the terminal cannot show
             print(text.encode('ascii', 'backslashreplace').decode('ascii'), flush=True)
     except BrokenPipeError:
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        try:
-            os.dup2(devnull, sys.stdout.fileno())   # what is still buffered goes there when Python exits
-        finally:
-            os.close(devnull)
+        _discard(sys.stdout)
+    except OSError as error:
+        _discard(sys.stdout)
+        sys.exit(_error(f'stdout: cannot be written ({error.strerror or type(error).__name__})'))
 
 
 def _json(value: Any) -> str:
@@ -1171,8 +1208,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         text, status = _run(options)
     except DriftMonitorError as error:
-        print(f"error: {' '.join(str(error).split())}", file=sys.stderr)
-        return 2
+        return _error(str(error))
     _emit(text)
     return status
 

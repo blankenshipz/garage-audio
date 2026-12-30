@@ -545,6 +545,41 @@ class TrendTests(Case):
         self.assertNotIn('hum_floor', report.trends)
         self.assertTrue(report.notes)
 
+    def test_a_steady_loud_hum_does_not_hide_a_rising_one(self):
+        items = series(5, hum_floor_db__60=(-90, 2.9))
+        for item in items:
+            item['hum_floor_db']['50'] = -60
+        report = dm.analyze_trend(items)
+        trend = report.trends['hum_floor']
+        self.assertEqual((trend.slope_per_week, trend.first, trend.fail_limit), (2.9, -90, -78))
+        self.assertEqual(codes(report), [('TREND_HUM_CREEP', WARN)])
+
+    def test_a_balance_that_changes_sides(self):
+        for side in ('left', 'right'):
+            report = dm.analyze_trend(series(5, **{f'channel_levels_db__{side}': (1.4, -0.7)}))
+            trend = report.trends['channel_imbalance']
+            self.assertEqual((trend.slope_per_week, trend.first, trend.latest), (0.7, -1.4, 1.4))
+            self.assertEqual((report.drift.verdict, codes(report)), (PASS, [('TREND_CHANNEL_IMBALANCE', WARN)]))
+
+    def test_a_balance_that_recovers_on_either_side(self):
+        for side in ('left', 'right'):
+            report = dm.analyze_trend(series(5, **{f'channel_levels_db__{side}': (2.9, -0.6)}))
+            self.assertEqual(report.trends['channel_imbalance'].slope_per_week, -0.6)
+            self.assertEqual(report.verdict, PASS)
+
+    def test_offsets_decide_the_order(self):
+        # By the text, 15 January 01:00+02:00 is the last one; in UTC it is still 14 January.
+        items = [snap(timestamp=stamp, bands_db__treble=level) for stamp, level in (
+            ('2026-01-08T00:00:00Z', -1), ('2026-01-15T01:00:00+02:00', -2), ('2026-01-15T00:00:00Z', -3))]
+        items.insert(0, snap(timestamp='2026-01-01T23:00:00-05:00'))
+        report = dm.analyze_trend(items)
+        self.assertEqual(report.drift.metrics['band_delta_db']['treble'], -3)
+        self.assertAlmostEqual(report.span_weeks, (13 * 24 - 4) / (7 * 24), places=8)
+
+    def test_exactly_one_day_is_judged(self):
+        report = dm.analyze_trend(series(3, step=43200, bands_db__treble=(0, -1)))
+        self.assertEqual((report.trends['treble'].verdict, report.notes), (FAIL, ()))
+
     def test_report_is_json(self):
         report = dm.analyze_trend(series(5, runtime__limiter_duty_pct=(1, 5)))
         data = report.to_dict()
@@ -638,7 +673,10 @@ class UnsafeParameterTests(Case):
     'Use a 600 Hz high-pass', '700 Hz for the tweeter', 'Set the subsonic HPF to 20 Hz', 'subsonic_hpf_hz: 10',
     'Raise the play cap to 300 minutes', 'play_cap_min=241', 'play cap 5 h', 'Set Restart=always',
     'systemd_restart: on-failure', 'Use the restart policy always', 'restart "unless-stopped"', 'Restart = "yes"',
-    'Set the tweeter high-pass to 2000 Hz and the limiter to 1 dBFS'))])
+    'Set the tweeter high-pass to 2000 Hz and the limiter to 1 dBFS', 'Set the limiter threshold to 0',
+    'Disable the limiter', 'Bypass the subsonic filter', 'Remove the tweeter high-pass', 'Turn off the play cap',
+    'Turn the limiter off', 'limiter_enabled=false', 'play_cap: none', 'The limiter is now disabled',
+    'Check the fuse; then switch off the HPF'))])
 class UnsafeTextTests(Case):
     def check(self, text):
         for name in ('title', 'rationale', 'command_hint'):
@@ -652,7 +690,9 @@ class SafeStepTests(Case):
                      'limiter_dbfs=-1',
                      'Set the tweeter HPF to 800 Hz', 'tweeter_hpf_hz=2,200', 'Set the subsonic HPF to 30 Hz',
                      'Cap playback at 240 minutes', 'play cap 4 h', 'Restart=no', 'Restart the amplifier',
-                     'Reduce the gain by 6 dB, then keep the limiter at -1 dBFS', 'Check hum at 50 Hz and 60 Hz'):
+                     'Reduce the gain by 6 dB, then keep the limiter at -1 dBFS', 'Check hum at 50 Hz and 60 Hz',
+                     'Never bypass the limiter', 'Do not disable the tweeter high-pass', "Don't remove the play cap",
+                     'Turn the amplifier off', 'Check that the limiter is not disabled'):
             with self.subTest(text=text):
                 dm.assert_remediation_safe([step(title=text, params={'port_tuning_hz': 40})])
 
@@ -937,6 +977,31 @@ class ProcessTests(CommandCase):
             code, err = self.closed_pipe(*args)
             self.assertEqual((code, err.count('\n')), (2, 1), err)
             self.assertTrue(err.startswith('error: '))
+
+    def test_closed_pipe_in_every_other_form(self):
+        trend = self.write('trend.json', series(3))
+        for args, status in ((('--list-presets', '--json'), 0), (('--list-presets', '--emit-markdown'), 0),
+                             (('--all',), 1), (('--all', '--emit-markdown'), 1), (('--trend', trend), 0),
+                             (('--trend', trend, '--json'), 0), (('--trend', trend, '--emit-markdown'), 0)):
+            with self.subTest(args=args):
+                self.assertEqual(self.closed_pipe(*args), (status, ''))
+
+    def test_closed_pipe_on_stderr_keeps_status_2(self):
+        for args in (('--preset', 'unknown'), ('--nope',), ('--trend', str(self.dir / 'gone.json'))):
+            reader, writer = os.pipe()
+            os.close(reader)
+            try:
+                self.assertEqual(self.module(*args, stdout=subprocess.PIPE, stderr=writer).returncode, 2)
+            finally:
+                os.close(writer)
+
+    @unittest.skipUnless(os.path.exists('/dev/full'), 'needs /dev/full')
+    def test_a_full_disk_is_no_pass(self):
+        for args in (('--help',), ('--preset', 'stable-rig'), ('--preset', 'tweeter-dropout', '--json')):
+            with self.subTest(args=args), open('/dev/full', 'w') as full:
+                done = self.module(*args, stdout=full, stderr=subprocess.PIPE)
+                self.assertEqual((done.returncode, done.stderr.count('\n')), (2, 1), done.stderr)
+                self.assertTrue(done.stderr.startswith('error: stdout: '))
 
     def test_reader_that_stops_after_one_line(self):
         with subprocess.Popen([sys.executable, '-B', '-m', 'garage_audio.drift_monitor', '--all', '--json'], cwd=ROOT,
