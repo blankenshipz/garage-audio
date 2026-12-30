@@ -410,6 +410,16 @@ class AcousticTests(Case):
         ear = evaluate(speaker_max_continuous_watts=1000.0).acoustic
         self.assertEqual(ear.max_clean_spl_db, ear.amp_clip_spl_db)
 
+    def test_input_stage_that_clips_first_limits_the_clean_level(self):
+        # 0.4 Vrms * 10 = 4 Vrms into 8 ohm = 2 W, although the output could deliver 200 W.
+        ear = evaluate(amp_input_sensitivity_vrms=0.4).acoustic
+        self.near(ear.max_clean_spl_db, 90 + 10 * math.log10(2))
+        self.near(ear.system_snr_db, ear.max_clean_spl_db - ear.hiss_spl_at_listening_pos_db)
+        self.near(ear.amp_clip_spl_db, 90 + 10 * math.log10(200))
+
+    def test_input_stage_with_room_to_spare_does_not_change_the_clean_level(self):
+        self.assertEqual(evaluate(amp_input_sensitivity_vrms=9.0).acoustic, evaluate().acoustic)
+
     def test_full_scale_level(self):
         self.near(evaluate().acoustic.peak_spl_at_0dbfs_db, 90 + 10 * math.log10(0.5))
 
@@ -489,6 +499,12 @@ class BottleneckTests(Case):
     def test_order_of_the_stages(self):
         report = gs.evaluate_chain(with_preamp(preamp_max_input_vrms=2.0, preamp_max_output_vrms=2.0))
         self.assertEqual(tuple(report.clip_margins_db), gs.STAGES)
+
+    def test_stages_that_clip_together_give_the_first_one_despite_roundoff(self):
+        for step in range(1, 200):
+            report = gs.evaluate_chain(with_preamp(digital_trim_db=-step / 10, amp_gain_db=0.0,
+                                                   preamp_max_input_vrms=2.0, preamp_max_output_vrms=2.0))
+            self.assertEqual(report.clip_bottleneck_stage, 'dac', step)
 
     def test_a_bottleneck_that_clips_is_negative(self):
         report = evaluate(amp_input_sensitivity_vrms=0.1)

@@ -33,6 +33,8 @@ Noise. The sources are uncorrelated and add as the root of the sum of squares (R
 
 Acoustics: P = V^2 / Z, SPL = sensitivity(1 W, 1 m) + 10 log10(P) - 20 log10(distance) + 10 log10(speakers) + room gain.
 A 2.83 V sensitivity is read as sqrt(8) V: S(1 W) = S(2.83 V) - 10 log10(8 / Z).
+The clean maximum is the lowest of three levels: the output clip and the input clip of the amplifier, and the continuous
+rating of the speaker.
 
 Recommendation. A digital cut lowers the signal but not the noise of the DAC and the preamp; an attenuator at the input
 of the power amplifier lowers both. So the least hiss at a given level needs the smallest digital cut that avoids
@@ -537,6 +539,8 @@ def _acoustic_stage(setup, amp):
     thermal_vrms = clip_vrms(setup.speaker_max_continuous_watts, setup.load_impedance_ohm)
     thermal_spl = _spl(setup, thermal_vrms)
     clean = min(clip_spl, thermal_spl)
+    if amp.amp_input_clip_vrms < amp.amp_clip_vrms / amp.amp_gain_linear:  # the input stage clips before the output
+        clean = min(clean, _spl(setup, amp.amp_input_clip_vrms * amp.amp_gain_linear))
     full_scale = min(setup.digital_trim_db, setup.limiter_ceiling_dbfs)  # a source at 0 dBFS
     hiss = _spl(setup, amp.amp_output_noise_vrms)
     return AcousticStage(
@@ -567,7 +571,7 @@ def _recommend(setup, acoustic):
     peak = setup.source_peak_dbfs + trim
     # The rest at the input of the amplifier, where it lowers the noise of everything before it too.
     amp = _electrical(setup, peak)[2]
-    ceiling = min(acoustic.max_clean_spl_db, _spl(setup, amp.amp_input_clip_vrms * amp.amp_gain_linear))
+    ceiling = acoustic.max_clean_spl_db
     goal = ceiling if setup.target_spl_db is None else setup.target_spl_db
     needed = min(goal, ceiling) - _spl(setup, amp.amp_peak_vrms_unclamped)
     attenuator = _cut(needed)
@@ -668,6 +672,12 @@ def _clip_margins(dac, preamp, amp, acoustic):
     return {stage: margin for stage, margin in margins.items() if margin is not None}
 
 
+def _bottleneck(margins):
+    """The stage with the smallest margin. Of stages that clip together, the first one, whatever the roundoff is."""
+    tightest = min(margins.values())
+    return next(stage for stage, margin in margins.items() if margin - tightest < _ROUNDOFF_DB)
+
+
 def evaluate_chain(chain, name='custom'):
     """Evaluate a ``ChainSetup`` or a mapping of its fields and return a ``GainStagingReport``."""
     setup = chain if isinstance(chain, ChainSetup) else ChainSetup.from_mapping(chain)
@@ -680,7 +690,7 @@ def evaluate_chain(chain, name='custom'):
     margins = _clip_margins(dac, preamp, amp, acoustic)
     return GainStagingReport(
         name=name, status='FAIL' if 'FAIL' in severities else 'WARN' if 'WARN' in severities else 'PASS',
-        findings=findings, clip_bottleneck_stage=min(margins, key=margins.get), clip_margins_db=margins, inputs=setup,
+        findings=findings, clip_bottleneck_stage=_bottleneck(margins), clip_margins_db=margins, inputs=setup,
         digital=DigitalStage(effective_peak_dbfs=peak, limiter_reduction_db=wanted - peak,
                              quant_noise_dbfs=quantization_noise_dbfs(setup.bit_depth)),
         dac=dac, preamp=preamp, amp=amp, acoustic=acoustic, recommendation=_recommend(setup, acoustic))
