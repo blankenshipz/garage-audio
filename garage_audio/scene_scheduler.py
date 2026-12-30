@@ -64,6 +64,9 @@ PRIORITY = (1, 1000)
 DEFAULT_PRIORITY = 100
 DEFAULT_SHELF_HZ, SHELF_Q = 100.0, 0.7
 DEEP_CUT_DB = -24.0
+# The only filters of a patch, with exactly these parameters: a linear scale, for example, would make -3 a boost.
+PATCH_FILTERS = {'Biquad': {'type', 'freq', 'q', 'gain'}, 'Gain': {'gain', 'inverted', 'mute'},
+                 'Limiter': {'clip_limit', 'soft_clip'}}
 MAX_NUMBER = 1000.0                             # a limiter or gain beyond this is a typing error
 MAX_MINUTES = 1_000_000
 MAX_NAME, MAX_DESCRIPTION = 60, 300
@@ -674,7 +677,9 @@ def _moment(at, policy):
         return datetime.datetime.now(zone)
     if type(at) is str:
         try:
-            if ':' not in at:                   # a date alone, or a compact form that is easy to get wrong
+            # Refuse a date alone and compact forms, which are easy to get wrong. Python takes any separator and would
+            # read the offset in 2026-07-11-04:00 as the time.
+            if ':' not in at or at[10:11] not in ('T', 't', ' '):
                 raise ValueError
             at = datetime.datetime.fromisoformat(at)
         except ValueError:
@@ -1057,19 +1062,31 @@ def _assert_patch(patch):
         if type(name) is not str or not PLAIN_YAML.fullmatch(name) or not isinstance(parameters, dict):
             raise SceneSchedulerError('patch: a filter needs a plain name and parameters')
         kind = item.get('type')
-        if kind == 'Limiter':
-            _number(parameters.get('clip_limit'), f'patch.{name}.clip_limit', (LIMITER_MIN_DBFS, LIMITER_MAX_DBFS))
-            limiters.add(name)
-        elif not (kind == 'Gain' or kind == 'Biquad' and parameters.get('type') == 'Lowshelf'):
+        if type(kind) is not str or kind not in PATCH_FILTERS or kind == 'Biquad' \
+                and parameters.get('type') != 'Lowshelf':
             raise SceneSchedulerError(f'patch.{name}: only Lowshelf, Gain and Limiter filters are allowed')
-        if kind != 'Limiter':
-            _number(parameters.get('gain'), f'patch.{name}.gain', (-MAX_NUMBER, 0))
+        if set(item) != {'type', 'parameters'} or set(parameters) != PATCH_FILTERS[kind]:
+            raise SceneSchedulerError(f"patch.{name}: must have exactly {', '.join(sorted(PATCH_FILTERS[kind]))}")
+        if kind == 'Limiter':
+            _number(parameters['clip_limit'], f'patch.{name}.clip_limit', (LIMITER_MIN_DBFS, LIMITER_MAX_DBFS))
+            limiters.add(name)
+        else:
+            _number(parameters['gain'], f'patch.{name}.gain', (-MAX_NUMBER, 0))
+        if kind == 'Biquad':
+            _number(parameters['freq'], f'patch.{name}.freq', SHELF_HZ)
+            _number(parameters['q'], f'patch.{name}.q', (0.1, SHELF_Q))         # a higher Q boosts beside the shelf
+        for key in {'inverted', 'mute', 'soft_clip'} & set(parameters):
+            _boolean(parameters[key], f'patch.{name}.{key}')
     steps = patch['pipeline']
     if not isinstance(steps, list) or not steps or not all(
-            isinstance(step, dict) and isinstance(step.get('names'), list) and step['names']
+            isinstance(step, dict) and set(step) == {'type', 'channels', 'names'} and step['type'] == 'Filter'
+            and isinstance(step['channels'], list) and step['channels']
+            and all(type(channel) is int and channel >= 0 for channel in step['channels'])
+            and isinstance(step['names'], list) and step['names']
             and set(map(str, step['names'])) <= set(patch['filters']) and step['names'][-1] in limiters
             for step in steps):
-        raise SceneSchedulerError('patch: every pipeline step must end with the limiter')
+        raise SceneSchedulerError('patch: every pipeline step must be a Filter for some channels, and end with the '
+                                  'limiter')
 
 
 def build_camilladsp_override_patch(trace, channels=(0, 1)):
@@ -1370,13 +1387,17 @@ def _simulation_text(report):
     return '\n'.join([*lines, *_findings_text(report.findings), SAFETY_NOTE])
 
 
-def _emit(text):
-    """Print a text. If the reader, like head, has stopped, that is no error, and the verdict still counts."""
+def _emit(text, file=None):
+    """Print a text. If the reader, like head, has stopped, that is no error, and the exit status still counts."""
+    stream = sys.stdout if file is None else file
     try:
-        print(text, flush=True)                 # does nothing if sys.stdout is None, as with a closed stdout
+        try:
+            print(text, file=file, flush=True)  # does nothing if sys.stdout is None, as with a closed stdout
+        except UnicodeEncodeError:              # a name that the terminal cannot show; nothing was printed yet
+            print(text.encode(stream.encoding, 'backslashreplace').decode(stream.encoding), file=file, flush=True)
     except BrokenPipeError:
         sink = os.open(os.devnull, os.O_WRONLY)  # for the flush of the interpreter at its end
-        os.dup2(sink, sys.stdout.fileno())
+        os.dup2(sink, stream.fileno())
         os.close(sink)
 
 
@@ -1387,7 +1408,8 @@ def _dump(value):
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         """One line on stderr and no usage text."""
-        self.exit(2, f"error: {' '.join(message.split())}\n")
+        _emit(f"error: {' '.join(message.split())}", sys.stderr)
+        self.exit(2)
 
     def print_help(self, file=None):
         if file is None:
@@ -1471,7 +1493,7 @@ def main(argv=None):
     except SceneSchedulerError as error:
         if options.json:
             _emit(_dump(error_payload(error)))
-        print(f"error: {' '.join(error.message.split())}", file=sys.stderr)
+        _emit(f"error: {' '.join(error.message.split())}", sys.stderr)
         return 2
     _emit(text)
     return status

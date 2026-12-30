@@ -247,6 +247,30 @@ class TimeTests(Case):
         self.assertEqual(decide(plan, '2026-07-11T12:00:00Z').hhmm, '08:00')
         self.assertEqual(decide(plan, '2026-01-11T12:00:00Z').hhmm, '07:00')
 
+    def test_both_nights_of_a_clock_change(self):
+        try:
+            plan = policy(quiet=(window(days='sat'),), timezone='America/New_York')
+        except ss.SceneSchedulerError:
+            self.skipTest('no time zone data here')
+        # 2026-03-08 has no 02:30, 2026-11-01 has 01:30 twice. The window ends at 07:00 on the clock both times.
+        for when, hhmm, tier in (('2026-03-08T06:59:00Z', '01:59', 'quiet_hours'),
+                                 ('2026-03-08T07:00:00Z', '03:00', 'quiet_hours'),
+                                 ('2026-03-08T10:59:00Z', '06:59', 'quiet_hours'),
+                                 ('2026-03-08T11:00:00Z', '07:00', 'default_fallback'),
+                                 ('2026-11-01T05:30:00Z', '01:30', 'quiet_hours'),
+                                 ('2026-11-01T06:30:00Z', '01:30', 'quiet_hours'),
+                                 ('2026-11-01T11:59:00Z', '06:59', 'quiet_hours'),
+                                 ('2026-11-01T12:00:00Z', '07:00', 'default_fallback')):
+            with self.subTest(when=when):
+                found = decide(plan, when)
+                self.assertEqual((found.day, found.hhmm, found.winning_tier), ('sun', hhmm, tier))
+
+    def test_an_offset_after_a_date_is_no_time(self):
+        for when in ('2026-07-11+04:00', '2026-07-11-04:00', '20260711T22:30', '2026-07-11x22:30'):
+            with self.subTest(when=when):
+                self.refuses(ss.evaluate_policy, self.PLAN, when, contains='at:')
+        self.assertEqual(decide(self.PLAN, '2026-07-11 22:30').hhmm, '22:30')
+
     def test_bad_zones(self):
         for label in ('', 'Mars/Base', '../etc', '+25:00', 'EST5EDT4X', None, 4, 'America', '/etc/localtime'):
             with self.subTest(label=label):
@@ -1090,6 +1114,22 @@ class CamillaTests(Case):
                 change(patch)
                 self.refuses(ss.format_camilladsp_yaml, patch)
 
+    def test_a_patch_with_a_hidden_boost_or_without_its_limiter(self):
+        def trim(**more): return lambda patch: patch['filters']['scene_bass_trim']['parameters'].update(more)
+        def mute(**more): return lambda patch: patch['filters']['scene_mute']['parameters'].update(more)
+        def step(**more): return lambda patch: patch['pipeline'][0].update(more)
+        changes = {'linear': mute(gain=-3.0, scale='linear', mute=False), 'text mute': mute(mute='yes'),
+                   'resonant': trim(q=20.0), 'no q': trim(q=None), 'far shelf': trim(freq=20000.0),
+                   'slope': trim(slope=6.0), 'bypassed': step(bypassed=True), 'mixer': step(type='Mixer'),
+                   'no channels': step(channels=[]), 'text channel': step(channels=['0']),
+                   'list type': lambda patch: patch['filters']['scene_mute'].update(type=[])}
+        for name, change in changes.items():
+            with self.subTest(name):
+                patch = self.patch(session_elapsed_min=240)
+                ss.format_camilladsp_yaml(patch)
+                change(patch)
+                self.refuses(ss.format_camilladsp_yaml, patch, contains='patch')
+
     def test_yaml_reads_back(self):
         for name, plan in ss.PRESETS.items():
             for more in ({}, {'garage_door_open': True}, {'session_elapsed_min': 240}):
@@ -1470,6 +1510,23 @@ class CommandLineTests(FileCase):
             finally:
                 os.close(write)
             self.assertEqual((done.returncode, done.stderr), (code, ''), argv)
+
+    def test_an_error_nobody_reads(self):
+        for argv in (('--preset', 'unknown'), ('--nonsense',)):
+            read, write = os.pipe()
+            os.close(read)
+            try:
+                done = self.module(*argv, capture_output=False, stdout=subprocess.PIPE, stderr=write)
+            finally:
+                os.close(write)
+            self.assertEqual((done.returncode, done.stdout), (2, ''), argv)
+
+    def test_a_name_the_terminal_cannot_show(self):
+        path = self.file(json.dumps({**ss.get_preset(self.PASS[1]).to_dict(), 'name': 'caf\u00e9'}))
+        out = io.TextIOWrapper(io.BytesIO(), 'ascii')
+        with mock.patch.object(ss.sys, 'stdout', out):
+            self.assertEqual(ss.main(['--policy', str(path), '--at', NOON]), 0)
+        self.assertIn(b'(caf\\xe9)', out.buffer.getvalue())
 
     def test_a_closed_stdout(self):
         for argv, code in ((self.PASS, 0), (self.FAIL, 1)):
