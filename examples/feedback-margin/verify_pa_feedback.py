@@ -43,6 +43,7 @@ Advisor: docs/feedback-margin-advisor.md
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
@@ -329,12 +330,28 @@ def notch(text):
     return dict(zip(advisor.NOTCH_LIMITS, map(number, parts)))
 
 
+def emit(text):
+    """Print a text. If the reader, like head, has stopped, that is no error, and the verdict still counts."""
+    try:
+        print(text, flush=True)                     # does nothing if sys.stdout is None, as with a closed stdout
+    except BrokenPipeError:
+        sink = os.open(os.devnull, os.O_WRONLY)     # for the flush of the interpreter at its end
+        os.dup2(sink, sys.stdout.fileno())
+        os.close(sink)
+
+
 class Parser(argparse.ArgumentParser):
     """Errors are one line on stderr, without the long usage text."""
 
     def error(self, message):
         line = ''.join(char if char.isprintable() else '?' for char in ' '.join(message.split()))
         self.exit(2, f'error: {line}\n')
+
+    def print_help(self, file=None):
+        if file is None:
+            emit(self.format_help().rstrip('\n'))
+        else:
+            super().print_help(file)
 
 
 # Group: {argument of the advisor: help}. The limits, choices and defaults are the advisor's.
@@ -422,17 +439,17 @@ def main(argv=None):
             parser.error(f"{'--all' if args['all'] else '--list-presets'}: cannot be combined with "
                          f"{', '.join(map(option, overrides))}")
         if args['list_presets']:
-            print(list_presets(as_json))
+            emit(list_presets(as_json))
             return 0
         result = verify_all()
-        print(as_json_text(result) if as_json else render_all(result))
+        emit(as_json_text(result) if as_json else render_all(result))
         return result['exit_status']
     preset = args['preset'] or (None if overrides else DEFAULT_PRESET)
     try:
         result = verify(preset, overrides)
     except advisor.FeedbackMarginAdvisorError as error:
         parser.error(in_options(error.message))         # exits with 2
-    print(as_json_text(result) if as_json else render_text(result))
+    emit(as_json_text(result) if as_json else render_text(result))
     return result['exit_status']
 
 

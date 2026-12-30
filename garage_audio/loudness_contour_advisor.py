@@ -41,7 +41,8 @@ Ported boxes: below the tuning, the air no longer holds the cone. f3 stands for 
 
 * A Butterworth high-pass of 24 dB/octave at 0.8 * f3 is recommended and put into the filters.
 * A stated high-pass below 0.75 * f3 warns and below 0.5 * f3 fails; the filters get the recommended one instead. None
-  at all warns if there is something to compensate. For every box, a high-pass above f3 warns, as it takes bass away.
+  at all warns if there is something to compensate, and so does a stated one without f3. For every box, a
+  high-pass above f3 warns, as it takes bass away.
 
 Judgements, all limits inclusive on the better side:
 
@@ -63,6 +64,7 @@ import dataclasses
 import functools
 import json
 import math
+import os
 import re
 import sys
 from typing import Optional
@@ -843,7 +845,11 @@ def _judge_subsonic(setup, levels, subsonic):
                        'With the bass left standing and the volume up, the cone moves freely below the tuning.',
                        advice)
     if f3 is None:
-        return None
+        if not ported:
+            return None
+        return Finding('SUBSONIC_UNVERIFIED', 'subsonic', 'WARN', f'The subsonic high-pass at {stated:g} Hz for the '
+                       'ported box cannot be verified without f3_hz.',
+                       'State f3_hz so that the high-pass can be checked against the port tuning.')
     ratio, text = _tidy(stated / f3), f'The subsonic high-pass at {stated:g} Hz is at {stated / f3:.2f} of f3'
     if ported and ratio < WARN_HPF_RATIO:
         failed = ratio < FAIL_HPF_RATIO
@@ -949,10 +955,26 @@ def _report_text(report):
     return '\n'.join([*lines, report['safety_note']])
 
 
+def _emit(text):
+    """Print a text. If the reader, like head, has stopped, that is no error, and the verdict still counts."""
+    try:
+        print(text, flush=True)                     # does nothing if sys.stdout is None, as with a closed stdout
+    except BrokenPipeError:
+        sink = os.open(os.devnull, os.O_WRONLY)     # for the flush of the interpreter at its end
+        os.dup2(sink, sys.stdout.fileno())
+        os.close(sink)
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         """One line on stderr and no usage text."""
         self.exit(2, f"error: {' '.join(message.split())}\n")
+
+    def print_help(self, file=None):
+        if file is None:
+            _emit(self.format_help().rstrip('\n'))
+        else:
+            super().print_help(file)
 
 
 _HELP = {
@@ -985,16 +1007,16 @@ def main(argv=None):
     options = vars(_parser().parse_args(argv))
     as_json, listing = options.pop('json'), options.pop('list_presets')
     if listing:
-        print(json.dumps(list_presets(), indent=2, allow_nan=False) if as_json else _presets_text())
+        _emit(json.dumps(list_presets(), indent=2, allow_nan=False) if as_json else _presets_text())
         return 0
     try:
         report = audit_loudness_contour(**options).to_dict()
     except LoudnessContourAdvisorError as error:
         if as_json:
-            print(json.dumps(error_payload(error), indent=2, allow_nan=False))
+            _emit(json.dumps(error_payload(error), indent=2, allow_nan=False))
         print(f'error: {error.message}', file=sys.stderr)
         return 2
-    print(json.dumps(report, indent=2, allow_nan=False) if as_json else _report_text(report))
+    _emit(json.dumps(report, indent=2, allow_nan=False) if as_json else _report_text(report))
     return 0 if report['ok'] else 1
 
 

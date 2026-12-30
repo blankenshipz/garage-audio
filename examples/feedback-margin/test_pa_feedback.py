@@ -13,6 +13,7 @@ import getpass
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -930,6 +931,33 @@ class CutOnlyTest(Case):
         fake.to_dict.return_value = report
         with mock.patch.object(advisor, 'audit_feedback_margin', return_value=fake):
             self.refused(says='gain_db must be a finite number from -12 to 0')
+
+
+@unittest.skipUnless(os.name == 'posix', 'needs POSIX pipes')
+class BrokenPipeTest(Case):
+    def closed(self, *args):
+        """(exit status, stderr) with a stdout that nobody reads."""
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            done = subprocess.run([sys.executable, str(SCRIPT), *args], stdout=writer, stderr=subprocess.PIPE,
+                                  text=True, cwd=ROOT, timeout=60)
+        finally:
+            os.close(writer)
+        return done.returncode, done.stderr
+
+    def test_reports_keep_the_verdict(self):
+        for args, code in (((), 0), (('--preset', OMNI), 1), (('--all',), 1), (('--list-presets',), 0)):
+            for more in ((), ('--json',)):
+                self.assertEqual(self.closed(*args, *more), (code, ''), (args, more))
+
+    def test_help(self):
+        self.assertEqual(self.closed('--help'), (0, ''))
+
+    def test_invalid_input_is_still_reported(self):
+        code, err = self.closed('--preset', 'x')
+        self.assertEqual(code, 2)
+        self.assertRegex(err, ONE_ERROR)
 
 
 class SourceTest(Case):

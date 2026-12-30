@@ -12,11 +12,13 @@ import io
 import itertools
 import json
 import math
+import os
 import re
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -715,11 +717,22 @@ class SubsonicTests(Case):
 
     def test_stated_without_f3_is_not_judged(self):
         report = audit(listening_spl_db=65, reference_spl_db=80, enclosure_type='ported', subsonic_hpf_hz=25)
-        self.assertEqual((report.status, report.subsonic.used_hz), ('PASS', 25))
+        self.assertEqual((report.status, report.subsonic.used_hz), ('WARN', 25))
+        self.has(report, 'SUBSONIC_UNVERIFIED', 'WARN')
         self.assertIn('subsonic_hpf_hz:', ' '.join(report.not_judged))
         for box in (None, 'sealed'):
             report = audit(listening_spl_db=65, reference_spl_db=80, enclosure_type=box, subsonic_hpf_hz=60)
+            self.assertEqual(report.status, 'PASS')
+            self.assertFalse([code for code in self.codes(report) if code.startswith('SUBSONIC')])
             self.assertIn('subsonic_hpf_hz: cannot be judged without f3_hz.', report.not_judged)
+
+    def test_ported_with_a_useless_highpass_and_no_f3_never_passes(self):
+        for listening in (60, 80):                  # also with nothing to compensate
+            report = audit(listening_spl_db=listening, reference_spl_db=80, enclosure_type='ported',
+                           subsonic_hpf_hz=10)
+            self.assertEqual(report.status, 'WARN')
+            self.has(report, 'SUBSONIC_UNVERIFIED', 'WARN')
+            self.assertIn('State f3_hz', ' '.join(report.to_dict()['recommendations']))
 
     def test_the_highpass_protects_below_the_tuning(self):
         filters = lc.camilladsp_filters(60, 80, 80, 'ported')
@@ -1170,6 +1183,36 @@ class CommandLineTests(Case):
         done = self.module('--preset', 'unknown')
         self.assertEqual((done.returncode, done.stdout, done.stderr.count('\n')), (2, '', 1))
         self.assertTrue(done.stderr.startswith('error: preset:'))
+
+    def closed(self, *args):
+        """(exit status, stderr) with a stdout that nobody reads."""
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            done = subprocess.run([sys.executable, '-B', '-m', 'garage_audio.loudness_contour_advisor', *args],
+                                  stdout=writer, stderr=subprocess.PIPE, text=True, cwd=ROOT, timeout=60)
+        finally:
+            os.close(writer)
+        return done.returncode, done.stderr
+
+    @unittest.skipUnless(os.name == 'posix', 'needs POSIX pipes')
+    def test_a_reader_that_left_keeps_the_verdict(self):
+        for args, code in ((('--preset', 'late-night-workshop-pass'), 0), (('--preset', 'noisy-dac-whisper-fail'), 1),
+                           (('--list-presets',), 0), (('--help',), 0)):
+            for more in ((), ('--json',)):
+                self.assertEqual(self.closed(*args, *more), (code, ''), (args, more))
+
+    @unittest.skipUnless(os.name == 'posix', 'needs POSIX pipes')
+    def test_a_reader_that_left_with_invalid_input(self):
+        code, err = self.closed(*self.ARGS, '--limiter-dbfs', '0', '--json')
+        self.assertEqual((code, err.count('\n')), (2, 1), err)
+        self.assertTrue(err.startswith('error: limiter_dbfs:'))
+
+    def test_a_closed_stdout(self):
+        """Python sets sys.stdout to None then."""
+        for name, code in (('late-night-workshop-pass', 0), ('noisy-dac-whisper-fail', 1)):
+            with mock.patch.object(lc.sys, 'stdout', None):
+                self.assertEqual(lc.main(['--preset', name]), code)
 
 
 class ModuleTests(Case):
