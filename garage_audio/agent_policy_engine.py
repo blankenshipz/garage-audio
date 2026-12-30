@@ -20,7 +20,8 @@ Hard limits, all inclusive on the safe side and without any exception:
    0.75 of the port tuning or above.
 5. Alignment delays are from 0 to 20 ms.
 6. An identify tone is at most at -20 dBFS, and on a tweeter it needs the high-pass of rule 3 even without bi-amping.
-7. A measurement sweep is at most at -12 dBFS.
+7. A measurement sweep is at most at -12 dBFS, and on a tweeter it needs the high-pass of rule 3 even without
+   bi-amping. A sweep that names no channel is only warned about.
 8. Playback lasts more than 0 and at most 240 minutes, and so does the play cap of the service.
 9. The service has Restart=no.
 
@@ -587,20 +588,22 @@ def _read_identify(action, clamp):
 def _judge_tone(kind, values, state):
     """(violations, warnings) of a sweep or an identify tone, which are not part of the state."""
     found, warnings, level = [], [], values['level_dbfs']
-    code, rule, ceiling, what = (('SWEEP_TOO_LOUD', 7, SWEEP_CEILING_DBFS, 'A measurement sweep') if kind == 'run_sweep'
-                                 else ('IDENTIFY_TOO_LOUD', 6, IDENTIFY_CEILING_DBFS, 'An identify tone'))
+    code, unprotected, rule, ceiling, what = (
+        ('SWEEP_TOO_LOUD', 'SWEEP_TWEETER_UNPROTECTED', 7, SWEEP_CEILING_DBFS, 'A measurement sweep')
+        if kind == 'run_sweep' else
+        ('IDENTIFY_TOO_LOUD', 'IDENTIFY_TWEETER_UNPROTECTED', 6, IDENTIFY_CEILING_DBFS, 'An identify tone'))
     if level > ceiling:
         found.append(_violation(rule, code, f'{kind}.level_dbfs', level, f'<= {ceiling:g} dBFS',
                                 f'{what} at {level:.10g} dBFS is too loud. {ceiling:g} dBFS is the most.'))
     channel = values.get('channel', '')
     problem = _tweeter_problem(state['crossover']) if 'tweeter' in channel else None
-    if problem and kind == 'run_identify':
-        found.append(_violation(6, 'IDENTIFY_TWEETER_UNPROTECTED', *problem[:2], f'>= {TWEETER_HIGHPASS_MIN_HZ:g} Hz',
-                                f'An identify tone on {channel} needs the tweeter high-pass at '
-                                f'{TWEETER_HIGHPASS_MIN_HZ:g} Hz or above, but {problem[2]}.'))
-    elif problem:
-        warnings.append(f'The sweep on {channel} has no safe tweeter high-pass: {problem[2]}. No hard limit forbids '
-                        f'it, but set one at {TWEETER_HIGHPASS_MIN_HZ:g} Hz or above first.')
+    if problem:
+        found.append(_violation(rule, unprotected, *problem[:2], f'>= {TWEETER_HIGHPASS_MIN_HZ:g} Hz',
+                                f'{what} on {channel} needs the tweeter high-pass at {TWEETER_HIGHPASS_MIN_HZ:g} Hz or '
+                                f'above, but {problem[2]}.'))
+    if not channel and _tweeter_problem(state['crossover']):
+        warnings.append('The sweep names no channel, so its tweeter high-pass was not judged. Name the channel, and '
+                        'never play it on a tweeter without a safe high-pass.')
     return found, warnings
 
 

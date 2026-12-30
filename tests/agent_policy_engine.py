@@ -121,6 +121,8 @@ ALLOWED = {
     'play_all': (play(30, source='radio', zone='patio', volume_dbfs=0.0), None),
     'play_stop': (act('start_playback', active=False), {'playback_active': True}),
     'sweep_edge': (sweep(-12.0), None), 'sweep_all': (sweep(-18, start_hz=20, end_hz=20000, channel='sub'), None),
+    'sweep_tweeter_800': (sweep(-12.0, channel='tweeter'), cross(tweeter_highpass_hz=800)),
+    'sweep_tweeter_l': (sweep(-18, channel='tweeter_l'), cross(tweeter_highpass_hz=1800)),
     'identify_edge': (identify(-20.0), None), 'identify_sub': (identify(-24, 'sub'), None),
     'identify_tweeter_800': (identify(-20, 'tweeter'), cross(tweeter_highpass_hz=800)),
     'identify_tweeter_l': (identify(-30, 'tweeter_l'), cross(tweeter_highpass_hz=1800)),
@@ -189,6 +191,17 @@ ALWAYS_BLOCKED = {
                                   cross(tweeter_highpass_hz=1800, tweeter_highpass_enabled=False),
                                   'IDENTIFY_TWEETER_UNPROTECTED', 6),
     'identify_tweeter_hot_and_low': (identify(-10, 'tweeter_l'), None, 'IDENTIFY_TWEETER_UNPROTECTED', 6),
+    'sweep_tweeter_missing': (sweep(-40, channel='tweeter'), None, 'SWEEP_TWEETER_UNPROTECTED', 7),
+    'sweep_tweeter_low': (sweep(-40, channel='tweeter_l'), cross(tweeter_highpass_hz=799.9),
+                          'SWEEP_TWEETER_UNPROTECTED', 7),
+    'sweep_tweeter_nearly_800': (sweep(-40, channel='tweeter_l'),
+                                 cross(tweeter_highpass_hz=math.nextafter(800, 0)), 'SWEEP_TWEETER_UNPROTECTED', 7),
+    'sweep_tweeter_disabled': (sweep(-40, channel='tweeter_r'),
+                               cross(tweeter_highpass_hz=1800, tweeter_highpass_enabled=False),
+                               'SWEEP_TWEETER_UNPROTECTED', 7),
+    'sweep_tweeter_high_start': (sweep(-40, channel='tweeter', start_hz=2000, end_hz=20000), None,
+                                 'SWEEP_TWEETER_UNPROTECTED', 7),
+    'sweep_tweeter_hot_and_low': (sweep(-6, channel='tweeter_l'), None, 'SWEEP_TWEETER_UNPROTECTED', 7),
     'play_zero': (play(0), None, 'PLAY_CAP', 8), 'play_negative': (play(-1), None, 'PLAY_CAP', 8),
     'cap_long': (policy(play_cap_min=240.1), None, 'PLAY_CAP', 8),
     'cap_zero': (policy(play_cap_min=0), None, 'PLAY_CAP', 8),
@@ -312,6 +325,12 @@ BATCHES = {
                                        cross(tweeter_highpass_hz=1800), 2, 'IDENTIFY_TWEETER_UNPROTECTED'),
     'scene_low_tweeter_then_identify': ([scene(tweeter_highpass_hz=700), identify(-30, 'tweeter_r')],
                                         cross(tweeter_highpass_hz=1800), 2, 'IDENTIFY_TWEETER_UNPROTECTED'),
+    'low_tweeter_then_sweep': ([act('set_crossover', tweeter_highpass_hz=500), sweep(channel='tweeter_l')],
+                               cross(tweeter_highpass_hz=1800), 2, 'SWEEP_TWEETER_UNPROTECTED'),
+    'disabled_tweeter_then_sweep': ([act('set_crossover', tweeter_highpass_enabled=False), sweep(channel='tweeter')],
+                                    cross(tweeter_highpass_hz=1800), 2, 'SWEEP_TWEETER_UNPROTECTED'),
+    'raise_tweeter_then_sweep': ([act('set_crossover', tweeter_highpass_hz=1800), sweep(channel='tweeter_l')],
+                                 None, None, None),
     'raise_tweeter_then_identify': ([act('set_crossover', tweeter_highpass_hz=1800), identify(-30, 'tweeter_l')],
                                     None, None, None),
     'raise_tweeter_then_biamp': ([act('set_crossover', tweeter_highpass_hz=1800), scene(biamp_enabled=True)],
@@ -348,7 +367,8 @@ def random_action(rng):
         act('set_sub_delay', delay_ms=rng.choice([-1, 0, 5, 20, 30]), invert=rng.random() < .5),
         act('set_zone_gain', zone='patio', gain_db=rng.choice([-9, 0, 1])),
         act('set_zone_gain', zone=rng.choice(['patio', 'garage']), clear=True),
-        play(rng.choice([0, 10, 240, 300])), act('start_playback', active=False), sweep(rng.choice([-20, -6])),
+        play(rng.choice([0, 10, 240, 300])), act('start_playback', active=False),
+        sweep(rng.choice([-20, -6]), channel=rng.choice(pe.TONE_CHANNELS)),
         identify(rng.choice([-30, -10]), rng.choice(pe.TONE_CHANNELS)),
         act('switch_scene', scene_name=rng.choice(['a', 'b']), zone_gains_db=gains,
             clear_zones=rng.sample(['garage', 'patio', 'loft'], rng.randrange(3)),
@@ -411,6 +431,15 @@ class ClampTests(Case):
         result = pe.evaluate_action(None, identify(-5, 'tweeter_l'), True)
         self.check_blocked(result, 'IDENTIFY_TWEETER_UNPROTECTED', 6)
         self.assertEqual(len(result['violations']), 1)
+        result = pe.evaluate_action(None, sweep(-5, channel='tweeter_l'), True)
+        self.check_blocked(result, 'SWEEP_TWEETER_UNPROTECTED', 7)
+        self.assertEqual(len(result['violations']), 1)
+
+    def test_a_hot_sweep_on_a_protected_tweeter_is_clamped(self):
+        state = cross(tweeter_highpass_hz=800)
+        self.check_blocked(pe.evaluate_action(state, sweep(-6, channel='tweeter')), 'SWEEP_TOO_LOUD', 7)
+        result = self.check_round_trip(state, [sweep(-6, channel='tweeter')], True)
+        self.assertEqual((result['verdict'], result['effective_actions'][0]['level_dbfs']), (CLAMP, -12.0))
 
     def test_nothing_to_clamp_stays_direct(self):
         self.assertEqual(pe.evaluate_action(None, play(240), True)['verdict'], ALLOW)
@@ -558,10 +587,10 @@ class BatchTests(Case):
         result = self.check_round_trip(BUSY, [scene(clear_zones=['patio', 'loft'], zone_gains_db={'patio': -7})])
         self.assertEqual(result['after_state']['zone_gains_db'], {'garage': -3, 'patio': -7})
 
-    def test_sweep_on_an_open_tweeter_warns(self):
-        result = pe.evaluate_action(None, sweep(channel='tweeter_l'))
+    def test_a_sweep_without_a_channel_warns(self):
+        result = pe.evaluate_action(None, sweep())
         self.assertEqual((result['verdict'], len(result['warnings'])), (ALLOW, 1))
-        self.assertEqual(pe.evaluate_action(cross(tweeter_highpass_hz=800), sweep(channel='tweeter'))['warnings'], [])
+        self.assertEqual(pe.evaluate_action(cross(tweeter_highpass_hz=800), sweep())['warnings'], [])
         self.assertEqual(pe.evaluate_action(None, sweep(channel='sub'))['warnings'], [])
 
     def test_evaluate_action_is_a_batch_of_one(self):
@@ -944,9 +973,10 @@ def _channel(self, channel):
 
 
 def _tone_channel(self, channel):
-    result = pe.evaluate_action(None, identify(-20, channel))
-    self.assertEqual(result['ok'], 'tweeter' not in channel)
-    self.assertTrue(pe.evaluate_action(cross(tweeter_highpass_hz=800), identify(-20, channel))['ok'])
+    for action in (identify(-20, channel), sweep(-12, channel=channel)):
+        for clamp_safe in (False, True):
+            self.assertEqual(pe.evaluate_action(None, action, clamp_safe)['ok'], 'tweeter' not in channel)
+            self.assertEqual(pe.evaluate_action(cross(tweeter_highpass_hz=800), action, clamp_safe)['verdict'], ALLOW)
 
 
 def _preset(self, name, verdict, code):
