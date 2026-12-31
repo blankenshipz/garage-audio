@@ -15,6 +15,9 @@ their exact values. For what to look for in each part, with worked examples, rea
 **Before you buy, run the [offline checks](#verify-your-hardware-with-offline-checks).** They are free, need no audio hardware and take the
 numbers from a data sheet. They can show a missing channel or an overloaded amplifier while it is still a line on a shopping list.
 
+**Not sure what to buy? Run the [rig selector](#pick-a-tier-with-the-rig-selector).** It turns a budget into a parts list and a linted
+CamillaDSP starting point.
+
 **After you try it, tell us.** One garage has verified one DAC. Your report, also of a failure, saves the next builder a
 wrong purchase: [share what you verified](#share-what-you-verified).
 
@@ -23,6 +26,9 @@ wrong purchase: [share what you verified](#share-what-you-verified).
 | You want to | Go to |
 |---|---|
 | Know what works today | [Compatibility at a glance](#compatibility-at-a-glance) |
+| Start from a budget | [Four budget tiers](#four-budget-tiers) |
+| Get a parts list from a command | [Pick a tier with the rig selector](#pick-a-tier-with-the-rig-selector) |
+| Compare with a receiver, Sonos or miniDSP | [Why Garage Audio instead of a box from the shop](#why-garage-audio-instead-of-a-box-from-the-shop) |
 | Choose the computer | [Linux hosts](#linux-hosts) |
 | Choose the DAC and count outputs | [Multichannel USB DACs and audio interfaces](#multichannel-usb-dacs-and-audio-interfaces) |
 | Measure the room | [Measurement microphones](#measurement-microphones) |
@@ -41,6 +47,154 @@ wrong purchase: [share what you verified](#share-what-you-verified).
 | **Layouts** | `2.0`, `2.1`, `2.2` and `bi-amp`, with at most four outputs. Only `2.0` has played on real hardware | Bi-amp with a sub, three-way active, separate zones on one DAC |
 | **Microphone** | Optional. USB with calibration files, or XLR on an interface input. Not verified on real hardware | A phone |
 | **Amplifiers, speakers** | Any that suit each other. The software cannot see them | |
+
+## Four budget tiers
+
+**All prices are approximate US street prices for planning.** They are not quotes, nobody looked them up for you today, and tax and shipping
+are extra. These are example parts lists, not builds that somebody has tested.
+
+### Which tier fits
+
+| You want | Tier | Target | Outputs used | Full Docker stack |
+|---|---|---|---|---|
+| Music in the garage for little money | **1. Starter 2.0** | ~$180, with a computer you own | 2 | `2.0`, on x86_64 only |
+| Bass that you can level and delay by itself | **2. Workshop 2.1** | ~$450, with a computer you own | 3 | `2.1`, on x86_64 only |
+| One amplifier channel per driver | **3. Active 2-way bi-amp** | ~$1,100 | 4 | `bi-amp`, on x86_64 only |
+| Different music in the garage and on the patio | **4. Multi-zone** | ~$2,200 | 5 | **None.** You run your own CamillaDSP |
+
+### What each tier contains
+
+| | 1. Starter | 2. Workshop | 3. Bi-amp | 4. Multi-zone |
+|---|---|---|---|---|
+| **Host** | A computer you own, N100 class mini-PC, or Pi 4/5 | A computer you own, or N100 class | N100 class mini-PC | x86_64 mini-PC, 8 to 16 GB |
+| **USB audio** | 2-channel DAC | 4-output interface | UMC1820, MOTU or larger Focusrite class | 8 or more line outputs |
+| **Amplifier** | 2-channel class D | 2-channel class D | 4 channels, equal gain | Two 2-channel amplifiers |
+| **Speakers** | Bookshelf pair | Bookshelf pair, powered sub | 2-way with separate terminals, **film capacitor on each tweeter** | Garage pair, powered sub, weather-rated patio pair |
+| **Microphone** | Optional, extra | Optional, extra | Included | Included |
+
+**$180 is a reuse price.** Bought new, the starter parts come to roughly $245 to $510. What brings it down:
+
+- **Reuse a computer.** An old x86_64 laptop or desktop saves the most, about $90 to $200.
+- **Reuse speakers.** Any healthy 6 to 8 ohm pair will do, and saves about $60 to $130 more.
+- **Borrow the microphone**, or measure later. You can listen without one.
+
+**A Raspberry Pi 4 or 5 is a starter host only in a limited sense.** It is arm64, so it [cannot run the full Docker stack](#what-a-raspberry-pi-can-do). You
+would run and look after CamillaDSP on it yourself, without the protection of the device worker. For the full stack, choose the N100.
+
+**Tier 3 has room in the interface, not in the stack.** A UMC1820 has outputs left for a sub, but no Docker layout combines bi-amp with a sub.
+
+## Pick a tier with the rig selector
+
+You need a checkout and Python 3.13 or newer. No audio hardware, no installation, no account. It plays nothing and writes no file:
+
+```sh
+python3 examples/hardware-bom/rig_selector.py
+```
+
+```text
+Garage Audio BOM tiers (approximate USD, not quotes)
+
+#  Tier       Target   All new        Host reused    Layout     Docker layout
+1  starter    $180     $245-510       $155-310       2.0        2.0
+2  workshop   $450     $530-870       $400-670       2.1        2.1
+3  biamp      $1,100   $1,010-1,745   $860-1,495     biamp      bi-amp
+4  multizone  $2,200   $1,610-3,225   $1,430-2,925   2.1 + 2.0  none (own config)
+
+Next: --tier starter, --budget 500 --sub, --tier biamp --emit-dsp, or --verify
+```
+
+Ask for what you need. The answer is a parts list and a channel map:
+
+```sh
+python3 examples/hardware-bom/rig_selector.py --budget 500 --sub
+```
+
+```text
+Tier 2: Workshop 2.1 with dedicated sub out (workshop)
+Why: Highest tier with a target within $500.
+
+Parts (approximate USD, not quotes)
+  $130-200  Host computer [reuse if you own it]
+            Reused x86_64 PC or N100 class mini-PC
+  $110-160  USB interface
+            4-output class-compliant interface
+  $60-110   Amplifier
+            2-channel class D, 50 to 100 W per channel
+  $80-150   Speakers [reuse if you own it]
+            Passive bookshelf pair, 6 to 8 ohm
+  $120-200  Subwoofer [reuse if you own it]
+            Powered 8 to 10 inch sub with a line input
+  $30-50    Cables
+            Interconnects, sub cable, speaker wire
+  $80-125   Measurement microphone [optional, not in totals]
+            USB (UMIK-1 / UMIK-2 class) or XLR omni, with its own 90-degree file
+
+Target: about $450. All new: $530-870. Host reused: $400-670.
+The target reuses a computer you already own. Add the host line for a build with only new parts.
+
+ALSA channel map (from 0)
+  0  main_left     Amplifier input left
+  1  main_right    Amplifier input right
+  2  sub           Line input of the powered sub
+
+Docker layout: 2.1
+Host: Raspberry Pi 4/5 (arm64) runs the offline planners, or a CamillaDSP you manage yourself. It cannot run the full Docker stack.
+Example parts, not tested builds. Only stereo playback on a Behringer UMC1820 has been reported on real hardware.
+Next: python3 examples/hardware-bom/rig_selector.py --tier workshop --emit-dsp
+```
+
+`--emit-dsp` prints a CamillaDSP configuration to start from:
+
+```sh
+python3 examples/hardware-bom/rig_selector.py --tier starter --emit-dsp
+```
+
+```text
+# Starter 2.0 garage rig: CamillaDSP starting point from rig_selector.py
+# Replace both device names; match channels and format to what your devices report.
+# Crossover, pad and delay are placeholders: take them from data sheets and measurements.
+# Never boost. Keep the limiter last. Lint again after every edit.
+# CamillaDSP has no play cap: outside the Garage Audio stack, stop playback within 240 minutes yourself.
+#   output 0  main_left: Amplifier input left
+#   output 1  main_right: Amplifier input right
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  capture: {"type": "Alsa", "channels": 2, "device": "hw:CAPTURE_PLACEHOLDER", "format": "S32_LE"}
+  playback: {"type": "Alsa", "channels": 2, "device": "hw:PLAYBACK_PLACEHOLDER", "format": "S32_LE"}
+filters:
+  eq_cut: {"type": "Biquad", "parameters": {"type": "Peaking", "freq": 125, "q": 4.0, "gain": 0.0}}
+  shelf_cut: {"type": "Biquad", "parameters": {"type": "Lowshelf", "freq": 100, "q": 0.7, "gain": 0.0}}
+  delay_main_left: {"type": "Delay", "parameters": {"delay": 0.0, "unit": "ms"}}
+  output_limiter: {"type": "Limiter", "parameters": {"clip_limit": -1.0, "soft_clip": true}}
+  delay_main_right: {"type": "Delay", "parameters": {"delay": 0.0, "unit": "ms"}}
+mixers:
+  route: {"channels": {"in": 2, "out": 2}, "labels": ["main_left", "main_right"], "mapping": [{"dest": 0, "sources": [{"channel": 0, "gain": 0}]}, {"dest": 1, "sources": [{"channel": 1, "gain": 0}]}]}
+pipeline:
+  - {"type": "Mixer", "name": "route"}
+  - {"type": "Filter", "channels": [0], "names": ["eq_cut", "shelf_cut", "delay_main_left", "output_limiter"]}
+  - {"type": "Filter", "channels": [1], "names": ["eq_cut", "shelf_cut", "delay_main_right", "output_limiter"]}
+```
+
+**This is a starting point, not a finished tuning.** The EQ slots stay at 0 dB until you have measured. The channel map counts from 0 and is generic: a UMC1820
+on the reference system uses outputs 3 and 4 for the speakers, and its sample format is `S24_3LE`. So match channels, format and sockets to your device.
+
+`--verify` builds the configuration of every tier, reads the printed YAML back, and checks it with the project's [DSP linter](dsp-linter.md) and the
+[limits below](#limits-that-shape-your-parts-list):
+
+```sh
+python3 examples/hardware-bom/rig_selector.py --verify
+```
+
+```text
+ok   starter    2 outputs  linter: 0 errors, 0 warnings  project limits: 0 problems
+ok   workshop   3 outputs  linter: 0 errors, 0 warnings  project limits: 0 problems
+ok   biamp      4 outputs  linter: 0 errors, 0 warnings  project limits: 0 problems
+ok   multizone  5 outputs  linter: 0 errors, 0 warnings  project limits: 0 problems
+All generated configurations passed.
+```
+
+All options are in the [README of the rig selector](../examples/hardware-bom/README.md).
 
 ## Linux hosts
 
@@ -112,6 +266,25 @@ boot.** If the identity changes, music stays off until you have looked.
 **You do not need 96 kHz.** A device policy accepts 44100 to 192000 Hz, but the pipeline runs at 48000 Hz and other rates are only resampled.
 Room measurement does not work at 96000 Hz, and some interfaces offer fewer channels there. Choose the 48000 Hz mode.
 
+### USB Audio Class 2.0 and ALSA checklist
+
+- [ ] The maker or other Linux users call it **class-compliant**.
+- [ ] It appears in `aplay -l`. If it has inputs, they appear in `arecord -l`.
+- [ ] **One** mode has all your channels, 48000 Hz and a supported format together. Check with
+      [`--inspect`](hardware-profiles.md#1-inspect-it).
+- [ ] The outputs carry separate signals. A headphone copy of outputs 1 and 2 is not an extra pair.
+- [ ] Clock and routing stay as set after a power cycle, without the maker's app.
+- [ ] It has a serial number, or it will always stay in the same USB port.
+
+### Sample rate and buffer tips
+
+- **Stay at 48000 Hz** from end to end.
+- **Start with a CamillaDSP `chunksize` of 1024.** At 48000 Hz that is about 21 ms for each chunk, and the total delay is higher. For music that does
+  not matter; for live monitoring it does.
+- **Clicks or gaps?** First change the USB port and remove hubs. Then try 2048 in a configuration of your own. The
+  [tuning guide](LINUX_HOST_HARDENING_AND_AUDIO_TUNING.md) finds the cause.
+- **Two USB devices have two clocks.** A USB microphone and a DAC drift apart, so do not take fine delays from that pair.
+
 ### Which size to buy
 
 | Outputs | Good for | On the Docker stack |
@@ -170,7 +343,7 @@ You need a microphone to measure, not to listen. Do not build an EQ without one.
 
 | | USB measurement microphone | XLR measurement microphone |
 |---|---|---|
-| **Example** | UMIK-1 class | Omnidirectional condenser on an interface input |
+| **Example** | UMIK-1 or UMIK-2 class | Omnidirectional condenser on an interface input |
 | **Also needs** | A stand and a USB extension | A stand, an XLR cable and a preamp with phantom power |
 | **Calibration** | Files for its own serial number. Without one for the angle in use, sweeps are refused | Its own file, if it has one. Without it the result is uncorrected |
 | **Clock** | Its own: good for levels and EQ, not for fine delays | That of the interface, if this is also the DAC |
@@ -205,6 +378,26 @@ the [calibration and sweep guide](guides/measurement-mic-calibration-and-sweep-g
 > - **Never lift the safety earth**: no "cheater" plug, no cut or taped pin, not even to test for hum.
 > - **Work on mains wiring is for a licensed electrician.** Never fit a larger breaker, and never bypass a GFCI or RCD.
 > - **Switch amplifiers on last and off first**, with the volume down.
+
+### Limits that shape your parts list
+
+On the Docker stack, the device worker enforces these limits, and nothing you buy or configure loosens them. **In a CamillaDSP of your own, nothing enforces them.**
+There the [linter](dsp-linter.md) reports most of them, and the rig selector keeps to them in what it prints.
+
+| Limit | Value | What it means when you buy |
+|---|---|---|
+| **Output limiter** | -12 to -0.1 dBFS, always on | It limits the digital peak, **not watts**. An amplifier that is far too big can still burn a voice coil |
+| **EQ** | Cut only, 0 dB or less | EQ cannot add missing bass. Buy a larger speaker or a sub |
+| **Shelf filters** | Q of 0.7071 or less | No hidden boost beside the corner |
+| **Tweeter high-pass** | Mandatory in bi-amp, 800 Hz or higher | Choose a tweeter and woofer that can meet well above that |
+| **Delays, also for the sub** | 0 to 20 ms, never negative | If the sub is late, delay the main speakers |
+| **Play cap** | 4 hours | Playback then stops. CamillaDSP alone has no such cap |
+
+The reasons and the code behind each: [speaker safety architecture](SPEAKER_SAFETY_ARCHITECTURE.md).
+
+**Size the amplifier to the speaker.** Compare its continuous power per channel, at the real impedance, with the continuous (RMS) rating of the driver, not
+with the "peak" figure on the box. Then get a ceiling from the [limiter advisor](limiter-advisor.md). A tweeter usually takes far less power than the woofer
+beside it, so an equal four-channel amplifier needs extra care there.
 
 ### Class D or class AB in a garage
 
@@ -350,6 +543,33 @@ garage-audio lint-dsp check <graph.json> --speaker-mode biamp --tweeter-channel 
 **A check that passes is not an approval.** It says that your numbers fit together, not that they are right. More examples:
 [check the list before you order](guides/hardware-buying-guide.md#check-the-list-before-you-order).
 
+## Why Garage Audio instead of a box from the shop
+
+**It beats them on control, openness and visible limits, not on ease or maturity.** Nobody has compared the sound, and we do not claim that it is better.
+The other columns describe the class of product, so check the current manual.
+
+| | Garage Audio | Receiver (AVR) | Sonos and similar | miniDSP with REW |
+|---|---|---|---|---|
+| **Active 2-way with your own crossover** | **Yes**, `bi-amp` layout. Tested in software only | Rarely | No | Yes |
+| **Speaker limits you can read** | **Yes**, in open code, always on in the Docker stack | Chosen by the maker | Chosen by the maker | You set them |
+| **Control by an AI agent, inside fixed limits** | **Yes**, typed MCP tools | Often network control, without these limits | Through the app or a hub | Scripts, if at all |
+| **Choose and replace each part** | **Yes** | One box | One maker | Mostly |
+| **Planning without hardware** | **Yes**, free offline tools | No | No | Partly, REW is free |
+| **Setup effort** | High: Linux, Docker, a porting job | **Low to medium** | **Very low** | **Medium** |
+| **Maturity** | Early, one installation | **Mature** | **Mature** | **Established** |
+| **HDMI and surround** | No | **Yes** | Some soundbars | No |
+| **Warranty** | None | **Yes** | **Yes** | **Yes**, for the box |
+
+**Buy the box if** you want music this evening, need HDMI, or do not want to look after Linux. **Choose Garage Audio if** you want to build it, read every limit and let
+an agent help. More: [the full comparison](guides/comparing-garage-audio.md) and [coming from a miniDSP](MIGRATING_FROM_REW_AND_MINIDSP.md).
+
+**Three ways to start:**
+
+1. **Now, without hardware:** run `python3 examples/hardware-bom/rig_selector.py`.
+2. **You have hardware:** [open a GitHub issue](https://github.com/blankenshipz/garage-audio/issues/new/choose) with your hardware report.
+3. **You have a build that works:** [open a pull request](https://github.com/blankenshipz/garage-audio/pulls) with your tested BOM. The
+   [steps are below](#share-what-you-verified).
+
 ## Share what you verified
 
 This project gets more useful with every garage that reports back. You do not have to write code, and **"it stopped at step 5" is as valuable as "it
@@ -366,6 +586,9 @@ works"**.
 > **Remove serial numbers, MAC addresses, IP addresses, host names, user names and tokens before you post.** The output of `--inspect` and your device
 > policy both contain the serial number of your DAC. A model name and the USB `vendor:product` id are fine.
 
+**A tested BOM is welcome as well.** Propose it as a pull request for [`tiers.json`](../examples/hardware-bom/tiers.json), run `--verify` first, and say
+what you paid, when, and what you really heard.
+
 Hosts, amplifiers and microphones count too. If sound started by itself or was louder than expected, say so in the form: that is a
 safety problem. Report security problems [privately](../SECURITY.md#reporting-a-vulnerability), not as an issue.
 
@@ -373,6 +596,7 @@ safety problem. Report security problems [privately](../SECURITY.md#reporting-a-
 
 | Page | For |
 |---|---|
+| [BOM rig selector](../examples/hardware-bom/README.md) | Budget tiers as a command, with a CamillaDSP starting point |
 | [Hardware buying guide](guides/hardware-buying-guide.md) | What to buy and what to avoid, part by part |
 | [Hardware compatibility](hardware-compatibility.md) | The generated table of built-in DAC profiles |
 | [Hardware profiles](hardware-profiles.md) | Set up your DAC, or add a profile |
