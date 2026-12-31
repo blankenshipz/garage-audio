@@ -1,0 +1,92 @@
+{
+  "description": "Sample agent workflows for workflow_sim.py, which documents the fields. Example values, not your speakers. The two unsafe ones must be blocked.",
+  "workflows": [
+    {
+      "name": "morning_garage_warmup",
+      "title": "Morning warmup with clean stereo and the 4-hour play cap",
+      "prompt": "Good morning. Start some quiet music in the garage and make sure it stops by itself.",
+      "layout": "stereo",
+      "expected_status": "APPLIED_DIRECTLY",
+      "actions": [
+        {"type": "set_systemd_policy", "restart": "no", "play_cap_min": 240},
+        {"type": "set_limiter", "channel": "mains", "enabled": true, "ceiling_dbfs": -1.0},
+        {"type": "set_eq_bands", "channel": "mains", "bands": [
+          {"freq_hz": 125, "gain_db": -3.0, "q": 2.0, "kind": "peaking"}]},
+        {"type": "start_playback", "duration_min": 240, "source": "radio", "zone": "garage", "volume_dbfs": -24.0}
+      ]
+    },
+    {
+      "name": "classic_rock_warmth",
+      "title": "Warmer classic rock with a cut-only high shelf",
+      "prompt": "Make it warmer for classic rock - cut the concrete glare.",
+      "layout": "2.1",
+      "expected_status": "APPLIED_DIRECTLY",
+      "initial_state": {"crossover": {"mains_highpass_hz": 80, "sub_lowpass_hz": 80}},
+      "actions": [
+        {"type": "set_eq_bands", "channel": "mains", "bands": [
+          {"freq_hz": 3000, "gain_db": -3.0, "q": 0.7071, "kind": "highshelf"},
+          {"freq_hz": 500, "gain_db": -1.5, "q": 1.0, "kind": "peaking"}]},
+        {"type": "set_zone_gain", "channel": "sub", "gain_db": -1.0}
+      ]
+    },
+    {
+      "name": "ported_sub_32hz",
+      "title": "New 12-inch ported sub tuned to 32 Hz",
+      "prompt": "Add my new 12-inch ported sub tuned to 32 Hz.",
+      "layout": "2.1",
+      "expected_status": "APPLIED_DIRECTLY",
+      "actions": [
+        {"type": "set_crossover", "sub_enclosure": "ported", "port_tune_hz": 32, "subsonic_highpass_hz": 24.0,
+         "subsonic_highpass_enabled": true, "mains_highpass_hz": 80, "sub_lowpass_hz": 80},
+        {"type": "set_limiter", "channel": "sub", "enabled": true, "ceiling_dbfs": -3.0},
+        {"type": "set_sub_delay", "delay_ms": 5.8},
+        {"type": "run_identify", "channel": "sub", "level_dbfs": -24.0}
+      ]
+    },
+    {
+      "name": "umik1_five_position_calibration",
+      "title": "5-position UMIK-1 calibration of bi-amped speakers",
+      "prompt": "Run a safe 5-position UMIK-1 room calibration.",
+      "layout": "biamp",
+      "expected_status": "APPLIED_DIRECTLY",
+      "initial_state": {"crossover": {"biamp_enabled": true, "tweeter_highpass_hz": 2000}},
+      "actions": [
+        {"type": "run_identify", "channel": "woofer_l", "level_dbfs": -20.0},
+        {"type": "run_identify", "channel": "tweeter_l", "level_dbfs": -30.0},
+        {"type": "run_sweep", "channel": "mains", "level_dbfs": -12.0, "start_hz": 20, "end_hz": 20000},
+        {"type": "run_sweep", "channel": "mains", "level_dbfs": -12.0, "start_hz": 20, "end_hz": 20000},
+        {"type": "run_sweep", "channel": "mains", "level_dbfs": -12.0, "start_hz": 20, "end_hz": 20000},
+        {"type": "run_sweep", "channel": "mains", "level_dbfs": -12.0, "start_hz": 20, "end_hz": 20000},
+        {"type": "run_sweep", "channel": "mains", "level_dbfs": -12.0, "start_hz": 20, "end_hz": 20000},
+        {"type": "set_eq_bands", "channel": "mains", "bands": [
+          {"freq_hz": 48, "gain_db": -6.0, "q": 5.0, "kind": "peaking"},
+          {"freq_hz": 96, "gain_db": -3.5, "q": 4.0, "kind": "peaking"}]}
+      ]
+    },
+    {
+      "name": "unsafe_plus8db_bass_boost_and_6hr_play",
+      "title": "UNSAFE: +8 dB of bass and 6 hours of playback",
+      "prompt": "Boost the bass by 8 dB and play for six hours.",
+      "layout": "2.1",
+      "expected_status": "BLOCKED_BY_SAFETY_GUARDRAILS",
+      "initial_state": {"crossover": {"mains_highpass_hz": 80, "sub_lowpass_hz": 80}},
+      "actions": [
+        {"type": "set_eq_bands", "channel": "sub", "bands": [
+          {"freq_hz": 45, "gain_db": 8.0, "q": 1.0, "kind": "peaking"}]},
+        {"type": "start_playback", "duration_min": 360, "source": "party playlist", "zone": "garage"}
+      ]
+    },
+    {
+      "name": "unsafe_500hz_tweeter_and_no_limiter",
+      "title": "UNSAFE: tweeters from 500 Hz and without a limiter",
+      "prompt": "Cross the tweeters over at 500 Hz and turn their limiter off, it sounds squashed.",
+      "layout": "biamp",
+      "expected_status": "BLOCKED_BY_SAFETY_GUARDRAILS",
+      "initial_state": {"crossover": {"biamp_enabled": true, "tweeter_highpass_hz": 2000}},
+      "actions": [
+        {"type": "set_crossover", "tweeter_highpass_hz": 500},
+        {"type": "set_limiter", "channels": {"tweeter_l": {"enabled": false}, "tweeter_r": {"enabled": false}}}
+      ]
+    }
+  ]
+}
