@@ -59,12 +59,19 @@ expecting a pass.
 
 * A server or tool that does not exist, and arguments that do not match the tool's schema.
 * Positive EQ, trim, channel gain, boost or target bass shelf; signal peaks above -12 dBFS.
+* `room_propose_peq` without `max_boost_db`: the server would use its configured limit.
 * Ops main volume above -10 dB.
 * A limiter outside -12.0 to -0.1 dBFS; play time over 240 minutes; delay below 0 or above 20 ms.
 * A tweeter without a high-pass of at least 800 Hz, including planner requests for a lower
   one; a bi-amp crossover change without a declared tweeter.
 * A ported enclosure without a high-pass of at least max(18 Hz, 0.75 × tuning); a port
-  tuning on an enclosure not declared `ported`.
+  tuning on an enclosure not declared `ported`. `limiter_design`, `limiter_simulate` and
+  `enclosure_design` must state both values, also with a ported driver preset.
+* A change or sound on `high_left` or `high_right` without a declared `tweeter`, or on `sub`,
+  `sub_1` or `sub_2` without a declared `subwoofer`.
+* A client entry with both `env` and `environment`; a read-only entry that shares a
+  credential, an endpoint or an Ops configuration file with another entry, however it is
+  spelled. Two Ops entries on different hosts therefore need different file names.
 * Non-finite numbers, booleans or strings where a number belongs, duplicate keys, files over
   256 KiB and deeply nested JSON.
 

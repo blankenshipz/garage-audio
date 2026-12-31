@@ -174,9 +174,15 @@ before a workflow is sent. It is an advisory check and not the server-side enfor
 
 **No MCP tool sets the subsonic filter.** It is `protection.sub_highpass_hz` (10 to 40 Hz,
 default 20) in the root-owned policy, which only the owner can change. For a ported
-subwoofer the agent reads the active value (`dsp_status`, or `tuning_status` on Ops MCP);
-if it is lower than the floor above, the agent stops and asks the owner. Ported main
-speakers use `protection.mains_highpass_hz` (off by default) in the same way.
+subwoofer the agent reads the active value (`dsp_status`, or `tuning_status` on Ops MCP).
+It stops and asks the owner, before any sound or change, if the value is:
+
+* lower than the floor above;
+* `null`, which means the filter is off;
+* missing. `tuning_status` returns no `protection` values in Ops legacy mode, and `null` in
+  worker mode when the policy cannot be used. Missing never means "protected".
+
+Ported main speakers use `protection.mains_highpass_hz` (off by default) in the same way.
 
 The `speaker` block in a workflow only declares values for the kit to check. It configures
 nothing.
@@ -246,8 +252,9 @@ The ids in this example are made up to show their format. Use the `measurement_i
 mode and works once after an apply.
 
 The `subsonic_hpf_hz` of 24 below is a declaration. Before the sweep, check in
-`tuning_status` that the owner's `sub_highpass_hz` is at least 24; the default of 20 is
-not, so stop and ask the owner.
+`tuning_status` that the owner's `sub_highpass_hz` is at least 24. If it is lower (the
+default is 20), `null` or not reported (Ops legacy mode), stop and ask the owner.
+`max_boost_db` is given as 0 because the server otherwise uses its configured limit.
 
 ```json
 {

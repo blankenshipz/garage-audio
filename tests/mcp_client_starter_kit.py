@@ -19,7 +19,8 @@ README = KIT.with_name('README.md')
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('verify_mcp_contracts', KIT)
 kit = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(kit)
+spec.loader.exec_module(kit)  # also puts the repository root on sys.path
+from garage_audio import enclosure_advisor, limiter_advisor  # noqa: E402
 
 SERVERS = kit.discover()
 SPEAKER = {'drivers': ['woofer', 'tweeter'], 'enclosure': 'sealed', 'tweeter_highpass_hz': 2500}
@@ -764,7 +765,8 @@ class ReviewFindings(Base):
     def test_target_bass_shelf_boost_rejected(self):
         def propose(value):
             return problems('room_propose_peq', {'measurement_id': '20260101T000000.000000Z-00000000',
-                                                 'target': {'bass_shelf_db': value}}, server=kit.OPS)
+                                                 'max_boost_db': 0, 'target': {'bass_shelf_db': value}},
+                            server=kit.OPS)
         self.rejected(propose(0.5), 'positive gain')
         self.accepted(propose(-3))
 
@@ -775,6 +777,232 @@ class ReviewFindings(Base):
             with self.subTest(tool=tool):
                 self.rejected(problems(tool, {name: 500}, server=kit.OPS), '800')
         self.rejected(problems('target_peq_synthesize', {'tweeter_floor_hz': 500}, server=kit.OPS), '800')
+
+
+class AlternativeInputs(Base):
+    """Other keys, aliases, presets and defaults must not let an input skip a check."""
+
+    LIMITER_TOOLS = ('limiter_design', 'limiter_simulate')
+
+    def ops(self, tool, **arguments):
+        return problems(tool, arguments, server=kit.OPS)
+
+    # ----- env and environment -----
+
+    def both_environments(self, name, key, value):
+        clean = copy.deepcopy(kit.SAMPLE_CLIENT_CONFIGS[name])
+        entry = clean['mcpServers'][kit.GARAGE]
+        for real, other in (('env', 'environment'), ('environment', 'env')):
+            config = copy.deepcopy(clean)
+            target = config['mcpServers'][kit.GARAGE]
+            target[other] = dict(entry['env'])
+            target[real] = {**entry['env'], key: value}
+            with self.subTest(real=real):
+                self.rejected(kit.check_client_config(config), 'both env and environment')
+
+    def test_host_hidden_by_the_other_environment(self):
+        self.both_environments('claude-desktop', 'GARAGE_HOST', 'someone@studio.example.invalid')
+
+    def test_container_hidden_by_the_other_environment(self):
+        self.both_environments('claude-desktop', 'GARAGE_MCP_CONTAINER', 'private-name')
+
+    def test_token_hidden_by_the_other_environment(self):
+        self.both_environments('claude-desktop-http', 'AUTH_HEADER', 'Zx9notaplaceholder')
+
+    def test_both_environments_exit_two(self):
+        config = copy.deepcopy(kit.SAMPLE_CLIENT_CONFIGS['claude-desktop'])
+        entry = config['mcpServers'][kit.GARAGE]
+        entry['environment'] = dict(entry['env'])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'c.json'
+            path.write_text(json.dumps(config), encoding='utf-8')
+            self.assertEqual(cli('--client-config', str(path))[0], 2)
+
+    def test_environment_alone_is_checked_like_env(self):
+        config = copy.deepcopy(kit.SAMPLE_CLIENT_CONFIGS['claude-desktop'])
+        entry = config['mcpServers'][kit.GARAGE]
+        entry['environment'] = entry.pop('env')
+        self.accepted(kit.check_client_config(config))
+        entry['environment']['GARAGE_MCP_CONTAINER'] = 'private-name'
+        self.rejected(kit.check_client_config(config), 'GARAGE_MCP_CONTAINER')
+
+    def test_environment_must_be_a_string_map(self):
+        for value in ([], None, {'GARAGE_HOST': 1}):
+            config = copy.deepcopy(kit.SAMPLE_CLIENT_CONFIGS['claude-desktop'])
+            config['mcpServers'][kit.GARAGE]['env'] = value
+            with self.subTest(value=value):
+                self.rejected(kit.check_client_config(config), 'map names to strings')
+
+    # ----- driver presets of the advisors -----
+
+    def ported_limiter_presets(self):
+        found = {name: preset['ported_tuning_hz'] for name, preset in limiter_advisor.DRIVER_PRESETS.items()
+                 if preset['enclosure'] == 'ported'}
+        self.assertLessEqual({'garage_pa_10', 'ported_sub_15', 'bookshelf_6in', 'studio_monitor_8in'}, set(found))
+        return found
+
+    def test_every_ported_limiter_preset_needs_a_subsonic_filter(self):
+        for tool in self.LIMITER_TOOLS:
+            for name, tuning in self.ported_limiter_presets().items():
+                floor = kit.subsonic_floor(tuning)
+                with self.subTest(tool=tool, preset=name):
+                    self.rejected(self.ops(tool, driver_preset=name), 'ported_tuning_hz')
+                    self.rejected(self.ops(tool, driver_preset=name, ported_tuning_hz=tuning), 'subsonic_hpf_hz')
+                    self.rejected(self.ops(tool, driver_preset=name, ported_tuning_hz=tuning,
+                                           subsonic_hpf_hz=floor - 0.1), 'subsonic_hpf_hz')
+                    self.accepted(self.ops(tool, driver_preset=name, ported_tuning_hz=tuning,
+                                           subsonic_hpf_hz=floor))
+
+    def test_every_tweeter_limiter_preset_needs_a_high_pass(self):
+        names = [n for n, p in limiter_advisor.DRIVER_PRESETS.items() if p['driver_type'] == 'tweeter']
+        self.assertTrue(names)
+        for tool in self.LIMITER_TOOLS:
+            for name in names:
+                with self.subTest(tool=tool, preset=name):
+                    self.rejected(self.ops(tool, driver_preset=name), 'tweeter needs')
+                    self.accepted(self.ops(tool, driver_preset=name, tweeter_hpf_hz=1600))
+
+    def test_other_limiter_presets_accepted(self):
+        for tool in self.LIMITER_TOOLS:
+            for name, preset in limiter_advisor.DRIVER_PRESETS.items():
+                if preset['enclosure'] != 'ported' and preset['driver_type'] != 'tweeter':
+                    with self.subTest(tool=tool, preset=name):
+                        self.accepted(self.ops(tool, driver_preset=name))
+
+    def test_explicit_limiter_arguments_win_over_the_preset(self):
+        for tool in self.LIMITER_TOOLS:
+            with self.subTest(tool=tool):
+                self.accepted(self.ops(tool, driver_preset='garage_pa_10', enclosure='sealed'))
+                self.rejected(self.ops(tool, driver_preset='sealed_sub_12', enclosure='ported'), 'ported_tuning_hz')
+                self.rejected(self.ops(tool, driver_preset='sealed_sub_12', driver_type='tweeter'), 'tweeter needs')
+
+    def test_limiter_tuning_without_a_ported_enclosure(self):
+        for tool in self.LIMITER_TOOLS:
+            for extra in ({}, {'enclosure': 'sealed'}, {'driver_preset': 'sealed_sub_12'}):
+                with self.subTest(tool=tool, extra=extra):
+                    self.rejected(self.ops(tool, ported_tuning_hz=40, **extra), 'only valid with a ported')
+
+    def test_unreadable_presets_are_rejected_not_a_crash(self):
+        for value in ([], {}, 1, None, 'nope'):
+            with self.subTest(value=value):
+                self.rejected(self.ops('limiter_design', driver_preset=value), 'limiter_design')
+                self.rejected(self.ops('enclosure_design', preset=value), 'enclosure_design')
+
+    # ----- enclosure_design -----
+
+    def test_enclosure_design_low_subsonic_filter(self):
+        self.rejected(self.ops('enclosure_design', alignment='ported', fb_hz=40, subsonic_hpf_hz=5), '>= 30 Hz')
+        self.rejected(self.ops('enclosure_design', alignment='ported', fb_hz=40, subsonic_hpf_hz=29.9), '>= 30 Hz')
+        self.accepted(self.ops('enclosure_design', alignment='ported', fb_hz=40, subsonic_hpf_hz=30))
+
+    def test_enclosure_design_needs_both_values_when_ported(self):
+        self.rejected(self.ops('enclosure_design', alignment='ported', subsonic_hpf_hz=30), 'fb_hz')
+        self.rejected(self.ops('enclosure_design', alignment='ported', fb_hz=40), 'subsonic_hpf_hz')
+        self.rejected(self.ops('enclosure_design', fb_hz=40, subsonic_hpf_hz=5), '>= 30 Hz')
+
+    def test_every_enclosure_preset(self):
+        for name, preset in enclosure_advisor.DRIVER_PRESETS.items():
+            with self.subTest(preset=name):
+                if preset['alignment'] == 'ported':
+                    self.rejected(self.ops('enclosure_design', preset=name), 'fb_hz')
+                    self.rejected(self.ops('enclosure_design', preset=name, fb_hz=40, subsonic_hpf_hz=5), '>= 30 Hz')
+                    self.accepted(self.ops('enclosure_design', preset=name, fb_hz=40, subsonic_hpf_hz=30))
+                    self.accepted(self.ops('enclosure_design', preset=name, alignment='sealed'))
+                else:
+                    self.accepted(self.ops('enclosure_design', preset=name))
+
+    # ----- values that a tool takes from another argument or a default -----
+
+    def test_biamp_phase_plan_uses_crossover_as_tweeter_high_pass(self):
+        def align(**changes):
+            return self.ops('phase_crossover_align', **{'pair': 'biamp', 'crossover_topology': 'LR4', **changes})
+        self.rejected(align(crossover_hz=500), 'crossover_hz >= 800')
+        self.rejected(align(), 'crossover_hz >= 800')
+        self.rejected(align(crossover_hz=2000, tweeter_hpf_hz=500), '800')
+        self.accepted(align(crossover_hz=800))
+        self.accepted(align(crossover_hz=700, tweeter_hpf_hz=800))
+        self.accepted(self.ops('phase_crossover_align', pair='sub_main', crossover_topology='LR4', crossover_hz=80))
+
+    def test_phase_plan_trims_only_cut(self):
+        for key in ('level_a_db', 'level_b_db'):
+            with self.subTest(key=key):
+                self.rejected(self.ops('phase_crossover_align', pair='stereo', **{key: 0.5}), 'cut only')
+                self.accepted(self.ops('phase_crossover_align', pair='stereo', **{key: -0.5}))
+
+    def test_peq_proposal_states_its_boost_limit(self):
+        measurement = {'measurement_id': '20260101T000000.000000Z-00000000'}
+        self.rejected(self.ops('room_propose_peq', **measurement), 'max_boost_db')
+        self.rejected(self.ops('room_propose_peq', **measurement, max_boost_db=1), 'positive gain')
+        self.accepted(self.ops('room_propose_peq', **measurement, max_boost_db=0))
+
+    # ----- speaker roles -----
+
+    def test_tweeter_roles_need_a_declared_tweeter(self):
+        woofer = {'drivers': ['woofer'], 'enclosure': 'sealed'}
+        for role in ('high_left', 'high_right'):
+            for server, tool, arguments in (
+                    (kit.OPS, 'dsp_set_channel_gain', {'channel': role, 'gain_db': -3}),
+                    (kit.OPS, 'dsp_set_channel_delay', {'channel': role, 'delay_ms': 1}),
+                    (kit.OPS, 'dsp_update_peq', {**peak(), 'channel': role}),
+                    (kit.GARAGE, 'audio_speaker_align_set', {'speakers': {role: {'trim_db': -3}}})):
+                with self.subTest(role=role, tool=tool):
+                    self.rejected(problems(tool, arguments, server, woofer), 'is a tweeter')
+
+    def test_subwoofer_roles_need_a_declared_subwoofer(self):
+        for role in ('sub', 'sub_1', 'sub_2'):
+            arguments = {'speakers': {role: {'trim_db': -3}}}
+            with self.subTest(role=role):
+                self.rejected(problems('audio_speaker_align_set', arguments), 'is a subwoofer')
+                self.accepted(problems('audio_speaker_align_set', arguments, speaker=PORTED))
+        self.rejected(problems('measure_sweep', {'channel': 'sub'}, kit.OPS), 'is a subwoofer')
+        self.rejected(problems('dsp_filters_apply', {'sub': peak()['filters']}), 'is a subwoofer')
+
+    def test_declared_roles_accepted(self):
+        arguments = {'speakers': {'high_left': {'trim_db': -3}, 'low_left': {'trim_db': -1}}}
+        self.accepted(problems('audio_speaker_align_set', arguments))
+
+    # ----- one server or credential under two spellings -----
+
+    def ops_pair(self, first, second):
+        return kit.check_client_config({'mcpServers': {kit.OPS: first, 'garage-audio-ops-read-only': second}})
+
+    def local(self, program='python3', path='/absolute/path/to/ops.json'):
+        return {'command': program, 'args': ['-m', 'garage_audio.ops_mcp', '--config', path]}
+
+    def remote(self, prefix='', host='user@garage-audio.example.local', path='/absolute/path/to/ops.json', options=()):
+        return {'command': 'ssh', 'args': [*options, host,
+                                           f'{prefix}python3 -m garage_audio.ops_mcp --config {path}']}
+
+    def test_same_ops_configuration_in_other_words(self):
+        for first, second in (
+                (self.local('python3'), self.local('python')),
+                (self.local('python3'), self.local('/absolute/path/to/garage-audio/.venv/bin/python')),
+                (self.local(), {'command': ['python', '-m', 'garage_audio.ops_mcp', '--config',
+                                            '/absolute/path/to/ops.json']}),
+                (self.remote(), self.remote(prefix='exec ')),
+                (self.remote(), self.remote(options=['-T'])),
+                (self.remote(), self.remote(host='garage-audio.example.local')),
+                (self.local(), self.remote(host='localhost'))):
+            with self.subTest(second=second):
+                self.rejected(self.ops_pair(first, second), 'same endpoint or configuration')
+
+    def test_separate_ops_configurations_accepted(self):
+        read_only = '/absolute/path/to/ops-read-only.json'
+        self.accepted(self.ops_pair(self.local(), self.local(path=read_only)))
+        self.accepted(self.ops_pair(self.remote(), self.remote(path=read_only)))
+
+    def test_http_and_https_on_one_port_are_one_listener(self):
+        first = {'url': 'http://127.0.0.1:8766/mcp', 'headers': {'Authorization': 'Bearer YOUR_API_TOKEN'}}
+        second = {'url': 'https://localhost:8766/mcp',
+                  'headers': {'Authorization': 'Bearer YOUR_READ_ONLY_API_TOKEN'}}
+        self.rejected(self.ops_pair(first, second), 'same endpoint')
+
+    def test_one_variable_in_two_spellings_is_one_credential(self):
+        def entry(port, token):
+            return {'url': f'http://127.0.0.1:{port}/mcp', 'headers': {'Authorization': f'Bearer {token}'}}
+        self.rejected(self.ops_pair(entry(1, '${READ_ONLY_TOKEN}'), entry(2, '{env:READ_ONLY_TOKEN}')),
+                      'shares a credential')
+        self.accepted(self.ops_pair(entry(1, '${WRITE_TOKEN}'), entry(2, '{env:READ_ONLY_TOKEN}')))
 
 
 class CommandLine(Base):

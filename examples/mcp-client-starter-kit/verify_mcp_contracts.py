@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
+from garage_audio import enclosure_advisor, limiter_advisor  # noqa: E402
 from garage_audio.capability_registry import REGISTRY  # noqa: E402
 from garage_audio.mcp_server import LEGACY_TOOLS  # noqa: E402
 from garage_audio.ops_mcp.errors import OpsError  # noqa: E402
@@ -81,6 +82,8 @@ OPS_RANGES = {
     'dsp_set_main_volume': {'volume_db': (-100, -10)},
 }
 EQ_RANGES = {'gain': (-12, 0), 'q': (0.4, 10), 'freq': (20, 16000)}
+# Speaker roles of audio_config.LAYOUTS that name one kind of driver.
+CHANNEL_DRIVERS = ((re.compile(r'high_(left|right)'), 'tweeter'), (re.compile(r'sub(_\d+)?'), 'subwoofer'))
 
 
 def remote_tools():
@@ -216,10 +219,10 @@ def filter_problems(arguments):
     return problems
 
 
-def ported_problems(block, path):
-    tuning, hpf = block.get('ported_tuning_hz'), block.get('subsonic_hpf_hz')
+def ported_problems(block, path, tuning_key='ported_tuning_hz'):
+    tuning, hpf = block.get(tuning_key), block.get('subsonic_hpf_hz')
     if not is_number(tuning) or tuning <= 0:
-        return [f'{path}: a ported enclosure needs a positive ported_tuning_hz']
+        return [f'{path}: a ported enclosure needs a positive {tuning_key}']
     floor = subsonic_floor(tuning)
     if not is_number(hpf) or hpf < floor:
         return [f'{path}: a ported enclosure needs subsonic_hpf_hz >= {floor:g} Hz']
@@ -231,6 +234,65 @@ def tweeter_problems(block, key, path):
     if not is_number(value) or value < TWEETER_HPF_FLOOR_HZ:
         return [f'{path}: a tweeter needs {key} >= {TWEETER_HPF_FLOOR_HZ:g} Hz']
     return []
+
+
+def _preset(presets, name):
+    return presets.get(name, {}) if isinstance(name, str) else {}
+
+
+def limiter_problems(arguments):
+    """The limiter tools: an explicit argument wins over the driver preset, as in limiter_advisor."""
+    preset = _preset(limiter_advisor.DRIVER_PRESETS, arguments.get('driver_preset'))
+    problems = []
+    if arguments.get('driver_type', preset.get('driver_type')) == 'tweeter':
+        problems += tweeter_problems(arguments, 'tweeter_hpf_hz', 'arguments')
+    if arguments.get('enclosure', preset.get('enclosure')) == 'ported':
+        problems += ported_problems(arguments, 'arguments')
+    elif 'ported_tuning_hz' in arguments:
+        problems.append('arguments.ported_tuning_hz: only valid with a ported enclosure')
+    return problems
+
+
+def enclosure_problems(arguments):
+    """enclosure_design: ported when stated, when the preset is, or when a port tuning is given."""
+    preset = _preset(enclosure_advisor.DRIVER_PRESETS, arguments.get('preset'))
+    if arguments.get('alignment', preset.get('alignment')) == 'ported' or 'fb_hz' in arguments:
+        return ported_problems(arguments, 'arguments', 'fb_hz')
+    return []
+
+
+def phase_problems(arguments):
+    """phase_crossover_align: crossover_hz is the tweeter high-pass when tweeter_hpf_hz is left out."""
+    problems = [f'arguments.{key}: a trim must be a number <= 0 dB; cut only' for key in ('level_a_db', 'level_b_db')
+                if key in arguments and (not is_number(arguments[key]) or arguments[key] > 0)]
+    if arguments.get('pair') == 'biamp':
+        key = 'tweeter_hpf_hz' if 'tweeter_hpf_hz' in arguments else 'crossover_hz'
+        problems += tweeter_problems(arguments, key, 'arguments')
+    return problems
+
+
+def channel_names(value):
+    """Every object key and every "channel" value: the places where a tool names a speaker."""
+    names, stack = set(), [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            names.update(item)
+            if isinstance(item.get('channel'), str):
+                names.add(item['channel'])
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return names
+
+
+def undeclared_driver_problems(arguments, speaker):
+    """A step aimed at a tweeter or a subwoofer needs that driver, and so its high-pass, declared."""
+    drivers = speaker.get('drivers') if isinstance(speaker, dict) else None
+    drivers = drivers if isinstance(drivers, list) else []
+    return [f'arguments: {name} is a {driver}, which the "speaker" block does not declare'
+            for name in sorted(channel_names(arguments))
+            for pattern, driver in CHANNEL_DRIVERS if pattern.fullmatch(name) and driver not in drivers]
 
 
 def speaker_problems(speaker):
@@ -283,6 +345,8 @@ def step_problems(step, servers, speaker):
             problems.append(f'{tool}: no offline safety rule for this {access} tool, so it is rejected')
         elif access != 'local' and speaker is None:
             problems.append(f'{tool}: changes or plays sound, so the workflow needs a "speaker" block')
+        elif access != 'local':
+            problems += undeclared_driver_problems(arguments, speaker)
     if (server, tool) == (GARAGE, 'audio_biamp_crossover_set') or (
             (server, tool) == (OPS, 'dsp_set_crossover') and BIAMP_KEYS & set(arguments)):
         drivers = speaker.get('drivers') if isinstance(speaker, dict) else None
@@ -297,10 +361,13 @@ def step_problems(step, servers, speaker):
         if key in arguments:
             problems += _in_range(f'arguments.{key}', arguments[key], low, high)
     if tool in ('limiter_design', 'limiter_simulate'):
-        if arguments.get('driver_type') == 'tweeter' or arguments.get('driver_preset') == 'compression_tweeter_1in':
-            problems += tweeter_problems(arguments, 'tweeter_hpf_hz', 'arguments')
-        if arguments.get('enclosure') == 'ported' or arguments.get('driver_preset') == 'ported_sub_15':
-            problems += ported_problems(arguments, 'arguments')
+        problems += limiter_problems(arguments)
+    if tool == 'enclosure_design':
+        problems += enclosure_problems(arguments)
+    if tool == 'phase_crossover_align':
+        problems += phase_problems(arguments)
+    if tool == 'room_propose_peq' and 'max_boost_db' not in arguments:
+        problems.append('room_propose_peq: needs max_boost_db 0; left out, the server uses its configured boost limit')
     return problems
 
 
@@ -374,7 +441,7 @@ def url_problems(url):
 
 
 def endpoint(url):
-    """One spelling per endpoint: lower-case host, explicit port, localhost as 127.0.0.1."""
+    """One spelling per listener: no scheme, lower-case host, explicit port, localhost as 127.0.0.1."""
     try:
         parts = urlsplit(url)
         port = parts.port
@@ -383,7 +450,12 @@ def endpoint(url):
     host = parts.hostname or ''
     if port is None:
         port = 443 if parts.scheme == 'https' else 80
-    return f"{parts.scheme}://{'127.0.0.1' if host == 'localhost' else host}:{port}{parts.path}"
+    return f"{'127.0.0.1' if host == 'localhost' else host}:{port}{parts.path}"
+
+
+def credential_name(placeholder):
+    """${NAME} and {env:NAME} are two client spellings of one variable."""
+    return re.sub(r'^(\$\{|\{env:)|\}$', '', placeholder)
 
 
 def _strings(entry):
@@ -398,21 +470,23 @@ def _strings(entry):
             yield item
 
 
-def ops_stdio_ok(command, args):
-    """Exactly the documented launch forms, so no extra argument can carry a secret."""
+def ops_stdio_config(command, args):
+    """The --config path of exactly the documented launch forms, else None: no extra argument can carry a secret."""
     run = ['-m', 'garage_audio.ops_mcp', '--config']
-    if PYTHON.fullmatch(command):
-        return len(args) == 4 and args[:3] == run and bool(OPS_CONFIG.fullmatch(args[3]))
-    if command != 'ssh' or len(args) < 2 or args[:-2] not in ([], ['-T'], ['-T', '-o', 'BatchMode=yes']):
-        return False
-    host, remote = args[-2], args[-1].split()
-    if remote[:1] == ['exec']:
-        remote = remote[1:]
-    user, _, address = host.rpartition('@')
-    return bool((PLACEHOLDER.fullmatch(address) or DOC_HOST.match(address))
-                and (user in ('', 'user') or PLACEHOLDER.fullmatch(user))
-                and len(remote) == 5 and PYTHON.fullmatch(remote[0]) and remote[1:4] == run
-                and OPS_CONFIG.fullmatch(remote[4]))
+    words = [command, *args]
+    if command == 'ssh':
+        if len(args) < 2 or args[:-2] not in ([], ['-T'], ['-T', '-o', 'BatchMode=yes']):
+            return None
+        user, _, address = args[-2].rpartition('@')
+        if not ((PLACEHOLDER.fullmatch(address) or DOC_HOST.match(address))
+                and (user in ('', 'user') or PLACEHOLDER.fullmatch(user))):
+            return None
+        words = args[-1].split()
+        if words[:1] == ['exec']:
+            words = words[1:]
+    if len(words) == 5 and PYTHON.fullmatch(words[0]) and words[1:4] == run and OPS_CONFIG.fullmatch(words[4]):
+        return words[4]
+    return None
 
 
 def entry_problems(name, entry):
@@ -433,12 +507,11 @@ def entry_problems(name, entry):
         problems.append('oauth must be false or absent: a template carries no OAuth client settings')
     if ('url' in entry) == ('command' in entry):
         return problems + ['needs exactly one of url (HTTP) or command (stdio)'], None, None
-    env = {}
-    for key in ('env', 'environment'):
-        if key in entry:
-            if not isinstance(entry[key], dict) or not all(isinstance(v, str) for v in entry[key].values()):
-                return problems + [f'{key} must map names to strings'], None, None
-            env.update(entry[key])
+    if 'env' in entry and 'environment' in entry:
+        return problems + ['has both env and environment: one could hide a value in the other, so use one'], None, None
+    env = entry.get('env', entry.get('environment', {}))
+    if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
+        return problems + ['env (or environment) must map names to strings'], None, None
     for key, value in env.items():
         if key not in STDIO_ENV:
             problems.append(f'unexpected environment variable {key!r}')
@@ -480,8 +553,7 @@ def entry_problems(name, entry):
             return problems + ['command must be a program and args a list of strings'], None, None
         if any(SECRET_FLAG.match(a) for a in args):
             problems.append('a secret must not be passed as an argument')
-        words = ' '.join([command, *args]).split()
-        identity = ' '.join(words)
+        identity = ' '.join([command, *args])
         if command == 'npx' and 'mcp-remote' in args:
             urls = [a for a in args if a.startswith(('http://', 'https://'))]
             if len(urls) != 1:
@@ -500,7 +572,9 @@ def entry_problems(name, entry):
             if 'GARAGE_HOST' not in env:
                 problems.append('stdio garage-audio needs GARAGE_HOST')
         elif name.startswith(OPS):
-            if not ops_stdio_ok(command, args):
+            # The configuration file decides what Ops MCP may do, however it is started.
+            identity = ops_stdio_config(command, args)
+            if identity is None:
                 problems.append('stdio ops runs python -m garage_audio.ops_mcp --config PATH')
         elif name == READ_ONLY:
             problems.append('garage-audio has no read-only stdio mode; use the Remote MCP over HTTPS')
@@ -533,7 +607,7 @@ def check_client_config(config):
         for other, (_, other_token, other_identity) in results.items():
             if other == name:
                 continue
-            if token is not None and token == other_token:
+            if token and other_token and credential_name(token) == credential_name(other_token):
                 problems.append(f'{name}: shares a credential with {other}')
             if identity is not None and identity == other_identity:
                 problems.append(f'{name}: points at the same endpoint or configuration as {other}')
