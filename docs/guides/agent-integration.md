@@ -213,7 +213,7 @@ This is the Docker stack. There the device worker is the only process that opens
 
 ### Tools and operations
 
-- **Ops MCP has 188 tools.** 127 only read, and most planners are among them. The others are 11 that write local records, 38 that
+- **Ops MCP has 197 tools.** 136 only read, and most planners are among them. The others are 11 that write local records, 38 that
   write, 6 for playback, 4 that measure, 1 that stops a measurement and 1 that hands a request to the on-platform agent.
   Nine of the read-only tools check [coverage, stereo imaging and phase](mcp.md#speaker-coverage-stereo-imaging-and-phase):
   `coverage_evaluate`, `coverage_map`, `coverage_plan_audit`, `imaging_mirror_points`, `imaging_comb_filter`,

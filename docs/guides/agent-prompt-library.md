@@ -4,7 +4,7 @@ Prompts to copy into Claude, Cursor, Grok Bot or any other AI agent that speaks 
 server](../ops-mcp.md) of Garage Audio. Each one comes with the tools that the agent can chain, the commands that do the same
 without an agent, and the limits that hold whatever the agent says.
 
-On this version the server has **188 tools, and 127 of them are read-only**. The prompts use the read-only ones wherever they can.
+On this version the server has **197 tools, and 136 of them are read-only**. The prompts use the read-only ones wherever they can.
 Only [prompt 5](#5-identify-every-output-supervised) makes a sound.
 
 > **Status.** The tools are tested with fakes and synthetic data. Only stereo playback on the reference installation has been used
@@ -44,7 +44,7 @@ agent](agent-integration.md#ops-server-over-stdio-read-only) has the installatio
 
 | Access | Tools | Needs | Effect |
 |---|---|---|---|
-| read | 127 | Nothing | Changes nothing |
+| read | 136 | Nothing | Changes nothing |
 | local | 11 | Nothing | Stores records in the state directory of the server, such as an imported measurement |
 | write | 38 | `allow_write` | Changes settings or stored records, or recovers the service |
 | playback | 6 | `allow_write` and `allow_playback` | Starts music, or changes players |
