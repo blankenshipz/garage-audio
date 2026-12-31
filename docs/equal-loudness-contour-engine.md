@@ -153,3 +153,149 @@ The [loudness contour advisor](loudness-contour-advisor.md) came first and stays
 Use one of them, never both: the cuts would add up. To hear quiet passages at night, the
 [late-night compressor](dynamic-range-compressor-engine.md) does a different job. The [DSP linter](dsp-linter.md) checks the
 configuration again after you have edited it.
+
+## Low-volume mode after ISO 226:2003
+
+A second mode for quiet listening. It uses the older ISO 226:2003 contours and lets you set the strength of the
+compensation and a limit for the deepest cut. Everything above stays as it is.
+
+### Why quiet music sounds thin
+
+Fletcher and Munson showed in 1933 that the ear is less sensitive to bass, and the more so the quieter it gets. ISO 226
+is the modern version of their curves. Formula (1) of the 2003 edition:
+
+```text
+Af = 4.47e-3 * (10^(0.025 * phon) - 1.15) + (0.4 * 10^((Tf + Lu)/10 - 9))^af
+Lp = (10/af) * log10(Af) - Lu + 94
+```
+
+The table has af, Lu and Tf for 29 frequencies from 20 Hz to 12.5 kHz. At 1000 Hz, Lp is the phon value by definition.
+From 80 down to 58 dB, the band from 40 to 120 Hz loses 8 dB on average against 1000 Hz, the midrange next to nothing.
+
+### Why the midrange is cut and the bass is not boosted
+
+```text
+deficit(f) = (Lp(f, listening) - listening) - (Lp(f, reference) - reference)
+target(f)  = strength * (deficit(f) - largest deficit in the band)
+```
+
+A bass boost costs excursion, amplifier power and digital headroom, and it is still there when somebody turns the music up.
+So the peak of the target is 0 dB and the midrange (300 to 4000 Hz) is lowered instead. Turn the volume up by the net
+SPL reduction to get the midrange back, and **down again before you remove the filters**.
+
+- The band goes from 40 Hz, or from `--sub-f3-hz` within 20 to 120 Hz, to 12.5 kHz.
+- If the target is deeper than `--max-cut-db`, the whole curve is scaled so that its deepest cut is that value.
+- From 2 dB below the reference level on, the compensation is bypassed and only the limiter is left.
+- Below `--sub-f3-hz` the target is held at 0 dB, so it asks for nothing that the speaker cannot play. This is **not a
+  high-pass**. Turning the volume up also turns up what is below, so a ported speaker needs a high-pass of its own.
+
+### Commands
+
+```sh
+python3 -m garage_audio.equal_loudness_contour_engine --preset late_night_wrenching_58db_from_80db
+```
+
+```text
+Low-volume compensation, ISO 226:2003: CUT-ONLY
+  Listening 58 dB, reference 80 dB, strength 0.7, max cut -9 dB
+  Net SPL reduction 6.56 dB, perceived bass restoration 5.15 dB, residual RMS 0.18 dB
+  Flags: QUIET_LISTENING_COMPENSATION_ACTIVE, SAFE_CUT_ONLY_VERIFIED
+Band            Hz         deficit dB  target dB  filters dB
+bass       40-120                7.99      -1.21       -1.41
+midrange   300-4000              0.24      -6.63       -6.56
+air        6000-12500            0.99      -6.10       -6.01
+Filters:
+  loudness_shelf_1   Highshelf 89.4 Hz, Q 0.5, -3.29 dB
+  loudness_shelf_2   Highshelf 380.7 Hz, Q 0.5, -0.68 dB
+  loudness_mid       Peaking 700 Hz, Q 0.5, -2.27 dB
+  loudness_presence  Peaking 3000 Hz, Q 0.5, -2.43 dB
+  loudness_treble    Peaking 6500 Hz, Q 0.8, -1.61 dB
+  output_limiter     -1 dBFS
+```
+
+With your own values:
+
+```sh
+python3 -m garage_audio.equal_loudness_contour_engine --mode iso226-2003 --listening-spl-db 55 --reference-spl-db 80 --compensation-strength 0.5 --max-cut-db -6 --sub-f3-hz 45
+```
+
+```text
+Low-volume compensation, ISO 226:2003: CUT-ONLY
+  Listening 55 dB, reference 80 dB, strength 0.5, max cut -6 dB
+  Net SPL reduction 5.12 dB, perceived bass restoration 4.06 dB, residual RMS 0.14 dB
+  Flags: QUIET_LISTENING_COMPENSATION_ACTIVE, SUB_ROLLOFF_PROTECTED, SAFE_CUT_ONLY_VERIFIED
+```
+
+The end of the CamillaDSP configuration, with the limiter last:
+
+```sh
+python3 -m garage_audio.equal_loudness_contour_engine --preset late_night_wrenching_58db_from_80db --emit-yaml
+```
+
+```text
+  output_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -1.0
+      soft_clip: false
+pipeline:
+  - type: Filter
+    channels: [0, 1]
+    names: [loudness_shelf_1, loudness_shelf_2, loudness_mid, loudness_presence, loudness_treble, output_limiter]
+```
+
+An unsafe request is refused with exit status 2:
+
+```sh
+python3 -m garage_audio.equal_loudness_contour_engine --preset unsafe_positive_bass_boost
+```
+
+```text
+error: allow_positive_bass_boost: must be false, this engine only cuts
+```
+
+`--json` prints the whole report. `--emit-yaml` is the same as `--yaml` and works in both modes. A preset or an option of
+this mode selects it, and `--mode iso226-2003` does so explicitly. Options that only one mode knows are refused in the
+other one. `--list-presets` prints the volume ladder to stdout and the presets below to stderr; with `--json` both are in
+the object, and with `--mode iso226-2003` only the ones below are printed, to stdout.
+
+In Python, `low_volume_compensation_2003(58, 80)` returns the same report as a dict.
+
+| Preset | Listening / reference | Result | Net SPL reduction | Bass restoration |
+|---|---|---|---|---|
+| `late_night_wrenching_58db_from_80db` | 58 / 80 dB | active | 6.56 dB | 5.15 dB |
+| `early_morning_coffee_65db_from_82db` | 65 / 82 dB | active | 5.09 dB | 4.01 dB |
+| `daytime_reference_80db_bypass` | 80 / 80 dB | bypassed | 0 dB | 0 dB |
+| `ultra_quiet_50db_clamped_cut` | 50 / 80 dB, strength 1 | clamped from -14.3 to -9 dB | 8.01 dB | 6.27 dB |
+| `unsafe_positive_bass_boost` | 58 / 80 dB | refused | | |
+| `unsafe_shelf_q_1_1` | 58 / 80 dB | refused | | |
+
+**Net SPL reduction** is the mean cut of the filters from 300 to 4000 Hz, as a positive number. **Bass restoration** is how
+far their mean response in the bass is above that in the midrange. **Residual RMS** is filters minus target within the band.
+
+### Flags
+
+| Flag | Meaning |
+|---|---|
+| `QUIET_LISTENING_COMPENSATION_ACTIVE` | The filters cut something |
+| `COMPENSATION_BYPASSED_NEAR_REF` | Listening level at most 2 dB below the reference, or above it |
+| `DEEP_NIGHT_CUT_CLAMPED` | The curve was scaled to `max_cut_db`, so it is weaker than asked for |
+| `SUB_ROLLOFF_PROTECTED` | `sub_f3_hz` was given, and the target is held at 0 dB below it |
+| `SAFE_CUT_ONLY_VERIFIED` | All gains, shelf Q, the summed response and the [DSP linter](dsp-linter.md) were checked. Always there |
+
+### Safety bounds of this mode
+
+Everything outside of these is refused, with exit status 2 or an `EqualLoudnessContourError`. So are NaN, infinities and bools.
+
+| Value | Accepted | Default |
+|---|---|---|
+| `allow_positive_bass_boost` | only false | false |
+| `listening_spl_db` | above 20, up to 115 | required without a preset |
+| `reference_spl_db` | above 20, up to 115 | 80 |
+| `compensation_strength` | 0 to 1 | 0.7 |
+| `max_cut_db` | -18 to 0, with a note below -12 | -9 |
+| `shelf_q` | 0.1 to 0.7071 | 0.5 |
+| `limiter_dbfs` | -12 to -0.1, always the last filter | -1 |
+| `sub_f3_hz` | above 0 | none, the band begins at 40 Hz |
+
+ISO 226:2003 ends at 90 phon, and at 4 kHz above 80 phon. The formula is used beyond that, and the report says so.
