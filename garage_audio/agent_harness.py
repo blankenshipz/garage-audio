@@ -17,7 +17,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import acoustic_history, agent_guard, agent_runtime, amp_matching, audit_report, bom_advisor
+from . import acoustic_history, agent_guard, agent_runtime, amp_matching, audit_report, bom_advisor, cabling_advisor
 from . import coverage_advisor, crossover_advisor, dsp_linter, enclosure_advisor, environment_advisor, fleet_profiles
 from . import gain_staging, imaging_advisor, listening_scenes, listening_test_advisor, loudness_planner
 from . import maintenance_advisor, measurement_qa, multisub_optimizer
@@ -204,6 +204,12 @@ SCHEMAS = {
     'environment.compare_seasons': ([], ['winter', 'summer', 'baseline', 'current', *_AIR_FIELDS, *_TUNING_FIELDS,
                                          *_EQUIPMENT_FIELDS]),
     'environment.audit_plan': (['plan'], []),
+    'cabling.evaluate_speaker_run': (['awg', 'nominal_impedance_ohm'],
+                                     ['conductor', 'length_m', 'length_ft', 'min_impedance_ohm', 'amp_damping_factor',
+                                      'continuous_power_w', 'routing', 'jacket_rating']),
+    'cabling.evaluate_interconnect_run': (['topology', 'source_impedance_ohm', 'capacitance_pf_per_m',
+                                           'parallel_ac_exposure'], ['length_m', 'length_ft', 'load_impedance_ohm']),
+    'cabling.audit_plan': (['plan'], []),
 }
 _ID = {'type': 'string', 'pattern': '^[a-f0-9]{32}$'}
 _TYPES = {'id': _ID, 'room_id': _ID,
@@ -783,6 +789,24 @@ _GROUP_TYPES = {
         'duty_hours': _bounded('number', environment_advisor.DUTY_HOURS),
         'plan': {'type': 'object'},  # environment_advisor.audit_environment_plan reports what is wrong with it
     },
+    'cabling': {
+        'awg': _bounded('integer', cabling_advisor.AWG),
+        'conductor': {'type': 'string', 'enum': list(cabling_advisor.CONDUCTORS)},
+        'length_m': _bounded('number', cabling_advisor.LENGTH_M),
+        'length_ft': _bounded('number', cabling_advisor.LENGTH_FT),
+        'nominal_impedance_ohm': _bounded('number', cabling_advisor.NOMINAL_OHM),
+        'min_impedance_ohm': _bounded('number', cabling_advisor.MIN_OHM),
+        'amp_damping_factor': _bounded('number', cabling_advisor.DAMPING_FACTOR),
+        'continuous_power_w': _bounded('number', cabling_advisor.WATTS),
+        'routing': {'type': 'string', 'enum': list(cabling_advisor.ROUTINGS)},
+        'jacket_rating': {'type': 'string', 'enum': list(cabling_advisor.JACKET_RATINGS)},
+        'topology': {'type': 'string', 'enum': list(cabling_advisor.TOPOLOGIES)},
+        'source_impedance_ohm': _bounded('number', cabling_advisor.SOURCE_OHM),
+        'load_impedance_ohm': _bounded('number', cabling_advisor.LOAD_OHM),
+        'capacitance_pf_per_m': _bounded('number', cabling_advisor.CAPACITANCE_PF_PER_M),
+        'parallel_ac_exposure': {'type': 'string', 'enum': list(cabling_advisor.AC_EXPOSURES)},
+        'plan': {'type': 'object'},  # cabling_advisor.audit_cabling_plan reports what is wrong with it
+    },
 }
 
 
@@ -799,10 +823,13 @@ for _operation, _names in (('routing.get', ('rule_id', 'id')), ('routing.delete'
 # At least one of the two. _target_plan refuses both together.
 OPERATION_SCHEMAS['target.synthesize']['anyOf'] = [
     {'type': 'object', 'required': [name]} for name in ('target_curve', 'target_id')]
-# At least one value, one source of the heat (rack_thermal_advisor refuses both), and a whole pair of seasons.
+# At least one value, one source of the heat (rack_thermal_advisor refuses both), a whole pair of seasons, and one
+# length (cabling_advisor refuses both).
 for _operation, _choices in (('maintenance.plan_schedule', [[name] for name in _MAINTENANCE_FIELDS]),
                              ('rack_thermal.plan_ventilation', [['devices'], ['total_heat_w']]),
-                             ('environment.compare_seasons', [['winter', 'summer'], ['baseline', 'current']])):
+                             ('environment.compare_seasons', [['winter', 'summer'], ['baseline', 'current']]),
+                             ('cabling.evaluate_speaker_run', [['length_m'], ['length_ft']]),
+                             ('cabling.evaluate_interconnect_run', [['length_m'], ['length_ft']])):
     OPERATION_SCHEMAS[_operation]['anyOf'] = [{'type': 'object', 'required': names} for names in _choices]
 # The rollout log is longer than the acoustic history, whose limit has the same name.
 OPERATION_SCHEMAS['fleet.history']['properties']['limit'] = {
@@ -1939,6 +1966,21 @@ class Store:
                  for trim in _values_of(report, name)]
         return _verified(report, report.get('applied') is False and report.get('live_sound_changed') is False, trims)
 
+    @staticmethod
+    def _cabling(operation, args):
+        """What a speaker or signal cable costs, and whether it suits the run. Nothing is stored, played or applied.
+        A cable that must not be used as it is is a result with ok false, not a refusal."""
+        try:
+            if operation == 'cabling.audit_plan':
+                report = cabling_advisor.audit_cabling_plan(args['plan'])
+            else:
+                report = {'cabling.evaluate_speaker_run': cabling_advisor.evaluate_speaker_run,
+                          'cabling.evaluate_interconnect_run': cabling_advisor.evaluate_interconnect_run,
+                          }[operation](args)
+        except cabling_advisor.CablingAdvisorError as error:
+            raise _refusal(error) from None
+        return _verified(report, report.get('applied') is False and report.get('live_sound_changed') is False)
+
     def _schedule(self, operation, args, application):
         """Quiet hours and the stored sleep timer. A change is saved at once; no sound and no volume is changed."""
         # The same file as the schedule tools of the dashboard, which do not take the application lock: share the
@@ -2124,6 +2166,8 @@ class Store:
             return self._rack_thermal(operation, args)
         if operation.startswith('environment.'):
             return self._environment(operation, args)
+        if operation.startswith('cabling.'):
+            return self._cabling(operation, args)
         if operation.startswith(('schedule.', 'sleep_timer.')):
             return self._schedule(operation, args, application)
         if operation.startswith('bundle.'):
