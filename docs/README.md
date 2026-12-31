@@ -27,6 +27,7 @@ How to read the classes:
 | [AGENT_AND_MCP_INTEGRATION_GUIDE.md](AGENT_AND_MCP_INTEGRATION_GUIDE.md) | Guide | Connecting Claude Desktop, Cursor or OpenCode to the ops MCP server, read-only first, with templates to copy and four workflows |
 | [guides/cli.md](guides/cli.md) | Guide | The `garage-audio` command: check a host, see its setup mode, write configuration candidates, start with the dashboard alone, back up, collect a support bundle |
 | [guides/architecture-and-safety.md](guides/architecture-and-safety.md) | Guide | The stack on one page: its parts, how a request becomes sound, and every speaker-safety limit with where it is enforced |
+| [ARCHITECTURE_AND_SAFETY_MODEL.md](ARCHITECTURE_AND_SAFETY_MODEL.md) | Guide | For contributors: why there is no confirmation step, the invariants and the code that enforces each, and how to add an engine, with a preflight script ([`verify_engine_pr.py`](../examples/contributor-kit/verify_engine_pr.py)) that checks the test lists and the three repository checks before a pull request |
 | [design/architecture.md](design/architecture.md) | Design | How the system is built, with code citations, and a glossary |
 
 Something is wrong? See [Operate, maintain and troubleshoot](#operate-maintain-and-troubleshoot).
@@ -168,6 +169,7 @@ change what is playing.
 | [imaging-advisor.md](imaging-advisor.md) | Imaging advisor: early reflections and comb filtering at the seat, how alike the two channels are, and whether a stereo report can be trusted. `garage-audio imaging`, the ops MCP server, or Python |
 | [coverage-advisor.md](coverage-advisor.md) | Coverage advisor: where aimed speakers can be heard clearly, treble lost off the axis, dead spots, how to turn, tilt, move or delay a speaker, and an audit of a plan |
 | [guides/room-coverage-and-directivity-guide.md](guides/room-coverage-and-directivity-guide.md) | When a dull spot is a speaker pointing the wrong way, not an EQ problem |
+| [speaker-directivity-toe-in-engine.md](speaker-directivity-toe-in-engine.md) | Speaker directivity and toe-in engine: beaming, woofer and tweeter crossover match, sidewall and ceiling comb-filter notches, a toe-in recommendation and a cut-only Highshelf for glare. Read-only, from `python3 -m garage_audio.speaker_directivity_toe_in_engine`; an estimate, not a measurement |
 | [sbir-reflection-advisor.md](sbir-reflection-advisor.md) | SBIR and reflection advisor: cancellations from the wall behind a speaker, the floor or a workbench |
 | [early-reflection-comb-filter-engine.md](early-reflection-comb-filter-engine.md) | Early reflection engine: which surfaces cause comb filtering at your seat, where a panel goes and what to move |
 | [baffle-step-boundary-engine.md](baffle-step-boundary-engine.md) | Baffle step and boundary engine: what a nearby wall does to the bass, where to move the speaker, and a cut-only configuration. Its shelf mode works from the cabinet width, the built-in compensation and the placement, and offers at most one cut-only shelf |
