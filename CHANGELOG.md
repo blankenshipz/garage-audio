@@ -28,6 +28,73 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Changed: documentation index, README links and ops tool counts
+
+- The [documentation index](docs/README.md) lists the guides, engines and example packs below, and the [README](README.md) links the
+  calibration, hardware and troubleshooting guides.
+- Seven guides still gave an older count for the ops MCP server. They now say 197 tools, 136 of them read-only. Documentation only.
+
+### Added: calibration, hardware and troubleshooting guides
+
+- [Calibration workflow playbook](docs/CALIBRATION_WORKFLOW_PLAYBOOK.md) with a
+  [dry run on three synthetic garages](examples/calibration-playbooks/README.md) (PR #329).
+- Four budget tiers in the [hardware buyer's guide](docs/HARDWARE_BUYERS_GUIDE.md#four-budget-tiers) and a
+  [BOM rig selector](examples/hardware-bom/README.md). Prices are approximate, and nobody has tested the builds (PR #330).
+- [Troubleshooting and diagnostics runbook](docs/TROUBLESHOOTING_AND_DIAGNOSTICS.md) with a
+  [diagnostics kit](examples/diagnostics-kit/README.md) that audits a CamillaDSP configuration (PR #334).
+- [Diagnostics and recovery playbook](docs/DIAGNOSTICS_AND_RECOVERY_PLAYBOOK.md) with five
+  [synthetic troubleshooting bundles](examples/troubleshooting-bundles/README.md) (PR #299).
+- [Blind ABX calibration verification](docs/BLIND_ABX_CALIBRATION_VERIFICATION.md) with a
+  [scoring script](examples/abx-listening-tests/README.md) (PR #301).
+- [DIY acoustic treatment plans](docs/DIY_GARAGE_ACOUSTIC_TREATMENT_PLANS.md) with an
+  [RT60 estimator](examples/diy-acoustic-treatments/README.md) (PR #304).
+
+### Added: adoption, deployment and agent guides
+
+- [Showcase tour](docs/GARAGE_AUDIO_SHOWCASE_AND_DEMOS.md): [one command](examples/interactive-demos/README.md) runs five engines
+  without hardware (PR #328).
+- [Starter kits](docs/STARTER_KITS_GUIDE.md) with [four CamillaDSP configurations](examples/garage-starter-kits/README.md) (PR #289),
+  and [real-world garage recipes](docs/REAL_WORLD_GARAGE_RECIPES.md) with [five more](examples/garage-audio-recipes/README.md)
+  (PR #321). They are starting points, not tuned systems.
+- [Migrating from REW and miniDSP](docs/MIGRATING_FROM_REW_AND_MINIDSP.md) with a
+  [converter](examples/migrating-from-rew-minidsp/README.md) that only cuts (PR #307).
+- [Self-hosted deployment recipes](docs/SELF_HOSTED_DEPLOYMENT_RECIPES.md) with
+  [three Compose profiles](examples/docker-compose-recipes/README.md), checked with a validator but not started (PR #298).
+- [Benchmarks and system sizing](docs/BENCHMARKS_AND_SYSTEM_SIZING.md) with a
+  [benchmark script](examples/audio-benchmarks/README.md). Most sizing figures are estimates (PR #316).
+- [AI agent and MCP quickstart](docs/AI_AGENT_AND_MCP_QUICKSTART.md) with a
+  [client config kit](examples/mcp-client-configs/README.md) (PR #322), and
+  [agent workflow examples](docs/AGENT_WORKFLOW_EXAMPLES.md) with [four checked tool-call files](examples/agent-workflows/README.md)
+  (PR #291).
+- [Home Assistant garage automations](docs/HOME_ASSISTANT_GARAGE_AUTOMATIONS.md) with
+  [four blueprints](examples/home-assistant-automations/README.md), not tested in a real Home Assistant (PR #311).
+
+### Added: acoustic and DSP planning engines
+
+Each is a Python module with its own `python3 -m garage_audio.<module>` command. None has a `garage-audio` command, MCP tool or panel.
+They calculate from the values you enter, play and apply nothing, and are tested with synthetic data only.
+
+- Subwoofers: [cardioid and end-fire arrays](docs/subwoofer-array-cardioid-engine.md) (PR #318) and
+  [excursion, port air speed and subsonic protection](docs/subwoofer-excursion-protection-engine.md) (PR #333).
+- Crossovers: [active crossover designer](docs/crossover-designer-engine.md) (PR #278),
+  [bi-amp and tri-amp driver alignment](docs/active-speaker-biamp-alignment-engine.md) (PR #331) and
+  [passive crossover network](docs/passive-crossover-network-engine.md) (PR #303).
+- Amplifiers, level and cable: [amplifier headroom](docs/amp-headroom-engine.md) (PR #283),
+  [speaker sensitivity and SPL](docs/speaker-sensitivity-spl-planner.md) (PR #326) and
+  [speaker wire and damping](docs/speaker-wire-damping-engine.md) (PR #306).
+- Room and seats: [multi-seat EQ consensus](docs/multi-seat-eq-consensus-engine.md) (PR #325),
+  [early reflections and comb filtering](docs/early-reflection-comb-filter-engine.md) (PR #320) and
+  [baffle step and boundary loading](docs/baffle-step-boundary-engine.md) (PR #300).
+- Quiet listening: [equal-loudness contours after ISO 226:2023](docs/equal-loudness-contour-engine.md) (PR #332) and a
+  [late-night compressor](docs/dynamic-range-compressor-engine.md) (PR #312).
+- Noise, speech and microphones: [ambient noise floor](docs/ambient-noise-floor-engine.md) (PR #317),
+  [speech intelligibility](docs/speech-intelligibility-sti-engine.md) (PR #313) and
+  [acoustic feedback and howl guard](docs/acoustic-feedback-howl-guard.md) (PR #327).
+- Measuring and commissioning: [microphone calibration and loopback](docs/mic-calibration-engine.md) (PR #280) and a
+  [seven-gate commissioning suite](docs/commissioning-suite.md) (PR #250).
+- Running it: [DSP pipeline latency, CPU and memory budget](docs/dsp-pipeline-budget-engine.md), an unmeasured estimate (PR #324),
+  and a [scene scheduler with quiet hours](docs/scene-scheduler.md) that decides but does not act (PR #251).
+
 ### Changed: the README, the documentation index and this changelog catch up
 
 - The [documentation index](docs/README.md) lists every document under `docs/`, grouped by what you want to do, and links the
