@@ -54,8 +54,15 @@ A move that clears one null can make another, or make two distances coincide. So
 move to belongs to a whole layout that was judged again: no first-null hazard and no coincidence, with the 25 % stagger
 where one of the tried layouts has it. Front wall and sidewall move freely (the engine does not know the room's width or
 depth, so check that it fits). Floor height plus ceiling clearance is the room height and stays fixed, so raising the
-speaker brings it closer to the ceiling. Where none of the distances tried passes, the report says that no verified
-target exists.
+speaker brings it closer to the ceiling.
+
+A recommended layout keeps the woofer's acoustic center at least 0.25 m from the floor and from the ceiling, also when
+the speaker is closer now: less leaves no room for a real cabinet, stand or bracket. It is a minimum for the advice and
+not a promise that your cabinet fits, so check its size. Your own distances may be smaller and are judged as stated.
+Where none of the distances tried passes, the report says that no verified target exists.
+
+When a report has more than one layout, each starts with "Choose one layout". They are alternatives, not steps: make all
+the moves of one layout and none of the others, because a mix of two layouts was not checked.
 
 ## Why EQ can never fix an SBIR null
 

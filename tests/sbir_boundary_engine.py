@@ -14,6 +14,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -183,7 +184,7 @@ class CoincidenceTests(Case):
 
     def test_corner_preset_recommends_stagger(self):
         report = sb.evaluate_sbir('coincident_corner_equal_distances_warning')
-        self.assertTrue(any(text.startswith('Verified layout: move ') for text in report.recommendations()))
+        self.assertTrue(any('Verified layout: move ' in text for text in report.recommendations()))
 
     def test_missing_or_bad_distance(self):
         self.refused('sidewall_m', sb.coincident_pairs, {**CLEAR, 'sidewall_m': NAN})
@@ -228,10 +229,14 @@ class VerifiedAdviceTests(Case):
         """Apply every printed move to the layout, then judge the whole result again."""
         report = sb.evaluate_sbir(**distances, crossover_hz=crossover)
         height = distances['floor_height_m'] + distances['ceiling_clearance_m']
+        layouts = {tuple(target.values()) for finding in report.findings for target in finding.targets}
         for finding in report.findings:
             printed = [text for text in finding.recommendations if ': move ' in text]
             self.assertEqual(len(printed), len(finding.targets))
             for text, target in zip(printed, finding.targets):
+                self.assertEqual(text.startswith('Choose one layout - '), len(layouts) > 1, (distances, text))
+                self.assertGreaterEqual(min(target['floor_height_m'], target['ceiling_clearance_m']), 0.25,
+                                        (distances, text))
                 applied = dict(distances)
                 for label, value in re.findall(r'(front wall|sidewall|floor height) to ([\d.]+) m', text):
                     applied[label.replace(' ', '_') + '_m'] = float(value)
@@ -266,8 +271,8 @@ class VerifiedAdviceTests(Case):
         for distances, crossover in ((layout(0.25, 1.80, 1.00, 1.44), 60), (layout(0.25, 1.60, 0.90, 1.20), 80)):
             report = self.check(distances, crossover)
             texts = report.recommendations()
-            self.assertTrue(any(text.startswith('Floor height close') and ': move ' in text for text in texts))
-            far = [text for text in texts if text.startswith(('Floor height far', 'Ceiling clearance far'))]
+            self.assertTrue(any('Floor height close' in text and ': move ' in text for text in texts))
+            far = [text for text in texts if 'Floor height far' in text or 'Ceiling clearance far' in text]
             self.assertTrue(far)
             for text in far:
                 self.assertTrue(': move ' in text or 'no verified target exists' in text, text)
@@ -281,6 +286,42 @@ class VerifiedAdviceTests(Case):
         report = self.check(layout(0.25, 1.80, 0.36, 0.36))
         self.assertIsNone(sb.verified_layout(layout(0.25, 1.80, 0.36, 0.36)))
         self.assertTrue(any('No verified target exists' in text for text in report.recommendations()))
+
+    def test_targets_keep_a_quarter_metre_to_floor_and_ceiling(self):
+        self.assertGreaterEqual(sb.MIN_VERTICAL_TARGET_M, 0.25)
+        room = layout(0.25, 1.60, 0.90, 1.20)       # once answered with floor 2.00 m and ceiling 0.10 m
+        self.check(room)
+        for name in ('floor_height_m', 'ceiling_clearance_m'):
+            for option in ('close', 'far'):
+                target = sb.verified_layout(room, boundary=name, option=option)
+                self.assertIsNotNone(target, (name, option))
+                self.assertGreaterEqual(min(target['floor_height_m'], target['ceiling_clearance_m']), 0.25)
+                self.assertAlmostEqual(target['floor_height_m'] + target['ceiling_clearance_m'], 2.1)
+
+    def test_a_speaker_near_the_floor_or_ceiling_is_moved_off_it(self):
+        for floor, ceiling in ((0.10, 2.3), (2.3, 0.10)):
+            report = self.check(layout(0.80, 1.60, floor, ceiling))
+            self.assertTrue(any(item.targets for item in report.findings))
+
+    def test_nothing_passes_when_the_room_is_too_low_for_the_minimum(self):
+        for floor, ceiling in ((0.20, 0.25), (0.10, 0.34), (0.05, 0.05)):   # 0.10 and 0.34 m clear every null
+            room = layout(0.80, 1.60, floor, ceiling)
+            self.assertIsNone(sb.verified_layout(room))
+            report = self.check(room)
+            self.assertFalse(any(item.targets for item in report.findings))
+            self.assertIn('no verified target exists', ' '.join(report.recommendations()))
+
+    def test_alternatives_are_labelled_choose_one(self):
+        texts = self.check(layout(0.80, 1.30, 1.70, 2.20)).recommendations()
+        moves = [text for text in texts if ': move ' in text]
+        self.assertGreater(len(moves), 1)
+        self.assertTrue(all(text.startswith('Choose one layout - ') for text in moves), moves)
+        self.assertIn('  - Choose one layout - Front wall close', run('--preset', SAFE[1])[1])
+
+    def test_a_single_layout_is_not_a_choice(self):
+        moves = [text for text in self.check(layout(0.25, 1.70, 1.35, 1.40)).recommendations() if ': move ' in text]
+        self.assertEqual(len(moves), 1)
+        self.assertTrue(moves[0].startswith('Verified layout: move '), moves)
 
     def test_ceiling_coincidence_advice_fixes_it(self):
         report = self.check(layout(0.25, 1.70, 1.35, 1.40))
@@ -309,6 +350,29 @@ class CombinedCutTests(Case):
             for side in (1.1, 1.3, 2.0):
                 report = sb.evaluate_sbir(**{**CLEAR, 'front_wall_m': front, 'sidewall_m': side}, boundary_peak_db=12)
                 self.assertLessEqual(report.total_cut_db, 6)
+
+    def test_scaling_makes_every_cut_smaller(self):
+        for scale in (math.nextafter(1, 0), 1 - 1e-9, 0.999, 0.5):
+            for tenths in range(1, 121):
+                left = sb._toward_zero([sb.TrimFilter('Peaking', 100, -tenths / 10, 2)], scale)
+                self.assertLessEqual(-left[0].gain_db if left else 0, (tenths - 1) / 10, (scale, tenths))
+
+    def test_scaling_ends_when_the_total_is_a_hair_too_deep(self):
+        passes = []
+
+        def barely_too_deep(filters):               # the worst case: over the cap for as long as a filter is left
+            passes.append([item.gain_db for item in filters])
+            if len(passes) > 100:
+                raise AssertionError('the scaling loop does not end')
+            return sb.MAX_AUTO_CUT_DB + 2 * sb.TOLERANCE if filters else 0.0
+
+        with mock.patch.object(sb, '_cut_db', barely_too_deep):
+            filters = sb._trim_filters(CLEAR, 20.0, 80.0, [], 12.0, None, 0.7071)
+        self.assertEqual(filters, ())
+        self.assertGreater(len(passes[0]), 1)
+        self.assertLessEqual(len(passes), 61)
+        for before, after in zip(passes, passes[1:]):
+            self.assertLess(sum(map(abs, after)), sum(map(abs, before)))
 
     def test_stated_gain_reports_the_total(self):
         report = sb.evaluate_sbir(SAFE[0], gain_db=-6)

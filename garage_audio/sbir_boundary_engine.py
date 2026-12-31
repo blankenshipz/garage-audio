@@ -12,8 +12,9 @@ For a distance d and the speed of sound c = 331.3 + 0.606 * T (m/s, T in C):
 
 A null is a cancellation of the direct sound by its own reflection: more power feeds both alike, so it is never
 boosted. Fix it by moving. Every move the report names was re-checked on the whole layout: front wall and sidewall move
-freely, floor height plus ceiling clearance stays the room height. The automatic trim cuts at most 6 dB, all filters
-together. The trim only cuts, and every CamillaDSP chain ends in a limiter of -12.0 to -0.1 dBFS.
+freely, floor height plus ceiling clearance stays the room height, and the woofer stays 0.25 m or more from both.
+Several layouts in one report are alternatives: choose one. The automatic trim cuts at most 6 dB, all filters together.
+The trim only cuts, and every CamillaDSP chain ends in a limiter of -12.0 to -0.1 dBFS.
 Boosts, a Q of a shelf above 0.7071 and limiters outside that range raise ``SbirBoundaryEngineError`` (CLI exit 2).
 
 Read-only: nothing here opens a file, a device or a network connection, plays or applies a setting.
@@ -54,7 +55,8 @@ PEAK_Q = 2.0
 SHELF_HZ = 200.0
 MIN_SUBSONIC_HZ, SUBSONIC_RATIO = 18.0, 0.75
 TOLERANCE = 1e-9
-MIN_TARGET_M = 0.10                 # no recommended move goes closer to a boundary than this
+MIN_TARGET_M = 0.10                 # no recommended move goes closer to the front wall or a sidewall than this
+MIN_VERTICAL_TARGET_M = 0.25        # floor and ceiling in a recommended layout: room for a real cabinet and its stand
 TARGET_MARGIN = 0.001               # a recommended layout is this far from counting as coincident
 SPREAD = (1.0, 1.2, 1.45, 1.75)     # steps away from the two null limits that a recommendation tries
 LABELS = {'front_wall_m': 'front wall', 'sidewall_m': 'sidewall', 'floor_height_m': 'floor height',
@@ -212,8 +214,9 @@ def verified_layout(distances, crossover_hz=80.0, temp_c=20.0, boundary=None, op
     """A layout with no hazard and no coincidence, as the four distances, or None if none of those tried passes.
 
     Front wall and sidewall move freely; the floor height moves in whole cm and the ceiling clearance takes the rest of
-    the room height. A layout with the 25 % stagger comes first, then the fewest and the smallest moves. ``boundary``
-    with ``option`` 'close' or 'far' asks for that one boundary on that side of the hazard band.
+    the room height, both at least ``MIN_VERTICAL_TARGET_M``, also where the speaker is closer now. A layout with the
+    25 % stagger comes first, then the fewest and the smallest moves. ``boundary`` with ``option`` 'close' or 'far' asks
+    for that one boundary on that side of the hazard band.
     """
     coincident_pairs(distances)             # the four distances are checked
     flush, far = placement_targets(crossover_hz, temp_c)
@@ -239,10 +242,12 @@ def verified_layout(distances, crossover_hz=80.0, temp_c=20.0, boundary=None, op
     spots += [math.ceil(round(far * step * 100, 6)) / 100 for step in SPREAD]
     spots = [spot for spot in spots if spot >= MIN_TARGET_M]
     floors = [(floor, ceiling)]
-    for centimetres in range(math.ceil(MIN_TARGET_M * 100), math.floor((height - MIN_TARGET_M) * 100) + 1):
+    lowest = round(MIN_VERTICAL_TARGET_M * 100)
+    for centimetres in range(lowest, math.floor(round(height * 100, 6)) - lowest + 1):
         floors.append((centimetres / 100, round(height - centimetres / 100, 4)))
-    floors = sorted((pair for pair in floors if fits('floor_height_m', pair[0]) and fits('ceiling_clearance_m', pair[1])
-                     and apart(*pair)), key=lambda pair: (pair[0] != floor, abs(pair[0] - floor)))
+    floors = sorted((pair for pair in floors if min(pair) >= MIN_VERTICAL_TARGET_M and fits('floor_height_m', pair[0])
+                     and fits('ceiling_clearance_m', pair[1]) and apart(*pair)),
+                    key=lambda pair: (pair[0] != floor, abs(pair[0] - floor)))
     best = None
     for new_front in (value for value in (front, *spots) if fits('front_wall_m', value)):
         for new_side in (value for value in (side, *spots) if fits('sidewall_m', value)):
@@ -380,9 +385,19 @@ def total_cut_db(filters):
 
 
 def _toward_zero(filters, scale=1.0):
-    """The cuts scaled and rounded to 0.1 dB, never deeper; a cut of nothing is left out."""
-    gains = ((item, math.floor(round(-item.gain_db * scale * 10, 6)) / 10) for item in filters)
-    return [dataclasses.replace(item, gain_db=-gain) for item, gain in gains if gain > 0]
+    """The cuts scaled and rounded to 0.1 dB, never deeper; a cut of nothing is left out.
+
+    With a scale below 1 every cut loses at least 0.1 dB, however close to 1 the scale is, so scaling again and again
+    leaves no filter after a bounded number of passes (60 for a cut of 6 dB).
+    """
+    kept = []
+    for item in filters:
+        tenths = math.floor(round(-item.gain_db * scale * 10, 6))
+        if scale < 1:
+            tenths = min(tenths, math.floor(round(-item.gain_db * 10, 6)) - 1)
+        if tenths > 0:
+            kept.append(dataclasses.replace(item, gain_db=-tenths / 10))
+    return kept
 
 
 def _trim_filters(distances, temp_c, crossover_hz, hazard_nulls, peak_db, gain_db, shelf_q):
@@ -407,7 +422,7 @@ def _trim_filters(distances, temp_c, crossover_hz, hazard_nulls, peak_db, gain_d
     if gain_db is None:                     # the automatic cuts overlap, so their sum is bounded too
         filters = _toward_zero(filters)
         while (deepest := _cut_db(filters)) > MAX_AUTO_CUT_DB + TOLERANCE:
-            filters = _toward_zero(filters, MAX_AUTO_CUT_DB / deepest)
+            filters = _toward_zero(filters, MAX_AUTO_CUT_DB / deepest)     # below 1, so every cut gets smaller
     return tuple(filters)
 
 
@@ -477,20 +492,21 @@ class SbirReport:
                 'safety_note': SAFETY_NOTE}
 
 
-def _hazard_advice(item, distances, crossover, temp, flush, far):
+def _hazard_advice(item, distances, options, label, flush, far):
     """The close and the far way out of one hazard, each as a verified layout or as a statement that there is none."""
     texts, targets = [], []
     height = distances['floor_height_m'] + distances['ceiling_clearance_m']
     vertical = item.name not in ('front_wall_m', 'sidewall_m')
     for option, limit in (('close', f'at most {flush:.2f} m'), ('far', f'at least {far:.2f} m')):
-        target = verified_layout(distances, crossover, temp, item.name, option)
+        target = options[item.name, option]
         start = f'{LABELS[item.name].capitalize()} {option} ({limit})'
         if target is None:
-            reason = f' with floor height plus ceiling clearance fixed at {height:g} m' if vertical else ''
+            reason = (f' with floor height plus ceiling clearance fixed at {height:g} m and at least '
+                      f'{MIN_VERTICAL_TARGET_M:g} m to both') if vertical else ''
             texts.append(f'{start}: no verified target exists{reason}.')
             continue
         note = '' if _staggered(target) else ' The 25 % stagger is not met there.'
-        texts.append(f'{start}: {_moves(distances, target)}.{note}')
+        texts.append(f'{label}{start}: {_moves(distances, target)}.{note}')
         targets.append(target)
     if item.name == 'front_wall_m':
         texts.append('Close to the front wall, 4-inch (100 mm) mineral wool behind the speaker and the directivity of '
@@ -502,22 +518,28 @@ def _hazard_advice(item, distances, crossover, temp, flush, far):
 
 def _findings(boundaries, distances, crossover, temp, flush, far):
     findings = []
+    pairs = coincident_pairs(distances)
+    close = tuple((first, second) for index, first in enumerate(STAGGERED) for second in STAGGERED[index + 1:]
+                  if _ratio(distances[first], distances[second]) < STAGGER_RATIO - TOLERANCE)
+    options = {(item.name, option): verified_layout(distances, crossover, temp, item.name, option)
+               for item in boundaries if item.hazard for option in ('close', 'far')}
+    best = verified_layout(distances, crossover, temp) if pairs or close else None
+    # Every layout is complete on its own, so more than one in a report is a choice and not a list of steps.
+    named = [*options.values(), best if best and (pairs or _staggered(best)) else None]
+    several = len({tuple(target.values()) for target in named if target}) > 1
+    label = 'Choose one layout - ' if several else ''
     for item in boundaries:
         if item.hazard:
             findings.append(Finding(
                 'MIDBASS_SBIR_NULL_HAZARD', 'WARN',
                 f'{item.name} of {item.distance_m:g} m cancels near {item.first_null_hz:.1f} Hz. EQ cannot fill it.',
-                (item.name,), *_hazard_advice(item, distances, crossover, temp, flush, far)))
-    pairs = coincident_pairs(distances)
-    close = tuple((first, second) for index, first in enumerate(STAGGERED) for second in STAGGERED[index + 1:]
-                  if _ratio(distances[first], distances[second]) < STAGGER_RATIO - TOLERANCE)
-    best = verified_layout(distances, crossover, temp) if pairs or close else None
+                (item.name,), *_hazard_advice(item, distances, options, label, flush, far)))
     room = 'Room width and depth are not known: check that it fits.'
     if best is None:
         advice, targets = ('No verified target exists for this room height: no layout tried is free of hazards and '
-                           'coincidences.',), ()
+                           f'coincidences with at least {MIN_VERTICAL_TARGET_M:g} m to floor and ceiling.',), ()
     else:
-        advice, targets = (f'Verified layout: {_moves(distances, best)}. {room}',), (best,)
+        advice, targets = (f'{label}Verified layout: {_moves(distances, best)}. {room}',), (best,)
     for first, second in pairs:
         findings.append(Finding(
             'COINCIDENT_BOUNDARY_DEEP_NULL', 'WARN',
