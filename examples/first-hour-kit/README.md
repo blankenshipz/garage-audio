@@ -49,7 +49,12 @@ Bounds of stage 4:
 * A hard limiter of -12.0 to -0.1 dBFS is the last filter of every output.
 * No processors (so no `Compressor`), no gain filters, and no mixer source above 0 dB. A summed subwoofer takes each
   input at -6.02 dB.
-* Equalizers and shelves only cut (0 dB or less). The Q of a shelf is 0.7071 or less.
+* Equalizers and shelves only cut, from -12 to 0 dB, at most 6 bands per output. A `Peaking` band has Q 0.5 to 10 at
+  20 to 1000 Hz. A shelf has Q 0.4 to 0.7071; a `Lowshelf` is at 20 to 500 Hz, a `Highshelf` at 1000 to 16000 Hz, at
+  most one of each. On `sub_1` nothing is above 300 Hz and there is no `Highshelf`.
+* Crossover corners are the ones the device worker accepts: the `sub_1` low-pass is 40 to 200 Hz, a `low_left` or
+  `low_right` low-pass 400 to 8000 Hz, a tweeter high-pass 8000 Hz at most, and a `main_left` or `main_right` high-pass
+  in `2.1` 40 to 160 Hz.
 * Delays are 0 to 20 ms.
 * A tweeter output (`high_left`, `high_right`) has a high-pass of 800 Hz or more. That is a floor, not a
   recommendation: most tweeters need much more.
@@ -94,8 +99,13 @@ written as text are refused.
 * Every output except a tweeter needs `enclosure`: `"sealed"` or `"ported"`. A ported one also needs `port_tuning_hz`
   (5 to 200). Declaring a ported box as `sealed` removes the subsonic check, and nothing here can detect that.
 * `sample_rate_hz` is 44100, 48000, 88200 or 96000.
-* `eq` takes up to 16 bands of `Peaking`, `Lowshelf` or `Highshelf`, each with `type`, `freq`, `q` and `gain_db`.
+* `eq` takes up to 6 bands of `Peaking`, `Lowshelf` or `Highshelf`, each with `type`, `freq`, `q` and `gain_db`.
 * High-pass and low-pass filters are fourth-order Linkwitz-Riley.
+
+**The device is less protective than this configuration.** The worker's protective sub and mains high-pass is a single
+second-order filter, 12 dB per octave, not the 24 dB per octave the kit builds. Below its tuning frequency a ported
+driver therefore gets less protection on the device than the kit's configuration suggests: one octave below the corner
+the cut is about 12 dB, not about 24 dB.
 
 With `--json`, a passing report also has the built configuration under `config` (a failing one has `null`). Its device
 names are placeholders. It is for review: this kit does not install it anywhere, and the Garage Audio device worker

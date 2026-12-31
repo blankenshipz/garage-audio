@@ -378,8 +378,8 @@ class Equalizer(Base):
 
     def test_band_count_limit(self):
         path = ('outputs', 'main_left', 'eq')
-        self.assertPasses(change('2ch-bookshelf', path, [band()] * 16))
-        self.assertFails(change('2ch-bookshelf', path, [band()] * 17), 'dsp_config', 'at most')
+        self.assertPasses(change('2ch-bookshelf', path, [band()] * 6))
+        self.assertFails(change('2ch-bookshelf', path, [band()] * 7), 'dsp_config', 'at most')
 
     def test_eq_not_a_list(self):
         self.assertFails(change('2ch-bookshelf', ('outputs', 'main_left', 'eq'), band()), 'dsp_config', 'list')
@@ -763,6 +763,54 @@ class PlanShape(Base):
             self.assertIn('does not make real hardware safe', report['notice'])
 
 
+class WorkerLimits(Base):
+    """The equalizer and crossover limits of the device worker (garage_audio.audio_config)."""
+
+    def eq(self, preset, role, *bands):
+        return change(preset, ('outputs', role, 'eq'), list(bands))
+
+    def check(self, accepted, refused):
+        for plan in accepted:
+            self.assertPasses(plan)
+        for plan in refused:
+            self.assertFails(plan, 'dsp_config', 'device worker')
+
+    def test_equalizer_ranges(self):
+        def main(**values):
+            return self.eq('2ch-bookshelf', 'main_left', band(**values))
+        self.check([main(q=0.5), main(q=10), main(freq=20), main(freq=1000), main(gain=-12),
+                    main(kind='Lowshelf', q=0.4, freq=500), main(kind='Highshelf', freq=1000),
+                    main(kind='Highshelf', freq=16000)],
+                   [main(q=0.49), main(q=10.01), main(freq=19.9), main(freq=1000.1),
+                    main(kind='Lowshelf', q=0.39), main(kind='Lowshelf', freq=500.1),
+                    main(kind='Highshelf', freq=999), main(kind='Highshelf', freq=16001)])
+        self.assertFails(main(gain=-12.01), 'dsp_config', 'from -12 to 0 dB')
+
+    def test_one_shelf_of_each_kind(self):
+        for kind, freq in (('Lowshelf', 100), ('Highshelf', 5000)):
+            shelf = band(kind=kind, freq=freq)
+            self.check([], [self.eq('2ch-bookshelf', 'main_left', shelf, shelf)])
+
+    def test_subwoofer_equalizer(self):
+        def sub(**values):
+            return self.eq('2.1-ported-sub', 'sub_1', band(**values))
+        self.check([sub(freq=300)], [sub(freq=300.1), sub(kind='Highshelf', freq=5000)])
+
+    def test_crossover_corners(self):
+        def corner(preset, role, key, value):
+            return change(preset, ('outputs', role, key), value)
+        sub = lambda value: corner('2.1-ported-sub', 'sub_1', 'lowpass_hz', value)
+        woofer = lambda value: corner('biamp-tweeter-woofer', 'low_left', 'lowpass_hz', value)
+        tweeter = lambda value: corner('biamp-tweeter-woofer', 'high_left', 'highpass_hz', value)
+        mains = lambda value: corner('2.1-ported-sub', 'main_left', 'highpass_hz', value)
+        self.check([sub(40), sub(200), woofer(400), woofer(8000), tweeter(8000), mains(40), mains(160)],
+                   [sub(39.9), sub(200.1), sub(20000), woofer(399), woofer(8001), woofer(20000), tweeter(8001),
+                    mains(39.9), mains(160.1)])
+
+    def test_stereo_mains_highpass_is_not_a_crossover(self):
+        self.assertPasses(change('2ch-bookshelf', ('outputs', 'main_left', 'highpass_hz'), 30))
+
+
 class PlanFiles(Base):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -902,6 +950,34 @@ class CommandLine(PlanFiles):
                                   capture_output=True, text=True, timeout=60)
             self.assertEqual((wanted, ''), (done.returncode, done.stderr))
 
+    def test_ascii_output_of_a_plan_with_other_characters(self):
+        passing = change('2ch-bookshelf', ('name',), 'Gar\u00e4ge')
+        failing = change('2ch-bookshelf', ('name',), 'Gar\u00e4ge')
+        failing['identify_dbfs'] = -6
+        environment = dict(os.environ, PYTHONIOENCODING='ascii')
+        for plan, wanted in ((passing, 0), (failing, 2)):
+            path = self.write(json.dumps(plan, ensure_ascii=False).encode('utf-8'))
+            for extra in ((), ('--json',)):
+                with self.subTest(wanted=wanted, extra=extra):
+                    done = subprocess.run([sys.executable, '-B', str(KIT), '--plan', path, *extra],
+                                          env=environment, capture_output=True, timeout=60)
+                    self.assertEqual((wanted, b''), (done.returncode, done.stderr))
+                    out = done.stdout.decode('ascii')
+                    if extra:
+                        self.assertEqual('Gar\u00e4ge', json.loads(out)['plan'])
+                    else:
+                        self.assertIn(r'Gar\xe4ge', out)
+
+    def test_ascii_output_of_an_error_message(self):
+        raw = io.BytesIO()
+        out = io.TextIOWrapper(raw, encoding='ascii')
+        with mock.patch.object(kit, 'evaluate', side_effect=kit.PlanError('Gar\u00e4ge')), \
+                contextlib.redirect_stdout(out):
+            code = kit.main(['--preset', '2ch-bookshelf'])
+            out.flush()
+        self.assertEqual(2, code)
+        self.assertIn(rb'Gar\xe4ge', raw.getvalue())
+
 
 class Repository(unittest.TestCase):
     def test_listed_in_the_synthetic_tests(self):
@@ -936,6 +1012,26 @@ class Repository(unittest.TestCase):
                        '0600', '0444', 'Restart=no', 'SHA-256'):
             with self.subTest(wanted=wanted):
                 self.assertIn(wanted, text)
+
+    def test_guide_names_the_tools_that_carry_the_values(self):
+        text = GUIDE.read_text(encoding='utf-8')
+        ops = (ROOT / 'garage_audio/ops_mcp/tools.py').read_text(encoding='utf-8')
+        registry = (ROOT / 'garage_audio/capability_registry.py').read_text(encoding='utf-8')
+        for name in ('dsp_set_crossover', 'dsp_set_channel_delay', 'measure_import_calibration'):
+            with self.subTest(name=name):
+                self.assertIn(name, text)
+                self.assertIn(f"Tool('{name}'", ops)
+        for name in ('audio_layout_apply', 'audio_crossover_set', 'audio_biamp_crossover_set',
+                     'audio_speaker_align_set'):
+            with self.subTest(name=name):
+                self.assertIn(name, text)
+                self.assertIn(f"'{name}'", registry)
+        self.assertNotIn("Tool('audio_layout_apply'", ops)
+
+    def test_both_documents_disclose_the_worker_highpass_slope(self):
+        for path in (GUIDE, KIT.parent / 'README.md'):
+            with self.subTest(path=path.name):
+                self.assertIn('12 dB per octave', path.read_text(encoding='utf-8'))
 
 
 if __name__ == '__main__':

@@ -25,7 +25,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
-from garage_audio import dsp_linter  # noqa: E402
+from garage_audio import audio_config, dsp_linter  # noqa: E402
 
 SCHEMA_VERSION = 1
 NOTICE = ('This dry run checked only the plan and the configuration built from it. It did not inspect the host, the '
@@ -44,7 +44,13 @@ TWEETER_HPF_HZ = 800.0
 SUBSONIC_FLOOR_HZ, SUBSONIC_SHARE = 18.0, 0.75
 PORT_TUNING_HZ = (5.0, 200.0)               # what dsp_linter accepts
 SAMPLE_RATES = (44100, 48000, 88200, 96000)
-MAX_EQ_BANDS = 16
+MAX_EQ_BANDS = audio_config.EQ_LIMITS['max_filters']
+MAX_CUT_DB = audio_config.EQ_LIMITS['gain'][0]
+# The corners the device worker accepts for a crossover.
+MAINS_HIGHPASS_HZ = audio_config.CROSSOVER_LIMITS['mains_highpass_hz']
+SUB_LOWPASS_HZ = audio_config.CROSSOVER_LIMITS['sub_lowpass_hz']
+WOOFER_LOWPASS_HZ = audio_config.BIAMP_CROSSOVER_LIMITS['woofer_lowpass_hz']
+TWEETER_HPF_MAX_HZ = audio_config.BIAMP_CROSSOVER_LIMITS['tweeter_highpass_hz'][1]
 MIN_FREQUENCY_HZ, MAX_FREQUENCY_HZ = 10.0, 20000.0
 CROSSOVER_ORDER = 4
 TOLERANCE = 1e-9
@@ -285,8 +291,8 @@ def _check_filter(name, spec, errors):
         if values['type'] not in EQ_TYPES or not is_number(values['freq'], MIN_FREQUENCY_HZ, MAX_FREQUENCY_HZ) \
                 or not is_number(values['q'], 0.01, 100.0):
             raise PlanError(f'filter {name}: not an allowed equalizer band')
-        if not is_number(values['gain'], -60.0, 0.0):
-            errors.append(f'filter {name}: equalizers only cut; the gain must be from -60 to 0 dB')
+        if not is_number(values['gain'], MAX_CUT_DB, 0.0):
+            errors.append(f'filter {name}: equalizers only cut; the gain must be from {MAX_CUT_DB:g} to 0 dB')
         if values['type'] != 'Peaking' and values['q'] > MAX_SHELF_Q + TOLERANCE:
             errors.append(f'filter {name}: the Q of a shelf must be {MAX_SHELF_Q:g} or less')
         return 'eq', None
@@ -346,6 +352,23 @@ def check_hard_bounds(config, layout, port_tunings):
                 errors.append(f'{role}: a woofer or subwoofer needs a low-pass')
             if role.startswith('low_') and highpass is not None and highpass >= TWEETER_HPF_HZ:
                 errors.append(f'{role}: a woofer with a high-pass of {highpass:g} Hz looks like swapped outputs')
+            corners = []
+            if role in TWEETER_ROLES and highpass is not None and highpass > TWEETER_HPF_MAX_HZ:
+                errors.append(f'{role}: the device worker takes a tweeter high-pass of {TWEETER_HPF_MAX_HZ:g} Hz at most')
+            if role == 'sub_1':
+                corners.append(('low-pass', lowpass, SUB_LOWPASS_HZ))
+            if role.startswith('low_'):
+                corners.append(('low-pass', lowpass, WOOFER_LOWPASS_HZ))
+            if layout == '2.1' and role.startswith('main_'):
+                corners.append(('high-pass', highpass, MAINS_HIGHPASS_HZ))
+            for what, corner, (low, high) in corners:
+                if corner is not None and not low <= corner <= high:
+                    errors.append(f'{role}: the device worker takes this {what} from {low:g} to {high:g} Hz')
+            bands = [config['filters'][name]['parameters'] for name, kind in zip(step['names'], found) if kind == 'eq']
+            try:
+                audio_config._check_filters(bands, role.startswith('sub'))  # the worker's own equalizer limits
+            except ValueError as error:
+                errors.append(f'{role}: the device worker would refuse these equalizer bands ({error})')
             if highpass is not None and lowpass is not None and highpass >= lowpass:
                 errors.append(f'{role}: the high-pass must be below the low-pass')
             if role in port_tunings:
@@ -504,13 +527,19 @@ def build_parser():
     return parser
 
 
+def _emit(text):
+    """Print ``text``; a character that the output encoding does not have is written as a backslash escape."""
+    encoding = getattr(sys.stdout, 'encoding', None) or 'utf-8'
+    print(text.encode(encoding, 'backslashreplace').decode(encoding))
+
+
 def main(argv=None):
     args = build_parser().parse_args(argv)
     if args.list_presets:
         if args.json:
-            print(json.dumps({'presets': PRESET_NOTES}, indent=2))
+            _emit(json.dumps({'presets': PRESET_NOTES}, indent=2))
         else:
-            print('\n'.join(f'{name:22} {note}' for name, note in PRESET_NOTES.items()))
+            _emit('\n'.join(f'{name:22} {note}' for name, note in PRESET_NOTES.items()))
         return 0
     try:
         plan = preset_plan(args.preset) if args.preset else load_plan(args.plan)
@@ -519,12 +548,12 @@ def main(argv=None):
     except Exception as error:  # fail closed, without a traceback
         message = str(error) if isinstance(error, PlanError) else f'the dry run failed ({type(error).__name__})'
         if args.json:
-            print(json.dumps({'schema_version': SCHEMA_VERSION, 'ok': False, 'applied': False,
+            _emit(json.dumps({'schema_version': SCHEMA_VERSION, 'ok': False, 'applied': False,
                               'hardware_verified': False, 'error': message, 'notice': NOTICE}, indent=2))
         else:
-            print(f'RESULT: FAIL - {message}\n{NOTICE}')
+            _emit(f'RESULT: FAIL - {message}\n{NOTICE}')
         return 2
-    print(text)
+    _emit(text)
     return 0 if report['ok'] else 2
 
 

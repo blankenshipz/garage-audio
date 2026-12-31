@@ -40,7 +40,7 @@ A pass means the numbers in your plan are inside the bounds. It does not check y
 | Identification tones | -20 dBFS at most (the default is -30) |
 | Measurement sweeps | -12 dBFS at most (the default ceiling is -18) |
 | Limiter | On every output, last, from -12.0 to -0.1 dBFS |
-| EQ and shelves | Cut only: 0 dB at most. Shelf Q 0.7071 or less |
+| EQ and shelves | Cut only: -12 to 0 dB. At most 6 filters per speaker. Shelf Q 0.7071 or less |
 | Delays | 0.0 to 20.0 ms, never negative |
 | Bi-amp tweeter high-pass | 800 Hz or more, and never below what the maker allows |
 | Ported box, subsonic high-pass | At least the larger of 18 Hz and 0.75 × Fb |
@@ -48,6 +48,11 @@ A pass means the numbers in your plan are inside the bounds. It does not check y
 
 The worker does **not** know your port: its default protective high-pass for a sub is 20 Hz, and the linter's subsonic
 check is looser than the table. You set the ported bound yourself, in minute 0-10.
+
+**A ported driver gets less protection below tuning than the dry-run kit's configuration suggests.** The kit builds a
+24 dB per octave (Linkwitz-Riley) high-pass. The worker's protective sub and mains high-pass is a single second-order
+filter, 12 dB per octave: one octave below the corner it cuts about 12 dB, not about 24 dB. A kit pass does not show
+that the woofer's travel is safe there. Keep the level low.
 
 ## Minutes 0-10: wiring, pins and safety contract
 
@@ -117,8 +122,10 @@ garage-audio mcp-config --client claude-code --ssh-host '<user>@<audio-host>' --
 
   The command prints an entry and changes no file. `<user>@<audio-host>` is a placeholder for your own.
 
-* [ ] **Bi-amp only, first:** ask the agent for `audio_layout_apply` with your `tweeter_highpass_hz`, then read it back
-      with `dsp_status`. Continue only if it shows your four outputs and that high-pass.
+* [ ] **Bi-amp only, first:** this step needs the **Garage Audio MCP** server, even if you use Ops MCP for the tones,
+      because Ops MCP has no `audio_layout_apply`. Connect it, ask the agent for `audio_layout_apply` with your
+      `tweeter_highpass_hz`, then read it back with `dsp_status`. Continue only if it shows your four outputs and that
+      high-pass.
 * [ ] Switch the amplifiers on at minimum. Stop if something hums loudly, smells or gets hot.
 * [ ] No music is playing. Ask for one output at a time, at -30 dBFS, and **say which driver you heard**: the software
       cannot hear it. A tone is never above -20 dBFS. If it is too quiet, raise the amplifier a little, not the tone.
@@ -146,6 +153,10 @@ used Garage Audio MCP for the tones. Measuring needs `allow_measure`; a change n
 garage-audio mic-check calibration --file <file>
 ```
 
+* [ ] Install that file on the server with `measure_import_calibration`: give the contents as `text`, or a file name in
+      `measurement.calibration.import_dir` as `path`, with `orientation` (`0` or `90`) and the microphone's `serial`. A
+      UMIK-style microphone has two files; import both. Until the file for the orientation in use is installed, a
+      `usb_calibrated` microphone is refused with `calibration_required`.
 * [ ] Tell the agent the room with `room_profile_update`, and read `room_modes`.
 * [ ] `measure_session_start`, then put the microphone where it says and confirm with
       `measure_session_confirm_placement`. **The server does not check that confirmation**: tell the agent to wait for you.
@@ -177,7 +188,16 @@ Start small. Every value obeys the table above.
 
 * [ ] **Save the way back first:** `dsp_snapshot_save` with a name such as `before-first-correction`.
 * [ ] **Crossover and protection:** 2.1 starts at 80 Hz. A tweeter high-pass is 800 Hz at the very least, usually much
-      more. A ported box keeps its subsonic high-pass of at least max(18, 0.75 × Fb) Hz.
+      more. A ported box keeps its subsonic high-pass of at least max(18, 0.75 × Fb) Hz. The protective high-passes
+      come from the tuning policy (minute 0-10), not from the tools below.
+* [ ] **Send crossover and delay values to the worker** with the agent. Each call stops playback:
+
+| Value | Ops MCP | Garage Audio MCP |
+|---|---|---|
+| 2.1 crossover | `dsp_set_crossover` with `frequency_hz`, or `mains_highpass_hz` and `sub_lowpass_hz` | `audio_crossover_set`, same names |
+| Bi-amp crossover | `dsp_set_crossover` with `tweeter_highpass_hz`, `woofer_lowpass_hz`, `crossover_type` | `audio_biamp_crossover_set`, same names |
+| Delay | `dsp_set_channel_delay` with `channel` and `delay_ms` | `audio_speaker_align_set` with `{"speakers": {"left": {"delay_ms": 0.4}}}` |
+
 * [ ] **Room cuts:** `room_compare_to_target`, then `room_propose_peq`. Read the proposal before you apply it: only cuts,
       shelf Q 0.7071 or less, nothing that fills a dip.
 * [ ] **Delays:** only 0.0 to 20.0 ms. If the sub arrives late, delay the mains, never use a negative value.
@@ -193,8 +213,8 @@ garage-audio lint-dsp check <graph.json> --speaker-mode stereo
   For bi-amp or a ported sub add the options in the [checklist](guides/first-time-setup-checklist.md#before-any-sound).
   The kit's configuration is for review only: **the device worker does not load it.**
 
-* [ ] Apply with `room_apply_correction`. It stops playback; the change is heard at the next Play.
-      `room_revert_correction` goes back.
+* [ ] Apply the room cuts with `room_apply_correction`. It applies only a stored room proposal, not the values in your
+      plan file. It stops playback; the change is heard at the next Play. `room_revert_correction` goes back.
 
 ## Minutes 50-60: play cap, rollback and hand-over
 
