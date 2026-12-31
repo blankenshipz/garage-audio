@@ -1,0 +1,181 @@
+{
+  "schema": "garage-audio/diy-build",
+  "schema_version": 1,
+  "id": "active-biamp-woodshop",
+  "title": "Active bi-amp woodshop",
+  "status": "design-example-not-physically-tested",
+  "use_case": "An active two-way pair for builders who want to replace the passive crossover with DSP.",
+  "room": "Woodshop, about 7 x 6 m, with fine dust",
+  "budget_usd": 1200,
+  "host": {
+    "arch": "x86_64",
+    "description": "Small x86_64 Linux computer with systemd, Docker and wired Ethernet"
+  },
+  "interface": {
+    "description": "USB audio interface with eight balanced line outputs, four used",
+    "playback_channels": 8,
+    "usb_class_compliant": true,
+    "sample_rate_hz": 48000
+  },
+  "stack": {
+    "layout": "bi-amp",
+    "covers": "all",
+    "note": "Uses the stack layout bi-amp. It has no room for a subwoofer."
+  },
+  "zones": [
+    {
+      "id": "woodshop",
+      "kind": "indoor"
+    }
+  ],
+  "amplifiers": [
+    {
+      "id": "tweeter_amp",
+      "name": "Class D stereo amplifier for the tweeters only",
+      "kind": "external",
+      "channels": 2,
+      "watts_per_channel": 50,
+      "rated_at_ohm": 8,
+      "min_load_ohm": 4
+    },
+    {
+      "id": "woofer_amp",
+      "name": "Class D stereo amplifier for the woofers only",
+      "kind": "external",
+      "channels": 2,
+      "watts_per_channel": 100,
+      "rated_at_ohm": 8,
+      "min_load_ohm": 4
+    }
+  ],
+  "outputs": [
+    {
+      "channel": 1,
+      "role": "high_left",
+      "zone": "woodshop",
+      "amp": "tweeter_amp",
+      "speaker_ohm": 8,
+      "speaker_rms_w": 40,
+      "highpass_hz": 2000,
+      "lowpass_hz": null,
+      "delay_ms": 0.0,
+      "trim_db": -3.0,
+      "limiter_dbfs": -6.0,
+      "eq": [],
+      "series_capacitor_uf": 40
+    },
+    {
+      "channel": 2,
+      "role": "high_right",
+      "zone": "woodshop",
+      "amp": "tweeter_amp",
+      "speaker_ohm": 8,
+      "speaker_rms_w": 40,
+      "highpass_hz": 2000,
+      "lowpass_hz": null,
+      "delay_ms": 0.0,
+      "trim_db": -3.0,
+      "limiter_dbfs": -6.0,
+      "eq": [],
+      "series_capacitor_uf": 40
+    },
+    {
+      "channel": 3,
+      "role": "low_left",
+      "zone": "woodshop",
+      "amp": "woofer_amp",
+      "speaker_ohm": 8,
+      "speaker_rms_w": 120,
+      "highpass_hz": null,
+      "lowpass_hz": 2000,
+      "delay_ms": 0.0,
+      "trim_db": 0.0,
+      "limiter_dbfs": -1.0,
+      "eq": []
+    },
+    {
+      "channel": 4,
+      "role": "low_right",
+      "zone": "woodshop",
+      "amp": "woofer_amp",
+      "speaker_ohm": 8,
+      "speaker_rms_w": 120,
+      "highpass_hz": null,
+      "lowpass_hz": 2000,
+      "delay_ms": 0.0,
+      "trim_db": 0.0,
+      "limiter_dbfs": -1.0,
+      "eq": []
+    }
+  ],
+  "measurement": {
+    "microphone": "UMIK-1 class USB microphone with 0 and 90 degree calibration files",
+    "sweep_dbfs": -24.0,
+    "identify_dbfs": -30.0
+  },
+  "play_cap_minutes": 180,
+  "bom": [
+    {
+      "item": "Used fanless x86_64 mini-PC with SSD and Ethernet",
+      "qty": 1,
+      "unit_price_usd": 130
+    },
+    {
+      "item": "USB interface with eight balanced line outputs",
+      "qty": 1,
+      "unit_price_usd": 230
+    },
+    {
+      "item": "Class D stereo amplifier, one for tweeters and one for woofers",
+      "qty": 2,
+      "unit_price_usd": 110
+    },
+    {
+      "item": "Two-way speakers with separate driver terminals, pair",
+      "qty": 1,
+      "unit_price_usd": 300
+    },
+    {
+      "item": "Non-polarised 40 uF series capacitor for the tweeter",
+      "qty": 2,
+      "unit_price_usd": 10
+    },
+    {
+      "item": "UMIK-1 class USB measurement microphone",
+      "qty": 1,
+      "unit_price_usd": 80
+    },
+    {
+      "item": "Microphone stand",
+      "qty": 1,
+      "unit_price_usd": 20
+    },
+    {
+      "item": "Dust-resistant equipment cabinet with filtered vents",
+      "qty": 1,
+      "unit_price_usd": 90
+    },
+    {
+      "item": "Balanced line cable, 2 m",
+      "qty": 4,
+      "unit_price_usd": 12
+    },
+    {
+      "item": "Speaker cable and labels",
+      "qty": 1,
+      "unit_price_usd": 50
+    }
+  ],
+  "placement": [
+    "Put the computer, interface and amplifiers in the cabinet, away from saws and sanders. Clean the filters and check the heat.",
+    "Aim the speakers across the bench, out of the direct dust stream. Never cover an amplifier."
+  ],
+  "notes": [
+    "Prices are approximate US estimates for used or entry-level parts, without tax and shipping. Get your own quotes.",
+    "Starting values, not measurements. The EQ is empty until you have measured your own room.",
+    "2000 Hz is an example. Use the lowest crossover frequency that the maker of your tweeter allows, or higher, and never below 800 Hz.",
+    "The 40 uF capacitor suits an 8 ohm tweeter: a corner near 500 Hz. It backs up the high-pass and does not replace it.",
+    "Remove the metal links between the driver terminals, and make sure that no passive crossover is left in the circuit.",
+    "Wear hearing protection near loud tools. Do not turn the music up to drown them out."
+  ]
+}

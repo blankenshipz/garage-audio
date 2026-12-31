@@ -1,0 +1,240 @@
+{
+  "schema": "garage-audio/diy-build",
+  "schema_version": 1,
+  "id": "dual-sub-gym-driveway",
+  "title": "Dual-sub gym + driveway",
+  "status": "design-example-not-physically-tested",
+  "use_case": "Even bass across a home gym, plus a quieter pair of weatherproof speakers for the driveway.",
+  "room": "Two-car garage gym, about 7 x 6 m, and the driveway in front of it",
+  "budget_usd": 2000,
+  "host": {
+    "arch": "x86_64",
+    "description": "Small x86_64 Linux computer with systemd, Docker and wired Ethernet"
+  },
+  "interface": {
+    "description": "USB audio interface with eight balanced line outputs, six used",
+    "playback_channels": 8,
+    "usb_class_compliant": true,
+    "sample_rate_hz": 48000
+  },
+  "stack": {
+    "layout": "2.2",
+    "covers": "gym",
+    "note": "The stack covers the gym only, as layout 2.2. The driveway outputs need a CamillaDSP configuration of your own for all six outputs, run instead of the stack. The stack then enforces none of these limits."
+  },
+  "zones": [
+    {
+      "id": "gym",
+      "kind": "indoor"
+    },
+    {
+      "id": "driveway",
+      "kind": "outdoor"
+    }
+  ],
+  "amplifiers": [
+    {
+      "id": "gym_amp",
+      "name": "Class D stereo amplifier for the gym mains",
+      "kind": "external",
+      "channels": 2,
+      "watts_per_channel": 100,
+      "rated_at_ohm": 8,
+      "min_load_ohm": 4
+    },
+    {
+      "id": "sub_1_amp",
+      "name": "Plate amplifier in subwoofer 1",
+      "kind": "built_in",
+      "channels": 1,
+      "watts_per_channel": 250
+    },
+    {
+      "id": "sub_2_amp",
+      "name": "Plate amplifier in subwoofer 2",
+      "kind": "built_in",
+      "channels": 1,
+      "watts_per_channel": 250
+    },
+    {
+      "id": "driveway_amp",
+      "name": "Class D stereo amplifier for the driveway",
+      "kind": "external",
+      "channels": 2,
+      "watts_per_channel": 50,
+      "rated_at_ohm": 8,
+      "min_load_ohm": 4
+    }
+  ],
+  "outputs": [
+    {
+      "channel": 1,
+      "role": "main_left",
+      "zone": "gym",
+      "amp": "gym_amp",
+      "speaker_ohm": 8,
+      "speaker_rms_w": 120,
+      "highpass_hz": 80,
+      "lowpass_hz": null,
+      "delay_ms": 0.0,
+      "trim_db": 0.0,
+      "limiter_dbfs": -1.0,
+      "eq": []
+    },
+    {
+      "channel": 2,
+      "role": "main_right",
+      "zone": "gym",
+      "amp": "gym_amp",
+      "speaker_ohm": 8,
+      "speaker_rms_w": 120,
+      "highpass_hz": 80,
+      "lowpass_hz": null,
+      "delay_ms": 0.0,
+      "trim_db": 0.0,
+      "limiter_dbfs": -1.0,
+      "eq": []
+    },
+    {
+      "channel": 3,
+      "role": "sub_1",
+      "zone": "gym",
+      "amp": "sub_1_amp",
+      "speaker_ohm": null,
+      "speaker_rms_w": 250,
+      "highpass_hz": 20,
+      "lowpass_hz": 80,
+      "delay_ms": 0.0,
+      "trim_db": -6.0,
+      "limiter_dbfs": -3.0,
+      "eq": []
+    },
+    {
+      "channel": 4,
+      "role": "sub_2",
+      "zone": "gym",
+      "amp": "sub_2_amp",
+      "speaker_ohm": null,
+      "speaker_rms_w": 250,
+      "highpass_hz": 20,
+      "lowpass_hz": 80,
+      "delay_ms": 4.5,
+      "trim_db": -6.0,
+      "limiter_dbfs": -3.0,
+      "eq": []
+    },
+    {
+      "channel": 5,
+      "role": "driveway_left",
+      "zone": "driveway",
+      "amp": "driveway_amp",
+      "speaker_ohm": 8,
+      "speaker_rms_w": 60,
+      "highpass_hz": 100,
+      "lowpass_hz": null,
+      "delay_ms": 0.0,
+      "trim_db": -9.0,
+      "limiter_dbfs": -10.0,
+      "eq": []
+    },
+    {
+      "channel": 6,
+      "role": "driveway_right",
+      "zone": "driveway",
+      "amp": "driveway_amp",
+      "speaker_ohm": 8,
+      "speaker_rms_w": 60,
+      "highpass_hz": 100,
+      "lowpass_hz": null,
+      "delay_ms": 0.0,
+      "trim_db": -9.0,
+      "limiter_dbfs": -10.0,
+      "eq": []
+    }
+  ],
+  "measurement": {
+    "microphone": "UMIK-1 class USB microphone with 0 and 90 degree calibration files",
+    "sweep_dbfs": -20.0,
+    "identify_dbfs": -30.0
+  },
+  "play_cap_minutes": 180,
+  "bom": [
+    {
+      "item": "Used fanless x86_64 mini-PC with SSD and Ethernet",
+      "qty": 1,
+      "unit_price_usd": 130
+    },
+    {
+      "item": "USB interface with eight balanced line outputs",
+      "qty": 1,
+      "unit_price_usd": 250
+    },
+    {
+      "item": "Class D stereo amplifier for the gym",
+      "qty": 1,
+      "unit_price_usd": 130
+    },
+    {
+      "item": "Passive speakers, 8 inch, for the gym, pair",
+      "qty": 1,
+      "unit_price_usd": 300
+    },
+    {
+      "item": "Powered 12 inch subwoofer",
+      "qty": 2,
+      "unit_price_usd": 260
+    },
+    {
+      "item": "Class D stereo amplifier for the driveway",
+      "qty": 1,
+      "unit_price_usd": 90
+    },
+    {
+      "item": "Weatherproof speakers, 8 ohm, pair",
+      "qty": 1,
+      "unit_price_usd": 180
+    },
+    {
+      "item": "Outdoor-rated speaker cable and conduit",
+      "qty": 1,
+      "unit_price_usd": 80
+    },
+    {
+      "item": "Balanced line cable, 3 m",
+      "qty": 6,
+      "unit_price_usd": 13
+    },
+    {
+      "item": "UMIK-1 class USB measurement microphone",
+      "qty": 1,
+      "unit_price_usd": 80
+    },
+    {
+      "item": "Microphone stand",
+      "qty": 1,
+      "unit_price_usd": 20
+    },
+    {
+      "item": "Speaker mounts with safety cables",
+      "qty": 1,
+      "unit_price_usd": 70
+    },
+    {
+      "item": "Sound level meter",
+      "qty": 1,
+      "unit_price_usd": 40
+    }
+  ],
+  "placement": [
+    "Start with the subwoofers at the midpoints of two opposite walls, clear of dropped weights.",
+    "Aim the driveway speakers down and back toward your own house. Keep all electronics indoors.",
+    "Use only GFCI or RCD protected outlets for anything near the driveway."
+  ],
+  "notes": [
+    "Prices are approximate US estimates for used or entry-level parts, without tax and shipping. Get your own quotes.",
+    "Starting values, not measurements. The EQ is empty until you have measured your own room.",
+    "The 4.5 ms for subwoofer 2 is a placeholder inside the 0 to 20 ms limit. Find your own value by measurement.",
+    "The driveway limiter of -10 dBFS caps the digital peak. It does not guarantee any sound level at the property line: measure there and lower the amplifier.",
+    "The 100 Hz high-pass keeps deep bass out of the driveway speakers. Bass from the gym still leaves through an open door."
+  ]
+}
