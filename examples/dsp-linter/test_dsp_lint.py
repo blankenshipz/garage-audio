@@ -489,6 +489,25 @@ class Yaml(Case):
         for text in ('a: 1\n---\nb: 2\n', '---\n---\na: 1\n', 'a: 1\n...\nb: 2\n', 'a:\n  b: 1\n---\n'):
             self.bad(text, 'several documents')
 
+    def test_unicode_line_breaks_are_refused(self):
+        # CamillaDSP's loader ends a line at U+0085, U+2028 and U+2029, so a comment can hide a step from this reader.
+        base = ("filters:\n  boost: {type: Gain, parameters: {gain: 20}}\n  lim: {type: Limiter, parameters: "
+                "{clip_limit: -0.5}}\npipeline:\n  - {type: Filter, channels: [0, 1], names: [lim]}\n")
+        for line_break in ('\x85', '\u2028', '\u2029'):
+            hidden = ('  # tuned' + line_break + '  - type: Filter' + line_break + '    channels: [0, 1]'
+                      + line_break + '    names: [boost]\n')
+            self.bad(base + hidden, 'control character')
+        self.bad('devices: {capture: {device: "hw:0\u2028"}}\n', 'control character')
+
+    def test_explicit_keys_in_flow_collections(self):
+        # In {...} and [...] a '?' starts an explicit key for CamillaDSP, whatever follows it: {?scale: linear}.
+        for text in ('a: {gain: -10, ?scale: linear}\n', 'a: {?clip_limit: 20, soft_clip: false}\n',
+                     'a: {?scale : linear}\n', 'a: [0, ?1]\n'):
+            self.bad(text, "'?' is not allowed here")
+        # Quoted, or outside a flow collection, '?' is ordinary text, as it is for CamillaDSP.
+        self.same('a: {"?scale": linear}\nd:\n  ?scale: linear\ne: ?f\n',
+                  {'a': {'?scale': 'linear'}, 'd': {'?scale': 'linear'}, 'e': '?f'})
+
     def test_anchors_aliases_and_merge_keys(self):
         self.bad('a: &x 1\n', 'anchors')
         self.bad('a: &x\n  b: 1\n', 'anchors')

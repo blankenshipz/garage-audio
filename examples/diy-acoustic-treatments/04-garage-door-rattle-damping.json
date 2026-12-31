@@ -1,0 +1,180 @@
+{
+  "schema_version": 1,
+  "plan_id": "garage-door-rattle-damping",
+  "title": "Garage-door rattle damping",
+  "treatment_type": "rattle_damping",
+  "summary": "Butyl pads, a hinge and roller quiet-kit and new perimeter weatherstrip for a sectional door that buzzes at 40-160 Hz. Reduces rattle and leakage; adds no meaningful absorption.",
+  "estimate_notice": "Absorption coefficients and costs are approximate planning estimates, not lab measurements or quotes. Measure your own room before and after.",
+  "quantity": {
+    "count": 16,
+    "unit": "butyl pads"
+  },
+  "dimensions": {
+    "unit": "mm",
+    "absorbing_face_width": 250,
+    "absorbing_face_height": 250,
+    "core_thickness": 2,
+    "air_gap": 0,
+    "outside": "for a sectional door about 4880 x 2130 (16 x 7 ft); pads cover about 1 m2, a tenth of it"
+  },
+  "placement": {
+    "location": "Pads in the middle of the flat steel panel fields that buzz most; weatherstrip along both jambs, the header and the bottom retainer.",
+    "mounting": "Self-adhesive pads on clean, dry steel, pressed on with a roller. Stay off hinges, joints, tracks and insulation skins that are loose.",
+    "overhead": false,
+    "secondary_retention": false,
+    "keep_clear": [
+      "torsion and extension springs",
+      "lift cables, drums and bottom brackets",
+      "tracks and roller path",
+      "photo-eyes and emergency release",
+      "section joints and vent openings"
+    ]
+  },
+  "materials": [
+    {
+      "item": "Butyl damping pad, 250x250 mm, about 2 mm thick",
+      "quantity": 16,
+      "unit": "pads",
+      "spec": "aluminium-faced butyl, not asphalt; about 3 kg in total"
+    },
+    {
+      "item": "Sealed nylon roller, stem to match the door",
+      "quantity": 8,
+      "unit": "rollers",
+      "spec": "for the upper brackets only; the two bottom rollers are left to a technician"
+    },
+    {
+      "item": "Hinge bushings or matching hinges, nylon washers, lock nuts",
+      "quantity": 1,
+      "unit": "kit",
+      "spec": "same gauge and hole pattern as the originals"
+    },
+    {
+      "item": "Garage-door silicone or lithium spray",
+      "quantity": 1,
+      "unit": "can",
+      "spec": "hinges and roller bearings; not the tracks"
+    },
+    {
+      "item": "Vinyl stop with flexible lip",
+      "quantity": 30,
+      "unit": "feet",
+      "spec": "jambs and header"
+    },
+    {
+      "item": "Bottom seal to match the retainer",
+      "quantity": 16,
+      "unit": "feet",
+      "spec": "T-slot or bead type"
+    }
+  ],
+  "cut_list": [
+    {
+      "part": "Butyl pad",
+      "quantity": 16,
+      "size": "250 x 250 mm, corners rounded"
+    },
+    {
+      "part": "Jamb seal",
+      "quantity": 2,
+      "size": "about 2130 mm (7 ft)"
+    },
+    {
+      "part": "Header seal",
+      "quantity": 1,
+      "size": "about 4880 mm (16 ft)"
+    },
+    {
+      "part": "Bottom seal",
+      "quantity": 1,
+      "size": "door width plus 50 mm, then trimmed"
+    }
+  ],
+  "build_steps": [
+    "Play a slow, quiet 40-160 Hz sweep. Press on panels, hinges, tracks and the opener rail to find what buzzes, and note the frequencies.",
+    "Close the door, unplug the opener and lock the door. Look at springs, cables and bottom brackets without touching them; if anything is frayed, bent or gapped, stop and call a technician.",
+    "Tighten loose hinge and track-bracket fasteners by hand. Do not touch red-painted fasteners, bottom brackets or anything that holds a spring or cable.",
+    "Replace hinges one at a time and the upper rollers one at a time, with the door closed. Leave the bottom rollers alone.",
+    "Degrease the panel fields and add pads a few at a time, retesting as you go. Stop when the buzz stops.",
+    "Fit the stop seals so the lip just touches the door. Have the bottom seal fitted by a technician if the door must be raised and propped to reach it.",
+    "Disconnect the opener and check balance: a balanced door stays put at half height. If it drifts, take pads off or call a technician. Then retest auto-reverse and the photo-eyes."
+  ],
+  "costs": {
+    "currency": "USD",
+    "basis": "Approximate US-dollar planning figures for hobby quantities; not quotes. Prices vary by region and season, so re-price before you buy.",
+    "items": [
+      {
+        "item": "Butyl pads, 1 m2",
+        "amount": 40
+      },
+      {
+        "item": "Nylon rollers, 8",
+        "amount": 30
+      },
+      {
+        "item": "Hinge kit and washers",
+        "amount": 37
+      },
+      {
+        "item": "Lubricant",
+        "amount": 10
+      },
+      {
+        "item": "Jamb and header seal, 30 ft",
+        "amount": 45
+      },
+      {
+        "item": "Bottom seal, 16 ft",
+        "amount": 30
+      },
+      {
+        "item": "PPE",
+        "amount": 15
+      }
+    ],
+    "estimated_total": 207,
+    "budget": 240
+  },
+  "absorption": {
+    "basis": "Set to zero on purpose, an approximate but honest value: butyl adds mass and damping to steel, and seals close gaps. Neither is a porous absorber.",
+    "coefficients": {
+      "63": 0,
+      "125": 0,
+      "250": 0,
+      "500": 0,
+      "1000": 0,
+      "2000": 0,
+      "4000": 0
+    },
+    "low_confidence_bands_hz": [
+      63,
+      125
+    ],
+    "replaced_surface": "none",
+    "replaced_area_m2_each": 0
+  },
+  "safety": {
+    "fire": {
+      "core": "Butyl rubber and vinyl seals are combustible",
+      "exposed_finish_class": "not Class A",
+      "test_basis": "No Class A claim is made. Pick products with a published flammability rating and keep pads to small, separate areas.",
+      "keep_certificates": true,
+      "combustible_parts": "Butyl pads, vinyl and rubber seals; keep heaters, sparks and flues away"
+    },
+    "moisture": {
+      "min_slab_clearance_mm": 0,
+      "vapor_barrier_wrap": false,
+      "notes": "The bottom seal touches the slab by design and must be made for it. Do not trap water behind pads or block drain holes.",
+      "inspection": "Twice a year; replace torn seals and pads that lift."
+    },
+    "ppe": [
+      "cut-resistant gloves",
+      "safety glasses"
+    ],
+    "warnings": [
+      "Torsion and extension springs, cables, drums and bottom brackets store enough energy to kill. Never touch, wind or adjust them.",
+      "Fitting larger door springs is not a DIY adjustment. If added weight unbalances the door, remove weight or hire a trained door technician.",
+      "A tighter door lets carbon monoxide build up. Never run an engine inside; keep a CO alarm, and have combustion air checked if a gas appliance is in the garage."
+    ]
+  }
+}

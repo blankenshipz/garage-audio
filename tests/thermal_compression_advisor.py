@@ -735,6 +735,53 @@ class CutOnlyTests(Case):
     def test_yaml_cut_peq(self):
         self.assertTrue(tc.assert_cut_only(camilladsp_yaml=self.GOOD + 'x: {type: Peaking, gain: -4.5}\n'))
 
+    def test_yaml_shelves(self):
+        """With a high Q a shelf boosts next to its corner, also with a negative gain."""
+        for name in ('Lowshelf', 'Highshelf'):
+            self.yaml(self.GOOD.replace('pipeline:', '  shelf:\n    type: Biquad\n    parameters:\n'
+                                        f'      type: {name}\n      freq: 100\n      q: 10\n      gain: -6.0\n'
+                                        'pipeline:'))
+            self.yaml(self.GOOD + f'x: {{type: {name}, freq: 100, q: 10, gain: -6.0}}\n')
+
+    def test_yaml_limiter_not_in_the_pipeline(self):
+        names = 'names: [thermal_trim, thermal_limiter]'
+        step = '  - type: Filter\n    channels: [1]\n    '
+        for text in (self.GOOD.replace(names, 'names: [thermal_trim]'), self.GOOD.replace(names, 'names: []'),
+                     self.GOOD.replace(names, 'names: [thermal_limiter, thermal_trim]'),
+                     self.GOOD.replace(names, 'names: [thermal_trim]  # thermal_limiter'),
+                     self.GOOD.replace(names, 'names: [thermal_trim, other_limiter]'),
+                     self.GOOD.replace(names, 'names: *chain'), self.GOOD.replace('    ' + names + '\n', ''),
+                     self.GOOD.replace(names, 'names:\n      - thermal_limiter\n      - thermal_trim'),
+                     self.GOOD[:self.GOOD.index('pipeline:')],
+                     self.GOOD.replace(names, 'names: [thermal_trim]') + 'x: {names: [thermal_limiter]}\n',
+                     self.GOOD + step + 'names: [thermal_trim]\n', self.GOOD + step + 'names:\n    - thermal_trim\n'):
+            self.assertIn('last of the names', str(self.yaml(text)), text)
+
+    def test_yaml_limiter_last_in_other_forms(self):
+        names = 'names: [thermal_trim, thermal_limiter]'
+        limiter = ('  thermal_limiter:\n    type: Limiter\n    parameters:\n      clip_limit: -2.0\n'
+                   '      soft_clip: false\n')
+        self.assertIn(limiter, self.GOOD)
+        for text in (self.GOOD.replace(names, 'names: ["thermal_trim", "thermal_limiter"]'),
+                     self.GOOD.replace(names, 'names:\n      - thermal_trim\n\n      - thermal_limiter  # last'),
+                     self.GOOD.replace(names, 'names:\n    - thermal_trim\n    - thermal_limiter') +
+                     '  - type: Filter\n    channels: [1]\n    names: [thermal_limiter]\n',
+                     self.GOOD.replace(limiter, '  thermal_limiter: {type: Limiter, parameters: {clip_limit: -2.0}}\n'),
+                     self.GOOD.replace(limiter, '  thermal_limiter: {parameters: {clip_limit: -2.0}, type: Limiter}\n'),
+                     self.GOOD.replace(limiter, '  thermal_limiter:\n    parameters:\n      clip_limit: -2.0\n'
+                                       '    type: Limiter\n'),
+                     self.GOOD.replace('pipeline:', '  cut:\n    type: Biquad\n    parameters:\n      type: Peaking\n'
+                                       '      freq: 100\n      q: 2\n      gain: -4.5\npipeline:')
+                     .replace('[thermal_trim,', '[thermal_trim, cut,'),
+                     self.GOOD.replace('\n', '\r\n')):
+            self.assertTrue(tc.assert_cut_only(camilladsp_yaml=text), text)
+
+    def test_yaml_hidden_keys(self):
+        for extra in (r'x: {"ga\u0069n": 12}', r'x: {"g\x61in": 12}', r'"ga\u0069n": 12', '? gain\n: 12',
+                      'x:\n  ? gain\n  : 12', 'x:\n  ? "gain"\n  : 12', 'x: {? gain\n : 12}',
+                      'x:\n  - ? gain\n    : 12'):
+            self.assertIn('can hide a gain', str(self.yaml(self.GOOD + extra + '\n')), extra)
+
     def test_yaml_not_a_text(self):
         for value in (1, True, [], {}, b'gain: -3'):
             self.yaml(value)
@@ -1052,15 +1099,19 @@ class CommandLineTests(Case):
         self.assertTrue(done.stderr.startswith('error: preset:'))
 
     def test_a_reader_that_left(self):
-        for argv in (('--all', '--json'), ('--list-presets',), ('--help',),
-                     ('--preset', 'compressed_sine_3db_overload'), ('--preset', 'mild_shop_20c_rock')):
+        """A pipe without a reader: no traceback, and the verdict still counts."""
+        for argv, code in ((self.ARGS, 0), ((*self.ARGS, '--json'), 0),
+                           (('--preset', 'compressed_sine_3db_overload'), 1),
+                           (('--preset', 'compressed_sine_3db_overload', '--json'), 1), (('--all',), 1),
+                           (('--all', '--json'), 1), (('--list-presets',), 0), (('--list-presets', '--json'), 0),
+                           (('--help',), 0)):
             read, write = os.pipe()
             os.close(read)
             try:
                 done = self.module(*argv, capture_output=False, stdout=write, stderr=subprocess.PIPE)
             finally:
                 os.close(write)
-            self.assertEqual((done.returncode, done.stderr), (141, ''))
+            self.assertEqual((done.returncode, done.stderr), (code, ''), argv)
 
     def test_a_reader_that_left_does_not_hide_a_refusal(self):
         read, write = os.pipe()
@@ -1070,7 +1121,7 @@ class CommandLineTests(Case):
                                stderr=subprocess.PIPE)
         finally:
             os.close(write)
-        self.assertEqual((done.returncode, done.stderr.count('\n')), (141, 1))
+        self.assertEqual((done.returncode, done.stderr.count('\n')), (2, 1))
         self.assertTrue(done.stderr.startswith('error: qms:'))
 
     def test_a_closed_stdout(self):
@@ -1079,9 +1130,15 @@ class CommandLineTests(Case):
                 self.assertEqual(tc.main(['--preset', name]), code)
 
     def test_broken_pipe_while_printing(self):
-        with open(os.devnull, 'w') as target, mock.patch.object(tc.sys, 'stdout', target), \
-                mock.patch.object(tc, '_run', side_effect=BrokenPipeError):
-            self.assertEqual(tc.main([]), 141)
+        def broken(*_, file=None, **__):
+            if file is None:                        # and not for the error on stderr
+                raise BrokenPipeError
+
+        for argv, code in ((self.ARGS, 0), (('--preset', 'compressed_sine_3db_overload'), 1), (('--all',), 1),
+                           (('--list-presets',), 0), (('--preset', 'unknown', '--json'), 2)):
+            with open(os.devnull, 'w') as target, mock.patch.object(tc.sys, 'stdout', target), \
+                    mock.patch.object(tc, 'print', broken, create=True):
+                self.assertEqual(tc.main(list(argv)), code)
 
 
 def _add_command_line_tests():
