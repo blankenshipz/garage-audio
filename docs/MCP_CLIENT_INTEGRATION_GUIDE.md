@@ -155,8 +155,8 @@ The speaker-safety limits are enforced by the servers, not by the agent's good b
 
 | Limit | Enforced by the servers |
 |---|---|
-| Correction EQ | Cut-only, -12 to 0 dB. Ops MCP with `require_approval` turned on follows its configured limits instead, which can allow a boost up to its hard ceiling of 6 dB |
-| Protection limiter | Always on; changes that would lose it are refused |
+| Correction EQ | Cut-only, -12 to 0 dB. The Ops legacy native path without approval is also cut-only but allows deeper cuts (default -15 dB). With `require_approval` turned on, Ops MCP follows its configured limits instead, which can allow a boost up to its hard ceiling of 6 dB |
+| Protection limiter | Always on in the device worker. The Ops legacy native path only refuses a change that would remove or weaken a limiter already there; it does not add one |
 | Measurement signals | Peak -12 dBFS or lower |
 | Tweeter high-pass in a bi-amp setup | 800 Hz or higher |
 | Play time | 4 hours (240 minutes), stopped by the device worker. On the Ops legacy native path the value is only read back |
@@ -168,11 +168,18 @@ before a workflow is sent. It is an advisory check and not the server-side enfor
 |---|---|
 | Limiter between -12.0 and -0.1 dBFS | This range comes from the advisor tools; it is not one server-wide bound |
 | Delay 0 to 20 ms | The device worker takes 0 to 20 ms. The Ops hard ceiling for `delay_max_ms` is 50 (default 20), so a configured legacy setup can go higher |
-| Ported subwoofer high-pass at least max(18 Hz, 0.75 × tuning) | Advisory only (port velocity and limiter design tools). The DSP write path does not enforce it |
+| Ported enclosure high-pass at least max(18 Hz, 0.75 × tuning) | Not enforced against your tuning (port velocity and limiter design tools only advise). The device worker applies the owner's policy value, whatever the port tuning |
 | Positive boost refused | See the EQ row above |
+| Ops main volume at most -10 dB | This is the default `volume_ceiling_db`; an operator can configure up to 0 dB |
 
-So an agent driving a ported enclosure must set the subsonic filter itself; do not rely on the
-server to insist.
+**No MCP tool sets the subsonic filter.** It is `protection.sub_highpass_hz` (10 to 40 Hz,
+default 20) in the root-owned policy, which only the owner can change. For a ported
+subwoofer the agent reads the active value (`dsp_status`, or `tuning_status` on Ops MCP);
+if it is lower than the floor above, the agent stops and asks the owner. Ported main
+speakers use `protection.mains_highpass_hz` (off by default) in the same way.
+
+The `speaker` block in a workflow only declares values for the kit to check. It configures
+nothing.
 
 ## Recipes
 
@@ -182,7 +189,7 @@ Each JSON block is a workflow the starter kit can check:
 python3 examples/mcp-client-starter-kit/verify_mcp_contracts.py --workflow my-workflow.json
 ```
 
-The `speaker` block states what you drive; replace it with your own values.
+The `speaker` block states what you drive and sets nothing; replace it with your own values.
 
 ### 1. Health preflight
 
@@ -202,7 +209,9 @@ here if either reports a problem.
 ### 2. Sweep, one cut, verify, roll back
 
 Audible: tell the user before the sweep, and stop music first. The device worker plays the
-signal; recording it needs a microphone on the host or in REW. `dsp_eq_set` replaces the whole
+signal; recording it needs a microphone on the host or in REW. `measurement_start` returns
+while the sweep plays: repeat `measurement_status` until its state is no longer `running`,
+and change nothing unless it is `complete`. The JSON lists that call once. `dsp_eq_set` replaces the whole
 EQ of the channel, so include the filters you want to keep (read them with `dsp_status`).
 
 ```json
@@ -236,6 +245,10 @@ The ids in this example are made up to show their format. Use the `measurement_i
 `worker_proposal_id` returned by `room_apply_correction`. `room_revert_correction` is for worker
 mode and works once after an apply.
 
+The `subsonic_hpf_hz` of 24 below is a declaration. Before the sweep, check in
+`tuning_status` that the owner's `sub_highpass_hz` is at least 24; the default of 20 is
+not, so stop and ask the owner.
+
 ```json
 {
   "name": "room-correction",
@@ -243,6 +256,7 @@ mode and works once after an apply.
               "ported_tuning_hz": 32, "subsonic_hpf_hz": 24},
   "steps": [
     {"server": "garage-audio-ops", "tool": "get_status"},
+    {"server": "garage-audio-ops", "tool": "tuning_status"},
     {"server": "garage-audio-ops", "tool": "measure_level_check", "arguments": {"channel": "sub"}},
     {"server": "garage-audio-ops", "tool": "measure_sweep", "arguments": {"channel": "sub"}},
     {"server": "garage-audio-ops", "tool": "room_propose_peq",

@@ -50,7 +50,9 @@ ENCLOSURES = ('sealed', 'ported', 'horn', 'open_baffle')
 
 DURATION_KEYS = {'duration_minutes', 'max_play_minutes', 'play_minutes', 'minutes'}
 DELAY_KEYS = {'delay_ms'}
-TWEETER_KEYS = {'tweeter_highpass_hz', 'tweeter_hpf_hz', 'tweeter_hpf_floor_hz'}
+TWEETER_KEYS = {'tweeter_highpass_hz', 'tweeter_hpf_hz', 'tweeter_hpf_floor_hz', 'tweeter_floor_hz',
+                'requested_tweeter_hz', 'dsp_crossover_hz'}
+BIAMP_KEYS = {'tweeter_highpass_hz', 'woofer_lowpass_hz', 'crossover_type'}
 LIMITER_KEYS = {'limiter_dbfs', 'limiter_db', 'limiter_ceiling_db', 'limiter_ceiling_dbfs',
                 'clip_limit'}
 LEVEL_KEYS = {'level_dbfs', 'start_level_dbfs', 'identify_level_dbfs', 'measurement_level_dbfs'}
@@ -75,6 +77,8 @@ OPS_RANGES = {
                           'sub_lowpass_hz': (40, 200), 'tweeter_highpass_hz': (800, 8000),
                           'woofer_lowpass_hz': (400, 8000)},
     'dsp_set_channel_gain': {'gain_db': (-24, 0)},
+    # The default limits.volume_ceiling_db; an operator may configure up to 0.
+    'dsp_set_main_volume': {'volume_db': (-100, -10)},
 }
 EQ_RANGES = {'gain': (-12, 0), 'q': (0.4, 10), 'freq': (20, 16000)}
 
@@ -168,7 +172,7 @@ def value_problems(value, access, path='arguments'):
         elif changes and name in LEVEL_KEYS:
             if not is_number(item) or item > MEASURE_PEAK_DBFS:
                 problems.append(f'{here}: signal peak must be a number <= {MEASURE_PEAK_DBFS:g} dBFS')
-        elif changes and GAIN_KEY.search(name):
+        elif changes and (GAIN_KEY.search(name) or name == 'bass_shelf_db'):
             if not is_number(item):
                 problems.append(f'{here}: must be a finite number')
             elif item > 0:
@@ -246,13 +250,15 @@ def speaker_problems(speaker):
         problems.append(f'speaker.enclosure: must be one of {list(ENCLOSURES)}')
     if enclosure == 'ported':
         problems += ported_problems(speaker, 'speaker')
+    elif 'ported_tuning_hz' in speaker:
+        problems.append('speaker.ported_tuning_hz: only valid with enclosure "ported"')
     for key in ('ported_tuning_hz', 'subsonic_hpf_hz'):
         if key in speaker and (not is_number(speaker[key]) or speaker[key] <= 0):
             problems.append(f'speaker.{key}: must be a positive number')
     return problems + value_problems(speaker, 'read', 'speaker')
 
 
-def step_problems(step, servers, has_speaker):
+def step_problems(step, servers, speaker):
     if not isinstance(step, dict):
         return ['must be an object']
     problems = [f'unknown field {key!r}' for key in sorted(set(step) - {'server', 'tool', 'arguments', 'note'})]
@@ -275,8 +281,16 @@ def step_problems(step, servers, has_speaker):
     if access not in HARMLESS_ACCESS:
         if tool not in REVIEWED.get(server, ()):
             problems.append(f'{tool}: no offline safety rule for this {access} tool, so it is rejected')
-        elif access != 'local' and not has_speaker:
+        elif access != 'local' and speaker is None:
             problems.append(f'{tool}: changes or plays sound, so the workflow needs a "speaker" block')
+    if (server, tool) == (GARAGE, 'audio_biamp_crossover_set') or (
+            (server, tool) == (OPS, 'dsp_set_crossover') and BIAMP_KEYS & set(arguments)):
+        drivers = speaker.get('drivers') if isinstance(speaker, dict) else None
+        if not (isinstance(drivers, list) and 'tweeter' in drivers):
+            problems.append(f'{tool}: a bi-amp crossover needs a declared tweeter with its high-pass '
+                            'in the "speaker" block')
+    if tool == 'passive_crossover_network':
+        problems += tweeter_problems(arguments, 'crossover_hz', 'arguments')
     if tool == 'dsp_update_peq':
         problems += filter_problems(arguments)
     for key, (low, high) in (OPS_RANGES.get(tool, {}) if server == OPS else {}).items():
@@ -306,7 +320,7 @@ def check_workflow(workflow, servers=None):
     if not (isinstance(steps, list) and 0 < len(steps) <= MAX_STEPS):
         return problems + [f'steps: must be a list of 1 to {MAX_STEPS} steps']
     for i, step in enumerate(steps):
-        problems += [f'steps[{i}]: {p}' for p in step_problems(step, servers, 'speaker' in workflow)]
+        problems += [f'steps[{i}]: {p}' for p in step_problems(step, servers, workflow.get('speaker'))]
     return problems
 
 
@@ -315,7 +329,15 @@ def check_workflow(workflow, servers=None):
 SERVER_NAMES = (GARAGE, OPS, READ_ONLY, 'garage-audio-ops-read-only')
 OPENCODE_SCHEMA = 'https://opencode.ai/config.json'
 ENTRY_KEYS = {'type', 'command', 'args', 'env', 'environment', 'url', 'headers', 'oauth'}
-PLACEHOLDER = re.compile(r'(YOUR_[A-Z0-9_]*TOKEN|<[A-Z_]+>|<[a-z-]+>|\$\{[A-Z][A-Z0-9_]*\}|\{env:[A-Z][A-Z0-9_]*\})')
+PLACEHOLDER = re.compile(r'(YOUR_[A-Z0-9_]*TOKEN|<(?:YOUR_)?(?:BEARER_)?(?:TOKEN|HOST|USER|CONTAINER)>'
+                         r'|<(?:your-|audio-)?(?:token|host|user|container)>'
+                         r'|\$\{[A-Z][A-Z0-9_]*\}|\{env:[A-Z][A-Z0-9_]*\})')
+CONTAINERS = {'garage-audio-dashboard', 'garage-audio-next-dashboard'}
+# The only paths and programs a shareable template may name.
+_DIR = r'/absolute/path/to/(?:garage-audio/)?'
+SCRIPT_PATH = re.compile(_DIR + r'scripts/dashboard-mcp')
+PYTHON = re.compile(rf'(?:{_DIR}(?:\.venv/bin/)?)?python3?')
+OPS_CONFIG = re.compile(_DIR + r'ops(?:-mcp|-read-only)?\.json')
 SECRET_NAME = re.compile(r'TOKEN|SECRET|PASSWORD|API_?KEY|AUTH', re.I)
 SECRET_FLAG = re.compile(r'^--?(token|password|secret|api-key)(=|$)', re.I)
 STDIO_ENV = {'GARAGE_HOST', 'GARAGE_MCP_CONTAINER', 'AUTH_HEADER'}
@@ -351,6 +373,19 @@ def url_problems(url):
     return []
 
 
+def endpoint(url):
+    """One spelling per endpoint: lower-case host, explicit port, localhost as 127.0.0.1."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return url
+    host = parts.hostname or ''
+    if port is None:
+        port = 443 if parts.scheme == 'https' else 80
+    return f"{parts.scheme}://{'127.0.0.1' if host == 'localhost' else host}:{port}{parts.path}"
+
+
 def _strings(entry):
     stack = [entry]
     while stack:
@@ -366,8 +401,8 @@ def _strings(entry):
 def ops_stdio_ok(command, args):
     """Exactly the documented launch forms, so no extra argument can carry a secret."""
     run = ['-m', 'garage_audio.ops_mcp', '--config']
-    if command.rsplit('/', 1)[-1] in ('python', 'python3'):
-        return len(args) == 4 and args[:3] == run
+    if PYTHON.fullmatch(command):
+        return len(args) == 4 and args[:3] == run and bool(OPS_CONFIG.fullmatch(args[3]))
     if command != 'ssh' or len(args) < 2 or args[:-2] not in ([], ['-T'], ['-T', '-o', 'BatchMode=yes']):
         return False
     host, remote = args[-2], args[-1].split()
@@ -376,7 +411,8 @@ def ops_stdio_ok(command, args):
     user, _, address = host.rpartition('@')
     return bool((PLACEHOLDER.fullmatch(address) or DOC_HOST.match(address))
                 and (user in ('', 'user') or PLACEHOLDER.fullmatch(user))
-                and len(remote) == 5 and remote[1:4] == run)
+                and len(remote) == 5 and PYTHON.fullmatch(remote[0]) and remote[1:4] == run
+                and OPS_CONFIG.fullmatch(remote[4]))
 
 
 def entry_problems(name, entry):
@@ -408,6 +444,9 @@ def entry_problems(name, entry):
             problems.append(f'unexpected environment variable {key!r}')
         if SECRET_NAME.search(key) and not (PLACEHOLDER.fullmatch(value) or _bearer(value)):
             problems.append(f'{key}: not a placeholder (possible secret leak)')
+    container = env.get('GARAGE_MCP_CONTAINER')
+    if container is not None and not (container in CONTAINERS or PLACEHOLDER.fullmatch(container)):
+        problems.append('GARAGE_MCP_CONTAINER must be a documented container name or a placeholder')
     if 'GARAGE_HOST' in env:
         user, _, host = env['GARAGE_HOST'].rpartition('@')
         if not ((user in ('', 'user', '<user>') or PLACEHOLDER.fullmatch(user))
@@ -418,6 +457,8 @@ def entry_problems(name, entry):
         if entry.get('type') not in (None, 'http', 'remote', 'streamable-http'):
             problems.append('type does not match an HTTP transport')
         problems += url_problems(entry['url'])
+        if 'args' in entry:
+            problems.append('an HTTP entry takes no args')
         headers = entry.get('headers')
         if not isinstance(headers, dict) or set(headers) != {'Authorization'}:
             problems.append('needs headers with exactly an Authorization entry')
@@ -425,7 +466,7 @@ def entry_problems(name, entry):
             token = _bearer(headers['Authorization'])
             if token is None:
                 problems.append('Authorization must be "Bearer " followed by a placeholder')
-        identity = entry['url'] if isinstance(entry['url'], str) else None
+        identity = endpoint(entry['url']) if isinstance(entry['url'], str) else None
     else:
         if entry.get('type') not in (None, 'stdio', 'local'):
             problems.append('type does not match a stdio transport')
@@ -447,14 +488,14 @@ def entry_problems(name, entry):
                 problems.append('the mcp-remote bridge needs exactly one url')
             else:
                 problems += url_problems(urls[0])
-                identity = urls[0]
+                identity = endpoint(urls[0])
             if args != ['-y', 'mcp-remote', *urls, '--header', 'Authorization:${AUTH_HEADER}']:
                 problems.append('the bridge takes exactly -y mcp-remote URL --header Authorization:${AUTH_HEADER}')
             token = _bearer(env.get('AUTH_HEADER'))
             if token is None:
                 problems.append('AUTH_HEADER must be "Bearer " followed by a placeholder')
         elif name == GARAGE:
-            if command != 'sh' or len(args) != 1 or not args[0].endswith('/scripts/dashboard-mcp'):
+            if command != 'sh' or len(args) != 1 or not SCRIPT_PATH.fullmatch(args[0]):
                 problems.append('stdio garage-audio runs sh /absolute/path/to/.../scripts/dashboard-mcp')
             if 'GARAGE_HOST' not in env:
                 problems.append('stdio garage-audio needs GARAGE_HOST')

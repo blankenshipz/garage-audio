@@ -664,6 +664,119 @@ class ClientConfigs(Base):
                 self.assertTrue(kit.check_client_config(value))
 
 
+class ReviewFindings(Base):
+    def config(self, name, server='garage-audio'):
+        config = copy.deepcopy(kit.SAMPLE_CLIENT_CONFIGS[name])
+        return config, config['mcpServers'][server]
+
+    def ssh(self, program='python3', path='/absolute/path/to/ops.json'):
+        return {'mcpServers': {kit.OPS: {'command': 'ssh', 'args': [
+            'user@garage-audio.example.local', f'{program} -m garage_audio.ops_mcp --config {path}']}}}
+
+    def test_container_names(self):
+        for value in ('garage-audio-dashboard', 'garage-audio-next-dashboard', '<container>'):
+            config, entry = self.config('claude-desktop')
+            entry['env']['GARAGE_MCP_CONTAINER'] = value
+            self.accepted(kit.check_client_config(config))
+        for value in ('studio-box-7', 'Zx9' * 10, '<my-private-box>', ''):
+            with self.subTest(value=value):
+                config, entry = self.config('claude-desktop')
+                entry['env']['GARAGE_MCP_CONTAINER'] = value
+                self.rejected(kit.check_client_config(config), 'GARAGE_MCP_CONTAINER')
+
+    def test_script_path_must_be_the_placeholder(self):
+        for value in ('/srv/studio.lan/scripts/dashboard-mcp',
+                      '/absolute/path/to/Zx9secret/scripts/dashboard-mcp'):
+            config, entry = self.config('claude-desktop')
+            entry['args'] = [value]
+            self.rejected(kit.check_client_config(config), 'dashboard-mcp')
+
+    def test_ops_paths_must_be_placeholders(self):
+        config, entry = self.config('generic-stdio', kit.OPS)
+        entry['args'][3] = '/srv/studio.lan/ops.json'
+        self.rejected(kit.check_client_config(config), '--config')
+        config, entry = self.config('generic-stdio', kit.OPS)
+        entry['command'] = '/srv/studio.lan/bin/python3'
+        self.rejected(kit.check_client_config(config), '--config')
+        entry['command'] = '/absolute/path/to/garage-audio/.venv/bin/python'
+        self.accepted(kit.check_client_config(config))
+
+    def test_ssh_remote_command_is_checked_word_by_word(self):
+        self.accepted(kit.check_client_config(self.ssh()))
+        self.rejected(kit.check_client_config(self.ssh(program='Zx9secretvalue')), '--config')
+        self.rejected(kit.check_client_config(self.ssh(path='/srv/studio.lan/ops.json')), '--config')
+
+    def test_http_entry_takes_no_args(self):
+        config, entry = self.config('cursor')
+        entry['args'] = ['Zx9secretvalue']
+        self.rejected(kit.check_client_config(config), 'no args')
+
+    def test_free_words_in_angle_placeholder(self):
+        config, entry = self.config('cursor')
+        entry['headers']['Authorization'] = 'Bearer <correct-horse-battery>'
+        self.rejected(kit.check_client_config(config), 'secret')
+
+    def test_equivalent_endpoints_are_one_endpoint(self):
+        for first, second in (('https://garage-audio.example.local/mcp', 'https://garage-audio.example.local:443/mcp'),
+                              ('https://garage-audio.example.local/mcp', 'https://GARAGE-AUDIO.example.LOCAL/mcp'),
+                              ('http://127.0.0.1/mcp', 'http://localhost:80/mcp')):
+            with self.subTest(second=second):
+                config, entry = self.config('generic-http', kit.OPS)
+                entry['url'] = first
+                config['mcpServers'][kit.READ_ONLY]['url'] = second
+                self.rejected(kit.check_client_config(config), 'same endpoint')
+
+    def test_different_ports_are_different_endpoints(self):
+        config, entry = self.config('generic-http', kit.OPS)
+        entry['url'] = 'https://garage-audio.example.local:8443/mcp'
+        self.accepted(kit.check_client_config(config))
+
+    def volume(self, value):
+        return problems('dsp_set_main_volume', {'volume_db': value}, server=kit.OPS)
+
+    def test_main_volume_boundary(self):
+        self.accepted(self.volume(-10))
+        self.accepted(self.volume(-100))
+        self.rejected(self.volume(-9.9), 'outside')
+        self.rejected(self.volume(0), 'outside')
+
+    def test_biamp_needs_a_declared_tweeter(self):
+        woofer = {'drivers': ['woofer'], 'enclosure': 'sealed'}
+        self.rejected(problems('audio_biamp_crossover_set', {'woofer_lowpass_hz': 2000}, speaker=woofer),
+                      'declared tweeter')
+        for arguments in ({'woofer_lowpass_hz': 2000}, {'crossover_type': 'LR4'}, {'tweeter_highpass_hz': 2000}):
+            with self.subTest(arguments=arguments):
+                self.rejected(problems('dsp_set_crossover', arguments, server=kit.OPS, speaker=woofer),
+                              'declared tweeter')
+                self.accepted(problems('dsp_set_crossover', arguments, server=kit.OPS))
+
+    def test_sub_crossover_needs_no_tweeter(self):
+        self.accepted(problems('dsp_set_crossover', {'frequency_hz': 80}, server=kit.OPS, speaker=PORTED))
+
+    def test_port_tuning_needs_ported_enclosure(self):
+        for extra in ({'enclosure': 'sealed'}, {'drivers': ['midrange']}):
+            speaker = {'drivers': ['subwoofer'], 'ported_tuning_hz': 30, **extra}
+            if 'enclosure' not in speaker:
+                speaker['drivers'] = ['midrange']
+            with self.subTest(speaker=speaker):
+                self.rejected(problems('dsp_status', speaker=speaker), 'only valid with enclosure')
+
+    def test_target_bass_shelf_boost_rejected(self):
+        def propose(value):
+            return problems('room_propose_peq', {'measurement_id': '20260101T000000.000000Z-00000000',
+                                                 'target': {'bass_shelf_db': value}}, server=kit.OPS)
+        self.rejected(propose(0.5), 'positive gain')
+        self.accepted(propose(-3))
+
+    def test_low_tweeter_high_pass_under_other_names(self):
+        for tool, name in (('crossover_plan_generate', 'requested_tweeter_hz'),
+                           ('passive_crossover_tweeter_cap', 'dsp_crossover_hz'),
+                           ('passive_crossover_network', 'crossover_hz')):
+            with self.subTest(tool=tool):
+                self.rejected(problems(tool, {name: 500}, server=kit.OPS), '800')
+        self.rejected(problems('target_peq_synthesize', {'tweeter_floor_hz': 500}, server=kit.OPS), '800')
+
+
 class CommandLine(Base):
     def write(self, text):
         folder = tempfile.TemporaryDirectory(dir=ROOT / 'examples/mcp-client-starter-kit')
@@ -772,16 +885,30 @@ class Documents(Base):
 
     def test_guide_states_the_live_tool_counts(self):
         text = GUIDE.read_text(encoding='utf-8')
-        for count in (len(SERVERS[kit.GARAGE]), len(SERVERS[kit.OPS]), len(kit.remote_tools())):
-            self.assertRegex(text, rf'\b{count}\b')
+        for title, count in (('Garage Audio MCP', len(SERVERS[kit.GARAGE])),
+                             ('Ops MCP', len(SERVERS[kit.OPS])),
+                             ('Remote MCP', len(kit.remote_tools()))):
+            with self.subTest(server=title):
+                self.assertRegex(text, re.compile(rf'^\| {title} \|.*\| {count}\b[^|]*\|$', re.M))
 
     def test_documents_name_only_real_tools(self):
         every = set().union(*SERVERS.values())
-        prefixes = ('dsp_', 'measurement_', 'measure_', 'room_', 'garage_', 'playback_')
-        fields = {'garage_audio', 'measurement_id'}
+        fields, stack = set(), [schema for tools in SERVERS.values() for _, schema in tools.values()]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                fields |= set(node.get('properties', {}))
+                stack += list(node.values())
+            elif isinstance(node, list):
+                stack += node
+        # Names that are neither a tool nor a tool parameter: configuration, results, the package.
+        fields |= {'garage_audio', 'allow_write', 'allow_playback', 'allow_measure', 'require_approval',
+                   'delay_max_ms', 'volume_ceiling_db', 'sub_highpass_hz', 'worker_proposal_id', 'makeup_gain',
+                   'limiter_dbfs', 'open_baffle'}
         for path in (GUIDE, README):
-            names = set(re.findall(r'`([a-z][a-z0-9_]*)`', path.read_text(encoding='utf-8')))
-            unknown = {n for n in names if n.startswith(prefixes)} - every - fields
+            names = set(re.findall(r'`(?:protection\.)?([a-z][a-z0-9]*(?:_[a-z0-9]+)+)`',
+                                   path.read_text(encoding='utf-8')))
+            unknown = names - every - fields
             self.assertEqual(unknown, set(), path.name)
 
     def test_documents_never_link_discussions(self):

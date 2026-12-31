@@ -27,8 +27,12 @@ python3 $kit --client-config my-template.json
 Exit status is 0 for valid and safe input, and 2 for anything else, including a file that cannot
 be read or parsed.
 
-`--client-config` is for shareable templates: it rejects real hosts and tokens. Do not point it
-at your private client file expecting a pass.
+`--client-config` is for shareable templates and accepts only the documented forms:
+placeholder tokens; hosts that are loopback, `192.0.2.x` or under `example`; the container
+names `garage-audio-dashboard` or `garage-audio-next-dashboard`; and paths such as
+`/absolute/path/to/ops.json`. It cannot tell whether the words inside an accepted
+placeholder or example host name are private. Do not point it at your private client file
+expecting a pass.
 
 ## Workflow format
 
@@ -48,22 +52,26 @@ at your private client file expecting a pass.
 * `speaker` is required when a step changes or plays sound. Its fields are `drivers`
   (`subwoofer`, `woofer`, `midrange`, `tweeter`, `fullrange`), `enclosure` (`sealed`, `ported`,
   `horn`, `open_baffle`), `tweeter_highpass_hz`, `ported_tuning_hz`, `subsonic_hpf_hz` and
-  `limiter_dbfs`. The kit cannot check that they match your hardware.
+  `limiter_dbfs`. They only declare values: nothing is configured, and the kit cannot check
+  that they match your hardware or the active protection.
 
 ## What is rejected
 
 * A server or tool that does not exist, and arguments that do not match the tool's schema.
-* Positive EQ, trim, channel gain or boost; signal peaks above -12 dBFS.
+* Positive EQ, trim, channel gain, boost or target bass shelf; signal peaks above -12 dBFS.
+* Ops main volume above -10 dB.
 * A limiter outside -12.0 to -0.1 dBFS; play time over 240 minutes; delay below 0 or above 20 ms.
-* A tweeter without a high-pass of at least 800 Hz; a ported enclosure without a high-pass of at
-  least max(18 Hz, 0.75 × tuning).
+* A tweeter without a high-pass of at least 800 Hz, including planner requests for a lower
+  one; a bi-amp crossover change without a declared tweeter.
+* A ported enclosure without a high-pass of at least max(18 Hz, 0.75 × tuning); a port
+  tuning on an enclosure not declared `ported`.
 * Non-finite numbers, booleans or strings where a number belongs, duplicate keys, files over
   256 KiB and deeply nested JSON.
 
 It fails closed, so some legitimate calls are rejected too:
 
-* A tool that changes something and has no rule in `REVIEWED` in the script (for example volume,
-  playback, scenes, backups, `agent_ask`).
+* A tool that changes something and has no rule in `REVIEWED` in the script (for example player
+  volume, playback, scenes, backups, `agent_ask`).
 * Free-form objects such as a CamillaDSP `config`, where gain can hide (`makeup_gain`, mixer
   gain).
 * Legacy Garage Audio names whose schema cannot be loaded offline, except the status tools.
@@ -72,6 +80,8 @@ What it does not check:
 
 * EQ ranges that depend on the filter type or channel (for example a shelf's frequency and Q, or
   the 300 Hz ceiling on a sub). The schemas give only the outer range; the server checks the rest.
+* What an opaque id stands for: `dsp_snapshot_restore` and `room_apply_correction` load a
+  stored snapshot or proposal whose contents the kit never sees.
 * Whether a tool's declared access level is right. Tools the code marks `read`, `silence` or
   `stop` need no rule here.
 
