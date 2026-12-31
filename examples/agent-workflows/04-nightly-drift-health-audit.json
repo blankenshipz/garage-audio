@@ -1,0 +1,289 @@
+{
+  "schema": "garage-audio/agent-workflow",
+  "schema_version": 1,
+  "id": "04-nightly-drift-health-audit",
+  "title": "Nightly drift and health audit",
+  "summary": "Seven read-only calls for a scheduled agent: DAC and stack status, live protection, a config lint and acoustic drift.",
+  "mode": "worker",
+  "read_only": true,
+  "servers": [
+    "garage-audio-ops"
+  ],
+  "prompt": "Run the nightly audio audit. Only read. Report each failed check with its value, and say what could not be checked. Repair nothing.",
+  "prerequisites": [
+    "The ops server is connected, with worker.url set (worker mode).",
+    "Recommended: allow_write, allow_playback and allow_measure are false in the ops configuration, so that the server refuses changes whatever the agent does."
+  ],
+  "safety": {
+    "limiter_dbfs": [
+      -12,
+      -0.1
+    ],
+    "eq_max_gain_db": 0,
+    "measurement_max_dbfs": -12,
+    "identify_max_dbfs": -20,
+    "tweeter_highpass_min_hz": 800,
+    "delay_ms": [
+      0,
+      20
+    ],
+    "max_play_minutes": 240
+  },
+  "steps": [
+    {
+      "id": "read-only-check",
+      "server": "garage-audio-ops",
+      "tool": "get_ops_config",
+      "arguments": {},
+      "why": "Prove that this connection cannot change anything.",
+      "verify": [
+        {
+          "path": "allow_write",
+          "equals": false,
+          "on_fail": "Report it: the audit still only reads, but the server would allow changes."
+        }
+      ]
+    },
+    {
+      "id": "dac-and-stack",
+      "server": "garage-audio-ops",
+      "tool": "get_status",
+      "arguments": {},
+      "why": "Device worker (which owns the DAC), recovery state and Music Assistant. Report worker.status.readiness and device_open; a closed device can be normal at night.",
+      "verify": [
+        {
+          "path": "worker.reachable",
+          "equals": true,
+          "on_fail": "Report the device worker as unreachable."
+        }
+      ]
+    },
+    {
+      "id": "diagnosis",
+      "server": "garage-audio-ops",
+      "tool": "diagnose",
+      "arguments": {},
+      "why": "The same readings in plain words, with next steps for a person."
+    },
+    {
+      "id": "live-protection",
+      "server": "garage-audio-ops",
+      "tool": "tuning_status",
+      "arguments": {},
+      "why": "Check the live limiter against its bounds.",
+      "verify": [
+        {
+          "path": "mode",
+          "equals": "worker",
+          "on_fail": "This audit is for worker mode."
+        },
+        {
+          "path": "protection.limiter_db",
+          "min": -12,
+          "max": -0.1,
+          "on_fail": "Report at once: the protection is out of bounds."
+        }
+      ]
+    },
+    {
+      "id": "live-configuration",
+      "server": "garage-audio-ops",
+      "tool": "dsp_get_config",
+      "arguments": {},
+      "why": "The accepted configuration, to compare with the last report. The websocket is private in worker mode."
+    },
+    {
+      "id": "lint-reference",
+      "server": "garage-audio-ops",
+      "tool": "dsp_lint_check",
+      "arguments": {
+        "config": {
+          "devices": {
+            "samplerate": 48000,
+            "chunksize": 1024,
+            "capture": {
+              "type": "Stdin",
+              "channels": 2,
+              "format": "F32_LE"
+            },
+            "playback": {
+              "type": "Stdout",
+              "channels": 4,
+              "format": "F32_LE"
+            }
+          },
+          "filters": {
+            "headroom": {
+              "type": "Gain",
+              "parameters": {
+                "gain": -12
+              }
+            },
+            "tweeter_hp": {
+              "type": "Biquad",
+              "parameters": {
+                "type": "Highpass",
+                "freq": 2500,
+                "q": 0.7071
+              }
+            },
+            "woofer_lp": {
+              "type": "Biquad",
+              "parameters": {
+                "type": "Lowpass",
+                "freq": 2500,
+                "q": 0.7071
+              }
+            },
+            "subsonic_hp": {
+              "type": "Biquad",
+              "parameters": {
+                "type": "Highpass",
+                "freq": 36,
+                "q": 0.7071
+              }
+            },
+            "limiter": {
+              "type": "Limiter",
+              "parameters": {
+                "clip_limit": -1.0,
+                "soft_clip": false
+              }
+            }
+          },
+          "mixers": {
+            "route": {
+              "channels": {
+                "in": 2,
+                "out": 4
+              },
+              "mapping": [
+                {
+                  "dest": 0,
+                  "sources": [
+                    {
+                      "channel": 0,
+                      "gain": 0
+                    }
+                  ]
+                },
+                {
+                  "dest": 1,
+                  "sources": [
+                    {
+                      "channel": 1,
+                      "gain": 0
+                    }
+                  ]
+                },
+                {
+                  "dest": 2,
+                  "sources": [
+                    {
+                      "channel": 0,
+                      "gain": 0
+                    }
+                  ]
+                },
+                {
+                  "dest": 3,
+                  "sources": [
+                    {
+                      "channel": 1,
+                      "gain": 0
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          "pipeline": [
+            {
+              "type": "Filter",
+              "channels": [
+                0,
+                1
+              ],
+              "names": [
+                "headroom"
+              ]
+            },
+            {
+              "type": "Mixer",
+              "name": "route"
+            },
+            {
+              "type": "Filter",
+              "channels": [
+                0,
+                1
+              ],
+              "names": [
+                "tweeter_hp",
+                "tweeter_hp"
+              ]
+            },
+            {
+              "type": "Filter",
+              "channels": [
+                2,
+                3
+              ],
+              "names": [
+                "woofer_lp",
+                "woofer_lp",
+                "subsonic_hp"
+              ]
+            },
+            {
+              "type": "Filter",
+              "channels": [
+                0,
+                1,
+                2,
+                3
+              ],
+              "names": [
+                "limiter"
+              ]
+            }
+          ]
+        },
+        "speaker_mode": "biamp",
+        "tweeter_channels": [
+          0,
+          1
+        ],
+        "tweeter_hpf_floor_hz": 800,
+        "ported_sub_channels": [
+          2,
+          3
+        ],
+        "port_tuning_hz": 45,
+        "max_gain_db": 0
+      },
+      "why": "Lint the reference CamillaDSP configuration in this file: limiter, cuts, tweeter and subsonic high-pass.",
+      "verify": [
+        {
+          "path": "safe",
+          "equals": true,
+          "on_fail": "Report the violations in lint."
+        }
+      ]
+    },
+    {
+      "id": "acoustic-drift",
+      "server": "garage-audio-ops",
+      "tool": "acoustic_history_drift",
+      "arguments": {},
+      "why": "Compare the newest stored measurement with the reference. Nothing is measured now.",
+      "optional": true
+    }
+  ],
+  "undo": [],
+  "notes": [
+    "dsp_lint_check judges the configuration in its argument, not the live one. In worker mode the raw live graph is private; live-protection covers the limiter there. Replace the example with your own reference configuration.",
+    "acoustic_history_drift needs recorded snapshots on this server. Without them it answers with an error: report it as not checked.",
+    "Garage Audio does not run this file by itself. A scheduler has to start an MCP client that does."
+  ]
+}
