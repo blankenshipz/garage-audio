@@ -1,0 +1,15 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "garage-audio-ops": {
+        "type": "remote",
+        "url": "http://<GARAGE_HOST>:8766/mcp",
+        "oauth": false,
+        "headers": {
+          "Authorization": "Bearer <YOUR_MCP_TOKEN>"
+        }
+      }
+    }
+  }
+}

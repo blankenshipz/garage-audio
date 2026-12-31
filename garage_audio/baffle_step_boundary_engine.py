@@ -4,7 +4,8 @@
 and returns a plain JSON dict. ``build_camilladsp_config`` makes a complete CamillaDSP 4.1 configuration of the same
 values, and ``render_yaml`` its text. The parts are also there on their own: ``baffle_step_frequency_hz``,
 ``baffle_step_response_db``, ``baffle_diffraction_loss_db``, ``boundary_loading_gain_db``, ``sbir_null_hz``,
-``sbir_peak_hz``, ``compensation_filters``, ``safety_findings`` and ``list_presets``.
+``sbir_peak_hz``, ``compensation_filters``, ``safety_findings`` and ``list_presets``. ``analyze_shelf`` is a second,
+simpler mode with presets of its own, described at the end.
 
 An unusable value (a bool, NaN, an infinity, a text, a distance of zero) raises ``BaffleStepBoundaryError``, a
 ``ValueError`` whose message starts with the name of the parameter. A usable number that breaks a safety limit, such as
@@ -48,6 +49,18 @@ Compensation, only cuts:
 * A requested shelf is limited to the estimated lift, with a warning. A boost is refused.
 * A peaking cut at the first peak of a boundary from 80 to 500 Hz, unless a null of another boundary is within 10 %.
 * A null is never boosted. The reflection gets the same boost, so they still cancel.
+
+Shelf mode, ``analyze_shelf`` and the command line without a subcommand: one shelf from the baffle width, the built-in
+baffle-step compensation (BSC) of the crossover, a named placement and one wall distance d. It is a coarser model than
+the one above, with its own practical maxima of 0, +4.5, +7 and +9.5 dB for 4 pi, 2 pi, pi and pi/2:
+
+* boundary gain = maximum * min(1, 0.15 / d), so all of it up to 0.15 m, half at 0.30 m and a tenth at 1.5 m
+* f_bs = 115 / W and f_boundary = min(f_bs, 343 / (4 max(0.15, d)))
+* net bass tilt = (BSC - 6) + boundary gain
+* above +1 dB a Lowshelf cut of the tilt, at most 9 dB, at f_boundary; below -1 dB a Highshelf cut of the tilt at f_bs,
+  which lowers the rest to the weak bass instead of boosting it; in between nothing
+
+Here every unsafe value is an error, ``BaffleStepSafetyError`` or exit status 2, and not the verdict FAIL.
 
 Read-only: nothing here plays, applies a setting, writes a file or opens a device. ``--input`` reads one JSON file.
 """
@@ -153,9 +166,61 @@ PRESETS = {
         'baffle_width_m': 0.23, 'front_wall_m': 0.80, 'side_wall_m': 1.30, 'requested_shelf_gain_db': 6.0},
 }
 
+# Shelf mode.
+SHELF_PLACEMENTS = {                        # (practical, theoretical) maximum of the boundary gain in dB
+    'free_space_4pi': (0.0, 0.0), 'near_wall_2pi': (4.5, 6.0), 'wall_ceiling_pi': (7.0, 9.0),
+    'corner_pi_over_2': (9.5, 12.0)}
+SHELF_ENCLOSURES = ('sealed', 'ported')
+FULL_LOADING_M = 0.15
+FULL_BSC_DB = 6.0
+FLAT_TILT_DB, HEAVY_TILT_DB = 1.0, 6.0
+MAX_LOWSHELF_CUT_DB, MAX_HIGHSHELF_CUT_DB = 9.0, 6.0
+SUBSONIC_FLOOR_HZ, SUBSONIC_FB_SHARE = 18.0, 0.75
+# Inclusive, but shelf_q must be above its lower limit.
+SHELF_INPUT_LIMITS = {
+    'baffle_width_m': (0.08, 1.0, ' m'), 'passive_bsc_db': (0.0, 6.0, ' dB'), 'wall_distance_m': (0.0, 5.0, ' m'),
+    'shelf_q': (0.1, 0.7071, ''), 'limiter_db': (-12.0, -0.1, ' dBFS'), 'fb_hz': (10.0, 120.0, ' Hz'),
+    'sub_hpf_hz': (10.0, 120.0, ' Hz')}
+SHELF_REQUIRED = ('baffle_width_m', 'passive_bsc_db', 'placement', 'wall_distance_m')
+SHELF_DEFAULTS = {
+    **dict.fromkeys(SHELF_REQUIRED), 'shelf_q': 0.7071, 'limiter_db': -1.0, 'enclosure_type': 'sealed', 'fb_hz': None,
+    'sub_hpf_hz': None, 'boost_baffle_step_bass': False}
+
+BAFFLE_AND_BOUNDARY_BALANCED = 'BAFFLE_AND_BOUNDARY_BALANCED'
+BOUNDARY_BASS_BLOAT_LOWSHELF_CUT = 'BOUNDARY_BASS_BLOAT_LOWSHELF_CUT'
+BAFFLE_STEP_LOSS_HIGHSHELF_CUT = 'BAFFLE_STEP_LOSS_HIGHSHELF_CUT'
+CORNER_LOADING_HEAVY_TRIM_WARN = 'CORNER_LOADING_HEAVY_TRIM_WARN'
+NO_POSITIVE_BAFFLE_STEP_BOOST_VERIFIED = 'NO_POSITIVE_BAFFLE_STEP_BOOST_VERIFIED'
+
+SHELF_PRESETS = {
+    'full_bsc_bookshelf_free_space_balanced': {
+        'description': 'hi-fi bookshelf with full BSC on a stand, away from the walls: balanced',
+        'baffle_width_m': 0.20, 'passive_bsc_db': 6.0, 'placement': 'free_space_4pi', 'wall_distance_m': 2.0},
+    'full_bsc_bookshelf_garage_corner_lowshelf_cut': {
+        'description': 'the same kind of ported bookshelf pushed into a garage corner: muddy, low shelf cut',
+        'baffle_width_m': 0.20, 'passive_bsc_db': 6.0, 'placement': 'corner_pi_over_2', 'wall_distance_m': 0.10,
+        'enclosure_type': 'ported', 'fb_hz': 48.0},
+    'uncompensated_pro_monitor_free_space_highshelf_cut': {
+        'description': 'pro wall monitor without BSC on a stand: thin, high shelf cut',
+        'baffle_width_m': 0.25, 'passive_bsc_db': 0.0, 'placement': 'free_space_4pi', 'wall_distance_m': 2.0},
+    'half_bsc_wall_bracket_garage_moderate': {
+        'description': 'speaker with half BSC on a wall bracket: a little too much bass, small low shelf cut',
+        'baffle_width_m': 0.18, 'passive_bsc_db': 3.0, 'placement': 'near_wall_2pi', 'wall_distance_m': 0.12},
+    'unsafe_boost_baffle_step_bass': {
+        'description': 'asks to boost the bass against the baffle step; refused',
+        'baffle_width_m': 0.25, 'passive_bsc_db': 0.0, 'placement': 'free_space_4pi', 'wall_distance_m': 2.0,
+        'boost_baffle_step_bass': True},
+    'unsafe_shelf_q_1_1': {
+        'description': 'asks for a shelf with a Q of 1.1, which overshoots; refused',
+        'baffle_width_m': 0.20, 'passive_bsc_db': 6.0, 'placement': 'corner_pi_over_2', 'wall_distance_m': 0.10,
+        'shelf_q': 1.1},
+}
+
 STATUSES = ('PASS', 'WARN', 'FAIL')
 SAFETY_NOTE = ('Read-only: nothing was changed and no sound was played. This is an estimate; measure before you use a '
                'cut, and start at a low volume.')
+PROPOSAL_NOTE = ('# Offline proposal: replace both device placeholders, and check the channel order with the '
+                 'amplifiers off.')
 NO_BOOST = 'Never boost a null: the reflection gets the same boost, so they still cancel.'
 
 
@@ -560,7 +625,7 @@ def _tweeter_channels(layout):
     return [2, 3] if LAYOUTS[layout][0] else None
 
 
-def _assert_config_safe(config, tweeter_channels=None):
+def _assert_config_safe(config, tweeter_channels=None, port_tuning_hz=None):
     """Refuse a configuration with any boost, an unsafe limiter, delay or tweeter high-pass, or a linter finding."""
     if type(config) is not dict or type(config.get('filters')) is not dict:
         raise BaffleStepBoundaryError('config: must be a configuration with filters')
@@ -583,6 +648,8 @@ def _assert_config_safe(config, tweeter_channels=None):
         if _number(gain, f'{label}.gain', (-1e6, 1e6, 'dB')) > 0:
             raise BaffleStepSafetyError(f'{label}.gain: a boost is refused')
     options = {} if tweeter_channels is None else {'speaker_mode': 'biamp', 'tweeter_channels': tweeter_channels}
+    if port_tuning_hz is not None:          # the main speakers are ported
+        options.update(ported_sub_channels=[0, 1], port_tuning_hz=port_tuning_hz)
     try:
         lint = lint_dsp_config(config, **options)
     except DspLinterError as error:
@@ -590,6 +657,13 @@ def _assert_config_safe(config, tweeter_channels=None):
     if lint['verdict'] != 'pass':
         raise BaffleStepSafetyError('config: ' + ' '.join(lint['violations'] + lint['warnings']))
     return lint
+
+
+def _devices(sample_rate_hz, outputs):
+    return {
+        'samplerate': sample_rate_hz, 'chunksize': 1024,
+        'capture': {'type': 'Alsa', 'channels': 2, 'device': 'hw:CAPTURE_PLACEHOLDER', 'format': 'S32_LE'},
+        'playback': {'type': 'Alsa', 'channels': outputs, 'device': 'hw:PLAYBACK_PLACEHOLDER', 'format': 'S32_LE'}}
 
 
 def _config(setup):
@@ -616,11 +690,7 @@ def _config(setup):
                                                                    'soft_clip': False}}
     config = {
         'title': 'Boundary compensation, cut-only',
-        'devices': {
-            'samplerate': setup['sample_rate_hz'], 'chunksize': 1024,
-            'capture': {'type': 'Alsa', 'channels': 2, 'device': 'hw:CAPTURE_PLACEHOLDER', 'format': 'S32_LE'},
-            'playback': {'type': 'Alsa', 'channels': outputs, 'device': 'hw:PLAYBACK_PLACEHOLDER',
-                         'format': 'S32_LE'}},
+        'devices': _devices(setup['sample_rate_hz'], outputs),
         'filters': filters}
     steps = []
     if outputs > 2:
@@ -686,6 +756,147 @@ def render_yaml(config):
         return '\n'.join(_yaml_lines(config, 0)) + '\n'
     except (KeyError, TypeError, AttributeError):
         raise BaffleStepBoundaryError('config: is not a configuration of build_camilladsp_config') from None
+
+
+# ---- shelf mode ----------------------------------------------------------------------------------
+def _shelf_number(value, name):
+    low, high, unit = SHELF_INPUT_LIMITS[name]
+    if type(value) not in (int, float) or not abs(value) < math.inf:        # also refuses NaN
+        raise BaffleStepBoundaryError(f'{name}: must be a finite number')
+    if not low <= value <= high or name == 'shelf_q' and value == low:
+        raise BaffleStepSafetyError(f'{name}: is refused; it must be ' + (
+            f'above {low:g} and at most {high:g}, as a steeper shelf overshoots' if name == 'shelf_q'
+            else f'from {low:g} to {high:g}{unit}'))
+    return float(value) + 0.0               # no -0.0
+
+
+def subsonic_floor_hz(fb_hz):
+    """The lowest high-pass that protects a box with this port tuning."""
+    return max(SUBSONIC_FLOOR_HZ, SUBSONIC_FB_SHARE * _shelf_number(fb_hz, 'fb_hz'))
+
+
+def _shelf_setup(preset, values):
+    """All fields of ``SHELF_DEFAULTS``, validated. None in ``values`` stands for a value that is not given."""
+    for name in values:
+        if name not in SHELF_DEFAULTS:
+            raise BaffleStepBoundaryError(f'{_label(name)}: is not a known field', 'unknown_field')
+    base = {}
+    if preset is not None:
+        if type(preset) is str and preset in PRESETS:
+            raise BaffleStepBoundaryError(f'preset: {preset} is a placement preset; use "analyze --preset {preset}"')
+        base = {key: value for key, value in SHELF_PRESETS[_choice(preset, 'preset', tuple(SHELF_PRESETS))].items()
+                if key != 'description'}
+    setup = {**SHELF_DEFAULTS, **base, **{name: value for name, value in values.items() if value is not None}}
+    if type(setup['boost_baffle_step_bass']) is not bool:
+        raise BaffleStepBoundaryError('boost_baffle_step_bass: must be true or false')
+    if setup['boost_baffle_step_bass']:
+        raise BaffleStepSafetyError('boost_baffle_step_bass: is refused; 6 dB more bass takes four times the amplifier '
+                                    'power and twice the cone excursion. The high shelf cut gives the same balance.')
+    for name in SHELF_REQUIRED:
+        if setup[name] is None:
+            raise BaffleStepBoundaryError(f'{name}: is required', 'missing_field')
+    _choice(setup['placement'], 'placement', tuple(SHELF_PLACEMENTS))
+    _choice(setup['enclosure_type'], 'enclosure_type', SHELF_ENCLOSURES)
+    for name in SHELF_INPUT_LIMITS:
+        if setup[name] is not None:
+            setup[name] = _shelf_number(setup[name], name)
+    floor = SUBSONIC_FLOOR_HZ
+    if setup['enclosure_type'] == 'ported':
+        if setup['fb_hz'] is None:
+            raise BaffleStepBoundaryError('fb_hz: is required for a ported enclosure', 'missing_field')
+        floor = subsonic_floor_hz(setup['fb_hz'])
+        if setup['sub_hpf_hz'] is not None and setup['sub_hpf_hz'] < floor:
+            raise BaffleStepSafetyError(f"sub_hpf_hz: {setup['sub_hpf_hz']:.10g} Hz is refused; a port tuned to "
+                                        f"{setup['fb_hz']:.10g} Hz needs {floor:.10g} Hz or more")
+    if setup['sub_hpf_hz'] is None:
+        setup['sub_hpf_hz'] = floor
+    return setup
+
+
+def shelf_boundary_gain_db(placement, wall_distance_m):
+    """The practical boundary gain of the shelf mode: its maximum up to 0.15 m, then falling with 0.15 / d."""
+    most = SHELF_PLACEMENTS[_choice(placement, 'placement', tuple(SHELF_PLACEMENTS))][0]
+    return most * (FULL_LOADING_M / max(FULL_LOADING_M, _shelf_number(wall_distance_m, 'wall_distance_m')))
+
+
+def shelf_boundary_frequency_hz(baffle_width_m, wall_distance_m):
+    """The lower one of 115 / W and the quarter-wave frequency of the wall, which counts as 0.15 m away or more."""
+    return min(BAFFLE_STEP_CONSTANT / _shelf_number(baffle_width_m, 'baffle_width_m'),
+               sbir_null_hz(max(FULL_LOADING_M, _shelf_number(wall_distance_m, 'wall_distance_m'))))
+
+
+def _tilt_strategy(tilt, f_bs, f_boundary, q):
+    """(strategy, its flag, the shelf in a list or an empty one) for a net bass tilt."""
+    if abs(tilt) <= FLAT_TILT_DB:
+        return 'flat', BAFFLE_AND_BOUNDARY_BALANCED, []
+    if tilt > 0:
+        kind, freq, gain = 'Lowshelf', f_boundary, -min(MAX_LOWSHELF_CUT_DB, tilt)
+        strategy, flag = 'lowshelf_cut', BOUNDARY_BASS_BLOAT_LOWSHELF_CUT
+        reason = 'bass lift of the boundaries'
+    else:
+        kind, freq, gain = 'Highshelf', f_bs, max(-MAX_HIGHSHELF_CUT_DB, tilt)
+        strategy, flag = 'highshelf_cut', BAFFLE_STEP_LOSS_HIGHSHELF_CUT
+        reason = 'bass loss of the baffle step, met by lowering what is above it'
+    return strategy, flag, assert_cut_only([{'type': kind, 'freq_hz': _tidy(freq), 'q': q, 'gain_db': _tidy(gain),
+                                             'reason': reason}])
+
+
+def _shelf_config(setup, filters):
+    """A stereo configuration: subsonic high-pass, at most one shelf, limiter."""
+    if setup['enclosure_type'] == 'ported':             # 24 dB per octave, as the cone unloads below the tuning
+        highpass = _combo('ButterworthHighpass', setup['sub_hpf_hz'], 4)
+    else:
+        highpass = {'type': 'Biquad', 'parameters': {'type': 'Highpass', 'freq': setup['sub_hpf_hz'], 'q': 0.7071}}
+    table = {'subsonic_highpass': highpass}
+    for item in filters:
+        table[f"baffle_{item['type'].lower()}_cut"] = {'type': 'Biquad', 'parameters': {
+            'type': item['type'], 'freq': item['freq_hz'], 'q': item['q'], 'gain': item['gain_db']}}
+    table['output_limiter'] = {'type': 'Limiter', 'parameters': {'clip_limit': setup['limiter_db'],
+                                                                 'soft_clip': False}}
+    return {'title': 'Baffle step and boundary shelf, cut-only', 'devices': _devices(48000, 2), 'filters': table,
+            'pipeline': [{'type': 'Filter', 'channels': [0, 1], 'names': list(table)}]}
+
+
+def analyze_shelf(preset=None, **values):
+    """The net bass tilt of a speaker and the one cut-only shelf against it, with a linted CamillaDSP configuration.
+
+    The arguments are the fields of ``SHELF_DEFAULTS`` and replace those of the ``preset`` of ``SHELF_PRESETS``. Unsafe
+    values raise BaffleStepSafetyError, so every report that is returned is safe to use as a proposal.
+    """
+    setup = _shelf_setup(preset, values)
+    width, distance, placement = setup['baffle_width_m'], setup['wall_distance_m'], setup['placement']
+    f_bs, f_boundary = BAFFLE_STEP_CONSTANT / width, shelf_boundary_frequency_hz(width, distance)
+    boundary = shelf_boundary_gain_db(placement, distance)
+    tilt = _tidy(setup['passive_bsc_db'] - FULL_BSC_DB + boundary, 6)       # no float noise at the edges of 1 and 6 dB
+    strategy, flag, filters = _tilt_strategy(tilt, f_bs, f_boundary, setup['shelf_q'])
+    flags, notes = [flag], []
+    if placement == 'corner_pi_over_2' and tilt >= HEAVY_TILT_DB:
+        flags.append(CORNER_LOADING_HEAVY_TRIM_WARN)
+        notes.append('The corner needs a heavy trim: move the speaker out of it before you rely on EQ.')
+    if tilt > MAX_LOWSHELF_CUT_DB:
+        notes.append(f'The cut is limited to {MAX_LOWSHELF_CUT_DB:g} dB, so {tilt - MAX_LOWSHELF_CUT_DB:.3g} dB of the '
+                     'lift stay.')
+    if strategy == 'highshelf_cut':
+        notes.append('The cut makes the speaker quieter. Turn it up with the volume control, never with a bass boost.')
+    if setup['enclosure_type'] == 'sealed' and setup['fb_hz'] is not None:
+        notes.append('fb_hz is not used: a sealed enclosure has no port.')
+    config = _shelf_config(setup, filters)
+    lint = _assert_config_safe(config, port_tuning_hz=setup['fb_hz'] if setup['enclosure_type'] == 'ported' else None)
+    flags.append(NO_POSITIVE_BAFFLE_STEP_BOOST_VERIFIED)
+    most, theoretical = SHELF_PLACEMENTS[placement]
+    return {
+        'schema_version': SCHEMA_VERSION, 'applied': False, 'live_sound_changed': False, 'mode': 'shelf',
+        'status': 'WARN' if CORNER_LOADING_HEAVY_TRIM_WARN in flags else 'PASS', 'ok': True, 'preset': preset,
+        'inputs': setup, 'f_bs_hz': _tidy(f_bs, 6), 'boundary_gain_db': _tidy(boundary, 6),
+        'max_boundary_gain_db': most, 'theoretical_max_boundary_gain_db': theoretical,
+        'f_boundary_hz': _tidy(f_boundary, 6), 'net_bass_tilt_db': tilt, 'strategy': strategy, 'filters': filters,
+        'flags': flags, 'notes': notes, 'lint': {key: lint[key] for key in ('verdict', 'violations', 'warnings')},
+        'config': config, 'yaml': render_yaml(config), 'safety_note': SAFETY_NOTE}
+
+
+def list_shelf_presets():
+    """The values of the presets of the shelf mode by name."""
+    return {name: dict(values) for name, values in SHELF_PRESETS.items()}
 
 
 # ---- input file ----------------------------------------------------------------------------------
@@ -886,6 +1097,26 @@ def _thresholds_text(values):
     return '\n'.join(lines)
 
 
+def _shelf_text(report):
+    given, ported = report['inputs'], report['inputs']['enclosure_type'] == 'ported'
+    port = f" for a port at {given['fb_hz']:g} Hz" if ported else ''
+    return '\n'.join([
+        f"Baffle step and boundary shelf: {report['status']}",
+        _line('Baffle step', f"{report['f_bs_hz']:.0f} Hz for a width of {given['baffle_width_m']:g} m"),
+        _line('Built-in BSC', f"{given['passive_bsc_db']:g} of {FULL_BSC_DB:g} dB"),
+        _line('Boundary', f"{report['boundary_gain_db']:+.2f} dB, {given['placement']} at "
+              f"{given['wall_distance_m']:g} m (at most {report['max_boundary_gain_db']:+g} dB, in theory "
+              f"{report['theoretical_max_boundary_gain_db']:+g} dB)"),
+        _line('Net bass tilt', f"{report['net_bass_tilt_db']:+.2f} dB"),
+        *([_line('Cut', f"{_filter_text(item)}: {item['reason']}") for item in report['filters']]
+          or [_line('Cut', 'none needed')]),
+        _line('Protection', f"high-pass {given['sub_hpf_hz']:g} Hz{port}, limiter {given['limiter_db']:g} dBFS"),
+        _line('DSP linter', f"{report['lint']['verdict']}, {len(report['lint']['violations'])} violations, "
+              f"{len(report['lint']['warnings'])} warnings"),
+        *(f'  [{flag}]' for flag in report['flags']), *(f'  Note: {note}' for note in report['notes']),
+        report['safety_note']])
+
+
 def _json(value):
     return json.dumps(value, indent=2, allow_nan=False)
 
@@ -903,7 +1134,8 @@ def _parser():
     parser = _Parser(
         prog='python3 -m garage_audio.baffle_step_boundary_engine', allow_abbrev=False,
         description='Baffle step, boundary loading and cut-only compensation of a speaker position. Read-only.',
-        epilog='Exit status: 0 pass or warn, 1 fail, 2 invalid values or wrong arguments.')
+        epilog='Exit status: 0 pass or warn, 1 fail, 2 invalid values or wrong arguments. Without a COMMAND, options '
+               'such as --preset or --list-presets select the shelf mode; see "shelf --help".')
     commands = parser.add_subparsers(dest='command', metavar='COMMAND', required=True)
     for name, text in (('analyze', 'judge one placement'), ('compare', 'rank several placements'),
                        ('dsp-config', 'print a CamillaDSP configuration'), ('presets', 'print the presets'),
@@ -921,6 +1153,55 @@ def _parser():
             command.add_argument('--input', metavar='FILE', help='a JSON object with ' + (
                 '"placements": {name: fields}' if name == 'compare' else 'the fields of one placement'))
     return parser
+
+
+def _shelf_parser():
+    parser = _Parser(
+        prog='python3 -m garage_audio.baffle_step_boundary_engine [shelf]', allow_abbrev=False,
+        description='Net bass tilt of a baffle step and a boundary, and one cut-only shelf against it. Read-only.',
+        epilog='Exit status: 0 analysed, 2 unsafe or invalid values or wrong arguments.')
+    parser.add_argument('--preset', metavar='NAME', help='a shelf preset; the options below replace its values')
+    parser.add_argument('--list-presets', action='store_true', help='print the shelf presets')
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument('--json', action='store_true', help='print JSON')
+    output.add_argument('--emit-yaml', action='store_true', help='print only the CamillaDSP configuration')
+    for name, text in (('baffle_width_m', 'width of the front, 0.08 to 1'),
+                       ('passive_bsc_db', 'baffle-step compensation of the crossover, 0 to 6'),
+                       ('placement', ', '.join(SHELF_PLACEMENTS)), ('wall_distance_m', 'distance to the wall, 0 to 5'),
+                       ('shelf_q', 'above 0.1, at most 0.7071 (default)'),
+                       ('limiter_db', '-12 to -0.1 dBFS; default -1'),
+                       ('enclosure_type', 'sealed (default) or ported'), ('fb_hz', 'port tuning; required if ported'),
+                       ('sub_hpf_hz', 'subsonic high-pass; default 18 Hz, or 0.75 of a higher port tuning')):
+        number = name in SHELF_INPUT_LIMITS
+        parser.add_argument(_option(name), type=float if number else str, metavar='N' if number else 'NAME', help=text)
+    parser.add_argument('--boost-baffle-step-bass', action='store_true', default=None, help='always refused')
+    return parser
+
+
+def _option(name):
+    return '--' + name.replace('_', '-')
+
+
+def _is_shelf_request(argv):
+    """Whether to use the shelf mode: by its name, or by one of its options where a command would be."""
+    options = {'--preset', '--list-presets', '--emit-yaml', *map(_option, SHELF_DEFAULTS)}
+    return argv[:1] == ['shelf'] or argv[:1] != [] and argv[0].startswith('--') and any(
+        item.split('=', 1)[0] in options for item in argv)
+
+
+def _run_shelf(argv):
+    """(text, exit status) of the shelf mode."""
+    options = _shelf_parser().parse_args(argv[1:] if argv[0] == 'shelf' else argv)
+    values = {name: getattr(options, name) for name in SHELF_DEFAULTS if getattr(options, name) is not None}
+    if options.list_presets:
+        if values or options.preset is not None or options.emit_yaml:
+            raise BaffleStepBoundaryError('list-presets: can only be given together with --json', 'conflict')
+        return _json(list_shelf_presets()) if options.json else '\n'.join(
+            f"{name:<51} {preset['description']}" for name, preset in SHELF_PRESETS.items()), 0
+    report = analyze_shelf(options.preset, **values)
+    if options.emit_yaml:
+        return f"{PROPOSAL_NOTE}\n{report['yaml'].rstrip()}", 0
+    return (_json if options.json else _shelf_text)(report), 0
 
 
 def _one_placement(options):
@@ -980,8 +1261,7 @@ def _run(options):
     if options.json:
         return _json({'status': 'PASS', 'ok': True, 'error': None, 'notes': notes, 'config': config,
                       'yaml': text}), 0
-    return ('# Offline proposal: replace both device placeholders, and check the channel order with the amplifiers '
-            'off.\n'
+    return (PROPOSAL_NOTE + '\n'
             + ''.join(f'# NOTE: {note}\n' for note in notes) + text.rstrip('\n')), 0
 
 
@@ -989,8 +1269,7 @@ def main(argv=None):
     """Run one command and return the exit status: 0 pass or warn, 1 fail, 2 invalid values or wrong arguments."""
     argv = sys.argv[1:] if argv is None else list(argv)
     try:
-        options = _parser().parse_args(argv)
-        text, status = _run(options)
+        text, status = _run_shelf(argv) if _is_shelf_request(argv) else _run(_parser().parse_args(argv))
     except SystemExit as stop:              # --help
         return stop.code or 0
     except BaffleStepBoundaryError as error:
