@@ -1,0 +1,118 @@
+# 06-garage-door-open-party-profile.yml: mains and one SEALED sub with the garage door open
+#
+# garage-preset: mode=2.1 sub=sealed
+#   The line above tells validate_presets.py what is connected. Keep it true when you edit.
+#
+#   Output 0  main_left   Left main speaker, from 80 Hz
+#   Output 1  main_right  Right main speaker, from 80 Hz
+#   Output 2  sub         Sealed sub, L+R mono, 25 to 80 Hz
+#
+# An open door lets bass out. Boosting it back costs headroom and cone travel, so this preset turns the
+# mains down instead, and the sub is stronger in comparison. Sound also spills to the neighbors: walk
+# to the property line and listen. With the door closed, go back to preset 02.
+#
+# PLACEHOLDERS, to replace in a copy outside the repository: the device names, the sample format,
+# the channel counts, and every EQ, trim and delay value. Nobody has measured them in your garage.
+# NEVER BOOST: every gain stays at 0 dB or below. Cut peaks, never fill dips.
+# Validate again after every edit, and start with the amplifiers turned down. See README.md.
+---
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:AudioInterface,0"       # replace
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 3                         # keep equal to "out" of the mixer
+    device: "hw:AudioInterface,0"       # replace
+    format: S32_LE
+
+filters:
+  # Crossover: Linkwitz-Riley, 24 dB/octave, 80 Hz. Always change both filters together.
+  main_highpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyHighpass
+      freq: 80
+      order: 4
+  sub_lowpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyLowpass
+      freq: 80
+      order: 4
+  sub_subsonic:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 25
+      order: 4
+  main_trim:    # keeps the bass balance without a boost
+    type: Gain
+    parameters:
+      gain: -3.0
+      scale: dB
+  main_peq_1:    # less honk toward the driveway
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 500
+      q: 1.0
+      gain: -2.0
+  sub_mode_1:    # with the door open, modes are weaker
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 56
+      q: 4.0
+      gain: -2.0
+  sub_delay:    # 0 to 20 ms, never negative. If the sub arrives late, delay the mains instead.
+    type: Delay
+    parameters:
+      delay: 1.0
+      unit: ms
+
+  # MANDATORY: -1.0 dBFS, on every output, always the last filter. Allowed: -12.0 to -0.1.
+  output_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -1.0
+      soft_clip: true
+
+mixers:
+  stereo_to_2_1:
+    channels:
+      in: 2
+      out: 3
+    labels: [main_left, main_right, sub]
+    mapping:
+      - dest: 0
+        sources:
+          - {channel: 0, gain: 0}
+      - dest: 1
+        sources:
+          - {channel: 1, gain: 0}
+      # -6.02 dB each, so that equal bass in L and R adds up to 0 dB and not to +6 dB
+      - dest: 2
+        sources:
+          - {channel: 0, gain: -6.02}
+          - {channel: 1, gain: -6.02}
+
+pipeline:
+  - type: Mixer
+    name: stereo_to_2_1
+  - type: Filter
+    description: Left main
+    channels: [0]
+    names: [main_highpass, main_trim, main_peq_1, output_limiter]
+  - type: Filter
+    description: Right main
+    channels: [1]
+    names: [main_highpass, main_trim, main_peq_1, output_limiter]
+  - type: Filter
+    description: Sealed sub
+    channels: [2]
+    names: [sub_subsonic, sub_lowpass, sub_mode_1, sub_delay, output_limiter]
