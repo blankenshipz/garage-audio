@@ -106,6 +106,7 @@ TESTS = (
     'port_velocity_advisor.py',
     'amp_headroom_engine.py',
     'scene_scheduler.py',
+    'acoustic_leakage_neighbor_engine.py',
     'commissioning_suite.py',
     'ambient_noise_floor_engine.py',
     'room_diagnostics.py',
@@ -198,6 +199,7 @@ TESTS = (
     'isolation_advisor.py',
     'mic_calibration_engine.py',
     'crossover_designer_engine.py',
+    'bass_trap_advisor.py',
     'house_curve_target_engine.py',
 )
 # Variables that switch the live checks on. Never pass them through.
