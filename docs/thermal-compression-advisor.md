@@ -514,7 +514,8 @@ gains from -60 to 0 dB, and `rated_thermal_power_w` as another name for `aes_pow
 | 0 | `PASS` or `WARN` |
 | 1 | `FAIL`, with `--all` of any preset |
 | 2 | Invalid value or wrong option, with one `error:` line on stderr |
-| 141 | The reader of the output left early, as with `head`. It says nothing about the driver |
+
+The status is that of the verdict, also if the reader of the output leaves early, as with `head`.
 
 ### Where the values come from
 
@@ -683,7 +684,7 @@ The advisor refuses what is outside of these limits, with exit status 2.
 
 | Rule | Limit |
 |---|---|
-| **Cuts only** | Trim and every PEQ gain are 0 dB or less. `assert_cut_only()` refuses a boost, however small |
+| **Cuts only** | Trim and every PEQ gain are 0 dB or less. `assert_cut_only()` refuses a boost, however small. In a CamillaDSP snippet it also refuses shelves, escaped or `?` keys, and a pipeline step whose `names` do not end with a `Limiter` |
 | **The snippet is checked** | No boost, no linear gain, no unknown filter type, and a limiter has to be there |
 | **Limiter** | -12.0 to -0.1 dBFS, also in recommendations |
 | **4-hour play cap** | At most 240 min |
