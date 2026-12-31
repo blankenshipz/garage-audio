@@ -1,0 +1,145 @@
+# 04-biamp-active-2way-studio: active two-way garage studio, one amplifier channel per driver
+#
+#   Output 0  woofer_left    Left woofer, up to 2200 Hz
+#   Output 1  tweeter_left   Left tweeter, from 2200 Hz
+#   Output 2  woofer_right   Right woofer, up to 2200 Hz
+#   Output 3  tweeter_right  Right tweeter, from 2200 Hz
+#
+# WARNING: every tweeter is connected directly to an amplifier channel. A swapped cable or a wrong
+# channel order sends it full bass and destroys it. Check the outputs without the tweeters first.
+# Check 2200 Hz against the data sheets of your tweeter AND your woofer.
+#
+# PLACEHOLDERS, to replace in a copy outside the repository:
+#   - both device names, the sample format and the channel counts
+#   - every EQ value, trim and delay: take them from your own measurement
+# NEVER BOOST: every gain stays at 0 dB or below. Cut peaks, never fill dips.
+# Run validate_blueprints.py after every edit, and start with the amplifiers turned down.
+---
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:CAPTURE_PLACEHOLDER"    # replace
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 4                         # keep equal to the number of outputs below
+    device: "hw:PLAYBACK_PLACEHOLDER"   # replace
+    format: S32_LE
+
+filters:
+  # Crossover: LR4, 24 dB/octave, 2200 Hz. Always change both filters together.
+  # The high-pass protects the tweeter: never remove it, never below 800 Hz.
+  tweeter_highpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyHighpass
+      freq: 2200
+      order: 4
+  woofer_lowpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyLowpass
+      freq: 2200
+      order: 4
+
+  # Keeps the woofer from moving uselessly below its range
+  woofer_subsonic:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 40
+      order: 4
+
+  # House curve, made of cuts only: a little less treble. Q stays at or below 0.7071.
+  house_curve_treble:
+    type: Biquad
+    parameters:
+      type: Highshelf
+      freq: 8000
+      q: 0.7
+      gain: -2.0
+
+  # PLACEHOLDERS: narrow cuts on measured peaks. Do not fill dips; move the speaker or sub instead.
+  woofer_peq_1:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 110
+      q: 4.0
+      gain: -4.0
+  woofer_peq_2:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 320
+      q: 2.0
+      gain: -2.0
+
+  # PLACEHOLDER: tweeters are usually louder than woofers. Turn them down here, never up.
+  tweeter_pad:
+    type: Gain
+    parameters:
+      gain: -3.0
+      scale: dB
+
+  # PLACEHOLDER: 0 to 20 ms, never negative. 0.1 ms is a woofer that sits 34 mm deeper.
+  tweeter_delay:
+    type: Delay
+    parameters:
+      delay: 0.1
+      unit: ms
+
+  # MANDATORY: a limiter on every output, always the last filter. The tweeters have a lower ceiling.
+  woofer_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -1.0
+      soft_clip: true
+  tweeter_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -6.0
+      soft_clip: true
+
+mixers:
+  stereo_to_biamp:
+    channels:
+      in: 2
+      out: 4
+    labels: [woofer_left, tweeter_left, woofer_right, tweeter_right]
+    mapping:
+      - dest: 0
+        sources:
+          - {channel: 0, gain: 0}
+      - dest: 1
+        sources:
+          - {channel: 0, gain: 0}
+      - dest: 2
+        sources:
+          - {channel: 1, gain: 0}
+      - dest: 3
+        sources:
+          - {channel: 1, gain: 0}
+
+pipeline:
+  - type: Mixer
+    name: stereo_to_biamp
+  - type: Filter
+    description: Left woofer
+    channels: [0]
+    names: [woofer_subsonic, woofer_lowpass, woofer_peq_1, woofer_peq_2, woofer_limiter]
+  - type: Filter
+    description: Left tweeter
+    channels: [1]
+    names: [tweeter_highpass, house_curve_treble, tweeter_pad, tweeter_delay, tweeter_limiter]
+  - type: Filter
+    description: Right woofer
+    channels: [2]
+    names: [woofer_subsonic, woofer_lowpass, woofer_peq_1, woofer_peq_2, woofer_limiter]
+  - type: Filter
+    description: Right tweeter
+    channels: [3]
+    names: [tweeter_highpass, house_curve_treble, tweeter_pad, tweeter_delay, tweeter_limiter]
