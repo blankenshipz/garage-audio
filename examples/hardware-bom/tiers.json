@@ -1,0 +1,385 @@
+{
+  "schema_version": 1,
+  "currency": "USD",
+  "price_note": "Approximate street-price ranges for planning. Not quotes, not looked up live; tax and shipping excluded.",
+  "evidence_note": "Example parts, not tested builds. Only stereo playback on a Behringer UMC1820 has been reported on real hardware.",
+  "play_cap_minutes": 240,
+  "tiers": [
+    {
+      "id": "starter",
+      "number": 1,
+      "name": "Starter 2.0 garage rig",
+      "target_usd": 180,
+      "budget_basis": "reuse",
+      "budget_note": "The target reuses a computer you already own. Bought new, the parts cost more; reusing speakers saves again.",
+      "topology": "2.0",
+      "docker_layout": "2.0",
+      "biamp": false,
+      "sub": false,
+      "dac_outputs": 2,
+      "host_note": "Raspberry Pi 4/5 (arm64) runs the offline planners, or a CamillaDSP you manage yourself. It cannot run the full Docker stack.",
+      "bom": [
+        {
+          "part": "Host computer",
+          "example_class": "Reused x86_64 PC, N100 class mini-PC, or Pi 4/5 (see host note)",
+          "approx_usd": [90, 200],
+          "reusable": true
+        },
+        {
+          "part": "USB DAC",
+          "example_class": "2-channel class-compliant USB DAC",
+          "approx_usd": [25, 60]
+        },
+        {
+          "part": "Amplifier",
+          "example_class": "2-channel class D, about 50 W per channel, with a volume knob",
+          "approx_usd": [50, 90]
+        },
+        {
+          "part": "Speakers",
+          "example_class": "Passive bookshelf pair, 6 to 8 ohm",
+          "approx_usd": [60, 130],
+          "reusable": true
+        },
+        {
+          "part": "Cables",
+          "example_class": "Interconnects, speaker wire, power strip",
+          "approx_usd": [20, 30]
+        },
+        {
+          "part": "Measurement microphone",
+          "example_class": "USB (UMIK-1 / UMIK-2 class) or XLR omni, with its own 90-degree file",
+          "approx_usd": [80, 125],
+          "optional": true
+        }
+      ],
+      "alsa": {
+        "playback_channels": 2,
+        "capture_channels": 2,
+        "outputs": [
+          {
+            "channel": 0,
+            "label": "main_left",
+            "role": "full",
+            "sources": [0],
+            "connects_to": "Amplifier input left"
+          },
+          {
+            "channel": 1,
+            "label": "main_right",
+            "role": "full",
+            "sources": [1],
+            "connects_to": "Amplifier input right"
+          }
+        ]
+      },
+      "dsp": {
+        "sample_rate_hz": 48000,
+        "chunksize": 1024,
+        "limiter_dbfs": -1.0,
+        "delay_ms": 0.0
+      }
+    },
+    {
+      "id": "workshop",
+      "number": 2,
+      "name": "Workshop 2.1 with dedicated sub out",
+      "target_usd": 450,
+      "budget_basis": "reuse",
+      "budget_note": "The target reuses a computer you already own. Add the host line for a build with only new parts.",
+      "topology": "2.1",
+      "docker_layout": "2.1",
+      "biamp": false,
+      "sub": true,
+      "dac_outputs": 4,
+      "host_note": "Raspberry Pi 4/5 (arm64) runs the offline planners, or a CamillaDSP you manage yourself. It cannot run the full Docker stack.",
+      "bom": [
+        {
+          "part": "Host computer",
+          "example_class": "Reused x86_64 PC or N100 class mini-PC",
+          "approx_usd": [130, 200],
+          "reusable": true
+        },
+        {
+          "part": "USB interface",
+          "example_class": "4-output class-compliant interface",
+          "approx_usd": [110, 160]
+        },
+        {
+          "part": "Amplifier",
+          "example_class": "2-channel class D, 50 to 100 W per channel",
+          "approx_usd": [60, 110]
+        },
+        {
+          "part": "Speakers",
+          "example_class": "Passive bookshelf pair, 6 to 8 ohm",
+          "approx_usd": [80, 150],
+          "reusable": true
+        },
+        {
+          "part": "Subwoofer",
+          "example_class": "Powered 8 to 10 inch sub with a line input",
+          "approx_usd": [120, 200],
+          "reusable": true
+        },
+        {
+          "part": "Cables",
+          "example_class": "Interconnects, sub cable, speaker wire",
+          "approx_usd": [30, 50]
+        },
+        {
+          "part": "Measurement microphone",
+          "example_class": "USB (UMIK-1 / UMIK-2 class) or XLR omni, with its own 90-degree file",
+          "approx_usd": [80, 125],
+          "optional": true
+        }
+      ],
+      "alsa": {
+        "playback_channels": 4,
+        "capture_channels": 2,
+        "outputs": [
+          {
+            "channel": 0,
+            "label": "main_left",
+            "role": "main",
+            "sources": [0],
+            "connects_to": "Amplifier input left"
+          },
+          {
+            "channel": 1,
+            "label": "main_right",
+            "role": "main",
+            "sources": [1],
+            "connects_to": "Amplifier input right"
+          },
+          {
+            "channel": 2,
+            "label": "sub",
+            "role": "sub",
+            "sources": [0, 1],
+            "connects_to": "Line input of the powered sub"
+          }
+        ]
+      },
+      "dsp": {
+        "sample_rate_hz": 48000,
+        "chunksize": 1024,
+        "limiter_dbfs": -1.0,
+        "delay_ms": 0.0,
+        "sub_crossover_hz": 80,
+        "subsonic_hz": 25,
+        "port_tuning_hz": 35
+      }
+    },
+    {
+      "id": "biamp",
+      "number": 3,
+      "name": "Active 2-way bi-amp rig",
+      "target_usd": 1100,
+      "budget_basis": "new",
+      "budget_note": "The target is near the low end for new parts. Reuse the computer to leave room for better drivers.",
+      "topology": "biamp",
+      "docker_layout": "bi-amp",
+      "biamp": true,
+      "sub": false,
+      "dac_outputs": 8,
+      "host_note": "The full Docker stack needs an x86_64 host.",
+      "bom": [
+        {
+          "part": "Host computer",
+          "example_class": "N100 class mini-PC",
+          "approx_usd": [150, 250],
+          "reusable": true
+        },
+        {
+          "part": "USB interface",
+          "example_class": "Behringer UMC1820, MOTU UltraLite or larger Focusrite Scarlett class (the last two often cost more)",
+          "approx_usd": [250, 350]
+        },
+        {
+          "part": "Amplifier",
+          "example_class": "4 channels with equal gain, 50 to 100 W per channel",
+          "approx_usd": [200, 400]
+        },
+        {
+          "part": "Speakers",
+          "example_class": "2-way cabinets with separate woofer and tweeter terminals, or drivers and boxes",
+          "approx_usd": [250, 450],
+          "reusable": true
+        },
+        {
+          "part": "Tweeter protection",
+          "example_class": "Non-polarized film capacitor in series with each tweeter",
+          "approx_usd": [20, 50]
+        },
+        {
+          "part": "Cables",
+          "example_class": "Balanced interconnects, labelled speaker wire",
+          "approx_usd": [60, 120]
+        },
+        {
+          "part": "Measurement microphone",
+          "example_class": "USB (UMIK-1 / UMIK-2 class) or XLR omni, with its own 90-degree file",
+          "approx_usd": [80, 125]
+        }
+      ],
+      "alsa": {
+        "playback_channels": 12,
+        "capture_channels": 2,
+        "outputs": [
+          {
+            "channel": 0,
+            "label": "tweeter_left",
+            "role": "tweeter",
+            "sources": [0],
+            "connects_to": "Amplifier 1, then capacitor and left tweeter"
+          },
+          {
+            "channel": 1,
+            "label": "tweeter_right",
+            "role": "tweeter",
+            "sources": [1],
+            "connects_to": "Amplifier 2, then capacitor and right tweeter"
+          },
+          {
+            "channel": 2,
+            "label": "woofer_left",
+            "role": "woofer",
+            "sources": [0],
+            "connects_to": "Amplifier 3, left woofer"
+          },
+          {
+            "channel": 3,
+            "label": "woofer_right",
+            "role": "woofer",
+            "sources": [1],
+            "connects_to": "Amplifier 4, right woofer"
+          }
+        ]
+      },
+      "dsp": {
+        "sample_rate_hz": 48000,
+        "chunksize": 1024,
+        "limiter_dbfs": -1.0,
+        "delay_ms": 0.0,
+        "biamp_crossover_hz": 2200,
+        "tweeter_floor_hz": 800,
+        "tweeter_pad_db": -3.0
+      }
+    },
+    {
+      "id": "multizone",
+      "number": 4,
+      "name": "Multi-zone garage + patio rig",
+      "target_usd": 2200,
+      "budget_basis": "new",
+      "budget_note": "Outdoor speakers, burial-rated cable and conduit vary most. Get those prices first.",
+      "topology": "2.1 + 2.0",
+      "docker_layout": null,
+      "biamp": false,
+      "sub": true,
+      "dac_outputs": 8,
+      "host_note": "No Docker layout has two zones on one DAC. Run this as a CamillaDSP configuration you manage yourself.",
+      "bom": [
+        {
+          "part": "Host computer",
+          "example_class": "x86_64 mini-PC, 8 to 16 GB RAM",
+          "approx_usd": [180, 300],
+          "reusable": true
+        },
+        {
+          "part": "USB interface",
+          "example_class": "At least 8 line outputs, class-compliant",
+          "approx_usd": [250, 650]
+        },
+        {
+          "part": "Garage amplifier",
+          "example_class": "2-channel class D, about 100 W per channel",
+          "approx_usd": [150, 300]
+        },
+        {
+          "part": "Patio amplifier",
+          "example_class": "2-channel class D, about 100 W per channel, kept indoors",
+          "approx_usd": [150, 300]
+        },
+        {
+          "part": "Garage speakers",
+          "example_class": "Passive pair",
+          "approx_usd": [250, 450],
+          "reusable": true
+        },
+        {
+          "part": "Subwoofer",
+          "example_class": "Powered 10 to 12 inch sub",
+          "approx_usd": [250, 450],
+          "reusable": true
+        },
+        {
+          "part": "Patio speakers",
+          "example_class": "Weather-rated passive pair",
+          "approx_usd": [150, 350]
+        },
+        {
+          "part": "Cables",
+          "example_class": "Balanced interconnects, outdoor-rated speaker cable, conduit",
+          "approx_usd": [150, 300]
+        },
+        {
+          "part": "Measurement microphone",
+          "example_class": "USB (UMIK-1 / UMIK-2 class) or XLR omni, with its own 90-degree file",
+          "approx_usd": [80, 125]
+        }
+      ],
+      "alsa": {
+        "playback_channels": 8,
+        "capture_channels": 4,
+        "outputs": [
+          {
+            "channel": 0,
+            "label": "garage_left",
+            "role": "main",
+            "sources": [0],
+            "connects_to": "Garage amplifier left"
+          },
+          {
+            "channel": 1,
+            "label": "garage_right",
+            "role": "main",
+            "sources": [1],
+            "connects_to": "Garage amplifier right"
+          },
+          {
+            "channel": 2,
+            "label": "garage_sub",
+            "role": "sub",
+            "sources": [0, 1],
+            "connects_to": "Line input of the powered sub"
+          },
+          {
+            "channel": 3,
+            "label": "patio_left",
+            "role": "full",
+            "sources": [2],
+            "connects_to": "Patio amplifier left"
+          },
+          {
+            "channel": 4,
+            "label": "patio_right",
+            "role": "full",
+            "sources": [3],
+            "connects_to": "Patio amplifier right"
+          }
+        ]
+      },
+      "dsp": {
+        "sample_rate_hz": 48000,
+        "chunksize": 1024,
+        "limiter_dbfs": -1.0,
+        "delay_ms": 0.0,
+        "sub_crossover_hz": 80,
+        "subsonic_hz": 25,
+        "port_tuning_hz": 35
+      }
+    }
+  ]
+}
