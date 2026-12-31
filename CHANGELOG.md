@@ -40,8 +40,8 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 - An [agent policy engine](docs/agent-policy-engine.md) that checks a batch of changes against the safety limits, with a rollback
   plan. It is a simulator: a library and a command, not an MCP tool, and it applies nothing (PR #260).
 - A [listening fatigue and hearing dose engine](docs/listening-fatigue-hearing-engine.md)
-  (`python3 -m garage_audio.listening_fatigue_hearing_engine`), which can write a cut-only protective CamillaDSP configuration.
-  The dose figures are estimates (PR #295).
+  (`python3 -m garage_audio.listening_fatigue_hearing_engine`), which can print a cut-only protective CamillaDSP configuration
+  and applies nothing. It is not a measurement and not medical advice (PR #295).
 - Tested with synthetic data only.
 
 ### Added: acoustic isolation and port velocity advisors
@@ -88,9 +88,10 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 
 - The [DSP linter](docs/dsp-linter.md) example refuses YAML that CamillaDSP would read differently (some Unicode line breaks, and a
   leading `?` in a flow collection) and exits with 2 (PR #217).
-- The hearing safety and driver excursion examples handle `--nrr 0` on the dual preset and note a stale preset power (PR #222).
-- The thermal compression advisor keeps its verdict when the pipe closes, the DAC routing example checks YAML for cut-only gain
-  more strictly, and delay is capped at 20 ms (PR #261).
+- The hearing safety example treats `--nrr 0` as no protection, also on a dual-protection preset, and the driver excursion example
+  notes when changed values are still checked with the preset's power (PR #222).
+- The thermal compression advisor keeps its verdict when the pipe closes and checks YAML for cut-only gain more strictly, and the
+  DAC routing example fails a delay above 20 ms (PR #261).
 
 ### Changed: a more conservative class AB efficiency in the rack thermal advisor
 
@@ -139,8 +140,10 @@ another entry says otherwise. None plays or applies anything, and all are tested
 - The commissioning pre-flight checker refuses line breaks hidden in YAML comments (PR #180).
 - The rack power example counts stated amplifier, subwoofer and other equipment power in the circuit budget (PR #190).
 - Speech clarity judges hearing safety on the total level and fails from 95 dBA (PR #211).
-- Rack thermal keeps the circuit wire gauge, and stays failed when airflow is unknown (PR #228).
-- The vibration advisor's rattle check clamps the isolation natural frequency (PR #236).
+- The rack thermal example keeps the named circuit's wire gauge when its breaker is overridden, and a thermal failure stays a
+  failure when airflow is unknown (PR #228).
+- The mounting vibration example limits the isolation natural frequency to the range its rattle check accepts, and says so
+  (PR #236).
 - Closed-pipe exit codes, input limits, the 20 ms delay cap, the limiter bound and the ported subsonic guard in several advisors and
   examples (PRs #242 and #247).
 
@@ -161,12 +164,16 @@ another entry says otherwise. None plays or applies anything, and all are tested
 
 ### Added: scenes, room history, routing, fleet planning and acoustic planners
 
-These were merged without entries here. All planners are read-only or only store their own records.
+These were merged without entries here. The acoustic planners apply nothing. Listening scenes, quiet hours, the sleep timer and
+profile bundle imports can change playback or stored settings when asked.
 
-- Dashboard tool timeline, quick actions and health strip (PR #39), listening scenes and guided room tuning (PR #40), portable
-  [profile bundles](docs/profile-bundles.md) (PRs #41 and #46), [quiet hours and sleep timer](docs/playback-schedules.md) (PR #42).
+- Dashboard tool timeline, quick actions and health strip (PR #39).
+- [Listening scenes](docs/listening-scenes.md) and [guided room tuning](docs/guided-room-tuning.md), both new since 0.1.0, with
+  their ops MCP tools (PR #40) and a dashboard panel for scenes and source routing (PR #51).
+- Portable [profile bundles](docs/profile-bundles.md) (PRs #41 and #46), and [quiet hours and a sleep
+  timer](docs/playback-schedules.md), which never start playback, and whose volume ceilings only lower the volume (PR #42).
 - [Acoustic history and drift](docs/acoustic-history.md) (PRs #43, #44 and #62), [source routing](docs/source-routing.md)
-  (PRs #45 and #51), [fleet planning](docs/fleet-profiles.md) (PR #47), [audit reports](docs/audit-report.md) (PR #49).
+  (PR #45), [fleet planning](docs/fleet-profiles.md) (PR #47), [audit reports](docs/audit-report.md) (PR #49).
 - [Target curves](docs/target-curves.md) (PRs #50 and #56), [crossover advisor](docs/crossover-advisor.md) (PR #52),
   [room modes](docs/room-acoustics.md) (PRs #54 and #63), [room decay](docs/room-decay.md) (PRs #58 and #66),
   [multi-sub](docs/multisub-optimizer.md) (PR #61).
