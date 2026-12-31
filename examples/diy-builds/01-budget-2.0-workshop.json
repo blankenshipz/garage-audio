@@ -1,0 +1,120 @@
+{
+  "schema": "garage-audio/diy-build",
+  "schema_version": 1,
+  "id": "budget-2.0-workshop",
+  "title": "Budget 2.0 workshop",
+  "status": "design-example-not-physically-tested",
+  "use_case": "Spotify in stereo at the workbench, controlled from a phone, with parts you may already own.",
+  "room": "One-car garage or small workshop, about 6 x 3.5 m",
+  "budget_usd": 250,
+  "host": {
+    "arch": "x86_64",
+    "description": "Small x86_64 Linux computer with systemd, Docker and wired Ethernet"
+  },
+  "interface": {
+    "description": "Stereo USB DAC with line outputs",
+    "playback_channels": 2,
+    "usb_class_compliant": true,
+    "sample_rate_hz": 48000
+  },
+  "stack": {
+    "layout": "2.0",
+    "covers": "all",
+    "note": "Uses the stack layout 2.0."
+  },
+  "zones": [
+    {
+      "id": "garage",
+      "kind": "indoor"
+    }
+  ],
+  "amplifiers": [
+    {
+      "id": "main_amp",
+      "name": "Class D stereo amplifier with a volume knob",
+      "kind": "external",
+      "channels": 2,
+      "watts_per_channel": 40,
+      "rated_at_ohm": 8,
+      "min_load_ohm": 4
+    }
+  ],
+  "outputs": [
+    {
+      "channel": 1,
+      "role": "main_left",
+      "zone": "garage",
+      "amp": "main_amp",
+      "speaker_ohm": 8,
+      "speaker_rms_w": 60,
+      "highpass_hz": null,
+      "lowpass_hz": null,
+      "delay_ms": 0.0,
+      "trim_db": 0.0,
+      "limiter_dbfs": -1.0,
+      "eq": []
+    },
+    {
+      "channel": 2,
+      "role": "main_right",
+      "zone": "garage",
+      "amp": "main_amp",
+      "speaker_ohm": 8,
+      "speaker_rms_w": 60,
+      "highpass_hz": null,
+      "lowpass_hz": null,
+      "delay_ms": 0.0,
+      "trim_db": 0.0,
+      "limiter_dbfs": -1.0,
+      "eq": []
+    }
+  ],
+  "measurement": {
+    "microphone": null,
+    "sweep_dbfs": -20.0,
+    "identify_dbfs": -30.0
+  },
+  "play_cap_minutes": 240,
+  "bom": [
+    {
+      "item": "Used x86_64 mini-PC with SSD and Ethernet",
+      "qty": 1,
+      "unit_price_usd": 80
+    },
+    {
+      "item": "Stereo USB DAC, class-compliant",
+      "qty": 1,
+      "unit_price_usd": 25
+    },
+    {
+      "item": "Class D stereo amplifier with power supply",
+      "qty": 1,
+      "unit_price_usd": 45
+    },
+    {
+      "item": "Passive bookshelf speakers, 8 ohm, used, pair",
+      "qty": 1,
+      "unit_price_usd": 80
+    },
+    {
+      "item": "16 AWG copper speaker cable, 15 m",
+      "qty": 1,
+      "unit_price_usd": 14
+    },
+    {
+      "item": "RCA cable, 1 m",
+      "qty": 1,
+      "unit_price_usd": 6
+    }
+  ],
+  "placement": [
+    "Put the speakers at ear height, on either side of the bench, and off the bench top if it vibrates.",
+    "Keep the mini-PC off the floor and out of the dust stream."
+  ],
+  "notes": [
+    "Prices are approximate US estimates for used or entry-level parts, without tax and shipping. Get your own quotes.",
+    "Starting values, not measurements. The EQ is empty until you have measured your own room.",
+    "No microphone in the budget: leave the EQ empty until you can measure.",
+    "A two-channel DAC leaves no output for a subwoofer. Buy four channels now if you may want one."
+  ]
+}
