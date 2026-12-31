@@ -190,6 +190,7 @@ TESTS = (
     'crossover_advisor.py',
     'isolation_advisor.py',
     'mic_calibration_engine.py',
+    'sbir_placement_optimizer_engine.py',
 )
 # Variables that switch the live checks on. Never pass them through.
 LIVE_VARIABLES = ('GARAGE_TEST_HOST', 'GARAGE_TEST_REMOTE_STATE', 'GARAGE_TEST_LAN_IP',
