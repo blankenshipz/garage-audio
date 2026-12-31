@@ -1,0 +1,197 @@
+{
+  "tier1_starter_2_0_stereo": {
+    "name": "Starter 2.0 stereo garage",
+    "tier": 1,
+    "description": "Two passive bookshelf speakers, one small amplifier and a stereo USB DAC.",
+    "expected_status": "BUILD_COMPATIBLE_AND_SAFE",
+    "approx_total_usd": 350,
+    "topology": "2.0",
+    "dac": {
+      "output_channels": 2,
+      "sample_rates_hz": [44100, 48000, 96000],
+      "uac2": true
+    },
+    "speakers": [
+      {"name": "Bookshelf pair, 8 ohm nominal", "min_impedance_ohm": 6.4}
+    ],
+    "biamp": {"enabled": false},
+    "sub": {"present": false},
+    "limiter_dbfs": -1.0,
+    "power": {"circuit_amps": 15, "mains_volts": 120, "total_load_watts": 150},
+    "bom": [
+      {"part": "Linux mini-PC (used) or Raspberry Pi kit", "approx_usd": 120},
+      {"part": "2-channel USB DAC, UAC2, 48 kHz", "approx_usd": 40},
+      {"part": "Compact class D stereo amplifier, about 50 W per channel", "approx_usd": 70},
+      {"part": "Passive bookshelf speakers, pair", "approx_usd": 100},
+      {"part": "Speaker wire and interconnects", "approx_usd": 20}
+    ]
+  },
+  "tier2_workshop_2_1": {
+    "name": "Workshop 2.1 powerhouse",
+    "tier": 2,
+    "description": "Stereo mains with a powered 12 inch ported sub on its own output, and a microphone to measure the room.",
+    "expected_status": "BUILD_COMPATIBLE_AND_SAFE",
+    "approx_total_usd": 800,
+    "topology": "2.1",
+    "dac": {
+      "output_channels": 4,
+      "sample_rates_hz": [44100, 48000, 96000],
+      "uac2": true
+    },
+    "speakers": [
+      {"name": "Workshop mains, 8 ohm nominal", "min_impedance_ohm": 6.0}
+    ],
+    "biamp": {"enabled": false},
+    "sub": {"present": true, "enclosure": "ported", "port_tuning_hz": 32, "subsonic_hpf_hz": 26, "alignment_delay_ms": 0.0},
+    "limiter_dbfs": -1.0,
+    "power": {"circuit_amps": 15, "mains_volts": 120, "total_load_watts": 450},
+    "bom": [
+      {"part": "Linux mini-PC", "approx_usd": 160},
+      {"part": "4-output USB audio interface, UAC2", "approx_usd": 150},
+      {"part": "Class D stereo amplifier, about 100 W per channel", "approx_usd": 90},
+      {"part": "Passive workshop speakers, pair", "approx_usd": 100},
+      {"part": "Powered 12 inch subwoofer, ported", "approx_usd": 180},
+      {"part": "Calibrated USB measurement microphone (UMIK-1 class)", "approx_usd": 90},
+      {"part": "Cables", "approx_usd": 30}
+    ]
+  },
+  "tier3_active_biamp_dual_sub": {
+    "name": "Enthusiast active 2-way bi-amp with dual subs",
+    "tier": 3,
+    "description": "Every driver has its own amplifier channel, plus two ported subs with their own delays.",
+    "expected_status": "BUILD_COMPATIBLE_AND_SAFE",
+    "approx_total_usd": 1800,
+    "topology": "biamp_2way_plus_dual_sub",
+    "dac": {
+      "output_channels": 8,
+      "sample_rates_hz": [44100, 48000, 96000, 192000],
+      "uac2": true
+    },
+    "speakers": [
+      {"name": "Tweeters, 8 ohm nominal", "min_impedance_ohm": 6.0},
+      {"name": "Woofers, 8 ohm nominal", "min_impedance_ohm": 5.6},
+      {"name": "Passive 12 inch subs, 4 ohm nominal", "min_impedance_ohm": 3.2}
+    ],
+    "biamp": {"enabled": true, "tweeter_hpf_hz": 2400, "series_protection_capacitor": true},
+    "sub": {
+      "present": true,
+      "enclosure": "ported",
+      "port_tuning_hz": 30,
+      "subsonic_hpf_hz": 24,
+      "alignment_delay_ms": [0.0, 4.5]
+    },
+    "gains_db": {"tweeter_pad": -6.0, "sub_trim": -3.0},
+    "limiter_dbfs": -1.0,
+    "power": {"circuit_amps": 20, "mains_volts": 120, "total_load_watts": 900},
+    "bom": [
+      {"part": "Linux mini-PC", "approx_usd": 200},
+      {"part": "8-output USB audio interface, UAC2", "approx_usd": 300},
+      {"part": "4-channel class D amplifier for tweeters and woofers", "approx_usd": 300},
+      {"part": "2-channel class D amplifier for the subs", "approx_usd": 200},
+      {"part": "2-way speakers with separate driver terminals, pair", "approx_usd": 320},
+      {"part": "Passive 12 inch ported subwoofers, two", "approx_usd": 300},
+      {"part": "Film capacitors in series with the tweeters, two", "approx_usd": 20},
+      {"part": "Calibrated USB measurement microphone (UMIK-1 class)", "approx_usd": 90},
+      {"part": "Cables and connectors", "approx_usd": 70}
+    ]
+  },
+  "tier4_dual_zone_patio": {
+    "name": "Indoor/outdoor driveway and patio dual zone",
+    "tier": 4,
+    "description": "A workshop pair and a weatherproof patio pair, each with its own amplifier and cut-only trim.",
+    "expected_status": "BUILD_COMPATIBLE_AND_SAFE",
+    "approx_total_usd": 1200,
+    "topology": "dual_zone_stereo",
+    "dac": {
+      "output_channels": 6,
+      "sample_rates_hz": [44100, 48000, 96000],
+      "uac2": true
+    },
+    "speakers": [
+      {"name": "Workshop pair, 8 ohm nominal", "min_impedance_ohm": 6.0},
+      {"name": "Patio pair, 8 ohm nominal", "min_impedance_ohm": 6.4}
+    ],
+    "biamp": {"enabled": false},
+    "sub": {"present": false},
+    "zones": [
+      {"name": "Workshop", "trim_db": -3.0},
+      {"name": "Patio", "trim_db": -6.0}
+    ],
+    "limiter_dbfs": -1.0,
+    "power": {"circuit_amps": 15, "mains_volts": 120, "total_load_watts": 400},
+    "bom": [
+      {"part": "Linux mini-PC", "approx_usd": 160},
+      {"part": "6-output USB audio interface, UAC2", "approx_usd": 230},
+      {"part": "Class D stereo amplifiers, two", "approx_usd": 220},
+      {"part": "Indoor workshop speakers, pair", "approx_usd": 180},
+      {"part": "Weatherproof patio speakers, pair", "approx_usd": 220},
+      {"part": "Outdoor-rated speaker cable, conduit and fittings", "approx_usd": 100},
+      {"part": "Calibrated USB measurement microphone (UMIK-1 class)", "approx_usd": 90}
+    ]
+  },
+  "unsafe_insufficient_dac_channels_biamp": {
+    "name": "UNSAFE: bi-amp with dual subs on a stereo DAC",
+    "tier": null,
+    "description": "Wrong on purpose: two DAC outputs for six signals, and a tweeter crossover at 500 Hz.",
+    "expected_status": "BUILD_INCOMPATIBLE_OR_UNSAFE",
+    "approx_total_usd": 1430,
+    "topology": "biamp_2way_plus_dual_sub",
+    "dac": {
+      "output_channels": 2,
+      "sample_rates_hz": [44100, 48000, 96000],
+      "uac2": true
+    },
+    "speakers": [
+      {"name": "Tweeters, 8 ohm nominal", "min_impedance_ohm": 6.0},
+      {"name": "Woofers, 8 ohm nominal", "min_impedance_ohm": 5.6},
+      {"name": "Passive 12 inch subs, 4 ohm nominal", "min_impedance_ohm": 3.2}
+    ],
+    "biamp": {"enabled": true, "tweeter_hpf_hz": 500, "series_protection_capacitor": false},
+    "sub": {
+      "present": true,
+      "enclosure": "ported",
+      "port_tuning_hz": 30,
+      "subsonic_hpf_hz": 24,
+      "alignment_delay_ms": [0.0, 4.5]
+    },
+    "limiter_dbfs": -1.0,
+    "power": {"circuit_amps": 20, "mains_volts": 120, "total_load_watts": 900},
+    "bom": [
+      {"part": "Linux mini-PC", "approx_usd": 200},
+      {"part": "2-channel USB DAC, UAC2, 48 kHz", "approx_usd": 40},
+      {"part": "4-channel class D amplifier for tweeters and woofers", "approx_usd": 300},
+      {"part": "2-channel class D amplifier for the subs", "approx_usd": 200},
+      {"part": "2-way speakers with separate driver terminals, pair", "approx_usd": 320},
+      {"part": "Passive 12 inch ported subwoofers, two", "approx_usd": 300},
+      {"part": "Cables and connectors", "approx_usd": 70}
+    ]
+  },
+  "unsafe_1ohm_short_and_missing_subsonic": {
+    "name": "UNSAFE: 1 ohm load and an unprotected ported sub",
+    "tier": null,
+    "description": "Wrong on purpose: speakers paralleled down to 1 ohm, and a 10 Hz subsonic filter on a port tuned to 32 Hz.",
+    "expected_status": "BUILD_INCOMPATIBLE_OR_UNSAFE",
+    "approx_total_usd": 850,
+    "topology": "2.1",
+    "dac": {
+      "output_channels": 4,
+      "sample_rates_hz": [44100, 48000, 96000],
+      "uac2": true
+    },
+    "speakers": [
+      {"name": "Four 4 ohm speakers in parallel on one channel", "min_impedance_ohm": 1.0}
+    ],
+    "biamp": {"enabled": false},
+    "sub": {"present": true, "enclosure": "ported", "port_tuning_hz": 32, "subsonic_hpf_hz": 10, "alignment_delay_ms": 0.0},
+    "limiter_dbfs": -1.0,
+    "power": {"circuit_amps": 15, "mains_volts": 120, "total_load_watts": 450},
+    "bom": [
+      {"part": "Linux mini-PC", "approx_usd": 160},
+      {"part": "4-output USB audio interface, UAC2", "approx_usd": 150},
+      {"part": "Class D stereo amplifier, about 100 W per channel", "approx_usd": 90},
+      {"part": "Passive 4 ohm speakers, eight", "approx_usd": 240},
+      {"part": "Powered 12 inch subwoofer, ported", "approx_usd": 180},
+      {"part": "Cables", "approx_usd": 30}
+    ]
+  }
+}
