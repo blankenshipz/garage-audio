@@ -2,8 +2,8 @@
 
 You have a working audio profile and a new one that should replace it. The profile diff advisor answers three questions
 before you switch: what is different, does the new profile protect the speakers less, and in which order should a person make
-the change. The code is in `garage_audio/profile_diff_advisor.py` (standard library only). Use it from Python or with a
-[command](#command). The ops MCP server has no tool for it.
+the change. The code is in `garage_audio/profile_diff_advisor.py` (standard library only). Use it from Python, with a
+[command](#command) or through three read-only [ops MCP tools](#ops-mcp-tools).
 
 It is read-only: it plays nothing, records nothing, opens no file or device and applies nothing. Every result is marked
 `"applied": false` and `"live_sound_changed": false`. It compares the values you give it and does not read the real settings.
@@ -47,7 +47,19 @@ The exit status is 0 for the status `pass` or `warn`, 1 for `fail`, a blocked pl
 usage error or a refused value.
 
 An agent on the Garage Audio MCP server calls the same functions through `garage_operation`, as the read-only operations
-`profile_diff.diff`, `profile_diff.migration_plan` and `profile_diff.audit` ([API contract](../API_CONTRACT.md)).
+`profile_diff.diff`, `profile_diff.migration_plan` and `profile_diff.audit`
+([API contract](../API_CONTRACT.md#profile-diff-operations)).
+
+## Ops MCP tools
+
+| Tool | Function | Takes |
+|---|---|---|
+| `profile_diff_compare` | `diff_audio_profiles` | The [input](#input) below |
+| `profile_diff_migration_plan` | `plan_safe_migration` | The same |
+| `profile_diff_audit` | `audit_profile_diff` | `plan`: a result of the other two |
+
+All three only read ([arguments](guides/mcp.md#maintenance-cables-and-profile-comparison)). `safe` is `false` if a protection is
+lost or the change is blocked. For an audit it is `true` only if the result is genuine and the change in it is safe too.
 
 ## Input
 
