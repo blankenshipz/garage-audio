@@ -44,6 +44,7 @@ FAIL:
                                    one below 0.65 times the port tuning
   LIMITER                          no limiter, or one outside -12 to -0.1 dBFS
   GAIN_BOOST, DELAY_NEGATIVE       any gain above 0 dB, any delay below 0 ms
+  DELAY_CAP                        a delay above 20 ms, the most that a stored configuration accepts
   PLAY_CAP                         a play cap above 240 minutes
   DSP_LINTER                       the cross-check below fails where the checks above do not
 WARN:
@@ -89,7 +90,7 @@ import textwrap
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))    # so that it also runs from another directory
 sys.dont_write_bytecode = True
 from garage_audio import dsp_linter  # noqa: E402
-from garage_audio.crossover_advisor import TWEETER_HPF_FLOOR_HZ  # noqa: E402
+from garage_audio.crossover_advisor import MAX_STORED_DELAY_MS, TWEETER_HPF_FLOOR_HZ  # noqa: E402
 from garage_audio.target_curves import TargetCurveError, read_json_file  # noqa: E402
 
 SCHEMA_VERSION = 1
@@ -98,6 +99,7 @@ STATUSES = ('PASS', 'WARN', 'FAIL')
 SUB_LEG_MAX_DB = -6.0
 LIMITER_RANGE_DBFS = (-12.0, -0.1)
 LIMITER_HOT_DBFS = -1.0
+MAX_DELAY_MS = MAX_STORED_DELAY_MS      # 20 ms, audio_config.ALIGNMENT_LIMITS['delay_ms']
 PLAY_CAP_MAX_MIN = 240.0
 SAMPLE_RATE_HZ = 48000
 SUM_ALLOWANCE_DB = 20 * math.log10(2) + SUB_LEG_MAX_DB          # what two legs at exactly -6 dB leave: 0.02 dB
@@ -495,6 +497,10 @@ def _check_bounds(plan, found):
         if output['delay_ms'] < 0:
             found.add('fail', 'DELAY_NEGATIVE', index, output, f"Its delay is {_plain(output['delay_ms'])} ms.",
                       'A delay cannot be negative. Delay the other outputs instead.')
+        elif output['delay_ms'] > MAX_DELAY_MS:
+            found.add('fail', 'DELAY_CAP', index, output,
+                      f"Its delay of {_plain(output['delay_ms'])} ms exceeds the {MAX_DELAY_MS:g} ms maximum that can "
+                      'be stored.', 'Check the units (ms, not samples or cm) and the measured distances.')
     cap, session = plan['play_cap_minutes'], plan['session_minutes']
     if cap > PLAY_CAP_MAX_MIN:
         found.add('fail', 'PLAY_CAP', None, None,

@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "bundle_id": "03-garage-ground-loop-hum",
+  "synthetic": true,
+  "anonymized": true,
+  "notice": "Synthetic, anonymized example. Not captured from a real system; no value identifies a person, host or device.",
+  "title": "60/120 Hz hum with dimmer buzz",
+  "reported_symptom": "Steady hum from both speakers even with the music stopped, and a harsh buzz that follows the light dimmer.",
+  "sources": [
+    "garage_audio/power_grounding_advisor.py",
+    "docs/power-grounding-advisor.md"
+  ],
+  "evidence": {
+    "hum": {
+      "ground_loop_request": {
+        "interconnect": "unbalanced_rca_ts",
+        "observed_hz": 120,
+        "mains_hz": 60,
+        "ac_circuits": 2,
+        "usb_connection": "usb_direct",
+        "parallel_power_cable_run_m": 3
+      },
+      "tones": [
+        {
+          "hz": 60,
+          "level_dbfs": -58
+        },
+        {
+          "hz": 120,
+          "level_dbfs": -49
+        },
+        {
+          "hz": 180,
+          "level_dbfs": -63
+        }
+      ],
+      "broadband_floor_dbfs": -88,
+      "hum_present_while_music_stopped": true,
+      "hum_stops_when_signal_cables_unplugged_at_amplifier": true,
+      "buzz_changes_with_dimmer": true,
+      "safety_earth_intact_on_all_equipment": true
+    }
+  }
+}
