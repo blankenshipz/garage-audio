@@ -287,6 +287,27 @@ class SafetyTests(unittest.TestCase):
             with self.subTest(item=item):
                 self.assert_refused(setup_of(eq=[item]))
 
+    def test_header_names_the_levels_of_the_setup_and_the_hard_ceilings(self):
+        for system, sweep, identify in (({}, -20, -30), ({'sweep_dbfs': -12, 'identify_dbfs': -20}, -12, -20)):
+            text = eq.dsp_config(setup_of(system=system))['yaml']
+            self.assertIn(f"This setup's levels: sweeps at most {sweep} dBFS (hard ceiling -12), identify at most "
+                          f'{identify} dBFS (hard ceiling -20).', text)
+
+    def test_header_says_that_stated_filters_are_left_out(self):
+        value = setup_of(eq=[{'freq_hz': 1000, 'q': 1, 'gain_db': -3},
+                             {'type': 'lowshelf', 'freq_hz': 100, 'q': 0.7, 'gain_db': -2}])
+        note = '# NOT INCLUDED: the filters stated in "eq" of this setup (2). This configuration has the consensus'
+        with input_file(value) as path:
+            self.assertIn(note, run_main('dsp-config', '--input', path)[1])
+            self.assertIn(note, json.loads(run_main('dsp-config', '--input', path, '--json')[1])['yaml'])
+        self.assertEqual(eq.parse_emitted_yaml(eq.dsp_config(value)['yaml']), eq.build_camilladsp_config(setup_of()))
+        self.assertNotIn('NOT INCLUDED', eq.dsp_config(setup_of())['yaml'])
+
+    def test_biamp_refusal_says_what_to_add(self):
+        code, out, _ = run_main('dsp-config', '--preset', 'two-bay-workbench-and-hood', '--topology', 'biamp')
+        self.assertEqual(code, 2)
+        self.assertIn('Add "tweeter_hpf_hz" under "system" in a JSON file given with --input: at least 800 Hz', out)
+
     def test_null_boost_is_named(self):
         report = eq.dsp_config('unsafe-null-boost-fail')
         self.assertIsNone(report['yaml'])

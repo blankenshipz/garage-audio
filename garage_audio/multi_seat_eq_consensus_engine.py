@@ -514,7 +514,8 @@ def check_safety(setup):
         found += _filter_violations(item, f'eq[{index}]')
         nearest = min(bands, key=lambda row: abs(math.log(row['freq_hz'] / item.freq_hz)))
         if item.gain_db > MAX_EQ_GAIN_DB and nearest['class'] == 'cancellation_null':
-            found.append(f"eq[{index}]: null boost refused. {_advice(nearest['class'], nearest['freq_hz'], nearest['seats'])}")
+            advice = _advice(nearest['class'], nearest['freq_hz'], nearest['seats'])
+            found.append(f'eq[{index}]: null boost refused. {advice}')
     if not LIMITER_DBFS[0] - TOLERANCE <= system.limiter_dbfs <= LIMITER_DBFS[1] + TOLERANCE:
         found.append(f'limiter_dbfs: must be from {LIMITER_DBFS[0]:g} to {LIMITER_DBFS[1]:g} dBFS.')
     for name, ceiling in (('sweep_dbfs', SWEEP_CEILING_DBFS), ('identify_dbfs', IDENTIFY_CEILING_DBFS)):
@@ -527,7 +528,8 @@ def check_safety(setup):
     floor = TWEETER_HIGHPASS_MIN_HZ
     if system.tweeter_hpf_hz is None:
         if system.topology == 'biamp':
-            found.append(f'tweeter_hpf_hz: bi-amp needs a tweeter high-pass of at least {floor:g} Hz.')
+            found.append(f'tweeter_hpf_hz: bi-amp needs a tweeter high-pass. Add "tweeter_hpf_hz" under "system" in a '
+                         f'JSON file given with --input: at least {floor:g} Hz, and as high as your tweeter needs.')
     elif system.tweeter_hpf_hz < floor - TOLERANCE:
         found.append(f'tweeter_hpf_hz: must be at least {floor:g} Hz.')
     if system.enclosure == 'ported':
@@ -740,9 +742,14 @@ def emit_camilladsp_yaml(setup):
     notes = [f'Consensus EQ: {setup.name} ({system.topology})',
              f"Outputs: {', '.join(f'{index} {name}' for index, name in enumerate(_OUTPUTS[system.topology]))}",
              'Replace both device names, and set the format and channel counts of your interface.',
-             f'Play cap: {system.play_minutes:g} min. Sweeps at most {system.sweep_dbfs:g} dBFS, identify at most '
-             f'{system.identify_dbfs:g} dBFS. CamillaDSP does not enforce these.',
+             f"Play cap: {system.play_minutes:g} min. This setup's levels: sweeps at most {system.sweep_dbfs:g} dBFS "
+             f'(hard ceiling {SWEEP_CEILING_DBFS:g}), identify at most {system.identify_dbfs:g} dBFS (hard ceiling '
+             f'{IDENTIFY_CEILING_DBFS:g}).',
+             'CamillaDSP does not enforce the play cap or these levels.',
              'Never boost, and never remove the limiter or a high-pass.']
+    if setup.eq:
+        notes.append(f'NOT INCLUDED: the filters stated in "eq" of this setup ({len(setup.eq)}). This configuration '
+                     'has the consensus cuts only.')
     return '\n'.join([*(f'# {line}' for line in notes), '---', to_yaml(config), ''])
 
 
@@ -1040,7 +1047,8 @@ def _run(argv):
     if options.command == 'presets':
         found = list_presets()
         _emit(_json({'schema_version': SCHEMA_VERSION, 'presets': found}) if options.json else '\n'.join(
-            f"{item['name']:<34} {item['verdict']:<5} {item['seats']} seat{'' if item['seats'] == 1 else 's'}. {item['description']}" for item in found))
+            f"{item['name']:<34} {item['verdict']:<5} {item['seats']} seat{'' if item['seats'] == 1 else 's'}. "
+            f"{item['description']}" for item in found))
         return 0
     if options.command == 'thresholds':
         found = thresholds()

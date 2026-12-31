@@ -81,8 +81,10 @@ verdict `warn`, as nothing can be said about the room.
 
 `system` takes `topology`, `crossover_hz` (40 to 200, 2.1), `sub_delay_ms`, `tweeter_hpf_hz`, `enclosure` (`sealed` or `ported`),
 `port_tuning_hz`, `subsonic_hpf_hz`, `limiter_dbfs`, `sweep_dbfs`, `identify_dbfs` and `play_minutes`. Bi-amp has no default tweeter high-pass:
-state the one that your tweeter needs. `eq` is a list of `{"type", "freq_hz", "q", "gain_db"}` that you want to check and compare. These stated
-filters are never written to the configuration, which holds the consensus cuts only.
+state the one that your tweeter needs, at least 800 Hz, as `"tweeter_hpf_hz"` under `"system"`. `sweep_dbfs` (default −20) and `identify_dbfs`
+(default −30) are the levels of this setup; the [hard ceilings](#hard-safety-bounds) are −12 and −20 dBFS. `eq` is a list of
+`{"type", "freq_hz", "q", "gain_db"}` that you want to check and compare. These stated filters are never written to the configuration, which
+holds the consensus cuts only; a comment in the output of `dsp-config` says so.
 
 ## Method
 
@@ -232,7 +234,8 @@ python3 -m garage_audio.multi_seat_eq_consensus_engine dsp-config --preset three
 # Consensus EQ: three-zone-shop-uniform (2.1)
 # Outputs: 0 left, 1 right, 2 sub
 # Replace both device names, and set the format and channel counts of your interface.
-# Play cap: 240 min. Sweeps at most -20 dBFS, identify at most -30 dBFS. CamillaDSP does not enforce these.
+# Play cap: 240 min. This setup's levels: sweeps at most -20 dBFS (hard ceiling -12), identify at most -30 dBFS (hard ceiling -20).
+# CamillaDSP does not enforce the play cap or these levels.
 # Never boost, and never remove the limiter or a high-pass.
 ---
 devices:
@@ -292,7 +295,7 @@ unsafe-null-boost-fail             fail  2 seats. FAIL: a boost is asked for in 
 ```
 
 The presets are made-up levels, not measurements. Only `weighted-workbench-priority` states a tweeter high-pass, so `--topology biamp` is refused
-for the others.
+for the others. For bi-amp, put your own seats into a file with `"tweeter_hpf_hz"` (800 Hz or higher) under `"system"`.
 
 ## Model limits
 
