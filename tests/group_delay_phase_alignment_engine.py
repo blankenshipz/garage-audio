@@ -327,6 +327,29 @@ class AllpassTests(Case):
         self.assertFalse(report['allpass']['used'])
         self.assertIn('No all-pass', report['allpass']['reason'])
 
+    def test_cannot_hide_that_more_than_20_ms_are_needed(self):
+        """21 ms are needed here. With an all-pass 19.7 ms would do, but that must not turn the FAIL into a PASS."""
+        values = {'crossover_hz': 120.0, 'low_distance_m': 2.5, 'high_distance_m': 9.7}
+        options = [f"--{name.replace('_', '-')}={value}" for name, value in values.items()]
+        plain = engine.analyze(**values)
+        self.assertEqual(self.check(plain, 'delay_range'), 'fail')
+        for wanted in ('first', 'second', 'auto'):
+            with self.subTest(wanted=wanted), tempfile.TemporaryDirectory() as folder:
+                report = engine.analyze(**values, allpass=wanted)
+                for key in ('verdict', 'alignment', 'after', 'findings', 'recommendations'):
+                    self.assertEqual(report[key], plain[key])
+                self.assertEqual((report['verdict'], report['alignment']['source']), ('fail', 'limited'))
+                self.assertFalse(report['allpass']['used'])
+                self.assertIn('Not searched', report['allpass']['reason'])
+                status, out, _ = run('analyze', *options, '--allpass', wanted, '--json')
+                self.assertEqual((status, json.loads(out)), (1, json.loads(json.dumps(report))))
+                status, out, _ = run('analyze', *options, '--allpass', wanted)
+                self.assertEqual(status, 1)
+                self.assertIn('[FAIL] delay_range: The alignment needs 21.000 ms', out)
+                path = os.path.join(folder, 'new.yml')
+                status, out, _ = run('dsp-config', *options, '--allpass', wanted, '--output', path, '--json')
+                self.assertEqual((status, json.loads(out)['camilladsp_yaml'], os.listdir(folder)), (1, None, []))
+
     def test_not_with_a_stated_delay(self):
         self.refused('allpass', engine.analyze, allpass='auto', low_delay_ms=1.0)
 
@@ -367,6 +390,28 @@ class LimitTests(Case):
         for tuning, low, good in ((35.0, 24.4, 24.5), (20.0, 17.9, 18.0)):
             self.refused('subsonic_hz', engine.analyze, port_tuning_hz=tuning, subsonic_hz=low)
             self.assertFalse(engine.analyze(port_tuning_hz=tuning, subsonic_hz=good)['refused'])
+
+    def test_undeclared_port_is_said_everywhere(self):
+        cases = (({}, 'No subsonic high-pass is applied to the sub (output 2)'),
+                 ({'low_box_hz': 35.0}, 'No subsonic high-pass is applied to the sub (output 2)'),
+                 ({'system': 'biamp'}, 'No subsonic high-pass is applied to the woofer (output 0 and 1)'),
+                 ({'subsonic_hz': 10.0}, 'The subsonic high-pass at 10 Hz on the sub (output 2) was not checked'))
+        for values, wanted in cases:
+            options = [f"--{name.replace('_', '-')}={value}" for name, value in values.items()]
+            with self.subTest(values=values), tempfile.TemporaryDirectory() as folder:
+                note, = (text for text in engine.analyze(**values)['notes'] if text.startswith(wanted))
+                self.assertIn('state --port-tuning-hz and --subsonic-hz', note)
+                self.assertIn(f'\nNote: {note}\n', run('analyze', *options)[1])
+                for command in engine.ACTIONS:
+                    self.assertIn(note, json.loads(run(command, *options, '--json')[1])['notes'])
+                path = Path(folder, 'new.yml')
+                self.assertEqual(run('dsp-config', *options, '--output', str(path))[0], 0)
+                for text in (run('dsp-config', *options)[1], path.read_text(encoding='utf-8')):
+                    self.assertIn(f'\n# Note: {note}\n', text.split('\ndevices:')[0] + '\n')
+
+    def test_declared_port_needs_no_note(self):
+        report = engine.dsp_config('corner-sub-misaligned')
+        self.assertFalse([text for text in report['notes'] if 'subsonic high-pass' in text])
 
     def test_subsonic_stays_below_the_crossover(self):
         self.refused('subsonic_hz', engine.analyze, crossover_hz=60.0, subsonic_hz=50.0)
@@ -560,6 +605,19 @@ class CamillaTests(Case):
                 self.assertEqual(engine.camilladsp_check('x')['status'], 'failed')
                 self.refused('--check did not pass', engine.dsp_config)
 
+    def test_camilladsp_without_a_temporary_file(self):
+        error = FileNotFoundError(2, 'No usable temporary directory found')
+        with (mock.patch.object(engine.shutil, 'which', return_value='camilladsp'),
+              mock.patch.object(engine.tempfile, 'TemporaryDirectory', side_effect=error),
+              tempfile.NamedTemporaryFile() as taken):
+            path = taken.name + '.yml'
+            status, out, err = run('dsp-config', '--output', path)
+            self.assertEqual((status, out, os.path.exists(path)), (2, '', False))
+            self.assertRegex(err, r'\Aerror: camilladsp: [^\n]*temporary file[^\n]+\n\Z')
+            status, out, err = run('dsp-config', '--json')
+            self.assertEqual((status, err, json.loads(out)['refused']), (2, '', True))
+            self.assertNotIn('camilladsp_yaml', json.loads(out))
+
     @unittest.skipUnless(shutil.which('camilladsp'), 'needs camilladsp')
     def test_real_camilladsp_accepts_every_preset(self):
         for name in EMITTING:
@@ -619,6 +677,21 @@ class CommandTests(Case):
             self.assertEqual((status, os.listdir(folder)), (1, []))
             self.assertIn('There is no configuration', out)
             self.assertTrue(all(line.startswith('#') for line in out.splitlines()))
+
+    def test_configuration_text_has_warnings_and_notes(self):
+        args = ('--preset', 'corner-sub-misaligned', '--high-delay-ms', '2.5')
+        for extra, verdict in ((args, 'warn'), (('--preset', 'corner-sub-misaligned'), 'pass'),
+                               ((*args[:-1], '0'), 'fail')):
+            report = json.loads(run('dsp-config', *extra, '--json')[1])
+            header = run('dsp-config', *extra)[1].split('\ndevices:')[0].splitlines()
+            with self.subTest(extra=extra):
+                self.assertEqual(report['verdict'], verdict)
+                self.assertTrue(any('whole system' in text for text in report['notes']))
+                self.assertEqual([line for line in header if line.startswith('# Note: ')],
+                                 [f'# Note: {text}' for text in report['notes']])
+                self.assertEqual([line for line in header if re.match(r'#   \[(PASS|WARN|FAIL)\]', line)],
+                                 [f"#   [{item['verdict'].upper()}] {item['check']}: {item['message']}"
+                                  for item in report['findings'] if item['verdict'] != 'pass'])
 
     def test_output_is_new_and_never_replaced(self):
         with tempfile.TemporaryDirectory() as folder:

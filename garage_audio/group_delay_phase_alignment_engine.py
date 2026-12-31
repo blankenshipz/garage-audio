@@ -20,6 +20,7 @@ Alignment:
 * A delay is never negative. If the low way is late, the high way is delayed instead.
 * Normal polarity and then the shortest delay win over a score that is at most 0.02 better.
 * If more than 20 ms are needed, the delay stays within one period of 20 ms on that way, as the nearest there is, and FAILs.
+  No all-pass is searched then, because it must not hide this.
 * An all-pass is only added on request, and only if it takes at least 5 degrees off the worst phase error, does not raise
   the group delay mismatch relative to its threshold, and does not bring the whole system above the audibility threshold
   or further above it.
@@ -36,14 +37,17 @@ is extrapolated, see AUDIBILITY_MS. The excess group delay of the whole
 system is reported against it too, but not judged: an ordinary fourth-order crossover in the bass is already near or above
 it, and no delay or all-pass can take that away.
 
+A low way without a stated port is accepted, but ``notes`` says that no subsonic high-pass protects it, or that the stated
+one was not checked against a port.
+
 Refused with exit status 2 and without any configuration: a delay outside 0 to 20 ms, an EQ or shelf gain above 0 dB, a
 shelf Q above 0.7071, a limiter outside -12.0 to -0.1 dBFS, a ported box without a subsonic high-pass at or above
 max(18 Hz, 0.7 * port tuning), a tweeter high-pass below 800 Hz, everything else outside NUMBERS, and NaN, infinity, a
 bool or a text for a number.
 
-Nothing here opens an audio device or a network connection, plays or applies a setting. Only ``--output`` writes a file, and
-never over an existing one. ``dsp-config`` runs ``camilladsp --check`` if that program is installed. Exit status: 0 pass or
-warn, 1 fail, 2 refused.
+Nothing here opens an audio device or a network connection, plays or applies a setting. Only ``--output`` writes a file that
+stays, and never over an existing one. ``dsp-config`` runs ``camilladsp --check`` if that program is installed, on a temporary
+file that is deleted afterwards. Exit status: 0 pass or warn, 1 fail, 2 refused.
 """
 from __future__ import annotations
 
@@ -542,6 +546,24 @@ def _findings(setup, result, needed):
             for check, verdict, message, advice in found]
 
 
+def _notes(setup, result):
+    """What is not judged but must be known: a low way that may be a port without protection, and the whole system."""
+    notes, name = [], WAYS[setup['system']]['low']
+    if 'port_tuning_hz' not in setup:
+        where = f"{name} (output {' and '.join(map(str, OUTPUTS[setup['system']]['low']))})"
+        notes.append((
+            f"The subsonic high-pass at {setup['subsonic_hz']:g} Hz on the {where} was not checked against a port, because no "
+            'port tuning was stated. ' if 'subsonic_hz' in setup else
+            f'No subsonic high-pass is applied to the {where}, because no port tuning was stated. ')
+            + f'If the {name} is ported, state --port-tuning-hz and --subsonic-hz, or it can be damaged below its tuning.')
+    if result['system_margin_ms'] < 0:
+        notes.append(
+            f"The whole system is {-result['system_margin_ms']:.2f} ms above the audibility threshold at "
+            f"{result['system_excess_hz']:.0f} Hz. This is not judged: it comes mostly from the crossover, the subsonic "
+            'filter and the boxes, which no alignment takes away.')
+    return notes
+
+
 def _tidy(value):
     if isinstance(value, dict):
         return {key: _tidy(item) for key, item in value.items()}
@@ -558,7 +580,9 @@ def _judge(preset, values):
         plan = _stated_plan(model)
     else:
         plan, needed = _align(model)
-        if setup['allpass'] != 'off':
+        if setup['allpass'] != 'off' and abs(needed) > MAX_DELAY_MS + TOLERANCE:
+            reason = f'Not searched, because the alignment needs more than {MAX_DELAY_MS:g} ms without one.'
+        elif setup['allpass'] != 'off':
             plan, reason = _with_allpass(model, plan, _metrics(model, plan))
             if plan['allpass']:
                 needed = 1000 * (plan['low_samples'] - plan['high_samples']) / model.rate
@@ -566,10 +590,6 @@ def _judge(preset, values):
     findings = _findings(setup, after, needed)
     verdict = _worst([item['verdict'] for item in findings])
     names = WAYS[setup['system']]
-    notes = [] if after['system_margin_ms'] >= 0 else [
-        f"The whole system is {-after['system_margin_ms']:.2f} ms above the audibility threshold at "
-        f"{after['system_excess_hz']:.0f} Hz. This is not judged: it comes mostly from the crossover, the subsonic "
-        'filter and the boxes, which no alignment takes away.']
     source = 'stated' if needed is None else 'optimal' if abs(needed) <= MAX_DELAY_MS + TOLERANCE else 'limited'
     ms = {way: 1000 * plan[way + '_samples'] / model.rate for way in names}
     report = {
@@ -582,7 +602,8 @@ def _judge(preset, values):
             'low_polarity': 'inverted' if plan['low_inverted'] else 'normal', 'high_polarity': 'normal'},
         'allpass': {'used': plan['allpass'] is not None, 'filter': plan['allpass'], 'reason': reason},
         'before': before, 'after': after, 'findings': findings,
-        'recommendations': list(dict.fromkeys(item['advice'] for item in findings if item['advice'])), 'notes': notes,
+        'recommendations': list(dict.fromkeys(item['advice'] for item in findings if item['advice'])),
+        'notes': _notes(setup, after),
         'safety_note': SAFETY_NOTE}
     return setup, model, plan, _tidy(report)
 
@@ -789,15 +810,18 @@ def camilladsp_check(text):
     program = shutil.which('camilladsp')
     if program is None:
         return {'status': 'skipped', 'detail': 'camilladsp is not installed'}
-    with tempfile.TemporaryDirectory() as folder:
-        path = os.path.join(folder, 'config.yml')
-        with open(path, 'w', encoding='utf-8') as file:
-            file.write(text)
-        try:
-            done = subprocess.run([program, '--check', path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL, timeout=20)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            return {'status': 'failed', 'detail': f'camilladsp could not be run ({type(error).__name__})'}
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'config.yml')
+            with open(path, 'w', encoding='utf-8') as file:
+                file.write(text)
+            try:
+                done = subprocess.run([program, '--check', path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, timeout=20)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                return {'status': 'failed', 'detail': f'camilladsp could not be run ({type(error).__name__})'}
+    except OSError as error:                    # no folder for temporary files, or a full disk
+        return {'status': 'failed', 'detail': f'its temporary file cannot be used ({type(error).__name__})'}
     return {'status': 'failed' if done.returncode else 'passed', 'detail': f'exit status {done.returncode}'}
 
 
@@ -984,15 +1008,17 @@ def _config_text(report):
     """YAML with everything else as comments, so that it can be written to a file as it is."""
     notes = _alignment_text(report)
     if report['camilladsp_yaml'] is None:
-        notes += ['There is no configuration, because the verdict is fail:',
-                  *(f"  [FAIL] {item['check']}: {item['message']}" for item in report['findings']
-                    if item['verdict'] == 'fail')]
+        notes.append('There is no configuration, because the verdict is fail:')
     else:
         linter, check = report['linter'], report['camilladsp_check']
         notes += [f"  DSP linter   {linter['verdict']}, {len(linter['violations'])} errors, "
                   f"{len(linter['warnings'])} warnings",
-                  f"  camilladsp   --check {check['status']} ({check['detail']})",
-                  'Set the device names before use, and start at a low volume.']
+                  f"  camilladsp   --check {check['status']} ({check['detail']})"]
+    notes += [f"  [{item['verdict'].upper()}] {item['check']}: {item['message']}" for item in report['findings']
+              if item['verdict'] != 'pass']
+    notes += [f'Note: {text}' for text in report['notes']]
+    if report['camilladsp_yaml'] is not None:
+        notes.append('Set the device names before use, and start at a low volume.')
     return '\n'.join([*(f'# {line}' for line in [*notes, report['safety_note']]),
                       *(report['camilladsp_yaml'] or '').splitlines()])
 

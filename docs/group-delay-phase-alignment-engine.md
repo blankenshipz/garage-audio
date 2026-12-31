@@ -85,7 +85,8 @@ Exit status: `0`
 
 An all-pass turns the phase and leaves the level alone. With `--allpass auto` the engine looks for one of the first or second
 order. It is used only if it takes at least 5 degrees off the worst phase error, does not raise the group delay mismatch
-relative to its threshold, and does not push the whole system over the audibility threshold or further over it:
+relative to its threshold, and does not push the whole system over the audibility threshold or further over it. If the
+alignment needs more than 20 ms without one, none is searched and the verdict stays FAIL:
 
 ```console
 $ python3 -m garage_audio.group_delay_phase_alignment_engine analyze --preset sealed-mains-ported-sub-allpass
@@ -184,7 +185,7 @@ Synthetic model, not a measurement. No sound was played and no setting was appli
 
 Exit status: `1`
 
-This is the configuration for the aligned version:
+This is the configuration for the aligned version. The comments at its top repeat every WARN and every note:
 
 ```console
 $ python3 -m garage_audio.group_delay_phase_alignment_engine dsp-config --preset corner-sub-misaligned
@@ -194,6 +195,7 @@ $ python3 -m garage_audio.group_delay_phase_alignment_engine dsp-config --preset
 #   Polarity     sub normal, mains normal
 #   DSP linter   pass, 0 errors, 0 warnings
 #   camilladsp   --check skipped (camilladsp is not installed)
+# Note: The whole system is 6.92 ms above the audibility threshold at 62 Hz. This is not judged: it comes mostly from the crossover, the subsonic filter and the boxes, which no alignment takes away.
 # Set the device names before use, and start at a low volume.
 # Synthetic model, not a measurement. No sound was played and no setting was applied.
 devices:
@@ -317,6 +319,7 @@ Checks:
   [PASS] ripple: The sum varies by 0.0 dB from 1672 to 2895 Hz (at most 3 dB).
   [PASS] group_delay: The ways differ by 0.00 ms at 2200 Hz (threshold 1.00 ms).
   [PASS] delay_range: The alignment needs 0.083 ms on the tweeter (at most 20 ms).
+Note: No subsonic high-pass is applied to the woofer (output 0 and 1), because no port tuning was stated. If the woofer is ported, state --port-tuning-hz and --subsonic-hz, or it can be damaged below its tuning.
 Synthetic model, not a measurement. No sound was played and no setting was applied.
 ```
 
@@ -391,6 +394,7 @@ Checks:
   [PASS] ripple: The sum varies by 0.0 dB from 1423 to 4328 Hz (at most 3 dB).
   [PASS] group_delay: The ways differ by 0.00 ms at 2500 Hz (threshold 1.00 ms).
   [PASS] delay_range: The alignment needs 0.000 ms on the woofer (at most 20 ms).
+Note: No subsonic high-pass is applied to the woofer (output 0 and 1), because no port tuning was stated. If the woofer is ported, state --port-tuning-hz and --subsonic-hz, or it can be damaged below its tuning.
 Synthetic model, not a measurement. No sound was played and no setting was applied.
 ```
 
@@ -436,6 +440,10 @@ Nothing outside these bounds is accepted, and no option turns them off:
 
 - With `--port-tuning-hz`, `--subsonic-hz` must be stated and be at least 18 Hz and at least 0.7 times the tuning. Below its
   tuning a ported driver has no support from the box, and its excursion grows quickly.
+- **Without `--port-tuning-hz` the engine cannot know that a box is ported.** It then requires no subsonic high-pass and adds
+  none by itself. A note says so for the sub or woofer in `analyze`, under `notes` in the JSON, and in the comments at the top
+  of the configuration. If you state only `--subsonic-hz`, that filter is applied, and the note says that it was not checked
+  against a port. If the box is ported, state both options.
 - A tweeter is never crossed over below 800 Hz.
 - NaN, infinity and text in place of a number are refused.
 - The finished configuration is checked again as a whole. Only cuts, crossovers, all-passes, delays and limiters are allowed,
@@ -443,7 +451,8 @@ Nothing outside these bounds is accepted, and no option turns them off:
 - The YAML is read back and must pass the DSP linter of this repository with 0 errors and 0 warnings. Its response, from the
   separate model of the linter, must be the one that was reported.
 - `camilladsp --check` runs too if `camilladsp` is installed. If it is not, the output says `skipped`; run the check yourself
-  on the machine that plays. The outputs in this guide are from a machine without it.
+  on the machine that plays. The outputs in this guide are from a machine without it. The check uses a temporary file, which is
+  deleted afterwards. If that file cannot be written, the command is refused with status 2.
 
 The device names in the configuration are placeholders. Set your own, and start at a low volume.
 
