@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'examples' / 'dac-routing' / 'verify_dac_routing.py'
 sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
-from garage_audio import dsp_linter  # noqa: E402
+from garage_audio import audio_config, dsp_linter  # noqa: E402
 
 
 def load(name, path):
@@ -472,6 +472,13 @@ class BoundsTest(Case):
         self.judged(plan_with(SMALL, 0, delay_ms=-0.0), 'PASS')
         self.judged(plan_with(SMALL, 0, delay_ms=-0.1), 'FAIL', 'DELAY_NEGATIVE')
 
+    def test_delay_cap(self):
+        self.assertEqual(script.MAX_DELAY_MS, audio_config.ALIGNMENT_LIMITS['delay_ms'][1])
+        self.judged(plan_with(SMALL, 0, delay_ms=20.0), 'PASS')
+        for value in (20.001, 25, 5000):
+            finding = self.judged(plan_with(SMALL, 0, delay_ms=value), 'FAIL', 'DELAY_CAP')['findings'][0]
+            self.assertIn(f'{value} ms exceeds the 20 ms maximum', finding['message'])
+
     def test_play_cap(self):
         self.judged(plan_with(play_cap_minutes=240), 'PASS')
         self.judged(plan_with(play_cap_minutes=240.1), 'FAIL', 'PLAY_CAP')
@@ -759,6 +766,10 @@ class OverrideTest(Case):
         outputs = self.outputs('--preset', DUAL, '--sub-delay-ms', '7.5')
         self.assertEqual([item['delay_ms'] for item in outputs], [4.0, 4.0, 7.5, 7.5])
         self.assertEqual(codes(data('--sub-delay-ms', '-0.1')), {'DELAY_NEGATIVE'})
+        self.assertEqual(data('--sub-delay-ms', '20')['status'], 'PASS')
+        for value in ('25', '10000'):
+            result = data('--sub-delay-ms', value)
+            self.assertEqual((result['exit_status'], codes(result)), (1, {'DELAY_CAP'}))
 
     def test_sub_lowpass(self):
         self.assertEqual(self.outputs('--sub-lowpass-hz', '100')[SUB]['filters'][0]['freq_hz'], 100.0)
@@ -855,6 +866,11 @@ class PlanFileTest(Case):
             expected = data('--preset', name)
             self.assertIsNone(result['preset'])
             self.assertEqual((result['status'], result['findings']), (expected['status'], expected['findings']))
+
+    def test_delay_cap(self):
+        for value, code, found in ((20.0, 0, set()), (25, 1, {'DELAY_CAP'}), (5000, 1, {'DELAY_CAP'})):
+            result = data(*self.write(plan_with(SMALL, 0, delay_ms=value)))
+            self.assertEqual((result['exit_status'], codes(result)), (code, found))
 
     def test_overrides_and_text(self):
         code, out, _ = call(*self.write(script.preset_plan(HOT)), '--sub-sum-gain-db', '-6.02')
