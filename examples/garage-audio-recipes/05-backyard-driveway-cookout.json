@@ -1,0 +1,26 @@
+{
+  "schema": "garage-audio/garage-recipe",
+  "schema_version": 1,
+  "id": "05-backyard-driveway-cookout",
+  "persona": "Cookout host",
+  "title": "Backyard and driveway cookout, two zones",
+  "play_cap_minutes": 240,
+  "port_tuning_hz": 36,
+  "outputs": [
+    {"channel": 0, "name": "patio_left", "role": "full_range"},
+    {"channel": 1, "name": "patio_right", "role": "full_range"},
+    {"channel": 2, "name": "yard_sub", "role": "ported_sub"},
+    {"channel": 3, "name": "yard_fill", "role": "full_range"}
+  ],
+  "speaker_assumptions": [
+    "Two patio speakers that reach 90 Hz, one ported sub tuned to 36 Hz (Fb) and one fill speaker, all rated for where they stand and powered safely outdoors.",
+    "The playback interface has at least 4 outputs."
+  ],
+  "hearing_notes": [
+    "NIOSH recommends at most 85 dBA over 8 hours with a 3 dB exchange rate. Keep guests, and children in particular, away from the speakers.",
+    "The limiter bounds the digital signal, not the sound level."
+  ],
+  "neighbor_notes": [
+    "Outdoors there is no wall to stop the sound. Aim speakers at your guests and away from neighbors, listen from the property line and follow local noise rules."
+  ]
+}

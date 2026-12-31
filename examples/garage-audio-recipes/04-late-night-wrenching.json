@@ -1,0 +1,24 @@
+{
+  "schema": "garage-audio/garage-recipe",
+  "schema_version": 1,
+  "id": "04-late-night-wrenching",
+  "persona": "Late-night mechanic",
+  "title": "Low-level late-night wrenching",
+  "play_cap_minutes": 60,
+  "port_tuning_hz": null,
+  "outputs": [
+    {"channel": 0, "name": "left", "role": "full_range"},
+    {"channel": 1, "name": "right", "role": "full_range"}
+  ],
+  "speaker_assumptions": [
+    "Two full-range speakers near the workbench. No subwoofer: switch one off for this recipe."
+  ],
+  "hearing_notes": [
+    "NIOSH recommends at most 85 dBA over 8 hours with a 3 dB exchange rate. Impact tools and grinders can exceed it on their own, at any hour.",
+    "The -6 dBFS limiter bounds the digital signal. It does not say how loud the room is: that depends on the volume, amplifier and speakers."
+  ],
+  "neighbor_notes": [
+    "Close the door and windows, set the lowest level you can follow, and check outside before the night starts.",
+    "Local quiet hours apply. A recipe does not make any level acceptable to a neighbor."
+  ]
+}
