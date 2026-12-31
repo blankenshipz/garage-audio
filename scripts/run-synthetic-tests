@@ -82,6 +82,7 @@ TESTS = (
     'speech_clarity_advisor.py',
     'driver_excursion_advisor.py',
     'hearing_safety_advisor.py',
+    'listening_fatigue_hearing_engine.py',
     'phono_cartridge_advisor.py',
     'sbir_reflection_advisor.py',
     'feedback_margin_advisor.py',
