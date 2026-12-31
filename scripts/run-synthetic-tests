@@ -86,6 +86,7 @@ TESTS = (
     'listening_fatigue_hearing_engine.py',
     'phono_cartridge_advisor.py',
     'sbir_reflection_advisor.py',
+    'baffle_step_boundary_engine.py',
     'feedback_margin_advisor.py',
     'loudness_contour_advisor.py',
     'group_delay_advisor.py',
