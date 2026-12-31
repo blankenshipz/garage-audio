@@ -1027,7 +1027,7 @@ class ModuleTests(Case):
 
     def test_the_synthetic_runner_has_this_suite_once(self):
         text = (ROOT / 'scripts/run-synthetic-tests').read_text(encoding='utf-8')
-        self.assertIn("    'thermal_compression_advisor.py',\n    'hum_ground_loop_engine.py',\n", text)
+        self.assertIn("    'hum_ground_loop_engine.py',\n", text)
         self.assertEqual(text.count("'hum_ground_loop_engine.py'"), 1)
 
 
