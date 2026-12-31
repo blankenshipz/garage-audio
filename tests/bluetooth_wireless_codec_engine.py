@@ -707,7 +707,8 @@ class Guide(unittest.TestCase):
         self.assertIn('True', output.getvalue())
 
     def test_links(self):
-        self.assertIn('https://github.com/blankenshipz/garage-audio', self.text)
+        self.assertIn('](https://github.com/blankenshipz/garage-audio/issues)', self.text)
+        self.assertIn('](https://github.com/blankenshipz/garage-audio/pulls)', self.text)
         self.assertNotIn('discussions', self.text.lower())
 
 

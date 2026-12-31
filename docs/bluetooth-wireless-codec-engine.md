@@ -362,5 +362,6 @@ Safety limits, inclusive:
 
 ## Help make it better
 
-Do you have measured latencies, a codec that is missing, or a garage that proves the score wrong? Open an issue or a pull request at
-<https://github.com/blankenshipz/garage-audio>.
+Do you have measured latencies, a codec that is missing, or a garage that proves the score wrong?
+[Open an issue](https://github.com/blankenshipz/garage-audio/issues) or
+[a pull request](https://github.com/blankenshipz/garage-audio/pulls).
