@@ -135,7 +135,12 @@ def plan_inputs(preset, session, segment_texts):
             segment.pop('ambient_preset', None)
         if 'ambient_preset' in session:
             segment.pop('ambient_spl_dba', None)
-        if session.get('hpd_type', 'dual') != 'dual':
+        if session.get('nrr') == 0 and 'nrr_earplug' not in session and session.get('hpd_type') != 'dual':
+            for key in ('nrr', 'nrr_earplug', 'hpd_type', 'derating'):
+                segment.pop(key, None)
+            if not ({'hpd_type', 'derating'} & set(session)):
+                session = {key: value for key, value in session.items() if key != 'nrr'}
+        elif session.get('hpd_type', 'dual') != 'dual':
             segment.pop('nrr_earplug', None)
         segment.update(session)
     return preset, segments
