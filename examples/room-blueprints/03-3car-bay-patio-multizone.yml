@@ -1,0 +1,158 @@
+# 03-3car-bay-patio-multizone: 3-car detailing bay with a patio delay-fill (5 outputs)
+#
+#   Output 0  main_left    Left main, from 80 Hz
+#   Output 1  main_right   Right main, from 80 Hz
+#   Output 2  sub          Sealed sub, L+R mono, 20 to 80 Hz
+#   Output 3  patio_left   Left patio fill, from 100 Hz, delayed and trimmed
+#   Output 4  patio_right  Right patio fill, from 100 Hz, delayed and trimmed
+#
+# One multi-channel USB DAC feeds both zones, so they share one clock and cannot drift apart. A DAC
+# usually offers 6 or 8 channels: raise the channel counts and leave the spare outputs unrouted.
+# The patio waits 12 ms, the time that sound needs for about 4.1 m from the bay to the patio.
+#
+# PLACEHOLDERS, to replace in a copy outside the repository:
+#   - both device names, the sample format and the channel counts
+#   - every EQ value, trim and delay: take them from your own measurement
+# NEVER BOOST: every gain stays at 0 dB or below. Cut peaks, never fill dips.
+# Run validate_blueprints.py after every edit, and start with the amplifiers turned down.
+---
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:CAPTURE_PLACEHOLDER"    # replace
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 5                         # keep equal to the number of outputs below
+    device: "hw:PLAYBACK_PLACEHOLDER"   # replace
+    format: S32_LE
+
+filters:
+  # Crossover: Linkwitz-Riley, 24 dB/octave, 80 Hz
+  main_highpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyHighpass
+      freq: 80
+      order: 4
+  sub_lowpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyLowpass
+      freq: 80
+      order: 4
+
+  # Subsonic protection for a SEALED sub. A ported one needs at least max(18, 0.7 x Fb).
+  sub_subsonic:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 20
+      order: 4
+
+  # Protects small outdoor speakers, and keeps bass away from the property line
+  patio_highpass:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 100
+      order: 4
+
+  # PLACEHOLDERS: narrow cuts on measured peaks. Do not fill dips; move the speaker or sub instead.
+  main_peq_1:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 100
+      q: 4.0
+      gain: -3.0
+  sub_peq_1:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 38
+      q: 5.0
+      gain: -4.0
+
+  # Neighbor-safe patio trim. Cut-only: never above 0 dB.
+  patio_trim:
+    type: Gain
+    parameters:
+      gain: -6.0
+      scale: dB
+
+  # PLACEHOLDERS: 0 to 20 ms, never negative.
+  sub_delay:
+    type: Delay
+    parameters:
+      delay: 1.0
+      unit: ms
+  patio_delay:
+    type: Delay
+    parameters:
+      delay: 12.0
+      unit: ms
+
+  # MANDATORY: a limiter on every output, always the last filter. The patio has a lower ceiling.
+  indoor_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -1.0
+      soft_clip: true
+  patio_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -6.0
+      soft_clip: true
+
+mixers:
+  stereo_to_bay_and_patio:
+    channels:
+      in: 2
+      out: 5
+    labels: [main_left, main_right, sub, patio_left, patio_right]
+    mapping:
+      - dest: 0
+        sources:
+          - {channel: 0, gain: 0}
+      - dest: 1
+        sources:
+          - {channel: 1, gain: 0}
+      # -6.02 dB each, so that equal bass in L and R adds up to 0 dB and not to +6 dB
+      - dest: 2
+        sources:
+          - {channel: 0, gain: -6.02}
+          - {channel: 1, gain: -6.02}
+      - dest: 3
+        sources:
+          - {channel: 0, gain: 0}
+      - dest: 4
+        sources:
+          - {channel: 1, gain: 0}
+
+pipeline:
+  - type: Mixer
+    name: stereo_to_bay_and_patio
+  - type: Filter
+    description: Left main
+    channels: [0]
+    names: [main_highpass, main_peq_1, indoor_limiter]
+  - type: Filter
+    description: Right main
+    channels: [1]
+    names: [main_highpass, main_peq_1, indoor_limiter]
+  - type: Filter
+    description: Sealed sub
+    channels: [2]
+    names: [sub_subsonic, sub_lowpass, sub_peq_1, sub_delay, indoor_limiter]
+  - type: Filter
+    description: Left patio fill
+    channels: [3]
+    names: [patio_highpass, patio_trim, patio_delay, patio_limiter]
+  - type: Filter
+    description: Right patio fill
+    channels: [4]
+    names: [patio_highpass, patio_trim, patio_delay, patio_limiter]
