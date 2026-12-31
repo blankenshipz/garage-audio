@@ -2,9 +2,16 @@
 
 A garage is not a living room: it freezes, it bakes, and it collects dust. The environment advisor answers three questions
 about that: how does this climate change the sound, may the equipment be switched on, and what changes between winter and
-summer. The code is in `garage_audio/environment_advisor.py` (standard library only). Use it from Python, or through the three
-read-only [ops MCP tools](guides/mcp.md#blind-listening-tests-garage-climate-and-shop-noise) `environment_drift_analyze`,
-`environment_endurance_assess` and `environment_plan_audit`. There is no command and no agent harness operation for it.
+summer. The code is in `garage_audio/environment_advisor.py` (standard library only). There are four ways to use it, all read-only:
+
+- **Command:** `garage-audio environment air`, `evaluate`, `seasons` and `audit`; see [command line](#command-line).
+- **Agent harness:** `environment.compute_air_acoustics`, `environment.evaluate`, `environment.compare_seasons` and
+  `environment.audit_plan`. MCP clients call them through `garage_operation` on the Garage Audio MCP server, with the name as
+  `operation` and the arguments as `args`. They need an operator session
+  ([API contract](../API_CONTRACT.md#environment-operations)).
+- **Ops MCP tools:** `environment_drift_analyze`, `environment_endurance_assess` and `environment_plan_audit`
+  ([arguments](guides/mcp.md#blind-listening-tests-garage-climate-and-shop-noise)).
+- **Python:** see the [examples](#examples).
 
 It is read-only: it plays nothing, opens no file or device and applies nothing. Every result is marked `"applied": false`
 and `"live_sound_changed": false`. It calculates from the values you give it and measures nothing.
@@ -187,6 +194,55 @@ A device counts as sealed from the first IP digit 5; an `X` was not tested and d
 | `metalshop` | Every 7 days, and keep it off | Every 30 days |
 
 Metal dust conducts and can short out a circuit board, so unsealed electronics there are a failure, not a warning.
+
+## Command line
+
+```sh
+garage-audio environment air air.json
+garage-audio environment evaluate climate.json
+garage-audio environment seasons --input seasons.json --json
+garage-audio environment audit - < result.json
+```
+
+Each command reads one JSON object from a file, named directly or with `--input`, or from standard input with `-`. It
+prints a summary, or with `--json` the whole result.
+
+| Action | Needs | Optional |
+|---|---|---|
+| `air` | `ambient_temp_c`, `relative_humidity_pct` | The other fields of [air](#air) |
+| `evaluate` | `ambient_temp_c`, `relative_humidity_pct` | `baseline_temp_c`, `baseline_humidity_pct`, `pressure_kpa`, `distance_m` and the fields of [equipment](#equipment) |
+| `seasons` | `winter` and `summer`, or `baseline` and `current`, each an input of `evaluate` | `room_modes_hz`, `port_tuning_hz` and what [both seasons share](#equipment) |
+| `audit` | The whole JSON result of any of them, or only `plan` with that result in it | |
+
+For example, `air.json`, `climate.json` and `seasons.json`:
+
+```text
+{"ambient_temp_c": 35, "relative_humidity_pct": 60, "room_modes_hz": [28.6, 42.9], "port_tuning_hz": 30}
+```
+
+```text
+{"ambient_temp_c": 2, "relative_humidity_pct": 85, "equipment_surface_temp_c": -3, "amp_topology": "class_d"}
+```
+
+```text
+{"winter": {"ambient_temp_c": 2, "relative_humidity_pct": 60},
+ "summer": {"ambient_temp_c": 35, "relative_humidity_pct": 50}, "room_modes_hz": [28.6]}
+```
+
+The audit takes a result as it is:
+
+```sh
+garage-audio environment evaluate climate.json --json | garage-audio environment audit -
+```
+
+| Exit status | Meaning |
+|---|---|
+| 0 | The status is `pass` or `warn` |
+| 1 | The status is `fail`, or the file cannot be read or is not JSON |
+| 2 | A usage error or a refused value |
+
+The climate in `climate.json` gives 1: the equipment is below the frost point and must stay off. **An audit exits with 0 for any
+genuine result**, also for one with the status `fail`; look at `recomputed_status` and `power_on_allowed`.
 
 ## Examples
 
