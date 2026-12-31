@@ -1,0 +1,67 @@
+# 01-weekend-woodshop: podcast and voice clarity between cuts (stereo)
+#
+#   Output 0  left    left full-range speaker
+#   Output 1  right   right full-range speaker
+#
+# A starting point, not a measured result for your room. Before use, in a copy outside the repository:
+#   1. Replace both device names, and set the format and channel counts of your interface.
+#   2. Keep every gain at 0 dB or below, then verify the copy (see README.md).
+#   3. Start with the amplifiers turned down. Music is never a reason to take hearing protection off.
+---
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  volume_limit: 0.0                     # the volume fader can only attenuate
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:CAPTURE_PLACEHOLDER"    # replace
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 2
+    device: "hw:PLAYBACK_PLACEHOLDER"   # replace
+    format: S32_LE
+
+filters:
+  # Keeps rumble and speaker excursion down. Voices do not need the deep bass.
+  speaker_highpass:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 80
+      order: 4
+  # Mud and boxiness, cut only
+  mud_trim:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 250
+      q: 1.2
+      gain: -3.0
+  box_trim:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 500
+      q: 1.4
+      gain: -2.0
+  treble_soften:
+    type: Biquad
+    parameters:
+      type: Highshelf
+      freq: 9000
+      q: 0.7
+      gain: -1.5
+  # MANDATORY: keep it on every output, as the last filter.
+  output_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -3.0
+      soft_clip: true
+
+pipeline:
+  - type: Filter
+    description: Left and right
+    channels: [0, 1]
+    names: [speaker_highpass, mud_trim, box_trim, treble_soften, output_limiter]
