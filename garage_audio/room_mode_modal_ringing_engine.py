@@ -531,7 +531,11 @@ def _findings(setup, summary, found, cuts, why):
             # No entry: only the subwoofer's range is left out of the main cuts, and there is no subwoofer position.
             reason = why.get(key, 'the subwoofer plays it and no subwoofer position is given')
             move = move_text(item['reposition'])
-            advice = f'Cut it, or {move}' if reason is None else f'No cut is made for it: {reason}. Instead, {move}'
+            output = ''
+            if setup['layout'] == '2.1':        # the reason is about one output; the other may well have a cut
+                output = 'subwoofer ' if key[0] == 'sub' else 'main speaker '
+            without = f'No {output}cut is made for it: {reason}. Instead, {move}'
+            advice = f'Cut it, or {move}' if reason is None else without
             add('warn', 'MODE_BOOM', f"Booming at the seat: {item['label']} at {item['frequency_hz']:g} Hz rings "
                                      f"{item['t60_s']:g} s. {advice}.")
     quiet = [item for item in found if item['class'] == 'cancellation_null' and not item['primary']]

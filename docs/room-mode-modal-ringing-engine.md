@@ -56,7 +56,9 @@ arguments. `presets` and `thresholds` only list things and exit 0.
   quarter points are nulls of the mode an octave up. Run it again after moving, because one move
   can change other modes.
 - **Booming advice** says `Cut it` only when the draft filter has a cut for that mode, its own or a close neighbour's
-  that it was merged into. Otherwise it says why there is none, and gives only the move.
+  that it was merged into. Otherwise it says why there is none, and gives only the move. In a 2.1 setup both answers
+  are about the output that mainly plays the note: `No subwoofer cut` or `No main speaker cut` does not mean the other
+  output has none.
 - **warn** means there is something to act on. **fail** means you asked for something unsafe, such as a boost.
   Peaks and nulls raise a warning only for the strongest modes (axial, 1st and 2nd order); the rest are in the table.
   So **pass does not mean the seat has no nulls**: the `OTHER_NULLS` line says how many others it found, up to the

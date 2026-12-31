@@ -342,9 +342,26 @@ class PositionTests(unittest.TestCase):
                 with self.subTest(preset=name, mode=item['label']):
                     self.assertEqual('Cut it' in finding['message'], covered)
                     if not covered:
-                        self.assertIn('No cut is made for it: a null at the seat is within 1% of it.', finding['message'])
+                        output = ''
+                        if report['inputs']['layout'] == '2.1':
+                            output = 'subwoofer ' if item['source'] == 'sub' else 'main speaker '
+                        self.assertIn(f'No {output}cut is made for it: a null at the seat is within 1% of it.',
+                                      finding['message'])
                 said.add(covered)
         self.assertEqual(said, {True, False})
+
+    def test_a_missing_2_1_cut_names_the_output_without_it(self):
+        report = engine.analyze(setup(layout='2.1', length=3.0, width=5.4, height=3.4, crossover_hz=120.0,
+                                      speaker=(1.38, 4.97, 1.87), sub=(0.43, 1.16, 0.13),
+                                      listener=(0.26, 5.27, 3.13)))
+        item = seat(report, '(2,0,0)')
+        self.assertEqual((item['frequency_hz'], item['source']), (114.4, 'sub'))
+        # The main speakers do cut this note, so the message must not say that nothing does.
+        self.assertTrue([freq for freq, _, _ in report['notches']['main']
+                         if abs(freq / item['frequency_hz'] - 1) <= engine.MERGE_SHARE])
+        message = next(found['message'] for found in report['findings']
+                       if found['code'] == 'MODE_BOOM' and '(2,0,0)' in found['message'])
+        self.assertIn('No subwoofer cut is made for it: the 8 cuts per output went to deeper ones.', message)
 
     def test_a_missing_cut_states_its_own_reason(self):
         def booms(**values):
