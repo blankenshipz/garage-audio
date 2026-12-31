@@ -84,10 +84,15 @@ class _Bad(ValueError):
 
 @dataclasses.dataclass(frozen=True)
 class Speakers:
-    """What is connected. It is the same for both configurations."""
+    """What is connected. It is the same for both configurations.
+
+    ``ported_sub_channels`` can be assumed, to check more floors. ``listed_channels`` are only the outputs that the
+    request itself lists as a ported sub or a tweeter: an assumption must never allow anything.
+    """
     ported_fb_hz: object = None
     ported_sub_channels: tuple = ()
     tweeter_channels: tuple = ()
+    listed_channels: tuple = ()
 
 
 # ---- checked values ------------------------------------------------------------------------------
@@ -277,7 +282,9 @@ def canonical_config(value):
         if uses > MAX_USES:
             raise _Bad(f'pipeline: more than {MAX_USES} filters on all channels together')
         pipeline.append({'type': 'Filter', 'channels': channels, 'names': names})
-    unused = sorted({*specs, *mixer_specs} - {*filters, *mixers})
+    # Each table on its own: a filter and a mixer can have the same name.
+    unused = [f'{kind} {name}' for kind, given, used in (('filter', specs, filters), ('mixer', mixer_specs, mixers))
+              for name in sorted(set(given) - set(used))]
     if unused:
         raise _Bad(f"{', '.join(unused)}: defined but not used in the pipeline, so it has no effect; remove it or use it")
     if count != devices['playback']['channels']:
@@ -476,7 +483,8 @@ def _audited(config, side, speakers):
 def _protection_changes(baseline, candidate, before, after, speakers, points):
     """(regressions, notices): where the candidate protects an output less than the baseline.
 
-    A lower high-pass is only a notice where the audit has checked it against the floor of a declared speaker.
+    A lower high-pass is only a notice on an output that the request lists, as the audit has checked it against the
+    floor of that speaker. On any other output, also one that is assumed to be a ported sub, it is a regression.
     """
     regressions, notices = [], []
     for index, (old, new) in enumerate(zip(before, after)):
@@ -490,10 +498,11 @@ def _protection_changes(baseline, candidate, before, after, speakers, points):
         if less <= PROTECTION_TOLERANCE_DB:
             continue
         text = f'output {index}: the high-pass holds back up to {less:.1f} dB less than in the baseline'
-        if index in speakers.tweeter_channels or index in speakers.ported_sub_channels:
+        if index in speakers.listed_channels:
             notices.append(f'{text}, but is still at or above its floor.')
         else:
-            regressions.append(f'{text}, and no ported sub or tweeter is declared there, so no floor can be verified.')
+            regressions.append(f'{text}, and the output is not listed in ported_sub_channels or tweeter_channels, so its '
+                               'floor is not known.')
     return regressions, notices
 
 
@@ -511,7 +520,8 @@ def _hz(freq):
 def compare_curves(freqs_hz, baseline_db, candidate_db):
     """The figures of candidate minus baseline, every grid point counted the same.
 
-    A band includes its low end but not its high end, except for the last band and the perceived range.
+    A band includes its low end but not its high end, except for the last band and the perceived range. A rise or fall
+    that a report shows as 0 dB, with its 4 decimals, has no frequency.
     """
     if not len(freqs_hz) == len(baseline_db) == len(candidate_db):
         raise EqDiffError('freqs_hz: both curves need one value per frequency')
@@ -524,9 +534,9 @@ def compare_curves(freqs_hz, baseline_db, candidate_db):
             band: _mean([value for freq, value in zip(freqs_hz, delta) if low <= freq < high or freq == high == GRID_HZ[1]])
             for band, (low, high) in BANDS_HZ.items()},
         'max_positive_delta_db': max(top, 0.0),
-        'max_positive_delta_hz': freqs_hz[delta.index(top)] if top > 0 else None,
+        'max_positive_delta_hz': freqs_hz[delta.index(top)] if round(top, 4) > 0 else None,
         'max_negative_delta_db': min(bottom, 0.0),
-        'max_negative_delta_hz': freqs_hz[delta.index(bottom)] if bottom < 0 else None,
+        'max_negative_delta_hz': freqs_hz[delta.index(bottom)] if round(bottom, 4) < 0 else None,
         'rms_delta_db': math.sqrt(_mean([value * value for value in delta])),
         'perceived_midrange_shift_db': _mean(
             [value for freq, value in zip(freqs_hz, delta) if PERCEIVED_HZ[0] <= freq <= PERCEIVED_HZ[1]])}
@@ -571,14 +581,17 @@ def _speakers(value, outputs):
     if tuning is None:
         if subs is not None:
             raise _Bad('ported_fb_hz: is needed with ported_sub_channels, or the subsonic floor is not known')
-        return Speakers(tweeter_channels=tweeters)
+        return Speakers(tweeter_channels=tweeters, listed_channels=tweeters)
     tuning = _number(tuning, 'ported_fb_hz', PORT_TUNING_HZ)
-    if subs is None:                        # not said which, so every output that is no tweeter
-        subs = [index for index in range(outputs) if index not in tweeters]
+    if subs is None:                        # not said which: check the floor on every output that is no tweeter
+        assumed = tuple(index for index in range(outputs) if index not in tweeters)
+        if not assumed:
+            raise _Bad('ported_fb_hz: every output is listed as a tweeter, so none is left for the ported sub')
+        return Speakers(tuning, assumed, tweeters, listed_channels=tweeters)
     subs = tuple(sorted(_channels(subs, 'ported_sub_channels', outputs)))
     if set(subs) & set(tweeters):
         raise _Bad('ported_sub_channels: an output cannot feed a ported sub and a tweeter')
-    return Speakers(tuning, subs, tweeters)
+    return Speakers(tuning, subs, tweeters, listed_channels=subs + tweeters)
 
 
 def _rounded(value):
@@ -808,7 +821,19 @@ def _parser():
     return parser
 
 
-def _run(argv):
+def _emit(text, stream=None, end='\n'):
+    """Print a text. If the reader, like head, has stopped, that is no error, and the exit status still counts."""
+    stream = stream or sys.stdout
+    try:
+        print(text, end=end, file=stream, flush=True)
+    except BrokenPipeError:
+        sink = os.open(os.devnull, os.O_WRONLY)     # for the flush of the interpreter at its end
+        os.dup2(sink, stream.fileno())
+        os.close(sink)
+
+
+def main(argv=None):
+    """Run the command line. 0 is a safe comparison, 2 unsafe or unusable input."""
     parser = _parser()
     options = parser.parse_args(argv)
     if (options.emit_candidate_yaml or options.emit_rollback_manifest) and options.preset is None:
@@ -817,38 +842,27 @@ def _run(argv):
         refuse_unsafe_flags(vars(options))
         if options.list_presets:
             found = list_presets()
-            print(json.dumps({'schema_version': SCHEMA_VERSION, 'presets': found}, indent=2) if options.json else
+            _emit(json.dumps({'schema_version': SCHEMA_VERSION, 'presets': found}, indent=2) if options.json else
                   '\n'.join(f"{item['name']:<45} {item['description']}" for item in found))
             return 0
         if options.all_presets:
             result = run_all_presets()
-            print(json.dumps(result, indent=2, allow_nan=False) if options.json else _format_all(result))
+            _emit(json.dumps(result, indent=2, allow_nan=False) if options.json else _format_all(result))
             return 0 if result['ok'] else 1
         report = analyze(options.preset)
     except EqDiffError as error:
         if options.json:
-            print(json.dumps({'ok': False, 'error': {'code': error.code, 'message': error.message,
+            _emit(json.dumps({'ok': False, 'error': {'code': error.code, 'message': error.message,
                                                      'violations': error.violations}}, indent=2))
-        print(f'error: {error.message}', file=sys.stderr)
+        _emit(f'error: {error.message}', sys.stderr)
         return 2
     if options.emit_candidate_yaml:
-        print(report['candidate_yaml'], end='')
+        _emit(report['candidate_yaml'], end='')
     elif options.emit_rollback_manifest:
-        print(manifest_json(report), end='')
+        _emit(manifest_json(report), end='')
     else:
-        print(json.dumps(report, indent=2, allow_nan=False) if options.json else format_report(report))
+        _emit(json.dumps(report, indent=2, allow_nan=False) if options.json else format_report(report))
     return 0
-
-
-def main(argv=None):
-    """Run the command line. 0 is a safe comparison, 2 unsafe or unusable input."""
-    try:
-        code = _run(argv)
-        sys.stdout.flush()
-        return code
-    except BrokenPipeError:                 # the reader left, as with ``| head``
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        return 0
 
 
 if __name__ == '__main__':

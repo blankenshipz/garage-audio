@@ -154,7 +154,8 @@ With `d_i` = candidate minus baseline in dB at point i:
 | `rms_delta_db` | `sqrt(mean(d_i^2))` over all points |
 | `perceived_midrange_shift_db` | mean of `d_i` from 250 to 4000 Hz |
 
-A point on the border of two bands counts for the upper one. The figures of the report are rounded to 4 decimals.
+A point on the border of two bands counts for the upper one. The figures of the report are rounded to 4 decimals. The frequency of a rise or fall that is then 0 is
+`null`.
 
 ## The A/B level match
 
@@ -204,7 +205,7 @@ No option relaxes these. Each one gives exit status 2, and an `EqDiffError` in P
 | Limiter | the last filter on **every** output, from -12.0 to -0.1 dBFS |
 | Subsonic high-pass, if `ported_fb_hz` is set | at least `max(18, 0.75 * fb)` Hz |
 | Tweeter high-pass, if `biamp_tweeter` is set | at least 800 Hz |
-| High-pass of an output that is not declared as a ported sub or a tweeter | does not protect less than in the baseline |
+| High-pass of an output that is not listed in `ported_sub_channels` or `tweeter_channels` | does not protect less than in the baseline |
 | Emitted YAML | read back, equal to the input, and 0 violations and 0 warnings in the [DSP linter](dsp-linter.md) |
 
 The audit fails closed. It knows Biquad filters of the types above, Gain, Limiter, and the steps Filter and Mixer. All else is refused, because its effect cannot be
@@ -222,7 +223,10 @@ These are allowed, but give the verdict `warn` and a notice:
 
 - an output that is louder than in the baseline at some frequency
 - a limiter ceiling that is higher than in the baseline, but in range
-- a high-pass of a declared ported sub or tweeter that is lower than in the baseline, but not below its floor
+- a high-pass that is lower than in the baseline, but not below its floor, on an output that you list in `ported_sub_channels` or `tweeter_channels`
+
+With `ported_fb_hz` but without `ported_sub_channels`, every output that is no tweeter is **assumed** to feed the ported sub. That only adds a check of the subsonic
+floor. It never allows a lower high-pass: the output could just as well feed a tweeter behind a 3 kHz high-pass.
 
 ## What it does not see
 
@@ -270,7 +274,7 @@ It prints `CHANGED -1.5 baseline` and `unsafe_candidate`.
 | `baseline`, `candidate` | required | The configurations: `devices`, `filters`, `pipeline`, and `mixers` if there are any |
 | `name` | `request` | Name in the report |
 | `ported_fb_hz` | none | Tuning of the port, 5 to 200 Hz |
-| `ported_sub_channels` | every output that is no tweeter | Outputs that feed the ported sub, counted from 0; only with `ported_fb_hz` |
+| `ported_sub_channels` | every output that is no tweeter, for the floor check only | Outputs that feed the ported sub, counted from 0; only with `ported_fb_hz` |
 | `biamp_tweeter` | `false` | `true` if an output feeds a tweeter directly; needs `tweeter_channels` |
 | `tweeter_channels` | none | Outputs that feed a tweeter, counted from 0 |
 

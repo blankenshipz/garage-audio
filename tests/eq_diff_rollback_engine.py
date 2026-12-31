@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import shlex
 import subprocess
@@ -217,6 +218,20 @@ class GridAndDifferenceTests(unittest.TestCase):
         self.assertEqual((found['max_positive_delta_db'], found['max_positive_delta_hz']), (2, 1000.0))
         self.assertEqual((found['max_negative_delta_db'], found['max_negative_delta_hz']), (-3, 20.0))
         self.assertAlmostEqual(found['rms_delta_db'], math.sqrt(13 / 4))
+
+    def test_a_difference_that_is_rounded_to_0_has_no_place(self):
+        grid = (20.0, 100.0, 1000.0, 20000.0)
+        found = engine.compare_curves(grid, [0] * 4, [4e-5, 0, 0, -4e-5])
+        self.assertEqual((found['max_positive_delta_hz'], found['max_negative_delta_hz']), (None, None))
+        found = engine.compare_curves(grid, [0] * 4, [6e-5, 0, 0, -6e-5])
+        self.assertEqual((found['max_positive_delta_hz'], found['max_negative_delta_hz']), (20.0, 20000.0))
+
+    def test_reports_never_give_a_place_to_0_db(self):
+        for name in SAFE:
+            report = report_of(name)
+            for item in (report['manifest']['diff_summary'], *report['outputs']):
+                for key in ('max_positive_delta', 'max_negative_delta'):
+                    self.assertEqual(item[f'{key}_db'] == 0, item[f'{key}_hz'] is None, (name, key))
 
     def test_unusable_curves(self):
         grid = (20.0, 100.0, 1000.0, 20000.0)
@@ -590,7 +605,41 @@ class HighpassTests(Case):
     def test_lower_highpass_of_an_undeclared_speaker(self):
         baseline = config([biquad('Highpass', 2000)], [])
         for chain in ([], [biquad('Highpass', 1000)]):
-            self.refused(config(chain, []), 'no floor can be verified', baseline=baseline)
+            self.refused(config(chain, []), 'its floor is not known', baseline=baseline)
+
+    def test_an_assumed_ported_sub_does_not_allow_a_lower_highpass(self):
+        baseline = config([biquad('Highpass', 3000)], [biquad('Highpass', 25)])
+        candidate = config([biquad('Highpass', 25)], [biquad('Highpass', 25)])
+        for more in ({}, {'ported_fb_hz': 28}, {'ported_fb_hz': 28, 'ported_sub_channels': [1]}):
+            with self.subTest(more):
+                error = self.refused(candidate, 'its floor is not known', baseline=baseline, **more)
+                self.assertEqual(len(error.violations), 1)
+                self.assertTrue(error.violations[0].startswith('output 0: '))
+
+    def test_more_facts_about_other_outputs_never_allow_a_lower_highpass(self):
+        baseline = config([biquad('Highpass', 3000)], [biquad('Highpass', 3000)], [biquad('Highpass', 40)])
+        candidate = config([biquad('Highpass', 1000)], [biquad('Highpass', 3000)], [biquad('Highpass', 40)])
+        tweeter = {'biamp_tweeter': True, 'tweeter_channels': [1]}
+        for more in ({}, tweeter, {'ported_fb_hz': 28}, {'ported_fb_hz': 28, **tweeter},
+                     {'ported_fb_hz': 28, 'ported_sub_channels': [2]}, {'ported_fb_hz': 28, 'ported_sub_channels': [2], **tweeter}):
+            with self.subTest(more):
+                self.refused(candidate, 'output 0: the high-pass holds back', baseline=baseline, **more)
+
+    def test_a_listed_output_gets_a_notice_and_keeps_its_own_floor(self):
+        baseline = config([biquad('Highpass', 3000)], [biquad('Highpass', 40)])
+        lower = config([biquad('Highpass', 1000)], [biquad('Highpass', 25)])
+        more = {'biamp_tweeter': True, 'tweeter_channels': [0], 'ported_fb_hz': 28}
+        report = compare(baseline, lower, **more, ported_sub_channels=[1])
+        self.assertEqual((report['verdict'], len([text for text in report['manifest']['diff_summary']['notices']
+                                                  if 'above its floor' in text])), ('warn', 2))
+        self.refused(lower, 'output 1: the high-pass holds back', baseline=baseline, **more)     # output 1 is only assumed
+        self.refused(config([biquad('Highpass', 700)], [biquad('Highpass', 40)]), 'output 0 feeds a tweeter',
+                     baseline=baseline, **more)
+
+    def test_every_output_a_tweeter_leaves_none_for_the_ported_sub(self):
+        both = config([biquad('Highpass', 2000)], [biquad('Highpass', 2000)])
+        self.refused(both, 'none is left for the ported sub', baseline=both, code='invalid_input', ported_fb_hz=28,
+                     biamp_tweeter=True, tweeter_channels=[0, 1])
 
     def test_highpass_only_on_one_way_of_a_mixer(self):
         def mixed(names):
@@ -687,6 +736,22 @@ class FailClosedTests(Case):
         value = config([], [])
         value['pipeline'].insert(0, {'type': 'Mixer', 'name': 'ghost'})
         self.refused(value, 'mixer ghost does not exist')
+
+    def test_unused_filter_or_mixer_with_the_name_of_a_used_one(self):
+        value = config([], [], mixers=one_way())
+        value['filters']['route'] = gain(-1)
+        self.refused(value, 'filter route: defined but not used')
+        value = config([gain(-1)], [])
+        value['mixers'] = {'out0_0': one_way()['route']}
+        self.refused(value, 'mixer out0_0: defined but not used')
+
+    def test_filter_and_mixer_can_share_a_name_if_both_are_used(self):
+        value = config([], [], mixers=one_way())
+        value['filters']['route'] = gain(-1)
+        value['pipeline'][1]['names'].insert(0, 'route')
+        found = parse_emitted_yaml(compare(config([], []), value)['candidate_yaml'])
+        self.assertIn('route', found['filters'])
+        self.assertIn('route', found['mixers'])
 
     def test_channels_that_do_not_exist(self):
         for channels in ([2], [-1], [True], [0, 0], [], '0', [0.0]):
@@ -833,6 +898,33 @@ class CommandLineTests(unittest.TestCase):
         finally:
             engine.PRESETS[UNSAFE[0]] = old
         self.assertEqual((code, 'FAIL ' + UNSAFE[0] in out), (1, True))
+
+    def test_a_reader_that_has_left_does_not_change_the_exit_status(self):
+        for args, wanted in ((('--preset', UNSAFE[0], '--json'), 2), (('--preset', SAFE[0], '--json', FLAGS[0]), 2),
+                             (('--preset', SAFE[0], '--json'), 0), (('--preset', SAFE[0], '--emit-candidate-yaml'), 0),
+                             (('--all-presets',), 0)):
+            with self.subTest(args):
+                read, write = os.pipe()
+                os.close(read)              # before the start, so that every write fails
+                try:
+                    done = subprocess.run([sys.executable, '-m', MODULE, *args], cwd=ROOT, stdout=write,
+                                          stderr=subprocess.PIPE, text=True, timeout=60)
+                finally:
+                    os.close(write)
+                self.assertEqual(done.returncode, wanted)
+                self.assertNotIn('Traceback', done.stderr)
+                self.assertNotIn('BrokenPipe', done.stderr)
+                self.assertEqual(done.stderr.startswith('error: '), wanted == 2)
+
+    def test_a_closed_stderr_pipe_does_not_change_the_exit_status(self):
+        read, write = os.pipe()
+        os.close(read)
+        try:
+            done = subprocess.run([sys.executable, '-m', MODULE, '--preset', UNSAFE[0]], cwd=ROOT, stdout=subprocess.PIPE,
+                                  stderr=write, timeout=60)
+        finally:
+            os.close(write)
+        self.assertEqual((done.returncode, done.stdout), (2, b''))
 
     def test_usage_errors(self):
         for args in ((), ('--json',), ('--preset', 'nope'), ('--preset',), ('--boost',), ('--all-presets', '--emit-candidate-yaml'),
