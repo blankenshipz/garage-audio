@@ -1,0 +1,140 @@
+{
+  "description": "Four safe and three deliberately unsafe bundles for audit_config.py. Synthetic values for learning: not tuned for any real speaker.",
+  "configs": [
+    {
+      "name": "starter_2_0_stereo_safe",
+      "title": "Starter 2.0 stereo, cut-only EQ",
+      "description": "Two passive full-range speakers with gentle peaking cuts and a -1 dBFS limiter on both outputs.",
+      "layout": "stereo",
+      "state": {
+        "eq_bands": {
+          "mains_l": [{"freq_hz": 63, "gain_db": -4.5, "q": 3.0, "kind": "peaking"}],
+          "mains_r": [
+            {"freq_hz": 63, "gain_db": -3.5, "q": 3.0, "kind": "peaking"},
+            {"freq_hz": 2500, "gain_db": -1.5, "q": 1.4, "kind": "peaking"}
+          ]
+        },
+        "limiters": {
+          "mains_l": {"enabled": true, "ceiling_dbfs": -1.0},
+          "mains_r": {"enabled": true, "ceiling_dbfs": -1.0}
+        },
+        "systemd": {"restart": "no", "play_cap_min": 240}
+      },
+      "expected_status": "AUDIT_PASSED_ALL_INVARIANTS",
+      "expected_codes": []
+    },
+    {
+      "name": "workshop_2_1_ported_30hz_safe",
+      "title": "Workshop 2.1, ported sub tuned to 30 Hz",
+      "description": "Mains and a mono ported sub crossed at 80 Hz, a 24 Hz subsonic high-pass and a 4.5 ms sub delay.",
+      "layout": "2.1",
+      "state": {
+        "eq_bands": {"sub": [{"freq_hz": 45, "gain_db": -5.0, "q": 3.0, "kind": "peaking"}]},
+        "crossover": {
+          "mains_highpass_hz": 80, "sub_lowpass_hz": 80, "sub_enclosure": "ported", "port_tune_hz": 30,
+          "subsonic_highpass_hz": 24, "subsonic_highpass_enabled": true
+        },
+        "limiters": {
+          "mains_l": {"enabled": true, "ceiling_dbfs": -1.0},
+          "mains_r": {"enabled": true, "ceiling_dbfs": -1.0},
+          "sub": {"enabled": true, "ceiling_dbfs": -3.0}
+        },
+        "sub_delay_ms": 4.5,
+        "systemd": {"restart": "no", "play_cap_min": 240}
+      },
+      "tones": [{"type": "run_sweep", "channel": "sub", "level_dbfs": -18.0}],
+      "expected_status": "AUDIT_PASSED_ALL_INVARIANTS",
+      "expected_codes": []
+    },
+    {
+      "name": "active_biamp_2way_tweeter_guarded_safe",
+      "title": "Active bi-amp 2-way, tweeters guarded at 2200 Hz",
+      "description": "Every driver has its own amplifier channel. The tweeters start at 2200 Hz and have a -6 dBFS limiter.",
+      "layout": "biamp",
+      "state": {
+        "eq_bands": {
+          "woofer_l": [{"freq_hz": 120, "gain_db": -3.0, "q": 2.0, "kind": "peaking"}],
+          "woofer_r": [{"freq_hz": 120, "gain_db": -2.5, "q": 2.0, "kind": "peaking"}]
+        },
+        "crossover": {"biamp_enabled": true, "tweeter_highpass_hz": 2200, "tweeter_highpass_enabled": true},
+        "limiters": {
+          "tweeter_l": {"enabled": true, "ceiling_dbfs": -6.0},
+          "tweeter_r": {"enabled": true, "ceiling_dbfs": -6.0},
+          "woofer_l": {"enabled": true, "ceiling_dbfs": -1.0},
+          "woofer_r": {"enabled": true, "ceiling_dbfs": -1.0}
+        },
+        "systemd": {"restart": "no", "play_cap_min": 240}
+      },
+      "tones": [{"type": "run_identify", "channel": "tweeter_l", "level_dbfs": -30.0}],
+      "expected_status": "AUDIT_PASSED_ALL_INVARIANTS",
+      "expected_codes": []
+    },
+    {
+      "name": "night_mode_cut_only_shelf_safe",
+      "title": "Night mode with cut-only shelves",
+      "description": "Less bass and a little less treble for late hours, with shelf Q at 0.7 so that nothing overshoots.",
+      "layout": "stereo",
+      "state": {
+        "scene_name": "night",
+        "eq_bands": {
+          "mains": [
+            {"freq_hz": 100, "gain_db": -8.0, "q": 0.7, "kind": "lowshelf"},
+            {"freq_hz": 8000, "gain_db": -2.0, "q": 0.7, "kind": "highshelf"}
+          ]
+        },
+        "limiters": {
+          "mains_l": {"enabled": true, "ceiling_dbfs": -12.0},
+          "mains_r": {"enabled": true, "ceiling_dbfs": -12.0}
+        },
+        "playback_active": true,
+        "playback": {"duration_min": 60, "volume_dbfs": -30},
+        "systemd": {"restart": "no", "play_cap_min": 120}
+      },
+      "expected_status": "AUDIT_PASSED_ALL_INVARIANTS",
+      "expected_codes": []
+    },
+    {
+      "name": "unsafe_positive_eq_and_shelf_overshoot",
+      "title": "UNSAFE: +3 dB of EQ and a shelf that overshoots",
+      "description": "One band boosts by 3 dB, and a cutting shelf with Q 1.2 still rises above 0 dB next to its corner.",
+      "layout": "stereo",
+      "state": {
+        "eq_bands": {
+          "mains_l": [{"freq_hz": 50, "gain_db": 3.0, "q": 1.4, "kind": "peaking"}],
+          "mains_r": [{"freq_hz": 120, "gain_db": -6.0, "q": 1.2, "kind": "lowshelf"}]
+        }
+      },
+      "expected_status": "AUDIT_FAILED_SAFETY_VIOLATIONS",
+      "expected_codes": ["POSITIVE_GAIN", "SHELF_Q_TOO_HIGH"]
+    },
+    {
+      "name": "unsafe_biamp_400hz_tweeter_and_no_limiter",
+      "title": "UNSAFE: tweeters from 400 Hz, one without a limiter",
+      "description": "The tweeter high-pass is an octave below the 800 Hz floor, and the limiter of tweeter_l is off.",
+      "layout": "biamp",
+      "state": {
+        "crossover": {"biamp_enabled": true, "tweeter_highpass_hz": 400, "tweeter_highpass_enabled": true},
+        "limiters": {"tweeter_l": {"enabled": false, "ceiling_dbfs": -1.0}}
+      },
+      "expected_status": "AUDIT_FAILED_SAFETY_VIOLATIONS",
+      "expected_codes": ["LIMITER_DISABLED", "LIMITER_MISSING", "TWEETER_HIGHPASS_UNSAFE"]
+    },
+    {
+      "name": "unsafe_ported_10hz_subsonic_and_6hr_playcap",
+      "title": "UNSAFE: 10 Hz subsonic filter and 6 hours of playback",
+      "description": "The high-pass is far below a 30 Hz port tuning, and both the playback and the service cap are 360 min.",
+      "layout": "2.1",
+      "state": {
+        "crossover": {
+          "mains_highpass_hz": 80, "sub_lowpass_hz": 80, "sub_enclosure": "ported", "port_tune_hz": 30,
+          "subsonic_highpass_hz": 10, "subsonic_highpass_enabled": true
+        },
+        "playback_active": true,
+        "playback": {"duration_min": 360},
+        "systemd": {"restart": "no", "play_cap_min": 360}
+      },
+      "expected_status": "AUDIT_FAILED_SAFETY_VIOLATIONS",
+      "expected_codes": ["PLAY_CAP", "SUBSONIC_HIGHPASS_UNSAFE"]
+    }
+  ]
+}
