@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.dont_write_bytecode = True
-from garage_audio import enclosure_advisor, limiter_advisor  # noqa: E402
+from garage_audio import enclosure_advisor, limiter_advisor, phase_advisor  # noqa: E402
 from garage_audio.capability_registry import REGISTRY  # noqa: E402
 from garage_audio.mcp_server import LEGACY_TOOLS  # noqa: E402
 from garage_audio.ops_mcp.errors import OpsError  # noqa: E402
@@ -262,11 +262,14 @@ def enclosure_problems(arguments):
 
 
 def phase_problems(arguments):
-    """phase_crossover_align: crossover_hz is the tweeter high-pass when tweeter_hpf_hz is left out."""
+    """phase_crossover_align: crossover_hz stands in for tweeter_hpf_hz only with a stated crossover filter.
+
+    With crossover_topology "none" the tool applies no filter, and for a bi-amp pair the topology has no default."""
     problems = [f'arguments.{key}: a trim must be a number <= 0 dB; cut only' for key in ('level_a_db', 'level_b_db')
                 if key in arguments and (not is_number(arguments[key]) or arguments[key] > 0)]
     if arguments.get('pair') == 'biamp':
-        key = 'tweeter_hpf_hz' if 'tweeter_hpf_hz' in arguments else 'crossover_hz'
+        filtered = arguments.get('crossover_topology') in [t for t in phase_advisor.TOPOLOGIES if t != 'none']
+        key = 'crossover_hz' if filtered and 'tweeter_hpf_hz' not in arguments else 'tweeter_hpf_hz'
         problems += tweeter_problems(arguments, key, 'arguments')
     return problems
 
@@ -367,7 +370,8 @@ def step_problems(step, servers, speaker):
     if tool == 'phase_crossover_align':
         problems += phase_problems(arguments)
     if tool == 'room_propose_peq' and 'max_boost_db' not in arguments:
-        problems.append('room_propose_peq: needs max_boost_db 0; left out, the server uses its configured boost limit')
+        problems.append('room_propose_peq: needs max_boost_db 0; left out, a server outside worker mode uses its '
+                        'configured boost limit')
     return problems
 
 

@@ -59,7 +59,8 @@ expecting a pass.
 
 * A server or tool that does not exist, and arguments that do not match the tool's schema.
 * Positive EQ, trim, channel gain, boost or target bass shelf; signal peaks above -12 dBFS.
-* `room_propose_peq` without `max_boost_db`: the server would use its configured limit.
+* `room_propose_peq` without `max_boost_db`: worker mode then uses 0, but legacy mode uses its
+  configured limit, which can allow a boost.
 * Ops main volume above -10 dB.
 * A limiter outside -12.0 to -0.1 dBFS; play time over 240 minutes; delay below 0 or above 20 ms.
 * A tweeter without a high-pass of at least 800 Hz, including planner requests for a lower

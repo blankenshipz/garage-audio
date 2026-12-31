@@ -254,7 +254,8 @@ mode and works once after an apply.
 The `subsonic_hpf_hz` of 24 below is a declaration. Before the sweep, check in
 `tuning_status` that the owner's `sub_highpass_hz` is at least 24. If it is lower (the
 default is 20), `null` or not reported (Ops legacy mode), stop and ask the owner.
-`max_boost_db` is given as 0 because the server otherwise uses its configured limit.
+`max_boost_db` is given as 0 so that the proposal only cuts in either mode. Left out, worker
+mode uses 0, but legacy mode uses its configured limit, which can allow a boost.
 
 ```json
 {

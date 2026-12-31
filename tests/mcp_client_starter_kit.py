@@ -923,6 +923,25 @@ class AlternativeInputs(Base):
         self.accepted(align(crossover_hz=700, tweeter_hpf_hz=800))
         self.accepted(self.ops('phase_crossover_align', pair='sub_main', crossover_topology='LR4', crossover_hz=80))
 
+    def test_biamp_phase_plan_without_a_filter_needs_the_tweeter_high_pass(self):
+        # "none" filters nothing, and the tool refuses a bi-amp pair without a topology.
+        for topology in ({'crossover_topology': 'none'}, {}):
+            given = {'pair': 'biamp', 'crossover_hz': 2000, **topology}
+            with self.subTest(topology=topology):
+                self.rejected(self.ops('phase_crossover_align', **given), 'tweeter_hpf_hz >= 800')
+                self.rejected(self.ops('phase_crossover_align', **given, tweeter_hpf_hz=500), '800')
+                self.accepted(self.ops('phase_crossover_align', **given, tweeter_hpf_hz=800))
+        for value in (None, [], 'nope'):
+            with self.subTest(topology=value):
+                self.rejected(self.ops('phase_crossover_align', pair='biamp', crossover_hz=2000,
+                                       crossover_topology=value), 'tweeter_hpf_hz >= 800')
+
+    def test_biamp_phase_plan_accepts_every_real_filter(self):
+        for topology in ('LR2', 'LR4', 'BW2', 'BW4'):
+            with self.subTest(topology=topology):
+                self.accepted(self.ops('phase_crossover_align', pair='biamp', crossover_hz=2000,
+                                       crossover_topology=topology))
+
     def test_phase_plan_trims_only_cut(self):
         for key in ('level_a_db', 'level_b_db'):
             with self.subTest(key=key):
@@ -1007,7 +1026,7 @@ class AlternativeInputs(Base):
 
 class CommandLine(Base):
     def write(self, text):
-        folder = tempfile.TemporaryDirectory(dir=ROOT / 'examples/mcp-client-starter-kit')
+        folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         path = Path(folder.name) / 'w.json'
         path.write_text(text, encoding='utf-8')
