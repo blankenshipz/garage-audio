@@ -93,6 +93,7 @@ TESTS = (
     'baffle_step_boundary_engine.py',
     'feedback_margin_advisor.py',
     'loudness_contour_advisor.py',
+    'equal_loudness_contour_engine.py',
     'group_delay_advisor.py',
     'thermal_compression_advisor.py',
     'port_velocity_advisor.py',
