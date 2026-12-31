@@ -1,0 +1,124 @@
+# 02-woodshop-nearfield-sub: nearfield monitors and one PORTED sub in a woodshop (2.1)
+#
+#   Output 0  monitor_left   Left monitor, from 80 Hz
+#   Output 1  monitor_right  Right monitor, from 80 Hz
+#   Output 2  sub            Ported sub, L+R mono, 22 to 80 Hz
+#
+# PLACEHOLDERS, to replace in a copy outside the repository:
+#   - both device names, the sample format and the channel counts
+#   - the port tuning Fb = 30 Hz, and the 22 Hz subsonic high-pass that follows from it
+#   - every PEQ value and the sub delay
+# NEVER BOOST: every gain stays at 0 dB or below. Cut peaks, never fill dips.
+# Lint it again after every edit, and start with the amplifiers turned down. See README.md.
+---
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:CAPTURE_PLACEHOLDER"    # replace
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 3                         # keep equal to "out" of the mixer
+    device: "hw:PLAYBACK_PLACEHOLDER"   # replace
+    format: S32_LE
+
+filters:
+  # Crossover: Linkwitz-Riley, 24 dB/octave, 80 Hz
+  monitor_highpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyHighpass
+      freq: 80
+      order: 4
+  sub_lowpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyLowpass
+      freq: 80
+      order: 4
+
+  # MANDATORY for a ported sub: below its tuning the port no longer holds the cone back.
+  # Placeholder port tuning Fb = 30 Hz. The high-pass must be at least 18 Hz AND at least
+  # 0.7 * Fb = 21 Hz; 22 Hz meets both. Butterworth, 24 dB/octave.
+  sub_subsonic:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 22
+      order: 4
+
+  # PLACEHOLDER: 0 to 20 ms, never negative. If the sub arrives late, delay the monitors instead.
+  sub_delay:
+    type: Delay
+    parameters:
+      delay: 1.0
+      unit: ms
+
+  # PLACEHOLDERS: take frequency, Q and gain of every cut from your own measurement.
+  # Keep every gain at 0 dB or below. Do not fill dips; move the speaker or sub instead.
+  clarity_peq_1:    # vocal clarity: mud from a bench or wall close by
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 250
+      q: 1.2
+      gain: -2.5
+  clarity_peq_2:    # vocal clarity: boxiness
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 380
+      q: 1.5
+      gain: -2.0
+  sub_peq_1:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 45
+      q: 5.0
+      gain: -3.0
+
+  # MANDATORY: -1.0 dBFS, on every output, always the last filter.
+  output_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -1.0
+      soft_clip: true
+
+mixers:
+  stereo_to_nearfield_sub:
+    channels:
+      in: 2
+      out: 3
+    labels: [monitor_left, monitor_right, sub]
+    mapping:
+      - dest: 0
+        sources:
+          - {channel: 0, gain: 0}
+      - dest: 1
+        sources:
+          - {channel: 1, gain: 0}
+      # -6.02 dB each, so that equal bass in L and R adds up to 0 dB and not to +6 dB
+      - dest: 2
+        sources:
+          - {channel: 0, gain: -6.02}
+          - {channel: 1, gain: -6.02}
+
+pipeline:
+  - type: Mixer
+    name: stereo_to_nearfield_sub
+  - type: Filter
+    description: Left monitor
+    channels: [0]
+    names: [monitor_highpass, clarity_peq_1, clarity_peq_2, output_limiter]
+  - type: Filter
+    description: Right monitor
+    channels: [1]
+    names: [monitor_highpass, clarity_peq_1, clarity_peq_2, output_limiter]
+  - type: Filter
+    description: Ported sub
+    channels: [2]
+    names: [sub_subsonic, sub_lowpass, sub_peq_1, sub_delay, output_limiter]
