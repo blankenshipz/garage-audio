@@ -1,0 +1,62 @@
+# 01-workshop-nearfield-stereo.yml: two monitors on a workbench
+#
+# garage-preset: mode=stereo sub=none
+#   The line above tells validate_presets.py what is connected. Keep it true when you edit.
+#
+#   Output 0  left   Left monitor, full range
+#   Output 1  right  Right monitor, full range
+#
+# A high shelf takes the edge off bare concrete, and one cut tames the bench reflection.
+# There is no high-pass: small monitors depend on their own protection and a moderate level.
+#
+# PLACEHOLDERS, to replace in a copy outside the repository: the device names, the sample format,
+# the channel counts, and every EQ, trim and delay value. Nobody has measured them in your garage.
+# NEVER BOOST: every gain stays at 0 dB or below. Cut peaks, never fill dips.
+# Validate again after every edit, and start with the amplifiers turned down. See README.md.
+---
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:AudioInterface,0"       # replace
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 2                         # left and right
+    device: "hw:AudioInterface,0"       # replace
+    format: S32_LE
+
+filters:
+  concrete_brightness_shelf:    # shelf Q: at most 0.7071
+    type: Biquad
+    parameters:
+      type: Highshelf
+      freq: 6000
+      q: 0.7
+      gain: -3.0
+  bench_peq_1:    # bench and wall close to the monitors
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 180
+      q: 2.0
+      gain: -2.5
+
+  # MANDATORY: -1.0 dBFS, on every output, always the last filter. Allowed: -12.0 to -0.1.
+  output_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -1.0
+      soft_clip: true
+
+pipeline:
+  - type: Filter
+    description: Left monitor
+    channels: [0]
+    names: [concrete_brightness_shelf, bench_peq_1, output_limiter]
+  - type: Filter
+    description: Right monitor
+    channels: [1]
+    names: [concrete_brightness_shelf, bench_peq_1, output_limiter]
