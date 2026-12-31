@@ -1,0 +1,76 @@
+# 05-weekend-350-retrofit: stereo starter system around the speakers you already own
+#
+#   Output 0  left   Left bookshelf speaker, from 50 Hz
+#   Output 1  right  Right bookshelf speaker, from 50 Hz
+#
+# About $350 for a class-D amplifier, a mini-PC or single-board computer and a USB DAC. No sub and
+# no mixer: capture channel 0 goes to output 0, and 1 to output 1.
+#
+# PLACEHOLDERS, to replace in a copy outside the repository:
+#   - both device names, the sample format and the channel counts
+#   - every EQ value, trim and delay: take them from your own measurement
+# NEVER BOOST: every gain stays at 0 dB or below. Cut peaks, never fill dips.
+# Run validate_blueprints.py after every edit, and start with the amplifiers turned down.
+---
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:CAPTURE_PLACEHOLDER"    # replace
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 2                         # keep equal to the number of outputs below
+    device: "hw:PLAYBACK_PLACEHOLDER"   # replace
+    format: S32_LE
+
+filters:
+  # Small woofers cannot play the lowest octave. This saves cone travel and amplifier power.
+  bookshelf_highpass:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 50
+      order: 4
+
+  # PLACEHOLDERS: narrow cuts on measured peaks. Do not fill dips; move the speaker or sub instead.
+  peq_1:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 63
+      q: 4.0
+      gain: -4.0
+  peq_2:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 180
+      q: 2.0
+      gain: -3.0
+  peq_3:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 3000
+      q: 1.5
+      gain: -2.0
+
+  # MANDATORY: -1.0 dBFS, on every output, always the last filter.
+  output_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -1.0
+      soft_clip: true
+
+pipeline:
+  - type: Filter
+    description: Left bookshelf
+    channels: [0]
+    names: [bookshelf_highpass, peq_1, peq_2, peq_3, output_limiter]
+  - type: Filter
+    description: Right bookshelf
+    channels: [1]
+    names: [bookshelf_highpass, peq_1, peq_2, peq_3, output_limiter]
