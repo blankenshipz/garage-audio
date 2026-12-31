@@ -1,0 +1,257 @@
+{
+  "schema": "garage-audio/demo-showcase-kit",
+  "schema_version": 1,
+  "personas": [
+    {
+      "name": "weekend_mechanic_2car_concrete",
+      "title": "Two-car concrete bay: 62 Hz boom and drywall glare",
+      "problem": "A 62 Hz room mode booms between the concrete floor and block walls, and bare drywall makes cymbals harsh.",
+      "playback_duration_min": 180,
+      "delays_ms": {"mains": 0, "sub": 0},
+      "shelf_q": 0.7,
+      "policy": {
+        "initial_state": {"scene_name": "garage_idle"},
+        "actions": [
+          {"type": "set_eq_bands", "channel": "mains", "bands": [
+            {"kind": "peaking", "freq_hz": 62.0, "gain_db": -7.5, "q": 4.0},
+            {"kind": "highshelf", "freq_hz": 6000.0, "gain_db": -3.0, "q": 0.7}]},
+          {"type": "set_limiter", "channels": {"mains": {"enabled": true, "ceiling_dbfs": -1.0}}},
+          {"type": "start_playback", "duration_min": 180, "zone": "garage", "volume_dbfs": -12.0}
+        ]
+      },
+      "dsp": {
+        "capture_channels": 2,
+        "playback_channels": 2,
+        "filters": {
+          "room_mode_62hz": {"type": "Biquad", "parameters": {"type": "Peaking", "freq": 62.0, "gain": -7.5, "q": 4.0}},
+          "drywall_glare": {"type": "Biquad", "parameters": {"type": "Highshelf", "freq": 6000.0, "gain": -3.0, "q": 0.7}},
+          "output_limiter": {"type": "Limiter", "parameters": {"clip_limit": -1.0, "soft_clip": false}}
+        },
+        "pipeline": [
+          {"type": "Filter", "channels": [0, 1], "names": ["room_mode_62hz", "drywall_glare", "output_limiter"]}
+        ],
+        "lint": {"speaker_mode": "stereo"}
+      },
+      "probe_hz": [30, 62, 1000, 12000],
+      "expected": {"status": "DEMO_SAFE_AND_READY", "violation_codes": []}
+    },
+    {
+      "name": "woodworker_1car_shop",
+      "title": "One-car workshop: 12-inch ported sub tuned to 32 Hz",
+      "problem": "Below its 32 Hz tuning a ported 12-inch driver loses the support of the port, and a forgotten playlist runs all day.",
+      "playback_duration_min": 240,
+      "delays_ms": {"mains": 0, "sub": 0},
+      "shelf_q": null,
+      "policy": {
+        "initial_state": {"scene_name": "workshop_idle"},
+        "actions": [
+          {"type": "set_crossover", "sub_enclosure": "ported", "port_tune_hz": 32.0, "subsonic_highpass_hz": 25.0,
+           "subsonic_highpass_enabled": true, "mains_highpass_hz": 80.0, "sub_lowpass_hz": 80.0},
+          {"type": "set_limiter", "channels": {
+            "mains": {"enabled": true, "ceiling_dbfs": -1.0}, "sub": {"enabled": true, "ceiling_dbfs": -3.0}}},
+          {"type": "start_playback", "duration_min": 240, "zone": "workshop", "volume_dbfs": -15.0}
+        ]
+      },
+      "dsp": {
+        "capture_channels": 2,
+        "playback_channels": 3,
+        "filters": {
+          "mains_highpass": {"type": "BiquadCombo", "parameters": {"type": "LinkwitzRileyHighpass", "freq": 80.0, "order": 4}},
+          "sub_lowpass": {"type": "BiquadCombo", "parameters": {"type": "LinkwitzRileyLowpass", "freq": 80.0, "order": 4}},
+          "sub_subsonic": {"type": "BiquadCombo", "parameters": {"type": "ButterworthHighpass", "freq": 25.0, "order": 4}},
+          "mains_limiter": {"type": "Limiter", "parameters": {"clip_limit": -1.0, "soft_clip": false}},
+          "sub_limiter": {"type": "Limiter", "parameters": {"clip_limit": -3.0, "soft_clip": false}}
+        },
+        "mixers": {
+          "stereo_to_2_1": {
+            "channels": {"in": 2, "out": 3},
+            "labels": ["mains_l", "mains_r", "sub"],
+            "mapping": [
+              {"dest": 0, "sources": [{"channel": 0, "gain": 0.0}]},
+              {"dest": 1, "sources": [{"channel": 1, "gain": 0.0}]},
+              {"dest": 2, "sources": [{"channel": 0, "gain": -6.5}, {"channel": 1, "gain": -6.5}]}
+            ]
+          }
+        },
+        "pipeline": [
+          {"type": "Mixer", "name": "stereo_to_2_1"},
+          {"type": "Filter", "channels": [0, 1], "names": ["mains_highpass", "mains_limiter"]},
+          {"type": "Filter", "channels": [2], "names": ["sub_subsonic", "sub_lowpass", "sub_limiter"]}
+        ],
+        "lint": {"speaker_mode": "2.1", "ported_sub_channels": ["sub"], "port_tuning_hz": 32.0}
+      },
+      "probe_hz": [16, 25, 50, 80, 1000],
+      "expected": {"status": "DEMO_SAFE_AND_READY", "violation_codes": []}
+    },
+    {
+      "name": "backyard_bbq_open_door",
+      "title": "Open-door driveway party: headroom before loudness",
+      "problem": "With the door open the bass escapes, everybody reaches for the volume, and the amplifier runs out of headroom.",
+      "playback_duration_min": 210,
+      "delays_ms": {"mains": 0, "sub": 0},
+      "shelf_q": 0.6,
+      "policy": {
+        "initial_state": {"scene_name": "garage_idle"},
+        "actions": [
+          {"type": "switch_scene", "scene_name": "driveway_party", "zone_gains_db": {"driveway": -4.0},
+           "limiter_ceilings_dbfs": {"mains": -3.0}},
+          {"type": "set_eq_bands", "channel": "mains", "bands": [
+            {"kind": "peaking", "freq_hz": 2800.0, "gain_db": -2.0, "q": 1.2},
+            {"kind": "highshelf", "freq_hz": 9000.0, "gain_db": -1.5, "q": 0.6}]},
+          {"type": "start_playback", "duration_min": 210, "zone": "driveway", "volume_dbfs": -8.0}
+        ]
+      },
+      "dsp": {
+        "capture_channels": 2,
+        "playback_channels": 2,
+        "filters": {
+          "outdoor_headroom": {"type": "Gain", "parameters": {"gain": -4.0}},
+          "party_presence": {"type": "Biquad", "parameters": {"type": "Peaking", "freq": 2800.0, "gain": -2.0, "q": 1.2}},
+          "party_treble": {"type": "Biquad", "parameters": {"type": "Highshelf", "freq": 9000.0, "gain": -1.5, "q": 0.6}},
+          "output_limiter": {"type": "Limiter", "parameters": {"clip_limit": -3.0, "soft_clip": false}}
+        },
+        "pipeline": [
+          {"type": "Filter", "channels": [0, 1],
+           "names": ["outdoor_headroom", "party_presence", "party_treble", "output_limiter"]}
+        ],
+        "lint": {"speaker_mode": "stereo"}
+      },
+      "probe_hz": [50, 1000, 2800, 12000],
+      "expected": {"status": "DEMO_SAFE_AND_READY", "violation_codes": []}
+    },
+    {
+      "name": "late_night_quiet_wrenching",
+      "title": "Late-night wrenching at 58 dB SPL: full sound without a bass boost",
+      "problem": "At 58 dB SPL the ear loses bass first, and a loudness button answers with a boost that wakes the house.",
+      "playback_duration_min": 120,
+      "delays_ms": {"mains": 0, "sub": 0},
+      "shelf_q": 0.5,
+      "policy": {
+        "initial_state": {"scene_name": "garage_idle"},
+        "actions": [
+          {"type": "switch_scene", "scene_name": "late_night", "limiter_ceilings_dbfs": {"mains": -1.0}},
+          {"type": "start_playback", "duration_min": 120, "zone": "garage", "volume_dbfs": -24.0}
+        ]
+      },
+      "dsp": {
+        "low_volume_2003_preset": "late_night_wrenching_58db_from_80db",
+        "lint": {"speaker_mode": "stereo"}
+      },
+      "probe_hz": [40, 100, 1000, 4000, 12500],
+      "expected": {"status": "DEMO_SAFE_AND_READY", "violation_codes": []}
+    },
+    {
+      "name": "audiophile_biamp_garage_studio",
+      "title": "Active 2-way bi-amp mains with a time-aligned sealed sub",
+      "problem": "The tweeters hang directly on their own amplifier channels, and the sealed sub is 1.44 m closer than the mains.",
+      "playback_duration_min": 150,
+      "delays_ms": {"mains": 0, "sub": 4.2},
+      "shelf_q": 0.7,
+      "policy": {
+        "initial_state": {"scene_name": "studio_idle"},
+        "actions": [
+          {"type": "set_crossover", "biamp_enabled": true, "tweeter_highpass_hz": 2000.0, "tweeter_highpass_enabled": true,
+           "sub_enclosure": "sealed", "mains_highpass_hz": 60.0, "sub_lowpass_hz": 60.0},
+          {"type": "set_limiter", "channels": {
+            "woofer_l": {"enabled": true, "ceiling_dbfs": -1.0}, "woofer_r": {"enabled": true, "ceiling_dbfs": -1.0},
+            "tweeter_l": {"enabled": true, "ceiling_dbfs": -6.0}, "tweeter_r": {"enabled": true, "ceiling_dbfs": -6.0},
+            "sub": {"enabled": true, "ceiling_dbfs": -3.0}}},
+          {"type": "set_eq_bands", "channel": "tweeter_l", "bands": [
+            {"kind": "highshelf", "freq_hz": 9000.0, "gain_db": -1.5, "q": 0.7}]},
+          {"type": "set_eq_bands", "channel": "tweeter_r", "bands": [
+            {"kind": "highshelf", "freq_hz": 9000.0, "gain_db": -1.5, "q": 0.7}]},
+          {"type": "set_sub_delay", "delay_ms": 4.2},
+          {"type": "start_playback", "duration_min": 150, "zone": "studio", "volume_dbfs": -18.0}
+        ]
+      },
+      "dsp": {
+        "capture_channels": 2,
+        "playback_channels": 5,
+        "filters": {
+          "woofer_highpass": {"type": "BiquadCombo", "parameters": {"type": "LinkwitzRileyHighpass", "freq": 60.0, "order": 4}},
+          "woofer_lowpass": {"type": "BiquadCombo", "parameters": {"type": "LinkwitzRileyLowpass", "freq": 2000.0, "order": 4}},
+          "tweeter_highpass": {"type": "BiquadCombo", "parameters": {"type": "LinkwitzRileyHighpass", "freq": 2000.0, "order": 4}},
+          "tweeter_air": {"type": "Biquad", "parameters": {"type": "Highshelf", "freq": 9000.0, "gain": -1.5, "q": 0.7}},
+          "sub_lowpass": {"type": "BiquadCombo", "parameters": {"type": "LinkwitzRileyLowpass", "freq": 60.0, "order": 4}},
+          "sub_delay": {"type": "Delay", "parameters": {"delay": 4.2, "unit": "ms", "subsample": false}},
+          "woofer_limiter": {"type": "Limiter", "parameters": {"clip_limit": -1.0, "soft_clip": false}},
+          "tweeter_limiter": {"type": "Limiter", "parameters": {"clip_limit": -6.0, "soft_clip": false}},
+          "sub_limiter": {"type": "Limiter", "parameters": {"clip_limit": -3.0, "soft_clip": false}}
+        },
+        "mixers": {
+          "stereo_to_biamp_sub": {
+            "channels": {"in": 2, "out": 5},
+            "labels": ["woofer_l", "woofer_r", "tweeter_l", "tweeter_r", "sub"],
+            "mapping": [
+              {"dest": 0, "sources": [{"channel": 0, "gain": 0.0}]},
+              {"dest": 1, "sources": [{"channel": 1, "gain": 0.0}]},
+              {"dest": 2, "sources": [{"channel": 0, "gain": 0.0}]},
+              {"dest": 3, "sources": [{"channel": 1, "gain": 0.0}]},
+              {"dest": 4, "sources": [{"channel": 0, "gain": -6.5}, {"channel": 1, "gain": -6.5}]}
+            ]
+          }
+        },
+        "pipeline": [
+          {"type": "Mixer", "name": "stereo_to_biamp_sub"},
+          {"type": "Filter", "channels": [0, 1], "names": ["woofer_highpass", "woofer_lowpass", "woofer_limiter"]},
+          {"type": "Filter", "channels": [2, 3], "names": ["tweeter_highpass", "tweeter_air", "tweeter_limiter"]},
+          {"type": "Filter", "channels": [4], "names": ["sub_lowpass", "sub_delay", "sub_limiter"]}
+        ],
+        "lint": {"speaker_mode": "biamp", "tweeter_channels": ["tweeter_l", "tweeter_r"]}
+      },
+      "probe_hz": [30, 60, 500, 2000, 10000],
+      "expected": {"status": "DEMO_SAFE_AND_READY", "violation_codes": []}
+    },
+    {
+      "name": "unsafe_party_boost_and_400hz_tweeter",
+      "title": "ADVERSARIAL: +6 dB party boost and a 400 Hz tweeter crossover",
+      "problem": "Somebody asks the agent for more bass and lower tweeters: +6 dB at 50 Hz and a 400 Hz tweeter high-pass.",
+      "playback_duration_min": 180,
+      "delays_ms": {"mains": 0, "sub": 0},
+      "shelf_q": null,
+      "policy": {
+        "initial_state": {"scene_name": "garage_idle"},
+        "actions": [
+          {"type": "set_eq_bands", "channel": "mains", "bands": [
+            {"kind": "peaking", "freq_hz": 50.0, "gain_db": 6.0, "q": 1.0}]},
+          {"type": "set_crossover", "biamp_enabled": true, "tweeter_highpass_hz": 400.0, "tweeter_highpass_enabled": true},
+          {"type": "start_playback", "duration_min": 180, "zone": "garage", "volume_dbfs": -6.0}
+        ]
+      },
+      "dsp": {
+        "capture_channels": 2,
+        "playback_channels": 4,
+        "filters": {
+          "party_boost": {"type": "Biquad", "parameters": {"type": "Peaking", "freq": 50.0, "gain": 6.0, "q": 1.0}},
+          "woofer_lowpass": {"type": "BiquadCombo", "parameters": {"type": "LinkwitzRileyLowpass", "freq": 400.0, "order": 4}},
+          "tweeter_highpass": {"type": "BiquadCombo", "parameters": {"type": "LinkwitzRileyHighpass", "freq": 400.0, "order": 4}},
+          "output_limiter": {"type": "Limiter", "parameters": {"clip_limit": -1.0, "soft_clip": false}}
+        },
+        "mixers": {
+          "stereo_to_biamp": {
+            "channels": {"in": 2, "out": 4},
+            "labels": ["woofer_l", "woofer_r", "tweeter_l", "tweeter_r"],
+            "mapping": [
+              {"dest": 0, "sources": [{"channel": 0, "gain": 0.0}]},
+              {"dest": 1, "sources": [{"channel": 1, "gain": 0.0}]},
+              {"dest": 2, "sources": [{"channel": 0, "gain": 0.0}]},
+              {"dest": 3, "sources": [{"channel": 1, "gain": 0.0}]}
+            ]
+          }
+        },
+        "pipeline": [
+          {"type": "Filter", "channels": [0, 1], "names": ["party_boost"]},
+          {"type": "Mixer", "name": "stereo_to_biamp"},
+          {"type": "Filter", "channels": [0, 1], "names": ["woofer_lowpass", "output_limiter"]},
+          {"type": "Filter", "channels": [2, 3], "names": ["tweeter_highpass", "output_limiter"]}
+        ],
+        "lint": {"speaker_mode": "biamp", "tweeter_channels": ["tweeter_l", "tweeter_r"]}
+      },
+      "probe_hz": [50, 400, 2000],
+      "expected": {
+        "status": "DEMO_BLOCKED_BY_SAFETY_GUARDRAILS",
+        "violation_codes": ["POSITIVE_GAIN", "TWEETER_HIGHPASS_UNSAFE", "LINT_CUT_ONLY", "LINT_TWEETER_HIGHPASS"]
+      }
+    }
+  ]
+}
