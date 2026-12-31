@@ -1,0 +1,114 @@
+# 03-garage-home-gym: energetic training music (stereo plus a ported sub, 2.1)
+#
+#   Output 0  left    left speaker, from 80 Hz
+#   Output 1  right   right speaker, from 80 Hz
+#   Output 2  sub     PORTED subwoofer tuned to 32 Hz, L+R mono, 25 to 80 Hz
+#
+# A starting point, not a measured result for your room. Before use, in a copy outside the repository:
+#   1. Replace both device names, and set the format and channel counts of your interface.
+#   2. Set the port tuning of YOUR sub in the JSON file, and keep the subsonic high-pass at
+#      0.7 times that tuning or higher, and never below 18 Hz.
+#   3. Verify the copy (see README.md) and start with the amplifiers turned down.
+---
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  volume_limit: 0.0                     # the volume fader can only attenuate
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:CAPTURE_PLACEHOLDER"    # replace
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 3                         # many interfaces need 4 or more: see README.md
+    device: "hw:PLAYBACK_PLACEHOLDER"   # replace
+    format: S32_LE
+
+filters:
+  # Headroom in front of everything
+  headroom:
+    type: Gain
+    parameters:
+      gain: -3.0
+  main_highpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyHighpass
+      freq: 80
+      order: 4
+  sub_lowpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyLowpass
+      freq: 80
+      order: 4
+  # MANDATORY for a ported sub: below its tuning the cone is not held back
+  sub_subsonic:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 25
+      order: 4
+  # Cut-only loudness contour: the mids come down, so bass and treble stand out
+  contour_mid:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 900
+      q: 0.5
+      gain: -4.0
+  harsh_trim:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 3200
+      q: 1.4
+      gain: -2.0
+  sub_delay:
+    type: Delay
+    parameters:
+      delay: 1.0
+      unit: ms
+  # MANDATORY: keep a limiter on every output, as the last filter.
+  main_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -3.0
+      soft_clip: true
+  sub_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -4.0
+      soft_clip: true
+
+mixers:
+  stereo_to_2_1:
+    channels:
+      in: 2
+      out: 3
+    labels: [left, right, sub]
+    mapping:
+      - dest: 0
+        sources:
+          - {channel: 0, gain: 0}
+      - dest: 1
+        sources:
+          - {channel: 1, gain: 0}
+      # -6.02 dB each, so that the same bass in L and R adds up to 0 dB and not to +6 dB
+      - dest: 2
+        sources:
+          - {channel: 0, gain: -6.02}
+          - {channel: 1, gain: -6.02}
+
+pipeline:
+  - type: Mixer
+    name: stereo_to_2_1
+  - type: Filter
+    description: Left and right
+    channels: [0, 1]
+    names: [headroom, main_highpass, contour_mid, harsh_trim, main_limiter]
+  - type: Filter
+    description: Ported sub
+    channels: [2]
+    names: [headroom, sub_subsonic, sub_lowpass, sub_delay, sub_limiter]
