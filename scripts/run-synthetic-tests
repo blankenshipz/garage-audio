@@ -206,6 +206,7 @@ TESTS = (
     'starter_presets_kit.py',
     'room_blueprints_kit.py',
     'speaker_directivity_toe_in_engine.py',
+    'contributor_kit.py',
     'diy_sub_cutlist_kit.py',
 )
 # Variables that switch the live checks on. Never pass them through.
