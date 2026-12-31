@@ -34,9 +34,29 @@ asymmetric-side-wall-slap       fail  left speaker 0.5 m from bare drywall, righ
 low-ceiling-garage-warn         warn  low drywall ceiling above an otherwise treated spot
 steel-door-rear-slap            fail  seat 0.6 m in front of a steel garage door
 unsafe-notch-boost-fail         fail  a request to boost a cancellation notch, which is refused
+two_car_concrete_bare           fail  bare two-car garage: concrete floor, block side walls, steel door
+asymmetric_workbench_bounce     fail  workbench on the left only, stud wall on the left, standing listener
+treated_first_reflection_points warn  4 in mineral wool on walls and ceiling, heavy fabric on the floor
+nearfield_shop_desk             fail  nearfield speakers on a shop desk, wool behind them, curtain at the door
+unsafe_speaker_outside_room     fail  a speaker behind the front wall, which is refused
+unsafe_boost_comb_notch         fail  a request for +9 dB on the floor-bounce notch, which is refused
 ```
 
-`--preset NAME` loads an example room; any other option replaces its value.
+`--preset NAME` loads an example room; any other option replaces its value. The names with underscores are whole
+garages with frequency-dependent materials. The two that start with `unsafe_` are refused with exit status 2. The
+treated garage is still a `WARN`: heavy fabric on the floor weakens the floor bounce but does not remove it.
+
+## A practical order of work
+
+1. Move the speakers and the seat. It costs nothing and it is the only thing that changes where the notches are.
+2. Find the mirror points with `mirrors`. To check one by hand, a helper slides a mirror along the wall: where you
+   see the speaker from your seat is the point.
+3. Treat them in the order of the ranking of `impulse`. Do the same on the left and on the right.
+4. Use the equalizer last, only to cut what is too loud.
+
+**Placement beats equalization.** A panel on the mirror point weakens the reflection itself, so the peaks and the
+notches both shrink, for more than one seat. An equalizer changes the direct sound and the reflection together: the
+ratio between them, which makes the comb, stays the same.
 
 ## Coordinates
 
@@ -53,12 +73,17 @@ The origin is the front-left floor corner. All values are in metres.
 | `--listener X Y Z` | the middle of your head |
 | `--aim X Y Z` | where a speaker points, once for each speaker; the default is your head |
 | `--bench HEIGHT X0 X1 Y0 Y1` | the flat top of a workbench or tool chest |
-| `--surface NAME=MATERIAL` | `front`, `rear`, `left`, `right`, `floor`, `ceiling`, `bench` |
+| `--vehicle-roof HEIGHT X0 X1 Y0 Y1` | the roof of a parked vehicle, as a flat rectangle |
+| `--surface NAME=MATERIAL` | `front`, `rear`, `left`, `right`, `floor`, `ceiling`, `bench`, `vehicle_roof` |
 | `--temperature-c C` | air temperature, default 20 |
 
 Materials and the share of the sound they absorb: `concrete` 0.02, `drywall` 0.05, `steel_door` 0.10, `plywood`
-(also OSB) 0.10, `acoustic_panel` 0.90. Without `--surface` and without a preset the floor is concrete, the bench
-plywood and all else drywall.
+(also OSB) 0.10, `acoustic_panel` 0.90, and those of the [table below](#materials-by-frequency). Without `--surface`
+and without a preset the floor is concrete, the bench plywood, the vehicle roof `garage_door_steel` and all else
+drywall.
+
+`front_wall`, `back_wall`, `left_wall`, `right_wall` and `workbench` are other names for `front`, `rear`, `left`,
+`right` and `bench`. `impulse` prints these longer names.
 
 ## What it calculates
 
@@ -74,8 +99,8 @@ reflection against the direct sound. The level is the sum of:
 Comb notches are at `(2n - 1) c / (2 dd)` and peaks at `n c / dd` for an extra path `dd`, with the speed of sound `c`
 for the air temperature. Frequencies above 20 kHz are left out.
 
-A bounce off the bench counts only if its mirror point is on the bench top and both the speaker and your head are
-above it.
+A bounce off the bench or the vehicle roof counts only if its mirror point is on it and both the speaker and your
+head are above it.
 
 ## How to read the verdict
 
@@ -123,6 +148,7 @@ Two more checks:
 | `reflections` | mirror point, delay and level of every reflection |
 | `comb` | notches and peaks |
 | `mirrors` | mirror points, what to treat first and which moves help |
+| `impulse` | the summed response, the ranking of the surfaces, the phase of the notches, left against right |
 | `compare` | the verdict before and after a change |
 | `dsp-config` | a cut-only CamillaDSP configuration |
 | `presets`, `thresholds` | the example rooms, the limits |
@@ -193,6 +219,93 @@ Moves that help (recomputed):
   listener z +0.4 m: WARN, findings 2 -> 2
   speakers x +0.6 m: WARN, findings 2 -> 4
 ```
+
+### impulse
+
+This adds up the direct sound and all reflections with their frequency-dependent absorption, from 100 Hz to 10 kHz:
+
+`H(f) = 1 + sum( a_i(f) exp(-j 2 pi f dt_i) )`, with `a_i(f) = r_i(f) * direct / reflected` and
+`r_i(f) = sqrt(1 - absorption_i(f))`.
+
+The speaker counts as omnidirectional here, the worst case. Only if it is aimed away from you, so that a reflection
+gets more of its sound than you do, is that added. The levels are therefore higher than those of `reflections`,
+which count the directivity. The verdict and the exit status are the same as for `analyze`.
+
+```console
+$ python3 -m garage_audio.early_reflection_comb_filter_engine impulse --preset asymmetric_workbench_bounce
+Verdict: FAIL
+  [warn] severe_comb: left floor: -7.0 dB, 4.70 ms after the direct sound, severe comb filtering.
+  [fail] severe_comb: left ceiling: -4.5 dB, 2.52 ms after the direct sound, severe comb filtering.
+  [fail] severe_comb: left bench: -2.6 dB, 1.11 ms after the direct sound, severe comb filtering.
+  [warn] severe_comb: right floor: -7.0 dB, 4.70 ms after the direct sound, severe comb filtering.
+  [fail] severe_comb: right ceiling: -4.5 dB, 2.52 ms after the direct sound, severe comb filtering.
+left: C50 -4.0 dB, D50 0.28, peak to notch 32.8 dB from 100 to 10000 Hz, ripple 4.7 dB rms
+  surface       material          energy dB  delay ms  r 125 Hz  r 1 kHz  r 4 kHz  flags
+  workbench     plywood                -1.8      1.11      0.95     0.95     0.95  haas, near_non_minimum_phase
+  front_wall    drywall                -2.3      1.59      0.84     0.98     0.95  haas
+  ceiling       drywall                -3.2      2.52      0.84     0.98     0.95  haas
+  floor         concrete               -4.6      4.70      0.99     0.99     0.98  haas
+  left_wall     wood_stud              -5.5      4.99      0.85     0.95     0.94  haas
+  right_wall    drywall               -10.8     15.79      0.84     0.98     0.95  -
+  back_wall     garage_door_steel     -12.3     20.38      0.92     0.97     0.97  -
+  worst notches:
+      1480 Hz  -20.7 dB  minimum-phase
+      4786 Hz  -18.0 dB  NON-MINIMUM-PHASE
+       489 Hz  -17.8 dB  minimum-phase
+      3959 Hz  -17.6 dB  NON-MINIMUM-PHASE
+      6612 Hz  -17.3 dB  minimum-phase
+  8 of 154 notches are non-minimum-phase.
+right: C50 -2.5 dB, D50 0.36, peak to notch 35.6 dB from 100 to 10000 Hz, ripple 5.6 dB rms
+  surface       material          energy dB  delay ms  r 125 Hz  r 1 kHz  r 4 kHz  flags
+  front_wall    drywall                -2.3      1.59      0.84     0.98     0.95  haas
+  ceiling       drywall                -3.2      2.52      0.84     0.98     0.95  haas
+  floor         concrete               -4.6      4.70      0.99     0.99     0.98  haas
+  right_wall    drywall                -8.1      9.70      0.84     0.98     0.95  haas
+  left_wall     wood_stud              -8.9     10.79      0.85     0.95     0.94  haas
+  back_wall     garage_door_steel     -12.3     20.38      0.92     0.97     0.97  -
+  worst notches:
+      9295 Hz  -24.4 dB  NON-MINIMUM-PHASE
+       308 Hz  -21.8 dB  NON-MINIMUM-PHASE
+       166 Hz  -18.1 dB  minimum-phase
+      4680 Hz  -17.7 dB  minimum-phase
+      2643 Hz  -17.6 dB  NON-MINIMUM-PHASE
+  19 of 150 notches are non-minimum-phase.
+Left/right early energy differs by 1.5 dB.
+  Image shift risk: left workbench against right workbench, on one side only.
+EQ: Cut only. At a notch the reflection cancels the direct sound, and a boost raises both alike. Where the notch is non-minimum-phase, no stable causal filter can undo it at all. Move or treat instead.
+```
+
+* **C50** is the direct sound against the first-order reflections within 50 ms, and **D50** the share of the direct
+  sound in the sum. They are not the C50 and D50 of ISO 3382, which compare early with late sound in a measurement.
+* **energy** is the mean of the octave bands from 125 Hz to 4 kHz, relative to the direct sound. Treat the top of the
+  list first.
+* **haas** marks a delay of 1 to 15 ms. Such a reflection is not heard as an echo; it moves and widens the image.
+* **Image shift risk** means that a reflection of -10 dB or more in this window has no counterpart on the other side,
+  or one that differs by more than 3 dB.
+* **peak to notch** is the highest peak against the deepest notch. One narrow notch, where several reflections happen
+  to cancel, sets it, so it can get worse in a room that got better.
+* **ripple** is the standard deviation of the whole response in dB, less sensitive to a single notch.
+* To compare before and after, look at **C50** first: any added absorption raises it. Peak to notch and ripple also
+  depend on how the reflections happen to line up, and can rise although every reflection got weaker.
+
+`--json` has all of it under `early_response`, with the response at 161 frequencies. `analyze --json` has it too.
+
+#### Materials by frequency
+
+| Material | 125 Hz | 250 Hz | 500 Hz | 1 kHz | 2 kHz | 4 kHz | broadband |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `concrete` | 0.01 | 0.01 | 0.02 | 0.02 | 0.02 | 0.03 | 0.02 |
+| `drywall` | 0.29 | 0.10 | 0.05 | 0.04 | 0.07 | 0.09 | 0.05 |
+| `cinderblock` | 0.10 | 0.05 | 0.06 | 0.07 | 0.09 | 0.08 | 0.07 |
+| `wood_stud` | 0.28 | 0.22 | 0.17 | 0.09 | 0.10 | 0.11 | 0.12 |
+| `garage_door_steel` | 0.15 | 0.10 | 0.07 | 0.05 | 0.05 | 0.05 | 0.06 |
+| `mineral_wool_4in` | 0.80 | 0.95 | 0.97 | 0.97 | 0.97 | 0.95 | 0.97 |
+| `heavy_curtain` | 0.14 | 0.35 | 0.55 | 0.72 | 0.70 | 0.65 | 0.66 |
+
+These are typical values, not the data of a product. Between the bands they are interpolated over the logarithm of
+the frequency, and beyond the ends they stay constant. `cinderblock` is painted; bare block absorbs more. The
+broadband value is the mean of 500 Hz to 2 kHz and sets the level and the verdict. `steel_door`, `plywood` and
+`acoustic_panel` have only a broadband value, used at all frequencies.
 
 ### compare
 
@@ -320,7 +433,20 @@ pipeline:
 
 At a notch the reflection arrives half a cycle late and cancels the direct sound. A boost raises both by the same
 amount, so they still cancel. What you get is less headroom, more cone movement and distortion, and a much louder
-sound everywhere else in the room. Any request for positive gain is refused:
+sound everywhere else in the room.
+
+Some notches are worse: they are **non-minimum-phase**. If the reflections together are weaker than the direct sound,
+the comb could be undone in theory, at one point in space, with a filter that boosts. If a reflection is as loud as
+the direct sound or louder (`r * direct / reflected >= 1`), or several add up to that, the filter that would undo the
+notch is unstable or would have to start before the sound arrives. It does not exist, however much power you have.
+
+A single flat surface cannot get there with a speaker aimed at you, as its way is longer and it absorbs a little.
+It can if the speaker points away from you. `impulse` marks a reflection from 0.8 as `near_non_minimum_phase` and from
+1 as `non_minimum_phase`, and tests every notch of the sum. In a bare garage several reflections add up, so some of
+the notches are non-minimum-phase although no single reflection is.
+
+The minimum-phase ones are not boosted either: the filter would fit one position of your head and be wrong a hand's
+width away. Any request for positive gain is refused:
 
 ```console
 $ python3 -m garage_audio.early_reflection_comb_filter_engine dsp-config --preset unsafe-notch-boost-fail
@@ -332,9 +458,11 @@ error: Refused: positive gain (+6 dB at 450 Hz). A cancellation notch cannot be 
 * **First order only.** Sound that bounces twice or more is not counted.
 * **Specular.** Every surface is a large flat mirror. Shelves, bikes, cars and tools scatter and block sound, and a
   bench does not hide the floor bounce here.
-* **Broadband absorption.** One value per material for all frequencies. Real panels do little in the bass, and a thin
-  steel door moves at some frequencies.
+* **Broadband absorption** for the levels and the verdict: one value per material. Real panels do little in the bass,
+  and a thin steel door moves at some frequencies. `impulse` uses the absorption by frequency.
+* **No phase shift at a surface.** Every reflection keeps its polarity. Real absorbers also delay the sound a little.
 * **Simple directivity**, the same at all frequencies.
+* **Obstacles only reflect.** A bench or vehicle does not block the direct sound or another reflection.
 * Room modes are not calculated. For those see [room decay](room-decay.md) and [room acoustics](room-acoustics.md).
 * It is an estimate from your tape measure. Measure at the seat, see [measurement workflow](measurement-workflow.md).
 
