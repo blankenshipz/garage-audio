@@ -1292,7 +1292,7 @@ class ModuleTests(Case):
 
     def test_the_synthetic_runner_has_this_suite_once(self):
         text = (ROOT / 'scripts/run-synthetic-tests').read_text(encoding='utf-8')
-        self.assertIn("    'thermal_compression_advisor.py',\n    'stereo_imaging_engine.py',\n", text)
+        self.assertIn("    'stereo_imaging_engine.py',\n", text)
         self.assertEqual(text.count("'stereo_imaging_engine.py'"), 1)
 
 
