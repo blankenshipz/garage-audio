@@ -44,6 +44,7 @@ TESTS = (
     'target_curves.py',
     'room_acoustics.py',
     'room_decay.py',
+    'subwoofer_array_cardioid_engine.py',
     'multisub_optimizer.py',
     'multisub_optimizer_engine.py',
     'dsp_pipeline_budget_engine.py',
