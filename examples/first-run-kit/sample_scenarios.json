@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "note": "Made-up examples. The SHA-256 values are fake placeholders. DAC channels count from 0; outputs in docker-device.json count from 1.",
+  "scenarios": {
+    "healthy_2_1_usb_dac": {
+      "description": "Healthy 2.1 system with a sealed sub on a 4-channel USB DAC.",
+      "receiver": {
+        "expected_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "actual_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "playback": {"played_minutes": 35, "cap_minutes": 240, "cap_reached": false},
+      "dac": {
+        "alsa_card_index": 1,
+        "channels": 4,
+        "configured_channels": 4,
+        "sample_rate_hz": 48000,
+        "channel_map": {"left": 0, "right": 1, "sub": 2}
+      },
+      "speaker_mode": "stereo",
+      "tweeter_hpf_hz": null,
+      "sub": {"enclosure": "sealed", "port_tune_hz": null, "subsonic_hpf_hz": null, "delay_ms": 3.0},
+      "eq": [
+        {"name": "room_mode_cut", "type": "peaking", "freq": 57.0, "gain_db": -5.0, "q": 4.0},
+        {"name": "concrete_glare_cut", "type": "highshelf", "freq": 6000.0, "gain_db": -2.0, "q": 0.7071}
+      ],
+      "limiter": {"ceiling_dbfs": -1.0}
+    },
+    "broken_no_sound_pin_mismatch_and_4hr_cap": {
+      "description": "Visible in Spotify, but silent: receiver pin, 4-hour cap and DAC channels.",
+      "receiver": {
+        "expected_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "actual_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "playback": {"played_minutes": 241, "cap_minutes": 240, "cap_reached": true},
+      "dac": {
+        "alsa_card_index": 1,
+        "channels": 2,
+        "configured_channels": 4,
+        "sample_rate_hz": 48000,
+        "channel_map": {"left": 0, "right": 1}
+      },
+      "speaker_mode": "stereo",
+      "tweeter_hpf_hz": null,
+      "sub": null,
+      "eq": [
+        {"name": "room_mode_cut", "type": "peaking", "freq": 57.0, "gain_db": -5.0, "q": 4.0}
+      ],
+      "limiter": {"ceiling_dbfs": -1.0}
+    },
+    "broken_boosted_eq_and_missing_limiter": {
+      "description": "A +4 dB boost, a shelf that is too steep, and no limiter.",
+      "receiver": {
+        "expected_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "actual_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "playback": {"played_minutes": 10, "cap_minutes": 240, "cap_reached": false},
+      "dac": {
+        "alsa_card_index": 1,
+        "channels": 2,
+        "configured_channels": 2,
+        "sample_rate_hz": 48000,
+        "channel_map": {"left": 0, "right": 1}
+      },
+      "speaker_mode": "stereo",
+      "tweeter_hpf_hz": null,
+      "sub": null,
+      "eq": [
+        {"name": "bass_fill", "type": "peaking", "freq": 45.0, "gain_db": 4.0, "q": 1.0},
+        {"name": "treble_tame", "type": "highshelf", "freq": 5000.0, "gain_db": -3.0, "q": 1.1}
+      ],
+      "limiter": null
+    },
+    "broken_biamp_missing_tweeter_hpf_and_ported_subsonic": {
+      "description": "Bi-amp with a ported sub: both high-passes too low, and a negative delay.",
+      "receiver": {
+        "expected_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "actual_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "playback": {"played_minutes": 0, "cap_minutes": 240, "cap_reached": false},
+      "dac": {
+        "alsa_card_index": 2,
+        "channels": 8,
+        "configured_channels": 8,
+        "sample_rate_hz": 48000,
+        "channel_map": {"tweeter_left": 0, "tweeter_right": 1, "woofer_left": 2, "woofer_right": 3, "sub": 4}
+      },
+      "speaker_mode": "biamp",
+      "tweeter_hpf_hz": 500.0,
+      "sub": {"enclosure": "ported", "port_tune_hz": 32.0, "subsonic_hpf_hz": 12.0, "delay_ms": -3.0},
+      "eq": [
+        {"name": "room_mode_cut", "type": "peaking", "freq": 40.0, "gain_db": -4.0, "q": 3.0}
+      ],
+      "limiter": {"ceiling_dbfs": -1.0}
+    }
+  }
+}
