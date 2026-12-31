@@ -198,7 +198,7 @@ change what is playing.
 | [guides/low-volume-loudness-compensation-guide.md](guides/low-volume-loudness-compensation-guide.md) | Keeping music full late in the evening |
 | [hearing-safety-advisor.md](hearing-safety-advisor.md) | Hearing safety advisor: a day of tools and music against NIOSH and OSHA limits |
 | [guides/hearing-safety-and-noise-dose-guide.md](guides/hearing-safety-and-noise-dose-guide.md) | Working out your daily dose and what hearing protection changes |
-| [listening-fatigue-hearing-engine.md](listening-fatigue-hearing-engine.md) | Python engine: dose budget, causes of listening fatigue, and a protective CamillaDSP configuration it can write |
+| [listening-fatigue-hearing-engine.md](listening-fatigue-hearing-engine.md) | Python engine: dose budget, causes of listening fatigue, and a protective CamillaDSP configuration it can print |
 | [headphone-monitor-advisor.md](headphone-monitor-advisor.md) | Headphone and monitor advisor: output impedance, level and dose for quiet-hours listening |
 | [guides/headphone-and-workbench-monitoring.md](guides/headphone-and-workbench-monitoring.md) | Late listening on headphones or workbench monitors within a hearing budget |
 | [guides/headphone-monitoring-and-amp-matching-guide.md](guides/headphone-monitoring-and-amp-matching-guide.md) | Whether a headphone socket can drive your headphones, and matching amplifiers |
