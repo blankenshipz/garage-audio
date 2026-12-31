@@ -666,8 +666,9 @@ here is **implemented and tested with fakes only; none of it has been run on rea
   the only DSP writer and the only source of measurement sound:
   `agent -> ops MCP (host) -> dashboard /api/operations on loopback -> device worker`.
   Set `worker.url` in the ops configuration to use it. On the Docker stack the CamillaDSP
-  websocket path is retired: the `dsp_*` write tools are refused in worker mode. Mic
-  capture stays on the host, in the ops server.
+  websocket path is retired: the EQ, delay, gain, crossover, snapshot and preset tools go through
+  the worker, and `dsp_set_main_volume`, `dsp_set_mute`, `dsp_confirm_change` and
+  `dsp_restore_backup` are refused. Mic capture stays on the host, in the ops server.
 * **Direct apply.** No root record and no confirmation is needed. A change stops playback and
   takes effect at the next Play. `dsp_revert`, or `room_revert_correction` in the ops server,
   undoes it.

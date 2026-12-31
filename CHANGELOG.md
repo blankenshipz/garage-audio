@@ -207,10 +207,17 @@ The new `garage-audio` commands here are `tune`, `bundle`, `routing`, `target`, 
 ### Added: smart diagnostics, conversation management and more ops MCP tools
 
 - [Smart diagnostics](docs/smart-diagnostics.md): `diagnostics_analyze` names the layer that stops the sound and changes nothing.
-  `diagnostics_remediate` applies only a short list of fixes, such as unmuting, which can make a running stream audible; use
-  `dry_run` first (PR #33). The ops MCP server has both, and `system_capabilities` (PR #38).
-- Worker-mode ops MCP tools `dsp_set_crossover`, `dsp_preset_list`, `dsp_preset_apply`, `dsp_ab_compare` and
-  `dsp_identify_speaker`, which plays three short tones on one speaker, beside the snapshot tools below (PR #34).
+  `diagnostics_remediate` applies only four fixes, each at most once: abort a measurement that blocks playback, revert an
+  expired or broken trial (worker mode only), unmute, which can make a running stream audible, and run one recovery while
+  nothing plays. Use `dry_run` first (PR #33). The ops MCP server has both, and `system_capabilities` (PR #38).
+- The ops MCP tools `dsp_update_peq`, `dsp_set_channel_delay` and `dsp_set_channel_gain` now work in worker mode (the Docker
+  stack), through the device worker. By default they apply without human approval (`require_approval: false`); an owner policy
+  with `hardware_apply: false` still refuses them (PR #34).
+- New worker-mode ops MCP tools (PR #34): `dsp_set_crossover` and `dsp_preset_apply` change the DSP configuration, also without
+  approval by default. `dsp_ab_compare` can switch between the configurations before and after a change. `dsp_preset_list` is
+  read-only. `dsp_identify_speaker` plays three short tones on one speaker.
+- In worker mode, applying a DSP change stops playback, and the change takes effect at the next Play. It is kept until
+  `room_revert_correction` undoes it; with `require_approval: true` it is a trial that must be confirmed (PR #34).
 - The agent operations `agent.session.rename`, `.clear` and `.export`, a list of the changes each agent turn made, and a one-step
   undo of its last DSP change (PR #35).
 
@@ -827,7 +834,8 @@ Seven findings of a safety review. Plans that passed before can now get a warnin
 - **The compiler is now `layout-cut-peq-v4`. Rebuild the dashboard and worker images together.**
   Configurations without `type` compile to the same graph as before.
 - New listening preset **Soft Treble** (`builtin:soft-treble`): a -3 dB high shelf at 4 kHz. The preset
-  list names shelf filters. `dsp_eq_set` and `dsp_filters_apply` still take peaking filters only.
+  list names shelf filters. `dsp_eq_set` and `dsp_filters_apply` take shelves too; see "shelves for
+  agents" below.
 - `calibration.propose` now tunes the frequency, Q and gain of its cuts together after the first fit.
   A step is kept only if the overall fit improves and no measured position gets worse. The number of
   filters and the cut-only limits are unchanged. See
@@ -1317,8 +1325,10 @@ Seven findings of a safety review. Plans that passed before can now get a warnin
 - `audio_preset_apply` and the EQ tools use the shared converter (`garage_audio/dsp_model.py`).
   Presets with a different level or delay per main speaker now apply. A preset keeps the active
   headroom and sets levels with per-speaker trims.
-- The EQ, sub trim and crossover tools also edit role-based configurations. No agent tool changes
-  the layout, the outputs or a bi-amp tweeter high-pass.
+- The EQ, sub trim and crossover tools also edit role-based configurations. They do not change the
+  layout or the outputs. Agents can now make the owner's policy layout active with
+  `audio_layout_apply`, and change a bi-amp tweeter high-pass with `audio_biamp_crossover_set` or
+  the ops MCP tool `dsp_set_crossover`; see "bi-amp and 2.2 bring-up tools" above.
 - `dsp_status` reports `reset_reason`. `recovery_status` counts `waiting_for_device` as a state
   that recovers by itself.
 - The converter accepts output numbers above 12, for the wider devices a version 2 policy allows.
@@ -1378,11 +1388,12 @@ server with direct control" above.
   (`apply <proposal id>`, `measure`, `dsp`). Clients and prompts that send
   `user_confirmed` must drop it and ask the human to run the command instead. See
   [ops MCP: human approval](docs/ops-mcp.md#human-approval).
-- With `worker.url` set (the Docker stack), the ops MCP websocket write tools
-  (`dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`,
-  `dsp_set_main_volume`, `dsp_set_mute`, `dsp_restore_backup`) are refused with
-  `not_available_worker_mode`. Use `room_apply_correction`, `room_confirm_correction`
-  and `room_revert_correction`. In worker mode `measurement.play_argv` is unused and
+- With `worker.url` set (the Docker stack), the ops MCP tools `dsp_set_main_volume`,
+  `dsp_set_mute`, `dsp_confirm_change` and `dsp_restore_backup` are refused with
+  `not_available_worker_mode`. `dsp_update_peq`, `dsp_set_channel_delay` and
+  `dsp_set_channel_gain` are no longer refused: they go through the device worker (PR #34, above).
+  For a room correction use `room_apply_correction`, `room_confirm_correction` and
+  `room_revert_correction`. In worker mode `measurement.play_argv` is unused and
   `measurement.loopback` must be null.
 - In legacy mode (no `worker.url`) every CamillaDSP configuration write, unmute and
   volume increase now needs a `dsp` approval record, and each write is a trial that is
@@ -1473,9 +1484,11 @@ server with direct control" above.
     time-limited `measure` and `dsp` approval records to
     `/var/lib/garage-audio/approvals`. It refuses to run from files a non-root user can
     change.
-  - Worker hardware apply, which used to be blocked outright: allowed only when the
-    policy has `hardware_apply: true` and an approval record for exactly that proposal
-    exists. It comes with a dead-man: `audio.config.confirm` and
+  - Worker hardware apply, which used to be blocked outright. The approval-gated apply is
+    allowed only when the policy has `hardware_apply: true` and an approval record for exactly
+    that proposal exists. Direct apply, now the default, needs no approval record and no policy
+    file, but `hardware_apply: false` or an unusable file refuses it. The approval-gated
+    apply comes with a dead-man: `audio.config.confirm` and
     `audio.config.revert`; an unconfirmed trial reverts after `confirm_seconds`
     (`configuration_trial_expired`). Apply, revert and expiry stop playback.
   - Worker-run measurement signal: `audio.measure.start`, `.status`, `.abort`. The
