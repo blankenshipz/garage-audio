@@ -98,6 +98,7 @@ TESTS = (
     'feedback_margin_advisor.py',
     'acoustic_feedback_howl_guard.py',
     'loudness_contour_advisor.py',
+    'equal_loudness_contour_engine.py',
     'group_delay_advisor.py',
     'thermal_compression_advisor.py',
     'port_velocity_advisor.py',
