@@ -88,6 +88,7 @@ TESTS = (
     'speech_clarity_advisor.py',
     'speech_intelligibility_sti_engine.py',
     'driver_excursion_advisor.py',
+    'subwoofer_excursion_protection_engine.py',
     'hearing_safety_advisor.py',
     'listening_fatigue_hearing_engine.py',
     'early_reflection_comb_filter_engine.py',
