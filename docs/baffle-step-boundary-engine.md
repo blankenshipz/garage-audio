@@ -427,6 +427,363 @@ The sweep, identify and play time values are only checked. This engine plays not
 - The cuts are on the main speakers and not on the subwoofer.
 - Measure before and after, one cut at a time, and start at a low volume.
 
+## Shelf mode
+
+Do you know how the speaker is built and roughly where it stands, but not every distance? Then use the module **without a
+subcommand**. It adds up what the crossover does and what the walls do, and offers at most one shelf, which only cuts. (`shelf` as a
+subcommand does the same.) The subcommands above and their presets work as before.
+
+### Why a speaker sounds thin or muddy
+
+**Baffle-step diffraction.** Above `f_bs = 115 / W` Hz, for a cabinet front of the width W in m, the front of the box sends the sound
+forward. Below it the sound wraps around the box, and in free space up to 6 dB of the bass is missing in front of it. A
+front of 0.20 m gives 575 Hz.
+
+**The crossover may already correct it.** That is the baffle-step compensation, BSC (`passive_bsc_db`): 6 dB is a full one, as in many hi-fi
+bookshelf speakers that are made for a stand; 3 dB is half; 0 dB is none, as in a monitor that is made for a wall.
+
+**Walls give the bass back.** How much depends on the placement and on `wall_distance_m`, the distance d to the nearest wall:
+
+| `placement` | Where | Most gain used here | In theory |
+|---|---|---|---|
+| `free_space_4pi` | on a stand, away from the walls | 0 dB | 0 dB |
+| `near_wall_2pi` | at one wall | +4.5 dB | +6 dB |
+| `wall_ceiling_pi` | where the wall meets the ceiling | +7 dB | +9 dB |
+| `corner_pi_over_2` | in the corner | +9.5 dB | +12 dB |
+
+All of the gain counts up to 0.15 m. Farther away it is multiplied by `0.15 / d`: half is left at 0.30 m, a tenth at 1.5 m.
+
+The sum is the net bass tilt: `(passive_bsc_db - 6) + boundary gain`.
+
+| Speaker | Place | Net bass tilt | What it gets |
+|---|---|---|---|
+| Full BSC | stand, free space | 0 dB | nothing, it is balanced |
+| Full BSC | close to a wall | +4.5 dB | Lowshelf, -4.5 dB |
+| Full BSC | close to a corner | +9.5 dB | Lowshelf, -9 dB (the limit) |
+| No BSC | flush on a wall | -1.5 dB | Highshelf, -1.5 dB |
+| No BSC | stand, free space | -6 dB | Highshelf, -6 dB |
+
+- **Why a bookshelf speaker is muddy in a garage corner:** its crossover already fills in the 6 dB that free space takes away, and then the
+  corner adds up to 9.5 dB more. The bass is corrected twice.
+- **Monitors without BSC, wall or stand:** the wall does the work of the missing correction, so on the wall they are almost right. On a stand
+  nothing does, and they sound thin.
+
+### Why a high shelf cut and not a bass boost
+
+To fill in 6 dB of bass, the amplifier needs four times the power and the cone moves twice as far, right where a small woofer has the
+least to spare. A Highshelf cut at `f_bs` gives the same balance and costs neither. The speaker plays
+quieter; make up for it with the volume control. The louder you then play, the more of that power and excursion you use after
+all, but the limiter and the subsonic high-pass stay in place.
+
+| Net bass tilt | Filter | Frequency |
+|---|---|---|
+| above +1 dB | Lowshelf, minus the tilt, at most 9 dB of cut | `min(f_bs, 343 / (4 max(0.15, d)))` |
+| -1 to +1 dB | none | |
+| below -1 dB | Highshelf, as deep as the tilt, at most 6 dB of cut | `f_bs` |
+
+### Examples
+
+The presets of this mode:
+
+```sh
+python3 -m garage_audio.baffle_step_boundary_engine --list-presets; echo "exit $?"
+```
+
+```text
+full_bsc_bookshelf_free_space_balanced              hi-fi bookshelf with full BSC on a stand, away from the walls: balanced
+full_bsc_bookshelf_garage_corner_lowshelf_cut       the same kind of ported bookshelf pushed into a garage corner: muddy, low shelf cut
+uncompensated_pro_monitor_free_space_highshelf_cut  pro wall monitor without BSC on a stand: thin, high shelf cut
+half_bsc_wall_bracket_garage_moderate               speaker with half BSC on a wall bracket: a little too much bass, small low shelf cut
+unsafe_boost_baffle_step_bass                       asks to boost the bass against the baffle step; refused
+unsafe_shelf_q_1_1                                  asks for a shelf with a Q of 1.1, which overshoots; refused
+exit 0
+```
+
+A bookshelf speaker pushed into the corner:
+
+```sh
+python3 -m garage_audio.baffle_step_boundary_engine --preset full_bsc_bookshelf_garage_corner_lowshelf_cut; echo "exit $?"
+```
+
+```text
+Baffle step and boundary shelf: WARN
+  Baffle step     575 Hz for a width of 0.2 m
+  Built-in BSC    6 of 6 dB
+  Boundary        +9.50 dB, corner_pi_over_2 at 0.1 m (at most +9.5 dB, in theory +12 dB)
+  Net bass tilt   +9.50 dB
+  Cut             Lowshelf 571.667 Hz, Q 0.7071, -9 dB: bass lift of the boundaries
+  Protection      high-pass 36 Hz for a port at 48 Hz, limiter -1 dBFS
+  DSP linter      pass, 0 violations, 0 warnings
+  [BOUNDARY_BASS_BLOAT_LOWSHELF_CUT]
+  [CORNER_LOADING_HEAVY_TRIM_WARN]
+  [NO_POSITIVE_BAFFLE_STEP_BOOST_VERIFIED]
+  Note: The corner needs a heavy trim: move the speaker out of it before you rely on EQ.
+  Note: The cut is limited to 9 dB, so 0.5 dB of the lift stay.
+Read-only: nothing was changed and no sound was played. This is an estimate; measure before you use a cut, and start at a low volume.
+exit 0
+```
+
+A wall monitor on a stand:
+
+```sh
+python3 -m garage_audio.baffle_step_boundary_engine --preset uncompensated_pro_monitor_free_space_highshelf_cut; echo "exit $?"
+```
+
+```text
+Baffle step and boundary shelf: PASS
+  Baffle step     460 Hz for a width of 0.25 m
+  Built-in BSC    0 of 6 dB
+  Boundary        +0.00 dB, free_space_4pi at 2 m (at most +0 dB, in theory +0 dB)
+  Net bass tilt   -6.00 dB
+  Cut             Highshelf 460 Hz, Q 0.7071, -6 dB: bass loss of the baffle step, met by lowering what is above it
+  Protection      high-pass 18 Hz, limiter -1 dBFS
+  DSP linter      pass, 0 violations, 0 warnings
+  [BAFFLE_STEP_LOSS_HIGHSHELF_CUT]
+  [NO_POSITIVE_BAFFLE_STEP_BOOST_VERIFIED]
+  Note: The cut makes the speaker quieter. Turn it up with the volume control, never with a bass boost.
+Read-only: nothing was changed and no sound was played. This is an estimate; measure before you use a cut, and start at a low volume.
+exit 0
+```
+
+Your own speaker. Options also replace single values of a `--preset`:
+
+```sh
+python3 -m garage_audio.baffle_step_boundary_engine --baffle-width-m 0.22 --passive-bsc-db 6 --placement near_wall_2pi --wall-distance-m 0.3; echo "exit $?"
+```
+
+```text
+Baffle step and boundary shelf: PASS
+  Baffle step     523 Hz for a width of 0.22 m
+  Built-in BSC    6 of 6 dB
+  Boundary        +2.25 dB, near_wall_2pi at 0.3 m (at most +4.5 dB, in theory +6 dB)
+  Net bass tilt   +2.25 dB
+  Cut             Lowshelf 285.833 Hz, Q 0.7071, -2.25 dB: bass lift of the boundaries
+  Protection      high-pass 18 Hz, limiter -1 dBFS
+  DSP linter      pass, 0 violations, 0 warnings
+  [BOUNDARY_BASS_BLOAT_LOWSHELF_CUT]
+  [NO_POSITIVE_BAFFLE_STEP_BOOST_VERIFIED]
+Read-only: nothing was changed and no sound was played. This is an estimate; measure before you use a cut, and start at a low volume.
+exit 0
+```
+
+The numbers for a program:
+
+```sh
+python3 -m garage_audio.baffle_step_boundary_engine --preset half_bsc_wall_bracket_garage_moderate --json; echo "exit $?"
+```
+
+```text
+{
+  "schema_version": 1,
+  "applied": false,
+  "live_sound_changed": false,
+  "mode": "shelf",
+  "status": "PASS",
+  "ok": true,
+  "preset": "half_bsc_wall_bracket_garage_moderate",
+  "inputs": {
+    "baffle_width_m": 0.18,
+    "passive_bsc_db": 3.0,
+    "placement": "near_wall_2pi",
+    "wall_distance_m": 0.12,
+    "shelf_q": 0.7071,
+    "limiter_db": -1.0,
+    "enclosure_type": "sealed",
+    "fb_hz": null,
+    "sub_hpf_hz": 18.0,
+    "boost_baffle_step_bass": false
+  },
+  "f_bs_hz": 638.888889,
+  "boundary_gain_db": 4.5,
+  "max_boundary_gain_db": 4.5,
+  "theoretical_max_boundary_gain_db": 6.0,
+  "f_boundary_hz": 571.666667,
+  "net_bass_tilt_db": 1.5,
+  "strategy": "lowshelf_cut",
+  "filters": [
+    {
+      "type": "Lowshelf",
+      "freq_hz": 571.667,
+      "q": 0.7071,
+      "gain_db": -1.5,
+      "reason": "bass lift of the boundaries"
+    }
+  ],
+  "flags": [
+    "BOUNDARY_BASS_BLOAT_LOWSHELF_CUT",
+    "NO_POSITIVE_BAFFLE_STEP_BOOST_VERIFIED"
+  ],
+  "notes": [],
+  "lint": {
+    "verdict": "pass",
+    "violations": [],
+    "warnings": []
+  },
+  "config": {
+    "title": "Baffle step and boundary shelf, cut-only",
+    "devices": {
+      "samplerate": 48000,
+      "chunksize": 1024,
+      "capture": {
+        "type": "Alsa",
+        "channels": 2,
+        "device": "hw:CAPTURE_PLACEHOLDER",
+        "format": "S32_LE"
+      },
+      "playback": {
+        "type": "Alsa",
+        "channels": 2,
+        "device": "hw:PLAYBACK_PLACEHOLDER",
+        "format": "S32_LE"
+      }
+    },
+    "filters": {
+      "subsonic_highpass": {
+        "type": "Biquad",
+        "parameters": {
+          "type": "Highpass",
+          "freq": 18.0,
+          "q": 0.7071
+        }
+      },
+      "baffle_lowshelf_cut": {
+        "type": "Biquad",
+        "parameters": {
+          "type": "Lowshelf",
+          "freq": 571.667,
+          "q": 0.7071,
+          "gain": -1.5
+        }
+      },
+      "output_limiter": {
+        "type": "Limiter",
+        "parameters": {
+          "clip_limit": -1.0,
+          "soft_clip": false
+        }
+      }
+    },
+    "pipeline": [
+      {
+        "type": "Filter",
+        "channels": [
+          0,
+          1
+        ],
+        "names": [
+          "subsonic_highpass",
+          "baffle_lowshelf_cut",
+          "output_limiter"
+        ]
+      }
+    ]
+  },
+  "yaml": "title: \"Baffle step and boundary shelf, cut-only\"\ndevices:\n  samplerate: 48000\n  chunksize: 1024\n  capture:\n    type: Alsa\n    channels: 2\n    device: \"hw:CAPTURE_PLACEHOLDER\"\n    format: S32_LE\n  playback:\n    type: Alsa\n    channels: 2\n    device: \"hw:PLAYBACK_PLACEHOLDER\"\n    format: S32_LE\nfilters:\n  subsonic_highpass:\n    type: Biquad\n    parameters:\n      type: Highpass\n      freq: 18.0\n      q: 0.7071\n  baffle_lowshelf_cut:\n    type: Biquad\n    parameters:\n      type: Lowshelf\n      freq: 571.667\n      q: 0.7071\n      gain: -1.5\n  output_limiter:\n    type: Limiter\n    parameters:\n      clip_limit: -1.0\n      soft_clip: false\npipeline:\n  - type: Filter\n    channels: [0, 1]\n    names: [subsonic_highpass, baffle_lowshelf_cut, output_limiter]\n",
+  "safety_note": "Read-only: nothing was changed and no sound was played. This is an estimate; measure before you use a cut, and start at a low volume."
+}
+exit 0
+```
+
+Only the CamillaDSP configuration. Both device names are placeholders:
+
+```sh
+python3 -m garage_audio.baffle_step_boundary_engine --preset full_bsc_bookshelf_garage_corner_lowshelf_cut --emit-yaml; echo "exit $?"
+```
+
+```text
+# Offline proposal: replace both device placeholders, and check the channel order with the amplifiers off.
+title: "Baffle step and boundary shelf, cut-only"
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:CAPTURE_PLACEHOLDER"
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 2
+    device: "hw:PLAYBACK_PLACEHOLDER"
+    format: S32_LE
+filters:
+  subsonic_highpass:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 36.0
+      order: 4
+  baffle_lowshelf_cut:
+    type: Biquad
+    parameters:
+      type: Lowshelf
+      freq: 571.667
+      q: 0.7071
+      gain: -9.0
+  output_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -1.0
+      soft_clip: false
+pipeline:
+  - type: Filter
+    channels: [0, 1]
+    names: [subsonic_highpass, baffle_lowshelf_cut, output_limiter]
+exit 0
+```
+
+Two unsafe requests:
+
+```sh
+python3 -m garage_audio.baffle_step_boundary_engine --preset unsafe_boost_baffle_step_bass; echo "exit $?"
+```
+
+```text
+error: boost_baffle_step_bass: is refused; 6 dB more bass takes four times the amplifier power and twice the cone excursion. The high shelf cut gives the same balance.
+exit 2
+```
+
+```sh
+python3 -m garage_audio.baffle_step_boundary_engine --preset unsafe_shelf_q_1_1; echo "exit $?"
+```
+
+```text
+error: shelf_q: is refused; it must be above 0.1 and at most 0.7071, as a steeper shelf overshoots
+exit 2
+```
+
+### Flags
+
+| Flag | Meaning |
+|---|---|
+| `BAFFLE_AND_BOUNDARY_BALANCED` | within 1 dB, no shelf |
+| `BOUNDARY_BASS_BLOAT_LOWSHELF_CUT` | too much bass, Lowshelf cut |
+| `BAFFLE_STEP_LOSS_HIGHSHELF_CUT` | too little bass, Highshelf cut |
+| `CORNER_LOADING_HEAVY_TRIM_WARN` | in a corner and +6 dB or more: move the speaker first |
+| `NO_POSITIVE_BAFFLE_STEP_BOOST_VERIFIED` | no gain is above 0 dB and the DSP linter has no finding; in every report |
+
+### Bounds of the shelf mode
+
+Unlike `analyze`, this mode gives no FAIL report: anything outside these bounds ends with status **2** and without a configuration. In
+Python, `analyze_shelf` raises `BaffleStepSafetyError`.
+
+| Value | Option | Allowed |
+|---|---|---|
+| Bass boost | `--boost-baffle-step-bass` | never |
+| Cabinet width | `--baffle-width-m` | 0.08 to 1.0 m |
+| Built-in BSC | `--passive-bsc-db` | 0 to 6 dB |
+| Distance to the wall | `--wall-distance-m` | 0 to 5 m |
+| Shelf Q | `--shelf-q` | above 0.1, at most 0.7071, the default; a higher Q overshoots |
+| Limiter | `--limiter-db` | -12.0 to -0.1 dBFS, default -1 |
+| Port tuning, required for `--enclosure-type ported` | `--fb-hz` | 10 to 120 Hz |
+| Subsonic high-pass | `--sub-hpf-hz` | 10 to 120 Hz; ported: at least 18 Hz and at least 0.75 of the port tuning, which is also the default |
+
+A sealed speaker gets a high-pass at 18 Hz unless you choose another one.
+
+This is a rule of thumb, and coarser than `analyze`: one distance stands for all walls, and there are no nulls and no peaks. Its
+boundary gains are somewhat higher than the practical ones above (4.5, 7 and 9.5 dB instead of 3, 6 and 9 dB), so the two modes can
+suggest different cuts for the same place. Use one or the other, never both cuts together, and measure.
+
 ## Related pages
 
 - [SBIR and reflection advisor](sbir-reflection-advisor.md): higher nulls, stacked nulls and the comb filter of a workbench
