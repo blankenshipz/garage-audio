@@ -452,7 +452,8 @@ def notches(setup, modes, ceiling_hz):
         return groups
     room = tuple(setup[name] for name in LENGTHS)
     dominant = [mode for mode in modes if mode['frequency_hz'] <= ceiling_hz]
-    nulled = [mode['frequency_hz'] for mode in dominant
+    # Nulls are looked for up to the highest order, so a lower --order cannot put a cut on one.
+    nulled = [mode['frequency_hz'] for mode in room_modes({**setup, 'order': MAX_ORDER})
               if abs(pressure(mode['indices'], setup['listener'], room)) <= NULL_PRESSURE]
     for group, chosen in groups.items():
         point = setup['sub'] if group == 'sub' else setup['speaker']
@@ -481,7 +482,7 @@ def notches(setup, modes, ceiling_hz):
 
 
 # ---- report ---------------------------------------------------------------------------------------
-def _findings(setup, summary, found):
+def _findings(setup, summary, found, cuts):
     result = []
 
     def add(severity, code, message):
@@ -499,6 +500,17 @@ def _findings(setup, summary, found):
         elif item['class'] == 'booming_peak' and item['primary'] and item['t60_s'] >= RING_T60_S:
             add('warn', 'MODE_BOOM', f"Booming at the seat: {item['label']} at {item['frequency_hz']:g} Hz rings "
                                      f"{item['t60_s']:g} s. Cut it, or {move_text(item['reposition'])}.")
+    quiet = [item for item in found if item['class'] == 'cancellation_null' and not item['primary']]
+    if quiet:
+        add('info', 'OTHER_NULLS', f"Nulls at the seat that raise no warning: {len(quiet)}, the lowest "
+                                   f"{quiet[0]['label']} at {quiet[0]['frequency_hz']:g} Hz. Counted up to "
+                                   f"{summary['dominant_ceiling_hz']:g} Hz and order {setup['order']}; only 1st and 2nd "
+                                   'order axial modes warn. The position command lists them.')
+    wide = sorted({freq for items in cuts.values() for freq, q, _ in items if q >= NOTCH_Q[1]})
+    if wide:
+        add('info', 'CUT_Q_LIMITED', f'Cuts held at the Q limit of {NOTCH_Q[1]:g}, so wider than their mode: '
+                                     + ', '.join(f'{freq:g} Hz' for freq in wide)
+                                     + '. They cancel its ringing less exactly and also lower nearby notes.')
     for freq, _, gain in setup['peq']:
         if gain <= 0:
             continue
@@ -530,12 +542,12 @@ def analyze(setup):
     modes = room_modes(setup)
     summary = room_summary(setup, modes)
     found = positions(setup, modes, summary['dominant_ceiling_hz'])
-    findings = _findings(setup, summary, found)
+    cuts = notches(setup, modes, summary['dominant_ceiling_hz'])
+    findings = _findings(setup, summary, found, cuts)
     return {'verdict': _verdict(findings), 'applied': False, 'live_sound_changed': False,
             'inputs': {**setup, 'peq': [list(item) for item in setup['peq']]},
             'room': summary, 'modes': modes, 'positions': found,
-            'notches': {group: [list(item) for item in items]
-                        for group, items in notches(setup, modes, summary['dominant_ceiling_hz']).items()},
+            'notches': {group: [list(item) for item in items] for group, items in cuts.items()},
             'findings': findings, 'safety_note': SAFETY_NOTE}
 
 
@@ -681,6 +693,8 @@ def yaml_text(setup, report):
         '# Set both devices (hw:CHANGE_ME) and check the output wiring before any sound is played.',
         f"# Playback limits, kept by you and not by this file: sweep ceiling {setup['sweep_ceiling_dbfs']:g} dBFS, "
         f"identify ceiling {setup['identify_ceiling_dbfs']:g} dBFS, play cap {setup['play_cap_min']:g} min.",
+        *(f"# {item['message']}" for item in report['findings']
+          if item['code'] in ('OTHER_NULLS', 'CUT_Q_LIMITED')),
     ]
     return '\n'.join([*header, '---', to_yaml(build_config(setup, report))])
 

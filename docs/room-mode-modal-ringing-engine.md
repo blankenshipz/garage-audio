@@ -54,6 +54,8 @@ arguments. `presets` and `thresholds` only list things and exit 0.
   how far, and the new spot stays inside the room. Run it again after moving, because one move can change other modes.
 - **warn** means there is something to act on. **fail** means you asked for something unsafe, such as a boost.
   Peaks and nulls raise a warning only for the strongest modes (axial, 1st and 2nd order); the rest are in the table.
+  So **pass does not mean the seat has no nulls**: the `OTHER_NULLS` line says how many others it found, up to the
+  frequency and `--order` it names.
 
 The example rooms:
 
@@ -89,6 +91,7 @@ Room modes and ringing: PASS
   (1,1,1)     61.97    +0.30    +0.91     +0.05  cancellation_null
 Cuts: none
 Findings:
+  [info] OTHER_NULLS: Nulls at the seat that raise no warning: 4, the lowest (1,1,0) at 31.06 Hz. Counted up to 87.58 Hz and order 1; only 1st and 2nd order axial modes warn. The position command lists them.
   [info] BOLT_AREA: The room proportions are outside the approximate Bolt area.
 Predictions for an idealised rectangular room, not measurements. Nothing was applied and no sound was played. Filters only cut; a null is never boosted.
 exit 0
@@ -113,6 +116,7 @@ Room modes: WARN
   (1,1,1)  oblique       88.82    0.381     0.190   15.4     1.539
 Findings:
   [warn] MODE_NULL: Null at the seat: (0,1,0) at 53.63 Hz. Do not boost; move listener y -0.80 m.
+  [info] OTHER_NULLS: Nulls at the seat that raise no warning: 4, the lowest (1,1,0) at 59.43 Hz. Counted up to 200 Hz and order 1; only 1st and 2nd order axial modes warn. The position command lists them.
   [info] BOLT_AREA: The room proportions are outside the approximate Bolt area.
   [info] BONELLO: The mode count per 1/3 octave falls at 31.2 Hz.
 Predictions for an idealised rectangular room, not measurements. Nothing was applied and no sound was played. Filters only cut; a null is never boosted.
@@ -139,6 +143,7 @@ Positions: WARN
 Findings:
   [warn] MODE_NULL: Null at the seat: (1,0,0) at 27.68 Hz. Do not boost; move listener x -1.55 m.
   [warn] MODE_NULL: Null at the seat: (0,1,0) at 35.75 Hz. Do not boost; move listener y +1.20 m.
+  [info] OTHER_NULLS: Nulls at the seat that raise no warning: 4, the lowest (1,1,0) at 45.21 Hz. Counted up to 200 Hz and order 1; only 1st and 2nd order axial modes warn. The position command lists them.
   [info] BOLT_AREA: The room proportions are outside the approximate Bolt area.
   [info] BONELLO: The mode count per 1/3 octave falls at 31.2 Hz.
 Predictions for an idealised rectangular room, not measurements. Nothing was applied and no sound was played. Filters only cut; a null is never boosted.
@@ -202,12 +207,14 @@ Bi-amp outputs 0 and 1 are the woofers and 2 and 3 the tweeters.
 ### How a cut is chosen and limited
 
 - Only a mode that booms at the seat and rings at least 0.4 s gets a cut. A null never does, nor does a mode within
-  1% of a null.
+  1% of a null (nulls are checked up to 4th order, whatever `--order` says). A cut has some width, so it can still
+  lower a null that lies further off. Your own `--peq` and shelf cuts go where you put them.
 - Depth in dB = 9 x (speaker pressure x seat pressure) x (T60 / 1.2 s), with each factor at most 1. Less than 1 dB is
   not worth a filter.
 - The filter Q is `A x Q_mode`, with `A = 10^(gain/40)` (below 1 for a cut). CamillaDSP's peaking filter then has its
   zeros on the ringing mode, so it shortens the ringing and not only the level. Q is kept between 0.5 and 30; at the
-  limit of 30 the cut is wider than the mode and cancels it less exactly.
+  limit of 30 the cut is wider than the mode and cancels it less exactly. The `CUT_Q_LIMITED` line, also written into
+  the draft as a comment, names those cuts.
 - Cuts within 4% of a deeper one are left out, and there are at most 8 per output.
 
 ### Safety bounds

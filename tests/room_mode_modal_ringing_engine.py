@@ -204,6 +204,37 @@ class PositionTests(unittest.TestCase):
                     self.assertLess(gain, 0, name)
                     self.assertTrue(all(abs(null / freq - 1) > 0.01 for null in nulls), (name, freq))
 
+    def test_a_lower_order_limit_does_not_put_a_cut_on_a_null(self):
+        room = {'length': 7.3, 'width': 7.4, 'height': 2.6}
+        listener = (5.71, 2.51, 0.55)
+        modes = engine.room_modes(setup(**room))
+        nulls = [item['frequency_hz'] for item in modes if abs(engine.pressure(
+            item['indices'], listener, tuple(room.values()))) <= engine.NULL_PRESSURE]
+        for order in (1, 2, 3, 4):
+            report = engine.analyze(setup(**room, speaker=(1.47, 2.43, 2.57), listener=listener, order=order))
+            for freq, _, _ in report['notches']['main']:
+                self.assertTrue(all(abs(null / freq - 1) > 0.01 for null in nulls), (order, freq))
+
+    def test_a_pass_still_names_the_nulls_it_did_not_warn_about(self):
+        report = engine.analyze(setup('three-car-shop-treated'))
+        self.assertEqual(report['verdict'], 'pass')
+        quiet = [item for item in report['positions']
+                 if item['class'] == 'cancellation_null' and not item['primary']]
+        message = next(item['message'] for item in report['findings'] if item['code'] == 'OTHER_NULLS')
+        self.assertIn(f'raise no warning: {len(quiet)}, the lowest {quiet[0]["label"]}', message)
+        self.assertIn(message, call('analyze', '--preset', 'three-car-shop-treated')[1])
+        self.assertIn(f'# {message}', call('dsp-config', '--preset', 'three-car-shop-treated')[1])
+
+    def test_cuts_held_at_the_q_limit_are_disclosed(self):
+        report = engine.analyze(setup('two-car-standard-concrete'))
+        wide = {freq for items in report['notches'].values() for freq, q, _ in items if q == 30.0}
+        self.assertTrue(wide)
+        message = next(item['message'] for item in report['findings'] if item['code'] == 'CUT_Q_LIMITED')
+        self.assertIn(', '.join(f'{freq:g} Hz' for freq in sorted(wide)), message)
+        for command in ('analyze', 'dsp-config'):
+            self.assertIn(message, call(command, '--preset', 'two-car-standard-concrete')[1])
+        self.assertNotIn('CUT_Q_LIMITED', codes(engine.analyze(setup('three-car-shop-treated'))))
+
     def test_boost_on_a_null_is_refused(self):
         report = engine.analyze(setup('unsafe-null-boost-fail'))
         self.assertEqual(report['verdict'], 'fail')
