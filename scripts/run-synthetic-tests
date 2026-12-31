@@ -80,6 +80,7 @@ TESTS = (
     'latency_codec_advisor.py',
     'sample_rate_advisor.py',
     'speech_clarity_advisor.py',
+    'speech_intelligibility_sti_engine.py',
     'driver_excursion_advisor.py',
     'hearing_safety_advisor.py',
     'phono_cartridge_advisor.py',
