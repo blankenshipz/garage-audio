@@ -1,0 +1,64 @@
+# Synthetic example, not a tuning. FIXED: every output ends with a limiter at -1 dBFS.
+# 2.1 with a ported sub, port tuned to 32 Hz. Outputs: 0 left, 1 right, 2 sub.
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:Loopback,1"      # placeholder
+    format: S32LE
+  playback:
+    type: Alsa
+    channels: 3
+    device: "hw:CARD=DAC_CARD"   # placeholder: use your own card name
+    format: S32LE
+mixers:
+  stereo_to_2_1:
+    channels:
+      in: 2
+      out: 3
+    mapping:
+      - dest: 0
+        sources:
+          - {channel: 0, gain: 0, inverted: false}
+      - dest: 1
+        sources:
+          - {channel: 1, gain: 0, inverted: false}
+      - dest: 2
+        sources:
+          - {channel: 0, gain: -6.1, inverted: false}
+          - {channel: 1, gain: -6.1, inverted: false}
+filters:
+  mains_highpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyHighpass
+      freq: 80.0
+      order: 4
+  sub_lowpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyLowpass
+      freq: 80.0
+      order: 4
+  sub_subsonic:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 25.0
+      order: 4
+  protect:
+    type: Limiter
+    parameters:
+      soft_clip: false
+      clip_limit: -1.0
+pipeline:
+  - type: Mixer
+    name: stereo_to_2_1
+  - type: Filter
+    channels: [0, 1]
+    names: [mains_highpass, protect]
+  - type: Filter
+    channels: [2]
+    names: [sub_subsonic, sub_lowpass, protect]
