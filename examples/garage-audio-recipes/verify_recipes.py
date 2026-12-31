@@ -11,7 +11,8 @@ from comments. ``camilladsp --check`` runs only if the program is installed; oth
 The YAML reader takes only the subset that the recipes use (block mappings and lists, one-line flow collections,
 plain and double-quoted scalars, comments) and refuses everything else.
 
-Exit status: 0 if every recipe passes, 1 otherwise, 2 for wrong arguments.
+Exit status: 0 if all five recipes pass and the folder has no other .yaml or .yml file, 1 otherwise, 2 for wrong
+arguments.
 """
 import argparse
 import json
@@ -363,7 +364,7 @@ def no_duplicates(pairs):
 
 def verify(folder, name):
     """One line of the summary; raises Invalid."""
-    paths = folder / f'{name}.yml', folder / f'{name}.json'
+    paths = folder / f'{name}.yaml', folder / f'{name}.json'
     for path in paths:
         need(path.is_file(), f'{path.name} is missing')
     config = parse_yaml(paths[0].read_text(encoding='utf-8'))
@@ -394,7 +395,7 @@ def camilladsp_check(folder, names):
     good = True
     for name in names:
         try:
-            done = subprocess.run([program, '--check', str(folder / f'{name}.yml')], capture_output=True, text=True,
+            done = subprocess.run([program, '--check', str(folder / f'{name}.yaml')], capture_output=True, text=True,
                                   timeout=60)
             status, detail = done.returncode, (done.stdout + done.stderr).strip()
         except (OSError, subprocess.TimeoutExpired) as error:
@@ -418,7 +419,7 @@ def main(argv=None):
         except Exception as error:  # fail closed: whatever cannot be checked is not passed
             print(f'FAIL  {name}: {error if isinstance(error, Invalid) else repr(error)}')
             failed += 1
-    extra = sorted(path.name for path in folder.glob('*.y*ml') if path.name not in {f'{n}.yml' for n in RECIPES})
+    extra = sorted(path.name for path in folder.glob('*.y*ml') if path.name not in {f'{n}.yaml' for n in RECIPES})
     for name in extra:
         print(f'FAIL  {name}: not one of the five recipes, so it was not verified')
     good = camilladsp_check(folder, passed)

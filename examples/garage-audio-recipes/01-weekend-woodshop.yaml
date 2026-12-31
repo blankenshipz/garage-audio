@@ -24,7 +24,7 @@ devices:
     format: S32_LE
 
 filters:
-  # Keeps rumble and speaker excursion down. Voices do not need it.
+  # Keeps rumble and speaker excursion down. Voices do not need the deep bass.
   speaker_highpass:
     type: BiquadCombo
     parameters:

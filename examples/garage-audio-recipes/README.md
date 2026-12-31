@@ -7,10 +7,10 @@ The [adoption cookbook](../../docs/REAL_WORLD_GARAGE_RECIPES.md) compares them a
 
 ## What each recipe is for
 
-Each recipe is a CamillaDSP file (`.yml`) and a JSON file of the same name with what CamillaDSP cannot hold: the
+Each recipe is a CamillaDSP file (`.yaml`) and a JSON file of the same name with what CamillaDSP cannot hold: the
 persona, the play cap, the output roles, the speaker assumptions (such as the sub's tuning, Fb), and the hearing and
 neighbor notes. The JSON file does not repeat the DSP settings; the verifier checks that its outputs and tuning fit
-the `.yml` file.
+the `.yaml` file.
 
 | Recipe | For | Outputs | Limiter | Play cap |
 |---|---|---|---|---|
@@ -42,6 +42,8 @@ single warning, and checks these bounds:
 - a ported sub has a high-pass at 0.7 times its tuning or higher, and at least 18 Hz
 - a play cap of at most 240 minutes
 
+A missing recipe fails, and so does any other `.yaml` or `.yml` file in the folder, because it was not verified.
+
 If `camilladsp` is installed, it also runs `camilladsp --check` on each file. If it is not, it prints `skipped`: that
 check has then not been made. A pass says nothing about your wiring, your device names or how loud the room gets.
 
@@ -57,15 +59,15 @@ check has then not been made. A pass says nothing about your wiring, your device
    `samplerate` to what your interface supports. `aplay -l` and `arecord -l` list ALSA devices.
 3. **More hardware outputs than the recipe has** (for example 3 used on an 8-channel card): raise
    `devices.playback.channels`, the mixer's `channels.out` and its `labels`, add a mapping with `sources: []` for each
-   unused output, give each a filter step with a limiter, and add it to `outputs` in the JSON file. Recipes without a
-   mixer need one for this.
+   unused output, give each a filter step with a limiter, and add it to `outputs` in the JSON file with the role
+   `full_range`. Recipes without a mixer need one for this.
 4. Set `port_tuning_hz` to your sub's tuning and raise its subsonic high-pass if needed. A sealed sub has the role
    `sub` and `port_tuning_hz: null`.
 5. Verify your copy, then check it with CamillaDSP:
 
    ```sh
    python3 examples/garage-audio-recipes/verify_recipes.py --dir ../my-garage-recipes
-   camilladsp --check ../my-garage-recipes/01-weekend-woodshop.yml
+   camilladsp --check ../my-garage-recipes/01-weekend-woodshop.yaml
    ```
 
 The verifier reads a deliberately small part of YAML and accepts only the settings the recipes use. Anything else

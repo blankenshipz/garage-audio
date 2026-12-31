@@ -10,11 +10,11 @@ promises a sound level.
 
 | Persona | Recipe | What it does | Outputs | Limiter | Play cap | Watch out for |
 |---|---|---|---|---|---|---|
-| Weekend woodworker | [01](../examples/garage-audio-recipes/01-weekend-woodshop.yml) | Voice and podcast clarity, cut-only mud trim | 2 | -3 dBFS | 240 min | Tool noise; do not turn up to beat it |
-| Car detailer | [02](../examples/garage-audio-recipes/02-detailing-bay-open-door.yml) | Cuts for concrete bounce, bass roll-off | 2 | -4 dBFS | 180 min | An open door sends sound outside |
-| Home gym lifter | [03](../examples/garage-audio-recipes/03-garage-home-gym.yml) | Cut-only loudness contour, ported sub with subsonic filter | 2.1 | -3, sub -4 dBFS | 90 min | Loudness is easy to misjudge while training |
-| Late-night mechanic | [04](../examples/garage-audio-recipes/04-late-night-wrenching.yml) | Clear at low level, little bass | 2 | -6 dBFS | 60 min | Neighbors and quiet hours |
-| Cookout host | [05](../examples/garage-audio-recipes/05-backyard-driveway-cookout.yml) | Patio stereo, ported sub, delayed second zone | 4 | -3 dBFS | 240 min | Spill; guests close to speakers |
+| Weekend woodworker | [01](../examples/garage-audio-recipes/01-weekend-woodshop.yaml) | Voice and podcast clarity, cut-only mud trim | 2 | -3 dBFS | 240 min | Tool noise; do not turn up to beat it |
+| Car detailer | [02](../examples/garage-audio-recipes/02-detailing-bay-open-door.yaml) | Cuts for concrete bounce, bass roll-off | 2 | -4 dBFS | 180 min | An open door sends sound outside |
+| Home gym lifter | [03](../examples/garage-audio-recipes/03-garage-home-gym.yaml) | Cut-only loudness contour, ported sub with subsonic filter | 2.1 | -3, sub -4 dBFS | 90 min | Loudness is easy to misjudge while training |
+| Late-night mechanic | [04](../examples/garage-audio-recipes/04-late-night-wrenching.yaml) | Clear at low level, little bass | 2 | -6 dBFS | 60 min | Neighbors and quiet hours |
+| Cookout host | [05](../examples/garage-audio-recipes/05-backyard-driveway-cookout.yaml) | Patio stereo, ported sub, delayed second zone | 4 | -3 dBFS | 240 min | Spill; guests close to speakers |
 
 ### Hearing first
 
@@ -52,7 +52,7 @@ cap is a note in the recipe's JSON file; CamillaDSP does not enforce it.
 
    ```sh
    python3 examples/garage-audio-recipes/verify_recipes.py --dir ../my-garage-recipes
-   camilladsp --check ../my-garage-recipes/01-weekend-woodshop.yml
+   camilladsp --check ../my-garage-recipes/01-weekend-woodshop.yaml
    ```
 
 6. Save the configuration that runs now, turn the amplifiers down, load your file, and test one output at a time.
@@ -86,16 +86,16 @@ file into CamillaDSP: you do that yourself. `playback_sleep_timer_set` stops pla
 ### Weekend woodworker
 
 ```text
-Read examples/garage-audio-recipes/01-weekend-woodshop.yml and .json. Check the configuration with dsp_lint_check
+Read examples/garage-audio-recipes/01-weekend-woodshop.yaml and .json. Check the configuration with dsp_lint_check
 and tell me every warning. Then ask me which tools I will run, for how many minutes, their level in dBA if I have
-measured it, and what hearing protection I wear, and put that into noise_exposure_plan. Do not guess my levels and
-do not change anything.
+measured it, and what hearing protection I wear, and put that into noise_exposure_plan. Where I have no
+measurement, use one of the tool's presets and say that it is an estimate. Do not change anything.
 ```
 
 ### Car detailer
 
 ```text
-Read examples/garage-audio-recipes/02-detailing-bay-open-door.yml. I will give you the frequencies where my bay rings.
+Read examples/garage-audio-recipes/02-detailing-bay-open-door.yaml. I will give you the frequencies where my bay rings.
 Propose changed Peaking filters that only cut, then compare the old and new configuration with dsp_lint_diff, and
 show me the diff. Do not boost, do not raise the limiter and do not apply anything.
 ```
@@ -103,9 +103,9 @@ show me the diff. Do not boost, do not raise the limiter and do not apply anythi
 ### Home gym lifter
 
 ```text
-Read examples/garage-audio-recipes/03-garage-home-gym.yml and .json. Ask me for my sub's port tuning and do not
+Read examples/garage-audio-recipes/03-garage-home-gym.yaml and .json. Ask me for my sub's port tuning and do not
 assume it. Run dsp_lint_check with ported_sub_channels [2] and port_tuning_hz set to my answer, and say whether the
-subsonic high-pass is at least 0.7 times it. Use loudness_contour_plan for comparison only, and suggest cuts only.
+subsonic high-pass is at least 0.7 times it and at least 18 Hz. Use loudness_contour_plan for comparison only, and suggest cuts only.
 ```
 
 ### Late-night mechanic
@@ -120,7 +120,7 @@ to check outside with the door closed.
 
 ```text
 Use hardware_inspect to tell me how many outputs are present. Read
-examples/garage-audio-recipes/05-backyard-driveway-cookout.yml and .json and say what has to change for my hardware.
+examples/garage-audio-recipes/05-backyard-driveway-cookout.yaml and .json and say what has to change for my hardware.
 Lint the changed configuration with dsp_lint_check, with ported_sub_channels [2] and my port_tuning_hz. Keep all
 gains at 0 dB or below and all delays between 0 and 20 ms. Do not load it for me.
 ```
@@ -136,7 +136,7 @@ work.
   room and speakers, what you changed and why. Say what you measured and with what; "sounded better to me" is welcome
   too, labeled as such.
 - **Built a better one, or a new persona?** [Send a pull request](https://github.com/blankenshipz/garage-audio/pulls)
-  with a `.yml` and `.json` pair that keeps the bounds. Read [CONTRIBUTING.md](../CONTRIBUTING.md) first.
+  with a `.yaml` and `.json` pair that keeps the bounds. Read [CONTRIBUTING.md](../CONTRIBUTING.md) first.
 - **Found a way past the verifier?** [Report it](https://github.com/blankenshipz/garage-audio/issues). A recipe that
   can hurt a speaker or an ear is a bug.
 - **Looking for something to pick up?** Browse the [open issues](https://github.com/blankenshipz/garage-audio/issues).
