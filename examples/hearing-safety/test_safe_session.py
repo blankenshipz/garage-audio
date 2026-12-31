@@ -251,7 +251,22 @@ class SessionOptions(Case):
 
     def test_nrr_zero_removes_the_protection(self):
         result = data('--preset', IMPULSE, '--nrr', '0')['report']['segments'][0]
+        self.assertIsNone(result['protection'])
         self.assertEqual(result['effective_spl_dba'], result['combined_spl_dba'])
+
+    def test_nrr_zero_removes_dual_protection_of_preset(self):
+        completed = run('--preset', DUAL, '--nrr', '0', '--json')
+        self.assertEqual((completed.returncode, completed.stderr), (1, ''))
+        parsed = json.loads(completed.stdout)
+        segment = parsed['report']['segments'][0]
+        self.assertEqual(parsed['status'], 'FAIL')
+        self.assertIsNone(segment['protection'])
+        self.assertEqual(segment['effective_spl_dba'], segment['combined_spl_dba'])
+
+    def test_nrr_zero_with_explicit_earplug_keeps_dual_override(self):
+        result = data('--preset', DUAL, '--nrr', '0', '--nrr-earplug', '33')['report']['segments'][0]
+        self.assertEqual(result['protection']['hpd_type'], 'dual')
+        self.assertEqual(result['protection']['nrr_earplug'], 33.0)
 
     def test_hpd_types_with_niosh(self):
         for kind in advisor.HPD_TYPES:
