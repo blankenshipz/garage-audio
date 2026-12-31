@@ -1,0 +1,62 @@
+# 04-late-night-wrenching: clear at low level, little bass for the neighbors (stereo)
+#
+#   Output 0  left    left full-range speaker
+#   Output 1  right   right full-range speaker
+#
+# A starting point, not a measured result for your room. Before use, in a copy outside the repository:
+#   1. Replace both device names, and set the format and channel counts of your interface.
+#   2. Keep the limiter at -6 dBFS and every gain at 0 dB or below, then verify the copy (see README.md).
+#   3. Set the level with the door closed and check outside. The limiter is not a sound level limit.
+---
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  volume_limit: 0.0                     # the volume fader can only attenuate
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:CAPTURE_PLACEHOLDER"    # replace
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 2
+    device: "hw:PLAYBACK_PLACEHOLDER"   # replace
+    format: S32_LE
+
+filters:
+  level_trim:
+    type: Gain
+    parameters:
+      gain: -6.0
+  speaker_highpass:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 100
+      order: 4
+  bass_cut:
+    type: Biquad
+    parameters:
+      type: Lowshelf
+      freq: 180
+      q: 0.7
+      gain: -6.0
+  mud_trim:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 300
+      q: 1.0
+      gain: -3.0
+  # MANDATORY: exactly -6 dBFS for this recipe, on every output, as the last filter.
+  output_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -6.0
+      soft_clip: true
+
+pipeline:
+  - type: Filter
+    description: Left and right
+    channels: [0, 1]
+    names: [level_trim, speaker_highpass, bass_cut, mud_trim, output_limiter]
