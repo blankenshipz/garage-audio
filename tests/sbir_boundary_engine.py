@@ -183,7 +183,7 @@ class CoincidenceTests(Case):
 
     def test_corner_preset_recommends_stagger(self):
         report = sb.evaluate_sbir('coincident_corner_equal_distances_warning')
-        self.assertTrue(any('at least 25 %' in text for text in report.recommendations()))
+        self.assertTrue(any(text.startswith('Verified layout: move ') for text in report.recommendations()))
 
     def test_missing_or_bad_distance(self):
         self.refused('sidewall_m', sb.coincident_pairs, {**CLEAR, 'sidewall_m': NAN})
@@ -207,7 +207,8 @@ class PlacementTests(Case):
 
     def test_hazard_recommends_both_ways_and_no_boost(self):
         text = ' '.join(sb.evaluate_sbir('midbass_hole_080m_concrete_wall_advisory').recommendations())
-        for part in ('flush/close: at most 0.34 m', 'far: at least 1.08 m', 'mineral wool', 'Never boost'):
+        for part in ('Front wall close (at most 0.34 m): move', 'Front wall far (at least 1.08 m): move',
+                     'mineral wool', 'Never boost'):
             self.assertIn(part, text)
 
     def test_stagger_advice_for_close_hazards(self):
@@ -215,7 +216,119 @@ class PlacementTests(Case):
         self.assertIn('STAGGER_BOUNDARIES', [item.code for item in report.findings])
 
     def test_clean_placement_has_no_advice(self):
-        self.assertEqual(sb.evaluate_sbir(**CLEAR).recommendations(), ())
+        self.assertEqual(sb.evaluate_sbir(**{**CLEAR, 'floor_height_m': 1.45}).recommendations(), ())
+
+
+def layout(front, side, floor, ceiling):
+    return dict(zip(sb.BOUNDARIES, (front, side, floor, ceiling)))
+
+
+class VerifiedAdviceTests(Case):
+    def check(self, distances, crossover=80):
+        """Apply every printed move to the layout, then judge the whole result again."""
+        report = sb.evaluate_sbir(**distances, crossover_hz=crossover)
+        height = distances['floor_height_m'] + distances['ceiling_clearance_m']
+        for finding in report.findings:
+            printed = [text for text in finding.recommendations if ': move ' in text]
+            self.assertEqual(len(printed), len(finding.targets))
+            for text, target in zip(printed, finding.targets):
+                applied = dict(distances)
+                for label, value in re.findall(r'(front wall|sidewall|floor height) to ([\d.]+) m', text):
+                    applied[label.replace(' ', '_') + '_m'] = float(value)
+                if applied['floor_height_m'] != distances['floor_height_m']:
+                    applied['ceiling_clearance_m'] = round(height - applied['floor_height_m'], 4)
+                for name in sb.BOUNDARIES:
+                    self.assertAlmostEqual(applied[name], target[name], 4, (distances, text))
+                self.assertAlmostEqual(applied['floor_height_m'] + applied['ceiling_clearance_m'], height, 3)
+                again = sb.evaluate_sbir(**applied, crossover_hz=crossover)
+                self.assertEqual(again.codes(), set(), (distances, text))
+                if finding.code == 'STAGGER_BOUNDARIES':
+                    self.assertNotIn('STAGGER_BOUNDARIES', [item.code for item in again.findings])
+        return report
+
+    def test_grid_of_layouts(self):
+        for front in (0.3, 0.8, 1.1):
+            for side in (0.3, 1.1, 1.7):
+                for floor, ceiling in ((0.3, 1.8), (1.0, 1.44), (1.35, 1.4), (1.5, 2.2), (0.6, 0.6)):
+                    for crossover in (60, 80):
+                        with self.subTest(front=front, side=side, floor=floor, ceiling=ceiling, xo=crossover):
+                            self.check(layout(front, side, floor, ceiling), crossover)
+
+    def test_stagger_advice_makes_no_hazard(self):
+        report = self.check(layout(0.30, 0.30, 1.35, 1.80))
+        self.assertIn('COINCIDENT_BOUNDARY_DEEP_NULL', report.codes())
+        self.assertTrue(any(item.targets for item in report.findings))
+
+    def test_far_advice_does_not_meet_the_sidewall(self):
+        self.check(layout(0.80, 1.10, 1.50, 2.20))
+
+    def test_floor_and_ceiling_share_the_height(self):
+        for distances, crossover in ((layout(0.25, 1.80, 1.00, 1.44), 60), (layout(0.25, 1.60, 0.90, 1.20), 80)):
+            report = self.check(distances, crossover)
+            texts = report.recommendations()
+            self.assertTrue(any(text.startswith('Floor height close') and ': move ' in text for text in texts))
+            far = [text for text in texts if text.startswith(('Floor height far', 'Ceiling clearance far'))]
+            self.assertTrue(far)
+            for text in far:
+                self.assertTrue(': move ' in text or 'no verified target exists' in text, text)
+
+    def test_infeasible_far_option_is_stated(self):
+        texts = self.check(layout(0.25, 1.80, 0.50, 0.50)).recommendations()
+        self.assertTrue(any(text.startswith('Floor height far') and 'no verified target exists' in text
+                            and 'fixed at 1 m' in text for text in texts), texts)
+
+    def test_no_layout_at_all_is_stated(self):
+        report = self.check(layout(0.25, 1.80, 0.36, 0.36))
+        self.assertIsNone(sb.verified_layout(layout(0.25, 1.80, 0.36, 0.36)))
+        self.assertTrue(any('No verified target exists' in text for text in report.recommendations()))
+
+    def test_ceiling_coincidence_advice_fixes_it(self):
+        report = self.check(layout(0.25, 1.70, 1.35, 1.40))
+        found = [item for item in report.findings if item.code == 'COINCIDENT_BOUNDARY_DEEP_NULL']
+        self.assertTrue(found and all(item.targets for item in found))
+
+    def test_wool_advice_only_for_walls(self):
+        texts = sb.evaluate_sbir(**{**CLEAR, 'ceiling_clearance_m': 0.7}).recommendations()
+        self.assertNotIn('mineral wool', ' '.join(texts))
+
+    def test_stagger_is_reported_without_a_hazard(self):
+        for name in (SAFE[0], SAFE[3]):
+            report = sb.evaluate_sbir(name)
+            self.assertEqual(report.status, 'PASS')
+            self.assertIn('STAGGER_BOUNDARIES', [item.code for item in report.findings])
+
+
+class CombinedCutTests(Case):
+    def test_automatic_cuts_together_stay_within_6_db(self):
+        for name in SAFE:
+            for peak in (0.05, 2.55, 3, 6, 12):
+                report = sb.evaluate_sbir(name, boundary_peak_db=peak, fb_hz=30)
+                self.assertLessEqual(report.total_cut_db, 6, (name, peak))
+                self.lint(report)
+        for front in (0.05, 0.25, 0.34, 1.6, 3.0):
+            for side in (1.1, 1.3, 2.0):
+                report = sb.evaluate_sbir(**{**CLEAR, 'front_wall_m': front, 'sidewall_m': side}, boundary_peak_db=12)
+                self.assertLessEqual(report.total_cut_db, 6)
+
+    def test_stated_gain_reports_the_total(self):
+        report = sb.evaluate_sbir(SAFE[0], gain_db=-6)
+        self.assertEqual({item.gain_db for item in report.filters}, {-6.0})
+        self.assertGreater(report.total_cut_db, 6)
+        self.assertEqual(report.to_dict()['total_cut_db'], report.total_cut_db)
+        self.assertIn(f'at most {report.total_cut_db:.2f} dB of cut', run('--preset', SAFE[0], '--gain-db', '-6')[1])
+
+    def test_single_filter_total_is_its_gain(self):
+        for kind, q in (('Peaking', 2), ('Lowshelf', 0.7071)):
+            self.assertAlmostEqual(sb.total_cut_db([sb.TrimFilter(kind, 100, -4, q)]), 4, 1)
+
+
+class ErrorNamingTests(Case):
+    def test_high_pass_from_fb_names_fb(self):
+        self.refused('fb_hz', sb.evaluate_sbir, **CLEAR, fb_hz=100, crossover_hz=60)
+
+    def test_coincident_pairs_raises_its_own_error(self):
+        self.refused('distances', sb.coincident_pairs, None)
+        self.refused('sidewall_m', sb.coincident_pairs, {'front_wall_m': 1})
 
 
 class PresetTests(Case):
@@ -309,7 +422,8 @@ class CutOnlyTests(Case):
 
     def test_clean_has_a_shelf_of_limited_q(self):
         shelf = sb.evaluate_sbir(SAFE[0]).filters[0]
-        self.assertEqual((shelf.kind, shelf.q, shelf.gain_db), ('Lowshelf', 0.7071, -3.0))
+        self.assertEqual((shelf.kind, shelf.q), ('Lowshelf', 0.7071))
+        self.assertTrue(-3.0 <= shelf.gain_db < 0)
 
     def test_no_peak_no_filters(self):
         self.assertEqual(sb.evaluate_sbir(SAFE[0], boundary_peak_db=0).filters, ())

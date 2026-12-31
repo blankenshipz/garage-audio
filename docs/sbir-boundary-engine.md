@@ -14,7 +14,7 @@ flowchart TD
     B[Floor: concrete slab] --> W
     C[Ceiling: concrete deck] --> W
     W --> P{First null inside crossover to 250 Hz?}
-    P -->|move close| N[Flush: null above 250 Hz<br/>4 in mineral wool and baffle directivity help]
+    P -->|move close| N[Flush: null above 250 Hz<br/>at the walls, 4 in mineral wool helps]
     P -->|move away| R[Crossover-cleared: null below the sub crossover]
     N --> T[Cut-only trim of half-wave peaks]
     R --> T
@@ -45,8 +45,17 @@ At 20 C, `c` is 343.4 m/s:
 | 1.60 m | 54 Hz | cleared (below the crossover) |
 
 The flush target has to clear 250 Hz itself, so it is below `c / 1000`, about 0.343 m at 20 C. A rule of thumb of
-"0.35 m or less" is not quite enough, and the engine recommends at most 0.34 m at 20 C. The far target at 80 Hz is at
-least 1.08 m.
+"0.35 m or less" is not quite enough: the limit is 0.34 m at 20 C. The far limit at 80 Hz is 1.08 m. Both are limits for
+one boundary alone, not a finished placement.
+
+## Checked recommendations
+
+A move that clears one null can make another, or make two distances coincide. So every distance the report tells you to
+move to belongs to a whole layout that was judged again: no first-null hazard and no coincidence, with the 25 % stagger
+where one of the tried layouts has it. Front wall and sidewall move freely (the engine does not know the room's width or
+depth, so check that it fits). Floor height plus ceiling clearance is the room height and stays fixed, so raising the
+speaker brings it closer to the ceiling. Where none of the distances tried passes, the report says that no verified
+target exists.
 
 ## Why EQ can never fix an SBIR null
 
@@ -61,7 +70,7 @@ every request to boost.
 | --- | --- | --- |
 | `MIDBASS_SBIR_NULL_HAZARD` | WARN | a first quarter-wave null lies from the crossover to 250 Hz |
 | `COINCIDENT_BOUNDARY_DEEP_NULL` | WARN | two distances are within 15 % of each other, so their nulls stack |
-| `STAGGER_BOUNDARIES` | INFO | front wall, sidewall and floor are less than 25 % apart |
+| `STAGGER_BOUNDARIES` | INFO | some of front wall, sidewall and floor are less than 25 % apart, hazard or not |
 | `THIRD_QUARTER_NULL_IN_BAND` | INFO | a third quarter-wave null lies from the crossover to 250 Hz |
 | `FIRST_NULLS_CLEARED` | PASS | no hazard and no coincidence |
 
@@ -73,18 +82,23 @@ are there. The coincidence warning applies to any two of the four distances, whe
 
 1. Deal with the front wall first: push the speaker close (at 20 C the woofer's acoustic center at most 0.34 m from the
    wall), or pull it well into the bay (farther than `c / (4 * crossover)`). A deep cabinet may not allow the close option.
+   Use the layout in the report, not this limit alone.
 2. Treat the surface behind and beside a close speaker with 4 inch (100 mm) mineral wool. It helps most at higher
    frequencies and only partly near 250 Hz.
-3. Stagger the front wall, sidewall and floor-height distances by at least 25 %.
+3. Stagger the front wall, sidewall and floor-height distances by at least 25 %, and judge the new layout again.
 4. Measure. These are mirror-image estimates and a garage full of tools is not a mirror.
 
 ## The cut-only trim
 
 The size of the half-wave peaks is a stated estimate, `boundary_peak_db` (default 3 dB). The engine then:
 
-* adds a `Peaking` cut (Q 2) at each half-wave peak from the crossover to 300 Hz, merging close peaks. An automatic cut is at most
-  6 dB; `--gain-db` sets every cut instead, down to -12 dB;
-* skips a peak within about a third of an octave of a hazard null, so that the cut does not deepen the hole;
+* adds a `Peaking` cut (Q 2) at each half-wave peak from the crossover to 300 Hz, merging close peaks;
+* keeps the automatic cuts, all filters together, within 6 dB at any frequency (the high-pass is not counted), by
+  scaling them down;
+* with `--gain-db`, sets every cut to that value instead, down to -12 dB each. Overlapping cuts add up and can go well
+  past 6 dB, or past 12 dB; the report states the total (`total_cut_db`);
+* skips a peak within about a third of an octave of a hazard null, so that the cut does not deepen the hole. Other
+  nulls (third quarter wave, or below the crossover) are not guarded, so a cut can fall on one: measure;
 * adds a `Lowshelf` cut (200 Hz, Q 0.7071 or less) only for a speaker close to the front wall with no hazard at all;
 * adds a 4th order Butterworth high-pass for a ported box (`--fb-hz`), at `max(18 Hz, 0.75 * fb)` or higher;
 * ends every chain with a `Limiter`.

@@ -11,7 +11,9 @@ For a distance d and the speed of sound c = 331.3 + 0.606 * T (m/s, T in C):
 * ``COINCIDENT_BOUNDARY_DEEP_NULL``: two distances within 15 % of each other, so their reflections cancel together.
 
 A null is a cancellation of the direct sound by its own reflection: more power feeds both alike, so it is never
-boosted. Fix it by moving. The trim only cuts, and every CamillaDSP chain ends in a limiter of -12.0 to -0.1 dBFS.
+boosted. Fix it by moving. Every move the report names was re-checked on the whole layout: front wall and sidewall move
+freely, floor height plus ceiling clearance stays the room height. The automatic trim cuts at most 6 dB, all filters
+together. The trim only cuts, and every CamillaDSP chain ends in a limiter of -12.0 to -0.1 dBFS.
 Boosts, a Q of a shelf above 0.7071 and limiters outside that range raise ``SbirBoundaryEngineError`` (CLI exit 2).
 
 Read-only: nothing here opens a file, a device or a network connection, plays or applies a setting.
@@ -19,6 +21,7 @@ Read-only: nothing here opens a file, a device or a network connection, plays or
 from __future__ import annotations
 
 import argparse
+from collections import abc
 import copy
 import dataclasses
 import json
@@ -51,6 +54,11 @@ PEAK_Q = 2.0
 SHELF_HZ = 200.0
 MIN_SUBSONIC_HZ, SUBSONIC_RATIO = 18.0, 0.75
 TOLERANCE = 1e-9
+MIN_TARGET_M = 0.10                 # no recommended move goes closer to a boundary than this
+TARGET_MARGIN = 0.001               # a recommended layout is this far from counting as coincident
+SPREAD = (1.0, 1.2, 1.45, 1.75)     # steps away from the two null limits that a recommendation tries
+LABELS = {'front_wall_m': 'front wall', 'sidewall_m': 'sidewall', 'floor_height_m': 'floor height',
+          'ceiling_clearance_m': 'ceiling clearance'}
 
 DEFAULTS = {'crossover_hz': 80.0, 'temp_c': 20.0, 'fb_hz': None, 'subsonic_hz': None, 'boundary_peak_db': 3.0,
             'gain_db': None, 'shelf_q': 0.7071, 'limiter_dbfs': -1.0, 'allow_sbir_null_boost': False,
@@ -190,9 +198,89 @@ def _ratio(first, second):
 
 def coincident_pairs(distances):
     """Pairs of boundary names, in the order of ``BOUNDARIES``, whose distances are within 15 % of each other."""
+    if not isinstance(distances, abc.Mapping):
+        raise SbirBoundaryEngineError('distances: must map each boundary name to a distance')
+    for name in BOUNDARIES:
+        if name not in distances:
+            raise SbirBoundaryEngineError(f'{name}: is required', 'missing_field')
     values = {name: _number(distances[name], name) for name in BOUNDARIES}
     return tuple((first, second) for index, first in enumerate(BOUNDARIES) for second in BOUNDARIES[index + 1:]
                  if _ratio(values[first], values[second]) <= COINCIDENT_RATIO + TOLERANCE)
+
+
+def verified_layout(distances, crossover_hz=80.0, temp_c=20.0, boundary=None, option=None):
+    """A layout with no hazard and no coincidence, as the four distances, or None if none of those tried passes.
+
+    Front wall and sidewall move freely; the floor height moves in whole cm and the ceiling clearance takes the rest of
+    the room height. A layout with the 25 % stagger comes first, then the fewest and the smallest moves. ``boundary``
+    with ``option`` 'close' or 'far' asks for that one boundary on that side of the hazard band.
+    """
+    coincident_pairs(distances)             # the four distances are checked
+    flush, far = placement_targets(crossover_hz, temp_c)
+    speed = speed_of_sound(temp_c)
+    front, side, floor, ceiling = (float(distances[name]) for name in BOUNDARIES)
+    height = floor + ceiling
+
+    def fits(name, value):
+        low, high, _ = LIMITS[name]
+        if not low <= value <= high or _in_band(speed / (4 * value), crossover_hz):
+            return False
+        if name != boundary:
+            return True
+        return value <= flush + TOLERANCE if option == 'close' else value >= far - TOLERANCE
+
+    def apart(first, second):
+        return _ratio(first, second) > COINCIDENT_RATIO + TARGET_MARGIN
+
+    def staggered(first, second):
+        return _ratio(first, second) >= STAGGER_RATIO - TOLERANCE
+
+    spots = [math.floor(flush / step * 100) / 100 for step in SPREAD]
+    spots += [math.ceil(round(far * step * 100, 6)) / 100 for step in SPREAD]
+    spots = [spot for spot in spots if spot >= MIN_TARGET_M]
+    floors = [(floor, ceiling)]
+    for centimetres in range(math.ceil(MIN_TARGET_M * 100), math.floor((height - MIN_TARGET_M) * 100) + 1):
+        floors.append((centimetres / 100, round(height - centimetres / 100, 4)))
+    floors = sorted((pair for pair in floors if fits('floor_height_m', pair[0]) and fits('ceiling_clearance_m', pair[1])
+                     and apart(*pair)), key=lambda pair: (pair[0] != floor, abs(pair[0] - floor)))
+    best = None
+    for new_front in (value for value in (front, *spots) if fits('front_wall_m', value)):
+        for new_side in (value for value in (side, *spots) if fits('sidewall_m', value)):
+            if not apart(new_front, new_side):
+                continue
+            seen = False
+            for new_floor, new_ceiling in floors:
+                if not all(apart(one, two) for one in (new_front, new_side) for two in (new_floor, new_ceiling)):
+                    continue
+                stagger = all(staggered(one, two) for one, two in
+                              ((new_front, new_side), (new_front, new_floor), (new_side, new_floor)))
+                if seen and not stagger:
+                    continue
+                seen = True
+                moves = (new_front != front) + (new_side != side) + (new_floor != floor)
+                shift = abs(new_front - front) + abs(new_side - side) + abs(new_floor - floor)
+                key = (not stagger, moves, shift)
+                if best is None or key < best[0]:
+                    best = key, dict(zip(BOUNDARIES, (new_front, new_side, new_floor, new_ceiling)))
+                if stagger or not staggered(new_front, new_side):
+                    break
+    return None if best is None else best[1]
+
+
+def _staggered(distances):
+    return all(_ratio(distances[first], distances[second]) >= STAGGER_RATIO - TOLERANCE
+               for index, first in enumerate(STAGGERED) for second in STAGGERED[index + 1:])
+
+
+def _moves(distances, target):
+    """The moves from one layout to another, as words."""
+    moved = [f'{LABELS[name]} to {target[name]:g} m' for name in STAGGERED if target[name] != distances[name]]
+    if not moved:
+        return 'move nothing'
+    text = 'move ' + ', '.join(moved)
+    if target['floor_height_m'] != distances['floor_height_m']:
+        text += f" (ceiling clearance becomes {target['ceiling_clearance_m']:g} m)"
+    return text
 
 
 # ---- cut-only chain ------------------------------------------------------------------------------
@@ -265,6 +353,38 @@ def render_camilladsp_yaml(filters=(), limiter_dbfs=-1.0, fb_hz=None, subsonic_h
     return '\n'.join(lines) + '\n'
 
 
+def _cut_db(filters):
+    """The deepest attenuation of all filters together, in dB, as written to YAML (analog prototypes of the biquads)."""
+    shapes = [(item.kind, round(item.freq_hz, 1), 10 ** (max(-12.0, _floor1(item.gain_db)) / 40), item.q)
+              for item in filters]
+    deepest = 0.0
+    for freq in [10 ** (step / 200) for step in range(861)] + [shape[1] for shape in shapes]:
+        total = 0.0
+        for kind, center, amp, q in shapes:
+            x = freq / center
+            if kind == 'Peaking':
+                response = complex(1 - x * x, x * amp / q) / complex(1 - x * x, x / (amp * q))
+            else:
+                damping = x * math.sqrt(amp) / q
+                response = amp * complex(amp - x * x, damping) / complex(1 - amp * x * x, damping)
+            total -= 20 * math.log10(abs(response))
+        deepest = max(deepest, total)
+    return deepest
+
+
+def total_cut_db(filters):
+    """The deepest combined attenuation of the cuts in dB, without the high-pass and the limiter."""
+    if not isinstance(filters, (list, tuple)) or not all(type(item) is TrimFilter for item in filters):
+        raise SbirBoundaryEngineError('filters: must be a list of TrimFilter', 'unsafe_request')
+    return math.ceil(round(_cut_db(filters) * 100, 6)) / 100
+
+
+def _toward_zero(filters, scale=1.0):
+    """The cuts scaled and rounded to 0.1 dB, never deeper; a cut of nothing is left out."""
+    gains = ((item, math.floor(round(-item.gain_db * scale * 10, 6)) / 10) for item in filters)
+    return [dataclasses.replace(item, gain_db=-gain) for item, gain in gains if gain > 0]
+
+
 def _trim_filters(distances, temp_c, crossover_hz, hazard_nulls, peak_db, gain_db, shelf_q):
     """Cuts at the half-wave peaks, and a low shelf for a speaker close to the front wall in a room without hazards."""
     if peak_db <= 0 or gain_db == 0:
@@ -284,6 +404,10 @@ def _trim_filters(distances, temp_c, crossover_hz, hazard_nulls, peak_db, gain_d
     if not hazard_nulls and quarter_wave_null_hz(distances['front_wall_m'], temp_c) > HAZARD_TOP_HZ:
         cut = -min(MAX_AUTO_CUT_DB, peak_db) if gain_db is None else gain_db
         filters.insert(0, TrimFilter('Lowshelf', SHELF_HZ, cut, shelf_q))
+    if gain_db is None:                     # the automatic cuts overlap, so their sum is bounded too
+        filters = _toward_zero(filters)
+        while (deepest := _cut_db(filters)) > MAX_AUTO_CUT_DB + TOLERANCE:
+            filters = _toward_zero(filters, MAX_AUTO_CUT_DB / deepest)
     return tuple(filters)
 
 
@@ -310,6 +434,7 @@ class Finding:
     message: str
     boundaries: tuple = ()
     recommendations: tuple = ()
+    targets: tuple = ()                     # the verified layouts that the recommendations describe
 
 
 @dataclasses.dataclass(frozen=True)
@@ -324,6 +449,7 @@ class SbirReport:
     boundaries: tuple
     findings: tuple
     filters: tuple
+    total_cut_db: float
     camilladsp_yaml: str
 
     @property
@@ -342,7 +468,7 @@ class SbirReport:
     def to_dict(self):
         """The report as plain JSON."""
         values = dataclasses.asdict(self)
-        findings = [{**item, 'boundaries': list(item['boundaries']),
+        findings = [{**item, 'boundaries': list(item['boundaries']), 'targets': list(item['targets']),
                      'recommendations': list(item['recommendations'])} for item in values.pop('findings')]
         return {'schema_version': SCHEMA_VERSION, 'kind': KIND, 'applied': False, 'live_sound_changed': False,
                 'ok': True, 'status': self.status, **values, 'boundaries': list(values['boundaries']),
@@ -351,34 +477,59 @@ class SbirReport:
                 'safety_note': SAFETY_NOTE}
 
 
-def _findings(boundaries, distances, crossover, flush, far):
+def _hazard_advice(item, distances, crossover, temp, flush, far):
+    """The close and the far way out of one hazard, each as a verified layout or as a statement that there is none."""
+    texts, targets = [], []
+    height = distances['floor_height_m'] + distances['ceiling_clearance_m']
+    vertical = item.name not in ('front_wall_m', 'sidewall_m')
+    for option, limit in (('close', f'at most {flush:.2f} m'), ('far', f'at least {far:.2f} m')):
+        target = verified_layout(distances, crossover, temp, item.name, option)
+        start = f'{LABELS[item.name].capitalize()} {option} ({limit})'
+        if target is None:
+            reason = f' with floor height plus ceiling clearance fixed at {height:g} m' if vertical else ''
+            texts.append(f'{start}: no verified target exists{reason}.')
+            continue
+        note = '' if _staggered(target) else ' The 25 % stagger is not met there.'
+        texts.append(f'{start}: {_moves(distances, target)}.{note}')
+        targets.append(target)
+    if item.name == 'front_wall_m':
+        texts.append('Close to the front wall, 4-inch (100 mm) mineral wool behind the speaker and the directivity of '
+                     'the baffle help above 250 Hz.')
+    elif item.name == 'sidewall_m':
+        texts.append('Close to the sidewall, 4-inch (100 mm) mineral wool on it helps above 250 Hz.')
+    return (*texts, 'Never boost this null with EQ.'), tuple(targets)
+
+
+def _findings(boundaries, distances, crossover, temp, flush, far):
     findings = []
-    move_flush = (f'flush/close: at most {flush:.2f} m, so the first null is above {HAZARD_TOP_HZ:g} Hz, where 4-inch '
-                  '(100 mm) mineral wool and the directivity of the baffle help')
-    move_far = f'far: at least {far:.2f} m, so the first null is below the {crossover:g} Hz crossover'
     for item in boundaries:
         if item.hazard:
-            label = item.name.rsplit('_', 1)[0].replace('_', ' ')
             findings.append(Finding(
                 'MIDBASS_SBIR_NULL_HAZARD', 'WARN',
                 f'{item.name} of {item.distance_m:g} m cancels near {item.first_null_hz:.1f} Hz. EQ cannot fill it.',
-                (item.name,), (f'Move the woofer for the {label} {move_flush}; or {move_far}.',
-                               'Never boost this null with EQ.')))
+                (item.name,), *_hazard_advice(item, distances, crossover, temp, flush, far)))
     pairs = coincident_pairs(distances)
-    stagger = (f'Stagger front wall, sidewall and floor distances by at least {(STAGGER_RATIO - 1) * 100:.0f} % of the '
-               'smaller one, so that their nulls do not stack.')
+    close = tuple((first, second) for index, first in enumerate(STAGGERED) for second in STAGGERED[index + 1:]
+                  if _ratio(distances[first], distances[second]) < STAGGER_RATIO - TOLERANCE)
+    best = verified_layout(distances, crossover, temp) if pairs or close else None
+    room = 'Room width and depth are not known: check that it fits.'
+    if best is None:
+        advice, targets = ('No verified target exists for this room height: no layout tried is free of hazards and '
+                           'coincidences.',), ()
+    else:
+        advice, targets = (f'Verified layout: {_moves(distances, best)}. {room}',), (best,)
     for first, second in pairs:
         findings.append(Finding(
             'COINCIDENT_BOUNDARY_DEEP_NULL', 'WARN',
             f'{first} ({distances[first]:g} m) and {second} ({distances[second]:g} m) are within 15 %: their reflections '
-            'cancel together, about doubling the reflected pressure and deepening the null.',
-            (first, second), (stagger,)))
-    close = tuple((first, second) for index, first in enumerate(STAGGERED) for second in STAGGERED[index + 1:]
-                  if _ratio(distances[first], distances[second]) < STAGGER_RATIO - TOLERANCE)
-    if close and (pairs or any(item.hazard for item in boundaries)):
+            'arrive together, which can deepen or widen the cancellation.', (first, second), advice, targets))
+    if close:
+        if best is None or not _staggered(best):
+            advice, targets = ('No verified target exists that also staggers front wall, sidewall and floor height by '
+                               '25 %.',), ()
         findings.append(Finding('STAGGER_BOUNDARIES', 'INFO', 'Some of front wall, sidewall and floor are less than '
                                 '25 % apart.', tuple(dict.fromkeys(name for pair in close for name in pair)),
-                                (stagger,)))
+                                advice, targets))
     for item in boundaries:
         if item.third_null_in_band:
             findings.append(Finding(
@@ -422,7 +573,8 @@ def evaluate_sbir(preset=None, **values):
     crossover, temp = merged['crossover_hz'], merged['temp_c']
     corner = subsonic_corner_hz(merged['fb_hz'], merged['subsonic_hz'])
     if corner is not None and corner >= crossover:
-        raise SbirBoundaryEngineError('subsonic_hz: must be below crossover_hz, or nothing is left to play')
+        label = 'subsonic_hz' if merged['subsonic_hz'] is not None else f'fb_hz: its {corner:g} Hz high-pass'
+        raise SbirBoundaryEngineError(f'{label}: must be below crossover_hz, or nothing is left to play')
 
     distances = {name: merged[name] for name in BOUNDARIES}
     boundaries = []
@@ -434,9 +586,10 @@ def evaluate_sbir(preset=None, **values):
     hazards = [item.first_null_hz for item in boundaries if item.hazard]
     filters = _trim_filters(distances, temp, crossover, hazards, merged['boundary_peak_db'], merged['gain_db'],
                             merged['shelf_q'])
+    total = total_cut_db(filters)
     text = render_camilladsp_yaml(filters, merged['limiter_dbfs'], merged['fb_hz'], merged['subsonic_hz'])
     return SbirReport(preset, merged, speed_of_sound(temp), flush, far, tuple(boundaries),
-                      _findings(boundaries, distances, crossover, flush, far), filters, text)
+                      _findings(boundaries, distances, crossover, temp, flush, far), filters, total, text)
 
 
 def list_presets():
@@ -452,7 +605,9 @@ def _report_text(report):
              '  boundary              distance   null c/4d   null 3c/4d   peak c/2d']
     lines += [f'  {item.name:<20} {item.distance_m:>6.2f} m {item.first_null_hz:>8.1f} Hz {item.third_null_hz:>9.1f} Hz '
               f'{item.half_wave_peak_hz:>8.1f} Hz' + ('  HAZARD' if item.hazard else '') for item in report.boundaries]
-    lines += [f'  Placement targets: flush at most {report.flush_max_m:.2f} m, or at least {report.far_min_m:.2f} m',
+    lines += [f'  Null limits, one boundary alone: at most {report.flush_max_m:.2f} m, or at least '
+              f'{report.far_min_m:.2f} m',
+              f'  Combined trim: at most {report.total_cut_db:.2f} dB of cut',
               'Findings:', *(f'  [{item.severity}] {item.code}: {item.message}' for item in report.findings)]
     if report.recommendations():
         lines += ['Recommendations:', *(f'  - {text}' for text in report.recommendations())]
