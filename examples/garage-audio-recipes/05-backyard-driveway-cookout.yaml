@@ -1,0 +1,132 @@
+# 05-backyard-driveway-cookout: two zones outdoors (stereo patio, ported sub, mono yard fill)
+#
+#   Output 0  patio_left    left patio speaker, from 90 Hz
+#   Output 1  patio_right   right patio speaker, from 90 Hz
+#   Output 2  yard_sub      PORTED subwoofer tuned to 36 Hz, L+R mono, 35 to 90 Hz
+#   Output 3  yard_fill     one speaker for the second zone, L+R mono, from 120 Hz, lower and delayed
+#
+# A starting point, not a measured result for your yard. Before use, in a copy outside the repository:
+#   1. Replace both device names, and set the format and channel counts of your interface.
+#   2. Set the port tuning of YOUR sub in the JSON file, and the trims and delays by distance.
+#   3. Verify the copy (see README.md) and start with the amplifiers turned down.
+---
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  volume_limit: 0.0                     # the volume fader can only attenuate
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:CAPTURE_PLACEHOLDER"    # replace
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 4
+    device: "hw:PLAYBACK_PLACEHOLDER"   # replace
+    format: S32_LE
+
+filters:
+  patio_highpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyHighpass
+      freq: 90
+      order: 4
+  sub_lowpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyLowpass
+      freq: 90
+      order: 4
+  # MANDATORY for a ported sub
+  sub_subsonic:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 35
+      order: 4
+  fill_highpass:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 120
+      order: 4
+  # Outdoor spill control, cut only
+  spill_bass_cut:
+    type: Biquad
+    parameters:
+      type: Lowshelf
+      freq: 160
+      q: 0.7
+      gain: -3.0
+  presence_trim:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 2800
+      q: 1.0
+      gain: -2.0
+  # PLACEHOLDERS: zone balance and alignment
+  sub_trim:
+    type: Gain
+    parameters:
+      gain: -4.0
+  fill_trim:
+    type: Gain
+    parameters:
+      gain: -6.0
+  sub_delay:
+    type: Delay
+    parameters:
+      delay: 2.0
+      unit: ms
+  fill_delay:
+    type: Delay
+    parameters:
+      delay: 12.0
+      unit: ms
+  # MANDATORY: keep it on every output, as the last filter.
+  output_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -3.0
+      soft_clip: true
+
+mixers:
+  stereo_to_two_zones:
+    channels:
+      in: 2
+      out: 4
+    labels: [patio_left, patio_right, yard_sub, yard_fill]
+    mapping:
+      - dest: 0
+        sources:
+          - {channel: 0, gain: 0}
+      - dest: 1
+        sources:
+          - {channel: 1, gain: 0}
+      # -6.02 dB each, so that a mono sum never exceeds 0 dB
+      - dest: 2
+        sources:
+          - {channel: 0, gain: -6.02}
+          - {channel: 1, gain: -6.02}
+      - dest: 3
+        sources:
+          - {channel: 0, gain: -6.02}
+          - {channel: 1, gain: -6.02}
+
+pipeline:
+  - type: Mixer
+    name: stereo_to_two_zones
+  - type: Filter
+    description: Patio stereo
+    channels: [0, 1]
+    names: [patio_highpass, spill_bass_cut, presence_trim, output_limiter]
+  - type: Filter
+    description: Ported sub
+    channels: [2]
+    names: [sub_subsonic, sub_lowpass, sub_trim, sub_delay, output_limiter]
+  - type: Filter
+    description: Second zone
+    channels: [3]
+    names: [fill_highpass, presence_trim, fill_trim, fill_delay, output_limiter]
