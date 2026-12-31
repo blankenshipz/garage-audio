@@ -106,6 +106,7 @@ TESTS = (
     'port_velocity_advisor.py',
     'amp_headroom_engine.py',
     'scene_scheduler.py',
+    'acoustic_leakage_neighbor_engine.py',
     'commissioning_suite.py',
     'ambient_noise_floor_engine.py',
     'room_diagnostics.py',
