@@ -28,6 +28,153 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Changed: the README, the documentation index and this changelog catch up
+
+- The [documentation index](docs/README.md) lists every document under `docs/`, grouped by what you want to do, and links the
+  example packs. The [README](README.md) shows how to try the project without hardware. Documentation only.
+
+### Added: multi-sub modal engine, agent policy simulator and listening fatigue engine
+
+- A [3D modal multi-sub engine](docs/multisub-optimizer-engine.md) (`python3 -m garage_audio.multisub_optimizer_engine`) for 2 to
+  4 subs and 1 to 16 seats. It prints a CamillaDSP configuration for review and applies nothing (PR #281).
+- An [agent policy engine](docs/agent-policy-engine.md) that checks a batch of changes against the safety limits, with a rollback
+  plan. It is a simulator: a library and a command, not an MCP tool, and it applies nothing (PR #260).
+- A [listening fatigue and hearing dose engine](docs/listening-fatigue-hearing-engine.md)
+  (`python3 -m garage_audio.listening_fatigue_hearing_engine`), which can write a cut-only protective CamillaDSP configuration.
+  The dose figures are estimates (PR #295).
+- Tested with synthetic data only.
+
+### Added: acoustic isolation and port velocity advisors
+
+- A read-only [isolation and neighbor spill advisor](docs/isolation-advisor.md) (PR #98) and a read-only
+  [port velocity and chuffing advisor](docs/port-velocity-advisor.md) (PR #249). Python only. Tested with synthetic data only.
+
+### Added: zero-hardware demos and DIY builds
+
+- [Try Garage Audio in 5 minutes](docs/TRY_WITHOUT_HARDWARE.md) with [three synthetic demo rooms](examples/room-calibration-demos/README.md)
+  (PR #292).
+- A [hardware compatibility and builds guide](docs/HARDWARE_COMPATIBILITY_AND_BUILDS.md) with
+  [four DIY builds](examples/diy-builds/README.md) and a verifier (PR #294). The builds are worked examples, not tested systems.
+
+### Added: adoption, operations and design guides
+
+- [Use cases](docs/USE_CASES.md), an [adoption playbook](docs/ADOPTION_PLAYBOOK.md) and a
+  [quickstart audit](examples/quickstart-audit/run_quickstart_audit.py) (PR #256).
+- [Hardware buyer's guide](docs/HARDWARE_BUYERS_GUIDE.md), [agent MCP cookbook](docs/AGENT_MCP_COOKBOOK.md) (PR #262),
+  [migration and comparison](docs/MIGRATION_AND_COMPARISON.md), [community showcase template](docs/COMMUNITY_SHOWCASE_TEMPLATE.md)
+  (PR #264), and [FAQ and decision guide](docs/FAQ_AND_DECISION_GUIDE.md) with
+  [Linux host hardening and tuning](docs/LINUX_HOST_HARDENING_AND_AUDIO_TUNING.md) (PR #285).
+- [First weekend blueprints](docs/FIRST_WEEKEND_BLUEPRINTS.md), [troubleshooting decision tree](docs/TROUBLESHOOTING_DECISION_TREE.md)
+  (PR #266), [zero-to-calibrated walkthrough](docs/ZERO_TO_CALIBRATED_WALKTHROUGH.md) and
+  [deployment operations runbook](docs/DEPLOYMENT_OPERATIONS_RUNBOOK.md) (PR #268).
+- [Agent integration](docs/AGENT_INTEGRATION_GUIDE.md), [DIY acoustic measurement](docs/DIY_ACOUSTIC_MEASUREMENT_GUIDE.md) (PR #272),
+  [speaker safety architecture](docs/SPEAKER_SAFETY_ARCHITECTURE.md), [contributor and plugin guide](docs/CONTRIBUTOR_AND_PLUGIN_GUIDE.md)
+  (PR #277), [multi-zone workshop architectures](docs/MULTI_ZONE_WORKSHOP_ARCHITECTURES.md) and
+  [streaming and source integration](docs/STREAMING_AND_SOURCE_INTEGRATION.md) (PR #279).
+- [Home automation and voice recipes](docs/HOME_AUTOMATION_AND_VOICE_RECIPES.md) and
+  [calibration case studies](docs/REAL_WORLD_CALIBRATION_CASE_STUDIES.md), which are illustrations and not measured results
+  (PR #284). Documentation and example scripts.
+
+### Added: guides with example planners
+
+- [Build budget and seasonal maintenance](docs/guides/maintenance-and-bom-planning-guide.md) (PR #215),
+  [outdoor and driveway zones](docs/guides/outdoor-and-driveway-audio-guide.md) (PR #216),
+  [turntable, phono and analog input](docs/guides/turntable-phono-and-analog-input-guide.md) (PR #221),
+  [multi-sub arrays](docs/guides/multi-sub-array-and-bass-uniformity-guide.md) (PR #248) and
+  [speaker impedance and amplifier load](docs/guides/speaker-impedance-and-amp-load-guide.md) (PR #253). The scripts calculate from
+  stated values and apply nothing.
+
+### Fixed: DSP linter YAML, example presets and a delay cap
+
+- The [DSP linter](docs/dsp-linter.md) example refuses YAML that CamillaDSP would read differently (some Unicode line breaks, and a
+  leading `?` in a flow collection) and exits with 2 (PR #217).
+- The hearing safety and driver excursion examples handle `--nrr 0` on the dual preset and note a stale preset power (PR #222).
+- The thermal compression advisor keeps its verdict when the pipe closes, the DAC routing example checks YAML for cut-only gain
+  more strictly, and delay is capped at 20 ms (PR #261).
+
+### Changed: a more conservative class AB efficiency in the rack thermal advisor
+
+- The default is now the smaller of 0.55 and the class B bound for the stated duty, so the heat of an amplifier rack is no longer
+  underestimated (PR #149).
+
+### Added: cabling in the dashboard, on the command line and for agents
+
+- The read-only [`#cabling` panel](docs/dashboard.md#speaker-wire-gauge-cable-run--interconnect-loss) (PR #150).
+- `garage-audio cabling speaker-run`, `interconnect` and `audit`, and the agent operations `cabling.evaluate_speaker_run`,
+  `cabling.evaluate_interconnect_run` and `cabling.audit_plan` (PR #151).
+
+### Added: rack heat, passive crossover and diffuser tools in the ops MCP server
+
+- Nine read-only tools, `rack_thermal_*`, `passive_crossover_*` and `diffuser_*`. The ops server now has 197 tools, 136 of them
+  read-only (PR #153).
+
+### Added: maintenance, rack heat, environment and power surfaces
+
+- Nine read-only ops MCP tools for maintenance, cabling and profile diff (PR #142).
+- `garage-audio maintenance`, `rack-thermal` and `environment`, with their agent operations (PR #146).
+- The read-only [`#power` panel](docs/dashboard.md#ac-power-circuit-budget--ground-loop-isolation) for circuit budget and ground
+  loops (PR #145).
+
+### Added: more read-only advisors
+
+All are Python modules, some with their own `python3 -m` command. They have no `garage-audio` command, MCP tool or panel unless
+another entry says otherwise. None plays or applies anything, and all are tested with synthetic data only.
+
+- [Rack thermal](docs/rack-thermal-advisor.md) (PR #141), [passive crossover](docs/passive-crossover-advisor.md) (PR #144),
+  [diffuser](docs/diffuser-advisor.md) (PR #147), [vibration](docs/vibration-advisor.md) (PR #154),
+  [open door](docs/open-door-advisor.md) (PR #157), [measurement sweep](docs/sweep-advisor.md) (PR #161).
+- [Mounting](docs/mounting-advisor.md) (PR #165), [network audio](docs/network-audio-advisor.md) (PR #169),
+  [analog input](docs/analog-input-advisor.md) (PR #174), [headphone monitor](docs/headphone-monitor-advisor.md) (PR #178),
+  [outdoor zone](docs/outdoor-zone-advisor.md) (PR #185), [latency and codec](docs/latency-codec-advisor.md) (PR #191).
+- [Sample rate](docs/sample-rate-advisor.md) (PR #196), [speech clarity](docs/speech-clarity-advisor.md) (PR #201),
+  [driver excursion](docs/driver-excursion-advisor.md) (PR #205), [hearing safety](docs/hearing-safety-advisor.md) (PR #210),
+  [phono cartridge](docs/phono-cartridge-advisor.md) (PR #214), [SBIR reflection](docs/sbir-reflection-advisor.md) (PR #220).
+- [Feedback margin](docs/feedback-margin-advisor.md) (PR #227), [loudness contour](docs/loudness-contour-advisor.md) (PR #233),
+  [group delay](docs/group-delay-advisor.md) (PR #240), [thermal compression](docs/thermal-compression-advisor.md) (PR #245).
+
+### Fixed: safety findings in advisors, examples and hardware profiles
+
+- A ported enclosure's default subsonic filter follows the tuning its port length really gives (PR #158).
+- The Scarlett 2i2 and miniDSP Flex hardware profiles match only their own devices (PR #177).
+- The commissioning pre-flight checker refuses line breaks hidden in YAML comments (PR #180).
+- The rack power example counts stated amplifier, subwoofer and other equipment power in the circuit budget (PR #190).
+- Speech clarity judges hearing safety on the total level and fails from 95 dBA (PR #211).
+- Rack thermal keeps the circuit wire gauge, and stays failed when airflow is unknown (PR #228).
+- The vibration advisor's rattle check clamps the isolation natural frequency (PR #236).
+- Closed-pipe exit codes, input limits, the 20 ms delay cap, the limiter bound and the ported subsonic guard in several advisors and
+  examples (PRs #242 and #247).
+
+### Added: guides, examples and project documentation
+
+- Project files and reference documents: build blueprints (PR #155), contributing and security playbooks and safety invariants
+  (PR #156), troubleshooting runbook and prompt library (PR #159), issue forms and checklists (PR #160), comparison and buying
+  guide (PR #162), starter CamillaDSP profiles (PR #163), MCP client config templates (PR #164).
+- Walkthroughs and tools: example measurements (PR #166), deployment templates (PR #168), architecture diagrams and glossary
+  (PR #167), Python SDK examples (PR #170), REW and AutoEQ interop (PR #171), hardware compatibility (PR #172), Day-0
+  commissioning (PR #173), listening scenes and automation (PR #175), multi-sub walkthrough (PR #176), Home Assistant, REST and
+  MQTT (PR #179).
+- Guides with examples: PRs #181, #183, #184, #186, #187, #188, #189, #192, #193, #194, #195, #197, #198, #199, #200, #202,
+  #203, #204, #206, #207, #208, #209, #212, #213, #218, #219, #223, #224, #225, #226, #229, #230, #231, #232, #234, #235, #237,
+  #238, #239, #241, #243, #244 and #246. The [documentation index](docs/README.md#guides) lists them.
+- Install and hardware profile docs synced, with a guide to DIY acoustic panels (PR #182).
+- Documentation waves, including recipes and changelog entries (PRs #100, #127, #139, #143 and #152).
+
+### Added: scenes, room history, routing, fleet planning and acoustic planners
+
+These were merged without entries here. All planners are read-only or only store their own records.
+
+- Dashboard tool timeline, quick actions and health strip (PR #39), listening scenes and guided room tuning (PR #40), portable
+  [profile bundles](docs/profile-bundles.md) (PRs #41 and #46), [quiet hours and sleep timer](docs/playback-schedules.md) (PR #42).
+- [Acoustic history and drift](docs/acoustic-history.md) (PRs #43, #44 and #62), [source routing](docs/source-routing.md)
+  (PRs #45 and #51), [fleet planning](docs/fleet-profiles.md) (PR #47), [audit reports](docs/audit-report.md) (PR #49).
+- [Target curves](docs/target-curves.md) (PRs #50 and #56), [crossover advisor](docs/crossover-advisor.md) (PR #52),
+  [room modes](docs/room-acoustics.md) (PRs #54 and #63), [room decay](docs/room-decay.md) (PRs #58 and #66),
+  [multi-sub](docs/multisub-optimizer.md) (PR #61).
+- [Loudness](docs/loudness-planner.md) (PRs #64, #71 and #72), [zone sync](docs/zone-sync.md) (PR #67),
+  [gain staging](docs/gain-staging.md) (PR #70), [measurement QA](docs/measurement-qa.md) (PR #75).
+- Ops MCP tools and agent operations for these (PRs #53, #55, #57, #59, #65, #69, #74 and #76), hardening of the crossover
+  audit, room decay, multi-sub and tuning ledger (PR #68), and README and guide refreshes (PRs #60 and #73).
+
 ### Changed: a pre-purchase recipe, and links from the parts list to maintenance
 
 - The [use-case cookbook](docs/guides/use-cases.md#18-hardware-bom-signal-chain-compatibility--budget-pre-purchase-check) has a
