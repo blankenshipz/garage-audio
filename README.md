@@ -10,7 +10,7 @@ play a loud test signal: see [the limits](#hard-speaker-safety-guarantees). It r
 is MIT licensed.
 
 **Try it with no audio hardware.** The demo runs the real planners and safety checks on three synthetic rooms. It needs
-git and Python 3.13 or newer on Linux, and nothing to install; it plays, writes and applies nothing:
+git and Python 3.13 or newer on Linux, and nothing to install; it plays and applies nothing and writes no output files:
 
 ```sh
 git clone https://github.com/blankenshipz/garage-audio

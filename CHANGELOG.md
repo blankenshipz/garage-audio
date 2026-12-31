@@ -47,7 +47,9 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 ### Added: acoustic isolation and port velocity advisors
 
 - A read-only [isolation and neighbor spill advisor](docs/isolation-advisor.md) (PR #98) and a read-only
-  [port velocity and chuffing advisor](docs/port-velocity-advisor.md) (PR #249). Python only. Tested with synthetic data only.
+  [port velocity and chuffing advisor](docs/port-velocity-advisor.md) (PR #249). The port velocity advisor has a command,
+  `python3 -m garage_audio.port_velocity_advisor`. Neither has a `garage-audio` command, MCP tool or panel. Tested with synthetic
+  data only.
 
 ### Added: zero-hardware demos and DIY builds
 
@@ -73,7 +75,7 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
   [streaming and source integration](docs/STREAMING_AND_SOURCE_INTEGRATION.md) (PR #279).
 - [Home automation and voice recipes](docs/HOME_AUTOMATION_AND_VOICE_RECIPES.md) and
   [calibration case studies](docs/REAL_WORLD_CALIBRATION_CASE_STUDIES.md), which are illustrations and not measured results
-  (PR #284). Documentation and example scripts.
+  (PR #284). These guides are documentation; PR #256 also added the audit script.
 
 ### Added: guides with example planners
 
@@ -95,8 +97,9 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 
 ### Changed: a more conservative class AB efficiency in the rack thermal advisor
 
-- The default is now the smaller of 0.55 and the class B bound for the stated duty, so the heat of an amplifier rack is no longer
-  underestimated (PR #149).
+- The default is now the smaller of 0.55 and the class B bound for the stated duty. The old fixed 0.55 could understate the heat
+  considerably. A real amplifier is below that bound, so real heat can still be higher than the new result; measure when a decision
+  depends on it (PR #149).
 
 ### Added: cabling in the dashboard, on the command line and for agents
 
@@ -108,6 +111,17 @@ Nearly all of this is tested with fakes and synthetic data only, not on real har
 
 - Nine read-only tools, `rack_thermal_*`, `passive_crossover_*` and `diffuser_*`. The ops server now has 197 tools, 136 of them
   read-only (PR #153).
+
+### Added: BOM, DSP linter and listening test tools, commands and agent operations
+
+- Seven read-only ops MCP tools: `bom_check_compatibility`, `bom_budget_plan`, `bom_audit`, `dsp_lint_check`,
+  `dsp_lint_chain_response`, `dsp_lint_diff` and `abx_level_match` (PR #137).
+- `garage-audio bom` (`chain`, `budget`, `audit`), `garage-audio dsp-linter` (`check`, `response`, `diff`; the checks of `lint-dsp`
+  with configuration and options in one JSON object) and `garage-audio listening-test` (`level-match`, `plan`, `evaluate`,
+  `audit`) (PR #140).
+- The agent operations `bom.validate_signal_chain`, `bom.evaluate_budget`, `bom.audit_plan`, `listening_test.level_match`,
+  `listening_test.plan`, `listening_test.evaluate` and `listening_test.audit` (PR #140).
+- They calculate and report; they play and apply nothing.
 
 ### Added: maintenance, rack heat, environment and power surfaces
 
@@ -165,14 +179,19 @@ another entry says otherwise. None plays or applies anything, and all are tested
 ### Added: scenes, room history, routing, fleet planning and acoustic planners
 
 These were merged without entries here. The acoustic planners change no sound, though target curves can be saved. Listening
-scenes, quiet hours, the sleep timer and profile bundle imports can change playback or stored settings when asked.
+scenes, quiet hours, the sleep timer and profile bundle imports can change playback or stored settings when asked. Ops write
+tools also store routing rules, acoustic history records, fleet targets, and guided-tuning sessions and profiles.
 
-- Dashboard tool timeline, quick actions and health strip (PR #39).
+The new `garage-audio` commands here are `tune`, `bundle`, `routing`, `target`, `room-modes`, `decay`, `multisub`, `loudness`,
+`sync`, `gain-staging` and `mic-check`.
+
+- Dashboard tool timeline, quick actions and health strip, and the read-only agent operation `agent.context` (PR #39).
 - [Listening scenes](docs/listening-scenes.md) and [guided room tuning](docs/guided-room-tuning.md), both new since 0.1.0, with
   their ops MCP tools (PR #40) and a dashboard panel for scenes and source routing (PR #51).
 - Portable [profile bundles](docs/profile-bundles.md) (PRs #41 and #46), and [quiet hours and a sleep
   timer](docs/playback-schedules.md), which never start playback, and whose volume ceilings only lower the volume (PR #42).
-- [Acoustic history and drift](docs/acoustic-history.md), with a dashboard panel and ops MCP tools (PRs #43, #44 and #62),
+- [Acoustic history and drift](docs/acoustic-history.md), with agent operations, a dashboard panel and ops MCP tools (PRs #43,
+  #44 and #62),
   [source routing](docs/source-routing.md) (PR #45), [fleet planning](docs/fleet-profiles.md) (PR #47) and
   [audit reports](docs/audit-report.md) (PR #49).
 - [Target curves](docs/target-curves.md) (PR #50), [crossover advisor](docs/crossover-advisor.md) (PR #52),
@@ -184,6 +203,16 @@ scenes, quiet hours, the sleep timer and profile bundle imports can change playb
   (PR #66), and loudness, quiet hours and the sleep timer (PR #72).
 - Ops MCP tools and agent operations for many of these (PRs #53, #55, #57, #59, #65, #69, #74 and #76), hardening of the
   crossover audit, room decay, multi-sub and tuning ledger (PR #68), and README and guide refreshes (PRs #60 and #73).
+
+### Added: smart diagnostics, conversation management and more ops MCP tools
+
+- [Smart diagnostics](docs/smart-diagnostics.md): `diagnostics_analyze` names the layer that stops the sound and changes nothing.
+  `diagnostics_remediate` applies only a short list of fixes, such as unmuting, which can make a running stream audible; use
+  `dry_run` first (PR #33). The ops MCP server has both, and `system_capabilities` (PR #38).
+- Worker-mode ops MCP tools `dsp_set_crossover`, `dsp_preset_list`, `dsp_preset_apply`, `dsp_ab_compare` and
+  `dsp_identify_speaker`, which plays three short tones on one speaker, beside the snapshot tools below (PR #34).
+- The agent operations `agent.session.rename`, `.clear` and `.export`, a list of the changes each agent turn made, and a one-step
+  undo of its last DSP change (PR #35).
 
 ### Changed: a pre-purchase recipe, and links from the parts list to maintenance
 

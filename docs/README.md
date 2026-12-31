@@ -335,7 +335,7 @@ or [diy-builds](../examples/diy-builds/README.md) (four checked parts lists).
 | [operations/uninstall.md](operations/uninstall.md) | Guide | Removing the Docker stack by hand, and what to keep for a reinstall. Written from the installers, not run on a real host |
 | [DEPLOYMENT_OPERATIONS_RUNBOOK.md](DEPLOYMENT_OPERATIONS_RUNBOOK.md) | Guide | Day-2 checklists for a long-running mini-PC: upgrade with a way back, stopped service, seasons, asking for help |
 | [guides/deployment-and-operations.md](guides/deployment-and-operations.md) | Guide | Running on your own Linux host: pinning the DAC, stop behaviour, upgrades, remote access, quiet checks |
-| [LINUX_HOST_HARDENING_AND_AUDIO_TUNING.md](LINUX_HOST_HARDENING_AND_AUDIO_TUNING.md) | Guide | Making an Ubuntu, Debian or Raspberry Pi audio host quiet, stable and recoverable |
+| [LINUX_HOST_HARDENING_AND_AUDIO_TUNING.md](LINUX_HOST_HARDENING_AND_AUDIO_TUNING.md) | Guide | Making an Ubuntu or Debian x86_64 audio host, or a Raspberry Pi used as a separate player, quiet, stable and recoverable |
 | [audio-recovery.md](audio-recovery.md) | Reference | The lifecycle owner, what recovers, heartbeat tolerance, startup sound risk. The first half is reference; from "Frozen deployment and rollback" onward it is a record of the reference host |
 | [audio-boot.md](audio-boot.md) | Reference | The root-owned boot configuration schema and the frozen boot transaction |
 | [container-audio.md](container-audio.md) | Reference | Container topology, sockets and volumes. Its opening status lines predate the hardware implementation |
