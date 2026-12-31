@@ -1,0 +1,133 @@
+# Garage Audio blueprint 2 of 4. Guide: docs/HOME_ASSISTANT_GARAGE_AUTOMATIONS.md
+# Needs rest_command.garage_audio_volume_get, garage_audio_volume_set and garage_audio_playback_pause from the guide,
+# and Music Assistant connected to Garage Audio. Contains no address and no secret.
+blueprint:
+  name: Garage Audio - shop tool auto duck
+  description: >-
+    Lowers the music, or pauses it, when a smart plug reports that a shop tool is running. It only ever lowers the volume
+    and never brings it back or resumes: a person does that. It is no hearing protection and no circuit breaker. Use a
+    plug that is rated for the starting current of the tool.
+  domain: automation
+  author: Garage Audio contributors
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    tool_power:
+      name: Tool power sensor
+      description: The power sensor of the smart plug, in watts.
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              device_class: power
+    power_threshold_w:
+      name: Running above
+      description: Set it above the idle power of the tool.
+      default: 400
+      selector:
+        number:
+          min: 10
+          max: 1800
+          step: 10
+          unit_of_measurement: W
+    run_time:
+      name: For at least
+      description: Ignores short peaks.
+      default:
+        seconds: 2
+      selector:
+        duration:
+    response:
+      name: What to do
+      default: duck
+      selector:
+        select:
+          options:
+            - label: Lower the volume
+              value: duck
+            - label: Pause the music
+              value: pause
+    duck_volume_pct:
+      name: Lower the volume to
+      description: A ceiling. A volume that is already lower stays as it is.
+      default: 15
+      selector:
+        number:
+          min: 0
+          max: 50
+          step: 1
+          unit_of_measurement: "%"
+
+alias: Garage Audio - shop tool auto duck
+description: Lowers or pauses the music while a shop tool runs. Never raises the volume and never resumes.
+mode: single
+max_exceeded: silent
+
+variables:
+  response_mode: !input response
+  duck_ceiling: !input duck_volume_pct
+
+triggers:
+  - trigger: numeric_state
+    entity_id: !input tool_power
+    above: !input power_threshold_w
+    for: !input run_time
+
+actions:
+  # Each branch checks its own reply: a variable set inside a branch is not always visible after it.
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ response_mode == 'pause' }}"
+        sequence:
+          - action: rest_command.garage_audio_playback_pause
+            response_variable: reply
+            continue_on_error: true
+          - if:
+              - condition: template
+                value_template: >-
+                  {{ reply is not defined or reply.content is not mapping or reply.content.get('ok') is not true }}
+            then:
+              - action: persistent_notification.create
+                data:
+                  notification_id: garage_audio_tool_duck
+                  title: Garage Audio
+                  message: A shop tool is running, but the music was not confirmed as lowered or paused. Turn it down by hand.
+    default:
+      - action: rest_command.garage_audio_volume_get
+        response_variable: current
+        continue_on_error: true
+      - variables:
+          level: >-
+            {{ ((current.content.get('result') or {}).get('level'))
+               if current is defined and current.content is mapping else none }}
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ level is not number }}"
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: garage_audio_tool_duck
+                  title: Garage Audio
+                  message: A shop tool is running, but the music was not confirmed as lowered or paused. Turn it down by hand.
+          # Cut only: a level is sent only when the present one is known and higher.
+          - conditions:
+              - condition: template
+                value_template: "{{ level > duck_ceiling }}"
+            sequence:
+              - action: rest_command.garage_audio_volume_set
+                data:
+                  level: "{{ [level, duck_ceiling] | min | int }}"
+                response_variable: reply
+                continue_on_error: true
+              - if:
+                  - condition: template
+                    value_template: >-
+                      {{ reply is not defined or reply.content is not mapping or reply.content.get('ok') is not true }}
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: garage_audio_tool_duck
+                      title: Garage Audio
+                      message: A shop tool is running, but the music was not confirmed as lowered or paused. Turn it down by hand.

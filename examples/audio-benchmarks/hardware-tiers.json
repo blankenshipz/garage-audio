@@ -1,0 +1,66 @@
+{
+  "schema": "garage-audio/hardware-tiers",
+  "schema_version": 1,
+  "note": "No machine of any tier below was benchmarked. vendor: copied from the source. estimate: planning advice, not a measurement.",
+  "tiers": [
+    {
+      "id": "raspberry-pi-4",
+      "name": "Raspberry Pi 4",
+      "full_stack": false,
+      "roles": "Planners and this benchmark, a separate player, or a standalone CamillaDSP that you manage yourself",
+      "figures": {
+        "cpu": {"value": "4 x Arm Cortex-A72, 1.5 GHz", "basis": "vendor", "source": "https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/processors/bcm2711.adoc"},
+        "power_supply": {"value": "3 A USB-C at 5.1 V", "basis": "vendor", "source": "https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/raspberry-pi/power-supplies.adoc"},
+        "usb_peripheral_current": {"value": "1.2 A in total", "basis": "vendor", "source": "https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/raspberry-pi/power-supplies.adoc"},
+        "ram": {"value": "2 GB or more", "basis": "estimate"}
+      }
+    },
+    {
+      "id": "raspberry-pi-5",
+      "name": "Raspberry Pi 5",
+      "full_stack": false,
+      "roles": "Planners and this benchmark, a separate player, or a standalone CamillaDSP that you manage yourself",
+      "figures": {
+        "cpu": {"value": "4 x Arm Cortex-A76, 2.4 GHz", "basis": "vendor", "source": "https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/processors/bcm2712.adoc"},
+        "power_supply": {"value": "27 W USB-C (5 A)", "basis": "vendor", "source": "https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/raspberry-pi/power-supplies.adoc"},
+        "usb_peripheral_current": {"value": "1.6 A with a 5 A supply, 600 mA with another one", "basis": "vendor", "source": "https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/raspberry-pi/power-supplies.adoc"},
+        "ram": {"value": "2 GB or more", "basis": "estimate"}
+      }
+    },
+    {
+      "id": "intel-n100-mini-pc",
+      "name": "Intel N100 mini-PC",
+      "full_stack": true,
+      "roles": "Candidate host for the full stack; not tested by this project",
+      "figures": {
+        "cpu": {"value": "4 cores, 4 threads, up to 3.40 GHz", "basis": "vendor", "source": "https://www.intel.com/content/www/us/en/products/sku/231803/intel-processor-n100-6m-cache-up-to-3-40-ghz/specifications.html"},
+        "processor_tdp": {"value": "6 W (processor only, not the whole box)", "basis": "vendor", "source": "https://www.intel.com/content/www/us/en/products/sku/231803/intel-processor-n100-6m-cache-up-to-3-40-ghz/specifications.html"},
+        "max_memory": {"value": "16 GB", "basis": "vendor", "source": "https://www.intel.com/content/www/us/en/products/sku/231803/intel-processor-n100-6m-cache-up-to-3-40-ghz/specifications.html"},
+        "ram": {"value": "8 GB or more", "basis": "estimate"},
+        "power": {"value": "about 15 W while playing", "basis": "estimate"}
+      }
+    },
+    {
+      "id": "repurposed-office-pc",
+      "name": "Repurposed office PC (x86_64)",
+      "full_stack": true,
+      "roles": "Candidate host for the full stack if it runs Linux x86_64; fans collect workshop dust",
+      "figures": {
+        "cpu": {"value": "x86_64, 4 threads or more", "basis": "estimate"},
+        "ram": {"value": "8 GB or more", "basis": "estimate"},
+        "power": {"value": "30 to 70 W while playing", "basis": "estimate"}
+      }
+    },
+    {
+      "id": "generic-arm-sbc",
+      "name": "Generic Arm single-board computer",
+      "full_stack": false,
+      "roles": "Planners and this benchmark, a separate player, or a standalone CamillaDSP that you manage yourself",
+      "figures": {
+        "cpu": {"value": "64-bit Arm, 4 cores", "basis": "estimate"},
+        "ram": {"value": "2 GB or more", "basis": "estimate"},
+        "power": {"value": "5 to 15 W", "basis": "estimate"}
+      }
+    }
+  ]
+}
