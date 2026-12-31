@@ -66,13 +66,14 @@ A measurement microphone such as a UMIK-1 or an ECM8000 that is monitored into t
 
 | Check | Fails when | Option |
 |---|---|---|
-| loopback | monitored into the playback and not muted | `--live-monitor`, `--monitor-muted`, `--mic-model` |
+| loopback | monitored into the playback and not muted, or `--no-monitor-muted` without `--no-live-monitor` | `--live-monitor`, `--monitor-muted`, `--mic-model` |
 | sweep level | above -12 dBFS | `--sweep-dbfs` |
 | identify level | above -20 dBFS | `--identify-dbfs` |
 | cut only | a requested notch or EQ band boosts | `--notch`, `--peq` |
 
-`--no-live-monitor` says the microphone does not reach the playback. A sweep or identify level without either statement
-is a `warn`. The guard only knows what you state: it does not inspect the routing of the machine.
+`--no-live-monitor` says the microphone does not reach the playback. `--no-monitor-muted` alone counts as a live
+loopback, with or without a signal level. A sweep or identify level with neither `--live-monitor`, `--no-live-monitor`
+nor `--no-monitor-muted` is a `warn`. The guard only knows what you state: it does not inspect the routing of the machine.
 
 ## Ringing candidates and notches
 
@@ -124,6 +125,12 @@ Read-only: nothing was changed or played. This is an estimate from stated values
 Every command takes `--json` and `--help`. Exit code 0 is `pass`, 1 is `warn`, 2 is `fail` or refused. `presets` and `thresholds`
 exit 0. A check without the values it needs is `skipped` and does not count, so read the checks: a `pass` without
 distances says nothing about the margin.
+
+A set-up with nothing to judge is refused with `nothing_to_judge`. `analyze`, and each side of `compare`, needs the four
+distances, `--live-monitor` or `--no-live-monitor` or `--no-monitor-muted`, a sweep or identify level, or a requested
+notch or EQ cut. `notches` does not judge the margin, so distances are not enough for it, and the four presets that
+state only a layout are refused. It accepts the other inputs above, and also measured peaks, `--front-wall-m` or the room
+sizes, because it has candidates to give for them. `pag-nag` needs the distances.
 
 `analyze`, `pag-nag`, `notches` and `dsp-config` take a set-up from `--preset` or from `--input FILE` (JSON, `-` for
 stdin), and the other options go on top of it. `compare` takes `--preset` twice, or `--input` with `before` and `after`.
@@ -188,8 +195,9 @@ placeholders yourself. The capture device is the program source: no measurement 
 
 `--sample-rate-hz` defaults to 48000. A value outside a bound, a signal level above its ceiling, a live loopback or a
 boost is refused with exit code 2 and no YAML. A weak gain margin is not refused: the configuration only protects, so
-it is printed and `scenario_verdict` in the JSON tells what the set-up is worth. The exit code of `dsp-config` is then
-still 0.
+it is printed, and `scenario_verdict` in the JSON tells what the set-up is worth. A `warn` or `fail` is also a comment at
+the top of the YAML, with the check that caused it. The exit code of `dsp-config` is then still 0. With nothing to judge,
+`dsp-config` still prints the protective configuration, and `scenario_verdict` is `skipped`.
 
 Only requested and measured notches go into the configuration, never predicted ones. Every configuration is checked
 with `garage_audio.dsp_linter` and refused if that reports anything. The play cap is only a comment in the YAML:
@@ -313,6 +321,7 @@ Python API and the command line. Without `--json` the message is one line on std
 | `unsafe_filter` | a boost, a steep shelf or notches too close together |
 | `live_loopback` | `dsp-config` with an unmuted monitored microphone |
 | `level_ceiling` | `dsp-config` with a level above its ceiling |
+| `nothing_to_judge` | no value from which a verdict can be given |
 | `lint_failed` | the linter refuses the configuration |
 | `invalid_input` | the input is too large or is not acceptable JSON |
 | `input_unreadable` | the file of `--input` cannot be read |

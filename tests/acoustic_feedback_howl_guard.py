@@ -144,8 +144,8 @@ class MarginTests(Case):
         self.assertEqual((report['result'], report['verdict'], report['before']['verdict']), ('safer', 'pass', 'fail'))
         self.assertAlmostEqual(report['metrics']['margin_db']['change'], 10 * math.log10(4), places=5)
         self.assertEqual(engine.compare(ROOMLESS, ROOMLESS)['result'], 'same')
-        empty = engine.compare({}, {})
-        self.assertIsNone(empty['metrics']['pag_db']['change'])
+        roomless = engine.compare({'live_monitor': False}, {'live_monitor': False})
+        self.assertIsNone(roomless['metrics']['pag_db']['change'])
 
 
 class GuardTests(Case):
@@ -160,8 +160,58 @@ class GuardTests(Case):
                 report = engine.notches({**flags, 'sweep_dbfs': -18.0})
                 self.assertEqual((report['checks']['loopback']['status'], report['verdict']), (status, status))
 
-    def test_nothing_to_judge_is_not_a_skipped_verdict(self):
-        self.assertEqual(engine.analyze({})['verdict'], 'pass')
+    def test_unmuted_without_live_monitor_is_a_live_loopback(self):
+        for level in (None, ('sweep_dbfs', -18.0), ('identify_dbfs', -24.0)):
+            with self.subTest(level=level):
+                profile = {'monitor_muted': False, **dict([level] if level else [])}
+                flags = ['--no-monitor-muted', *([f"--{level[0].replace('_', '-')}={level[1]}"] if level else [])]
+                for work in (engine.analyze, engine.notches):
+                    report = work(profile)
+                    self.assertEqual((report['verdict'], report['checks']['loopback']['status']), ('fail', 'fail'))
+                    status, out, err = run(work.__name__, *flags, '--json')
+                    self.assertEqual((status, err, json.loads(out)['verdict']), (2, '', 'fail'))
+                self.assertEqual(engine.compare(ROOMLESS, profile)['verdict'], 'fail')
+                self.assert_refused(lambda: engine.dsp_config(profile), 'loopback', 'live_loopback')
+                self.assert_cli_refused(['dsp-config', *flags], 'loopback', 'live_loopback')
+                self.assertEqual(run('dsp-config', *flags)[:2], (2, ''))
+
+    def test_not_live_monitored_stays_allowed(self):
+        profile = {'live_monitor': False, 'monitor_muted': False, 'sweep_dbfs': -18.0}
+        flags = ['--no-live-monitor', '--no-monitor-muted', '--sweep-dbfs=-18']
+        self.assertEqual(engine.analyze(profile)['checks']['loopback']['status'], 'pass')
+        self.assertIn('yaml', engine.dsp_config(profile))
+        self.assertEqual((run('analyze', *flags)[0], run('dsp-config', *flags)[0]), (0, 0))
+
+    def test_nothing_to_judge_is_refused(self):
+        for profile, flags in (({'nom': 4}, ['--nom=4']), ({'monitor_muted': True}, ['--monitor-muted']),
+                               ({'mic_model': 'umik1'}, ['--mic-model=umik1'])):
+            for work in (engine.analyze, engine.notches):
+                with self.subTest(work=work.__name__, profile=profile):
+                    self.assert_refused(lambda: work(profile), 'live_monitor', 'nothing_to_judge')
+                    self.assert_cli_refused([work.__name__, *flags], 'live_monitor', 'nothing_to_judge')
+                    self.assertEqual(run(work.__name__, *flags)[:2], (2, ''))
+        for before, after, side in (({}, ROOMLESS, 'before'), (ROOMLESS, {}, 'after')):
+            with self.subTest(side=side):
+                self.assert_refused(lambda: engine.compare(before, after), f'{side}: ', 'nothing_to_judge')
+                with tempfile.TemporaryDirectory() as folder:
+                    path = Path(folder) / 'both.json'
+                    path.write_text(json.dumps({'before': before, 'after': after}), encoding='utf-8')
+                    self.assert_cli_refused(['compare', '--input', str(path)], f'{side}: ', 'nothing_to_judge')
+
+    def test_analyze_needs_more_than_candidates(self):
+        self.assert_refused(lambda: engine.analyze({'measured_peaks': [{'freq_hz': 630.0}]}), 'd0_m',
+                            'nothing_to_judge')
+        self.assert_cli_refused(['analyze', '--measured-peak=630'], 'd0_m', 'nothing_to_judge')
+        # notches has a result to give for a peak or a room, and analyze judges a requested cut.
+        self.assertEqual(engine.notches({'measured_peaks': [{'freq_hz': 630.0}]})['verdict'], 'pass')
+        self.assertEqual(run('notches', '--front-wall-m=0.6')[0], 0)
+        self.assertEqual(engine.analyze({'notches': [{'freq_hz': 2500.0}]})['verdict'], 'pass')
+        self.assertEqual(run('analyze', '--notch=2500')[0], 0)
+        # notches does not judge distances, so they are not enough for it, and its message does not ask for them.
+        self.assert_refused(lambda: engine.notches(ROOMLESS), 'measured_peaks', 'nothing_to_judge')
+        status, out, err = run('notches', *[f"--{key.replace('_', '-')}={value}" for key, value in ROOMLESS.items()])
+        self.assertEqual((status, out), (2, ''))
+        self.assertNotIn('d0_m', err)
 
     def test_level_ceilings(self):
         for name, ceiling in (('sweep_dbfs', -12.0), ('identify_dbfs', -20.0)):
@@ -358,6 +408,27 @@ class ConfigTests(Case):
         self.assertEqual((report['verdict'], report['scenario_verdict']), ('pass', 'fail'))
         self.assert_safe(report)
 
+    def test_weak_scenario_is_a_yaml_comment(self):
+        cases = (({**ROOMLESS, 'nom': 4}, 'fail', 'gain_margin'), ({**ROOMLESS, 'ds_m': 0.7}, 'warn', 'gain_margin'),
+                 ({'sweep_dbfs': -18.0}, 'warn', 'loopback'))
+        for profile, verdict, check in cases:
+            with self.subTest(verdict=verdict, check=check):
+                flags = [f"--{key.replace('_', '-')}={value}" for key, value in profile.items()]
+                report = engine.dsp_config(profile)
+                self.assertEqual(report['scenario_verdict'], verdict)
+                status, out, err = run('dsp-config', *flags)
+                self.assertEqual((status, err, out), (0, '', report['yaml']))
+                comments, body = out.split('---\n')
+                self.assertIn(f'# Scenario verdict: {verdict} ({check}).', comments)
+                self.assertTrue(all(line.startswith('#') for line in comments.splitlines()), comments)
+                self.assertNotIn('Scenario', body)
+        for profile, verdict in ((ROOMLESS, 'pass'), ({}, 'skipped')):
+            with self.subTest(verdict=verdict):
+                report = engine.dsp_config(profile)
+                self.assertEqual(report['scenario_verdict'], verdict)
+                self.assertNotIn('Scenario', report['yaml'])
+        self.assertNotIn('Scenario', run('dsp-config', '--layout=stereo')[1])
+
     def test_camilladsp_accepts_every_configuration(self):
         if not self.binary:
             self.skipTest('camilladsp is not available, so --check is not run')
@@ -445,7 +516,7 @@ class CommandTests(Case):
                 (('analyze', '--preset', WARN_PRESETS[0]), {'verdict', 'checks', 'gain', 'candidates',
                                                             'recommended_notches', 'physical_steps', 'note'}),
                 (('pag-nag', '--preset', WARN_PRESETS[0]), {'verdict', 'gain', 'note'}),
-                (('notches', '--preset', WARN_PRESETS[0]), {'verdict', 'checks', 'candidates', 'recommended_notches',
+                (('notches', '--preset', SAFE_PRESETS[0]), {'verdict', 'checks', 'candidates', 'recommended_notches',
                                                             'physical_steps', 'note'}),
                 (('compare', '--preset', WARN_PRESETS[0], '--preset', SAFE_PRESETS[1]),
                  {'verdict', 'before', 'after', 'result', 'metrics', 'note'}),
@@ -515,7 +586,8 @@ class GuideTests(Case):
         for name in engine.PRESETS:
             self.assertIn(f'`{name}`', text)
         for code in ('invalid_argument', 'unknown_field', 'missing_field', 'conflict', 'unsafe_filter',
-                     'live_loopback', 'level_ceiling', 'lint_failed', 'invalid_input', 'output_failed'):
+                     'live_loopback', 'level_ceiling', 'nothing_to_judge', 'lint_failed', 'invalid_input',
+                     'output_failed'):
             self.assertIn(f'`{code}`', text)
 
 

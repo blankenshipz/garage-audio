@@ -9,7 +9,7 @@ The gain maths is not here: ``feedback_margin_advisor.audit_feedback_margin`` ca
 both modules give the same margin for the same layout. A stated rejection in dB is turned into the angle at which the
 polar pattern has that ideal rejection, and then goes through the same maths.
 
-Verdicts are ``pass``, ``warn`` and ``fail``. Notches are cut-only and never count toward the margin. A frequency that
+Verdicts are ``pass``, ``warn`` and ``fail``; a set-up with nothing to judge is refused, not passed. Notches are cut-only and never count toward the margin. A frequency that
 was calculated from the room is labelled ``predicted``; only one that the caller states is ``measured``. Only measured
 and requested notches go into a configuration.
 
@@ -358,6 +358,9 @@ def _loopback_check(setup):
         name = '' if setup['mic_model'] == 'other' else f"{setup['mic_model']} "
         return _item(FAIL, f'The {name}microphone is monitored into the playback and not muted: a sweep or identify '
                      'signal can loop and howl. Mute its monitoring first.')
+    if live is None and muted is False:
+        return _item(FAIL, 'monitor_muted is false and live_monitor is not stated, so the microphone is taken to be '
+                     'monitored into the playback. Mute its monitoring, or state that it is not live monitored.')
     if live:
         return _item(PASS, 'The microphone is monitored into the playback, and that is muted.')
     if live is False:
@@ -458,16 +461,34 @@ def _ringing(setup):
 
 
 # ---- reports -------------------------------------------------------------------------------------
+def _judged(setup, checks):
+    """Whether a verdict says anything: a check ran, or there is a requested filter for cut_only to judge."""
+    return (any(item['status'] != SKIPPED for name, item in checks.items() if name != 'cut_only')
+            or bool(setup['notches'] or (setup['dsp'] and setup['dsp']['peq'])))
+
+
+_SAFETY_INPUTS = ('live_monitor (or monitor_muted false), or sweep_dbfs or identify_dbfs, or a requested notch or '
+                  'dsp.peq cut')
+
+
+def _nothing_to_judge(inputs):
+    raise HowlGuardError(f'profile: nothing to judge. Give {inputs}.', 'nothing_to_judge')
+
+
 def _analyze(setup):
     gain = _gain(setup)
     checks = {'gain_margin': _margin_check(gain), **_safety_checks(setup)}
-    return {**_head('analyze', setup['label']), 'verdict': _worst([item['status'] for item in checks.values()]),
+    verdict = _worst([item['status'] for item in checks.values()]) if _judged(setup, checks) else SKIPPED
+    return {**_head('analyze', setup['label']), 'verdict': verdict,
             'checks': checks, 'gain': gain, **_ringing(setup), 'note': SAFETY_NOTE}
 
 
 def analyze(profile):
     """Every check of one set-up, with its margin, candidate frequencies and notches."""
-    return _analyze(validate_profile(profile))
+    report = _analyze(validate_profile(profile))
+    if report['verdict'] == SKIPPED:
+        _nothing_to_judge(f'd0_m, d1_m, d2_m and ds_m, or {_SAFETY_INPUTS}')
+    return report
 
 
 def pag_nag(profile):
@@ -484,13 +505,22 @@ def notches(profile):
     """The safety checks, the candidate ringing frequencies, cut-only notches and physical steps."""
     setup = validate_profile(profile)
     checks = _safety_checks(setup)
+    ringing = _ringing(setup)
+    if not (_judged(setup, checks) or ringing['candidates']):
+        _nothing_to_judge(f'{_SAFETY_INPUTS}, or measured_peaks, front_wall_m or the room sizes')
     return {**_head('notches', setup['label']), 'verdict': _worst([item['status'] for item in checks.values()]),
-            'checks': checks, **_ringing(setup), 'note': SAFETY_NOTE}
+            'checks': checks, **ringing, 'note': SAFETY_NOTE}
 
 
 def compare(before, after):
     """Two set-ups next to each other. The verdict is that of ``after``."""
-    old, new = analyze(before), analyze(after)
+    reports = []
+    for side, profile in (('before', before), ('after', after)):
+        try:
+            reports.append(analyze(profile))
+        except HowlGuardError as error:
+            raise HowlGuardError(f'{side}: {error.message}', error.code) from None
+    old, new = reports
     rows = {}
     for name in ('pag_db', 'nag_db', 'margin_db', 'nom_penalty_db', 'polar_rejection_db'):
         one, two = (None if report['gain'] is None else report['gain'][name] for report in (old, new))
@@ -593,7 +623,8 @@ def dsp_config(profile):
     """A linted, cut-only CamillaDSP configuration as a dict and as YAML. Nothing is applied.
 
     A live loopback, a level above its ceiling or a boost is refused. A weak gain margin is not: the configuration only
-    protects, and ``scenario_verdict`` says what the set-up is worth.
+    protects, and ``scenario_verdict`` says what the set-up is worth, as does a YAML comment when it is warn or fail. It
+    is ``skipped`` when there is nothing to judge.
     """
     setup = validate_profile(profile)
     for name, item in _safety_checks(setup).items():
@@ -608,11 +639,17 @@ def dsp_config(profile):
         raise HowlGuardError('dsp: the linter refuses this configuration: '
                              + ' '.join([*lint['violations'], *lint['warnings']])[:400], 'lint_failed')
     play_cap = MAX_PLAY_CAP_MIN if setup['play_cap_min'] is None else setup['play_cap_min']
+    scenario = report['verdict']
+    weak = ''
+    if scenario in (WARN, FAIL):
+        names = ', '.join(name for name, item in report['checks'].items() if item['status'] == scenario)
+        weak = (f'# Scenario verdict: {scenario} ({names}).\n'
+                '# This configuration only protects; it does not prevent howl. Run analyze on the same set-up.\n')
     text = (f'# Made by garage_audio.{ENGINE}. It was not applied.\n'
             '# Replace both device names. The capture device is the program source, never a measurement microphone.\n'
             '# Keep every gain at 0 dB or below and the limiter last. Start with the amplifiers turned down.\n'
             f'# Stop playback after {play_cap:.10g} min at the latest; CamillaDSP does not enforce this.\n'
-            '---\n' + protective.to_yaml(config) + '\n')
+            f'{weak}---\n' + protective.to_yaml(config) + '\n')
     return {**_head('dsp-config', setup['label']), 'verdict': PASS, 'scenario_verdict': report['verdict'],
             'layout': dsp['layout'], 'play_cap_min': play_cap, 'notches': cuts,
             'lint': {'verdict': lint['verdict'], 'warnings': len(lint['warnings']), 'options': options},
