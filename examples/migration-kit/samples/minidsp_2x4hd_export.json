@@ -1,0 +1,47 @@
+{
+  "format": "garage-audio-migration-kit-minidsp",
+  "version": 1,
+  "device": "miniDSP 2x4 HD",
+  "notes": "SYNTHETIC example, typed by hand. miniDSP software does not write this file. The sub is ported and tuned to 32 Hz.",
+  "outputs": [
+    {
+      "role": "left",
+      "gain_db": -2.0,
+      "delay_ms": 4.2,
+      "high_pass": {"type": "LR", "slope_db_per_oct": 24, "freq_hz": 80},
+      "low_pass": null,
+      "peq": [
+        {"type": "LOW_SHELF", "freq_hz": 140, "gain_db": 3.0, "q": 0.7},
+        {"type": "PEAK", "freq_hz": 210, "gain_db": -3.5, "q": 3.2},
+        {"type": "HIGH_SHELF", "freq_hz": 8000, "gain_db": -2.0, "q": 1.1}
+      ]
+    },
+    {
+      "role": "right",
+      "gain_db": -2.0,
+      "delay_ms": 3.6,
+      "high_pass": {"type": "LR", "slope_db_per_oct": 24, "freq_hz": 80},
+      "low_pass": null,
+      "peq": [
+        {"type": "PEAK", "freq_hz": 165, "gain_db": -4.0, "q": 4.0},
+        {"type": "HIGH_SHELF", "freq_hz": 8000, "gain_db": -2.0, "q": 1.1},
+        {"type": "PEAK", "freq_hz": 900, "gain_db": -1.5, "q": 2.0, "bypass": true}
+      ]
+    },
+    {
+      "role": "sub",
+      "gain_db": 1.5,
+      "delay_ms": 0,
+      "invert": false,
+      "high_pass": {"type": "BW", "slope_db_per_oct": 24, "freq_hz": 15},
+      "low_pass": {"type": "LR", "slope_db_per_oct": 24, "freq_hz": 80},
+      "enclosure": "ported",
+      "port_tuning_hz": 32,
+      "limiter_dbfs": 0,
+      "peq": [
+        {"type": "PEAK", "freq_hz": 43, "gain_db": -6.5, "q": 5.0},
+        {"type": "PEAK", "freq_hz": 28, "gain_db": 4.0, "q": 1.5}
+      ]
+    }
+  ]
+}
