@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "notice": "100% synthetic. The hashes are counting patterns and belong to no real receiver. Never copy one into a real pin.",
+  "samples": [
+    {
+      "name": "stereo_2ch_spotify_connect_pinned_valid",
+      "description": "Stereo speakers, Spotify Connect, receiver equal to its pin.",
+      "expected": {
+        "status": "CONTRACT_VALID",
+        "exit_code": 0,
+        "failed_checks": []
+      },
+      "contract": {
+        "audio_boot_json_mode": "0600",
+        "docker_device_json_mode": "0444",
+        "receiver_binary_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "observed_receiver_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "systemd_restart": "no",
+        "max_play_minutes": 240,
+        "limiter_dbfs": -1.0,
+        "output_channels": [0, 1],
+        "speaker_mode": "stereo",
+        "streaming_source": "spotify_connect"
+      }
+    },
+    {
+      "name": "two_one_ported_sub_ma_pinned_valid",
+      "description": "2.1 with a ported sub tuned to 28 Hz and a 21 Hz subsonic high-pass, fed by Music Assistant.",
+      "expected": {
+        "status": "CONTRACT_VALID",
+        "exit_code": 0,
+        "failed_checks": []
+      },
+      "contract": {
+        "audio_boot_json_mode": "0600",
+        "docker_device_json_mode": "0444",
+        "receiver_binary_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "observed_receiver_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "systemd_restart": "no",
+        "max_play_minutes": 240,
+        "limiter_dbfs": -1.0,
+        "output_channels": [0, 1, 2],
+        "speaker_mode": "2.1",
+        "streaming_source": "music_assistant",
+        "ported_sub": true,
+        "fb_hz": 28.0,
+        "subsonic_hpf_hz": 21.0
+      }
+    },
+    {
+      "name": "active_biamp_4ch_ma_pinned_valid",
+      "description": "Active two-way speakers on four outputs, with the mandatory tweeter high-pass at 1600 Hz.",
+      "expected": {
+        "status": "CONTRACT_VALID",
+        "exit_code": 0,
+        "failed_checks": []
+      },
+      "contract": {
+        "audio_boot_json_mode": "0600",
+        "docker_device_json_mode": "0444",
+        "receiver_binary_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "observed_receiver_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "systemd_restart": "no",
+        "max_play_minutes": 240,
+        "limiter_dbfs": -1.0,
+        "output_channels": [0, 1, 2, 3],
+        "speaker_mode": "biamp",
+        "streaming_source": "music_assistant",
+        "tweeter_hpf_hz": 1600.0
+      }
+    },
+    {
+      "name": "receiver_upgrade_sha256_mismatch_blocked",
+      "description": "An upstream update replaced the receiver binary, so it no longer matches the pin: terminal stop.",
+      "expected": {
+        "status": "RECEIVER_SHA256_MISMATCH_TERMINAL_STOP",
+        "exit_code": 1,
+        "failed_checks": ["receiver_sha256_match"]
+      },
+      "contract": {
+        "audio_boot_json_mode": "0600",
+        "docker_device_json_mode": "0444",
+        "receiver_binary_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "observed_receiver_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+        "systemd_restart": "no",
+        "max_play_minutes": 240,
+        "limiter_dbfs": -1.0,
+        "output_channels": [0, 1],
+        "speaker_mode": "stereo",
+        "streaming_source": "spotify_connect"
+      }
+    },
+    {
+      "name": "short_session_90min_curfew_valid",
+      "description": "An evening session of at most 90 minutes behind a lower limiter.",
+      "expected": {
+        "status": "CONTRACT_VALID",
+        "exit_code": 0,
+        "failed_checks": []
+      },
+      "contract": {
+        "audio_boot_json_mode": "0600",
+        "docker_device_json_mode": "0444",
+        "receiver_binary_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "observed_receiver_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "systemd_restart": "no",
+        "max_play_minutes": 90,
+        "limiter_dbfs": -3.0,
+        "output_channels": [0, 1],
+        "speaker_mode": "stereo",
+        "streaming_source": "spotify_connect"
+      }
+    },
+    {
+      "name": "unsafe_world_readable_boot_json",
+      "description": "audio-boot.json is readable by every local user.",
+      "expected": {
+        "status": "CONTRACT_REFUSED",
+        "exit_code": 2,
+        "failed_checks": ["audio_boot_json_mode"]
+      },
+      "contract": {
+        "audio_boot_json_mode": "0644",
+        "docker_device_json_mode": "0444",
+        "receiver_binary_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "observed_receiver_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "systemd_restart": "no",
+        "max_play_minutes": 240,
+        "limiter_dbfs": -1.0,
+        "output_channels": [0, 1],
+        "speaker_mode": "stereo",
+        "streaming_source": "spotify_connect"
+      }
+    },
+    {
+      "name": "unsafe_systemd_restart_always",
+      "description": "Restart=always would hide a terminal security stop behind a restart loop.",
+      "expected": {
+        "status": "CONTRACT_REFUSED",
+        "exit_code": 2,
+        "failed_checks": ["systemd_restart"]
+      },
+      "contract": {
+        "audio_boot_json_mode": "0600",
+        "docker_device_json_mode": "0444",
+        "receiver_binary_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "observed_receiver_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "systemd_restart": "always",
+        "max_play_minutes": 240,
+        "limiter_dbfs": -1.0,
+        "output_channels": [0, 1],
+        "speaker_mode": "stereo",
+        "streaming_source": "spotify_connect"
+      }
+    },
+    {
+      "name": "unsafe_play_cap_over_240min",
+      "description": "Eight hours of unattended playback, twice the standing cap.",
+      "expected": {
+        "status": "CONTRACT_REFUSED",
+        "exit_code": 2,
+        "failed_checks": ["max_play_minutes"]
+      },
+      "contract": {
+        "audio_boot_json_mode": "0600",
+        "docker_device_json_mode": "0444",
+        "receiver_binary_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "observed_receiver_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "systemd_restart": "no",
+        "max_play_minutes": 480,
+        "limiter_dbfs": -1.0,
+        "output_channels": [0, 1],
+        "speaker_mode": "stereo",
+        "streaming_source": "spotify_connect"
+      }
+    }
+  ]
+}
