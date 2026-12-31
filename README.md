@@ -835,6 +835,19 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 | `research/` | Synthetic numerical research, unrelated to the running system |
 | `API_CONTRACT.md`, `API_CONTRACT_ROOM.md` | The dashboard application's typed operation contracts |
 
+## Architecture, safety model and contributor kit
+
+- **[Architecture and safety model](docs/ARCHITECTURE_AND_SAFETY_MODEL.md)** shows the sound and control paths, the invariants
+  and the code that enforces each, and why the limits sit below any agent. Its
+  [contributor preflight](examples/contributor-kit/verify_engine_pr.py) checks the test lists and the three repository checks
+  before you open a pull request. It runs no tests and does not judge your formulas.
+- **[Speaker directivity, toe-in and comb-filtering engine](docs/speaker-directivity-toe-in-engine.md)** estimates off-axis treble,
+  sidewall and ceiling comb-filter notches, and a toe-in angle from a few distances. It is read-only and its Highshelf only cuts.
+  It is an estimate from the values you enter, not a measurement.
+
+Adopt or extend it: [open an issue](https://github.com/blankenshipz/garage-audio/issues),
+[open a pull request](https://github.com/blankenshipz/garage-audio/pulls), or read the [contributing guide](CONTRIBUTING.md).
+
 ## Documentation
 
 [docs/README.md](docs/README.md) indexes every document and says which are guides, which
