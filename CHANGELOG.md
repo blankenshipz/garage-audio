@@ -28,6 +28,199 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Changed: the README, the documentation index and this changelog catch up
+
+- The [documentation index](docs/README.md) lists every document under `docs/`, grouped by what you want to do, and links the
+  example packs. The [README](README.md) shows how to try the project without hardware. Documentation only.
+
+### Added: multi-sub modal engine, agent policy simulator and listening fatigue engine
+
+- A [3D modal multi-sub engine](docs/multisub-optimizer-engine.md) (`python3 -m garage_audio.multisub_optimizer_engine`) for 2 to
+  4 subs and 1 to 16 seats. It prints a CamillaDSP configuration for review and applies nothing (PR #281).
+- An [agent policy engine](docs/agent-policy-engine.md) that checks a batch of changes against the safety limits, with a rollback
+  plan. It is a simulator: a library and a command, not an MCP tool, and it applies nothing (PR #260).
+- A [listening fatigue and hearing dose engine](docs/listening-fatigue-hearing-engine.md)
+  (`python3 -m garage_audio.listening_fatigue_hearing_engine`), which can print a cut-only protective CamillaDSP configuration
+  and applies nothing. It is not a measurement and not medical advice (PR #295).
+- Tested with synthetic data only.
+
+### Added: acoustic isolation and port velocity advisors
+
+- A read-only [isolation and neighbor spill advisor](docs/isolation-advisor.md) (PR #98) and a read-only
+  [port velocity and chuffing advisor](docs/port-velocity-advisor.md) (PR #249). The port velocity advisor has a command,
+  `python3 -m garage_audio.port_velocity_advisor`. Neither has a `garage-audio` command, MCP tool or panel. Tested with synthetic
+  data only.
+
+### Added: zero-hardware demos and DIY builds
+
+- [Try Garage Audio in 5 minutes](docs/TRY_WITHOUT_HARDWARE.md) with [three synthetic demo rooms](examples/room-calibration-demos/README.md)
+  (PR #292).
+- A [hardware compatibility and builds guide](docs/HARDWARE_COMPATIBILITY_AND_BUILDS.md) with
+  [four DIY builds](examples/diy-builds/README.md) and a verifier (PR #294). The builds are worked examples, not tested systems.
+
+### Added: adoption, operations and design guides
+
+- [Use cases](docs/USE_CASES.md), an [adoption playbook](docs/ADOPTION_PLAYBOOK.md) and a
+  [quickstart audit](examples/quickstart-audit/run_quickstart_audit.py) (PR #256).
+- [Hardware buyer's guide](docs/HARDWARE_BUYERS_GUIDE.md), [agent MCP cookbook](docs/AGENT_MCP_COOKBOOK.md) (PR #262),
+  [migration and comparison](docs/MIGRATION_AND_COMPARISON.md), [community showcase template](docs/COMMUNITY_SHOWCASE_TEMPLATE.md)
+  (PR #264), and [FAQ and decision guide](docs/FAQ_AND_DECISION_GUIDE.md) with
+  [Linux host hardening and tuning](docs/LINUX_HOST_HARDENING_AND_AUDIO_TUNING.md) (PR #285).
+- [First weekend blueprints](docs/FIRST_WEEKEND_BLUEPRINTS.md), [troubleshooting decision tree](docs/TROUBLESHOOTING_DECISION_TREE.md)
+  (PR #266), [zero-to-calibrated walkthrough](docs/ZERO_TO_CALIBRATED_WALKTHROUGH.md) and
+  [deployment operations runbook](docs/DEPLOYMENT_OPERATIONS_RUNBOOK.md) (PR #268).
+- [Agent integration](docs/AGENT_INTEGRATION_GUIDE.md), [DIY acoustic measurement](docs/DIY_ACOUSTIC_MEASUREMENT_GUIDE.md) (PR #272),
+  [speaker safety architecture](docs/SPEAKER_SAFETY_ARCHITECTURE.md), [contributor and plugin guide](docs/CONTRIBUTOR_AND_PLUGIN_GUIDE.md)
+  (PR #277), [multi-zone workshop architectures](docs/MULTI_ZONE_WORKSHOP_ARCHITECTURES.md) and
+  [streaming and source integration](docs/STREAMING_AND_SOURCE_INTEGRATION.md) (PR #279).
+- [Home automation and voice recipes](docs/HOME_AUTOMATION_AND_VOICE_RECIPES.md) and
+  [calibration case studies](docs/REAL_WORLD_CALIBRATION_CASE_STUDIES.md), which are illustrations and not measured results
+  (PR #284). These guides are documentation; PR #256 also added the audit script.
+
+### Added: guides with example planners
+
+- [Build budget and seasonal maintenance](docs/guides/maintenance-and-bom-planning-guide.md) (PR #215),
+  [outdoor and driveway zones](docs/guides/outdoor-and-driveway-audio-guide.md) (PR #216),
+  [turntable, phono and analog input](docs/guides/turntable-phono-and-analog-input-guide.md) (PR #221),
+  [multi-sub arrays](docs/guides/multi-sub-array-and-bass-uniformity-guide.md) (PR #248) and
+  [speaker impedance and amplifier load](docs/guides/speaker-impedance-and-amp-load-guide.md) (PR #253). The scripts calculate from
+  stated values and apply nothing.
+
+### Fixed: DSP linter YAML, example presets and a delay cap
+
+- The [DSP linter](docs/dsp-linter.md) example refuses YAML that CamillaDSP would read differently (some Unicode line breaks, and a
+  leading `?` in a flow collection) and exits with 2 (PR #217).
+- The hearing safety example treats `--nrr 0` as no protection, also on a dual-protection preset, and the driver excursion example
+  notes when changed values are still checked with the preset's power (PR #222).
+- The thermal compression advisor keeps its verdict when the pipe closes and checks YAML for cut-only gain more strictly, and the
+  DAC routing example fails a delay above 20 ms (PR #261).
+
+### Changed: a more conservative class AB efficiency in the rack thermal advisor
+
+- The default is now the smaller of 0.55 and the class B bound for the stated duty. The old fixed 0.55 could understate the heat
+  considerably. A real amplifier is below that bound, so real heat can still be higher than the new result; measure when a decision
+  depends on it (PR #149).
+
+### Added: cabling in the dashboard, on the command line and for agents
+
+- The read-only [`#cabling` panel](docs/dashboard.md#speaker-wire-gauge-cable-run--interconnect-loss) (PR #150).
+- `garage-audio cabling speaker-run`, `interconnect` and `audit`, and the agent operations `cabling.evaluate_speaker_run`,
+  `cabling.evaluate_interconnect_run` and `cabling.audit_plan` (PR #151).
+
+### Added: rack heat, passive crossover and diffuser tools in the ops MCP server
+
+- Nine read-only tools, `rack_thermal_*`, `passive_crossover_*` and `diffuser_*`. The ops server now has 197 tools, 136 of them
+  read-only (PR #153).
+
+### Added: BOM, DSP linter and listening test tools, commands and agent operations
+
+- Seven read-only ops MCP tools: `bom_check_compatibility`, `bom_budget_plan`, `bom_audit`, `dsp_lint_check`,
+  `dsp_lint_chain_response`, `dsp_lint_diff` and `abx_level_match` (PR #137).
+- `garage-audio bom` (`chain`, `budget`, `audit`), `garage-audio dsp-linter` (`check`, `response`, `diff`; the checks of `lint-dsp`
+  with configuration and options in one JSON object) and `garage-audio listening-test` (`level-match`, `plan`, `evaluate`,
+  `audit`) (PR #140).
+- The agent operations `bom.validate_signal_chain`, `bom.evaluate_budget`, `bom.audit_plan`, `listening_test.level_match`,
+  `listening_test.plan`, `listening_test.evaluate` and `listening_test.audit` (PR #140).
+- They calculate and report; they play and apply nothing.
+
+### Added: maintenance, rack heat, environment and power surfaces
+
+- Nine read-only ops MCP tools for maintenance, cabling and profile diff (PR #142).
+- `garage-audio maintenance`, `rack-thermal` and `environment`, with their agent operations (PR #146).
+- The read-only [`#power` panel](docs/dashboard.md#ac-power-circuit-budget--ground-loop-isolation) for circuit budget and ground
+  loops (PR #145).
+
+### Added: more read-only advisors
+
+All are Python modules, some with their own `python3 -m` command. They have no `garage-audio` command, MCP tool or panel unless
+another entry says otherwise. None plays or applies anything, and all are tested with synthetic data only.
+
+- [Rack thermal](docs/rack-thermal-advisor.md) (PR #141), [passive crossover](docs/passive-crossover-advisor.md) (PR #144),
+  [diffuser](docs/diffuser-advisor.md) (PR #147), [vibration](docs/vibration-advisor.md) (PR #154),
+  [open door](docs/open-door-advisor.md) (PR #157), [measurement sweep](docs/sweep-advisor.md) (PR #161).
+- [Mounting](docs/mounting-advisor.md) (PR #165), [network audio](docs/network-audio-advisor.md) (PR #169),
+  [analog input](docs/analog-input-advisor.md) (PR #174), [headphone monitor](docs/headphone-monitor-advisor.md) (PR #178),
+  [outdoor zone](docs/outdoor-zone-advisor.md) (PR #185), [latency and codec](docs/latency-codec-advisor.md) (PR #191).
+- [Sample rate](docs/sample-rate-advisor.md) (PR #196), [speech clarity](docs/speech-clarity-advisor.md) (PR #201),
+  [driver excursion](docs/driver-excursion-advisor.md) (PR #205), [hearing safety](docs/hearing-safety-advisor.md) (PR #210),
+  [phono cartridge](docs/phono-cartridge-advisor.md) (PR #214), [SBIR reflection](docs/sbir-reflection-advisor.md) (PR #220).
+- [Feedback margin](docs/feedback-margin-advisor.md) (PR #227), [loudness contour](docs/loudness-contour-advisor.md) (PR #233),
+  [group delay](docs/group-delay-advisor.md) (PR #240), [thermal compression](docs/thermal-compression-advisor.md) (PR #245).
+
+### Fixed: safety findings in advisors, examples and hardware profiles
+
+- A ported enclosure's default subsonic filter follows the tuning its port length really gives (PR #158).
+- The Scarlett 2i2 and miniDSP Flex hardware profiles match only their own devices (PR #177).
+- The commissioning pre-flight checker refuses line breaks hidden in YAML comments (PR #180).
+- The rack power example counts stated amplifier, subwoofer and other equipment power in the circuit budget (PR #190).
+- Speech clarity judges hearing safety on the total level and fails from 95 dBA (PR #211).
+- The rack thermal example keeps the named circuit's wire gauge when its breaker is overridden, and a thermal failure stays a
+  failure when airflow is unknown (PR #228).
+- The mounting vibration example limits the isolation natural frequency to the range its rattle check accepts, and says so
+  (PR #236).
+- Closed-pipe exit codes, input limits, the 20 ms delay cap, the limiter bound and the ported subsonic guard in several advisors and
+  examples (PRs #242 and #247).
+
+### Added: guides, examples and project documentation
+
+- Project files and reference documents: build blueprints (PR #155), contributing and security playbooks and safety invariants
+  (PR #156), troubleshooting runbook and prompt library (PR #159), issue forms and checklists (PR #160), comparison and buying
+  guide (PR #162), starter CamillaDSP profiles (PR #163), MCP client config templates (PR #164).
+- Walkthroughs and tools: example measurements (PR #166), deployment templates (PR #168), architecture diagrams and glossary
+  (PR #167), Python SDK examples (PR #170), REW and AutoEQ interop (PR #171), hardware compatibility (PR #172), Day-0
+  commissioning (PR #173), listening scenes and automation (PR #175), multi-sub walkthrough (PR #176), Home Assistant, REST and
+  MQTT (PR #179).
+- Guides with examples: PRs #181, #183, #184, #186, #187, #188, #189, #192, #193, #194, #195, #197, #198, #199, #200, #202,
+  #203, #204, #206, #207, #208, #209, #212, #213, #218, #219, #223, #224, #225, #226, #229, #230, #231, #232, #234, #235, #237,
+  #238, #239, #241, #243, #244 and #246. The [documentation index](docs/README.md#guides) lists them.
+- Install and hardware profile docs synced, with a guide to DIY acoustic panels (PR #182).
+- Documentation waves, including recipes and changelog entries (PRs #100, #127, #139, #143 and #152).
+
+### Added: scenes, room history, routing, fleet planning and acoustic planners
+
+These were merged without entries here. The acoustic planners change no sound, though target curves can be saved. Listening
+scenes, quiet hours, the sleep timer and profile bundle imports can change playback or stored settings when asked. Ops write
+tools also store routing rules, acoustic history records, fleet targets, and guided-tuning sessions and profiles.
+
+The new `garage-audio` commands here are `tune`, `bundle`, `routing`, `target`, `room-modes`, `decay`, `multisub`, `loudness`,
+`sync`, `gain-staging` and `mic-check`.
+
+- Dashboard tool timeline, quick actions and health strip, and the read-only agent operation `agent.context` (PR #39).
+- [Listening scenes](docs/listening-scenes.md) and [guided room tuning](docs/guided-room-tuning.md), both new since 0.1.0, with
+  their ops MCP tools (PR #40) and a dashboard panel for scenes and source routing (PR #51).
+- Portable [profile bundles](docs/profile-bundles.md) (PRs #41 and #46), and [quiet hours and a sleep
+  timer](docs/playback-schedules.md), which never start playback, and whose volume ceilings only lower the volume (PR #42).
+- [Acoustic history and drift](docs/acoustic-history.md), with agent operations, a dashboard panel and ops MCP tools (PRs #43,
+  #44 and #62),
+  [source routing](docs/source-routing.md) (PR #45), [fleet planning](docs/fleet-profiles.md) (PR #47) and
+  [audit reports](docs/audit-report.md) (PR #49).
+- [Target curves](docs/target-curves.md) (PR #50), [crossover advisor](docs/crossover-advisor.md) (PR #52),
+  [room modes](docs/room-acoustics.md) (PR #54), [room decay](docs/room-decay.md) (PR #58),
+  [multi-sub](docs/multisub-optimizer.md) (PR #61).
+- [Loudness](docs/loudness-planner.md) (PRs #64 and #71), [zone sync](docs/zone-sync.md) (PR #67),
+  [gain staging](docs/gain-staging.md) (PR #70), [measurement QA](docs/measurement-qa.md) (PR #75).
+- Dashboard panels for target curves and audit reports (PR #56), room modes and crossover (PR #63), room decay and multi-sub
+  (PR #66), and loudness, quiet hours and the sleep timer (PR #72).
+- Ops MCP tools and agent operations for many of these (PRs #53, #55, #57, #59, #65, #69, #74 and #76), hardening of the
+  crossover audit, room decay, multi-sub and tuning ledger (PR #68), and README and guide refreshes (PRs #60 and #73).
+
+### Added: smart diagnostics, conversation management and more ops MCP tools
+
+- [Smart diagnostics](docs/smart-diagnostics.md): `diagnostics_analyze` names the layer that stops the sound and changes nothing.
+  `diagnostics_remediate` applies only four fixes, each at most once: abort a measurement that blocks playback, revert an
+  expired or broken trial (worker mode only), unmute, which can make a running stream audible, and run one recovery while
+  nothing plays. Use `dry_run` first (PR #33). The ops MCP server has both, and `system_capabilities` (PR #38).
+- The ops MCP tools `dsp_update_peq`, `dsp_set_channel_delay` and `dsp_set_channel_gain` now work in worker mode (the Docker
+  stack), through the device worker. By default they apply without human approval (`require_approval: false`); an owner policy
+  with `hardware_apply: false` still refuses them (PR #34).
+- New worker-mode ops MCP tools (PR #34): `dsp_set_crossover` and `dsp_preset_apply` change the DSP configuration, also without
+  approval by default. `dsp_ab_compare` can switch between the configurations before and after a change. `dsp_preset_list` is
+  read-only. `dsp_identify_speaker` plays three short tones on one speaker.
+- In worker mode, applying a DSP change stops playback, and the change takes effect at the next Play. It is kept until
+  `room_revert_correction` undoes it; with `require_approval: true` it is a trial that must be confirmed (PR #34).
+- The agent operations `agent.session.rename`, `.clear` and `.export`, a list of the changes each agent turn made, and a one-step
+  undo of its last DSP change (PR #35).
+
 ### Changed: a pre-purchase recipe, and links from the parts list to maintenance
 
 - The [use-case cookbook](docs/guides/use-cases.md#18-hardware-bom-signal-chain-compatibility--budget-pre-purchase-check) has a
@@ -641,7 +834,8 @@ Seven findings of a safety review. Plans that passed before can now get a warnin
 - **The compiler is now `layout-cut-peq-v4`. Rebuild the dashboard and worker images together.**
   Configurations without `type` compile to the same graph as before.
 - New listening preset **Soft Treble** (`builtin:soft-treble`): a -3 dB high shelf at 4 kHz. The preset
-  list names shelf filters. `dsp_eq_set` and `dsp_filters_apply` still take peaking filters only.
+  list names shelf filters. `dsp_eq_set` and `dsp_filters_apply` take shelves too; see "shelves for
+  agents" below.
 - `calibration.propose` now tunes the frequency, Q and gain of its cuts together after the first fit.
   A step is kept only if the overall fit improves and no measured position gets worse. The number of
   filters and the cut-only limits are unchanged. See
@@ -1131,8 +1325,10 @@ Seven findings of a safety review. Plans that passed before can now get a warnin
 - `audio_preset_apply` and the EQ tools use the shared converter (`garage_audio/dsp_model.py`).
   Presets with a different level or delay per main speaker now apply. A preset keeps the active
   headroom and sets levels with per-speaker trims.
-- The EQ, sub trim and crossover tools also edit role-based configurations. No agent tool changes
-  the layout, the outputs or a bi-amp tweeter high-pass.
+- The EQ, sub trim and crossover tools also edit role-based configurations. They do not change the
+  layout or the outputs. Agents can now make the owner's policy layout active with
+  `audio_layout_apply`, and change a bi-amp tweeter high-pass with `audio_biamp_crossover_set` or
+  the ops MCP tool `dsp_set_crossover`; see "bi-amp and 2.2 bring-up tools" above.
 - `dsp_status` reports `reset_reason`. `recovery_status` counts `waiting_for_device` as a state
   that recovers by itself.
 - The converter accepts output numbers above 12, for the wider devices a version 2 policy allows.
@@ -1192,11 +1388,12 @@ server with direct control" above.
   (`apply <proposal id>`, `measure`, `dsp`). Clients and prompts that send
   `user_confirmed` must drop it and ask the human to run the command instead. See
   [ops MCP: human approval](docs/ops-mcp.md#human-approval).
-- With `worker.url` set (the Docker stack), the ops MCP websocket write tools
-  (`dsp_update_peq`, `dsp_set_channel_delay`, `dsp_set_channel_gain`,
-  `dsp_set_main_volume`, `dsp_set_mute`, `dsp_restore_backup`) are refused with
-  `not_available_worker_mode`. Use `room_apply_correction`, `room_confirm_correction`
-  and `room_revert_correction`. In worker mode `measurement.play_argv` is unused and
+- With `worker.url` set (the Docker stack), the ops MCP tools `dsp_set_main_volume`,
+  `dsp_set_mute`, `dsp_confirm_change` and `dsp_restore_backup` are refused with
+  `not_available_worker_mode`. `dsp_update_peq`, `dsp_set_channel_delay` and
+  `dsp_set_channel_gain` are no longer refused: they go through the device worker (PR #34, above).
+  For a room correction use `room_apply_correction`, `room_confirm_correction` and
+  `room_revert_correction`. In worker mode `measurement.play_argv` is unused and
   `measurement.loopback` must be null.
 - In legacy mode (no `worker.url`) every CamillaDSP configuration write, unmute and
   volume increase now needs a `dsp` approval record, and each write is a trial that is
@@ -1287,9 +1484,11 @@ server with direct control" above.
     time-limited `measure` and `dsp` approval records to
     `/var/lib/garage-audio/approvals`. It refuses to run from files a non-root user can
     change.
-  - Worker hardware apply, which used to be blocked outright: allowed only when the
-    policy has `hardware_apply: true` and an approval record for exactly that proposal
-    exists. It comes with a dead-man: `audio.config.confirm` and
+  - Worker hardware apply, which used to be blocked outright. The approval-gated apply is
+    allowed only when the policy has `hardware_apply: true` and an approval record for exactly
+    that proposal exists. Direct apply, now the default, needs no approval record and no policy
+    file, but `hardware_apply: false` or an unusable file refuses it. The approval-gated
+    apply comes with a dead-man: `audio.config.confirm` and
     `audio.config.revert`; an unconfirmed trial reverts after `confirm_seconds`
     (`configuration_trial_expired`). Apply, revert and expiry stop playback.
   - Worker-run measurement signal: `audio.measure.start`, `.status`, `.abort`. The
