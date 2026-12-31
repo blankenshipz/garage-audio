@@ -182,6 +182,7 @@ TESTS = (
     'agent_guard.py',
     'agent_scenarios.py',
     'agent_untrusted_tools.py',
+    'active_speaker_biamp_alignment_engine.py',
     'crossover_advisor.py',
     'isolation_advisor.py',
 )
