@@ -313,8 +313,9 @@ def check_workflow(workflow, servers=None):
 # ----- client configurations -----
 
 SERVER_NAMES = (GARAGE, OPS, READ_ONLY, 'garage-audio-ops-read-only')
+OPENCODE_SCHEMA = 'https://opencode.ai/config.json'
 ENTRY_KEYS = {'type', 'command', 'args', 'env', 'environment', 'url', 'headers', 'oauth'}
-PLACEHOLDER = re.compile(r'(YOUR_[A-Z0-9_]*TOKEN|<[A-Za-z0-9_ -]+>|\$\{[A-Z][A-Z0-9_]*\}|\{env:[A-Z][A-Z0-9_]*\})')
+PLACEHOLDER = re.compile(r'(YOUR_[A-Z0-9_]*TOKEN|<[A-Z_]+>|<[a-z-]+>|\$\{[A-Z][A-Z0-9_]*\}|\{env:[A-Z][A-Z0-9_]*\})')
 SECRET_NAME = re.compile(r'TOKEN|SECRET|PASSWORD|API_?KEY|AUTH', re.I)
 SECRET_FLAG = re.compile(r'^--?(token|password|secret|api-key)(=|$)', re.I)
 STDIO_ENV = {'GARAGE_HOST', 'GARAGE_MCP_CONTAINER', 'AUTH_HEADER'}
@@ -392,6 +393,8 @@ def entry_problems(name, entry):
             problems.append('contains a bearer value that is not a placeholder (possible secret leak)')
         if HOME_PATH.search(text):
             problems.append('contains a home directory path; use /absolute/path/to/...')
+    if entry.get('oauth', False) is not False:
+        problems.append('oauth must be false or absent: a template carries no OAuth client settings')
     if ('url' in entry) == ('command' in entry):
         return problems + ['needs exactly one of url (HTTP) or command (stdio)'], None, None
     env = {}
@@ -472,6 +475,7 @@ def check_client_config(config):
     if set(config) == {'mcpServers'}:
         entries = config['mcpServers']
     elif set(config) <= {'$schema', 'mcp'} and isinstance(config.get('mcp'), dict) \
+            and config.get('$schema', OPENCODE_SCHEMA) == OPENCODE_SCHEMA \
             and set(config['mcp']) == {'servers'}:
         entries = config['mcp']['servers']
     else:

@@ -636,6 +636,27 @@ class ClientConfigs(Base):
         self.entry(config)['args'] = ['/home/' + 'someone/garage-audio/scripts/dashboard-mcp']
         self.rejected(kit.check_client_config(config), 'home directory')
 
+    def test_oauth_settings_refused(self):
+        config = self.sample()
+        self.entry(config)['oauth'] = {'clientSecret': 'abc123'}
+        self.rejected(kit.check_client_config(config), 'oauth')
+
+    def test_free_text_schema_refused(self):
+        config = self.sample('opencode')
+        config['$schema'] = 'abc123'
+        self.rejected(kit.check_client_config(config), 'expected only')
+
+    def test_secret_inside_angle_brackets(self):
+        config = self.sample()
+        self.entry(config)['headers']['Authorization'] = 'Bearer <' + 'a1B2 ' * 6 + '>'
+        self.rejected(kit.check_client_config(config), 'secret')
+
+    def test_documented_angle_placeholders_accepted(self):
+        for placeholder in ('<TOKEN>', '<YOUR_BEARER_TOKEN>', '<your-token>'):
+            config = self.sample()
+            self.entry(config)['headers']['Authorization'] = f'Bearer {placeholder}'
+            self.accepted(kit.check_client_config(config))
+
     def test_bad_shapes(self):
         for value in ([], {}, {'mcpServers': []}, {'mcpServers': {}}, {'mcpServers': {'garage-audio': 1}},
                       {'mcpServers': {}, 'extra': 1}):

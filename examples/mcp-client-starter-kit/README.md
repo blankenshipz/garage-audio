@@ -68,6 +68,13 @@ It fails closed, so some legitimate calls are rejected too:
   gain).
 * Legacy Garage Audio names whose schema cannot be loaded offline, except the status tools.
 
+What it does not check:
+
+* EQ ranges that depend on the filter type or channel (for example a shelf's frequency and Q, or
+  the 300 Hz ceiling on a sub). The schemas give only the outer range; the server checks the rest.
+* Whether a tool's declared access level is right. Tools the code marks `read`, `silence` or
+  `stop` need no rule here.
+
 See the guide for which limits the servers themselves enforce.
 
 ## Tests

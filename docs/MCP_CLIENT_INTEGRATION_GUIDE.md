@@ -227,11 +227,11 @@ EQ of the channel, so include the filters you want to keep (read them with `dsp_
 
 `dsp_revert` undoes the last change only. To go further back, call `dsp_snapshot_restore` with
 the id that `dsp_snapshot_save` returned. Both stop playback; the earlier configuration loads at
-the next Play. Keep the revert only if you did not like the result.
+the next Play. Leave the `dsp_revert` step out if you want to keep the change.
 
 ### 3. Room correction on Ops MCP
 
-The two ids in this example are made up to show their format. Use the `measurement_id` from
+The ids in this example are made up to show their format. Use the `measurement_id` from
 `measure_sweep`, the `proposal_id` from `room_propose_peq`, and, for the rollback, the
 `worker_proposal_id` returned by `room_apply_correction`. `room_revert_correction` is for worker
 mode and works once after an apply.
