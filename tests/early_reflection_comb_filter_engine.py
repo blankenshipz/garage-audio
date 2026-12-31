@@ -3,6 +3,7 @@
 The CamillaDSP check unpacks the vendored 4.1.3 binary and libasound into a temporary directory and fails, never
 skips, if that cannot run.
 """
+import cmath
 import contextlib
 import copy
 import hashlib
@@ -538,6 +539,283 @@ class CommandLineTests(unittest.TestCase):
             finally:
                 os.close(write)
             self.assertEqual((done.returncode, done.stderr), (status, ''), arguments)
+
+
+SAFE_GARAGES = ('two_car_concrete_bare', 'asymmetric_workbench_bounce', 'treated_first_reflection_points',
+                'nearfield_shop_desk')
+UNSAFE_GARAGES = ('unsafe_speaker_outside_room', 'unsafe_boost_comb_notch')
+WALLS = {'floor': 'floor', 'ceiling': 'ceiling', 'left_wall': 'left', 'right_wall': 'right', 'front_wall': 'front',
+         'back_wall': 'rear'}
+
+
+def early(report, index=0):
+    return report['early_response']['speakers'][index]
+
+
+def ranked(report, index=0):
+    return {item['surface']: item for item in early(report, index)['ranking']}
+
+
+def winding(echoes, low_hz, high_hz, sigma):
+    """How often 1 + sum(a exp(-s t)) turns round 0 along a box in the right half-plane: its zeros in there."""
+    corners = [complex(0, 2 * math.pi * low_hz), complex(sigma, 2 * math.pi * low_hz),
+               complex(sigma, 2 * math.pi * high_hz), complex(0, 2 * math.pi * high_hz)]
+    points = [a + (b - a) * step / 4000 for a, b in zip(corners, corners[1:] + corners[:1]) for step in range(4000)]
+    values = [1 + sum(a * cmath.exp(-s * t) for a, t in echoes) for s in points]
+    turns = sum(cmath.phase(b / a) for a, b in zip(values, values[1:] + values[:1]))
+    return round(turns / (2 * math.pi))
+
+
+class EarlyPathTests(unittest.TestCase):
+    def test_wall_names_are_aliases(self):
+        for new, old in {**WALLS, 'workbench': 'bench'}.items():
+            with self.subTest(new):
+                bench = (0.5, 0.0, 5.0, 0.0, 4.0)
+                self.assertEqual(engine.analyze(surfaces={new: 'heavy_curtain'}, bench=bench, **ROOM),
+                                 engine.analyze(surfaces={old: 'heavy_curtain'}, bench=bench, **ROOM))
+
+    def test_exact_image_source_paths(self):
+        found, direct = ranked(engine.analyze(**ROOM)), math.sqrt(6)
+        images = {'floor': (1, 1, -1), 'ceiling': (1, 1, 5), 'left_wall': (1, -1, 1), 'right_wall': (1, 7, 1),
+                  'front_wall': (-1, 1, 1), 'back_wall': (9, 1, 1)}
+        self.assertEqual(set(found), set(images))
+        for name, image in images.items():
+            with self.subTest(name):
+                path = math.dist(image, ROOM['listener'])
+                self.assertAlmostEqual(found[name]['delta_d_m'], path - direct, delta=1e-4)
+                self.assertAlmostEqual(found[name]['delta_t_ms'], 1000 * (path - direct) / C20, delta=1e-4)
+                self.assertAlmostEqual(found[name]['inverse_square_db'], 20 * math.log10(direct / path), delta=1e-4)
+
+    def test_angle_of_incidence_is_angle_of_reflection(self):
+        for preset in SAFE_GARAGES:
+            report = engine.analyze(preset)
+            for index, speaker in enumerate(report['speakers']):
+                for name, item in ranked(report, index).items():
+                    with self.subTest(preset=preset, surface=name):
+                        self.assertAlmostEqual(item['incidence_deg'], item['reflection_deg'], delta=1e-3)
+                        point = tuple(item['mirror_point_m'][axis] for axis in 'xyz')
+                        self.assertAlmostEqual(
+                            math.dist(speaker['position_m'], point) + math.dist(point, report['listener_m'])
+                            - math.dist(speaker['position_m'], report['listener_m']), item['delta_d_m'], delta=3e-4)
+
+    def test_mirror_points_lie_on_their_surface(self):
+        planes = {'floor': ('z', 0.0), 'ceiling': ('z', 3.0), 'left_wall': ('y', 0.0), 'right_wall': ('y', 4.0),
+                  'front_wall': ('x', 0.0), 'back_wall': ('x', 5.0)}
+        found = ranked(engine.analyze(**ROOM))
+        for name, (axis, position) in planes.items():
+            self.assertEqual(found[name]['mirror_point_m'][axis], position, name)
+
+    def test_vehicle_roof(self):
+        base = dict(room=(5.0, 4.0, 3.0), speakers=((1.0, 2.0, 1.5),), listener=(2.0, 2.0, 1.5))
+        report = engine.analyze(vehicle_roof=(1.0, 1.0, 2.0, 1.0, 3.0), **base)
+        self.assertEqual(ranked(report)['vehicle_roof']['mirror_point_m'], {'x': 1.5, 'y': 2.0, 'z': 1.0})
+        self.assertEqual(ranked(report)['vehicle_roof']['material'], 'garage_door_steel')
+        self.assertAlmostEqual(ranked(report)['vehicle_roof']['delta_d_m'], math.sqrt(2) - 1, delta=1e-4)
+        for roof in ((1.0, 1.6, 2.0, 1.0, 3.0), (1.7, 1.0, 2.0, 1.0, 3.0)):
+            self.assertNotIn('vehicle_roof', ranked(engine.analyze(vehicle_roof=roof, **base)))
+        for roof in ((-1.0, 1, 2, 1, 3), (1.0, 2, 1, 1, 3), (1.0, 1, 9, 1, 3)):
+            with self.assertRaises(engine.EarlyReflectionError):
+                engine.analyze(vehicle_roof=roof, **base)
+
+    def test_ranking_and_haas_window(self):
+        for preset in SAFE_GARAGES:
+            ranking = early(engine.analyze(preset))['ranking']
+            energies = [item['energy_db'] for item in ranking]
+            self.assertEqual(energies, sorted(energies, reverse=True))
+            for item in ranking:
+                self.assertEqual(item['haas'], 1.0 <= item['delta_t_ms'] <= 15.0, (preset, item['surface']))
+
+
+class MaterialTests(unittest.TestCase):
+    def test_coefficient_from_the_table(self):
+        for name, table in engine.OCTAVE_ABSORPTION.items():
+            self.assertEqual(len(table), len(engine.OCTAVE_BANDS_HZ))
+            for freq, absorption in zip(engine.OCTAVE_BANDS_HZ, table):
+                self.assertTrue(0 < absorption < 1)
+                self.assertAlmostEqual(engine.reflection_coefficient(name, freq), math.sqrt(1 - absorption))
+            self.assertAlmostEqual(engine.ABSORPTION[name], sum(table[2:5]) / 3, delta=0.0051)
+
+    def test_interpolation_over_log_frequency(self):
+        low, high = engine.OCTAVE_ABSORPTION['heavy_curtain'][:2]
+        self.assertAlmostEqual(engine.absorption_at('heavy_curtain', 125 * math.sqrt(2)), (low + high) / 2)
+        self.assertEqual(engine.absorption_at('heavy_curtain', 20.0), low)
+        self.assertEqual(engine.absorption_at('heavy_curtain', 20000.0), 0.65)
+
+    def test_broadband_fallback(self):
+        for name in ('steel_door', 'plywood', 'acoustic_panel'):
+            for freq in (50.0, 1000.0, 10000.0):
+                self.assertEqual(engine.absorption_at(name, freq), engine.ABSORPTION[name])
+        for arguments in (('cheese', 100.0), (None, 100.0), ('concrete', math.nan), ('concrete', 0.0)):
+            with self.assertRaises(engine.EarlyReflectionError):
+                engine.absorption_at(*arguments)
+
+    def test_mineral_wool_reduces_the_ripple(self):
+        names = ('floor', 'ceiling', 'left_wall', 'right_wall', 'front_wall', 'back_wall')
+        hard, soft = (early(engine.analyze('two_car_concrete_bare', surfaces=dict.fromkeys(names, material)))
+                      for material in ('concrete', 'mineral_wool_4in'))
+        self.assertLess(soft['peak_to_notch_db'], hard['peak_to_notch_db'] - 20)
+        self.assertLess(soft['ripple_rms_db'], 0.5 * hard['ripple_rms_db'])
+        self.assertGreater(soft['c50_db'], hard['c50_db'] + 6)
+        self.assertGreater(soft['d50'], hard['d50'])
+
+
+    def test_mineral_wool_reduces_the_peak_to_notch_depth_of_one_reflection(self):
+        hard, soft = (engine._response([(material, 0.7, 0.003)]) for material in ('concrete', 'mineral_wool_4in'))
+        self.assertLess(soft['peak_to_notch_db'], hard['peak_to_notch_db'] - 6)
+        self.assertLess(soft['ripple_rms_db'], 0.5 * hard['ripple_rms_db'])
+
+
+class SummedResponseTests(unittest.TestCase):
+    def test_single_reflection_notches(self):
+        delay, gain = 0.002, 0.5
+        found = engine._response([('acoustic_panel', gain, delay)])
+        amplitude = gain * math.sqrt(0.1)
+        self.assertEqual(found['notch_count'], 20)          # 250, 750 ... 9750 Hz
+        for item in found['worst_notches']:
+            order = item['freq_hz'] * delay - 0.5           # f = (2n + 1) / (2 delay)
+            self.assertAlmostEqual(order, round(order), delta=1e-4)
+            self.assertAlmostEqual(item['level_db'], 20 * math.log10(1 - amplitude), delta=1e-6)
+        self.assertAlmostEqual(found['peak_to_notch_db'], 20 * math.log10((1 + amplitude) / (1 - amplitude)),
+                               delta=1e-3)
+
+    def test_reported_notches_follow_the_delay(self):
+        for speaker in engine.analyze('two_car_concrete_bare')['speakers']:
+            for record in speaker['reflections']:
+                for n, freq in enumerate(record['notches_hz']):
+                    self.assertAlmostEqual(freq * 2 * record['delay_ms'] / 1000 / (2 * n + 1), 1, delta=1e-4)
+
+    def test_response_is_the_sum_of_the_ranking(self):
+        speaker = early(engine.analyze('nearfield_shop_desk'))
+        response = speaker['response']
+        self.assertAlmostEqual(response['freq_hz'][0], 100.0)
+        self.assertAlmostEqual(response['freq_hz'][-1], 10000.0)
+        for freq, level in list(zip(response['freq_hz'], response['magnitude_db']))[:60]:
+            total = 1 + sum(10 ** (item['inverse_square_db'] / 20) * engine.reflection_coefficient(
+                item['material'], freq) * cmath.exp(-2j * math.pi * freq * item['delta_t_ms'] / 1000)
+                for item in speaker['ranking'])
+            self.assertAlmostEqual(abs(total), 10 ** (level / 20), delta=2e-3)
+
+    def test_c50_and_d50(self):
+        for preset in SAFE_GARAGES:
+            speaker = early(engine.analyze(preset))
+            energy = sum(item['energy'] for item in speaker['ranking'])
+            self.assertAlmostEqual(speaker['c50_db'], -10 * math.log10(energy), delta=2e-3)
+            self.assertAlmostEqual(speaker['d50'], 1 / (1 + energy), delta=2e-4)
+
+    def test_asymmetry(self):
+        even = engine.analyze('two_car_concrete_bare')['early_response']['symmetry']
+        self.assertEqual((even['asymmetry_db'], even['image_shift_risk']), (0.0, False))
+        odd = engine.analyze('asymmetric_workbench_bounce')['early_response']['symmetry']
+        self.assertGreater(odd['asymmetry_db'], 1.0)
+        risky = [pair for pair in odd['pairs'] if pair['image_shift_risk']]
+        self.assertEqual([(pair['left_surface'], pair['one_side_only']) for pair in risky], [('workbench', True)])
+        # One hard and one soft side wall, in a symmetric room.
+        walls = engine.analyze('two_car_concrete_bare', surfaces={'right_wall': 'mineral_wool_4in'})
+        risky = [pair['left_surface'] for pair in walls['early_response']['symmetry']['pairs']
+                 if pair['image_shift_risk']]
+        self.assertIn('left_wall', risky)
+        self.assertIsNone(engine.analyze(**ROOM)['early_response']['symmetry'])
+
+
+class PhaseTests(unittest.TestCase):
+    def test_one_reflection_below_and_above_the_direct_sound(self):
+        r = engine.reflection_coefficient('plywood', 1000.0)
+        for ratio, expected in ((0.5, False), (0.99, False), (1.01, True), (2.0, True)):
+            found = engine._response([('plywood', ratio / r, 0.001)])
+            with self.subTest(ratio):
+                self.assertEqual(found['non_minimum_phase'], expected)
+                self.assertEqual(found['non_minimum_phase_count'], found['notch_count'] if expected else 0)
+
+    def test_phase_against_the_argument_principle(self):
+        r = engine.reflection_coefficient('plywood', 1000.0)
+        for gains in ((0.9, 0.5, 0.2), (0.6, 0.6, 0.3), (0.3, 0.9, 0.7)):
+            paths = [('plywood', gain / r, delay) for gain, delay in zip(gains, (0.0011, 0.0027, 0.0041))]
+            zeros = set()
+            for number in range(200, 4000, 5):
+                zero = engine._zero_near(engine._amplitudes(paths, 1000.0), float(number))
+                if zero and zero.real > 0 and 200 < zero.imag / (2 * math.pi) < 4000:
+                    zeros.add(round(zero.imag, 1))
+            with self.subTest(gains):
+                self.assertTrue(zeros)
+                self.assertEqual(len(zeros), winding(list(zip(gains, (0.0011, 0.0027, 0.0041))), 200, 4000, 3000.0))
+
+    def test_flags_of_the_reflections(self):
+        # Aimed at the front wall, away from the listener, the bounce is louder than the direct sound.
+        base = dict(room=(6.0, 6.0, 2.7), speakers=((0.2, 3.0, 1.2),), listener=(2.6, 3.0, 1.2))
+        away = engine.analyze(aims=((0.0, 3.0, 1.2),), **base)
+        self.assertEqual(ranked(away)['front_wall']['phase'], 'non_minimum_phase')
+        self.assertGreaterEqual(ranked(away)['front_wall']['amplitude_ratio'], 1)
+        self.assertTrue(early(away)['non_minimum_phase'])
+        self.assertEqual(ranked(engine.analyze(**base))['front_wall']['phase'], 'near_non_minimum_phase')
+        self.assertEqual(ranked(engine.analyze(**base))['back_wall']['phase'], 'minimum_phase')
+
+    def test_report_explains_it(self):
+        report = engine.analyze('two_car_concrete_bare')
+        self.assertTrue(early(report)['non_minimum_phase'])
+        self.assertIn('non-minimum-phase', report['early_response']['eq_policy'])
+        self.assertFalse(early(engine.analyze('treated_first_reflection_points'))['non_minimum_phase'])
+        _, out, _ = call('impulse', '--preset', 'two_car_concrete_bare')
+        self.assertIn('NON-MINIMUM-PHASE', out)
+        self.assertIn('Cut only', out)
+
+    def test_boost_of_a_non_minimum_phase_notch_is_refused(self):
+        notch = next(item for item in early(engine.analyze('nearfield_shop_desk'))['worst_notches']
+                     if item['non_minimum_phase'] and item['freq_hz'] < 1000)
+        arguments = ('--preset', 'nearfield_shop_desk', '--eq', f"{notch['freq_hz']}:0.5")
+        for command in ('analyze', 'impulse', 'dsp-config'):
+            status, out, err = call(command, *arguments)
+            self.assertEqual(status, 2)
+            self.assertIn('Refused', out + err)
+            self.assertNotIn('devices:', out)
+
+
+class GaragePresetTests(unittest.TestCase):
+    def test_verdicts(self):
+        self.assertEqual(tuple(engine.GARAGE_PRESETS), SAFE_GARAGES + UNSAFE_GARAGES)
+        self.assertFalse(set(engine.PRESETS) & set(engine.GARAGE_PRESETS))
+        self.assertEqual([engine.analyze(name)['verdict'] for name in SAFE_GARAGES], ['fail', 'fail', 'warn', 'fail'])
+
+    def test_unsafe_presets_exit_2(self):
+        for name in UNSAFE_GARAGES:
+            for command in ('analyze', 'reflections', 'comb', 'mirrors', 'impulse', 'dsp-config'):
+                self.assertEqual(call(command, '--preset', name)[0], 2, (command, name))
+            done = cli('dsp-config', '--preset', name)
+            self.assertEqual((done.returncode, done.stdout), (2, ''))
+        with self.assertRaises(engine.EarlyReflectionError):
+            engine.analyze('unsafe_speaker_outside_room')
+        report = engine.analyze('unsafe_boost_comb_notch')
+        self.assertTrue(report['refused'])
+        self.assertIn('cancellation notch of the left floor', report['findings'][0]['message'])
+
+    def test_unsafe_geometry_exits_2(self):
+        for arguments in (('--room', '-6', '6', '2.7'), ('--listener', '7', '3', '1.2'),
+                          ('--listener', '2', '3', '-1'), ('--vehicle-roof', '-1', '0', '1', '0', '1'),
+                          ('--bench', '0.9', '0', '9', '0', '1')):
+            status, out, err = call('impulse', '--preset', 'two_car_concrete_bare', *arguments)
+            self.assertEqual((status, out), (2, ''), arguments)
+            self.assertIn('must be a finite number', err)
+
+    def test_cli_json(self):
+        done = cli('impulse', '--preset', 'asymmetric_workbench_bounce', '--json')
+        report = json.loads(done.stdout, parse_constant=self.fail)
+        self.assertEqual((done.returncode, done.stderr), (2, ''))
+        self.assertEqual(report, engine.analyze('asymmetric_workbench_bounce'))
+        self.assertIn('workbench', ranked(report))
+        self.assertNotIn('workbench', ranked(report, 1))
+        self.assertIn('nearfield_shop_desk', json.loads(call('presets', '--json')[1]))
+        self.assertIn('mineral_wool_4in', json.loads(call('thresholds', '--json')[1])['octave_absorption'])
+
+    def test_linter_on_every_safe_preset(self):
+        for name in SAFE_GARAGES:
+            for layout in engine.LAYOUTS:
+                with self.subTest(name=name, layout=layout):
+                    result = engine.dsp_config(name, layout)
+                    parsed = YAML.parse_yaml(result['yaml'])
+                    report = dsp_linter.lint_dsp_config(parsed, **result['lint_options'])
+                    self.assertEqual((report['verdict'], report['violations'], report['warnings']), ('pass', [], []))
+                    gains = [item['parameters']['gain'] for item in parsed['filters'].values()
+                             if 'gain' in item['parameters']]
+                    self.assertTrue(all(gain <= 0 for gain in gains))
 
 
 class DocumentationTests(unittest.TestCase):
