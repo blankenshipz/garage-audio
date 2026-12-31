@@ -1,0 +1,156 @@
+# Garage Audio blueprint 3 of 4. Guide: docs/HOME_ASSISTANT_GARAGE_AUTOMATIONS.md
+# Needs rest_command.garage_audio_scene_apply and garage_audio_config_get from the guide.
+# Contains no address and no secret.
+blueprint:
+  name: Garage Audio - quiet hours neighbor mode
+  description: >-
+    Applies a quiet scene with less bass and a volume ceiling in the evening, and a daytime scene in the morning. Never
+    starts playback and never raises the volume. It also reads the protection limiter and tells you when its ceiling is
+    higher than you want at night. It cannot change the limiter: Garage Audio offers no operation for that.
+  domain: automation
+  author: Garage Audio contributors
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    quiet_start:
+      name: Quiet hours start
+      default: input_datetime.garage_audio_quiet_start
+      selector:
+        entity:
+          filter:
+            - domain: input_datetime
+    quiet_end:
+      name: Quiet hours end
+      default: input_datetime.garage_audio_quiet_end
+      selector:
+        entity:
+          filter:
+            - domain: input_datetime
+    quiet_scene:
+      name: Quiet scene
+      description: >-
+        The built-in late_night cuts bass by 4 dB on the mains and the sub, sets the sub trim to at most -4 dB and lowers
+        the volume to 40 % once. Or the id of your own scene.
+      default: late_night
+      selector:
+        text:
+    day_scene:
+      name: Daytime scene
+      description: Id of your saved room EQ scene, the same as in the garage door blueprint.
+      default: closed_garage_room_eq
+      selector:
+        text:
+    open_scene:
+      name: Daytime scene when the door is open
+      description: Used in the morning only when a door sensor is set below and the door is open.
+      default: open_door_driveway
+      selector:
+        text:
+    door_sensors:
+      name: Garage door sensor (optional)
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: binary_sensor
+            - domain: cover
+    limiter_ceiling_dbfs:
+      name: Highest limiter ceiling at night
+      description: >-
+        Read only. You get a notification when the limiter of the audio worker is set higher than this. The default is
+        the default of Garage Audio.
+      default: -1.0
+      selector:
+        number:
+          min: -12.0
+          max: -0.1
+          step: 0.1
+          unit_of_measurement: dBFS
+
+alias: Garage Audio - quiet hours neighbor mode
+description: Quiet scene in the evening, daytime scene in the morning. Never starts playback.
+mode: queued
+max: 5
+
+variables:
+  quiet_start_entity: !input quiet_start
+  quiet_end_entity: !input quiet_end
+  quiet_scene_id: !input quiet_scene
+  day_scene_id: !input day_scene
+  open_scene_id: !input open_scene
+  door_entities: !input door_sensors
+  wanted_ceiling: !input limiter_ceiling_dbfs
+
+triggers:
+  - trigger: time
+    at: !input quiet_start
+    id: clock
+  - trigger: time
+    at: !input quiet_end
+    id: clock
+  # Home Assistant may have been off when quiet hours began.
+  - trigger: homeassistant
+    event: start
+    id: restart
+
+actions:
+  - if:
+      - condition: trigger
+        id: restart
+    then:
+      # Time for the login script to refresh the session.
+      - delay: "00:01:00"
+  # A missing helper, or two equal times, count as quiet hours.
+  - variables:
+      quiet_now: >-
+        {% set start = states(quiet_start_entity) %}
+        {% set end = states(quiet_end_entity) %}
+        {% set time = now().strftime('%H:%M:%S') %}
+        {{ start in ['unknown', 'unavailable'] or end in ['unknown', 'unavailable']
+           or (start < end and start <= time and time < end)
+           or (start >= end and (time >= start or time < end)) }}
+      door_open: >-
+        {{ door_entities | map('states') | select('in', ['on', 'open']) | list | count > 0 }}
+  # After a restart in the daytime there is nothing to do.
+  - condition: template
+    value_template: "{{ quiet_now or trigger.id == 'clock' }}"
+  - variables:
+      wanted_scene: "{{ quiet_scene_id if quiet_now else open_scene_id if door_open else day_scene_id }}"
+  - action: rest_command.garage_audio_scene_apply
+    data:
+      scene_id: "{{ wanted_scene }}"
+    response_variable: reply
+    continue_on_error: true
+  # The scene can apply while its volume ceiling does not, for example without Music Assistant.
+  - if:
+      - condition: template
+        value_template: >-
+          {{ reply is not defined or reply.content is not mapping or reply.content.get('ok') is not true
+             or ((reply.content.get('result') or {}).get('volume') or {}).get('error') is not none }}
+    then:
+      - action: persistent_notification.create
+        data:
+          notification_id: garage_audio_quiet_scene
+          title: Garage Audio
+          message: "The scene {{ wanted_scene }} or its volume ceiling was not confirmed. Check the garage dashboard."
+  - condition: template
+    value_template: "{{ quiet_now }}"
+  - action: rest_command.garage_audio_config_get
+    response_variable: config
+    continue_on_error: true
+  - variables:
+      limiter_db: >-
+        {{ (((config.content.get('result') or {}).get('protection') or {}).get('limiter_db'))
+           if config is defined and config.content is mapping else none }}
+  - if:
+      - condition: template
+        value_template: "{{ limiter_db is not number or limiter_db > wanted_ceiling }}"
+    then:
+      - action: persistent_notification.create
+        data:
+          notification_id: garage_audio_quiet_limiter
+          title: Garage Audio
+          message: >-
+            The limiter ceiling is {{ limiter_db if limiter_db is number else 'unknown' }} dBFS; you want
+            {{ wanted_ceiling }} dBFS or lower at night. Only the owner can change it, on the audio host.

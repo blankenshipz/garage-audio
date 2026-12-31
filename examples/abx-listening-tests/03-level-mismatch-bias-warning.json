@@ -1,0 +1,23 @@
+{
+  "schema": "garage-audio/abx-session",
+  "schema_version": 1,
+  "data_kind": "synthetic",
+  "id": "03-level-mismatch-bias-warning",
+  "title": "Bias warning: condition B is 1.2 dB louder",
+  "condition_a": "Reference preset",
+  "condition_b": "Loudness contour, not level-matched",
+  "level_a_lufs": -24.0,
+  "level_b_lufs": -22.8,
+  "alpha": 0.05,
+  "planned_trials": 16,
+  "x_key": "BBABAABABBAAABAB",
+  "answers": "BBABAABAABAAABAB",
+  "safety": {
+    "eq_max_gain_db": 0.0,
+    "limiter_dbfs": -1.0,
+    "sweep_peak_dbfs": -12.0,
+    "play_cap_minutes": 240
+  },
+  "notes": "Synthetic illustration, not a real measurement or listening test. The near-perfect score is worthless here because loudness alone can give X away.",
+  "expected_verdict": "LEVEL_MISMATCH_INVALID"
+}
