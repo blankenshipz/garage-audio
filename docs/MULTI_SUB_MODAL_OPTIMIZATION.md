@@ -162,7 +162,7 @@ The ported sub was stated with a high-pass at 20 Hz. Tuned to 34 Hz it needs 25.
 | `crossover_hz` | Low-pass for all subs, 40 to 200 Hz, above every high-pass | None |
 | `limiter_dbfs` | Limiter ceiling, -12 to -0.1 dBFS | -1 |
 
-An unknown field is refused, so a typing error does not go unnoticed.
+An unknown field is refused, and so is a field that is given twice in the file, so a typing error does not go unnoticed.
 
 ## Smoothing between seats, or EQ?
 
@@ -190,7 +190,8 @@ No option relaxes these limits. They are checked in every public function, on th
 |---|---|---|
 | Delay of a sub | 0 to 20 ms | Refused |
 | Trim of a sub | -12 to 0 dB, never a boost | Refused |
-| Gain of a shared cut | -12 to 0 dB, peaking only, no shelves | Refused |
+| Gain of a shared cut | -12 to 0 dB, peaking only, no shelves, 5 cuts at most | Refused |
+| Mixer sources of a sub | Each 0 dB or below, together -12 to 0 dB, never a linear gain | Refused by `verify_config` |
 | Limiter | -12 to -0.1 dBFS, the last filter of every output | Refused |
 | High-pass of a ported sub | At or above max(18 Hz, 0.75 × port tuning), fourth order | Raised, with a flag |
 | High-pass of a sealed sub | At or above 18 Hz, fourth order; 18 Hz if you state none | Raised, with a flag |
@@ -218,12 +219,17 @@ nor your driver.
 
    `python3 -m garage_audio.multi_sub_modal_engine --layout garage.json --yaml > subs.yaml`
 2. Replace the two device names, and set the format and the channel counts of your interface. Output 0 is the first sub of your file.
-3. Add your main speakers with their own crossover and limiter: only the subs are routed. All subs may be delayed against the mains, so align those
-   afterwards, for example with the [phase advisor](phase-advisor.md).
-4. Check every edit with `verify_config`, as shown [below](#python). It runs the [DSP linter](dsp-linter.md) and the stricter limits of this
-   engine: the linter alone accepts a high-pass at 0.65 × port tuning, this engine needs 0.75.
-5. Turn the amplifiers down, load it, and raise the level slowly.
-6. Measure at every seat with and without the settings. Keep them only if the measurement is better too.
+3. Check it with `verify_config`, as shown [below](#python), **before you add the main speakers**. It runs the [DSP linter](dsp-linter.md) and the
+   stricter limits of this engine. It takes the configuration as a dict, so convert an edited YAML file to JSON first. It needs exactly one output
+   per sub, so it refuses every configuration that has main speakers too.
+4. Add your main speakers as further outputs after the subs, with their own crossover and limiter. **From here on, do not change anything that a sub
+   passes**: its mixer sources, its filters, their order, the limiter and `volume_limit`. Nothing checks the limits of this engine any more. The
+   DSP linter still checks the whole configuration, and you should run it, but it is less strict: it accepts a high-pass at 0.65 × port tuning
+   where this engine needs 0.75, trims below -12 dB, and a boost in the mixer that a later trim takes back. To change a sub, go back to step 1.
+5. All subs may be delayed against the mains, so align the mains to the subs with a delay on the mains, for example with the
+   [phase advisor](phase-advisor.md).
+6. Turn the amplifiers down, load it, and raise the level slowly.
+7. Measure at every seat with and without the settings. Keep them only if the measurement is better too.
 
 ## Command line
 
@@ -349,8 +355,11 @@ The search starts from every combination of polarities and from delays that foll
   bass out. Calculate with the door closed, and measure with the door as you use it.
 - **The room is empty and rigid.** A car, shelves, a thin metal door or drywall shift and damp the modes, often by several Hz. All modes have the same
   decay here.
-- **The subs are equal, flat and small.** Their own roll-off, the phase of a port and the phase of a crossover are not modeled. With ported and
-  sealed subs in one array this matters most: around the port tuning their phases are far apart, so check those delays by measurement first.
+- **The subs are equal, flat and small.** Their own roll-off and the phase of a port are not modeled. With ported and sealed subs in one array this
+  matters most: around the port tuning their phases are far apart, so check those delays by measurement first.
+- **The crossover low-pass is not in the metrics**, neither its level nor its phase, although it is in the configuration. It is the same for all
+  subs, so the seat variance stays as it is. But the ripple, the mean level and `seat_levels` describe the subs without it: with `crossover_hz` at
+  100, the subs alone are 6 dB lower at 100 Hz and 3 dB lower at 80 Hz than calculated. The main speakers should fill that in.
 - **Trims are relative.** Set all subs to the same level, measured close to the cone, before you use the trims.
 - **Seats are points.** The result holds near them, and less so elsewhere. Add seats where people really stand.
 - **The numbers are more precise than the model.** Do not expect the improvement in dB from the table, only its direction, and even that needs a

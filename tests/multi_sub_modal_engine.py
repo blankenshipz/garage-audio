@@ -12,6 +12,7 @@ import functools
 import io
 import json
 import math
+import os
 import re
 import runpy
 import subprocess
@@ -707,6 +708,19 @@ def names(output, change):
     return lambda config: change(config['pipeline'][output + 1]['names'])
 
 
+def sources(output=0, **values):
+    """A change of every mixer source of one output."""
+    def change(config):
+        for source in config['mixers']['stereo_to_subs']['mapping'][output]['sources']:
+            source.update(values)
+    return change
+
+
+def another_trim(config):
+    config['filters']['more'] = {'type': 'Gain', 'parameters': {'gain': -11.9}}
+    names(0, lambda chain: chain.__setitem__(slice(1, 1), ['more', 'more']))(config)
+
+
 COMPRESSOR = {'type': 'Compressor', 'parameters': {'channels': 3, 'attack': 0.01, 'release': 0.1, 'threshold': -20.0,
                                                    'factor': 4.0, 'makeup_gain': 0.0}}
 
@@ -743,6 +757,24 @@ TAMPERED = {
     'volume_can_boost': put('devices', 'volume_limit', 6.0), 'no_volume_limit': lambda config: config['devices'].pop('volume_limit'),
     'no_filters': lambda config: config.pop('filters'), 'no_pipeline': lambda config: config.pop('pipeline'),
     'no_devices': lambda config: config.pop('devices'), 'filters_as_text': put('filters', 'x'),
+    'unused_mixer_boost': put('mixers', 'spare', {'channels': {'in': 2, 'out': 1}, 'mapping': [
+        {'dest': 0, 'sources': [{'channel': 0, 'gain': 3.0}]}]}),
+    'unused_mixer_unreadable': put('mixers', 'spare', 'x'),
+}
+# Levels outside the limits that the linter alone accepts, on a layout with trims of -12 and 0 dB: a boost in the mixer hides
+# behind the trim after it.
+OUTSIDE_LIMITS = {
+    'mixer_boost_offset_by_the_trim': sources(gain=5.0), 'mixer_linear_boost': sources(gain=1.5, scale='linear'),
+    'mixer_linear_cut': sources(gain=0.5, scale='linear'), 'mixer_legs_add_up_to_a_boost': sources(gain=0.0),
+    'mixer_legs_without_a_gain': sources(gain=None), 'mixer_cut_too_deep': sources(1, gain=-40.0),
+    'mixer_legs_of_opposite_polarity': put('mixers', 'stereo_to_subs', 'mapping', 0, 'sources', [
+        {'channel': 0, 'gain': 0.0}, {'channel': 1, 'gain': 0.0, 'inverted': True}]),
+    'trim_too_deep': put('filters', 'sub_1_trim', 'parameters', 'gain', -40.0),
+    'trim_just_too_deep': put('filters', 'sub_1_trim', 'parameters', 'gain', -12.01),
+    'trims_add_up_too_deep': another_trim, 'trim_muted': put('filters', 'sub_2_trim', 'parameters', 'mute', True),
+    'cut_too_deep': put('filters', 'shared_cut_1', 'parameters', 'gain', -40.0),
+    'cut_just_too_deep': put('filters', 'shared_cut_1', 'parameters', 'gain', -12.01),
+    'cut_repeated': names(0, lambda chain: chain.__setitem__(slice(1, 1), ['shared_cut_1'] * 5)),
 }
 
 
@@ -835,6 +867,43 @@ class CamillaTests(Case):
         found = me.verify_config(PORTED, config)
         self.assertFalse(found['ok'])
         self.assertTrue(found['violations'])
+
+    @each(OUTSIDE_LIMITS)
+    def test_level_outside_the_limits(self, change):
+        name = 'dual_opposed_midwall'
+        config = me.build_camilladsp_config(name, [{**NEUTRAL, 'trim_db': -12}, NEUTRAL], [{**CUT, 'gain_db': -12.0}])
+        self.assertTrue(me.verify_config(name, config)['ok'])
+        change(config)
+        self.assertEqual(dsp_linter.lint_dsp_config(config)['violations'], [])     # so it is this module that refuses it
+        found = me.verify_config(name, config)
+        self.assertFalse(found['ok'])
+        self.assertRegex(' '.join(found['violations']), 'add up to|gain|mutes|more than 5 cuts')
+
+    @each({'one_leg': put('mixers', 'stereo_to_subs', 'mapping', 0, 'sources', [{'channel': 0, 'gain': 0.0}]),
+           'trim_at_its_end': put('filters', 'sub_2_trim', 'parameters', 'gain', -12.0), 'scale_named': sources(scale='dB')})
+    def test_level_inside_the_limits(self, change):
+        name = 'dual_opposed_midwall'
+        config = me.build_camilladsp_config(name, [{**NEUTRAL, 'trim_db': -12}, NEUTRAL])
+        change(config)
+        self.assertEqual(me.verify_config(name, config), {'ok': True, 'violations': [], 'warnings': []})
+
+    def test_main_speakers_are_added_after_the_check(self):
+        """The order in the guide: with mains, there are more outputs than subs, and this check no longer fits."""
+        name = 'dual_opposed_midwall'
+        config = me.build_camilladsp_config(name, [NEUTRAL] * 2)
+        self.assertTrue(me.verify_config(name, config)['ok'])
+        config['devices']['playback']['channels'] = config['mixers']['stereo_to_subs']['channels']['out'] = 4
+        config['mixers']['stereo_to_subs']['mapping'] += [
+            {'dest': 2 + side, 'sources': [{'channel': side, 'gain': 0.0}]} for side in (0, 1)]
+        config['filters']['mains_highpass'] = {'type': 'BiquadCombo', 'parameters': {
+            'type': 'LinkwitzRileyHighpass', 'freq': 100.0, 'order': 4}}
+        config['pipeline'].append({'type': 'Filter', 'channels': [2, 3], 'names': ['mains_highpass', 'sub_limiter']})
+        self.assertEqual(dsp_linter.lint_dsp_config(config)['violations'], [])
+        self.assertIn('There must be exactly 2 outputs, one for each sub.', me.verify_config(name, config)['violations'])
+
+    def test_the_metrics_leave_the_crossover_out(self):
+        """As the guide says: the low-pass of all subs is the same at every seat, and is not in the levels."""
+        self.assertEqual(me.evaluate_layout(array(crossover_hz=60.0)), me.evaluate_layout(array()))
 
     @each({'none': None, 'text': 'x', 'list': [], 'empty': {}, 'number': 3, 'nan': NAN})
     def test_verify_never_raises_for_a_configuration(self, config):
@@ -982,6 +1051,22 @@ class CommandLineTests(Case):
         report = json.loads(out)
         self.assertEqual((report['ok'], set(report['error'])), (False, {'code', 'message'}))
         self.assertNotIn('camilladsp', report)
+
+    @each({'tuning': ('"fb_hz": 40.0', '"fb_hz": 40.0, "fb_hz": 20.0'), 'top': ('"name": "test"', '"name": "test", "name": "x"')})
+    def test_a_field_given_twice(self, case):
+        text = json.dumps({**ported(40.0), 'name': 'test'})
+        self.assertIn(case[0], text)
+        self.run_layout(text.encode(), '--json')
+        out, err = self.run_layout(text.replace(*case).encode(), '--json', status=2)
+        self.assertIn('given twice', err)
+        self.assertEqual(json.loads(out)['error']['code'], 'invalid_file')
+
+    def test_not_a_regular_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for path in (folder, os.path.join(folder, 'pipe'), folder + '\0'):
+                if path.endswith('pipe'):
+                    os.mkfifo(path)
+                self.assertRegex(self.run_main('--layout', path, status=2)[1], r'\Aerror: layout: [^\n]+\n\Z')
 
     def test_a_reader_that_stops(self):
         with subprocess.Popen([sys.executable, '-B', *COMMAND.split()[1:], '--preset', PORTED], cwd=ROOT,

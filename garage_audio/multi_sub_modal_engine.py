@@ -36,14 +36,14 @@ import math
 import operator
 import os
 import re
+import stat
 import statistics
 import sys
 from typing import Optional
 
 from .dsp_linter import lint_dsp_config
-from .multisub_optimizer_engine import to_yaml
+from .multisub_optimizer_engine import MAX_INPUT_BYTES, MultisubEngineError, parse_json_input, to_yaml
 from .room_acoustics import DEFAULT_RT60_S, SPEED_OF_SOUND_MPS
-from .target_curves import TargetCurveError, read_json_file
 
 SCHEMA_VERSION = 1
 
@@ -57,7 +57,6 @@ ROOM_M = ((2.0, 15.0), (2.0, 15.0), (1.8, 6.0))
 RT60_S, PORT_TUNING_HZ, SUBSONIC_HZ, CROSSOVER_HZ = (0.1, 3.0), (10.0, 80.0), (5.0, 80.0), (40.0, 200.0)
 EQ_FREQ_HZ, EQ_Q, MAX_EQ_BANDS = (20.0, 120.0), (0.5, 8.0), 5
 RESPONSE_HZ, MAX_FREQUENCIES = (10.0, 200.0), 512
-MAX_INPUT_BYTES = 256 * 1024
 ENCLOSURES = ('sealed', 'ported')
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9 _.()-]{0,63}')     # needs no escape in YAML or a terminal
 
@@ -84,7 +83,8 @@ SAFETY_NOTE = 'Read-only: no sound was played and no setting was applied. Start 
 ASSUMPTIONS = (
     'An empty rectangular room with rigid walls and the same decay for all modes: a garage door, a car or an opening '
     'shifts and damps the real modes.',
-    'All subs are equal and flat apart from the filters stated here. The phase of a port or a crossover is not modeled.',
+    'All subs are equal and flat apart from their high-pass, settings and shared cuts. The response of a port and the '
+    'crossover low-pass, in level and phase, are not in the metrics.',
     'Measure at the seats before and after, and correct the settings with that.')
 
 
@@ -656,13 +656,39 @@ def _filter_trouble(name, spec):
         return f'Filter {name} is of a kind that this engine does not make, so it is not verified.'
     if (values.get('scale') or 'dB') != 'dB':       # a linear gain of -1.1 is a boost with a minus sign
         return f'Filter {name}: the gain must be in dB.'
-    if (values.get('gain') or 0.0) > 0:
-        return f'Filter {name} has a gain above 0 dB.'
+    low, high = TRIM_DB if kind == 'Gain' else EQ_GAIN_DB
+    if not low <= (values.get('gain') or 0.0) <= high:
+        return f'Filter {name}: the gain must be from {low:g} to {high:g} dB.'
+    if kind == 'Gain' and values.get('mute'):
+        return f'Filter {name} mutes its output, which is not a trim.'
     if kind == 'Limiter' and not LIMITER_DBFS[0] <= (values.get('clip_limit') or 0.0) <= LIMITER_DBFS[1]:
         return f'Filter {name}: the limiter must be from {LIMITER_DBFS[0]:g} to {LIMITER_DBFS[1]:g} dBFS.'
     if values.get('type') == 'ButterworthHighpass' and values['order'] < SUBSONIC_ORDER:
         return f'Filter {name}: a high-pass must have an order of {SUBSONIC_ORDER} or more.'
     return None
+
+
+def _in_trim_limits(gain_db):
+    return TRIM_DB[0] - 1e-6 <= gain_db <= TRIM_DB[1] + 1e-6      # a sum has rounding errors
+
+
+def _mixer_troubles(name, spec):
+    """What is wrong with the level of a mixer. A boost here would hide behind a trim, where the linter allows it."""
+    found = []
+    for row in spec['mapping']:
+        label, sources = f"Mixer {name}, output {row['dest']}", row['sources']
+        if any((source.get('scale') or 'dB') != 'dB' for source in sources):
+            found.append(f'{label}: the gain of a source must be in dB.')
+            continue
+        if any(not (source.get('gain') or 0.0) <= 0 for source in sources):
+            found.append(f'{label}: a source has a gain above 0 dB.')
+            continue
+        # The same signal on all sources adds up, whatever their polarity: the worst case.
+        total = sum(10 ** ((source.get('gain') or 0.0) / 20) for source in sources
+                    if not source.get('mute') and not row.get('mute'))
+        if not _in_trim_limits(20 * math.log10(max(total, 1e-12))):
+            found.append(f'{label}: the sources must add up to {TRIM_DB[0]:g} to {TRIM_DB[1]:g} dB.')
+    return found
 
 
 def _verify(layout, config):
@@ -691,11 +717,17 @@ def _own_checks(layout, config, channels):
     if config.get('processors') or any(step.get('type') == 'Processor' for step in config['pipeline']):
         found.append('Processors, such as a Compressor, are not allowed.')
     found += [text for name, spec in filters.items() if (text := _filter_trouble(name, spec))]
+    found += [text for name, spec in (config.get('mixers') or {}).items() for text in _mixer_troubles(name, spec)]
     if [channel['channel'] for channel in channels] != list(range(len(layout.subs))):
         return [*found, f'There must be exactly {len(layout.subs)} outputs, one for each sub.']
     for sub, channel in zip(layout.subs, channels):
         if filters[channel['filters'][-1]]['type'] != 'Limiter':
             found.append(f'{sub.name}: the limiter must be the last filter.')
+        if not _in_trim_limits(sum(filters[name]['parameters']['gain'] for name in channel['filters']
+                                   if filters[name]['type'] == 'Gain')):
+            found.append(f'{sub.name}: its trims must add up to {TRIM_DB[0]:g} to {TRIM_DB[1]:g} dB.')
+        if sum(filters[name]['type'] == 'Biquad' for name in channel['filters']) > MAX_EQ_BANDS:
+            found.append(f'{sub.name}: more than {MAX_EQ_BANDS} cuts.')
         if channel['limiter_ceiling_db'] > LIMITER_DBFS[1]:     # after mixing two limited channels
             found.append(f'{sub.name}: the ceiling is above {LIMITER_DBFS[1]:g} dBFS.')
         # The lowest one of all ways to this output, and 0 if one way has none. The linter rounds it to 0.0001.
@@ -710,7 +742,8 @@ def verify_config(layout, config):
     """Check a configuration for this layout, for example after an edit: {'ok', 'violations', 'warnings'}.
 
     It has to pass ``dsp_linter`` and the limits of this module. What is wrong with ``config`` is a violation and never an
-    exception; only an unusable layout raises.
+    exception; only an unusable layout raises. It has to have exactly one output per sub, so run this before the main
+    speakers are added.
     """
     layout = _parse(layout)
     try:
@@ -728,7 +761,8 @@ def emit_camilladsp_yaml(layout, settings, shared_eq=()):
                for index, sub in enumerate(parsed.subs)),
              *(f"{flag['code']}: {flag['message']}" for flag in _hpf_flags(parsed)),
              'Replace both device names, and set the format and channel counts of your interface.',
-             'Only the subs are routed here: add the main speakers with their own crossover and limiter.',
+             'Only the subs are routed here. Run verify_config before you add the main speakers with their own crossover',
+             'and limiter: it only knows the subs. After that, leave the outputs of the subs as they are.',
              *([] if parsed.crossover_hz is not None else ['The subs have no low-pass here: add that of your crossover.']),
              'Never boost, and never remove the limiter or a high-pass.']
     return '\n'.join([*(f'# {line}' for line in notes), '---', to_yaml(config), ''])
@@ -907,10 +941,21 @@ def _parser():
 
 
 def _load(path):
+    """The layout in a regular JSON file. A field that is given twice is refused: the last one would win unnoticed."""
     try:
-        layout = read_json_file(path, 'layout', MAX_INPUT_BYTES)
-    except TargetCurveError as error:
-        raise ModalEngineError(str(error), error.code) from None
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), 'rb') as stream:     # does not wait for a pipe
+            regular = stat.S_ISREG(os.fstat(stream.fileno()).st_mode)
+            data = stream.read(MAX_INPUT_BYTES + 1) if regular else b''
+    except OSError as error:
+        raise ModalEngineError(f"layout: {error.strerror or 'cannot be read'}", 'file_unreadable') from None
+    except ValueError:                      # a null byte in the path
+        raise ModalEngineError('layout: not a usable path', 'invalid_file') from None
+    if not regular:
+        raise ModalEngineError('layout: not a regular file', 'file_unreadable')
+    try:
+        layout = parse_json_input(data)     # has the same limit of size
+    except MultisubEngineError as error:
+        raise ModalEngineError(f"layout: {str(error).removeprefix('input: ')}", 'invalid_file') from None
     if not isinstance(layout, dict):        # a text would be taken for the name of a preset
         raise ModalEngineError('layout: must be a JSON object')
     return layout
