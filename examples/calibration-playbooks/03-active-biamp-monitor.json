@@ -1,0 +1,307 @@
+{
+  "schema": 1,
+  "id": "active-biamp-monitor",
+  "synthetic": true,
+  "title": "Active bi-amped two-way monitors with a horn tweeter",
+  "description": "SYNTHETIC example data, not a measurement. A stereo pair, four DAC outputs, no subwoofer. The horn puts the tweeter 4.5 cm farther away than the woofer. Peaks at 63 and 125 Hz, a floor bounce near 190 Hz. The levels are drawn from a formula.",
+  "hardware": {
+    "microphone": "UMIK-1 class USB microphone",
+    "dac": "4-channel or larger USB DAC",
+    "speakers": "two-way pair, one amplifier channel per driver"
+  },
+  "preflight": {
+    "sweep": {
+      "mode": "measurement",
+      "sweep_level_dbfs": -20.0,
+      "sample_rate_hz": 48000,
+      "sweep_length_samples": 262144,
+      "averages": 3,
+      "ambient_noise_dba": 42.0,
+      "expected_spl_at_mic_dba": 76.0,
+      "sub_low_hz": 35,
+      "high_hz": 20000
+    },
+    "mic_calibration_rows": [
+      [20, -1.2],
+      [25, -1.12],
+      [31.5, -0.89],
+      [40, -0.6],
+      [50, -0.36],
+      [63, -0.18],
+      [80, -0.07],
+      [100, -0.03],
+      [125, -0.01],
+      [160, -0.0],
+      [200, -0.0],
+      [250, -0.0],
+      [315, -0.0],
+      [400, -0.0],
+      [500, -0.0],
+      [630, -0.0],
+      [800, -0.0],
+      [1000, -0.0],
+      [1250, -0.0],
+      [1600, -0.0],
+      [2000, -0.0],
+      [2500, -0.0],
+      [3150, -0.0],
+      [4000, -0.0],
+      [5000, -0.0],
+      [6300, 0.05],
+      [8000, 0.21],
+      [10000, 0.45],
+      [12500, 0.79],
+      [16000, 1.27],
+      [20000, 1.8]
+    ]
+  },
+  "equalisation": {
+    "target": "harman-garage",
+    "min_freq_hz": 40.0,
+    "max_freq_hz": 300.0,
+    "max_bands": 5,
+    "max_cut_db": -9.0,
+    "nulls_hz": [190.0]
+  },
+  "timing": {
+    "kind": "biamp",
+    "woofer_distance_m": 2.5,
+    "tweeter_distance_m": 2.545,
+    "crossover_hz": 1800.0
+  },
+  "chain": {
+    "layout": "biamp",
+    "crossover_hz": 1800.0,
+    "subsonic_hz": 38.0,
+    "tweeter_trim_db": -4.0,
+    "limiter_dbfs": -1.0,
+    "tweeter_limiter_dbfs": -6.0
+  },
+  "abx": {
+    "trials": 16,
+    "seed": 13,
+    "listening_spl_dba": 75.0,
+    "clip_seconds": 15,
+    "rest_seconds": 5,
+    "correct": 13,
+    "configs": [
+      {
+        "id": "a",
+        "label": "Before calibration",
+        "measured_spl_db": 76.8
+      },
+      {
+        "id": "b",
+        "label": "After calibration",
+        "measured_spl_db": 75.6
+      }
+    ]
+  },
+  "freqs_hz": [20.0, 22.4, 25.2, 28.3, 31.7, 35.6, 40.0, 44.9, 50.4, 56.6, 63.5, 71.3, 80.0, 89.8, 100.8, 113.1, 127.0, 142.5, 160.0, 179.6, 201.6, 226.3, 254.0, 285.1, 320.0, 359.2, 403.2, 452.5, 508.0, 570.2, 640.0, 718.4, 806.3, 905.1, 1015.9, 1140.4, 1280.0, 1436.8, 1612.7, 1810.2, 2031.9, 2280.7, 2560.0, 2873.5, 3225.4, 3620.4, 4063.7, 4561.4, 5120.0, 5747.0, 6450.8, 7240.8, 8127.5, 9122.8, 10240.0, 11494.0, 12901.6, 14481.5, 16255.0, 18245.6, 20000.0],
+  "positions": [
+    {
+      "name": "main seat",
+      "takes": [
+        {
+          "label": "main seat take 1",
+          "playback_level_dbfs": -20.0,
+          "peak_input_dbfs": -14.3,
+          "noise_floor_dbfs": -60.0,
+          "loopback_drift_ms": 0.029,
+          "timing_jitter_ms": 0.014,
+          "thd_pct": 0.33,
+          "bands": {
+            "sub_bass": {"level_db": 78.8, "snr_db": 31.0},
+            "bass": {"level_db": 77.9, "snr_db": 34.0},
+            "mid": {"level_db": 75.3, "snr_db": 41.0},
+            "treble": {"level_db": 73.8, "snr_db": 38.0}
+          }
+        },
+        {
+          "label": "main seat take 2",
+          "playback_level_dbfs": -20.0,
+          "peak_input_dbfs": -14.5,
+          "noise_floor_dbfs": -60.0,
+          "loopback_drift_ms": 0.008,
+          "timing_jitter_ms": 0.015,
+          "thd_pct": 0.68,
+          "bands": {
+            "sub_bass": {"level_db": 78.8, "snr_db": 31.0},
+            "bass": {"level_db": 77.3, "snr_db": 34.0},
+            "mid": {"level_db": 75.6, "snr_db": 41.0},
+            "treble": {"level_db": 73.3, "snr_db": 38.0}
+          }
+        },
+        {
+          "label": "main seat take 3",
+          "playback_level_dbfs": -20.0,
+          "peak_input_dbfs": -14.3,
+          "noise_floor_dbfs": -60.0,
+          "loopback_drift_ms": 0.017,
+          "timing_jitter_ms": 0.044,
+          "thd_pct": 0.79,
+          "bands": {
+            "sub_bass": {"level_db": 78.6, "snr_db": 31.0},
+            "bass": {"level_db": 77.9, "snr_db": 34.0},
+            "mid": {"level_db": 75.5, "snr_db": 41.0},
+            "treble": {"level_db": 73.3, "snr_db": 38.0}
+          }
+        }
+      ],
+      "db": [62.5, 64.2, 66.2, 68.0, 69.2, 70.6, 72.3, 73.1, 75.1, 79.9, 82.3, 79.8, 76.4, 75.6, 75.7, 78.4, 80.4, 77.4, 73.8, 66.1, 68.9, 75.1, 75.6, 75.5, 75.3, 75.8, 75.6, 75.7, 75.8, 75.7, 75.8, 75.5, 75.8, 75.5, 75.8, 75.8, 75.3, 75.4, 75.4, 75.9, 75.5, 75.6, 75.3, 75.3, 75.1, 75.0, 75.1, 75.0, 75.1, 74.9, 74.9, 74.8, 74.8, 74.5, 74.1, 74.4, 74.4, 74.3, 74.0, 74.0, 73.6]
+    },
+    {
+      "name": "seat left",
+      "takes": [
+        {
+          "label": "seat left take 1",
+          "playback_level_dbfs": -20.0,
+          "peak_input_dbfs": -14.0,
+          "noise_floor_dbfs": -60.0,
+          "loopback_drift_ms": 0.022,
+          "timing_jitter_ms": 0.035,
+          "thd_pct": 0.35,
+          "bands": {
+            "sub_bass": {"level_db": 79.1, "snr_db": 31.0},
+            "bass": {"level_db": 78.1, "snr_db": 34.0},
+            "mid": {"level_db": 76.4, "snr_db": 41.0},
+            "treble": {"level_db": 74.1, "snr_db": 38.0}
+          }
+        },
+        {
+          "label": "seat left take 2",
+          "playback_level_dbfs": -20.0,
+          "peak_input_dbfs": -13.7,
+          "noise_floor_dbfs": -60.0,
+          "loopback_drift_ms": 0.008,
+          "timing_jitter_ms": 0.017,
+          "thd_pct": 0.63,
+          "bands": {
+            "sub_bass": {"level_db": 79.4, "snr_db": 31.0},
+            "bass": {"level_db": 78.1, "snr_db": 34.0},
+            "mid": {"level_db": 76.0, "snr_db": 41.0},
+            "treble": {"level_db": 73.9, "snr_db": 38.0}
+          }
+        },
+        {
+          "label": "seat left take 3",
+          "playback_level_dbfs": -20.0,
+          "peak_input_dbfs": -13.8,
+          "noise_floor_dbfs": -60.0,
+          "loopback_drift_ms": 0.01,
+          "timing_jitter_ms": 0.04,
+          "thd_pct": 0.72,
+          "bands": {
+            "sub_bass": {"level_db": 79.0, "snr_db": 31.0},
+            "bass": {"level_db": 78.0, "snr_db": 34.0},
+            "mid": {"level_db": 76.3, "snr_db": 41.0},
+            "treble": {"level_db": 74.2, "snr_db": 38.0}
+          }
+        }
+      ],
+      "db": [62.8, 64.7, 66.7, 68.6, 69.8, 71.2, 72.9, 73.8, 76.2, 80.7, 83.3, 80.4, 77.0, 76.2, 76.5, 79.1, 81.1, 78.4, 74.8, 66.8, 68.3, 75.0, 76.0, 76.4, 76.2, 76.2, 75.9, 76.1, 76.2, 75.9, 76.2, 76.2, 75.9, 76.2, 76.1, 76.3, 76.1, 76.3, 76.3, 75.9, 75.9, 76.2, 76.2, 75.7, 75.8, 75.8, 75.5, 75.4, 75.3, 75.3, 75.3, 75.0, 75.0, 75.1, 74.6, 74.8, 74.8, 74.5, 74.4, 74.6, 74.2]
+    },
+    {
+      "name": "seat right",
+      "takes": [
+        {
+          "label": "seat right take 1",
+          "playback_level_dbfs": -20.0,
+          "peak_input_dbfs": -13.5,
+          "noise_floor_dbfs": -60.0,
+          "loopback_drift_ms": 0.043,
+          "timing_jitter_ms": 0.002,
+          "thd_pct": 0.44,
+          "bands": {
+            "sub_bass": {"level_db": 79.4, "snr_db": 31.0},
+            "bass": {"level_db": 78.5, "snr_db": 34.0},
+            "mid": {"level_db": 76.4, "snr_db": 41.0},
+            "treble": {"level_db": 74.5, "snr_db": 38.0}
+          }
+        },
+        {
+          "label": "seat right take 2",
+          "playback_level_dbfs": -20.0,
+          "peak_input_dbfs": -13.4,
+          "noise_floor_dbfs": -60.0,
+          "loopback_drift_ms": 0.0,
+          "timing_jitter_ms": 0.003,
+          "thd_pct": 0.36,
+          "bands": {
+            "sub_bass": {"level_db": 79.3, "snr_db": 31.0},
+            "bass": {"level_db": 78.2, "snr_db": 34.0},
+            "mid": {"level_db": 76.8, "snr_db": 41.0},
+            "treble": {"level_db": 74.7, "snr_db": 38.0}
+          }
+        },
+        {
+          "label": "seat right take 3",
+          "playback_level_dbfs": -20.0,
+          "peak_input_dbfs": -13.7,
+          "noise_floor_dbfs": -60.0,
+          "loopback_drift_ms": 0.025,
+          "timing_jitter_ms": 0.016,
+          "thd_pct": 0.46,
+          "bands": {
+            "sub_bass": {"level_db": 79.4, "snr_db": 31.0},
+            "bass": {"level_db": 78.6, "snr_db": 34.0},
+            "mid": {"level_db": 76.5, "snr_db": 41.0},
+            "treble": {"level_db": 74.4, "snr_db": 38.0}
+          }
+        }
+      ],
+      "db": [63.3, 65.0, 67.0, 69.0, 70.2, 71.7, 73.0, 74.2, 76.3, 81.4, 84.0, 80.8, 77.7, 76.7, 77.1, 79.5, 81.9, 78.9, 75.4, 67.9, 67.1, 75.0, 76.5, 76.4, 76.4, 76.3, 76.2, 76.5, 76.4, 76.7, 76.2, 76.7, 76.6, 76.7, 76.7, 76.7, 76.5, 76.2, 76.6, 76.3, 76.4, 76.5, 76.3, 76.2, 76.4, 76.1, 75.8, 75.7, 76.0, 75.7, 75.7, 75.4, 75.2, 75.3, 75.4, 74.9, 75.2, 75.2, 75.0, 75.0, 74.4]
+    },
+    {
+      "name": "standing",
+      "takes": [
+        {
+          "label": "standing take 1",
+          "playback_level_dbfs": -20.0,
+          "peak_input_dbfs": -14.4,
+          "noise_floor_dbfs": -60.0,
+          "loopback_drift_ms": 0.026,
+          "timing_jitter_ms": 0.036,
+          "thd_pct": 0.35,
+          "bands": {
+            "sub_bass": {"level_db": 78.7, "snr_db": 31.0},
+            "bass": {"level_db": 77.8, "snr_db": 34.0},
+            "mid": {"level_db": 75.2, "snr_db": 41.0},
+            "treble": {"level_db": 73.4, "snr_db": 38.0}
+          }
+        },
+        {
+          "label": "standing take 2",
+          "playback_level_dbfs": -20.0,
+          "peak_input_dbfs": -14.5,
+          "noise_floor_dbfs": -60.0,
+          "loopback_drift_ms": 0.041,
+          "timing_jitter_ms": 0.012,
+          "thd_pct": 0.39,
+          "bands": {
+            "sub_bass": {"level_db": 78.4, "snr_db": 31.0},
+            "bass": {"level_db": 77.6, "snr_db": 34.0},
+            "mid": {"level_db": 75.7, "snr_db": 41.0},
+            "treble": {"level_db": 73.4, "snr_db": 38.0}
+          }
+        },
+        {
+          "label": "standing take 3",
+          "playback_level_dbfs": -20.0,
+          "peak_input_dbfs": -14.5,
+          "noise_floor_dbfs": -60.0,
+          "loopback_drift_ms": 0.02,
+          "timing_jitter_ms": 0.018,
+          "thd_pct": 0.51,
+          "bands": {
+            "sub_bass": {"level_db": 78.3, "snr_db": 31.0},
+            "bass": {"level_db": 77.5, "snr_db": 34.0},
+            "mid": {"level_db": 75.8, "snr_db": 41.0},
+            "treble": {"level_db": 73.5, "snr_db": 38.0}
+          }
+        }
+      ],
+      "db": [62.3, 64.0, 66.1, 68.0, 69.3, 70.6, 71.9, 73.1, 75.3, 79.7, 82.2, 79.7, 76.4, 75.4, 75.7, 78.2, 80.2, 77.3, 75.1, 68.8, 66.0, 73.6, 75.6, 75.2, 75.5, 75.5, 75.7, 75.8, 75.4, 75.7, 75.7, 75.4, 75.5, 75.3, 75.7, 75.6, 75.7, 75.7, 75.6, 75.6, 75.5, 75.2, 75.4, 74.9, 74.9, 75.2, 74.7, 74.6, 74.5, 74.9, 74.4, 74.2, 74.6, 74.1, 74.4, 74.2, 74.3, 74.2, 73.9, 74.0, 73.4]
+    }
+  ]
+}

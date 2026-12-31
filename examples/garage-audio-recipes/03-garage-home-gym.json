@@ -1,0 +1,25 @@
+{
+  "schema": "garage-audio/garage-recipe",
+  "schema_version": 1,
+  "id": "03-garage-home-gym",
+  "persona": "Home gym lifter",
+  "title": "Garage gym with a ported sub",
+  "play_cap_minutes": 90,
+  "port_tuning_hz": 32,
+  "outputs": [
+    {"channel": 0, "name": "left", "role": "full_range"},
+    {"channel": 1, "name": "right", "role": "full_range"},
+    {"channel": 2, "name": "sub", "role": "ported_sub"}
+  ],
+  "speaker_assumptions": [
+    "Two speakers that reach 80 Hz and one ported sub tuned to 32 Hz (Fb). Read your own tuning from the maker's data.",
+    "The low-pass on the sub's own amplifier is off or as high as it goes."
+  ],
+  "hearing_notes": [
+    "NIOSH recommends at most 85 dBA over 8 hours; 91 dBA uses that dose in 2 hours and 94 dBA in 1 hour.",
+    "Loud music during hard training is easy to misjudge. The limiter bounds the digital signal, not the sound level."
+  ],
+  "neighbor_notes": [
+    "Sub bass passes through walls and doors. Turn the sub down before the rest when others are at home nearby."
+  ]
+}
