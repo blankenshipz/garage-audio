@@ -1,0 +1,56 @@
+{
+  "project": "garage-audio-next",
+  "compose": [
+    {
+      "path": "/opt/garage-audio/releases/1111111111111111111111111111111111111111/compose.yaml",
+      "sha256": "22aa03f8851055ae6e35409aa574f4a92ac2c74a5fcdcef44fa3b86434fbfc78"
+    },
+    {
+      "path": "/opt/garage-audio/releases/1111111111111111111111111111111111111111/compose.dashboard.yaml",
+      "sha256": "d56e3a20e835504c69d7caa3966249964d2767d34e0273fdb57e33ba44081d68"
+    },
+    {
+      "path": "/opt/garage-audio/releases/1111111111111111111111111111111111111111/compose.audio.yaml",
+      "sha256": "eefa8a9837684755e2ae2e1f07a964a7df6ef4a03d21c1fbbceb7028042950c2"
+    },
+    {
+      "path": "/opt/garage-audio/releases/1111111111111111111111111111111111111111/compose.audio-network.yaml",
+      "sha256": "f186c49cfc170b6ed929cd03e3128f25235dc51ab4e678cd2b18681dd35daf96"
+    },
+    {
+      "path": "/opt/garage-audio/releases/1111111111111111111111111111111111111111/compose.audio-hardware.yaml",
+      "sha256": "fefabe2e5754c864fb3627e495877a7e9d69160c615a4a7cb8a9ddba0e50b17f"
+    },
+    {
+      "path": "/opt/garage-audio/releases/1111111111111111111111111111111111111111/compose.audio-boot.yaml",
+      "sha256": "e93d5d8d2e8ba6b6404c69ccb8436c42a6c31038d240ea84d62c12f05404cf5e"
+    }
+  ],
+  "environment": {
+    "path": "/opt/garage-audio/releases/1111111111111111111111111111111111111111/deployment.env",
+    "sha256": "d8d727177ec50e4d6a281845ad930655c12910fa08c7c535a3f24f78fd5f3399"
+  },
+  "hook": {
+    "path": "/usr/local/libexec/garage-audio-network/dhcp-hook",
+    "sha256": "addfb8fd85d2ecea43475886d8df1cf8a4c4076828626973755c178efcce76eb"
+  },
+  "install_root": "/srv/garage-audio",
+  "ma_settings": "/srv/garage-audio/state/ma/settings.json",
+  "parent_interface": "eth0",
+  "carrier_mac": "02:00:00:00:00:01",
+  "carrier_image": "sha256:0655f7b64aca21e142598bb3f04165e610fc5b8fd7baf7055c46a8f459e3e349",
+  "ma_enrollment": "disabled",
+  "carrier_network": {
+    "mode": "dhcp",
+    "hostname": "garage-audio"
+  },
+  "notify_hook": "disabled",
+  "receiver_binary_sha256": "384c895a0b27a50738d4f01708e5ebdcb2b7ef3095044a742368e2f30f6d6f6b",
+  "images": {
+    "audio-device": "sha256:381785864a412d9a6e9771934572880a98aa487bd9ed9052a4e7a23a1b82ab1c",
+    "audio-transport": "sha256:381785864a412d9a6e9771934572880a98aa487bd9ed9052a4e7a23a1b82ab1c",
+    "music-assistant": "sha256:d5077f345e145d4787b248f865c55df3adb8b31c05e50d2824b5c5a9de497039",
+    "audio-observer": "sha256:381785864a412d9a6e9771934572880a98aa487bd9ed9052a4e7a23a1b82ab1c",
+    "dashboard": "sha256:484ffc029a62a3830ecc61365a993504f62d45080a703f0a155272614c6361bf"
+  }
+}

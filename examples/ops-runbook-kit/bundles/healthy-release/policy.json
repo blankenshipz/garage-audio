@@ -1,0 +1,30 @@
+{
+  "description": "Synthetic example. Not the values of a real host.",
+  "play_cap_minutes": 240,
+  "installed_files": {
+    "audio-boot.json": {
+      "path": "/etc/garage-audio/audio-boot.json",
+      "owner": "root:root",
+      "mode": "0600"
+    },
+    "docker-device.json": {
+      "path": "/etc/garage-audio/docker-device.json",
+      "owner": "root:root",
+      "mode": "0444"
+    },
+    "garage-audio-network.service": {
+      "path": "/etc/systemd/system/garage-audio-network.service",
+      "owner": "root:root",
+      "mode": "0644"
+    }
+  },
+  "speakers": {
+    "speaker_mode": "biamp",
+    "tweeter_channels": [
+      0,
+      1
+    ],
+    "tweeter_hpf_floor_hz": 2000,
+    "ported_sub_channels": []
+  }
+}

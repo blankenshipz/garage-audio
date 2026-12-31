@@ -1,0 +1,36 @@
+# Synthetic example: DELIBERATELY UNSAFE, never load it. Outputs 0 and 1 feed tweeters, 2 and 3 woofers.
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  capture: {type: Alsa, channels: 2, device: "hw:CAPTURE_PLACEHOLDER", format: S32_LE}
+  playback: {type: Alsa, channels: 8, device: "hw:PLAYBACK_PLACEHOLDER", format: S32_LE}
+filters:
+  tweeter_highpass:
+    type: BiquadCombo
+    parameters: {type: LinkwitzRileyHighpass, freq: 2000, order: 4}
+  woofer_lowpass:
+    type: BiquadCombo
+    parameters: {type: LinkwitzRileyLowpass, freq: 2000, order: 4}
+  woofer_eq:
+    type: Biquad
+    parameters: {type: Lowshelf, freq: 80, q: 1.2, gain: 9.0}   # unsafe: a boost, and a shelf that overshoots
+  output_limiter:
+    type: Limiter
+    parameters: {clip_limit: 3.0}                       # unsafe: above full scale
+mixers:
+  split:
+    channels: {in: 2, out: 8}
+    mapping:
+      - {dest: 0, sources: [{channel: 0, gain: 0}]}
+      - {dest: 1, sources: [{channel: 1, gain: 0}]}
+      - {dest: 2, sources: [{channel: 0, gain: 0}]}
+      - {dest: 3, sources: [{channel: 1, gain: 0}]}
+pipeline:
+  - type: Mixer
+    name: split
+  - type: Filter
+    channels: [0, 1]
+    names: [tweeter_highpass, output_limiter]
+  - type: Filter
+    channels: [2, 3]
+    names: [woofer_lowpass, woofer_eq, output_limiter]

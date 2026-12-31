@@ -1,0 +1,309 @@
+{
+  "schema": "garage-audio/multi-zone-kit",
+  "schema_version": 1,
+  "note": "Example values, not measurements. Channels count from 0, as in CamillaDSP. Change them for your DAC and speakers, then run zone_builder.py --verify.",
+  "templates": [
+    {
+      "name": "garage-plus-patio-4ch",
+      "title": "Garage stereo + mono patio, 4 outputs",
+      "summary": "Stereo inside, the same mono signal on two outdoor speakers with a low ceiling.",
+      "dac_channels": 4,
+      "capture_channels": 2,
+      "sample_rate_hz": 48000,
+      "zones": [
+        {
+          "id": "garage",
+          "title": "Garage stereo",
+          "note": "Two full-range speakers.",
+          "chains": {
+            "garage_main": {
+              "filters": [
+                {"type": "peaking", "freq_hz": 250, "q": 1.0, "gain_db": -3.0}
+              ],
+              "trim_db": 0.0,
+              "delay_ms": 0.0,
+              "limiter_dbfs": -1.0
+            }
+          },
+          "outputs": [
+            {
+              "channel": 0,
+              "label": "garage_left",
+              "role": "main",
+              "chain": "garage_main",
+              "sources": [{"capture": 0, "gain_db": 0.0}]
+            },
+            {
+              "channel": 1,
+              "label": "garage_right",
+              "role": "main",
+              "chain": "garage_main",
+              "sources": [{"capture": 1, "gain_db": 0.0}]
+            }
+          ]
+        },
+        {
+          "id": "patio",
+          "title": "Patio mono",
+          "note": "Both speakers get left plus right. The delay is an example for a garage about 3.4 m further away.",
+          "chains": {
+            "patio": {
+              "filters": [
+                {"type": "highpass", "family": "LinkwitzRiley", "order": 4, "freq_hz": 80},
+                {"type": "lowshelf", "freq_hz": 150, "q": 0.7, "gain_db": -3.0},
+                {"type": "peaking", "freq_hz": 3000, "q": 1.0, "gain_db": -2.0}
+              ],
+              "trim_db": -6.0,
+              "delay_ms": 10.0,
+              "limiter_dbfs": -9.0
+            }
+          },
+          "outputs": [
+            {
+              "channel": 2,
+              "label": "patio_a",
+              "role": "outdoor",
+              "chain": "patio",
+              "sources": [{"capture": 0, "gain_db": -6.0206}, {"capture": 1, "gain_db": -6.0206}]
+            },
+            {
+              "channel": 3,
+              "label": "patio_b",
+              "role": "outdoor",
+              "chain": "patio",
+              "sources": [{"capture": 0, "gain_db": -6.0206}, {"capture": 1, "gain_db": -6.0206}]
+            }
+          ]
+        }
+      ],
+      "spare_channels": [],
+      "linter": {"speaker_mode": "stereo"}
+    },
+    {
+      "name": "garage-21-plus-workbench-6ch",
+      "title": "Garage 2.1 + nearfield workbench, 6 outputs",
+      "summary": "A ported sub behind a subsonic high-pass, and two small monitors at the bench.",
+      "dac_channels": 6,
+      "capture_channels": 2,
+      "sample_rate_hz": 48000,
+      "zones": [
+        {
+          "id": "garage",
+          "title": "Garage 2.1",
+          "note": "Mains from 80 Hz, one ported sub in mono below 80 Hz.",
+          "chains": {
+            "garage_mains": {
+              "filters": [
+                {"type": "highpass", "family": "LinkwitzRiley", "order": 4, "freq_hz": 80},
+                {"type": "peaking", "freq_hz": 160, "q": 1.4, "gain_db": -3.0}
+              ],
+              "trim_db": 0.0,
+              "delay_ms": 0.0,
+              "limiter_dbfs": -1.0
+            },
+            "garage_sub": {
+              "filters": [
+                {"type": "highpass", "family": "Butterworth", "order": 4, "freq_hz": 25},
+                {"type": "lowpass", "family": "LinkwitzRiley", "order": 4, "freq_hz": 80},
+                {"type": "peaking", "freq_hz": 45, "q": 3.0, "gain_db": -4.0}
+              ],
+              "trim_db": -3.0,
+              "delay_ms": 0.0,
+              "limiter_dbfs": -3.0
+            }
+          },
+          "outputs": [
+            {
+              "channel": 0,
+              "label": "garage_left",
+              "role": "main",
+              "chain": "garage_mains",
+              "sources": [{"capture": 0, "gain_db": 0.0}]
+            },
+            {
+              "channel": 1,
+              "label": "garage_right",
+              "role": "main",
+              "chain": "garage_mains",
+              "sources": [{"capture": 1, "gain_db": 0.0}]
+            },
+            {
+              "channel": 2,
+              "label": "garage_sub",
+              "role": "ported_sub",
+              "chain": "garage_sub",
+              "sources": [{"capture": 0, "gain_db": -6.0206}, {"capture": 1, "gain_db": -6.0206}]
+            }
+          ]
+        },
+        {
+          "id": "workbench",
+          "title": "Workbench nearfield",
+          "note": "You sit close, so the level is low. The delay is an example for mains about 2.2 m further away.",
+          "chains": {
+            "workbench": {
+              "filters": [
+                {"type": "highpass", "family": "LinkwitzRiley", "order": 4, "freq_hz": 70},
+                {"type": "lowshelf", "freq_hz": 200, "q": 0.7, "gain_db": -2.0}
+              ],
+              "trim_db": -12.0,
+              "delay_ms": 6.5,
+              "limiter_dbfs": -6.0
+            }
+          },
+          "outputs": [
+            {
+              "channel": 3,
+              "label": "bench_left",
+              "role": "nearfield",
+              "chain": "workbench",
+              "sources": [{"capture": 0, "gain_db": 0.0}]
+            },
+            {
+              "channel": 4,
+              "label": "bench_right",
+              "role": "nearfield",
+              "chain": "workbench",
+              "sources": [{"capture": 1, "gain_db": 0.0}]
+            }
+          ]
+        }
+      ],
+      "spare_channels": [
+        {"channel": 5, "note": "Not routed, so silent. Free for a second sub or a test output."}
+      ],
+      "linter": {
+        "speaker_mode": "2.1",
+        "ported_sub_channels": [2],
+        "port_tuning_hz": 30.0
+      }
+    },
+    {
+      "name": "three-zone-shop-patio-shed-8ch",
+      "title": "Garage 2.1 + mono patio + stereo shed, 8 outputs",
+      "summary": "Three zones, each with its own cuts, delay and limiter ceiling.",
+      "dac_channels": 8,
+      "capture_channels": 2,
+      "sample_rate_hz": 48000,
+      "zones": [
+        {
+          "id": "garage",
+          "title": "Garage 2.1",
+          "note": "Mains from 80 Hz, one ported sub in mono below 80 Hz.",
+          "chains": {
+            "garage_mains": {
+              "filters": [
+                {"type": "highpass", "family": "LinkwitzRiley", "order": 4, "freq_hz": 80},
+                {"type": "peaking", "freq_hz": 160, "q": 1.4, "gain_db": -3.0}
+              ],
+              "trim_db": -1.0,
+              "delay_ms": 0.0,
+              "limiter_dbfs": -1.0
+            },
+            "garage_sub": {
+              "filters": [
+                {"type": "highpass", "family": "Butterworth", "order": 4, "freq_hz": 25},
+                {"type": "lowpass", "family": "LinkwitzRiley", "order": 4, "freq_hz": 80},
+                {"type": "peaking", "freq_hz": 45, "q": 3.0, "gain_db": -4.0}
+              ],
+              "trim_db": -3.0,
+              "delay_ms": 0.0,
+              "limiter_dbfs": -3.0
+            }
+          },
+          "outputs": [
+            {
+              "channel": 0,
+              "label": "garage_left",
+              "role": "main",
+              "chain": "garage_mains",
+              "sources": [{"capture": 0, "gain_db": 0.0}]
+            },
+            {
+              "channel": 1,
+              "label": "garage_right",
+              "role": "main",
+              "chain": "garage_mains",
+              "sources": [{"capture": 1, "gain_db": 0.0}]
+            },
+            {
+              "channel": 2,
+              "label": "garage_sub",
+              "role": "ported_sub",
+              "chain": "garage_sub",
+              "sources": [{"capture": 0, "gain_db": -6.0206}, {"capture": 1, "gain_db": -6.0206}]
+            }
+          ]
+        },
+        {
+          "id": "patio",
+          "title": "Patio mono",
+          "note": "One output with left plus right, for one amplifier channel or a 70 V amplifier.",
+          "chains": {
+            "patio": {
+              "filters": [
+                {"type": "highpass", "family": "LinkwitzRiley", "order": 4, "freq_hz": 80},
+                {"type": "lowshelf", "freq_hz": 150, "q": 0.7, "gain_db": -3.0},
+                {"type": "peaking", "freq_hz": 3000, "q": 1.0, "gain_db": -2.0}
+              ],
+              "trim_db": -6.0,
+              "delay_ms": 8.0,
+              "limiter_dbfs": -9.0
+            }
+          },
+          "outputs": [
+            {
+              "channel": 3,
+              "label": "patio_mono",
+              "role": "outdoor",
+              "chain": "patio",
+              "sources": [{"capture": 0, "gain_db": -6.0206}, {"capture": 1, "gain_db": -6.0206}]
+            }
+          ]
+        },
+        {
+          "id": "shed",
+          "title": "Backyard shed stereo",
+          "note": "Two weather-resistant speakers under the roof of the shed.",
+          "chains": {
+            "shed": {
+              "filters": [
+                {"type": "highpass", "family": "LinkwitzRiley", "order": 4, "freq_hz": 60},
+                {"type": "peaking", "freq_hz": 315, "q": 1.2, "gain_db": -2.5},
+                {"type": "highshelf", "freq_hz": 8000, "q": 0.7, "gain_db": -1.5}
+              ],
+              "trim_db": -4.0,
+              "delay_ms": 12.0,
+              "limiter_dbfs": -6.0
+            }
+          },
+          "outputs": [
+            {
+              "channel": 4,
+              "label": "shed_left",
+              "role": "outdoor",
+              "chain": "shed",
+              "sources": [{"capture": 0, "gain_db": 0.0}]
+            },
+            {
+              "channel": 5,
+              "label": "shed_right",
+              "role": "outdoor",
+              "chain": "shed",
+              "sources": [{"capture": 1, "gain_db": 0.0}]
+            }
+          ]
+        }
+      ],
+      "spare_channels": [
+        {"channel": 6, "note": "Not routed, so silent. Free for a second patio speaker with its own trim."},
+        {"channel": 7, "note": "Not routed, so silent. Keep it as a test output."}
+      ],
+      "linter": {
+        "speaker_mode": "2.1",
+        "ported_sub_channels": [2],
+        "port_tuning_hz": 30.0
+      }
+    }
+  ]
+}

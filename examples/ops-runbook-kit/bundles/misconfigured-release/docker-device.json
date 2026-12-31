@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "identity": {
+    "vendor": "1234",
+    "product": "5678",
+    "serial": "EXAMPLE-0000",
+    "alsa_card": "ExampleDAC",
+    "pcm": 0
+  },
+  "capabilities": {
+    "channels": 8,
+    "format": "S32_LE",
+    "samplerate": 48000
+  },
+  "device_uid": 1002,
+  "device_gid": 1003,
+  "outputs": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "layout": "bi-amp",
+  "profile_id": "generic-usb-multichannel"
+}
