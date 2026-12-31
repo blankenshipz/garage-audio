@@ -69,6 +69,7 @@ TESTS = (
     'cabling_advisor.py',
     'rack_thermal_advisor.py',
     'passive_crossover_advisor.py',
+    'passive_crossover_network_engine.py',
     'diffuser_advisor.py',
     'vibration_advisor.py',
     'open_door_advisor.py',
