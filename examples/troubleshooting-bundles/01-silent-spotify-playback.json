@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "bundle_id": "01-silent-spotify-playback",
+  "synthetic": true,
+  "anonymized": true,
+  "notice": "Synthetic, anonymized example. Not captured from a real system; no value identifies a person, host or device.",
+  "title": "Spotify shows playing, the room is silent",
+  "reported_symptom": "Spotify Connect and Music Assistant show the track playing, but no speaker makes a sound.",
+  "sources": [
+    "garage_audio/smart_diagnostics.py",
+    "garage_audio/audio_container.py",
+    "scripts/container-transport",
+    "docs/guides/troubleshooting.md"
+  ],
+  "evidence": {
+    "playback": {
+      "snapshot": {
+        "worker": {
+          "state": "off",
+          "readiness": "waiting_for_play",
+          "reason": "capture_connect_failed",
+          "device_mode": "hardware",
+          "device_open": false,
+          "guardian_alive": true,
+          "network_admitted": true,
+          "receiver_available": true,
+          "receiver_volume": 40,
+          "signal": null
+        },
+        "player": {
+          "state": "playing",
+          "available": true,
+          "volume_level": 40,
+          "volume_muted": false
+        },
+        "recovery": {
+          "state": "ready"
+        }
+      },
+      "pipewire_socket": {
+        "type": "socket",
+        "gid": 0,
+        "mode": "0755"
+      },
+      "limiter_clip_limit_dbfs": -1.0,
+      "policy_outputs": [
+        3,
+        4
+      ],
+      "amplifier_wired_to_outputs": [
+        3,
+        4
+      ]
+    }
+  }
+}
