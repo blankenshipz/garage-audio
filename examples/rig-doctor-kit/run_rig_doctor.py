@@ -83,8 +83,24 @@ def _digest(value):
 
 
 # ---- audio boot contract ---------------------------------------------------------------------------
+def _repair(name, command):
+    """Compare first: a new owner or mode would approve whatever somebody else wrote into the file."""
+    return (f'First compare /etc/garage-audio/{name} with your trusted backup: sudo diff <BACKUP_DIR>/etc-garage-audio/'
+            f'{name} /etc/garage-audio/{name}',
+            'If they differ, or you have no trusted backup, treat the file as tampered with: keep the amplifier off, '
+            'keep the file and do not repair its owner or mode.',
+            f'Only if they are identical: {command}')
+
+
+def _check_owner(check, name, owner):
+    if owner == 'root':
+        return _finding(check, 'ok', f'{name} belongs to root.')
+    return _finding(check, 'fail', f'{name} must belong to root, not {owner!r}.',
+                    *_repair(name, f'sudo chown root:root /etc/garage-audio/{name}'))
+
+
 def check_audio_boot(section):
-    keys = {'file_mode', 'contract', 'expected_sha256', 'observed_sha256', 'play_cap_minutes'}
+    keys = {'file_owner', 'file_mode', 'contract', 'expected_sha256', 'observed_sha256', 'play_cap_minutes'}
     if not isinstance(section, dict) or set(section) != keys:
         return [_finding('audio_boot', 'fail', f'audio_boot must be an object with exactly: {", ".join(sorted(keys))}.',
                          'Fill in the section as README.md describes it, then run Rig Doctor again.')]
@@ -103,8 +119,8 @@ def check_audio_boot(section):
         found.append(_finding('boot_mode', 'ok', 'audio-boot.json has mode 0600.'))
     else:
         found.append(_finding('boot_mode', 'fail', f'audio-boot.json must have mode 0600, not {section["file_mode"]!r}.',
-                              'sudo chown root:root /etc/garage-audio/audio-boot.json',
-                              'sudo chmod 0600 /etc/garage-audio/audio-boot.json'))
+                              *_repair('audio-boot.json', 'sudo chmod 0600 /etc/garage-audio/audio-boot.json')))
+    found.append(_check_owner('boot_owner', 'audio-boot.json', section['file_owner']))
     expected, observed = section['expected_sha256'], section['observed_sha256']
     pin_fix = ('Find out why the receiver binary changed: sudo sha256sum <install-root>/state/ma/soloist/soloist',
                'If you did not update anything, treat it as a security problem and do NOT change the pin.',
@@ -133,8 +149,9 @@ def check_audio_boot(section):
 # ---- device pin and USB DAC ------------------------------------------------------------------------
 def check_device(section, devices):
     """(findings, the validated policy or None)."""
-    if not isinstance(section, dict) or set(section) != {'file_mode', 'policy'}:
-        return [_finding('docker_device', 'fail', 'docker_device must be an object with exactly: file_mode, policy.',
+    if not isinstance(section, dict) or set(section) != {'file_owner', 'file_mode', 'policy'}:
+        return [_finding('docker_device', 'fail', 'docker_device must be an object with exactly: file_mode, file_owner, '
+                         'policy.',
                          'Fill in the section as README.md describes it.')], None
     found, policy = [], None
     try:
@@ -152,8 +169,9 @@ def check_device(section, devices):
         found.append(_finding('device_mode', 'ok', 'docker-device.json has mode 0444.'))
     else:
         found.append(_finding('device_mode', 'fail', f'docker-device.json must have mode 0444, not '
-                              f'{section["file_mode"]!r}.', 'sudo chown root:root /etc/garage-audio/docker-device.json',
-                              'sudo chmod 0444 /etc/garage-audio/docker-device.json'))
+                              f'{section["file_mode"]!r}.',
+                              *_repair('docker-device.json', 'sudo chmod 0444 /etc/garage-audio/docker-device.json')))
+    found.append(_check_owner('device_owner', 'docker-device.json', section['file_owner']))
     found.append(_check_usb(policy, devices))
     return found, policy
 
@@ -168,10 +186,14 @@ def _check_usb(policy, devices):
         return _finding('usb_dac', 'fail', 'The USB DAC cannot be checked without a valid device pin.',
                         'Correct the device pin first.')
     pin = policy['identity']
-    same = [item for item in devices if all(item[key] == pin[key] for key in ('vendor', 'product', 'serial'))]
+    kind, bound = host_config.identity_binding(pin)
+    field = 'serial' if kind == 'serial' else 'port'
+    same = [item for item in devices
+            if item['vendor'] == pin['vendor'] and item['product'] == pin['product'] and item.get(field) == bound]
     if not same:
         return _finding('usb_dac', 'fail', 'The pinned USB DAC is not present.',
                         'Turn the amplifier off, then check the DAC power and USB cable.',
+                        'For a pin bound to a USB port, record the port of each device as "port", such as "1-2.3".',
                         'List what the system sees: cat /proc/asound/cards and lsusb',
                         'Do not repoint the pin at another device to silence the error; there is no fallback.')
     if len(same) > 1:
@@ -186,10 +208,11 @@ def _check_usb(policy, devices):
 
 # ---- systemd ---------------------------------------------------------------------------------------
 def check_systemd(section):
-    keys = {'unit', 'restart', 'active_state', 'exec_main_status'}
+    keys = {'unit', 'restart', 'restart_force_exit_status', 'active_state', 'exec_main_status'}
     if not isinstance(section, dict) or set(section) != keys:
         return [_finding('systemd', 'fail', f'systemd must be an object with exactly: {", ".join(sorted(keys))}.',
-                         f'Record: systemctl show {SERVICE} -p Id -p Restart -p ActiveState -p ExecMainStatus')]
+                         f'Record: systemctl show {SERVICE} -p Id -p Restart -p RestartForceExitStatus '
+                         '-p ActiveState -p ExecMainStatus')]
     found = []
     if section['unit'] != SERVICE:
         found.append(_finding('unit_name', 'fail', f'The unit must be {SERVICE}.', f'Record the state of {SERVICE}.'))
@@ -199,6 +222,14 @@ def check_systemd(section):
         found.append(_finding('restart_policy', 'fail', f'Restart must be no, not {section["restart"]!r}: a security '
                               'or device fault needs a person, not a loop.',
                               'Remove the override that sets Restart=, then: sudo systemctl daemon-reload',
+                              'Keep only the shipped recovery drop-in (RestartForceExitStatus=75).'))
+    forced = section['restart_force_exit_status']
+    if isinstance(forced, str) and set(forced.split()) <= {'75'}:
+        found.append(_finding('restart_forced', 'ok', 'No exit status other than 75 forces a restart.'))
+    else:
+        found.append(_finding('restart_forced', 'fail', f'RestartForceExitStatus must be 75 or empty, not {forced!r}: '
+                              'exit 1 must never restart.',
+                              'Remove the override that adds it, then: sudo systemctl daemon-reload',
                               'Keep only the shipped recovery drop-in (RestartForceExitStatus=75).'))
     state, code = section['active_state'], section['exec_main_status']
     read = (f'Read the cause: journalctl -u {SERVICE} -n 200 --no-pager',
@@ -212,6 +243,7 @@ def check_systemd(section):
                               'Fix the cause, confirm that no generation container is left: docker ps --all '
                               '--filter label=garage.audio.generation',
                               f'Only if the start limit was hit: sudo systemctl reset-failed {SERVICE}',
+                              f'If the unit is still active, stop it first: sudo systemctl stop {SERVICE}',
                               f'Turn the amplifier off, then start once: sudo systemctl start {SERVICE}'))
     elif code == 75 and state in ('activating', 'failed'):
         found.append(_finding('unit_state', 'warn' if state == 'activating' else 'fail',
@@ -232,10 +264,9 @@ def _load_dsp(config):
         config, _ = yaml_reader.parse_config(config)
     if not isinstance(config, dict):
         raise BundleError('camilladsp_config must be a mapping, or JSON or YAML text of one')
-    sections = ('devices', 'filters', 'mixers', 'pipeline')
     if isinstance(config.get('config'), dict):
-        if any(key in config for key in sections):
-            raise BundleError('camilladsp_config has both a config wrapper and configuration sections')
+        if set(config) != {'config'}:
+            raise BundleError('camilladsp_config has keys beside its config wrapper; they would be ignored')
         config = config['config']
     return config
 
@@ -322,10 +353,9 @@ def _raw_problems(config):
     rate = _number(devices.get('samplerate', SAMPLES_DEFAULT_HZ))
     if rate is None or rate <= 0:
         return ['devices.samplerate must be a positive number']
-    if 'volume_limit' in devices:
-        limit = _number(devices['volume_limit'])
-        if limit is None or limit > TOLERANCE:
-            problems.append('devices.volume_limit lets the volume fader boost')
+    limit = _number(devices.get('volume_limit'))
+    if limit is None or limit > TOLERANCE:
+        problems.append('devices.volume_limit must be set to 0 or below; without it the volume fader can boost by 50 dB')
     if config.get('processors') not in (None, {}):
         problems.append('processors (Compressor and others) are forbidden')
     pipeline = config.get('pipeline')
@@ -359,12 +389,22 @@ def _speaker_options(speakers, policy):
     if not isinstance(speakers, dict) or set(speakers) != SPEAKER_KEYS:
         raise BundleError(f'speakers must be an object with exactly: {", ".join(sorted(SPEAKER_KEYS))}')
     mode, tweeters, subs = speakers['speaker_mode'], speakers['tweeter_channels'], speakers['ported_sub_channels']
-    if not isinstance(tweeters, list) or not isinstance(subs, list):
-        raise BundleError('tweeter_channels and ported_sub_channels must be lists; use [] for none')
+    if not all(isinstance(value, list) and all(type(item) is int and item >= 0 for item in value)
+               and len(set(value)) == len(value) for value in (tweeters, subs)):
+        raise BundleError('tweeter_channels and ported_sub_channels must be lists of different output numbers from 0; '
+                          'use [] for none')
     if policy is not None:
         layout = hardware_profile.policy_layout(policy)
         if mode != MODE_OF_LAYOUT[layout]:
             raise BundleError(f'speaker_mode must be {MODE_OF_LAYOUT[layout]} for the device layout {layout}')
+        channels = [socket - 1 for socket in policy['outputs']]
+        # The pinned order says what each socket drives: tweeters first for bi-amp, subwoofers last for 2.1 and 2.2.
+        if layout == 'bi-amp' and set(tweeters) != set(channels[:2]):
+            raise BundleError(f'tweeter_channels must be {sorted(channels[:2])}: the first two pinned outputs drive the '
+                              'tweeters')
+        low = channels[2:] if layout in ('bi-amp', '2.1', '2.2') else channels
+        if subs and set(subs) != set(low):
+            raise BundleError(f'ported_sub_channels must be [] or {sorted(low)} for the device layout {layout}')
     if (mode == 'biamp') != bool(tweeters):
         raise BundleError('name the tweeter_channels exactly when speaker_mode is biamp')
     tuning = speakers['port_tuning_hz']
@@ -387,8 +427,7 @@ def _protection_problems(report, options, policy):
     for wanted, needed, label in ((options['tweeter_channels'] or [], TWEETER_HPF_HZ, 'tweeter'),
                                   (subs, floor, 'ported subwoofer')):
         for name in wanted:
-            item = channels.get(name) if type(name) is int else next(
-                (value for value in channels.values() if value['label'] == name), None)
+            item = channels.get(name)
             if item is None or item['highpass_hz'] is None or item['highpass_hz'] < needed - TOLERANCE:
                 problems.append(f'{label} output {name!r} needs a high-pass at {needed:g} Hz or higher')
     if policy is not None:
@@ -401,10 +440,23 @@ def _protection_problems(report, options, policy):
     return problems
 
 
+def _not_last(config, index):
+    """True unless a Limiter is the very last thing that touches one output."""
+    for step in reversed(config['pipeline']):
+        if step.get('bypassed'):
+            continue
+        if step['type'] == 'Mixer':
+            return True
+        if (step.get('channels') is None or index in step['channels']) and step['names']:
+            return config['filters'][step['names'][-1]]['type'] != 'Limiter'
+    return True
+
+
 def check_dsp(config, speakers, policy):
     advice = ('Fix the configuration in a copy; never raise a limit to make this pass.',
               'Audit it: python3 examples/diagnostics-kit/doctor.py --config <config.yml>',
               'See docs/TROUBLESHOOTING_AND_RECOVERY_GUIDE.md and docs/dsp-linter.md.')
+    notes = []
     try:
         config = _load_dsp(config)
         problems = _raw_problems(config)
@@ -414,14 +466,26 @@ def check_dsp(config, speakers, policy):
             problems += report['violations'] or ['the linter failed the configuration']
         else:
             problems += _protection_problems(report, options, policy)
-            # The linter only warns when a filter follows a limiter; the hard bound is that the limiter is last.
-            problems += [check['message'] for check in report['checks']
-                         if check['name'] == 'limiter' and check['status'] == 'warn']
+            problems += [f'output {item["channel"]}: the limiter is not the last step' for item in report['channels']
+                         if _not_last(config, item['channel'])]
+            # The linter only warns about these, but here each one breaks a bound or contradicts the device.
+            for check in report['checks']:
+                if check['status'] == 'warn':
+                    (problems if check['name'] in ('structure', 'cut_only', 'limiter') else notes).append(
+                        check['message'])
+            if policy is not None:
+                pinned = audio_device.capabilities(policy)['channels']
+                playback = config['devices'].get('playback')
+                if not isinstance(playback, dict) or _number(playback.get('channels')) != pinned:
+                    problems.append(f'devices.playback.channels must be {pinned}, as the device pin says')
+                if hardware_profile.policy_layout(policy) in ('2.1', '2.2') and not options['ported_sub_channels']:
+                    notes.append('No subwoofer was said to have a port, so no subsonic high-pass was checked.')
     except Exception as error:  # fail closed: what cannot be checked is not safe
         return [_finding('camilladsp', 'fail', f'The CamillaDSP configuration cannot be verified: {error}', *advice)]
+    warned = [_finding('camilladsp', 'warn', text, *advice) for text in notes]
     if problems:
-        return [_finding('camilladsp', 'fail', text, *advice) for text in list(dict.fromkeys(problems))[:40]]
-    return [_finding('camilladsp', 'ok', 'The CamillaDSP configuration passes the linter and the hard bounds.')]
+        return [_finding('camilladsp', 'fail', text, *advice) for text in list(dict.fromkeys(problems))[:40]] + warned
+    return warned or [_finding('camilladsp', 'ok', 'The CamillaDSP configuration passes the linter and the hard bounds.')]
 
 
 # ---- report ----------------------------------------------------------------------------------------
@@ -503,24 +567,25 @@ def _healthy():
         return {'type': 'Biquad', 'parameters': {'type': kind, 'freq': freq, 'q': 0.707}}
 
     dsp = {
-        'devices': {'samplerate': 48000, 'capture': {'channels': 2}, 'playback': {'channels': 8}},
+        'devices': {'samplerate': 48000, 'volume_limit': 0, 'capture': {'channels': 2}, 'playback': {'channels': 8}},
         'filters': {'woofer_lp': biquad('Lowpass', 2500), 'tweeter_hp': biquad('Highpass', 2500),
                     'limit': {'type': 'Limiter', 'parameters': {'clip_limit': -1.0}}},
         'mixers': {'route': {'channels': {'in': 2, 'out': 8},
                              'mapping': [{'dest': dest, 'sources': [{'channel': dest % 2, 'gain': 0}]}
                                          for dest in range(4)]}},
         'pipeline': [{'type': 'Mixer', 'name': 'route'},
-                     {'type': 'Filter', 'channels': [0, 1], 'names': ['woofer_lp', 'limit']},
-                     {'type': 'Filter', 'channels': [2, 3], 'names': ['tweeter_hp', 'limit']}],
+                     {'type': 'Filter', 'channels': [2, 3], 'names': ['woofer_lp', 'limit']},
+                     {'type': 'Filter', 'channels': [0, 1], 'names': ['tweeter_hp', 'limit']}],
     }
     return {
-        'audio_boot': {'file_mode': '0600', 'contract': contract, 'expected_sha256': _PIN, 'observed_sha256': _PIN,
-                       'play_cap_minutes': 240},
-        'docker_device': {'file_mode': '0444', 'policy': policy},
+        'audio_boot': {'file_owner': 'root', 'file_mode': '0600', 'contract': contract, 'expected_sha256': _PIN,
+                       'observed_sha256': _PIN, 'play_cap_minutes': 240},
+        'docker_device': {'file_owner': 'root', 'file_mode': '0444', 'policy': policy},
         'usb_devices': [dict(policy['identity'])],
-        'systemd': {'unit': SERVICE, 'restart': 'no', 'active_state': 'active', 'exec_main_status': 0},
+        'systemd': {'unit': SERVICE, 'restart': 'no', 'restart_force_exit_status': '75',
+                    'active_state': 'active', 'exec_main_status': 0},
         'camilladsp_config': dsp,
-        'speakers': {'speaker_mode': 'biamp', 'tweeter_channels': [2, 3], 'ported_sub_channels': [],
+        'speakers': {'speaker_mode': 'biamp', 'tweeter_channels': [0, 1], 'ported_sub_channels': [],
                      'port_tuning_hz': None},
     }
 
@@ -538,8 +603,8 @@ def _unsafe_dsp():
     dsp['filters']['boost'] = {'type': 'Biquad', 'parameters': {'type': 'Peaking', 'freq': 60, 'q': 1, 'gain': 6}}
     dsp['processors'] = {'loud': {'type': 'Compressor', 'parameters': {'makeup_gain': 12}}}
     dsp['pipeline'] = [dsp['pipeline'][0],
-                       {'type': 'Filter', 'channels': [0, 1], 'names': ['boost', 'woofer_lp', 'limit']},
-                       {'type': 'Filter', 'channels': [2, 3], 'names': ['limit']}]
+                       {'type': 'Filter', 'channels': [2, 3], 'names': ['boost', 'woofer_lp', 'limit']},
+                       {'type': 'Filter', 'channels': [0, 1], 'names': ['limit']}]
     return bundle
 
 

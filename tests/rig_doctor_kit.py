@@ -49,6 +49,7 @@ def dsp_yaml(limit='-1.0', hp='2500'):
     return f"""---
 devices:
   samplerate: 48000
+  volume_limit: 0
   capture: {{channels: 2}}
   playback: {{channels: 8}}
 filters:
@@ -78,10 +79,10 @@ pipeline:
   - type: Mixer
     name: route
   - type: Filter
-    channels: [0, 1]
+    channels: [2, 3]
     names: [woofer_lp, limit]
   - type: Filter
-    channels: [2, 3]
+    channels: [0, 1]
     names: [tweeter_hp, limit]
 """
 
@@ -353,7 +354,7 @@ class Dsp(Base):
         edit(data['camilladsp_config'])
         return data
 
-    def filter(self, name, spec, channels=(0, 1)):
+    def filter(self, name, spec, channels=(2, 3)):
         def edit(config):
             config['filters'][name] = spec
             for step in config['pipeline'][1:]:
@@ -514,7 +515,7 @@ class Dsp(Base):
 
     def ported(self, corner, tuning):
         data = bundle()
-        data['speakers'].update(ported_sub_channels=[0, 1], port_tuning_hz=tuning)
+        data['speakers'].update(ported_sub_channels=[2, 3], port_tuning_hz=tuning)
         if corner is not None:
             data['camilladsp_config']['filters']['rumble'] = self.biquad('Highpass', freq=corner, q=0.707)
             data['camilladsp_config']['pipeline'][1]['names'].insert(0, 'rumble')
@@ -556,13 +557,13 @@ class Dsp(Base):
                 self.assertFails(data, 'camilladsp')
 
     def test_silent_declared_socket(self):
-        data = self.dsp(lambda c: c['mixers']['route']['mapping'][0].update(mute=True))
+        data = self.dsp(lambda c: c['mixers']['route']['mapping'][2].update(mute=True))
         self.assertFails(data, 'camilladsp', 'no signal')
 
     def test_undeclared_socket(self):
         def edit(config):
             config['mixers']['route']['mapping'].append({'dest': 4, 'sources': [{'channel': 0, 'gain': 0}]})
-            config['pipeline'][1]['channels'] = [0, 1, 4]
+            config['pipeline'][1]['channels'] = [2, 3, 4]
         self.assertFails(self.dsp(edit), 'camilladsp', 'not declared')
 
     def test_wrapper(self):
@@ -644,6 +645,167 @@ class Dsp(Base):
             self.assertFails(bundle(), 'camilladsp', 'cannot be verified')
         finally:
             doctor.dsp_linter.lint_dsp_config = original
+
+
+class ReviewRegressions(Base):
+    """One test or more for each way a review found to report an unsafe rig as healthy, or to mislead."""
+
+    def changed(self, section, **changes):
+        data = bundle()
+        data[section].update(changes)
+        return data
+
+    def layout(self, layout, outputs, subs, tuning=None):
+        data = bundle()
+        data['docker_device']['policy'].update(outputs=outputs, layout=layout)
+        config = data['camilladsp_config']
+        config['mixers']['route']['mapping'] = [{'dest': socket - 1, 'sources': [{'channel': index % 2, 'gain': 0}]}
+                                                for index, socket in enumerate(outputs)]
+        config['pipeline'] = [config['pipeline'][0], {'type': 'Filter', 'names': ['limit'],
+                                                      'channels': [socket - 1 for socket in outputs]}]
+        data['speakers'] = {'speaker_mode': layout, 'tweeter_channels': [], 'ported_sub_channels': subs,
+                            'port_tuning_hz': tuning}
+        return data
+
+    def test_tweeters_are_the_first_two_pinned_outputs(self):
+        for tweeters in ([2, 3], [0, 2], [2], [0], [0, 1, 2]):
+            with self.subTest(tweeters=tweeters):
+                self.assertFails(self.changed('speakers', tweeter_channels=tweeters), 'camilladsp', '[0, 1]')
+
+    def test_pinned_order_decides_the_tweeters(self):
+        data = bundle()
+        data['docker_device']['policy']['outputs'] = [3, 4, 1, 2]
+        self.assertFails(data, 'camilladsp', '[2, 3]')
+
+    def test_unprotected_tweeter_behind_a_wrong_statement(self):
+        data = self.changed('speakers', tweeter_channels=[2, 3])
+        for step in data['camilladsp_config']['pipeline'][1:]:
+            step['channels'] = [0, 1] if step['channels'] == [2, 3] else [2, 3]
+        self.assertFails(data, 'camilladsp', 'tweeter_channels must be')
+
+    def test_subwoofers_follow_the_layout(self):
+        self.assertHealthy(self.layout('2.2', [1, 2, 3, 4], []))
+        for subs in ([2], [0, 1], [1, 2]):
+            with self.subTest(subs=subs):
+                self.assertFails(self.layout('2.2', [1, 2, 3, 4], subs, 32), 'camilladsp', '[2, 3]')
+        self.assertFails(self.layout('2.1', [1, 2, 3], [0], 32), 'camilladsp', '[2]')
+        self.assertFails(self.layout('2.2', [1, 2, 3, 4], [2, 3], 32), 'camilladsp', 'ported')
+
+    def test_unported_subwoofers_are_a_warning(self):
+        for layout, outputs in (('2.1', [1, 2, 3]), ('2.2', [1, 2, 3, 4])):
+            report = self.assertHealthy(self.layout(layout, outputs, []))
+            self.assertEqual(report['warnings'], 1, report)
+
+    def test_volume_limit_must_be_present(self):
+        data = bundle()
+        del data['camilladsp_config']['devices']['volume_limit']
+        self.assertFails(data, 'camilladsp', 'volume_limit')
+
+    def test_playback_channels_must_match(self):
+        for value in (2, 16, None):
+            data = bundle()
+            data['camilladsp_config']['devices']['playback'] = {} if value is None else {'channels': value}
+            with self.subTest(value=value):
+                self.assertFails(data, 'camilladsp', 'playback.channels')
+
+    def test_playback_differs_from_the_last_mixer(self):
+        data = bundle()
+        data['camilladsp_config']['mixers']['route']['channels']['out'] = 4
+        self.assertFails(data, 'camilladsp', 'playback device has 8')
+
+    def test_resonant_highpass_is_a_boost(self):
+        data = bundle()
+        config = data['camilladsp_config']
+        config['filters']['peak'] = {'type': 'Biquad', 'parameters': {'type': 'Highpass', 'freq': 60, 'q': 5}}
+        config['filters']['pad'] = {'type': 'Gain', 'parameters': {'gain': -30}}
+        config['pipeline'][1]['names'][:0] = ['pad', 'peak']
+        self.assertFails(data, 'camilladsp', 'boosts')
+
+    def test_usb_port_and_serial_bindings(self):
+        for binding, device, healthy in (
+                ({'kind': 'serial', 'value': 'EXAMPLE0001'}, {}, True),
+                ({'kind': 'usb-port', 'path': '1-2.3'}, {'port': '1-2.3', 'serial': ''}, True),
+                ({'kind': 'usb-port', 'path': '1-2.3'}, {'port': '1-2.4'}, False),
+                ({'kind': 'usb-port', 'path': '1-2.3'}, {}, False)):
+            data = bundle()
+            identity = data['docker_device']['policy']['identity']
+            del identity['serial']
+            identity['binding'] = binding
+            data['usb_devices'][0].update(device)
+            with self.subTest(binding=binding, device=device):
+                if healthy:
+                    self.assertHealthy(data)
+                else:
+                    report = self.assertFails(data, 'usb_dac', 'not present')
+                    self.assertEqual(failed(report, 'bundle'), [])
+
+    def test_compare_before_repair(self):
+        for section, key, value, check in (('audio_boot', 'file_mode', '0666', 'boot_mode'),
+                                           ('audio_boot', 'file_owner', 'pi', 'boot_owner'),
+                                           ('docker_device', 'file_mode', '0666', 'device_mode'),
+                                           ('docker_device', 'file_owner', 'pi', 'device_owner')):
+            report = self.assertFails(self.changed(section, **{key: value}), check)
+            steps = next(item['remediation'] for item in report['checks'] if item['id'] == check)
+            with self.subTest(check=check):
+                self.assertIn('sudo diff', steps[0])
+                self.assertIn('tampered', steps[1])
+                self.assertIn('Only if they are identical: sudo ch', steps[2])
+        guide = GUIDE.read_text()
+        self.assertLess(guide.index('Compare it with your trusted backup first'), guide.index('sudo chown root:root'))
+
+    def test_anything_after_the_limiter(self):
+        for spec in ({'type': 'Gain', 'parameters': {'gain': -3}}, {'type': 'Delay', 'parameters': {'delay': 1}}):
+            data = bundle()
+            data['camilladsp_config']['filters']['late'] = spec
+            data['camilladsp_config']['pipeline'][1]['names'].append('late')
+            with self.subTest(spec=spec['type']):
+                self.assertFails(data, 'camilladsp', 'not the last step')
+
+    def test_later_step_or_mixer_after_the_limiter(self):
+        data = bundle()
+        data['camilladsp_config']['filters']['late'] = {'type': 'Gain', 'parameters': {'gain': -3}}
+        data['camilladsp_config']['pipeline'].append({'type': 'Filter', 'names': ['late']})
+        self.assertFails(data, 'camilladsp', 'not the last step')
+        data = bundle()
+        config = data['camilladsp_config']
+        config['mixers']['same'] = {'channels': {'in': 8, 'out': 8}, 'mapping': [
+            {'dest': index, 'sources': [{'channel': index, 'gain': 0}]} for index in range(4)]}
+        config['pipeline'].append({'type': 'Mixer', 'name': 'same'})
+        self.assertFails(data, 'camilladsp', 'not the last step')
+
+    def test_channel_lists_take_numbers_only(self):
+        data = bundle()
+        data['camilladsp_config']['mixers']['route']['labels'] = ['high', 'high']
+        for tweeters in (['high'], ['high', 'high'], [0, 0], [0, True]):
+            data['speakers']['tweeter_channels'] = tweeters
+            with self.subTest(tweeters=tweeters):
+                self.assertFails(data, 'camilladsp', 'output numbers')
+
+    def test_keys_beside_the_wrapper(self):
+        for extra in ({'processors': {'loud': {'type': 'Compressor'}}}, {'title': 'x'}, {'volume_limit': 50}):
+            data = bundle()
+            data['camilladsp_config'] = dict({'config': data['camilladsp_config']}, **extra)
+            with self.subTest(extra=extra):
+                self.assertFails(data, 'camilladsp', 'wrapper')
+
+    def test_forced_restart(self):
+        for value in ('', '75'):
+            self.assertHealthy(self.changed('systemd', restart_force_exit_status=value))
+        for value in ('1', '75 1', '1 75', 75, None):
+            with self.subTest(value=value):
+                self.assertFails(self.changed('systemd', restart_force_exit_status=value), 'restart_forced')
+        drop_in = (ROOT / 'config' / 'system' / f'{doctor.SERVICE}.d-recovery.conf').read_text()
+        self.assertIn('\nRestartForceExitStatus=75\n', drop_in)
+
+    def test_guide_stops_an_active_unit_and_restarts_after_device_missing(self):
+        guide = GUIDE.read_text()
+        once = guide.split('### Start the owner once')[1].split('\n## ')[0]
+        self.assertLess(once.index('sudo systemctl stop'), once.index('sudo systemctl start'))
+        row = next(line for line in guide.splitlines() if line.startswith('| `device_missing`'))
+        self.assertIn('restart the owner', row)
+
+    def test_guide_bi_amp_example_names_the_first_outputs(self):
+        self.assertIn('--tweeter-channel 0 --tweeter-channel 1', GUIDE.read_text())
 
 
 class Input(Base):

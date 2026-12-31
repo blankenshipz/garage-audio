@@ -107,9 +107,12 @@ Only after the cause is fixed:
 
 1. Turn the amplifier off.
 2. Confirm that no generation container is left. Do not `docker start`, `docker restart` or `docker rm -f` one, and do not give one a restart policy.
-3. Start once. Run `reset-failed` only if systemd refuses because of the start limit.
+3. If the unit is still `active`, stop it first: `start` does nothing to a running unit.
+4. Start once. Run `reset-failed` only if systemd refuses because of the start limit.
 
 ```sh
+systemctl is-active garage-audio-network.service
+sudo systemctl stop garage-audio-network.service    # only if the line above printed "active"
 docker ps --all --filter label=garage.audio.generation
 sudo systemctl start garage-audio-network.service
 # Only after a start-limit refusal: run the next line, then start once more.
@@ -136,17 +139,20 @@ Run the check from the checkout of the release that is installed: another versio
 
 **Safe recovery**
 
-- Wrong owner or mode only: `sudo chown root:root <file>`, then `sudo chmod 0600` for the boot file or `sudo chmod 0444` for the device pin. Find out who
-  changed it.
+- Wrong owner or mode: somebody or something could have rewritten the file. **Compare it with your trusted backup first**:
+  `sudo diff <BACKUP_DIR>/etc-garage-audio/<file name> <file>`. Only if they are identical, run `sudo chown root:root <file>`, then `sudo chmod 0600` for
+  the boot file or `sudo chmod 0444` for the device pin. If they differ, or you have no trusted backup, keep the amplifier off and keep the file: a new
+  owner or mode would approve whatever is in it. Find out who changed it.
 - Wrong content of the boot file: restore your backup with `sudo install -o root -g root -m 0600 <BACKUP_DIR>/etc-garage-audio/audio-boot.json /etc/garage-audio/audio-boot.json`.
 - A device pin that differs from the backup: **do not copy it back** without checking every cable. A wrong output order can destroy a tweeter.
 
 ## CamillaDSP and linter failures
 
-Audit a copy of the configuration. Say what each output feeds, because no tool can see your wiring. Outputs count from 0.
+Audit a copy of the configuration. Say what each output feeds, because no tool can see your wiring. Outputs count from 0, so a bi-amp pin
+with `outputs` `[1, 2, 3, 4]` has its tweeters on 0 and 1. The first line below is for bi-amp, the second for ported subwoofers.
 
 ```sh
-python3 examples/diagnostics-kit/doctor.py --config <config.yml> --tweeter-channel 2 --tweeter-channel 3
+python3 examples/diagnostics-kit/doctor.py --config <config.yml> --tweeter-channel 0 --tweeter-channel 1
 python3 examples/diagnostics-kit/doctor.py --config <config.yml> --ported-sub-channel 2 --port-tuning-hz 32
 ```
 
@@ -172,7 +178,8 @@ Playback is limited to 240 minutes (4 hours). It counts from the first Play afte
 |---|---|---|
 | `playback_cap_reached` | Expected stop, not a fault | Press Play |
 | `pause_expired` | Expected: paused for more than 10 minutes | Press Play |
-| `observation_watchdog`, `capture_connect_failed`, `owned_child_exited`, `output_clipped`, `device_missing` and other codes | A fault | [Look the code up](guides/troubleshooting.md#playback-fault-codes), fix it, then press Play |
+| `observation_watchdog`, `capture_connect_failed`, `owned_child_exited`, `output_clipped` and other codes | A fault | [Look the code up](guides/troubleshooting.md#playback-fault-codes), fix it, then press Play |
+| `device_missing` | A fault: the DAC was unplugged or switched off | Connect it, switch it on, [restart the owner](#start-the-owner-once), then press Play |
 | The unit is `failed` with exit 1 | A terminal fault | [Terminal stops](#the-service-stopped-and-stays-stopped) |
 
 No timer, scene or tool extends the cap. Do not look for a way around it.
