@@ -24,6 +24,7 @@ How to read the classes:
 | [ADOPTION_PLAYBOOK.md](ADOPTION_PLAYBOOK.md) | Guide | Five steps from a fresh checkout to tuned music; the first needs no hardware |
 | [FAQ_AND_DECISION_GUIDE.md](FAQ_AND_DECISION_GUIDE.md) | Guide | Short answers to the questions asked before installing, with links to the details |
 | [guides/quickstart.md](guides/quickstart.md) | Guide | Three honest paths: run the tests, use the ops MCP server, port the full stack |
+| [AGENT_AND_MCP_INTEGRATION_GUIDE.md](AGENT_AND_MCP_INTEGRATION_GUIDE.md) | Guide | Connecting Claude Desktop, Cursor or OpenCode to the ops MCP server, read-only first, with templates to copy and four workflows |
 | [guides/cli.md](guides/cli.md) | Guide | The `garage-audio` command: check a host, see its setup mode, write configuration candidates, start with the dashboard alone, back up, collect a support bundle |
 | [guides/architecture-and-safety.md](guides/architecture-and-safety.md) | Guide | The stack on one page: its parts, how a request becomes sound, and every speaker-safety limit with where it is enforced |
 | [design/architecture.md](design/architecture.md) | Design | How the system is built, with code citations, and a glossary |
@@ -57,6 +58,7 @@ change what is playing.
 | [guides/comparing-garage-audio.md](guides/comparing-garage-audio.md) | Where the project fits next to bare CamillaDSP, REW with a miniDSP, an AVR, a smart speaker or Music Assistant alone |
 | [MIGRATION_AND_COMPARISON.md](MIGRATION_AND_COMPARISON.md) | Whether to switch, and how to move from five common setups without buying or rewiring first |
 | [MIGRATING_FROM_REW_AND_MINIDSP.md](MIGRATING_FROM_REW_AND_MINIDSP.md) | Taking REW filters or miniDSP 2x4 HD settings along as a cut-only CamillaDSP configuration |
+| [MIGRATION_AND_15_MIN_QUICKSTART.md](MIGRATION_AND_15_MIN_QUICKSTART.md) | A 15-minute quickstart, and playbooks for bringing tuning from a miniDSP, REW, AutoEQ or an AVR, with a converter that only cuts. Not played on speakers |
 | [guides/why-not-an-avr.md](guides/why-not-an-avr.md) | Motivation and the tradeoff against a conventional receiver |
 | [USE_CASES.md](USE_CASES.md) | Stories: real-world garage builds and what each one uses. For copyable task recipes, open the next file |
 | [REAL_WORLD_GARAGE_RECIPES.md](REAL_WORLD_GARAGE_RECIPES.md) | Five personas, from weekend woodworker to driveway cookout, each with a CamillaDSP starting point to copy and check |
@@ -147,6 +149,7 @@ change what is playing.
 | [guided-room-tuning.md](guided-room-tuning.md) | Guided room tuning: a session that can be resumed, from measurement to a saved cut-only correction, for people and agents |
 | [target-curves.md](target-curves.md) | Target curves: the built-in ones, your own, and a cut-only EQ plan worked out from a measurement |
 | [multi-seat-eq-consensus-engine.md](multi-seat-eq-consensus-engine.md) | Multi-seat EQ consensus engine: one set of cuts for 2 to 8 weighted seats, and what one EQ cannot fix |
+| [multi-mic-spatial-averaging-engine.md](multi-mic-spatial-averaging-engine.md) | Multi-mic spatial averaging engine: averages 2 to 12 microphone positions, tells shared room modes from local interference, and cuts only the shared peaks |
 | [guides/rew-and-autoeq-interop.md](guides/rew-and-autoeq-interop.md) | Bringing REW or AutoEQ parametric EQ into CamillaDSP without its boosts |
 | [acoustic-history.md](acoustic-history.md) | Acoustic history: keeping measurements, comparing two of them, and reporting drift from a reference |
 | [guides/abx-listening-tests-and-loudness-matching.md](guides/abx-listening-tests-and-loudness-matching.md) | Blind comparison of two configurations at matched loudness, and how to read the result |
@@ -166,14 +169,16 @@ change what is playing.
 | [guides/room-coverage-and-directivity-guide.md](guides/room-coverage-and-directivity-guide.md) | When a dull spot is a speaker pointing the wrong way, not an EQ problem |
 | [sbir-reflection-advisor.md](sbir-reflection-advisor.md) | SBIR and reflection advisor: cancellations from the wall behind a speaker, the floor or a workbench |
 | [early-reflection-comb-filter-engine.md](early-reflection-comb-filter-engine.md) | Early reflection engine: which surfaces cause comb filtering at your seat, where a panel goes and what to move |
-| [baffle-step-boundary-engine.md](baffle-step-boundary-engine.md) | Baffle step and boundary engine: what a nearby wall does to the bass, where to move the speaker, and a cut-only configuration |
+| [baffle-step-boundary-engine.md](baffle-step-boundary-engine.md) | Baffle step and boundary engine: what a nearby wall does to the bass, where to move the speaker, and a cut-only configuration. Its shelf mode works from the cabinet width, the built-in compensation and the placement, and offers at most one cut-only shelf |
 | [guides/sbir-and-workbench-reflection-guide.md](guides/sbir-and-workbench-reflection-guide.md) | Fixing a weak kick drum or hollow voices caused by boundary reflections |
 | [room-decay.md](room-decay.md) | Room decay (RT60, EDT), clarity and echoes: targets per room type, treatment advice with estimated effect, and before/after comparison |
 | [treatment-planner.md](treatment-planner.md) | Treatment planner: how much acoustic panels absorb, the size of a bass trap, the RT60 before and after, and an audit of a plan for exits, vents, heat and fire |
+| [bass-trap-advisor.md](bass-trap-advisor.md) | Bass trap advisor: porous corner traps and tuned membrane or slat traps, how low they work, and their fire, fiber, moisture and weight checks. Python only |
 | [diffuser-advisor.md](diffuser-advisor.md) | Diffuser advisor: dimensions of homemade diffusers that spread a wall echo |
 | [guides/room-treatment-and-diffuser-guide.md](guides/room-treatment-and-diffuser-guide.md) | Where panels and diffusers go in a bare garage, and how many |
 | [guides/diy-acoustic-panels.md](guides/diy-acoustic-panels.md) | Building mineral-wool panels, corner bass traps and a wooden diffuser |
 | [DIY_GARAGE_ACOUSTIC_TREATMENT_PLANS.md](DIY_GARAGE_ACOUSTIC_TREATMENT_PLANS.md) | Four weekend treatment builds as checked plans, with estimated effect and cost |
+| [DIY_GARAGE_ACOUSTIC_TREATMENT_GUIDE.md](DIY_GARAGE_ACOUSTIC_TREATMENT_GUIDE.md) | What about $60, $220 or $480 of treatment does for a garage, what EQ can and cannot fix, and a planner script. Estimates, not measurements |
 | [speech-clarity-advisor.md](speech-clarity-advisor.md) | Speech clarity advisor: how well speech can be followed in a reverberant, noisy garage |
 | [speech-intelligibility-sti-engine.md](speech-intelligibility-sti-engine.md) | Speech intelligibility engine: STI and SII per octave band, whether noise or reverberation is to blame, and a cut-only voice EQ |
 | [guides/speech-clarity-and-workshop-pa-guide.md](guides/speech-clarity-and-workshop-pa-guide.md) | Following a podcast, a call or talk radio at the workbench |
@@ -219,7 +224,7 @@ change what is playing.
 | [guides/noise-floor-and-gain-structure-guide.md](guides/noise-floor-and-gain-structure-guide.md) | Hiss in a silent garage and quiet passages lost to street noise |
 | [loudness-planner.md](loudness-planner.md) | Loudness planner: cut-only ISO 226 compensation for quiet listening, an SPL and headroom budget for amplifier and speakers, presets, and a safety audit |
 | [loudness-contour-advisor.md](loudness-contour-advisor.md) | Loudness contour advisor: how much bass and treble the ear loses at low volume |
-| [equal-loudness-contour-engine.md](equal-loudness-contour-engine.md) | Equal-loudness contour engine: ISO 226:2023 compensation for quiet listening that only cuts |
+| [equal-loudness-contour-engine.md](equal-loudness-contour-engine.md) | Equal-loudness contour engine: cut-only compensation for quiet listening. The volume ladder follows ISO 226:2023; a separate low-volume mode follows ISO 226:2003, with adjustable strength and deepest cut. Use one, never both |
 | [dynamic-range-compressor-engine.md](dynamic-range-compressor-engine.md) | Late-night compressor engine: judges a compressor setting for your program and room, and writes one that only turns down |
 | [guides/low-volume-loudness-compensation-guide.md](guides/low-volume-loudness-compensation-guide.md) | Keeping music full late in the evening |
 | [hearing-safety-advisor.md](hearing-safety-advisor.md) | Hearing safety advisor: a day of tools and music against NIOSH and OSHA limits |
@@ -234,12 +239,14 @@ change what is playing.
 | Document | What it is |
 |---|---|
 | [zone-sync.md](zone-sync.md) | Zone sync planner: the delay that lines 2 to 16 zones up with the slowest one, from settings or measured offsets, sound through open doorways, and a safety audit of a plan |
+| [MULTI_ZONE_GARAGE_AND_PATIO_GUIDE.md](MULTI_ZONE_GARAGE_AND_PATIO_GUIDE.md) | Garage, workbench and patio from one multi-channel DAC: three channel maps and a kit that writes checked configurations for a CamillaDSP you run yourself. Designs, not test results |
 | [guides/zone-sync-and-garage-climate-guide.md](guides/zone-sync-and-garage-climate-guide.md) | Lining up garage, bench and driveway zones, and allowing for an open door and the seasons |
 | [outdoor-zone-advisor.md](outdoor-zone-advisor.md) | Outdoor zone advisor: speakers, long cable and 70 V or 100 V lines for a patio or driveway |
 | [guides/outdoor-and-driveway-audio-guide.md](guides/outdoor-and-driveway-audio-guide.md) | Why sound goes thin in the open, and what to do about level and distance on the driveway |
 | [guides/outdoor-patio-and-70v-guide.md](guides/outdoor-patio-and-70v-guide.md) | Installing a patio or deck line: 8 ohm or 70 V, taps, protection from bass, water and sun |
 | [open-door-advisor.md](open-door-advisor.md) | Open door advisor: level on the driveway and at the neighbors, and amplifier headroom, with the bay door open |
 | [isolation-advisor.md](isolation-advisor.md) | Isolation advisor: what the building stops, where it leaks and how loud it may be inside |
+| [acoustic-leakage-neighbor-engine.md](acoustic-leakage-neighbor-engine.md) | Acoustic leakage and neighbor engine: predicts the level next door in dBA and dBC, names the weakest part of the building, and prints a cut-only night mode |
 | [guides/neighbor-noise-and-open-door.md](guides/neighbor-noise-and-open-door.md) | Turning a property-line limit into an indoor level and trims |
 
 ### Sources, streaming and everyday listening
@@ -272,6 +279,7 @@ change what is playing.
 | Document | What it is |
 |---|---|
 | [AGENT_INTEGRATION_GUIDE.md](AGENT_INTEGRATION_GUIDE.md) | Friendly first connection: pick a route, connect read-only, set up your client |
+| [AGENT_AND_MCP_INTEGRATION_GUIDE.md](AGENT_AND_MCP_INTEGRATION_GUIDE.md) | Client templates for Claude Desktop, Cursor and OpenCode, a read-only start, the speaker-safety bounds of each path, and four workflows with prompts to paste. Not tried with the real client applications |
 | [AI_AGENT_AND_MCP_QUICKSTART.md](AI_AGENT_AND_MCP_QUICKSTART.md) | About five minutes from an installed host to the first question over the ops MCP server |
 | [guides/agent-integration.md](guides/agent-integration.md) | Technical detail: client entries for both MCP servers, raw JSON-RPC, how tools, operations and fixed limits fit together, and four walkthroughs from prompt to report |
 | [guides/mcp-client-setup.md](guides/mcp-client-setup.md) | Templates to connect Claude Desktop, Cursor or Claude Code to the ops server, also over SSH |
@@ -346,16 +354,16 @@ or [diy-builds](../examples/diy-builds/README.md) (four checked parts lists).
 
 | Topic | Packs |
 |---|---|
-| Start and try | [quickstart-audit](../examples/quickstart-audit/), [measurements](../examples/measurements/), [python-sdk](../examples/python-sdk/), [commissioning](../examples/commissioning/), [deploy](../examples/deploy/), [interactive-demos](../examples/interactive-demos/README.md), [audio-benchmarks](../examples/audio-benchmarks/README.md), [docker-compose-recipes](../examples/docker-compose-recipes/README.md) |
+| Start and try | [quickstart-audit](../examples/quickstart-audit/), [measurements](../examples/measurements/), [python-sdk](../examples/python-sdk/), [commissioning](../examples/commissioning/), [deploy](../examples/deploy/), [interactive-demos](../examples/interactive-demos/README.md), [audio-benchmarks](../examples/audio-benchmarks/README.md), [docker-compose-recipes](../examples/docker-compose-recipes/README.md), [ops-runbook-kit](../examples/ops-runbook-kit/README.md) |
 | Hardware and builds | [garage-builds](../examples/garage-builds/), [hardware-profiles](../examples/hardware-profiles/), [maintenance-bom](../examples/maintenance-bom/), [maintenance](../examples/maintenance/), [hardware-bom](../examples/hardware-bom/README.md) |
 | Wiring, power and protection | [amp-matching](../examples/amp-matching/), [impedance-load](../examples/impedance-load/), [cabling-crossover](../examples/cabling-crossover/), [constant-voltage](../examples/constant-voltage/), [dac-routing](../examples/dac-routing/), [rack-power](../examples/rack-power/), [rack-thermal](../examples/rack-thermal/), [amp-sequencing](../examples/amp-sequencing/), [mounting](../examples/mounting/), [mounting-vibration](../examples/mounting-vibration/) |
-| DSP configurations | [dsp-profiles](../examples/dsp-profiles/), [dsp-linter](../examples/dsp-linter/), [profile-diff](../examples/profile-diff/), [rew-interop](../examples/rew-interop/), [gain-staging](../examples/gain-staging/), [garage-starter-kits](../examples/garage-starter-kits/README.md), [garage-audio-recipes](../examples/garage-audio-recipes/README.md), [migrating-from-rew-minidsp](../examples/migrating-from-rew-minidsp/README.md) |
+| DSP configurations | [dsp-profiles](../examples/dsp-profiles/), [dsp-linter](../examples/dsp-linter/), [profile-diff](../examples/profile-diff/), [rew-interop](../examples/rew-interop/), [gain-staging](../examples/gain-staging/), [garage-starter-kits](../examples/garage-starter-kits/README.md), [garage-audio-recipes](../examples/garage-audio-recipes/README.md), [migrating-from-rew-minidsp](../examples/migrating-from-rew-minidsp/README.md), [migration-kit](../examples/migration-kit/README.md) |
 | Measuring and listening | [mic-calibration](../examples/mic-calibration/), [measurement-qa](../examples/measurement-qa/), [noise-floor](../examples/noise-floor/), [abx-listening](../examples/abx-listening/), [hearing-safety](../examples/hearing-safety/), [loudness-contour](../examples/loudness-contour/), [headphone-monitoring](../examples/headphone-monitoring/), [headphone-workbench](../examples/headphone-workbench/), [calibration-playbooks](../examples/calibration-playbooks/README.md), [abx-listening-tests](../examples/abx-listening-tests/README.md) |
-| Room and placement | [room-modes](../examples/room-modes/), [room-treatment](../examples/room-treatment/), [room-coverage](../examples/room-coverage/), [placement-imaging](../examples/placement-imaging/), [sbir-reflections](../examples/sbir-reflections/), [speech-clarity](../examples/speech-clarity/), [feedback-margin](../examples/feedback-margin/), [diy-acoustic-treatments](../examples/diy-acoustic-treatments/README.md) |
+| Room and placement | [room-modes](../examples/room-modes/), [room-treatment](../examples/room-treatment/), [room-coverage](../examples/room-coverage/), [placement-imaging](../examples/placement-imaging/), [sbir-reflections](../examples/sbir-reflections/), [speech-clarity](../examples/speech-clarity/), [feedback-margin](../examples/feedback-margin/), [diy-acoustic-treatments](../examples/diy-acoustic-treatments/README.md), [acoustic-treatment-kit](../examples/acoustic-treatment-kit/README.md) |
 | Subwoofers and crossovers | [active-biamp](../examples/active-biamp/), [biamp](../examples/biamp/), [phase-alignment](../examples/phase-alignment/), [multi-sub](../examples/multi-sub/), [subwoofer-box](../examples/subwoofer-box/), [driver-excursion](../examples/driver-excursion/) |
-| Zones and neighbors | [outdoor-zone](../examples/outdoor-zone/), [zone-climate](../examples/zone-climate/), [neighbor-noise](../examples/neighbor-noise/) |
+| Zones and neighbors | [outdoor-zone](../examples/outdoor-zone/), [zone-climate](../examples/zone-climate/), [neighbor-noise](../examples/neighbor-noise/), [multi-zone-kit](../examples/multi-zone-kit/README.md) |
 | Sources and network | [network-audio](../examples/network-audio/), [latency-codec](../examples/latency-codec/), [sample-rate](../examples/sample-rate/), [source-switching](../examples/source-switching/), [analog-input](../examples/analog-input/), [phono-analog](../examples/phono-analog/) |
-| Agents and automation | [mcp-clients](../examples/mcp-clients/), [home-assistant](../examples/home-assistant/), [scenes](../examples/scenes/), [mcp-client-configs](../examples/mcp-client-configs/README.md), [agent-workflows](../examples/agent-workflows/README.md), [home-assistant-automations](../examples/home-assistant-automations/README.md) |
+| Agents and automation | [mcp-clients](../examples/mcp-clients/), [home-assistant](../examples/home-assistant/), [scenes](../examples/scenes/), [mcp-client-configs](../examples/mcp-client-configs/README.md), [mcp-client-kit](../examples/mcp-client-kit/README.md), [agent-workflows](../examples/agent-workflows/README.md), [home-assistant-automations](../examples/home-assistant-automations/README.md) |
 | Troubleshooting | [troubleshooting-bundles](../examples/troubleshooting-bundles/README.md), [diagnostics-kit](../examples/diagnostics-kit/README.md) |
 
 ## Operations
@@ -369,6 +377,7 @@ or [diy-builds](../examples/diy-builds/README.md) (four checked parts lists).
 | [operations/backup-restore.md](operations/backup-restore.md) | Guide | Backing up rooms, measurements, profiles and host policies, what is not included, and restoring by hand |
 | [operations/uninstall.md](operations/uninstall.md) | Guide | Removing the Docker stack by hand, and what to keep for a reinstall. Written from the installers, not run on a real host |
 | [DEPLOYMENT_OPERATIONS_RUNBOOK.md](DEPLOYMENT_OPERATIONS_RUNBOOK.md) | Guide | Day-2 checklists for a long-running mini-PC: upgrade with a way back, stopped service, seasons, asking for help |
+| [SELF_HOSTING_OPERATIONS_RUNBOOK.md](SELF_HOSTING_OPERATIONS_RUNBOOK.md) | Guide | Release, rollback, security pins and day-2 checks, with a preflight script that audits a deployment bundle. The commands that need root, Docker or a DAC were not run |
 | [guides/deployment-and-operations.md](guides/deployment-and-operations.md) | Guide | Running on your own Linux host: pinning the DAC, stop behaviour, upgrades, remote access, quiet checks |
 | [LINUX_HOST_HARDENING_AND_AUDIO_TUNING.md](LINUX_HOST_HARDENING_AND_AUDIO_TUNING.md) | Guide | Making an Ubuntu or Debian x86_64 audio host, or a Raspberry Pi used as a separate player, quiet, stable and recoverable |
 | [audio-recovery.md](audio-recovery.md) | Reference | The lifecycle owner, what recovers, heartbeat tolerance, startup sound risk. The first half is reference; from "Frozen deployment and rollback" onward it is a record of the reference host |
