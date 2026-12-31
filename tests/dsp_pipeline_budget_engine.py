@@ -381,6 +381,68 @@ class CommandLine(unittest.TestCase):
         self.assertIn('pipeline', parse_yaml(done.stdout))
         self.assertIn('lip_sync', done.stderr)
 
+    def test_dsp_config_follows_the_analysis_of_every_preset(self):
+        # name: (exit code, layout settings for the linter or None without YAML, words about what the YAML omits)
+        expected = {
+            'n100-2p1-iir-48k': (0, {'layout': '2.1'}, []),
+            'n100-biamp-fir-48k': (0, {'layout': 'biamp'}, ['4096 taps on each of 4', 'chunksize 1024 x queuelimit 2']),
+            'pi5-stereo-iir-48k': (0, {'layout': 'stereo'}, []),
+            'pi4-heavy-fir-96k-warn': (1, {'layout': 'stereo'}, [
+                '131072 taps on each of 6', 'chunksize 1024 x queuelimit 4', '6 playback channels']),
+            'low-latency-tv-garage': (0, {'layout': 'stereo'}, ['chunksize 256 x queuelimit 2']),
+            'oversized-chunk-lipsync-warn': (1, {'layout': 'stereo'}, ['chunksize 4096 x queuelimit 4']),
+            'xrun-overload-192k-fail': (2, None, []),
+            'unsafe-positive-eq-fail': (2, None, []),
+        }
+        self.assertEqual(set(expected), set(engine.PRESETS))
+        for name, (code, settings, words) in expected.items():
+            with self.subTest(name=name):
+                plain, as_json = cli('dsp-config', '--preset', name), cli('dsp-config', '--preset', name, '--json')
+                self.assertEqual((plain.returncode, as_json.returncode), (code, code), plain.stderr)
+                report = json.loads(as_json.stdout)
+                self.assertNotIn('Traceback', plain.stderr + as_json.stderr)
+                if settings is None:
+                    self.assertEqual((plain.stdout, report['refused']), ('', True))
+                    self.assertNotIn('yaml', report)
+                    self.assertNotIn('config', report)
+                    self.assertIn('refused:', plain.stderr)
+                    continue
+                for text in (plain.stdout, report['yaml']):
+                    lint = lint_dsp_config(parse_yaml(text), **lint_options(settings))
+                    self.assertEqual((lint['verdict'], lint['warnings']), ('pass', []))
+                self.assertEqual('not in the YAML' in plain.stderr, bool(words))
+                self.assertEqual(bool(report['omitted']), bool(words))
+                for word in words:
+                    self.assertIn(word, plain.stderr)
+                    self.assertIn(word, ' '.join(report['omitted']))
+                for flag in report['flags']:
+                    self.assertIn(flag['code'], plain.stderr)
+                self.assertEqual(bool(report['flags']), code == 1)
+
+    def test_dsp_config_judges_the_preset_with_its_overrides(self):
+        # A preset that only warns fails at a higher sample rate, though the configuration alone would pass.
+        done = cli('dsp-config', '--preset', 'pi4-heavy-fir-96k-warn', '--sample-rate', '192000', '--json')
+        self.assertEqual(done.returncode, 2)
+        report = json.loads(done.stdout)
+        self.assertEqual((report['error']['code'], report['budget']['verdict']), ('budget_fail', 'pass'))
+        self.assertNotIn('yaml', report)
+        self.assertEqual(cli('dsp-config', '--preset', 'pi4-heavy-fir-96k-warn', '--tier', 'x86-64-desktop').returncode,
+                         0)
+        self.assertEqual(cli('dsp-config', '--preset', 'xrun-overload-192k-fail', '--tier', 'x86-64-desktop').stdout,
+                         '')
+        done = cli('dsp-config', '--preset', 'oversized-chunk-lipsync-warn', '--mode', 'music')
+        self.assertEqual(done.returncode, 0)
+        self.assertIn('not in the YAML', done.stderr)
+        # Safe settings given instead of the unsafe ones of the preset are what counts.
+        done = cli('dsp-config', '--preset', 'unsafe-positive-eq-fail', '--eq', 'Peaking:63:2:-3')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('gain: -3.0', done.stdout)
+        # A layout with more outputs than the preset is judged with those outputs.
+        report = json.loads(cli('dsp-config', '--preset', 'low-latency-tv-garage', '--layout', 'biamp',
+                                '--tweeter-hpf-hz', '2200', '--json').stdout)
+        meant = report['workload_budget']['pipeline']
+        self.assertEqual((meant['playback_channels'], meant['mixer_outputs'], meant['limiters']), (4, 4, 4))
+
     def test_refused_settings_give_no_yaml(self):
         for args in (['--preset', 'unsafe-positive-eq-fail'],
                      ['--preset', 'unsafe-positive-eq-fail', '--layout', '2.1'],

@@ -271,16 +271,85 @@ $ echo $?
 2
 ```
 
+### Budget of a configuration
+
+`dsp-config` judges the configuration it makes. With `--preset` it also judges the pipeline of the preset, with its FIR
+filters, resampler and buffers, at the tier, sample rate and mode in use, and with no fewer biquads, limiters, mixer
+ports and playback channels than the configuration has. So `--tier`, `--sample-rate`, `--mode`, `--layout` and `--eq`
+change what is judged. The verdict is the worse of the two:
+
+| Verdict | YAML | Exit status | On stderr |
+| --- | --- | --- | --- |
+| pass | yes | 0 | the omissions of the preset, if any |
+| warn | yes | 1 | the flags, and the omissions of the preset, if any |
+| fail or refused | no | 2 | the reason |
+
+The omissions reported are FIR filters, a resampler, buffers other than those of the tier, and playback channels beyond
+those of the layout. The biquad, limiter and mixer counts of a preset are only budget figures and are not compared: the
+filters in the YAML come from the layout and the settings alone.
+
+With `--json` the same is in `flags`, `omitted`, `budget` (the configuration) and `workload_budget` (the preset); a
+failed budget has `refused` and `error` and neither `yaml` nor `config`.
+
+```console
+$ python3 -m garage_audio.dsp_pipeline_budget_engine dsp-config --preset xrun-overload-192k-fail
+refused: no YAML, the budget of this pipeline fails. Estimated CPU is above 80 %: xruns are likely.
+  [fail] xrun_risk: Estimated CPU is above 80 %: xruns are likely.
+$ echo $?
+2
+```
+
+```console
+$ python3 -m garage_audio.dsp_pipeline_budget_engine dsp-config --preset pi4-heavy-fir-96k-warn
+# Layout stereo for raspberry-pi-4 at 96000 Hz. CPU figures are estimates.
+# Replace both device names, and set the format and channel counts of your interface.
+# Session limits, which CamillaDSP does not enforce: sweep -12 dBFS, identify -20 dBFS, play 240 min.
+# Never boost, and never remove a limiter or a high-pass.
+---
+devices:
+  samplerate: 96000
+  chunksize: 2048
+  queuelimit: 2
+  volume_limit: 0.0
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:CAPTURE_PLACEHOLDER"
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 2
+    device: "hw:PLAYBACK_PLACEHOLDER"
+    format: S32_LE
+filters:
+  limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -1.0
+      soft_clip: false
+pipeline:
+  - type: Filter
+    channels: [0]
+    names: [limiter]
+  - type: Filter
+    channels: [1]
+    names: [limiter]
+  [warn] cpu_high: Estimated CPU is above 50 %: little headroom is left.
+not in the YAML: FIR filters (131072 taps on each of 6 channels, partitioned); buffers of chunksize 1024 x queuelimit 4 (the YAML has 2048 x 2 of the tier); 6 playback channels (the YAML has 2).
+$ echo $?
+1
+```
+
 What the configuration holds:
 
 * `chunksize` and `queuelimit` of the tier, with the chunksize doubled at 96 kHz and four times at 192 kHz. The buffers
-  of a preset are not used here.
+  of a preset are not used in the YAML.
 * Stereo: 2 outputs. 2.1: left, right and a sub with the mono sum, both legs at -6.02 dB so that the sum never exceeds
   0 dB, and Linkwitz-Riley 4th order crossovers. Bi-amp: woofer left and right, then tweeter left and right, each
   tweeter behind its high-pass.
 * A limiter as the last step of every output, and `volume_limit: 0.0`.
 * No gain above 0 dB, no processor (so no compressor make-up gain), no FIR filter and no resampler. A preset with FIR
-  filters or a resampler has them in its budget, not in its YAML: add them yourself and check the result again.
+  filters or a resampler has them in its budget, not in its YAML: if you add them yourself, check the result again.
 
 Before the YAML is written, `garage_audio.dsp_linter` has to pass the configuration without a single warning. Replace
 both device names, and set the sample formats and channel counts of your interface. The sweep, identify and play limits
@@ -315,11 +384,12 @@ CPU percent of one core = 100 * (flops per sample * fs / (MFLOPS * 10^6) + wake-
 | Resampler | per capture channel 2 * sinc length * interpolation points |
 
 Resampler profiles (sinc length, interpolation points, oversampling): Fast 128, 2, 1024; Balanced 192, 3, 512;
-Accurate 256, 4, 256. They follow the asynchronous sinc profiles of CamillaDSP as assumed here. The input rate is taken
+Accurate 256, 4, 256. These numbers are assumptions of this model. They use CamillaDSP's profile names, but were not
+checked against CamillaDSP. The input rate is taken
 to be the pipeline rate.
 
-The MFLOPS of a tier are an assumed sustained single-core figure for this kind of work, set on the low side of what the
-processor class could do. The wake-up time is an assumed fixed cost of each chunk. See `tiers` above.
+The MFLOPS of a tier are an assumed sustained single-core figure for this kind of work, and the wake-up time is an
+assumed fixed cost of each chunk. Neither was checked on the hardware. See `tiers` above.
 
 ### Memory (estimate)
 

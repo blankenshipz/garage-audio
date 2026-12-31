@@ -45,7 +45,8 @@ PARTITION_FLOPS_PER_BIN = 8                 # complex multiplication and additio
 MIXER_FLOPS_PER_CELL = 2                    # per sample and cell of the matrix
 LIMITER_FLOPS, COMPRESSOR_FLOPS = 8, 20     # per sample and stage
 CONVERSION_FLOPS = 10                       # per sample and device channel, for the sample formats
-# profile: (sinc length, interpolation points, oversampling), after the async sinc profiles of CamillaDSP
+# profile: (sinc length, interpolation points, oversampling). Assumed by this model under CamillaDSP's profile names;
+# not checked against CamillaDSP.
 RESAMPLERS = {'None': None, 'Fast': (128, 2, 1024), 'Balanced': (192, 3, 512), 'Accurate': (256, 4, 256)}
 SAMPLE_BYTES = 8                            # 64-bit float
 BIQUAD_BYTES = 128
@@ -472,16 +473,52 @@ def emit_camilladsp_yaml(settings=None, tier=DEFAULT_TIER, sample_rate_hz=48000)
     return '\n'.join([*(f'# {line}' for line in notes), '---', to_yaml(config), ''])
 
 
-def dsp_config_report(settings=None, tier=DEFAULT_TIER, sample_rate_hz=48000, mode='music'):
-    """The configuration with its budget. A budget that fails gets no configuration."""
+def _omitted(workload, built):
+    """What a workload runs that the generated configuration does not hold."""
+    parts = []
+    if workload.fir_taps:
+        parts.append(f'FIR filters ({workload.fir_taps} taps on each of {workload.fir_channels} channels, '
+                     f'{workload.fir_method})')
+    if workload.resampler != 'None':
+        parts.append(f'the {workload.resampler} resampler')
+    if (workload.chunksize, workload.queuelimit) != (built.chunksize, built.queuelimit):
+        parts.append(f'buffers of chunksize {workload.chunksize} x queuelimit {workload.queuelimit} '
+                     f'(the YAML has {built.chunksize} x {built.queuelimit} of the tier)')
+    if workload.playback_channels > built.playback_channels:
+        parts.append(f'{workload.playback_channels} playback channels (the YAML has {built.playback_channels})')
+    return parts
+
+
+def dsp_config_report(settings=None, tier=DEFAULT_TIER, sample_rate_hz=48000, mode='music', workload=None):
+    """The configuration with its budget. A budget that fails gets no configuration.
+
+    ``workload`` is a dict of ``Pipeline`` fields for what is meant to run, such as that of a preset. It is judged too,
+    at this tier, sample rate and mode, with no fewer stages and channels than the configuration has. The verdict is
+    the worse of the two."""
     settings = parse_settings(settings)
     config = build_camilladsp_config(settings, tier, sample_rate_hz)
-    budget = analyze_pipeline(config_pipeline(config, mode), tier)
-    emit = budget['verdict'] != 'fail'
-    return _report('dsp-config', budget['verdict'], tier=tier, layout=settings.layout,
-                   settings=json.loads(json.dumps(dataclasses.asdict(settings))), budget=budget,
-                   config=config if emit else None,
-                   yaml=emit_camilladsp_yaml(settings, tier, sample_rate_hz) if emit else None)
+    built = config_pipeline(config, mode)
+    budget = analyze_pipeline(built, tier)
+    judged, omitted, extra = [budget], [], {}
+    if workload is not None:
+        meant = Pipeline(**{**workload, 'sample_rate_hz': sample_rate_hz, 'mode': mode})
+        meant = dataclasses.replace(meant, **{
+            field: max(getattr(meant, field), getattr(built, field))
+            for field in ('playback_channels', 'biquads', 'mixer_inputs', 'mixer_outputs', 'limiters')})
+        extra['workload_budget'] = analyze_pipeline(meant, tier)
+        judged.insert(0, extra['workload_budget'])
+        omitted = _omitted(meant, built)
+    verdict = max((item['verdict'] for item in judged), key=VERDICTS.index)
+    flags = list({item['code']: item for report in judged for item in report['flags']}.values())
+    if verdict == 'fail':
+        reasons = ' '.join(item['message'] for item in flags if item['level'] == 'fail')
+        extra.update(refused=True, error={'code': 'budget_fail',
+                                          'message': f'no YAML, the budget of this pipeline fails. {reasons}'})
+    else:
+        extra.update(config=config, yaml=emit_camilladsp_yaml(settings, tier, sample_rate_hz))
+    return _report('dsp-config', verdict, tier=tier, layout=settings.layout,
+                   settings=json.loads(json.dumps(dataclasses.asdict(settings))), budget=budget, flags=flags,
+                   omitted=omitted, **extra)
 
 
 # ---- presets -------------------------------------------------------------------------------------
@@ -701,7 +738,8 @@ def _execute(options):
         values.update(_given(options, ('layout', 'eq', *_SETTING_NUMBERS)))
         rate = options.sample_rate_hz
         return dsp_config_report(values, tier, pipeline_values.get('sample_rate_hz', 48000) if rate is None else rate,
-                                 options.mode or pipeline_values.get('mode', 'music'))
+                                 options.mode or pipeline_values.get('mode', 'music'),
+                                 pipeline_values if preset else None)
     if preset:
         parse_settings(preset['settings'])
     pipeline_values.update(_given(options, ('sample_rate_hz', 'mode', 'fir_method', 'resampler', *_PIPELINE_INTS)))
@@ -746,14 +784,20 @@ def _run(argv):
                                             'error': {'code': error.code, 'message': error.message}})):
             _emit(f'refused: {error.message}', error=True)
         return 2
+    notes = []
+    if report['report'] == 'dsp-config':
+        if report.get('refused'):
+            notes = [f"refused: {report['error']['message']}", *_flags_text(report['flags'])]
+        elif report['flags']:
+            notes = _flags_text(report['flags'])
+        if report['omitted'] and not report.get('refused'):
+            notes.append(f"not in the YAML: {'; '.join(report['omitted'])}.")
     if options.json:
-        _emit(_json(report))
-    elif report['report'] == 'dsp-config' and report['yaml'] is None:
-        _emit('\n'.join(['fail: no configuration', *_flags_text(report['budget']['flags'])]), error=True)
+        heard = _emit(_json(report))
     else:
-        _emit(format_report(report))
-        if report['report'] == 'dsp-config' and report['budget']['flags']:
-            _emit('\n'.join(_flags_text(report['budget']['flags'])), error=True)
+        heard = report.get('refused') or _emit(format_report(report))
+    if notes and heard:                             # a reader that is gone wants no message either
+        _emit('\n'.join(notes), error=True)
     return VERDICTS.index(report['verdict'])
 
 
