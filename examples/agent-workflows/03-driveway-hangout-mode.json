@@ -1,0 +1,256 @@
+{
+  "schema": "garage-audio/agent-workflow",
+  "schema_version": 1,
+  "id": "03-driveway-hangout-mode",
+  "title": "Driveway hangout mode",
+  "summary": "Open door, friends on the driveway: a scene with less deep bass, a volume ceiling, a level budget and a stop after four hours at most.",
+  "mode": "worker",
+  "read_only": false,
+  "servers": [
+    "garage-audio",
+    "garage-audio-ops"
+  ],
+  "prompt": "We are opening the garage door. Switch to a driveway scene with less deep bass for the neighbors, check that the speakers can do 82 dB at 5 m without clipping, start at volume 40, and stop after four hours at the latest.",
+  "prerequisites": [
+    "Both MCP servers are connected. The ops server has worker.url set (worker mode).",
+    "Music Assistant is connected, with something in the queue. The volume tools need it.",
+    "Replace the sensitivity, power and distance with your own values."
+  ],
+  "safety": {
+    "limiter_dbfs": [
+      -12,
+      -0.1
+    ],
+    "eq_max_gain_db": 0,
+    "measurement_max_dbfs": -12,
+    "identify_max_dbfs": -20,
+    "tweeter_highpass_min_hz": 800,
+    "delay_ms": [
+      0,
+      20
+    ],
+    "max_play_minutes": 240
+  },
+  "steps": [
+    {
+      "id": "scenes",
+      "server": "garage-audio",
+      "tool": "scene_list",
+      "arguments": {},
+      "why": "Which scene is active, and is there a way back?"
+    },
+    {
+      "id": "level-budget",
+      "server": "garage-audio-ops",
+      "tool": "spl_headroom_budget",
+      "arguments": {
+        "sensitivity_db_1w1m": 90,
+        "amp_power_watts": 100,
+        "distance_m": 5,
+        "speaker_count": 2,
+        "crest_factor_db": 12,
+        "target_avg_spl_db": 82,
+        "thermal_power_limit_watts": 60
+      },
+      "why": "Can the system play this level cleanly? A calculation, not a measurement.",
+      "verify": [
+        {
+          "path": "budget.clipping_risk",
+          "equals": false,
+          "on_fail": "Lower the target level and calculate again."
+        },
+        {
+          "path": "budget.thermal_overload_risk",
+          "equals": false,
+          "on_fail": "Lower the target level and calculate again."
+        }
+      ]
+    },
+    {
+      "id": "noise-dose",
+      "server": "garage-audio-ops",
+      "tool": "noise_exposure_plan",
+      "arguments": {
+        "segments": [
+          {
+            "label": "Driveway music",
+            "minutes": 240,
+            "level_dba": 60,
+            "music_dba": 82
+          }
+        ],
+        "target_spl_dba": 82
+      },
+      "why": "Is four hours at this level within the daily noise dose?",
+      "verify": [
+        {
+          "path": "safe",
+          "equals": true,
+          "on_fail": "Lower the level or shorten the session."
+        }
+      ]
+    },
+    {
+      "id": "stop-first",
+      "server": "garage-audio",
+      "tool": "playback_stop",
+      "arguments": {},
+      "why": "A DSP change stops playback anyway. Stopping first makes that a decision, not a surprise."
+    },
+    {
+      "id": "starting-volume",
+      "server": "garage-audio",
+      "tool": "audio_volume_set",
+      "arguments": {
+        "level": 40
+      },
+      "why": "A known volume before the first note.",
+      "verify": [
+        {
+          "path": "result.requested",
+          "max": 40,
+          "on_fail": "Stop. The volume is not the one asked for."
+        }
+      ]
+    },
+    {
+      "id": "save-scene",
+      "server": "garage-audio",
+      "tool": "scene_save",
+      "arguments": {
+        "id": "driveway_hangout",
+        "name": "Driveway hangout",
+        "description": "Less deep bass for the neighbors, with a volume ceiling",
+        "filters": {
+          "mains": [
+            {
+              "type": "Lowshelf",
+              "freq": 100,
+              "q": 0.7,
+              "gain": -4
+            }
+          ],
+          "sub": [
+            {
+              "type": "Lowshelf",
+              "freq": 60,
+              "q": 0.7,
+              "gain": -6
+            }
+          ]
+        },
+        "sub_trim_db": -6,
+        "max_volume_pct": 55,
+        "duration_minutes": 240
+      },
+      "why": "Bass is what crosses the street. Roll it off with shelves and a lower sub."
+    },
+    {
+      "id": "preview-scene",
+      "server": "garage-audio",
+      "tool": "scene_preview",
+      "arguments": {
+        "id": "driveway_hangout"
+      },
+      "why": "Dry run: see the exact differences first.",
+      "verify": [
+        {
+          "path": "result.can_apply",
+          "equals": true,
+          "on_fail": "Stop and report blocked_by."
+        }
+      ]
+    },
+    {
+      "id": "apply-scene",
+      "server": "garage-audio",
+      "tool": "scene_apply",
+      "arguments": {
+        "id": "driveway_hangout"
+      },
+      "why": "Switch the scene. It never raises the volume or starts playback."
+    },
+    {
+      "id": "limiter-readback",
+      "server": "garage-audio",
+      "tool": "dsp_status",
+      "arguments": {},
+      "why": "Read the limiter back before any sound.",
+      "verify": [
+        {
+          "path": "result.protection.limiter_db",
+          "min": -12,
+          "max": -1.0,
+          "on_fail": "Stop. Do not play: the protection limiter is not in its safe range."
+        }
+      ]
+    },
+    {
+      "id": "four-hour-timer",
+      "server": "garage-audio",
+      "tool": "playback_sleep_timer_set",
+      "arguments": {
+        "minutes": 240
+      },
+      "why": "240 is the highest value the tool takes. Use less if quiet hours start earlier.",
+      "verify": [
+        {
+          "path": "result.active",
+          "equals": true,
+          "on_fail": "Stop. The timer is not running."
+        }
+      ]
+    },
+    {
+      "id": "play",
+      "server": "garage-audio",
+      "tool": "playback_play",
+      "arguments": {},
+      "why": "Start the music."
+    },
+    {
+      "id": "confirm",
+      "server": "garage-audio",
+      "tool": "playback_status",
+      "arguments": {},
+      "why": "Report what plays and how much time is left.",
+      "verify": [
+        {
+          "path": "result.play_cap.limit_seconds",
+          "max": 14400,
+          "on_fail": "Stop playback and report it."
+        }
+      ]
+    }
+  ],
+  "undo": [
+    {
+      "id": "silence",
+      "server": "garage-audio",
+      "tool": "playback_stop",
+      "arguments": {},
+      "why": "Stop the music."
+    },
+    {
+      "id": "revert-scene",
+      "server": "garage-audio",
+      "tool": "scene_revert",
+      "arguments": {},
+      "why": "Return to the scene from before. The volume is not raised again."
+    },
+    {
+      "id": "cancel-timer",
+      "server": "garage-audio",
+      "tool": "playback_sleep_timer_set",
+      "arguments": {
+        "minutes": 0
+      },
+      "why": "0 cancels the timer."
+    }
+  ],
+  "notes": [
+    "There is no live SPL limit: the system has no level meter. The level comes from the budget, the volume ceiling and your ears. Check it with a sound level meter at the property line.",
+    "The scene lowers a volume above 55 once, when it is applied. A person can turn it up later. The limiter and the 4-hour cap still hold.",
+    "The built-in garage_party scene keeps full bass. This one is for places with neighbors."
+  ]
+}
