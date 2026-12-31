@@ -31,7 +31,10 @@ from garage_audio import phase_advisor as pa  # noqa: E402
 from garage_audio import cabling_advisor as cab  # noqa: E402
 from garage_audio import maintenance_advisor as ma  # noqa: E402
 from garage_audio import profile_diff_advisor as pd  # noqa: E402
-from garage_audio.ops_mcp import maintenance_cabling_ops  # noqa: E402
+from garage_audio import diffuser_advisor as da  # noqa: E402
+from garage_audio import passive_crossover_advisor as pc  # noqa: E402
+from garage_audio import rack_thermal_advisor as rt  # noqa: E402
+from garage_audio.ops_mcp import maintenance_cabling_ops, thermal_xover_diffuser_ops  # noqa: E402
 from garage_audio.capability_registry import REGISTRY  # noqa: E402
 from garage_audio.ops_mcp import (bom_linter_ops, discovery, field_advisor_ops, spatial_advisor_ops, tools,  # noqa: E402
                                   transport)
@@ -188,7 +191,7 @@ class ToolCase(unittest.TestCase):
 class Registration(ToolCase):
     def test_order_and_count(self):
         order = list(tools.TOOL_NAMES)
-        self.assertEqual((len(order), len(set(order))), (188, 188))
+        self.assertEqual((len(order), len(set(order))), (197, 197))
         first = order.index('power_plan_audit') + 1
         self.assertEqual(tuple(order[first:first + 9]), NAMES)
 
@@ -702,10 +705,10 @@ class SpatialCase(ToolCase):
 class SpatialRegistration(SpatialCase):
     def test_order_and_count(self):
         order = list(tools.TOOL_NAMES)
-        self.assertEqual((len(order), len(set(order))), (188, 188))
+        self.assertEqual((len(order), len(set(order))), (197, 197))
         first = order.index('noise_plan_audit') + 1
         self.assertEqual(tuple(order[first:first + 9]), SPATIAL_NAMES)
-        self.assertEqual(sum(tool.access == tools.READ for tool in tools.TOOLS), 127)
+        self.assertEqual(sum(tool.access == tools.READ for tool in tools.TOOLS), 136)
 
     def test_read_only_in_every_mode(self):
         for h in self.servers():
@@ -1292,10 +1295,10 @@ class BomLinterCase(ToolCase):
 class BomLinterRegistration(BomLinterCase):
     def test_order_and_count(self):
         order = list(tools.TOOL_NAMES)
-        self.assertEqual((len(order), len(set(order))), (188, 188))
+        self.assertEqual((len(order), len(set(order))), (197, 197))
         first = order.index('phase_plan_audit') + 1
         self.assertEqual(tuple(order[first:first + 7]), BOM_NAMES)
-        self.assertEqual(sum(tool.access == tools.READ for tool in tools.TOOLS), 127)
+        self.assertEqual(sum(tool.access == tools.READ for tool in tools.TOOLS), 136)
 
     def test_read_only_in_every_mode(self):
         for h in self.servers():
@@ -1751,10 +1754,10 @@ class mc_Case(ToolCase):
 class mc_Registration(mc_Case):
     def test_order_and_count(self):
         order = list(tools.TOOL_NAMES)
-        self.assertEqual((len(order), len(set(order))), (188, 188))
-        self.assertEqual(sum(tool.access == tools.READ for tool in tools.TOOLS), 127)
+        self.assertEqual((len(order), len(set(order))), (197, 197))
+        self.assertEqual(sum(tool.access == tools.READ for tool in tools.TOOLS), 136)
         first = order.index('abx_level_match') + 1
-        self.assertEqual(tuple(order[first:first + 10]), (*mc_NAMES, 'acoustic_history_list'))
+        self.assertEqual(tuple(order[first:first + 10]), (*mc_NAMES, 'rack_thermal_heat_load'))
 
     def test_read_only_in_every_mode(self):
         for h in self.servers():
@@ -2189,8 +2192,649 @@ class mc_RoundTrip(mc_Case):
             self.silent(h)
 
 
-if __name__ == '__main__':
-    unittest.main()
+# ---- rack heat, passive crossovers and diffusers -------------------------------------------
+# The rack heat, passive crossover and diffuser tools. Their names start with txd_.
+txd_NAMES = ('rack_thermal_heat_load', 'rack_thermal_ventilation', 'rack_thermal_audit',
+             'passive_crossover_tweeter_cap', 'passive_crossover_network', 'passive_crossover_audit',
+             'diffuser_qrd_design', 'diffuser_skyline_design', 'diffuser_audit')
+txd_HEAT, txd_AIR, txd_RACK_AUDIT, txd_CAP, txd_NETWORK, txd_XOVER_AUDIT, txd_QRD, txd_SKYLINE, txd_PANEL_AUDIT = txd_NAMES
+txd_AUDIT_NAMES = (txd_RACK_AUDIT, txd_XOVER_AUDIT, txd_PANEL_AUDIT)
+txd_AUDITS = {txd_HEAT: txd_RACK_AUDIT, txd_AIR: txd_RACK_AUDIT, txd_CAP: txd_XOVER_AUDIT, txd_NETWORK: txd_XOVER_AUDIT,
+              txd_QRD: txd_PANEL_AUDIT, txd_SKYLINE: txd_PANEL_AUDIT}
+txd_RESULTS = {txd_HEAT: 'heat_load', txd_AIR: 'ventilation', txd_CAP: 'tweeter_cap', txd_NETWORK: 'network', txd_QRD: 'qrd',
+               txd_SKYLINE: 'skyline', **dict.fromkeys(txd_AUDIT_NAMES, 'audit')}
+txd_ENGINE = {txd_HEAT: (rt, 'evaluate_rack_heat_load'), txd_AIR: (rt, 'plan_cabinet_ventilation'),
+              txd_RACK_AUDIT: (rt, 'audit_rack_thermal_plan'), txd_CAP: (pc, 'size_tweeter_protection_cap'),
+              txd_NETWORK: (pc, 'design_passive_network'), txd_XOVER_AUDIT: (pc, 'audit_passive_network'),
+              txd_QRD: (da, 'design_qrd_diffuser'), txd_SKYLINE: (da, 'design_skyline_diffuser'),
+              txd_PANEL_AUDIT: (da, 'audit_diffuser_plan')}
+txd_FIELDS = {txd_HEAT: {'devices', *rt._AMBIENT_FIELDS, *rt._CABINET_FIELDS}, txd_AIR: set(rt._PLAN_FIELDS),
+              txd_CAP: set(pc._CAP_FIELDS), txd_NETWORK: set(pc._NETWORK_FIELDS), txd_QRD: set(da._QRD_FIELDS),
+              txd_SKYLINE: set(da._SKYLINE_FIELDS), **dict.fromkeys(txd_AUDIT_NAMES, {'plan'})}
+txd_NEEDED = {txd_HEAT: ['devices'], txd_AIR: [], txd_CAP: ['dsp_crossover_hz'],
+              txd_NETWORK: ['crossover_hz', 'topology', 'woofer_impedance_ohm', 'tweeter_impedance_ohm'],
+              txd_QRD: ['order_n', 'design_frequency_hz', 'well_width_m'],
+              txd_SKYLINE: ['order_n', 'design_frequency_hz', 'block_width_m'], **dict.fromkeys(txd_AUDIT_NAMES, ['plan'])}
+
+# The range of every number, as the engines have it.
+txd_PLACE_LIMITS = {'ambient_c': rt.AMBIENT_C, 'ambient_f': rt.AMBIENT_F, **dict.fromkeys(rt._DIMENSIONS, rt.CABINET_MM),
+                    'cabinet_volume_l': rt.CABINET_L, 'cabinet_surface_m2': rt.CABINET_M2}
+txd_PANEL_LIMITS = {'design_frequency_hz': da.DESIGN_HZ, 'speed_of_sound_m_s': da.SOUND_M_S, 'temperature_c': da.TEMPERATURE_C,
+                    'material_density_kg_m3': da.DENSITY_KG_M3, 'listener_distance_m': da.DISTANCE_M,
+                    'drywall_anchor_limit_kg': da.LOAD_KG, 'ceiling_unsupported_limit_kg': da.LOAD_KG}
+txd_LIMITS = {
+    txd_HEAT: txd_PLACE_LIMITS,
+    txd_AIR: {**txd_PLACE_LIMITS, 'total_heat_w': rt.TOTAL_HEAT_W, 'target_max_internal_c': rt.TARGET_C,
+              'vent_area_cm2': rt.VENT_CM2, 'fan_cfm': rt.FAN_CFM, 'fan_count': rt.FAN_COUNT, 'fan_dba_at_1m': rt.FAN_DBA},
+    txd_CAP: {**dict.fromkeys(pc._IMPEDANCE_FIELDS, pc.IMPEDANCE_OHM), 'dsp_crossover_hz': pc.CROSSOVER_HZ,
+              'cap_corner_ratio': pc.CORNER_RATIO, 'target_corner_hz': pc.CORNER_HZ, 'amp_rated_w': pc.AMP_W,
+              'cap_voltage_rating_v': pc.CAP_V},
+    txd_NETWORK: {'crossover_hz': pc.CROSSOVER_HZ, 'woofer_impedance_ohm': pc.IMPEDANCE_OHM,
+                  'tweeter_impedance_ohm': pc.IMPEDANCE_OHM, 'tweeter_attenuation_db': pc.ATTENUATION_DB,
+                  'attenuation_db': pc.ATTENUATION_DB, 'woofer_re_ohm': pc.IMPEDANCE_OHM, 'woofer_le_mh': pc.INDUCTANCE_MH,
+                  'amp_rated_w': pc.AMP_W, 'inductor_dcr_ohm': pc.DCR_OHM},
+    txd_QRD: {**txd_PANEL_LIMITS, 'well_width_m': da.WIDTH_M, 'fin_thickness_m': da.FIN_M, 'periods': da.PERIODS,
+              'panel_height_m': da.HEIGHT_M, 'back_thickness_m': da.BOARD_M, 'end_cap_thickness_m': da.CAP_M},
+    txd_SKYLINE: {**txd_PANEL_LIMITS, 'block_width_m': da.WIDTH_M, 'backing_thickness_m': da.BOARD_M,
+                  'backing_density_kg_m3': da.DENSITY_KG_M3}}
+# What must go if the first one is given, so that the refusal is about its value.
+txd_INSTEAD = {'devices': ('total_heat_w',), 'ambient_f': ('ambient_c',), 'cabinet_volume_l': rt._DIMENSIONS}
+
+txd_BOX = {'cabinet_width_mm': 600, 'cabinet_height_mm': 900, 'cabinet_depth_mm': 450}
+txd_AMP = {'kind': 'amp_class_d', 'rated_output_w': 200}
+txd_LOAD = {'devices': [txd_AMP], **txd_BOX}
+txd_FAN = {'total_heat_w': 100, 'ambient_c': 30, 'intake_exhaust_layout': 'active_exhaust', 'fan_cfm': 50, **txd_BOX}
+txd_VENTS = {'total_heat_w': 60, 'ambient_c': 30, 'intake_exhaust_layout': 'passive_vents', 'vent_area_cm2': 200, **txd_BOX}
+txd_SEALED = {'total_heat_w': 60, 'ambient_c': 30, 'intake_exhaust_layout': 'sealed', **txd_BOX}
+txd_FILM = {'tweeter_impedance_ohm': 8, 'dsp_crossover_hz': 2500, 'amp_rated_w': 100, 'cap_type': 'polypropylene_film'}
+txd_TWO_WAY = {'crossover_hz': 2500, 'topology': 'lr2_12db', 'woofer_impedance_ohm': 8, 'tweeter_impedance_ohm': 6}
+txd_FULL = {**txd_TWO_WAY, 'tweeter_attenuation_db': -3, 'woofer_re_ohm': 6, 'woofer_le_mh': 0.5, 'amp_rated_w': 50,
+            'inductor_dcr_ohm': 0.3}
+txd_WELLS = {'order_n': 7, 'design_frequency_hz': 800, 'well_width_m': 0.05}
+txd_BLOCKS = {'order_n': 7, 'design_frequency_hz': 1000, 'block_width_m': 0.05, 'material': 'pine'}
+
+# (tool, arguments, status, safe)
+txd_CASES = (
+    (txd_HEAT, txd_LOAD, 'pass', True), (txd_HEAT, {'devices': [txd_AMP]}, 'warn', True),
+    (txd_HEAT, {'devices': [txd_AMP], 'cabinet_volume_l': 10}, 'warn', True),
+    (txd_HEAT, {**txd_LOAD, 'ambient_c': 50}, 'fail', False), (txd_HEAT, {**txd_LOAD, 'ambient_f': 113}, 'fail', False),
+    (txd_HEAT, {'devices': [{'kind': 'amp_class_ab', 'name': 'Mains', 'count': 2, 'rated_output_w': 400, 'duty_cycle': 0.33},
+                            {'kind': 'power_supply', 'load_w': 60}, {'kind': 'custom', 'heat_w': 12.5}],
+                'ambient_f': 104, 'cabinet_volume_l': 90, 'cabinet_material': 'wood'}, 'fail', False),
+    (txd_AIR, txd_FAN, 'pass', True), (txd_AIR, txd_VENTS, 'pass', True), (txd_AIR, txd_SEALED, 'pass', True),
+    (txd_AIR, without(txd_FAN, 'fan_cfm'), 'warn', True), (txd_AIR, {**txd_FAN, 'dust_filter_class': 'hepa'}, 'warn', True),
+    (txd_AIR, {**txd_FAN, 'fan_dba_at_1m': 38}, 'warn', True), (txd_AIR, {**txd_FAN, 'fan_cfm': 5}, 'fail', False),
+    (txd_AIR, {**txd_FAN, 'ambient_c': 45}, 'fail', False), (txd_AIR, without(txd_SEALED, *txd_BOX), 'fail', False),
+    (txd_AIR, {**txd_SEALED, 'total_heat_w': 400, 'ambient_c': 40}, 'fail', False),
+    (txd_CAP, txd_FILM, 'pass', True), (txd_CAP, {'tweeter_re_ohm': 5.6, 'dsp_crossover_hz': 3000}, 'warn', True),
+    (txd_CAP, {**txd_FILM, 'cap_corner_ratio': 0.9, 'e_series': 12}, 'warn', True),
+    (txd_CAP, {**txd_FILM, 'target_corner_hz': 300, 'amp_rated_w': 9000}, 'warn', True),
+    (txd_CAP, {**txd_FILM, 'cap_voltage_rating_v': 63}, 'fail', False),
+    (txd_CAP, {**txd_FILM, 'dsp_crossover_hz': 500}, 'fail', False),
+    (txd_CAP, {**txd_FILM, 'cap_type': 'polarized_electrolytic'}, 'fail', False),
+    (txd_NETWORK, txd_FULL, 'pass', True), (txd_NETWORK, {**txd_TWO_WAY, 'topology': 'bw1_6db'}, 'pass', True),
+    (txd_NETWORK, {**txd_TWO_WAY, 'attenuation_db': 3}, 'pass', True),
+    (txd_NETWORK, {**txd_FULL, 'topology': 'bw2_12db', 'amp_rated_w': 9000, 'inductor_dcr_ohm': 2}, 'warn', True),
+    (txd_NETWORK, {**txd_TWO_WAY, 'crossover_hz': 700}, 'fail', False),
+    (txd_NETWORK, {**txd_FULL, 'tweeter_attenuation_db': 3}, 'fail', False),
+    (txd_QRD, txd_WELLS, 'pass', True),
+    (txd_QRD, {**txd_WELLS, 'periods': 2, 'temperature_c': 5, 'material': 'oak'}, 'warn', True),
+    (txd_QRD, {**txd_WELLS, 'listener_distance_m': 0.5, 'well_width_m': 0.22}, 'warn', True),
+    (txd_QRD, {**txd_WELLS, 'mounting': 'ceiling', 'joist_lag_bolts': True}, 'pass', True),
+    (txd_QRD, {**txd_WELLS, 'well_width_m': 0.5}, 'fail', False), (txd_QRD, {**txd_WELLS, 'mounting': 'ceiling'}, 'fail', False),
+    (txd_SKYLINE, txd_BLOCKS, 'pass', True),
+    (txd_SKYLINE, {**without(txd_BLOCKS, 'material'), 'order_n': 5, 'listener_distance_m': 2,
+                   'material_density_kg_m3': 512.5}, 'pass', True),
+    (txd_SKYLINE, {**txd_BLOCKS, 'order_n': 13, 'block_width_m': 0.15, 'mounting': 'ceiling', 'joist_lag_bolts': True,
+                   'backing_density_kg_m3': 800}, 'warn', True),
+    (txd_SKYLINE, {**txd_BLOCKS, 'block_width_m': 0.2, 'joist_lag_bolts': True}, 'fail', False),
+    (txd_SKYLINE, {**txd_BLOCKS, 'order_n': 11, 'mounting': 'ceiling'}, 'fail', False))
+txd_VALID = {txd_HEAT: txd_LOAD, txd_AIR: txd_FAN, txd_CAP: txd_FILM, txd_NETWORK: txd_FULL, txd_QRD: txd_WELLS,
+             txd_SKYLINE: txd_BLOCKS}
+# One unsafe case of every tool; the last one in CASES. For the diffusers it is a panel that could fall from the ceiling.
+txd_UNSAFE = {name: args for name, args, _, safe in txd_CASES if not safe}
+
+
+def txd_engine(name, args):
+    module, function = txd_ENGINE[name]
+    return getattr(module, function)(args)
+
+
+def txd_claim(inner):
+    """What the engines audit."""
+    return {'inputs': inner['inputs'], 'result': inner}
+
+
+txd_VALID.update({audit: {'plan': txd_engine(name, txd_VALID[name])} for name, audit in txd_AUDITS.items()})
+
+
+class txd_Case(ToolCase):
+    def answered(self, tool, result):
+        """What holds for every answer of every tool."""
+        inner = result[txd_RESULTS[tool]]
+        self.assertEqual(set(result), {'ok', 'safe', txd_RESULTS[tool], 'applied', 'playback_started', 'live_sound_changed'})
+        self.assertIs(result['ok'], True)
+        self.assertIs(type(result['safe']), bool)
+        for name in ('applied', 'playback_started', 'live_sound_changed'):
+            self.assertIs(result[name], False)
+        for name in ('applied', 'live_sound_changed'):
+            self.assertIs(inner[name], False)
+        self.assertEqual(inner['status'], 'fail' if inner['violations'] else 'warn' if inner['warnings'] else 'pass')
+        self.assertIs(inner['ok'], inner['status'] != 'fail')
+        if tool in txd_AUDITS:
+            self.assertIs(result['safe'], inner['ok'])
+        elif not inner['ok']:
+            self.assertIs(result['safe'], False)
+        self.nothing_applied(result)
+        return result
+
+    def audited(self, tool, plan, safe):
+        result = self.call(tool, plan=plan)
+        self.assertIs(result['safe'], safe, result['audit']['violations'])
+        return result['audit']
+
+
+class txd_Registration(txd_Case):
+    def test_order_and_count(self):
+        order = list(tools.TOOL_NAMES)
+        self.assertEqual((len(order), len(set(order))), (197, 197))
+        self.assertEqual(sum(tool.access == tools.READ for tool in tools.TOOLS), 136)
+        first = order.index('profile_diff_audit') + 1
+        self.assertEqual(tuple(order[first:first + 10]), (*txd_NAMES, 'acoustic_history_list'))
+
+    def test_read_only_in_every_mode(self):
+        for h in self.servers():
+            listed = {item['name']: item for item in tools.describe(h.config)}
+            for name in txd_NAMES:
+                self.assertEqual((listed[name]['access'], listed[name]['enabled']), (tools.READ, True))
+                self.assertIs(listed[name]['annotations']['readOnlyHint'], True)
+                self.assertIs(listed[name]['annotations']['destructiveHint'], False)
+                self.assertIs(listed[name]['annotations']['openWorldHint'], False)
+
+    def test_schemas(self):
+        listed = {item['name']: item for item in tools.registry()}
+        for name in txd_NAMES:
+            with self.subTest(name=name):
+                tool = tools.BY_NAME[name]
+                check_schema(tool.schema)
+                validate(tool.schema, txd_VALID[name])
+                self.assertEqual((set(tool.schema['properties']), list(tool.schema.get('required', []))),
+                                 (txd_FIELDS[name], txd_NEEDED[name]))
+                self.assertIs(tool.schema['additionalProperties'], False)
+                self.assertTrue(tool.description.endswith(tools.PLAN_NOTE))
+                self.assertIsNone(listed[name]['canonical'])
+                self.assertNotIn(name, REGISTRY.names())
+                for field, item in tool.schema['properties'].items():
+                    self.assertTrue(item.get('description'), field)
+                    self.assertIsInstance(item['type'], str)
+                    self.assertLessEqual(set(item) - ({'items'} if field == 'devices' else set()),
+                                         {'type', 'description', 'enum'}, field)  # flat, and one array
+
+    def test_the_descriptions_name_the_ranges(self):
+        for tool, limits in txd_LIMITS.items():
+            properties = tools.BY_NAME[tool].schema['properties']
+            numbers = {name for name, item in properties.items() if item['type'] in ('number', 'integer') and 'enum' not in item}
+            self.assertEqual(numbers, set(limits))
+            for field, (low, high) in limits.items():
+                with self.subTest(tool=tool, field=field):
+                    self.assertIn(f'{low:g} to {high:g} ' if properties[field]['type'] == 'number' else f'{low} to {high}',
+                                  properties[field]['description'])
+
+    def test_the_descriptions_name_the_inner_fields(self):
+        devices = (*rt._DEVICE_FIELDS, *rt.DEVICE_KINDS, *rt.SUB_CLASSES, f'1 to {rt.MAX_DEVICES}',
+                   *('{:g} to {:g}'.format(*limits) for limits in (rt.DEVICE_COUNT, rt.DUTY_CYCLE, rt.EFFICIENCY)),
+                   f'{rt.DEFAULT_AMP_DUTY:g} for amplifiers', f'{rt.DEFAULT_LOAD_DUTY:g} for the rest')
+        for tool, field, names in (
+                (txd_HEAT, 'devices', devices), (txd_AIR, 'devices', devices),
+                (txd_RACK_AUDIT, 'plan', ('heat_load', 'ventilation', 'inputs', 'result', *rt._KINDS)),
+                (txd_XOVER_AUDIT, 'plan', ('tweeter_cap', 'network', 'inputs', 'result', *pc._KINDS)),
+                (txd_PANEL_AUDIT, 'plan', ('qrd', 'skyline', 'inputs', 'result', *da._KINDS))):
+            text = tools.BY_NAME[tool].schema['properties'][field]['description']
+            for name in names:
+                with self.subTest(tool=tool, field=field, name=name):
+                    self.assertIn(name, text)
+        for tool in (txd_CAP, txd_NETWORK):
+            self.assertIn(f'below {pc.TWEETER_FLOOR_HZ:g} Hz', tools.BY_NAME[tool].description)
+
+    def test_the_choices_are_those_of_the_engines(self):
+        materials, crossovers = tuple(da.MATERIAL_KG_M3), pc.TOPOLOGIES
+        expected = {
+            txd_HEAT: {'cabinet_material': tuple(rt.SURFACE_W_PER_M2K)},
+            txd_AIR: {'cabinet_material': tuple(rt.SURFACE_W_PER_M2K), 'dust_filter_class': tuple(rt.FILTER_FACTORS),
+                      'intake_exhaust_layout': rt.LAYOUTS},
+            txd_CAP: {'cap_type': pc.CAP_TYPES, 'e_series': tuple(sorted(pc.E_SERIES))}, txd_NETWORK: {'topology': crossovers},
+            txd_QRD: {'order_n': da.QRD_ORDERS, 'material': materials, 'mounting': da.MOUNTINGS},
+            txd_SKYLINE: {'order_n': da.SKYLINE_ORDERS, 'material': materials, 'mounting': da.MOUNTINGS}}
+        for tool, fields in expected.items():
+            properties = tools.BY_NAME[tool].schema['properties']
+            self.assertEqual({name: tuple(item['enum']) for name, item in properties.items() if 'enum' in item}, fields)
+            for field, choices in fields.items():
+                for choice in choices:
+                    with self.subTest(tool=tool, field=field, choice=choice):
+                        result = self.call(tool, **{**txd_VALID[tool], field: choice})[txd_RESULTS[tool]]
+                        self.assertEqual(result['inputs'][field], choice)
+
+    def test_the_defaults_are_those_of_the_engines(self):
+        place = {'ambient_c': 25, 'cabinet_material': 'steel_sheet'}
+        panel = {'speed_of_sound_m_s': 343, 'material': 'plywood', 'mounting': 'wall', 'joist_lag_bolts': False,
+                 'drywall_anchor_limit_kg': 10, 'ceiling_unsupported_limit_kg': 5}
+        for tool, args, defaults in (
+                (txd_HEAT, {'devices': [txd_AMP]}, place),
+                (txd_AIR, {'total_heat_w': 50, 'fan_cfm': 50}, {
+                    **place, 'target_max_internal_c': 45, 'dust_filter_class': 'none',
+                    'intake_exhaust_layout': 'passive_vents', 'fan_count': 1}),
+                (txd_CAP, {'tweeter_impedance_ohm': 8, 'dsp_crossover_hz': 2500}, {'cap_corner_ratio': 0.5, 'e_series': 24}),
+                (txd_NETWORK, txd_TWO_WAY, {'tweeter_attenuation_db': 0}),
+                (txd_QRD, txd_WELLS, {**panel, 'fin_thickness_m': 0.006, 'periods': 1, 'panel_height_m': 1.2,
+                                      'back_thickness_m': 0.012, 'end_cap_thickness_m': 0.012}),
+                (txd_SKYLINE, without(txd_BLOCKS, 'material'), {**panel, 'backing_thickness_m': 0.018})):
+            inputs = self.call(tool, **args)[txd_RESULTS[tool]]['inputs']
+            for field, default in defaults.items():
+                with self.subTest(tool=tool, field=field):
+                    self.assertEqual(inputs[field], default)
+                    self.assertRegex(tools.BY_NAME[tool].schema['properties'][field]['description'],
+                                     rf'Default {re.escape(str(default).lower())}(?![\w.]*\w)')
+
+    def test_discovery(self):
+        for h in self.servers():
+            acoustics = tools.call(h.ctx, 'system_capabilities', {'domain': 'acoustics'})['domains']['acoustics']
+            for topic in ('amplifier rack heat and cabinet ventilation',
+                          'passive crossover networks and tweeter protection capacitors', 'QRD and skyline diffuser design'):
+                self.assertIn(topic, acoustics['title'])
+            listed = {tool['name']: tool for tool in acoustics['tools']}
+            for name in txd_NAMES:
+                self.assertEqual([domain for domain, (_, names) in discovery.DOMAINS.items() if name in names], ['acoustics'])
+                self.assertEqual((listed[name]['access'], listed[name]['available_in_current_mode'], listed[name]['enabled']),
+                                 ('read', True, True))
+
+    def test_the_module_opens_nothing(self):
+        nodes = list(ast.walk(ast.parse(Path(thermal_xover_diffuser_ops.__file__).read_text(encoding='utf-8'))))
+        plain = {alias.name for node in nodes if isinstance(node, ast.Import) for alias in node.names}
+        relative = {(node.level, node.module or alias.name) for node in nodes if isinstance(node, ast.ImportFrom)
+                    for alias in node.names}
+        self.assertEqual(plain, {'contextlib'})
+        self.assertEqual(relative, {(2, 'rack_thermal_advisor'), (2, 'passive_crossover_advisor'), (2, 'diffuser_advisor'),
+                                    (1, 'acoustics_ops'), (1, 'errors'), (1, 'field_advisor_ops'), (1, 'loudness_ops'),
+                                    (1, 'maintenance_cabling_ops')})
+        self.assertFalse({node.id for node in nodes if isinstance(node, ast.Name)} & {'open', 'exec', 'eval', '__import__'})
+
+    def test_the_calls_open_nothing(self):
+        refused = AssertionError('the tool opened something')
+        with mock.patch('builtins.open', side_effect=refused), mock.patch('os.open', side_effect=refused), \
+                mock.patch('socket.socket', side_effect=refused), mock.patch('subprocess.Popen', side_effect=refused):
+            for name in txd_NAMES:
+                self.assertIs(tools.BY_NAME[name].handler(None, copy.deepcopy(txd_VALID[name]))['safe'], True, name)
+
+
+class txd_Results(txd_Case):
+    def test_the_same_in_every_mode(self):
+        answers = []
+        for h in self.servers():
+            answers.append([self.call(name, h, **txd_VALID[name]) for name in txd_NAMES]
+                           + [self.call(name, h, **args) for name, args, *_ in txd_CASES])
+            self.assertTrue(all(answer['safe'] for answer in answers[-1][:len(txd_NAMES)]))
+        self.assertEqual(len(answers), 4)
+        for other in answers[1:]:
+            self.assertEqual(other, answers[0])
+
+    def test_verdicts_and_results_of_the_engines(self):
+        self.assertEqual(set(txd_UNSAFE), set(txd_AUDITS))
+        for number, (name, args, status, safe) in enumerate(txd_CASES):
+            with self.subTest(number=number, name=name):
+                answer = self.call(name, **args)
+                result = answer[txd_RESULTS[name]]
+                self.assertEqual((result['status'], answer['safe']), (status, safe))
+                self.assertEqual(result, txd_engine(name, args))
+
+    def test_every_option_reaches_the_engine(self):
+        place = {'ambient_f': 80, 'cabinet_volume_l': 200, 'cabinet_surface_m2': 1.5, 'cabinet_material': 'wood'}
+        fans = {'target_max_internal_c': 40, 'dust_filter_class': 'merv8', 'intake_exhaust_layout': 'push_pull',
+                'vent_area_cm2': 90, 'fan_cfm': 40, 'fan_count': 2, 'fan_dba_at_1m': 25}
+        panel = {'listener_distance_m': 3, 'mounting': 'ceiling', 'joist_lag_bolts': True, 'drywall_anchor_limit_kg': 12,
+                 'ceiling_unsupported_limit_kg': 4}
+        cases = (
+            (txd_HEAT, {'devices': [txd_AMP], **place}), (txd_HEAT, {**txd_LOAD, 'ambient_c': 20}),
+            (txd_AIR, {'devices': [txd_AMP], **place, **fans}), (txd_AIR, {**txd_FAN, **fans}),
+            (txd_CAP, {**txd_FILM, 'cap_corner_ratio': 0.4, 'cap_voltage_rating_v': 400, 'e_series': 12}),
+            (txd_CAP, {'tweeter_re_ohm': 6, 'dsp_crossover_hz': 3000, 'target_corner_hz': 1500}),
+            (txd_CAP, {'tweeter_z_at_crossover_ohm': 7, 'dsp_crossover_hz': 3000}),
+            (txd_NETWORK, txd_FULL), (txd_NETWORK, {**txd_TWO_WAY, 'attenuation_db': 4}),
+            (txd_QRD, {**txd_WELLS, **panel, 'fin_thickness_m': 0.004, 'periods': 2, 'panel_height_m': 0.6,
+                       'back_thickness_m': 0.009, 'end_cap_thickness_m': 0, 'speed_of_sound_m_s': 340, 'material': 'mdf'}),
+            (txd_QRD, {**txd_WELLS, 'temperature_c': 10, 'material_density_kg_m3': 500}),
+            (txd_SKYLINE, {**txd_BLOCKS, **panel, 'backing_thickness_m': 0.012, 'backing_density_kg_m3': 700,
+                           'speed_of_sound_m_s': 340}),
+            (txd_SKYLINE, {**without(txd_BLOCKS, 'material'), 'temperature_c': 10, 'material_density_kg_m3': 500}))
+        renamed = {'tweeter_re_ohm': ('tweeter_impedance_ohm', 6), 'tweeter_z_at_crossover_ohm': ('tweeter_impedance_ohm', 7),
+                   'attenuation_db': ('tweeter_attenuation_db', -4)}
+        for name in txd_AUDITS:
+            self.assertEqual({field for tool, args in cases if tool == name for field in args}, txd_FIELDS[name])
+        for name, args in cases:
+            with self.subTest(name=name, args=sorted(args)):
+                result = self.call(name, **args)[txd_RESULTS[name]]
+                self.assertEqual(result, txd_engine(name, args))
+                for field, value in args.items():
+                    if field == 'devices':  # the engine fills in what was not given
+                        self.assertEqual([{key: item[key] for key in given} for item, given in zip(result['inputs'][field], value)],
+                                         value)
+                    else:
+                        field, value = renamed.get(field, (field, value))
+                        self.assertEqual(result['inputs'][field], value)
+
+    def test_rack_heat(self):
+        """Heat, surface and airflow, worked out here on their own."""
+        load = self.call(txd_HEAT, **txd_LOAD)['heat_load']
+        heat, surface = 8 + 200 * 0.125 * (1 / 0.85 - 1), 2 * (0.6 * 0.9 + 0.6 * 0.45 + 0.9 * 0.45)
+        self.assertAlmostEqual(load['total_heat_w'], heat, places=5)
+        self.assertAlmostEqual(load['passive_capacity_w'], surface * 5 * (45 - 25), places=5)
+        self.assertEqual((load['cooling_needed'], load['verdict']), ('passive', 'suitable'))
+        self.assertEqual(self.call(txd_HEAT, devices=[txd_AMP])['heat_load']['cooling_needed'], 'unknown')
+        air = self.call(txd_AIR, **txd_FAN)['ventilation']
+        self.assertAlmostEqual(air['required_cfm'], 1.76 * 100 / (45 - 30), places=5)
+        self.assertAlmostEqual(air['internal_c'], 30 + 1.76 * 100 / 50, places=5)
+        hot = self.call(txd_AIR, **txd_UNSAFE[txd_AIR])
+        self.assertEqual((hot['safe'], hot['ventilation']['verdict']), (False, 'do_not_use_as_is'))
+        self.assertLessEqual({'sealed_enclosure_overheat', 'thermal_shutdown_risk'}, set(hot['ventilation']['flags']))
+
+    def test_a_heat_load_can_be_planned_further(self):
+        load = self.call(txd_HEAT, **txd_LOAD)['heat_load']
+        total, devices = (self.call(txd_AIR, **{**without(txd_FAN, 'total_heat_w'), **args})['ventilation']
+                          for args in ({'total_heat_w': load['total_heat_w']}, {'devices': [txd_AMP]}))
+        self.assertEqual(without(total, 'inputs'), without(devices, 'inputs'))
+
+    def test_passive_crossovers(self):
+        """Parts, worked out here on their own."""
+        cap = self.call(txd_CAP, **txd_FILM)['tweeter_cap']
+        self.assertAlmostEqual(cap['c_exact_uf'], 1e6 / (2 * math.pi * 8 * 1250), places=5)
+        self.assertEqual(cap['standard_cap_uf'], 16)
+        self.assertAlmostEqual(cap['v_peak_v'], math.sqrt(2 * 100 * 8), places=5)
+        for topology, factor in (('bw1_6db', 1), ('bw2_12db', math.sqrt(2)), ('lr2_12db', 2)):
+            network = self.call(txd_NETWORK, **{**txd_TWO_WAY, 'topology': topology})['network']
+            omega = 2 * math.pi * 2500
+            self.assertAlmostEqual(network['woofer_low_pass']['inductor_mh'], 1e3 * factor * 8 / omega, places=5)
+            self.assertAlmostEqual(network['tweeter_high_pass']['capacitor_uf'], 1e6 / (factor * omega * 6), places=5)
+
+    def test_a_refused_crossover_has_no_parts(self):
+        for changes, flag in (({'crossover_hz': 700}, 'below_tweeter_floor'), ({'tweeter_attenuation_db': 3}, 'boost_forbidden')):
+            answer = self.call(txd_NETWORK, **{**txd_FULL, **changes})
+            network = answer['network']
+            self.assertEqual((answer['safe'], network['flags']), (False, [flag]))
+            self.assertEqual({network[part] for part in ('woofer_low_pass', 'tweeter_high_pass', 'l_pad', 'zobel')}, {None})
+        for changes, flag in (({'dsp_crossover_hz': 799}, 'below_tweeter_floor'),
+                              ({'cap_type': pc.POLARIZED_CAP}, 'polarized_cap_forbidden')):
+            answer = self.call(txd_CAP, **{**txd_FILM, **changes})
+            self.assertEqual((answer['safe'], answer['tweeter_cap']['flags'], answer['tweeter_cap']['standard_cap_uf']),
+                             (False, [flag], None))
+
+    def test_diffusers(self):
+        """Depths and heights, worked out here on their own."""
+        qrd = self.call(txd_QRD, **txd_WELLS)['qrd']
+        for depth, residue in zip(qrd['well_depths_m'], (0, 1, 4, 2, 2, 4, 1), strict=True):
+            self.assertAlmostEqual(depth, residue * 343 / (2 * 7 * 800), places=5)
+        skyline = self.call(txd_SKYLINE, **txd_BLOCKS)['skyline']
+        for i, row in enumerate(skyline['height_matrix_m']):
+            for j, height in enumerate(row):
+                self.assertAlmostEqual(height, (i * i + j * j) % 7 * 343 / (2 * 7 * 1000), places=5)
+
+    def test_a_panel_too_heavy_for_the_ceiling(self):
+        """It is never safe without bolts into the joists; with them, or on a wall, it is."""
+        for tool, args in ((txd_QRD, txd_WELLS), (txd_SKYLINE, {**txd_BLOCKS, 'order_n': 11})):
+            for changes, unsafe in (({'mounting': 'ceiling'}, True), ({'mounting': 'ceiling', 'joist_lag_bolts': False}, True),
+                                    ({'mounting': 'ceiling', 'joist_lag_bolts': True}, False), ({'mounting': 'wall'}, False),
+                                    ({'mounting': 'ceiling', 'ceiling_unsupported_limit_kg': 100}, False)):
+                with self.subTest(tool=tool, changes=changes):
+                    answer = self.call(tool, **{**args, **changes})
+                    panel = answer[txd_RESULTS[tool]]
+                    self.assertGreater(panel['estimated_weight_kg'], da.DEFAULT_CEILING_KG)
+                    self.assertEqual((panel['ceiling_mounting_unsafe'], answer['safe']), (unsafe, not unsafe))
+                    self.assertEqual('ceiling_mounting_unsafe' in panel['flags'], unsafe)
+                    audit = self.audited(txd_PANEL_AUDIT, answer, not unsafe)
+                    self.assertIs(audit['ok'], True)  # the report itself is honest
+
+    def test_an_unsafe_ceiling_outweighs_a_good_verdict(self):
+        for tool in (txd_QRD, txd_SKYLINE):
+            for value in (True, None, 0):
+                bad = {**txd_engine(tool, txd_VALID[tool]), 'ceiling_mounting_unsafe': value}
+                with self.subTest(tool=tool, value=value), mock.patch.object(*txd_ENGINE[tool], return_value=bad):
+                    self.assertIs(tools.BY_NAME[tool].handler(None, txd_VALID[tool])['safe'], False)
+
+
+class txd_Refusals(txd_Case):
+    def refused(self, tool, name, value):
+        args = without(txd_VALID[tool], *txd_INSTEAD.get(name, ()))
+        with self.subTest(tool=tool, name=name, value=str(value)[:20] if type(value) is not int else 'int'):
+            self.assertIn(name, self.denied(tool, **{**args, name: value}).message)
+
+    def test_wrong_types(self):
+        wrong = {'object': NOT_OBJECTS, 'number': NOT_NUMBERS, 'integer': (*NOT_NUMBERS, 7.5, 0, 6000), 'string': NOT_CHOICES,
+                 'boolean': (None, 0, 1, 'true', [], {}), 'array': (None, {}, 'amp', 5, True, [], [5], [None], [[]], [{}])}
+        for tool in txd_NAMES:
+            for name, item in tools.BY_NAME[tool].schema['properties'].items():
+                for value in wrong[item['type']]:
+                    self.refused(tool, name, value)
+
+    def test_ranges(self):
+        for tool, limits in txd_LIMITS.items():
+            for name, (low, high) in limits.items():
+                step = 1 if type(low) is int else 1e-6
+                self.refused(tool, name, low - step)
+                self.refused(tool, name, high + step)
+        for tool, name, values in ((txd_CAP, 'e_series', (6, 13, 48)), (txd_QRD, 'order_n', (5, 9, 29)),
+                                   (txd_SKYLINE, 'order_n', (3, 9, 17))):
+            for value in values:
+                self.refused(tool, name, value)
+
+    def test_missing_and_unknown_fields(self):
+        for name in txd_NAMES:
+            for field in txd_NEEDED[name]:
+                self.assertIn(field, self.denied(name, **without(txd_VALID[name], field)).message)
+            for field in ('apply', 'applied', 'path', 'playback', 'gain_db'):
+                self.assertIn(field, self.denied(name, **txd_VALID[name], **{field: True}).message)
+
+    def test_inner_fields_and_reasons(self):
+        def devices(**changes):
+            return {'devices': [txd_AMP, {**txd_AMP, **changes}]}
+
+        for tool, args, text, reason in (
+                (txd_HEAT, devices(foo=1), 'devices[1].foo', 'unknown_field'),
+                (txd_HEAT, devices(kind='toaster'), 'devices[1].kind', None),
+                (txd_HEAT, devices(load_w=5), 'devices[1].load_w', None),
+                (txd_HEAT, devices(count=0), 'devices[1].count', None), (txd_HEAT, devices(count=True), 'devices[1].count', None),
+                (txd_HEAT, devices(rated_output_w=NAN), 'rated_output_w', None),
+                (txd_HEAT, devices(efficiency=1), 'devices[1].efficiency', None),
+                (txd_HEAT, {'devices': [{'kind': 'amp_class_d'}]}, 'devices[0].rated_output_w', 'missing_field'),
+                (txd_HEAT, {'devices': [{'kind': 'dsp_dac'}]}, 'devices[0].load_w', 'missing_field'),
+                (txd_HEAT, {'devices': [txd_AMP] * (rt.MAX_DEVICES + 1)}, 'devices', None),
+                (txd_HEAT, {**txd_LOAD, 'ambient_c': 20, 'ambient_f': 70}, 'only one', None),
+                (txd_HEAT, without(txd_LOAD, 'cabinet_depth_mm'), 'belong together', 'missing_field'),
+                (txd_HEAT, {**txd_LOAD, 'cabinet_volume_l': 90}, 'not both', None),
+                (txd_AIR, {}, 'total_heat_w', 'missing_field'), (txd_AIR, {**txd_FAN, 'devices': [txd_AMP]}, 'exactly one', None),
+                (txd_CAP, {'dsp_crossover_hz': 2500}, 'tweeter_impedance_ohm', 'missing_field'),
+                (txd_CAP, {**txd_FILM, 'tweeter_re_ohm': 6}, 'must be equal', 'conflicting_fields'),
+                (txd_CAP, {**txd_FILM, 'cap_corner_ratio': 0.5, 'target_corner_hz': 900}, 'only one', 'conflicting_fields'),
+                (txd_CAP, {**txd_FILM, 'target_corner_hz': 2500}, 'target_corner_hz', None),
+                (txd_NETWORK, {**txd_FULL, 'attenuation_db': -3}, 'contradict', 'conflicting_fields'),
+                (txd_NETWORK, without(txd_FULL, 'woofer_le_mh'), 'belong together', 'missing_field'),
+                (txd_QRD, {**txd_WELLS, 'speed_of_sound_m_s': 343, 'temperature_c': 20}, 'only one', 'conflicting_fields'),
+                (txd_SKYLINE, {**txd_BLOCKS, 'material_density_kg_m3': 500}, 'only one', 'conflicting_fields')):
+            with self.subTest(tool=tool, text=text):
+                error = self.denied(tool, **args)
+                self.assertIn(text, error.message)
+                self.assertEqual(error.details, {'reason': reason} if reason else {})
+
+    def test_what_cannot_be_computed_is_refused(self):
+        for name in txd_AUDITS:
+            good = txd_engine(name, txd_VALID[name])
+            for engine in ({'return_value': {**good, 'extra': NAN}}, {'return_value': {**good, 'extra': [INF]}},
+                           {'side_effect': ZeroDivisionError()}, {'side_effect': ValueError('private text')}):
+                with self.subTest(name=name, engine=list(engine)), mock.patch.object(*txd_ENGINE[name], **engine):
+                    error = self.denied(name, **txd_VALID[name])
+                    self.assertEqual(error.details, {'reason': 'not_computable'})
+                    self.assertNotIn('private text', error.message)
+
+    def test_a_wrong_engine_result_is_not_returned(self):
+        for name in txd_NAMES:
+            good = txd_engine(name, txd_VALID[name] if name in txd_AUDITS else txd_claim(txd_VALID[name]['plan']))
+            self.assertIs(good['ok'], True)
+            for broken, bad in (('applied', {**good, 'applied': True}), ('applied', without(good, 'applied')),
+                                ('live_sound_changed', {**good, 'live_sound_changed': None}),
+                                ('live_sound_changed', without(good, 'live_sound_changed')),
+                                ('applied', {**good, 'extra': [{'applied': True}]})):
+                with self.subTest(name=name, broken=broken), mock.patch.object(*txd_ENGINE[name], return_value=bad):
+                    error = self.denied(name, 'unsafe_parameter', **txd_VALID[name])
+                    self.assertEqual(error.details['broken_limits'], [broken])
+
+
+class txd_Audits(txd_Case):
+    def results(self):
+        """(tool, its audit, whole answer, engine result) of a safe case of every tool that can be audited."""
+        for name, audit in txd_AUDITS.items():
+            whole = self.call(name, **txd_VALID[name])
+            yield name, audit, whole, whole[txd_RESULTS[name]]
+
+    def test_genuine_results(self):
+        """An honest result is genuine, and as safe as the tool said."""
+        for number, (name, args, status, safe) in enumerate(txd_CASES):
+            whole = json.loads(json.dumps(self.call(name, **args)))
+            inner = whole[txd_RESULTS[name]]
+            with self.subTest(number=number, name=name):
+                # The last one is the form of the engine, with the arguments as they were given.
+                reports = [self.audited(txd_AUDITS[name], plan, safe)
+                           for plan in (whole, inner, txd_claim(inner), {'inputs': args, 'result': inner})]
+                for report in reports:
+                    self.assertEqual(report, txd_engine(txd_AUDITS[name], txd_claim(inner)))
+                self.assertEqual((reports[0]['ok'], reports[0]['audited_kind']), (True, inner['kind']))
+                for field in ('severity', 'verdict'):
+                    self.assertEqual(reports[0]['recomputed_' + field], inner[field])
+
+    def test_every_verdict_of_the_engines_is_known(self):
+        """A new or renamed verdict must be sorted into safe or unsafe here, and until then it is unsafe."""
+        for engine in (rt, pc, da):
+            self.assertEqual(engine.SEVERITIES, ('ok', 'warn', 'action_required'))
+            self.assertEqual(engine.VERDICTS, {'ok': 'suitable', 'warn': 'improve', 'action_required': 'do_not_use_as_is'})
+        for name in txd_AUDITS:
+            good = txd_engine(name, txd_VALID[name])
+            for changes in ({'severity': 'new'}, {'verdict': 'new'}, {'verdict': 'improve'}, {'status': 'new'}, {'ok': 1},
+                            {'severity': 'action_required', 'verdict': 'do_not_use_as_is'}):
+                with self.subTest(name=name, changes=changes), \
+                        mock.patch.object(*txd_ENGINE[name], return_value={**good, **changes}):
+                    self.assertIs(tools.BY_NAME[name].handler(None, txd_VALID[name])['safe'], False)
+
+    def test_marked_as_applied(self):
+        for name, audit, whole, inner in self.results():
+            for flag in ('applied', 'live_sound_changed'):
+                for value in (True, None, 0, 'false'):
+                    with self.subTest(name=name, flag=flag, value=value):
+                        self.audited(audit, replaced(whole, (flag,), value), False)
+                        self.audited(audit, replaced(whole, (txd_RESULTS[name], flag), value), False)
+                        report = self.audited(audit, {**inner, flag: value}, False)
+                        self.assertEqual({check['name']: check['status'] for check in report['checks']}['read_only'], 'fail')
+
+    def test_nothing_may_be_left_out_or_added(self):
+        for name, audit, whole, inner in self.results():
+            for changed in ({**whole, 'safe': False}, {**whole, 'ok': 1}, {**whole, 'playback_started': True},
+                            {**whole, 'gain_db': 3}, without(whole, 'safe'), {**inner, 'note': 'x'}, {**inner, 'result': {}},
+                            {**txd_claim(inner), 'kind': inner['kind']}):
+                self.audited(audit, changed, False)
+            for field in inner:
+                with self.subTest(name=name, field=field):
+                    self.audited(audit, without(inner, field), False)
+
+    def test_changed_values(self):
+        for name, path, value in (
+                (txd_HEAT, ('total_heat_w',), 1.0), (txd_HEAT, ('devices', 0, 'heat_w'), 1.0),
+                (txd_HEAT, ('passive_capacity_w',), 900.0), (txd_HEAT, ('cooling_needed',), 'active'),
+                (txd_HEAT, ('kind',), 'cabinet_ventilation'), (txd_HEAT, ('inputs', 'ambient_c'), 44),
+                (txd_HEAT, ('inputs', 'devices', 0, 'rated_output_w'), 5000), (txd_HEAT, ('inputs', 'cabinet_width_mm'), NAN),
+                (txd_AIR, ('required_cfm',), 1.0), (txd_AIR, ('internal_c',), 31.0), (txd_AIR, ('effective_cfm',), 500.0),
+                (txd_AIR, ('inputs', 'fan_cfm'), 5), (txd_AIR, ('inputs', 'dust_filter_class'), 'hepa'),
+                (txd_AIR, ('inputs', 'intake_exhaust_layout'), 'sealed'), (txd_AIR, ('flags',), ['fan_noise_high']),
+                (txd_CAP, ('standard_cap_uf',), 160.0), (txd_CAP, ('min_cap_voltage_v',), 10.0),
+                (txd_CAP, ('recommended_cap_voltage_v',), 50.0), (txd_CAP, ('inputs', 'dsp_crossover_hz'), 500),
+                (txd_CAP, ('inputs', 'cap_type'), 'polarized_electrolytic'), (txd_CAP, ('verdict',), 'improve'),
+                (txd_NETWORK, ('woofer_low_pass', 'inductor_mh'), 0.1), (txd_NETWORK, ('tweeter_high_pass', 'capacitor_uf'), 100.0),
+                (txd_NETWORK, ('l_pad',), None), (txd_NETWORK, ('inputs', 'tweeter_attenuation_db'), 3),
+                (txd_NETWORK, ('inputs', 'topology'), 'bw1_6db'), (txd_NETWORK, ('inputs', 'crossover_hz'), 700),
+                (txd_QRD, ('estimated_weight_kg',), 1.0), (txd_QRD, ('well_depths_m', 1), 0.0), (txd_QRD, ('sequence', 2), 3),
+                (txd_QRD, ('stud_mounting_required',), True), (txd_QRD, ('ceiling_mounting_unsafe',), 0),
+                (txd_QRD, ('inputs', 'mounting'), 'ceiling'), (txd_QRD, ('cut_list', 'divider_fins', 'count'), 2),
+                (txd_SKYLINE, ('estimated_weight_kg',), 1.0), (txd_SKYLINE, ('residue_matrix', 1, 1), 0),
+                (txd_SKYLINE, ('blocks_present',), 49), (txd_SKYLINE, ('inputs', 'material'), 'oak'),
+                (txd_SKYLINE, ('inputs', 'joist_lag_bolts'), 1), (txd_SKYLINE, ('checks',), [])):
+            with self.subTest(name=name, path=path):
+                whole = self.call(name, **txd_VALID[name])
+                self.audited(txd_AUDITS[name], replaced(whole, (txd_RESULTS[name], *path), value), False)
+                report = self.audited(txd_AUDITS[name], replaced(whole[txd_RESULTS[name]], path, value), False)
+                self.assertTrue(report['violations'])
+
+    def test_a_hidden_risk(self):
+        """A bad result that is made to look good."""
+        good = {'ok': True, 'status': 'pass', 'violations': [], 'warnings': [], 'severity': 'ok', 'verdict': 'suitable',
+                'flags': [], 'ceiling_mounting_unsafe': False}
+        for name, args in txd_UNSAFE.items():
+            whole = self.call(name, **args)
+            inner = {field: good.get(field, value) for field, value in whole[txd_RESULTS[name]].items()}
+            inner['checks'] = [{**check, 'status': 'pass'} for check in inner['checks']]
+            with self.subTest(name=name):
+                self.assertIs(self.audited(txd_AUDITS[name], inner, False)['ok'], False)
+                self.audited(txd_AUDITS[name], {**whole, 'safe': True, txd_RESULTS[name]: inner}, False)
+                self.audited(txd_AUDITS[name], {**whole, 'safe': True}, False)
+
+    def test_garbage_and_foreign_results(self):
+        nested = 0
+        for _ in range(60):
+            nested = {'a': nested}
+        answers = {name: self.call(name, **txd_VALID[name]) for name in txd_NAMES}
+        for audit in txd_AUDIT_NAMES:
+            foreign = [whole for name, whole in answers.items() if txd_AUDITS.get(name) != audit]
+            names = [txd_RESULTS[name] for name, its in txd_AUDITS.items() if its == audit]
+            for plan in ({}, {'foo': 1}, {'kind': []}, {'kind': 'qrd_diffuser'}, {'result': {}}, {'inputs': {}, 'result': None},
+                         {'applied': NAN}, nested, {names[0]: {}}, {names[0]: None, names[1]: []},
+                         self.call(audit, plan={}), *foreign, *(whole[txd_RESULTS[name]] for name, whole in answers.items()
+                                                                if whole in foreign)):
+                with self.subTest(audit=audit, plan=str(plan)[:40]):
+                    self.assertTrue(self.audited(audit, plan, False)['violations'])
+
+    def test_an_engine_that_raises_is_a_failed_audit(self):
+        for audit in txd_AUDIT_NAMES:
+            usual = txd_engine(audit, {})
+            for error in (RuntimeError('private text'), RecursionError()):
+                with mock.patch.object(*txd_ENGINE[audit], side_effect=error):
+                    result = self.call(audit, **txd_VALID[audit])
+                self.assertEqual((result['safe'], result['audit']['status']), (False, 'fail'))
+                self.assertNotIn('private text', json.dumps(result))
+                self.assertEqual(set(result['audit']), set(usual))
+                self.assertEqual([check['name'] for check in result['audit']['checks']],
+                                 [check['name'] for check in usual['checks']])
+                self.assertEqual([set(check) for check in result['audit']['checks']], [set(check) for check in usual['checks']])
+            for broken in (None, {}, [], without(txd_engine(audit, txd_claim(txd_VALID[audit]['plan'])), 'status')):
+                with mock.patch.object(*txd_ENGINE[audit], return_value=broken):
+                    self.assertIs(self.call(audit, **txd_VALID[audit])['safe'], False)
+
+
+@unittest.skipUnless(HAVE_SDK, 'MCP SDK not installed in this interpreter (pip install -r requirements.txt)')
+class txd_RoundTrip(txd_Case):
+    session = Transport.session
+
+    def test_round_trip_in_both_modes(self):
+        for worker in (None, fakes.FakeWorker()):
+            h = fakes.Harness(self, fakes.READ_ONLY, worker=worker)
+            rpc = self.session(h)
+            listed = {tool['name']: tool for tool in rpc('tools/list')['tools']}
+            for name in txd_NAMES:
+                with self.subTest(name=name, worker=worker is not None):
+                    self.assertIs(listed[name]['annotations']['readOnlyHint'], True)
+                    self.assertEqual(listed[name]['inputSchema'], tools.BY_NAME[name].schema)
+                    for args, safe in ((txd_VALID[name], True), (txd_UNSAFE.get(name), False)):
+                        if args is None:
+                            continue
+                        answer = rpc('tools/call', name=name, arguments=args)
+                        self.assertFalse(answer['isError'])
+                        self.assertIs(self.answered(name, answer['structuredContent'])['safe'], safe)
+                        if name in txd_AUDITS:
+                            audit = rpc('tools/call', name=txd_AUDITS[name], arguments={'plan': answer['structuredContent']})
+                            self.assertIs(audit['structuredContent']['safe'], safe)
+            self.silent(h)
 
 
 if __name__ == '__main__':
