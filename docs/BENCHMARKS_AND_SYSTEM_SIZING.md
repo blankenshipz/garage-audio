@@ -30,7 +30,7 @@ high-pass and the limiter for you. See the [three tiers](guides/hardware-buying-
 
 | Host | Full stack | Use it for | CPU | Memory | Power |
 |---|---|---|---|---|---|
-| **Intel N100 mini-PC** | Possible, not tested | Any setup above. Fanless models suit dust | 4 cores, up to 3.40 GHz (vendor) | 8 GB or more (estimate); processor limit 16 GB (vendor) | About 15 W playing (estimate); processor TDP 6 W (vendor) |
+| **Intel N100 mini-PC** | Possible, not tested | Any setup above (estimate). Fanless models suit dust | 4 cores, up to 3.40 GHz (vendor) | 8 GB or more (estimate); processor limit 16 GB (vendor) | About 15 W playing (estimate); processor TDP 6 W (vendor) |
 | **Repurposed office PC**, x86_64 | Possible, not tested | A clean place, for example behind a wall. Fans collect dust | 4 threads or more (estimate) | 8 GB or more (estimate) | 30 to 70 W (estimate) |
 | **Raspberry Pi 4** | **No** | Planners, the benchmark, a separate player, or your own CamillaDSP | 4 x Cortex-A72, 1.5 GHz (vendor) | 2 GB or more (estimate) | 3 A supply (vendor) |
 | **Raspberry Pi 5** | **No** | The same | 4 x Cortex-A76, 2.4 GHz (vendor) | 2 GB or more (estimate) | 27 W supply (vendor) |
@@ -68,7 +68,7 @@ dropouts. Do this with the lid closed and on a warm day.
 
 | Use | Memory | Basis |
 |---|---|---|
-| The benchmark process | About 35 MiB at its peak | Measured on the computer below |
+| The benchmark process | About 30 to 35 MiB at its peak | Measured in several runs on the computer below |
 | The full stack with Music Assistant, on x86_64 | 8 GB or more | Estimate, not measured |
 | Planners only | 2 GB or more | Estimate |
 
@@ -89,11 +89,14 @@ At 48000 Hz with 32-bit samples (4 bytes):
 
 These are calculations of the audio data alone. USB adds overhead.
 
-- A **full-speed** (12 Mbit/s) audio stream carries at most 1,023 bytes in each 1 ms. Eight channels do not fit,
-  not even with 3-byte samples (1,152 bytes). Eight channels need a **high-speed** (480 Mbit/s) DAC.
+- A **full-speed** (12 Mbit/s) USB audio stream uses isochronous packets. One packet holds at most 1,023 bytes
+  ([Linux USB core](https://github.com/torvalds/linux/blob/master/drivers/usb/core/config.c)), usually one in each
+  [1 ms frame](https://github.com/torvalds/linux/blob/master/include/linux/usb.h).
+- So eight channels with 3-byte samples (1,152 bytes) or 4-byte samples do not fit in one such stream. Use a
+  **high-speed** (480 Mbit/s) DAC for eight channels.
 - Four channels fit at full speed on paper. A high-speed DAC leaves far more room.
 - Give the DAC its own USB port and avoid a hub.
-- A USB isolator must support the speed of your DAC. Many support full speed only.
+- A USB isolator must support the speed of your DAC. Check its data sheet.
 
 ## Power budget
 
