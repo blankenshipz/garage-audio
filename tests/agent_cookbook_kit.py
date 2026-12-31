@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from garage_audio import audio_config, audio_device, audio_measure  # noqa: E402
+from garage_audio.capability_registry import REGISTRY  # noqa: E402
+from garage_audio.mcp_server import LEGACY_TOOLS  # noqa: E402
 
 KIT = ROOT / 'examples' / 'agent-cookbook-kit'
 CLI = KIT / 'validate_workflows.py'
@@ -69,7 +71,8 @@ def channels_of(name):
 
 
 def config_of(name):
-    return kit.build_config(channels_of(name), DATA[name]['parameters']['limiter_dbfs'])
+    params = DATA[name]['parameters']
+    return kit.build_config(channels_of(name), params['limiter_dbfs'], params['headroom_db'])
 
 
 class SafeWorkflows(unittest.TestCase):
@@ -124,7 +127,7 @@ def _safe_tests(name):
 
     def emitted_text_lints_clean(self):
         text = kit.evaluate(name, copy.deepcopy(DATA[name]))['yaml']
-        report = kit.lint_yaml(text, channels_of(name), DATA[name]['parameters'].get('port_fb_hz'))
+        report = kit.lint_yaml(text, channels_of(name))
         self.assertEqual(('pass', [], []), (report['verdict'], report['violations'], report['warnings']))
 
     def only_cuts_and_limited(self):
@@ -135,9 +138,12 @@ def _safe_tests(name):
             self.assertLessEqual(spec['parameters'].get('gain', 0), 0)
         for route in config['mixers']['route']['mapping']:
             self.assertLessEqual(sum(10 ** (source['gain'] / 20) for source in route['sources']), 1.0)
-        for step in config['pipeline'][1:]:
+        for step in config['pipeline'][2:]:
             self.assertEqual('Limiter', config['filters'][step['names'][-1]]['type'])
-        self.assertEqual(config['devices']['playback']['channels'], len(config['pipeline']) - 1)
+        self.assertEqual(config['devices']['playback']['channels'], len(config['pipeline']) - 2)
+        self.assertEqual({'type': 'Filter', 'channels': [0, 1], 'names': ['headroom']}, config['pipeline'][0])
+        self.assertLessEqual(config['filters']['headroom']['parameters']['gain'], -6)
+        self.assertEqual(0, config['devices']['volume_limit'])
 
     def cli_accepts(self):
         code, out, err = call_main('--workflow', name)
@@ -311,9 +317,26 @@ CASES = (
     ('delay_over_20', SUB, C0 + ('delay_ms',), 20.1),
     ('subsonic_below_three_quarters_fb', SUB, SUB1 + ('highpass', 'freq_hz'), 20.9),
     ('subsonic_removed', SUB, SUB1 + ('highpass',), None),
-    ('higher_port_raises_floor', SUB, ('port_fb_hz',), 30.0),
-    ('port_tuning_missing', SUB, ('port_fb_hz',), _DELETE),
-    ('port_tuning_null', SUB, ('port_fb_hz',), None),
+    ('higher_port_raises_floor', SUB, SUB1 + ('port_fb_hz',), 30.0),
+    ('port_tuning_missing', SUB, SUB1 + ('port_fb_hz',), _DELETE),
+    ('port_tuning_null', SUB, SUB1 + ('port_fb_hz',), None),
+    ('workflow_level_port_tuning', SUB, ('port_fb_hz',), 28.0),
+    ('enclosure_missing', RIG, SUB1 + ('enclosure',), _DELETE),
+    ('enclosure_unknown', RIG, SUB1 + ('enclosure',), 'horn'),
+    ('enclosure_null', RIG, SUB1 + ('enclosure',), None),
+    ('ported_without_tuning', RIG, SUB1 + ('enclosure',), 'ported'),
+    ('sealed_with_tuning', RIG, SUB1 + ('port_fb_hz',), 28.0),
+    ('enclosure_on_a_main', RIG, C0 + ('enclosure',), 'sealed'),
+    ('ported_sub_declared_sealed', SUB, ('channels', 2), {'role': 'sub_1', 'trim_db': -3.0, 'delay_ms': 0.0,
+        'highpass': {'type': 'BW4', 'freq_hz': 21.0}, 'lowpass': {'type': 'LR4', 'freq_hz': 80.0}, 'filters': [],
+        'enclosure': 'sealed'}),
+    ('headroom_missing', PANELS, ('headroom_db',), _DELETE),
+    ('headroom_zero', PANELS, ('headroom_db',), 0.0),
+    ('headroom_too_small', PANELS, ('headroom_db',), -5.9),
+    ('headroom_too_large', PANELS, ('headroom_db',), -60.1),
+    ('headroom_null', PANELS, ('headroom_db',), None),
+    ('main_and_high', PANELS, ('channels', 1, 'role'), 'high_right'),
+    ('rig_without_mains_highpass', RIG, C0 + ('highpass',), None),
     ('sealed_sub_below_18', RIG, SUB1 + ('highpass', 'freq_hz'), 17.9),
     ('sub_lowpass_removed', RIG, SUB1 + ('lowpass',), None),
     ('sub_high_shelf', RIG, SUB1 + ('filters',), [{'type': 'Highshelf', 'freq_hz': 2000, 'q': 0.7, 'gain_db': -1}]),
@@ -353,13 +376,13 @@ class TweeterAndStructure(unittest.TestCase):
     def test_tweeter_floor(self):
         for number, corner in enumerate((None, 799.9, 0)):
             with self.subTest(number), self.assertRaises(kit.Refused):
-                kit._channel(_tweeter_pair(corner)[0], 0, None)
-        self.assertEqual(('LR4', 800.0), kit._channel(_tweeter_pair(800)[0], 0, None)['highpass'])
+                kit._channel(_tweeter_pair(corner)[0], 0)
+        self.assertEqual(('LR4', 800.0), kit._channel(_tweeter_pair(800)[0], 0)['highpass'])
 
     def test_woofer_needs_its_lowpass(self):
         value = dict(_tweeter_pair(None)[0], role='low_left')
         with self.assertRaises(kit.Refused):
-            kit._channel(value, 0, None)
+            kit._channel(value, 0)
 
     def test_unknown_name_has_no_parameters(self):
         with self.assertRaises(kit.Refused):
@@ -387,7 +410,7 @@ class EmittedText(unittest.TestCase):
         config = json.loads('\n'.join(line for line in text.splitlines() if not line.startswith('#')))
         change(config)
         changed = '\n'.join(header) + '\n' + json.dumps(config)
-        return kit.lint_yaml(changed, channels_of(name), DATA[name]['parameters'].get('port_fb_hz'))
+        return kit.lint_yaml(changed, channels_of(name))
 
     def assert_fails(self, report):
         self.assertTrue(report['violations'] or report['warnings'] or report['verdict'] != 'pass', report)
@@ -396,10 +419,10 @@ class EmittedText(unittest.TestCase):
         self.assert_fails(self.tamper(PANELS, lambda c: c['filters']['main_left_eq1']['parameters'].update(gain=6)))
 
     def test_removed_limiter_is_found(self):
-        self.assert_fails(self.tamper(PANELS, lambda c: c['pipeline'][1]['names'].remove('main_left_limiter')))
+        self.assert_fails(self.tamper(PANELS, lambda c: c['pipeline'][2]['names'].remove('main_left_limiter')))
 
     def test_removed_subsonic_is_found(self):
-        self.assert_fails(self.tamper(SUB, lambda c: c['pipeline'][3]['names'].remove('sub_1_highpass')))
+        self.assert_fails(self.tamper(SUB, lambda c: c['pipeline'][4]['names'].remove('sub_1_highpass')))
 
     def test_header_states_not_applied_and_play_cap(self):
         text = kit.evaluate(PATIO, copy.deepcopy(DATA[PATIO]))['yaml']
@@ -473,7 +496,120 @@ class WorkflowFile(unittest.TestCase):
         self.assertIn(f'REFUSED {PANELS}', out)
 
 
+def _roles(*roles):
+    return [{'role': role, 'highpass': ('LR4', 80.0)} for role in roles]
+
+
+class Layouts(unittest.TestCase):
+    def test_same_as_the_product(self):
+        self.assertEqual(audio_config.LAYOUTS, kit.LAYOUTS)
+
+    def test_each_product_layout_is_accepted(self):
+        for layout, roles in audio_config.LAYOUTS.items():
+            with self.subTest(layout):
+                self.assertEqual(layout, kit._layout(_roles(*reversed(roles))))
+
+    def test_other_combinations_are_refused(self):
+        for roles in (('main_left', 'high_right'), ('main_left', 'sub_1'), ('main_left', 'main_right', 'sub_2'),
+                      ('high_left', 'high_right'), ('low_left', 'low_right'),
+                      ('main_left', 'main_right', 'low_left', 'low_right')):
+            with self.subTest(roles), self.assertRaises(kit.Refused):
+                kit._layout(_roles(*roles))
+
+    def test_mains_need_a_highpass_with_a_sub(self):
+        for layout in ('2.1', '2.2'):
+            channels = _roles(*audio_config.LAYOUTS[layout])
+            channels[1]['highpass'] = None
+            with self.subTest(layout), self.assertRaises(kit.Refused):
+                kit._layout(channels)
+
+    def test_rig_refuses_a_biamp_layout(self):
+        item = copy.deepcopy(DATA[RIG])
+        item['parameters']['channels'] = [
+            {'role': role, 'trim_db': 0, 'delay_ms': 0, 'filters': [],
+             'highpass': {'type': 'LR4', 'freq_hz': 2000} if role.startswith('high') else None,
+             'lowpass': {'type': 'LR4', 'freq_hz': 2000} if role.startswith('low') else None}
+            for role in audio_config.LAYOUTS['bi-amp']]
+        result = kit.evaluate(RIG, item)
+        self.assertFalse(result['accepted'])
+        self.assertIn('2.2', result['reasons'][0])
+
+
+class EmittedProtection(unittest.TestCase):
+    """The emitted configuration carries what the product's own emitter sets, and the validator requires it."""
+
+    def product(self):
+        spec = {'layout': '2.2', 'outputs': {'main_left': 1, 'main_right': 2, 'sub_1': 3, 'sub_2': 4},
+                'headroom_db': -6}
+        return audio_config.compile_graph(spec, 'unused')
+
+    def test_headroom_parity_with_the_product(self):
+        product = self.product()
+        self.assertEqual(['headroom'], product['pipeline'][0]['names'])
+        self.assertEqual('Mixer', product['pipeline'][1]['type'])
+        for name in SAFE:
+            with self.subTest(name):
+                config = config_of(name)
+                self.assertEqual(product['pipeline'][:2], config['pipeline'][:2])
+                self.assertLessEqual(config['filters']['headroom']['parameters']['gain'],
+                                     product['filters']['headroom']['parameters']['gain'])
+
+    def test_headroom_range_is_the_product_range(self):
+        self.assertEqual((-60.0, -6.0), kit.HEADROOM_DB)
+        for value in (-5.9, -60.1):
+            with self.subTest(value), self.assertRaises(ValueError):
+                audio_config.validate_spec({'layout': '2.0', 'outputs': {'main_left': 1, 'main_right': 2},
+                                            'headroom_db': value})
+
+    def test_volume_settings_match_the_product_emitter(self):
+        source = (ROOT / 'garage_audio' / 'audio_device.py').read_text(encoding='utf-8')
+        self.assertIn(f'volume_limit={kit.VOLUME_LIMIT_DB}, volume_ramp_time={kit.VOLUME_RAMP_MS})', source)
+        for name in SAFE:
+            with self.subTest(name):
+                devices = kit.parse_yaml(kit.evaluate(name, copy.deepcopy(DATA[name]))['yaml'])['devices']
+                self.assertEqual((0, 400), (devices['volume_limit'], devices['volume_ramp_time']))
+
+    def test_missing_or_weakened_protection_is_refused(self):
+        def drop_step(config):
+            del config['pipeline'][0]
+
+        def drop_limiter(config):
+            config['pipeline'][-1]['names'].pop()
+
+        changes = {
+            'no_volume_limit': lambda c: c['devices'].pop('volume_limit'),
+            'volume_limit_up': lambda c: c['devices'].update(volume_limit=6),
+            'no_ramp': lambda c: c['devices'].pop('volume_ramp_time'),
+            'no_headroom_step': drop_step,
+            'zero_headroom': lambda c: c['filters']['headroom']['parameters'].update(gain=0.0),
+            'mixer_gain': lambda c: c['mixers']['route']['mapping'][0]['sources'][0].update(gain=3.0),
+            'no_limiter': drop_limiter,
+            'bypassed': lambda c: c['pipeline'][-1].update(bypassed=True),
+        }
+        for label, change in changes.items():
+            with self.subTest(label):
+                config = config_of(RIG)
+                kit.check_emitted(config)
+                change(config)
+                with self.assertRaises(kit.Refused):
+                    kit.check_emitted(config)
+                with mock.patch.object(kit, 'build_config', return_value=config):
+                    result = kit.evaluate(RIG, copy.deepcopy(DATA[RIG]))
+                self.assertEqual((False, None), (result['accepted'], result['yaml']))
+
+
 class CommandLine(unittest.TestCase):
+    def test_unsafe_flag_beats_help(self):
+        for flag in kit.UNSAFE_FLAGS:
+            for args in ((flag, '--help'), ('--help', flag), ('-h', flag), ('--help', f'{flag}=1')):
+                with self.subTest(args):
+                    done = run_cli(*args)
+                    self.assertEqual((2, ''), (done.returncode, done.stdout))
+                    self.assertIn('REFUSED', done.stderr)
+
+    def test_help_alone_still_works(self):
+        self.assertEqual(0, run_cli('--help').returncode)
+
     def test_all_from_the_checkout(self):
         done = run_cli('--all')
         self.assertEqual((0, ''), (done.returncode, done.stderr))
@@ -561,10 +697,8 @@ class ProductBounds(unittest.TestCase):
 
 
 def garage_tools():
-    """Tool names in the Garage Audio MCP guide's group table."""
-    rows = re.findall(r'^\| (?:playback|live_audio|rooms|measurement|system|agent) \|(.*)\|$',
-                      MCP_GUIDE.read_text(encoding='utf-8'), re.MULTILINE)
-    return {name for row in rows for name in re.findall(r'`([a-z0-9_]+)`', row)}
+    """Tool names that the Garage Audio MCP server lists, taken from its source."""
+    return set(REGISTRY.names()) | set(LEGACY_TOOLS)
 
 
 def ops_tools():
@@ -581,15 +715,33 @@ class Cookbook(unittest.TestCase):
 
     def test_tools_named_in_the_cookbook_exist(self):
         named = set(re.findall(r'`([a-z]+(?:_[a-z0-9]+)+)`', DOC_TEXT)) - set(SAFE + UNSAFE)
+        named -= {'volume_limit', 'volume_ramp_time', 'require_approval'}  # settings, not tools
         self.assertGreater(len(named), 20)
         self.assertEqual(set(), named - garage_tools() - ops_tools())
 
     def test_mermaid_path(self):
         block = re.search(r'```mermaid\n(.*?)```', DOC_TEXT, re.DOTALL).group(1)
         labels = ('Natural-Language Garage Prompt', 'On-Platform Agent or MCP Client',
-                  'Direct Execution inside Hard Safety Bounds', 'Verified CamillaDSP + Audio-Boot State')
+                  'Direct Execution inside Hard Safety Bounds', 'CamillaDSP + Audio-Boot State')
         positions = [block.index(label) for label in labels]
         self.assertEqual(sorted(positions), positions)
+        self.assertNotIn('Verified', block)
+        self.assertIn('no live DSP readback', block)
+
+    def test_apply_flow_is_direct_by_default(self):
+        for text in (DOC_TEXT, ' '.join(DATA[PANELS]['agent_actions'])):
+            self.assertIn('takes effect at once and stays', text)
+            self.assertIn('require_approval', text)
+            self.assertNotIn('confirm or revert the trial', text)
+
+    def test_remote_mcp_is_stated_as_not_deployed(self):
+        line = DOC_TEXT.split('**Remote MCP**', 1)[1].split('\n\n', 1)[0]
+        for text in ('not deployed', '3 Remote MCP tools', 'registry tools'):
+            self.assertIn(text, line)
+
+    def test_live_ported_sub_limit_is_not_overstated(self):
+        self.assertIn('**not checked** against', DOC_TEXT)
+        self.assertNotIn("product's own checks are what enforce the limits", DOC_TEXT)
 
     def test_ten_second_command(self):
         self.assertIn('python3 examples/agent-cookbook-kit/validate_workflows.py --all', DOC_TEXT)

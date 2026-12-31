@@ -9,7 +9,7 @@
       "agent_actions": [
         "Read measurement, microphone and calibration status before making any sound.",
         "Ask the owner to place the UMIK-1 and confirm the garage is clear, then run the level check and the sweep.",
-        "Propose cut-only modal filters and show the preview; apply only after the owner approves, and confirm or revert the trial."
+        "Propose cut-only modal filters and show the preview; apply only after the owner approves. By default the change takes effect at once and stays (revert undoes it); only with require_approval is it a trial to confirm."
       ],
       "guardrails": [
         "Sweep level at most -12 dBFS; speaker identify at most -20 dBFS.",
@@ -21,6 +21,7 @@
         "ops": ["measure_mic_detect", "measure_calibration_status", "measure_level_check", "measure_sweep", "room_propose_peq", "room_apply_correction", "room_confirm_correction", "room_revert_correction"]
       },
       "parameters": {
+        "headroom_db": -6.0,
         "limiter_dbfs": -1.0,
         "play_cap_minutes": 240,
         "sweep_dbfs": -12.0,
@@ -58,6 +59,7 @@
         "ops": ["tuning_status", "dsp_get_config", "dsp_set_channel_gain", "dsp_set_crossover"]
       },
       "parameters": {
+        "headroom_db": -6.0,
         "limiter_dbfs": -3.0,
         "play_cap_minutes": 120,
         "patio_cut_db": -6.0,
@@ -88,14 +90,14 @@
         "ops": ["dsp_get_config", "measure_sweep", "room_propose_alignment", "phase_crossover_align", "crossover_plan_audit", "dsp_set_channel_delay", "dsp_set_crossover"]
       },
       "parameters": {
+        "headroom_db": -6.0,
         "limiter_dbfs": -1.0,
         "play_cap_minutes": 240,
-        "port_fb_hz": 28.0,
         "crossover_hz": 80.0,
         "channels": [
           {"role": "main_left", "trim_db": 0.0, "delay_ms": 3.0, "highpass": {"type": "LR4", "freq_hz": 80.0}, "lowpass": null, "filters": []},
           {"role": "main_right", "trim_db": 0.0, "delay_ms": 3.0, "highpass": {"type": "LR4", "freq_hz": 80.0}, "lowpass": null, "filters": []},
-          {"role": "sub_1", "trim_db": -3.0, "delay_ms": 0.0, "highpass": {"type": "BW4", "freq_hz": 21.0}, "lowpass": {"type": "LR4", "freq_hz": 80.0}, "filters": []}
+          {"role": "sub_1", "trim_db": -3.0, "delay_ms": 0.0, "highpass": {"type": "BW4", "freq_hz": 21.0}, "lowpass": {"type": "LR4", "freq_hz": 80.0}, "filters": [], "enclosure": "ported", "port_fb_hz": 28.0}
         ]
       }
     },
@@ -119,6 +121,7 @@
         "ops": ["diagnose", "get_status", "get_recent_logs"]
       },
       "parameters": {
+        "headroom_db": -6.0,
         "limiter_dbfs": -1.0,
         "play_cap_minutes": 240,
         "read_only": true,
@@ -149,6 +152,7 @@
         "ops": ["environment_drift_analyze", "room_response_classify", "dsp_update_peq", "measure_sweep"]
       },
       "parameters": {
+        "headroom_db": -6.0,
         "limiter_dbfs": -1.0,
         "play_cap_minutes": 240,
         "reference_temp_c": 20.0,
@@ -184,6 +188,7 @@
         "ops": ["dsp_get_config", "dsp_set_channel_delay", "dsp_set_channel_gain"]
       },
       "parameters": {
+        "headroom_db": -6.0,
         "limiter_dbfs": -1.0,
         "play_cap_minutes": 240,
         "near_distance_m": 1.2,
@@ -215,6 +220,7 @@
         "ops": ["loudness_contour_plan", "safe_listening_plan", "loudness_plan_audit", "dsp_update_peq"]
       },
       "parameters": {
+        "headroom_db": -6.0,
         "limiter_dbfs": -6.0,
         "play_cap_minutes": 180,
         "reference_level_db_spl": 80.0,
@@ -243,7 +249,7 @@
       ],
       "guardrails": [
         "Continuous load at most 80 percent of a 15 A circuit.",
-        "Both subs have a subsonic high-pass and every output a limiter.",
+        "Both subs are declared sealed (for a ported sub, give its port tuning), with a subsonic high-pass; every output has a limiter.",
         "The starter YAML is reviewed by the owner before use."
       ],
       "tools": {
@@ -251,6 +257,7 @@
         "ops": ["bom_check_compatibility", "dac_channel_matrix", "power_circuit_budget"]
       },
       "parameters": {
+        "headroom_db": -6.0,
         "limiter_dbfs": -1.0,
         "play_cap_minutes": 240,
         "floor_area_sqft": 900,
@@ -262,8 +269,8 @@
         "channels": [
           {"role": "main_left", "trim_db": 0.0, "delay_ms": 0.0, "highpass": {"type": "LR4", "freq_hz": 80.0}, "lowpass": null, "filters": []},
           {"role": "main_right", "trim_db": 0.0, "delay_ms": 0.0, "highpass": {"type": "LR4", "freq_hz": 80.0}, "lowpass": null, "filters": []},
-          {"role": "sub_1", "trim_db": -3.0, "delay_ms": 0.0, "highpass": {"type": "BW4", "freq_hz": 20.0}, "lowpass": {"type": "LR4", "freq_hz": 80.0}, "filters": []},
-          {"role": "sub_2", "trim_db": -3.0, "delay_ms": 0.0, "highpass": {"type": "BW4", "freq_hz": 20.0}, "lowpass": {"type": "LR4", "freq_hz": 80.0}, "filters": []}
+          {"role": "sub_1", "trim_db": -3.0, "delay_ms": 0.0, "highpass": {"type": "BW4", "freq_hz": 20.0}, "lowpass": {"type": "LR4", "freq_hz": 80.0}, "filters": [], "enclosure": "sealed"},
+          {"role": "sub_2", "trim_db": -3.0, "delay_ms": 0.0, "highpass": {"type": "BW4", "freq_hz": 20.0}, "lowpass": {"type": "LR4", "freq_hz": 80.0}, "filters": [], "enclosure": "sealed"}
         ]
       }
     },

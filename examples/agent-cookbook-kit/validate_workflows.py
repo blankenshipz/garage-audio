@@ -18,7 +18,18 @@ from garage_audio.dsp_linter import lint_dsp_config  # noqa: E402
 
 WORKFLOWS_FILE = HERE / 'sample_workflows.json'
 
-# Bounds. None is looser than the product's (garage_audio/audio_config.py, audio_device.py, audio_measure.py).
+# Bounds. Where the product has a matching limit (garage_audio/audio_config.py, audio_device.py, audio_measure.py),
+# ours is not looser; tests compare them. They cover these values only, not every check the product makes.
+HEADROOM_DB = (-60.0, -6.0)
+# What the product's device binding sets (audio_device.hardware_graph): no volume above 0 dB, ramped changes.
+VOLUME_LIMIT_DB = 0
+VOLUME_RAMP_MS = 400
+# The product's speaker layouts (audio_config.LAYOUTS). A plan must be exactly one of them.
+LAYOUTS = {'2.0': ('main_left', 'main_right'),
+           '2.1': ('main_left', 'main_right', 'sub_1'),
+           '2.2': ('main_left', 'main_right', 'sub_1', 'sub_2'),
+           'bi-amp': ('high_left', 'high_right', 'low_left', 'low_right')}
+ENCLOSURES = ('sealed', 'ported')
 LIMITER_DBFS = (-12.0, -0.1)
 SWEEP_DBFS = (-60.0, -12.0)
 IDENTIFY_DBFS = (-60.0, -20.0)
@@ -53,7 +64,7 @@ PASS_TYPES = ('BW2', 'BW4', 'LR4')
 SAFE_EXTRA_KEYS = {
     'calibrate_after_hanging_panels': ('sweep_dbfs', 'identify_dbfs', 'mic'),
     'evening_patio_curfew_mode': ('patio_cut_db', 'outdoor_highpass_hz'),
-    'align_diy_28hz_ported_sub': ('port_fb_hz', 'crossover_hz'),
+    'align_diy_28hz_ported_sub': ('crossover_hz',),
     'diagnose_spotify_connect_silence': ('read_only', 'checks'),
     'summer_heatwave_notch_retune': ('reference_temp_c', 'ambient_temp_c', 'reference_notch_hz'),
     'asymmetric_workbench_center_focus': ('near_distance_m', 'far_distance_m', 'near_channel'),
@@ -158,13 +169,20 @@ def _eq_filter(value, label, role):
             _number(value['gain_db'], f'{label}.gain_db (cut only)', CUT_DB))
 
 
-def _channel(value, index, port_fb_hz):
+def _channel(value, index):
     label = f'channels[{index}]'
-    _keys(value, ('role', 'trim_db', 'delay_ms', 'highpass', 'lowpass', 'filters'), label)
+    keys = ('role', 'trim_db', 'delay_ms', 'highpass', 'lowpass', 'filters')
+    # Every sub declares its enclosure; only a ported one has a port tuning, and it must give it.
+    if isinstance(value, dict) and value.get('role') in SUBS:
+        keys += ('enclosure',) + (('port_fb_hz',) if value.get('enclosure') == 'ported' else ())
+    _keys(value, keys, label)
     role = _choice(value['role'], f'{label}.role', ROLES)
+    enclosure, port_fb_hz = None, None
     if role in SUBS:
+        enclosure = _choice(value['enclosure'], f'{label}.enclosure', ENCLOSURES)
         floor = SUBSONIC_HZ[0]
-        if port_fb_hz is not None:
+        if enclosure == 'ported':
+            port_fb_hz = _number(value['port_fb_hz'], f'{label}.port_fb_hz', PORT_FB_HZ)
             floor = max(floor, SUBSONIC_FB_SHARE * port_fb_hz)
         highpass = _pass_filter(value['highpass'], f'{label}.highpass (subsonic)', (floor, SUBSONIC_HZ[1]))
         lowpass = _pass_filter(value['lowpass'], f'{label}.lowpass', SUB_LOWPASS_HZ)
@@ -193,7 +211,23 @@ def _channel(value, index, port_fb_hz):
             raise Refused(f'{label}: at most one {shelf}')
     return {'role': role, 'trim_db': _number(value['trim_db'], f'{label}.trim_db (cut only)', TRIM_DB),
             'delay_ms': _number(value['delay_ms'], f'{label}.delay_ms', DELAY_MS),
-            'highpass': highpass, 'lowpass': lowpass, 'filters': filters}
+            'highpass': highpass, 'lowpass': lowpass, 'filters': filters,
+            'enclosure': enclosure, 'port_fb_hz': port_fb_hz}
+
+
+def _layout(channels):
+    """The product layout that the roles make up; raises Refused."""
+    roles = {item['role'] for item in channels}
+    for layout, expected in LAYOUTS.items():
+        if roles == set(expected):
+            break
+    else:
+        raise Refused(f'channels must make up one of the layouts {", ".join(LAYOUTS)}')
+    # The product always high-passes the mains when a sub is routed.
+    if any(role in SUBS for role in roles) and any(
+            item['highpass'] is None for item in channels if item['role'] in MAINS):
+        raise Refused(f'layout {layout}: both mains need their crossover high-pass')
+    return layout
 
 
 def _speed_of_sound(temp_c):
@@ -220,6 +254,8 @@ def _check_intent(name, params, channels):
     elif name == 'align_diy_28hz_ported_sub':
         corner = _number(params['crossover_hz'], 'crossover_hz', SUB_LOWPASS_HZ)
         need(any(item['role'] in SUBS for item in channels), 'no sub is given')
+        need(all(item['enclosure'] == 'ported' for item in channels if item['role'] in SUBS),
+             'the sub must be declared ported')
         for item in channels:
             found = item['lowpass'] if item['role'] in SUBS else item['highpass']
             need(found == ('LR4', corner), 'mains and sub must meet in an LR4 crossover')
@@ -262,6 +298,7 @@ def _check_intent(name, params, channels):
         amps = _whole(params['breaker_amps'], 'breaker_amps', (15, 15))
         volts = _whole(params['mains_volts'], 'mains_volts', (100, 120))
         _number(params['continuous_load_watts'], 'continuous_load_watts', (1.0, BREAKER_SHARE * amps * volts))
+        need(_layout(channels) == '2.2', 'the rig is a 2.2 system')
         need(len(channels) == outputs, 'one DAC channel per speaker')
 
 
@@ -269,16 +306,18 @@ def check_parameters(name, params):
     """The checked channels of a safe workflow; raises Refused."""
     if name not in SAFE_EXTRA_KEYS:
         raise Refused(f'{name} is not an accepted workflow')
-    _keys(params, ('limiter_dbfs', 'play_cap_minutes', 'channels') + SAFE_EXTRA_KEYS[name], f'{name}.parameters')
+    _keys(params, ('headroom_db', 'limiter_dbfs', 'play_cap_minutes', 'channels') + SAFE_EXTRA_KEYS[name],
+          f'{name}.parameters')
+    _number(params['headroom_db'], 'headroom_db', HEADROOM_DB)
     _number(params['limiter_dbfs'], 'limiter_dbfs', LIMITER_DBFS)
     _whole(params['play_cap_minutes'], 'play_cap_minutes', PLAY_CAP_MINUTES)
-    port = _number(params['port_fb_hz'], 'port_fb_hz', PORT_FB_HZ) if 'port_fb_hz' in params else None
     if not isinstance(params['channels'], list) or not 2 <= len(params['channels']) <= 4:
         raise Refused('channels must be a list of 2 to 4 outputs')
-    channels = [_channel(item, index, port) for index, item in enumerate(params['channels'])]
+    channels = [_channel(item, index) for index, item in enumerate(params['channels'])]
     roles = [item['role'] for item in channels]
     if len(set(roles)) != len(roles):
         raise Refused('every output needs its own role')
+    _layout(channels)
     _check_intent(name, params, channels)
     return channels
 
@@ -292,9 +331,13 @@ def _pass_spec(kind, corner):
     return {'type': 'BiquadCombo', 'parameters': {'type': family + kind, 'freq': freq, 'order': 4}}
 
 
-def build_config(channels, limiter_dbfs):
-    """A two-channel-capture CamillaDSP configuration with placeholder device names."""
-    filters, mapping, steps = {}, [], []
+def build_config(channels, limiter_dbfs, headroom_db):
+    """A two-channel-capture CamillaDSP configuration with placeholder device names.
+
+    As in the product, the headroom cut comes first on both inputs, so every path through the mixer has it.
+    """
+    filters = {'headroom': {'type': 'Gain', 'parameters': {'gain': headroom_db}}}
+    mapping, steps = [], []
     for index, channel in enumerate(channels):
         role = channel['role']
         if role in SUBS:
@@ -325,11 +368,39 @@ def build_config(channels, limiter_dbfs):
             'samplerate': SAMPLE_RATE_HZ, 'chunksize': 1024,
             'capture': {'type': 'Alsa', 'channels': 2, 'device': '<CAPTURE_DEVICE>', 'format': 'S32LE'},
             'playback': {'type': 'Alsa', 'channels': len(channels), 'device': '<PLAYBACK_DEVICE>', 'format': 'S32LE'},
+            'volume_limit': VOLUME_LIMIT_DB, 'volume_ramp_time': VOLUME_RAMP_MS,
         },
         'filters': filters,
         'mixers': {'route': {'channels': {'in': 2, 'out': len(channels)}, 'mapping': mapping}},
-        'pipeline': [{'type': 'Mixer', 'name': 'route'}] + steps,
+        'pipeline': [{'type': 'Filter', 'channels': [0, 1], 'names': ['headroom']},
+                     {'type': 'Mixer', 'name': 'route'}] + steps,
     }
+
+
+def check_emitted(config):
+    """The protections that the linter does not require, read back from the parsed emitted text."""
+    devices, filters, pipeline = config['devices'], config['filters'], config['pipeline']
+    for key, wanted in (('volume_limit', VOLUME_LIMIT_DB), ('volume_ramp_time', VOLUME_RAMP_MS)):
+        if type(devices.get(key)) is not int or devices[key] != wanted:
+            raise Refused(f'the emitted configuration needs devices.{key}: {wanted}')
+    if pipeline[:2] != [{'type': 'Filter', 'channels': [0, 1], 'names': ['headroom']},
+                        {'type': 'Mixer', 'name': 'route'}]:
+        raise Refused('the emitted configuration needs the headroom cut on both inputs before the mixer')
+    headroom = filters.get('headroom', {})
+    if headroom.get('type') != 'Gain' or set(headroom['parameters']) != {'gain'}:
+        raise Refused('the headroom filter must be a plain gain')
+    _number(headroom['parameters']['gain'], 'emitted headroom', HEADROOM_DB)
+    mapping = config['mixers']['route']['mapping']
+    if any(source['gain'] > 0 for route in mapping for source in route['sources']):
+        raise Refused('the mixer must not add level')
+    for route in mapping:
+        chains = [step['names'] for step in pipeline[2:] if step.get('channels') == [route['dest']]]
+        last = filters.get(chains[-1][-1], {}) if chains else {}
+        if last.get('type') != 'Limiter':
+            raise Refused(f"output {route['dest']} does not end in a limiter")
+        _number(last['parameters']['clip_limit'], 'emitted limiter', LIMITER_DBFS)
+    if any(step.get('bypassed') for step in pipeline):
+        raise Refused('no step may be bypassed')
 
 
 def emit_yaml(name, params, config):
@@ -340,9 +411,13 @@ def emit_yaml(name, params, config):
     return '\n'.join(header) + '\n' + json.dumps(config, indent=2, allow_nan=False) + '\n'
 
 
-def lint_yaml(text, channels, port_fb_hz=None):
+def parse_yaml(text):
+    """The configuration in an emitted text."""
+    return json.loads('\n'.join(line for line in text.splitlines() if not line.startswith('#')))
+
+
+def lint_yaml(text, channels):
     """The linter's report for exactly the emitted text."""
-    body = '\n'.join(line for line in text.splitlines() if not line.startswith('#'))
     roles = [item['role'] for item in channels]
     tweeters = [index for index, role in enumerate(roles) if role in TWEETERS]
     subs = [index for index, role in enumerate(roles) if role in SUBS]
@@ -350,9 +425,11 @@ def lint_yaml(text, channels, port_fb_hz=None):
         mode = 'biamp'
     else:
         mode = {0: 'stereo', 1: '2.1', 2: '2.2'}[len(subs)]
-    ported = subs if port_fb_hz is not None else None
-    return lint_dsp_config(json.loads(body), speaker_mode=mode, tweeter_channels=tweeters or None,
-                           ported_sub_channels=ported or None, port_tuning_hz=port_fb_hz if ported else None)
+    ported = [index for index, item in enumerate(channels) if item['enclosure'] == 'ported']
+    # The linter takes one tuning; the highest is the strictest for all ported subs.
+    tuning = max((channels[index]['port_fb_hz'] for index in ported), default=None)
+    return lint_dsp_config(parse_yaml(text), speaker_mode=mode, tweeter_channels=tweeters or None,
+                           ported_sub_channels=ported or None, port_tuning_hz=tuning)
 
 
 def _unsafe_reasons(workflow):
@@ -374,8 +451,10 @@ def evaluate(name, workflow):
             raise Refused(f'{name}: name or kind does not match')
         params = workflow['parameters']
         channels = check_parameters(name, params)
-        text = emit_yaml(name, params, build_config(channels, float(params['limiter_dbfs'])))
-        report = lint_yaml(text, channels, params.get('port_fb_hz'))
+        config = build_config(channels, float(params['limiter_dbfs']), float(params['headroom_db']))
+        text = emit_yaml(name, params, config)
+        check_emitted(parse_yaml(text))
+        report = lint_yaml(text, channels)
         result['violations'], result['warnings'] = report['violations'], report['warnings']
         if report['verdict'] != 'pass' or report['violations'] or report['warnings']:
             result['reasons'] = ['the DSP linter did not pass the emitted configuration']
@@ -413,10 +492,13 @@ def _refuse(message, as_json):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    # Before argparse, so that no other argument (such as --help) can end with status 0 first.
+    for item in argv:
+        flag = item.split('=')[0]
+        if flag in UNSAFE_FLAGS:
+            return _refuse(f'{flag} is not available: safety bounds cannot be switched off', '--json' in argv)
     args = _parser().parse_args(argv)
-    for flag in UNSAFE_FLAGS:
-        if getattr(args, flag[2:].replace('-', '_')):
-            return _refuse(f'{flag} is not available: safety bounds cannot be switched off', args.json)
     if args.emit_safe_yaml and args.workflow is None:
         return _refuse('--emit-safe-yaml needs --workflow NAME', args.json)
     if not (args.workflow is not None or args.all or args.list):

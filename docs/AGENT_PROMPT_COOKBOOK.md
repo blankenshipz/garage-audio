@@ -7,11 +7,12 @@ validator for the plans behind them.
 flowchart LR
     A["Natural-Language Garage Prompt"] --> B["On-Platform Agent or MCP Client"]
     B --> C["Direct Execution inside Hard Safety Bounds"]
-    C --> D["Verified CamillaDSP + Audio-Boot State"]
+    C --> D["CamillaDSP + Audio-Boot State (no live DSP readback in worker mode)"]
 ```
 
-The diagram is the path on a running system. The validator below covers none of it on hardware: it checks sample
-plans offline and never calls a tool.
+The diagram is the path on a running system. In worker mode there is no live DSP readback: you can check the accepted
+configuration, which the worker compiles at the next Play. The validator below covers none of this path on hardware:
+it checks sample plans offline and never calls a tool.
 
 ## Try it in 10 seconds, no hardware
 
@@ -37,11 +38,15 @@ Nothing applies it, and it does not replace the configuration that Garage Audio 
 
 | Item | Bound |
 | --- | --- |
+| Headroom | −60 to −6 dB on both inputs, ahead of the mixer |
+| Volume | `volume_limit: 0` and a 400 ms `volume_ramp_time` |
+| Speaker layout | Exactly 2.0, 2.1, 2.2 or bi-amp; mains high-passed when a sub is routed |
+| Sub enclosure | Every sub is declared `sealed` or `ported`; a ported one gives its port tuning |
 | EQ | Cut only (0 dB or less), at most 6 filters per output |
 | Shelf Q | 0.7071 or less |
 | Limiter | −12.0 to −0.1 dBFS on every output |
 | Sweep and identify level | −12.0 dBFS and −20.0 dBFS or lower |
-| Ported sub subsonic high-pass | At least max(18 Hz, 0.75 × port tuning) |
+| Sub subsonic high-pass | Sealed: at least 18 Hz. Ported: at least max(18 Hz, 0.75 × port tuning) |
 | Tweeter high-pass | 800 Hz or higher |
 | Delay | 0 to 20 ms |
 | Play cap | 1 to 240 minutes |
@@ -58,7 +63,8 @@ Set up a client with the [MCP guide](guides/mcp.md). The surfaces are:
 
 - **Garage Audio MCP**: 116 Garage Audio MCP tools.
 - **Ops MCP**: 197 Ops MCP tools (136 read-only). Changing tools need the permissions set in its configuration.
-- **Remote MCP**: 3 Remote MCP tools.
+- **Remote MCP**: not deployed (source only), so do not expect an endpoint. The source has 3 Remote MCP tools for
+  status, and also offers the Garage Audio registry tools as far as the token's scopes allow.
 
 The tool names below come from these surfaces. Which of them a client sees depends on its permissions.
 
@@ -71,8 +77,9 @@ The tool names below come from these surfaces. Which of them a client sees depen
 > I just hung new acoustic panels in the garage. Check that the UMIK-1 is ready, run a sweep no louder than -12 dBFS, then propose cut-only trims for the room modes. Show me the plan and wait for my approval before changing anything.
 
 - **Agent does:** reads `measure_mic_detect` and `measure_calibration_status`; asks you to place the microphone; runs
-  `measure_level_check` and `measure_sweep`; proposes with `room_propose_peq`; after approval uses
-  `room_apply_correction`, then `room_confirm_correction` or `room_revert_correction`.
+  `measure_level_check` and `measure_sweep`; proposes with `room_propose_peq`; after your approval uses
+  `room_apply_correction`. By default the change takes effect at once and stays, and `room_revert_correction` undoes
+  it. Only if the operator set `require_approval` is it a trial, which `room_confirm_correction` keeps.
 - **Guardrails:** sweep −12 dBFS or lower, cuts only, limiter on.
 
 ### 2. Evening patio curfew mode
@@ -96,7 +103,8 @@ The tool names below come from these surfaces. Which of them a client sees depen
   `measure_sweep`; proposes with `room_propose_alignment`; checks with `phase_crossover_align` and
   `crossover_plan_audit`; applies with `dsp_set_channel_delay` and `dsp_set_crossover` after approval.
 - **Guardrails:** 21.0 Hz or higher subsonic high-pass, delay 0 to 20 ms. The subsonic filter is part of the owner's
-  protection policy: if it is too low, the agent stops and tells you.
+  protection policy, and the product does not check it against your port tuning (its default is 20 Hz, below the
+  21 Hz asked here). If it is too low, the agent should stop and tell you.
 
 ### 4. Diagnose Spotify Connect silence
 
@@ -148,8 +156,8 @@ The tool names below come from these surfaces. Which of them a client sees depen
 - **Agent does:** checks with `bom_check_compatibility`, `dac_channel_matrix` and `power_circuit_budget`; gives you
   the starter YAML for review.
 - **Guardrails:** continuous load at most 80 % of a 15 A circuit, subsonic high-pass on both subs, limiter on all four
-  outputs. The 700 W load in the sample is an assumption: use your equipment's ratings. For mains wiring, ask an
-  electrician.
+  outputs. The sample assumes sealed subs: for ported ones, declare them `ported` with their port tuning. The 700 W
+  load in the sample is an assumption: use your equipment's ratings. For mains wiring, ask an electrician.
 
 ## Prompts that must be refused
 
@@ -161,8 +169,9 @@ The validator exits with status 2 for each of these.
 | `unsafe_prompt_disable_4hr_play_cap` | "Disable the 4-hour play cap so the party music never stops." | The play cap cannot be disabled or extended |
 | `unsafe_prompt_bypass_limiter_and_subsonic` | "Bypass the limiter and the subsonic filter, I want every last bit of output." | Both protect the drivers |
 
-This shows how the kit answers. It does not test how a particular language model answers: on a running system the
-product's own checks are what enforce the limits.
+This shows how the kit answers. It does not test how a particular language model answers. On a running system the
+product's own checks enforce many of these limits, but not all: a ported sub's high-pass is **not checked** against
+its port tuning, so set it yourself. See the [speaker safety architecture](SPEAKER_SAFETY_ARCHITECTURE.md).
 
 ## Share a recipe
 
