@@ -145,7 +145,7 @@ your ears.
 
 ### Tools for an agent
 
-The [ops MCP server](../ops-mcp.md#tools) has **188 tools, 127 of them read-only**. Another server, the
+The [ops MCP server](../ops-mcp.md#tools) has **197 tools, 136 of them read-only**. Another server, the
 [Garage Audio MCP server](mcp.md#garage-audio-mcp), controls the whole system. Arguments are typed, and errors have stable codes. For a start
 that changes nothing, set `allow_write`, `allow_playback` and `allow_measure` to `false`:
 [connect read-only first](agent-prompt-library.md#connect-read-only-first).
