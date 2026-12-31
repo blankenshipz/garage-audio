@@ -1,0 +1,207 @@
+{
+  "schema_version": 1,
+  "plan_id": "four-panel-first-reflection",
+  "title": "Four-panel first-reflection kit",
+  "treatment_type": "porous_panel",
+  "summary": "Four 2x4 ft broadband panels, 4 in thick on a 2 in air gap, for the first-reflection points on the walls.",
+  "estimate_notice": "Absorption coefficients and costs are approximate planning estimates, not lab measurements or quotes. Measure your own room before and after.",
+  "quantity": {
+    "count": 4,
+    "unit": "panels"
+  },
+  "dimensions": {
+    "unit": "mm",
+    "absorbing_face_width": 609.6,
+    "absorbing_face_height": 1219.2,
+    "core_thickness": 101.6,
+    "air_gap": 50.8,
+    "outside": "648 x 1257 x 140 frame (25.5 x 49.5 x 5.5 in)"
+  },
+  "placement": {
+    "location": "Two panels per side wall, centred on the mirror points between each speaker and the seat or bench position; if one side is the garage door, use the front or back wall instead.",
+    "mounting": "Interlocking plywood French cleat screwed into at least two studs; centre at ear height, about 1.2 m seated or 1.5 m standing.",
+    "overhead": false,
+    "secondary_retention": false,
+    "keep_clear": [
+      "garage-door tracks, rollers, springs and cables",
+      "opener, photo-eyes and wall button",
+      "electrical panel, outlets and switches",
+      "exits, vents and heaters",
+      "car-door swing"
+    ]
+  },
+  "materials": [
+    {
+      "item": "2 in rigid fiberglass board, 24x48 in",
+      "quantity": 8,
+      "unit": "boards",
+      "spec": "Owens Corning 703 or equal, about 48 kg/m3, unfaced; two layers per panel. Comparable 2 in rigid mineral-wool board also works."
+    },
+    {
+      "item": "Alternative core: ROCKWOOL Safe'n'Sound",
+      "quantity": 0,
+      "unit": "batts",
+      "spec": "Nominally 3 in thick stud batts, not 4 in. Use one 3 in layer with a 3 in gap to keep the same 6 in depth; piece batts to 24 in width. Expect a little less at 125 Hz."
+    },
+    {
+      "item": "1x6 board, 8 ft",
+      "quantity": 8,
+      "unit": "boards",
+      "spec": "actual 19 x 140 mm (3/4 x 5-1/2 in)"
+    },
+    {
+      "item": "1x2 furring strip, 8 ft",
+      "quantity": 2,
+      "unit": "strips",
+      "spec": "retains the core from behind"
+    },
+    {
+      "item": "Class A acoustically transparent fabric, 66 in wide",
+      "quantity": 5,
+      "unit": "yards",
+      "spec": "breathable, tight-weave polyester with an ASTM E84 report"
+    },
+    {
+      "item": "Class A breathable nonwoven scrim",
+      "quantity": 5,
+      "unit": "yards",
+      "spec": "dust and fiber barrier under the fabric; never plastic film"
+    },
+    {
+      "item": "1/2 in plywood, 2x4 ft",
+      "quantity": 1,
+      "unit": "sheet",
+      "spec": "cleats and bottom spacers"
+    },
+    {
+      "item": "Structural screws, wood screws, glue, staples",
+      "quantity": 1,
+      "unit": "lot",
+      "spec": "cleat screws reach at least 38 mm into the stud"
+    }
+  ],
+  "cut_list": [
+    {
+      "part": "Frame side, 1x6",
+      "quantity": 8,
+      "size": "1257 mm (49-1/2 in)"
+    },
+    {
+      "part": "Frame top and bottom, 1x6",
+      "quantity": 8,
+      "size": "610 mm (24 in), fitted between the sides"
+    },
+    {
+      "part": "Rear retaining strip, 1x2",
+      "quantity": 8,
+      "size": "610 mm (24 in)"
+    },
+    {
+      "part": "French cleat half, 1/2 in plywood, 45 degree bevel",
+      "quantity": 8,
+      "size": "560 x 75 mm (22 x 3 in)"
+    },
+    {
+      "part": "Bottom spacer, 1/2 in plywood",
+      "quantity": 8,
+      "size": "50 x 50 mm (2 x 2 in)"
+    },
+    {
+      "part": "Fabric and scrim",
+      "quantity": 4,
+      "size": "980 x 1590 mm (38-1/2 x 62-1/2 in) each"
+    }
+  ],
+  "build_steps": [
+    "Find the mirror points: a helper slides a mirror along the wall until you see the speaker from the listening position. Mark studs, cables and pipes.",
+    "Glue and screw the 1x6 frames; check that the diagonals match.",
+    "Outdoors or with good ventilation and PPE, lay two 2 in boards in each frame, flush with the front edge.",
+    "Screw two retaining strips behind the core. The remaining 38 mm of frame depth plus the 13 mm cleat makes the 2 in air gap.",
+    "Wrap the front with scrim, then fabric; staple to the back of the frame. Leave the back open so it can dry.",
+    "Screw one cleat half to the top rail and the spacers to the bottom rail.",
+    "Screw the wall cleats into studs, hang the panels, pull-test each, then add one locking screw so it cannot lift off."
+  ],
+  "costs": {
+    "currency": "USD",
+    "basis": "Approximate US-dollar planning figures for hobby quantities; not quotes. Prices vary by region and season, so re-price before you buy.",
+    "items": [
+      {
+        "item": "Rigid fiberglass boards, 8",
+        "amount": 144
+      },
+      {
+        "item": "1x6 frame lumber",
+        "amount": 72
+      },
+      {
+        "item": "Furring strips",
+        "amount": 8
+      },
+      {
+        "item": "Class A fabric, 5 yd",
+        "amount": 130
+      },
+      {
+        "item": "Nonwoven scrim",
+        "amount": 20
+      },
+      {
+        "item": "Plywood",
+        "amount": 18
+      },
+      {
+        "item": "Fasteners, glue, staples",
+        "amount": 24
+      },
+      {
+        "item": "PPE",
+        "amount": 25
+      }
+    ],
+    "estimated_total": 441,
+    "budget": 480
+  },
+  "absorption": {
+    "basis": "Approximate random-incidence values, rounded down from Garage Audio's treatment planner (Miki model, rigid_fiberglass_48kg, 100 mm core, 50 mm gap). No edge absorption is credited.",
+    "coefficients": {
+      "63": 0.22,
+      "125": 0.5,
+      "250": 0.75,
+      "500": 0.85,
+      "1000": 0.9,
+      "2000": 0.9,
+      "4000": 0.9
+    },
+    "low_confidence_bands_hz": [
+      63,
+      125
+    ],
+    "replaced_surface": "drywall",
+    "replaced_area_m2_each": 0.7432
+  },
+  "safety": {
+    "fire": {
+      "core": "Unfaced mineral wool or fiberglass, documented as noncombustible or Class A by the maker",
+      "exposed_finish_class": "Class A",
+      "test_basis": "ASTM E84 (flame spread index 25 or less, smoke developed index 450 or less), or the local equivalent",
+      "keep_certificates": true,
+      "combustible_parts": "Thin wood frame edges; keep heaters, flues, lamps, welding and grinding sparks away"
+    },
+    "moisture": {
+      "min_slab_clearance_mm": 100,
+      "vapor_barrier_wrap": false,
+      "notes": "Hung clear of the slab and splash zone. Glass fiber loses performance when wet: fix leaks first.",
+      "inspection": "Twice a year; discard a core that is wet, moldy or matted."
+    },
+    "ppe": [
+      "NIOSH N95 or better respirator (FFP2 or better in the EU)",
+      "sealed safety glasses",
+      "gloves",
+      "long sleeves"
+    ],
+    "warnings": [
+      "Never use polyurethane foam, packing foam or untreated fabric.",
+      "Vacuum with a soft brush; do not blow dust into the core with compressed air."
+    ]
+  }
+}
