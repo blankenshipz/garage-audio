@@ -385,6 +385,14 @@ class Dsp(Base):
     def test_missing_limiter(self):
         self.assertFails(self.dsp(lambda c: c['pipeline'][1]['names'].remove('limit')), 'camilladsp', 'limiter')
 
+    def test_filter_after_limiter(self):
+        for spec in (self.biquad('Highpass', freq=30, q=0.707), self.biquad('Peaking', freq=100, q=1, gain=-3)):
+            def edit(config, spec=spec):
+                config['filters']['late'] = spec
+                config['pipeline'][1]['names'].append('late')
+            with self.subTest(spec=spec):
+                self.assertFails(self.dsp(edit), 'camilladsp', 'follow the limiter')
+
     def test_bypassed_limiter(self):
         self.assertFails(self.dsp(lambda c: c['pipeline'][1].update(bypassed=True)), 'camilladsp')
 

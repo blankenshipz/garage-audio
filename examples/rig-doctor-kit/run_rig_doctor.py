@@ -414,6 +414,9 @@ def check_dsp(config, speakers, policy):
             problems += report['violations'] or ['the linter failed the configuration']
         else:
             problems += _protection_problems(report, options, policy)
+            # The linter only warns when a filter follows a limiter; the hard bound is that the limiter is last.
+            problems += [check['message'] for check in report['checks']
+                         if check['name'] == 'limiter' and check['status'] == 'warn']
     except Exception as error:  # fail closed: what cannot be checked is not safe
         return [_finding('camilladsp', 'fail', f'The CamillaDSP configuration cannot be verified: {error}', *advice)]
     if problems:

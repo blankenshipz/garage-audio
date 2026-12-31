@@ -80,7 +80,7 @@ is wired to a socket, so a wrong statement here gives a wrong answer.
 | Boot contract | The schema is not exact; the file mode is not 0600; the pin and the observed hash differ; the cap is not above 0 and at most 240 minutes |
 | Device pin | The policy is refused; the mode is not 0444; the pinned DAC is missing or ambiguous, or has another ALSA card id |
 | Service | The unit is not `garage-audio-network.service`; `Restart` is not `no`; a terminal exit 1 or another failure |
-| Limiter | Not defined with a `clip_limit` in [-12.0, -0.1] dBFS, or an output without such a limiter |
+| Limiter | Not defined with a `clip_limit` in [-12.0, -0.1] dBFS, an output without such a limiter, or a filter after the limiter |
 | Level | A boost in any filter or mixer, `Volume`, `Loudness`, `Conv` with coefficients, `Free`, any processor (Compressor), a positive `volume_limit` |
 | Filters | A shelf Q above 0.7071, a delay below 0 or above 20 ms, a bi-amp tweeter high-pass below 800 Hz |
 | Ported subwoofer | A subsonic high-pass below max(18 Hz, 0.75 x port tuning) |

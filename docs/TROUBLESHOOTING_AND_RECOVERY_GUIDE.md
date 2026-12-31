@@ -160,8 +160,8 @@ python3 examples/diagnostics-kit/doctor.py --config <config.yml> --ported-sub-ch
 | Subsonic high-pass missing on a ported sub | At least max(18 Hz, 0.75 x port tuning) | Add it, with the real tuning frequency |
 | Delay negative or too long | 0 to 20 ms | Delay the other channels instead of using a negative value |
 
-Not every tool checks every bound. The [DSP linter](dsp-linter.md) accepts any limiter at 0 dBFS or below and a sub high-pass from 0.65 x tuning, and it
-does not judge filters that nothing uses. The diagnostics runbook gives 0.7 x tuning. Follow the table above, which is the strictest of these, and see
+Not every tool checks every bound. The [DSP linter](dsp-linter.md) accepts any limiter at 0 dBFS or below and a sub high-pass from 0.65 x tuning, only warns
+about a cut filter after the limiter, and does not judge filters that nothing uses. The diagnostics runbook gives 0.7 x tuning. Follow the table above, which is the strictest of these, and see
 [the bounds by tool](TROUBLESHOOTING_AND_DIAGNOSTICS.md#the-hard-speaker-protection-bounds). Rig Doctor checks all rows.
 
 ## The 4-hour playback cap
