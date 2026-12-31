@@ -88,6 +88,7 @@ TESTS = (
     'sbir_reflection_advisor.py',
     'baffle_step_boundary_engine.py',
     'feedback_margin_advisor.py',
+    'acoustic_feedback_howl_guard.py',
     'loudness_contour_advisor.py',
     'group_delay_advisor.py',
     'thermal_compression_advisor.py',
