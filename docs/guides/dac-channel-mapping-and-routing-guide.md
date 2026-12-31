@@ -887,7 +887,7 @@ and needs no `ported`.
 | Low-pass of a subwoofer | Must be there | Without it, the subwoofer plays voices |
 | Subsonic high-pass of a ported subwoofer | **0.65 times the tuning or above** | [Ported subwoofers](#ported-subwoofers) |
 | Limiter | **-12.0 to -0.1 dBFS**, on every output | The same range as on the [audio worker](safety-invariants.md#limiter-headroom-and-cuts) |
-| Delay | **0 ms or more** | Nothing can play before it arrives. Delay the others instead |
+| Delay | **0 to 20 ms** | Nothing can play before it arrives: delay the others instead. A stored configuration accepts at most 20 ms |
 | Play cap | **240 minutes or less** | A forgotten system stops within 4 hours. The verifier only compares numbers: it stops nothing |
 
 **A limiter is no protection against heat.** It bounds peaks and not the power over time. -1 dBFS suits no driver in particular:
@@ -910,6 +910,7 @@ One `FAIL` makes the whole plan `FAIL`, with exit status 1.
 | `LIMITER` | No limiter, or one outside -12 to -0.1 dBFS |
 | `GAIN_BOOST` | A gain above 0 dB |
 | `DELAY_NEGATIVE` | A delay below 0 ms |
+| `DELAY_CAP` | A delay above 20 ms, the most that a stored configuration accepts. Check the units and distances |
 | `PLAY_CAP` | A play cap above 240 minutes |
 | `DSP_LINTER` | The linter fails the plan, and none of the checks above does |
 

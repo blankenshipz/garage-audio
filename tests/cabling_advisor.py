@@ -9,13 +9,21 @@ import io
 import json
 import math
 import re
+import socket
+import subprocess
 import sys
+import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from garage_audio import cabling_advisor as ca
+from garage_audio import cli
+from garage_audio.agent_harness import OPERATION_SCHEMAS, SCHEMAS, AgentFailure, Store
+from garage_audio.ops_mcp.schema import check_schema
 
 PAGE = ROOT / 'docs/cabling-advisor.md'
 NAN, INF = math.nan, math.inf
@@ -631,6 +639,405 @@ class DocumentationTests(unittest.TestCase):
     def test_the_synthetic_runner_has_this_suite_once(self):
         text = (ROOT / 'scripts/run-synthetic-tests').read_text(encoding='utf-8')
         self.assertEqual(text.count('cabling_advisor.py'), 1)
+
+
+HEAVY, HUMMING = PAYLOADS[1][1], PAYLOADS[6][1]     # both require action
+LENGTHLESS = {key: value for key, value in SPEAKER.items() if key != 'length_m'}
+
+
+def forged(made, **changes):
+    return {**made, 'result': {**made['result'], **changes}}
+
+
+# ---- command line --------------------------------------------------------------------------------
+class Command(unittest.TestCase):
+    CALLS = {'speaker-run': (ca.evaluate_speaker_run, SPEAKER), 'interconnect': (ca.evaluate_interconnect_run, SIGNAL),
+             'audit': (ca.audit_cabling_plan, plan(0))}
+    AUDITED = {'speaker-run': 'speaker_run', 'interconnect': 'interconnect_run'}    # action: the kind of its result
+    FAILING = (('speaker-run', HEAVY), ('interconnect', HUMMING),
+               ('interconnect', {**SIGNAL, 'length_m': 100, 'source_impedance_ohm': 10_000}))
+    UNSAFE = (*FAILING, ('audit', plan(0)['result']), ('audit', forged(plan(0), verdict='improve')),
+              ('audit', forged(plan(1), severity='ok')))
+    REFUSED = (*((action, value, 'invalid_argument') for action in AUDITED for value in ([], None, '"x"', 1)),
+               *((action, {}, 'missing_field') for action in AUDITED),
+               ('speaker-run', LENGTHLESS, 'missing_field'), ('interconnect', {**SIGNAL, 'length_m': None}, 'missing_field'),
+               *((action, {**value, 'length_ft': 10}, 'invalid_argument')
+                 for action, value in (('speaker-run', SPEAKER), ('interconnect', SIGNAL))),
+               ('speaker-run', {**SPEAKER, 'gauge': 12}, 'unknown_field'),
+               ('interconnect', {**SIGNAL, 'x': 1}, 'unknown_field'),
+               ('speaker-run', {'plan': SPEAKER}, 'unknown_field'),     # only the audit takes a plan
+               *(('speaker-run', {**SPEAKER, **change}, 'invalid_argument') for change in (
+                   {'awg': 9}, {'awg': 12.5}, {'awg': True}, {'length_m': NAN}, {'length_m': 0}, {'conductor': 'silver'},
+                   {'min_impedance_ohm': 8.1})),
+               *(('interconnect', {**SIGNAL, **change}, 'invalid_argument') for change in (
+                   {'topology': 'xlr'}, {'capacitance_pf_per_m': '100'}, {'source_impedance_ohm': INF})),
+               ('interconnect', {**SIGNAL, 'length_m': 10 ** 400}, 'too_large'))
+    TEXTS = (('speaker-run', SPEAKER, 0, ('Run: 10.00 m (32.8 ft) one way of 12 AWG copper, exposed, jacket rating none',
+                                          'Cable resistance: 0.104 ohm', 'Loss: 0.11 dB at the nominal 8 ohm',
+                                          'Damping factor: 55.5 at the speaker, 200 at the amplifier',
+                                          'Power lost in the cable: 1.3 %\n', 'Recommended gauge: 17 AWG copper or thicker\n',
+                                          'Verdict: suitable', 'Status: PASS')),
+             ('speaker-run', HEAVY, 1, ('16 AWG copper-clad aluminum, overhead garage', 'Loss: 1.04 dB at the minimum 4 ohm',
+                                        'Power lost in the cable: 6.0 %, 5.97 W', 'Violation: 16 AWG cca',
+                                        'Verdict: do not use as is', 'Status: FAIL')),
+             ('speaker-run', PAYLOADS[3][1], 0, ('but even that is too thin for this run', 'Warning:', 'Verdict: improve',
+                                                 'Status: WARN')),
+             ('interconnect', SIGNAL, 0, ('Run: 3.00 m (9.8 ft) of balanced xlr, AC wiring alongside: none',
+                                          'Cable capacitance: 300 pF with 99 ohm', 'Treble loss: 0.00 dB at 20 kHz',
+                                          'Hum risk: low', 'Verdict: suitable', 'Status: PASS')),
+             ('interconnect', HUMMING, 1, ('unbalanced rca, AC wiring alongside: near 240v compressor or welder',
+                                           'Hum risk: high', 'Violation:', 'never lift a safety ground', 'Status: FAIL')),
+             ('audit', plan(0), 0, ('figures', 'Verdict from the inputs: suitable', 'Status: PASS')),
+             ('audit', plan(1), 0, ('Verdict from the inputs: do not use as is', 'Warning: Stated risk:', 'Status: WARN')),
+             ('audit', {}, 1, ('Verdict from the inputs: not known', 'Violation:', 'Status: FAIL')))
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name).resolve()
+
+    def file(self, value):
+        path = self.directory / f'input-{len(list(self.directory.iterdir()))}.json'
+        path.write_text(value if isinstance(value, str) else json.dumps(value), encoding='utf-8')
+        return path
+
+    def run_one(self, *argv, status=0, stdin=b''):
+        """(stdout, stderr), run in this process because that is much faster. No file is written or changed."""
+        before = sorted((path, path.read_bytes()) for path in self.directory.iterdir())
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['garage-audio', 'cabling', *map(str, argv)]), \
+                mock.patch.object(sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(stdin))), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = cli.main()
+            except SystemExit as stop:
+                code = stop.code
+        self.assertEqual(code, status, (argv, out.getvalue() + err.getvalue()))
+        self.assertEqual(sorted((path, path.read_bytes()) for path in self.directory.iterdir()), before)
+        return out.getvalue(), err.getvalue()
+
+    def json_one(self, *argv, **options):
+        return json.loads(self.run_one(*argv, '--json', **options)[0])
+
+    def test_as_a_process_that_writes_nothing(self):
+        work = self.directory / 'work'
+        work.mkdir()
+        action, (_, value) = next(iter(self.CALLS.items()))
+        for argv, expected in (((action, '-'), 0), (('audit', self.file({})), 1), ((action,), 2)):
+            done = subprocess.run(
+                [sys.executable, '-c', 'import sys; from garage_audio import cli; sys.exit(cli.main())', 'cabling',
+                 *map(str, argv), '--json'], cwd=work, input=json.dumps(value), capture_output=True, text=True,
+                timeout=60, check=False,
+                env={'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONPATH': str(ROOT), 'HOME': str(work)})
+            self.assertEqual((done.returncode, done.stderr), (expected, ''), argv)
+            report = json.loads(done.stdout)
+            self.assertIs(report['ok'], expected == 0)
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_json_is_the_report_of_the_module(self):
+        for action, (function, value) in self.CALLS.items():
+            expected, path, data = json.loads(json.dumps(function(value))), self.file(value), json.dumps(value).encode()
+            for argv, stdin in (((path,), b''), (('--input', path), b''), (('-',), data), (('--input', '-'), data)):
+                with self.subTest(action=action, argv=argv):
+                    self.assertEqual(self.json_one(action, *argv, stdin=stdin), expected)
+
+    def test_help(self):
+        for argv in ((), *((action,) for action in self.CALLS)):
+            out, err = self.run_one(*argv, '--help')
+            self.assertEqual(err, '')
+            self.assertIn(' '.join(('usage: garage-audio cabling', *argv)), out)
+        self.assertIn('Read-only: writes nothing', ' '.join(self.run_one('--help')[0].split()))
+
+    def test_unreadable_files_are_status_1(self):
+        broken = [(self.directory / 'gone.json', 'file_unreadable'), (self.directory, 'file_unreadable'),
+                  (self.file('not JSON'), 'invalid_file'), (self.file('[' * 100_000), 'invalid_file'),
+                  (self.file(' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)), 'invalid_file')]
+        for action in self.CALLS:
+            for path, code in broken:
+                with self.subTest(action=action, path=path.name):
+                    self.assertEqual(self.json_one(action, path, status=1)['error']['code'], code)
+            for data in (b'\xff{', b'', b' ' * (cli.MAX_ADVISOR_INPUT_BYTES + 1)):
+                self.assertEqual(self.json_one(action, '-', stdin=data, status=1)['error']['code'], 'invalid_file')
+            out, err = self.run_one(action, self.directory / 'gone.json', status=1)
+            self.assertEqual(out, '')
+            self.assertIn('[file_unreadable]', err)
+
+    def test_usage_errors_are_status_2(self):
+        for action, (_, value) in self.CALLS.items():
+            path = self.file(value)
+            for argv in ((), (path, '--input', path)):
+                self.assertEqual(self.json_one(action, *argv, status=2)['error']['code'], 'missing_parameter')
+                out, err = self.run_one(action, *argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('[missing_parameter]', err)
+            for argv in ((action, path, path), (action, path, '--in', 'x'), (action, path, '--apply')):
+                out, err = self.run_one(*argv, status=2)
+                self.assertEqual(out, '')
+                self.assertIn('usage:', err)
+        for argv in ((), ('apply',)):
+            out, err = self.run_one(*argv, status=2)
+            self.assertEqual(out, '')
+            self.assertIn('usage:', err)
+
+    def test_an_unsafe_result_is_status_1(self):
+        for action, value in self.UNSAFE:
+            with self.subTest(action=action, value=str(value)[:200]):
+                report = self.json_one(action, self.file(value), status=1)
+                self.assertIs(report['ok'], False)
+                self.assertNotIn('error', report)
+        for value in ([], {}, None, '"x"', 1):  # for an audit a refused value is a finding
+            self.assertIs(self.json_one('audit', self.file(value), status=1)['ok'], False)
+
+    def test_what_is_printed_can_be_audited(self):
+        for action, kind in self.AUDITED.items():
+            value = self.CALLS[action][1]
+            made = {'inputs': value, 'result': make(kind, value)}
+            self.assertEqual(self.json_one(action, self.file(value)), json.loads(json.dumps(make(kind, value))))
+            self.assertIs(self.json_one('audit', '-', stdin=json.dumps(made).encode())['ok'], True)
+            self.assertEqual(self.json_one('audit', self.file({'plan': made})), self.json_one('audit', self.file(made)))
+            for changes in ({'applied': True}, {'live_sound_changed': True}, {'status': 'fine'}):
+                with self.subTest(action=action, changes=changes):
+                    self.json_one('audit', self.file(forged(made, **changes)), status=1)
+
+    def test_an_honest_audit_of_a_failure_is_status_0(self):
+        for action, value in self.FAILING:
+            with self.subTest(action=action, value=str(value)[:200]):
+                made = {'inputs': value, 'result': make(self.AUDITED[action], value)}
+                report = self.json_one('audit', self.file(made))
+                self.assertEqual((report['ok'], report['status']), (True, 'warn'))
+                self.assertEqual((report['recomputed_severity'], report['recomputed_verdict']),
+                                 ('action_required', 'do_not_use_as_is'))
+
+    def test_null_is_not_given(self):
+        for action, value in (('speaker-run', SPEAKER), ('interconnect', SIGNAL)):
+            self.assertEqual(self.json_one(action, self.file({**value, 'length_ft': None})),
+                             self.json_one(action, self.file(value)))
+
+    def test_the_input_cannot_control_the_terminal(self):
+        odd = '\x1b[2J\x07\x9b'
+        made = plan(0)
+        made['result']['checks'][0][odd] = 1
+        made['result']['inputs'][odd] = {'applied': True}    # the audit names the path of this one
+        cases = [('audit', made, 1), ('audit', {odd: 1}, 1), ('audit', {'plan': {odd: 1}}, 1)]
+        for action in self.AUDITED:
+            value = self.CALLS[action][1]
+            cases += [(action, {odd: 1}, 2), (action, {**value, odd: 1}, 2)]
+            cases += [(action, {**value, field: odd}, 2) for field in value]
+        for action, value, status in cases:
+            with self.subTest(action=action, value=str(value)[:200]):
+                text = ''.join(self.run_one(action, self.file(value), status=status))
+                self.assertTrue(text)
+                self.assertNotRegex(text, r'[\x00-\x09\x0b-\x1f\x7f-\x9f]')
+
+    def test_refused_values_are_status_2(self):
+        for action, value, code in self.REFUSED:
+            with self.subTest(action=action, value=str(value)[:200]):
+                self.assertEqual(self.json_one(action, self.file(value), status=2)['error']['code'], code)
+                out, err = self.run_one(action, self.file(value), status=2)
+                self.assertEqual(out, '')
+                self.assertIn(f'[{code}]', err)
+
+    def test_text(self):
+        for action, value, status, parts in self.TEXTS:
+            with self.subTest(action=action, value=str(value)[:200]):
+                out, err = self.run_one(action, self.file(value), status=status)
+                self.assertEqual(err, '')
+                for part in (*parts, ca.SAFETY_NOTE):
+                    self.assertIn(part, out)
+
+
+# ---- agent harness -------------------------------------------------------------------------------
+def bounded(low, high, kind='number'):
+    return {'type': kind, 'minimum': low, 'maximum': high}
+
+
+def choice(*names, kind='string'):
+    return {'type': kind, 'enum': list(names)}
+
+
+OBJECT = {'type': 'object'}
+LENGTHS = {'length_m': bounded(0.01, 1000), 'length_ft': bounded(0.04, 3280)}
+RULES = {   # operation: (required, optional), each with its schema
+    'cabling.evaluate_speaker_run': (
+        {'awg': bounded(10, 22, 'integer'), 'nominal_impedance_ohm': bounded(2, 16)},
+        {**LENGTHS, 'conductor': choice('copper', 'cca'), 'min_impedance_ohm': bounded(0.1, 16),
+         'amp_damping_factor': bounded(0.1, 1_000_000), 'continuous_power_w': bounded(0.001, 100_000),
+         'routing': choice('exposed', 'in_wall', 'conduit', 'overhead_garage'),
+         'jacket_rating': choice('none', 'cl2', 'cl3', 'cmr', 'plenum')}),
+    'cabling.evaluate_interconnect_run': (
+        {'topology': choice('balanced_xlr', 'balanced_trs', 'unbalanced_rca', 'unbalanced_ts'),
+         'source_impedance_ohm': bounded(0.01, 1_000_000), 'capacitance_pf_per_m': bounded(0.1, 100_000),
+         'parallel_ac_exposure': choice('none', 'near_120v_branch', 'near_240v_compressor_or_welder',
+                                        'fluorescent_ballast')},
+        {**LENGTHS, 'load_impedance_ohm': bounded(1, 100_000_000)}),
+    'cabling.audit_plan': ({'plan': OBJECT}, {})}
+CHOICES = dict.fromkeys(('cabling.evaluate_speaker_run', 'cabling.evaluate_interconnect_run'),
+                        {('length_m',), ('length_ft',)})     # one is needed
+
+
+def not_valid(rule):
+    """Values that a schema like ``rule`` refuses."""
+    if 'enum' in rule:
+        return None, True, {}, [], '', 'x', 0, 1.5
+    if 'minimum' in rule:
+        return (None, 'x', True, {}, [], NAN, INF, -INF, 10 ** 400, rule['minimum'] - 1, rule['maximum'] + 1,
+                *((12.5,) if rule['type'] == 'integer' else ()))
+    return None, 'x', 1, True, [], [{}]
+
+
+class Harness(unittest.TestCase):
+    ARGUMENTS = {'cabling.evaluate_speaker_run': SPEAKER, 'cabling.evaluate_interconnect_run': SIGNAL,
+                 'cabling.audit_plan': {'plan': plan(0)}}
+    FUNCTIONS = {'cabling.evaluate_speaker_run': 'evaluate_speaker_run',
+                 'cabling.evaluate_interconnect_run': 'evaluate_interconnect_run',
+                 'cabling.audit_plan': 'audit_cabling_plan'}
+    CASES = (*((f'cabling.evaluate_{kind}', payload, index not in (1, 6)) for index, (kind, payload) in enumerate(PAYLOADS)),
+             ('cabling.evaluate_speaker_run', {**SPEAKER, 'min_impedance_ohm': 8, 'amp_damping_factor': 50,
+                                               'routing': 'in_wall', 'jacket_rating': 'cl2'}, True),
+             ('cabling.evaluate_interconnect_run', {**SIGNAL, 'length_m': 100, 'source_impedance_ohm': 10_000}, False),
+             *(('cabling.audit_plan', {'plan': plan(index)}, True) for index in range(len(PAYLOADS))),  # all genuine
+             ('cabling.audit_plan', {'plan': {}}, False))
+    REFUSED = (('cabling.evaluate_speaker_run', {**SPEAKER, 'length_ft': 10}),
+               ('cabling.evaluate_speaker_run', {**SPEAKER, 'min_impedance_ohm': 8.1}),
+               ('cabling.evaluate_interconnect_run', {**SIGNAL, 'length_ft': 10}))
+    BAD_PLANS = (plan(0)['result'], {'plan': plan(0)}, {**plan(0), 'inputs': {}}, {**plan(0), 'inputs': HEAVY},
+                 {**plan(0), 'inputs': SIGNAL}, {**plan(0), 'unknown': 1}, {'inputs': SPEAKER}, {**plan(0), 'result': None},
+                 *(forged(plan(0), **change) for change in (
+                     {'applied': True}, {'live_sound_changed': True}, {'severity': 'warn'}, {'unknown': 1}, {'kind': 'x'},
+                     {'schema_version': NAN})),
+                 *(forged(plan(index), ok=True, status='pass', severity='ok', verdict='suitable') for index in (1, 6)))
+    NAMED = (*FLAGS, *VERDICTS, *VERDICTS.values(), *STATUS.values(), *ca.HUM_RISKS, 'inputs', 'result',
+             'governing_impedance_ohm', 'recommended_copper_awg', 'recommended_awg_meets_limits', 'loss_db_min',
+             'cable_loss_w', 'attenuation_20khz_db', 'recomputed_severity', 'recomputed_verdict', 'invalid_arguments',
+             'invalid_request', 'safety_violation')
+
+    @staticmethod
+    def direct(operation, args):
+        return getattr(ca, Harness.FUNCTIONS[operation])(args['plan'] if operation == 'cabling.audit_plan' else args)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='garage-automation-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve() / 'state'
+        self.root.mkdir(mode=0o700)
+        self.store = Store(self.root)
+        self.addCleanup(self.store.close)
+        network = mock.patch.object(socket.socket, 'connect', side_effect=AssertionError('Network forbidden'))
+        network.start()
+        self.addCleanup(network.stop)
+        self.stored = self.files()
+
+    def files(self):
+        return sorted((str(path.relative_to(self.root)), path.read_bytes() if path.is_file() else None)
+                      for path in self.root.rglob('*'))
+
+    def run_op(self, operation, **args):
+        """The result, without an application; nothing is stored, and the arguments stay as they are."""
+        before = repr(args)
+        result = self.store.execute(operation, args, None)
+        self.assertIs(result['applied'], False)
+        self.assertIs(result['live_sound_changed'], False)
+        self.assertEqual(repr(args), before)
+        self.assertEqual(self.files(), self.stored)
+        return result
+
+    def invalid(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(ValueError) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(str(caught.exception), 'Invalid agent operation arguments')
+
+    def failure(self, operation, **args):
+        with self.subTest(operation=operation, args=str(args)[:200]), self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, args, None)
+        self.assertEqual(caught.exception.code, 'invalid_request')
+        self.assertEqual(self.files(), self.stored)
+
+    def unsafe(self, operation, report):
+        """A result of the module that is not safe is never returned."""
+        with self.subTest(operation=operation), \
+                mock.patch.object(ca, self.FUNCTIONS[operation], return_value=report), \
+                self.assertRaises(AgentFailure) as caught:
+            self.store.execute(operation, self.ARGUMENTS[operation], None)
+        self.assertEqual(caught.exception.code, 'safety_violation')
+
+    def test_exactly_the_documented_operations(self):
+        for names in (SCHEMAS, OPERATION_SCHEMAS):
+            self.assertEqual({name for name in names if name.startswith('cabling')}, set(RULES))
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        self.assertEqual(set(re.findall(r'^\| `(cabling\.\w+)` \|', contract, re.MULTILINE)), set(RULES))
+        for name, (required, optional) in RULES.items():
+            with self.subTest(name):
+                schema = OPERATION_SCHEMAS[name]
+                check_schema(schema)
+                self.assertIs(schema['additionalProperties'], False)
+                self.assertEqual(set(schema['required']), set(required))
+                self.assertEqual(schema['properties'], {**required, **optional})
+                self.assertEqual({tuple(item['required']) for item in schema.get('anyOf', ())}, CHOICES.get(name, set()))
+                row, = [line for line in contract.splitlines() if line.startswith(f'| `{name}` |')]
+                _, _, needed, others, _, _ = row.split('|')
+                for arguments, cell in ((required, needed), (optional, others)):
+                    for argument, rule in arguments.items():
+                        self.assertIn(f'`{argument}`', cell)
+                        for value in rule.get('enum', ()):
+                            self.assertIn(f'`{value}`', cell)
+                        if 'minimum' in rule:
+                            self.assertRegex(cell, rf"`{argument}` \({rule['minimum']:.10g} to {rule['maximum']:.10g}[,)]")
+                keys = re.search(r'`\{([\w,]+)\}` \|$', row)[1].split(',')
+                self.assertEqual(len(keys), len(set(keys)))
+                self.assertEqual(set(self.run_op(name, **self.ARGUMENTS[name])), set(keys))
+
+    def test_the_names_in_the_contract(self):
+        contract = (ROOT / 'API_CONTRACT.md').read_text(encoding='utf-8')
+        section = re.split(r'\n##+ ', contract.split('### Cabling operations\n')[1])[0]
+        for name in self.NAMED:
+            self.assertIn(f'`{name}`', section)
+        self.assertIn('`garage-audio cabling ', section)
+
+    def test_results_are_those_of_the_module(self):
+        for operation, args, passed in self.CASES:
+            with self.subTest(operation=operation, args=str(args)[:200]):
+                result = self.run_op(operation, **args)
+                self.assertEqual(result, self.direct(operation, args))
+                self.assertIs(result['ok'], passed)
+
+    def test_an_honest_audit_of_a_failure_is_ok(self):
+        for index in (1, 6):
+            result = self.run_op('cabling.audit_plan', plan=plan(index))
+            self.assertEqual((result['ok'], result['status'], result['recomputed_verdict']),
+                             (True, 'warn', 'do_not_use_as_is'))
+
+    def test_wrong_arguments_are_refused(self):
+        for name, args in self.ARGUMENTS.items():
+            required, optional = RULES[name]
+            self.invalid(name, **args, unknown=1)
+            self.invalid(name, **args, applied=True)
+            for field in required:
+                self.invalid(name, **{key: value for key, value in args.items() if key != field})
+            if name in CHOICES:
+                needed = {field for names in CHOICES[name] for field in names}
+                self.invalid(name, **{key: value for key, value in args.items() if key not in needed})
+            for field, rule in {**required, **optional}.items():
+                for value in not_valid(rule):
+                    self.invalid(name, **{**args, field: value})
+
+    def test_a_result_that_is_not_safe_is_never_returned(self):
+        for operation, args in self.ARGUMENTS.items():
+            honest = self.run_op(operation, **args)
+            for flag in ('applied', 'live_sound_changed'):
+                for value in (True, None, 0, 'no'):
+                    self.unsafe(operation, {**honest, flag: value})
+                self.unsafe(operation, {key: value for key, value in honest.items() if key != flag})
+
+    def test_refused_values(self):
+        for operation, args in self.REFUSED:
+            self.failure(operation, **args)
+
+    def test_bad_plans_are_results(self):
+        for made in ({}, {'x': 1}, *self.BAD_PLANS):
+            with self.subTest(str(made)[:200]):
+                result = self.run_op('cabling.audit_plan', plan=made)
+                self.assertIs(result['ok'], False)
+                self.assertTrue(result['violations'])
 
 
 if __name__ == '__main__':
