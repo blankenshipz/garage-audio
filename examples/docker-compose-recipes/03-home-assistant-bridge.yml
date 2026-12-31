@@ -1,0 +1,136 @@
+# Recipe 03: Home Assistant next to Garage Audio, with scenes for the garage door and the workshop light.
+#
+# Garage Audio has no Home Assistant add-on, webhook or MQTT client. The bridge is Home Assistant itself: it sends HTTP
+# requests to the dashboard with the commands of examples/home-assistant/garage_audio_packages.yaml. This file adds three
+# automations that use those commands.
+#
+# "morning_workshop", "driveway_mode" and "quiet_night" are EXAMPLE scenes, not built-in ones. Save them first; the README
+# in this directory has the definitions.
+#
+# SAFETY: the automations only call scene_apply. They cannot start sound. The 4-hour play cap, the limiter and the cut-only
+# EQ are enforced by the audio worker, and nothing here can change them. A scene that changes the sound settings STOPS the
+# music until a person presses Play. Do not add a command that starts playback: nobody may be there to notice.
+#
+# Home Assistant already runs somewhere? Do not start this. Copy the text below "content:" into its packages directory.
+#
+# Start:  docker compose --env-file /absolute/path/to/private.env -f 03-home-assistant-bridge.yml up -d
+# Needs a Docker Compose that supports "content" in "configs" (2.23.1 or newer).
+name: garage-audio-recipe-03
+
+services:
+  home-assistant:
+    # Not part of Garage Audio. Choose a release and pin its digest: <image>@sha256:<digest>
+    image: ${GARAGE_AUDIO_HOME_ASSISTANT_IMAGE:?your Home Assistant image, pinned by digest}
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    # Home Assistant's own web page, on loopback. No host network, no privileged mode, no devices.
+    ports:
+      - "127.0.0.1:8123:8123"
+    # The name that the example package uses. "garage-audio.example.local:8098" must also be in GARAGE_APP_AUTHORITIES on
+    # the audio host, or every request gets 403 host_rejected.
+    extra_hosts:
+      - garage-audio.example.local:${GARAGE_LAN_IP:?address of the audio host on which port 8098 is published}
+    volumes:
+      # Holds the session cookie after the login step. Keep it and its backups private.
+      - ${GARAGE_AUDIO_HOME_ASSISTANT_CONFIG_DIR:?private configuration directory of Home Assistant}:/config
+    configs:
+      - source: scene-pairings
+        target: /garage-audio/scene-pairings.yaml
+
+configs:
+  scene-pairings:
+    # A Home Assistant package. Copy it to /config/packages/garage_audio_scene_pairings.yaml (see the README). It needs
+    # rest_command.garage_audio_scene_apply from the example package. Remove the first automation of that package, or the
+    # door has two scenes.
+    content: |
+      automation:
+        - id: garage_audio_morning_workshop
+          alias: Garage Audio - morning workshop scene when the light goes on
+          mode: single
+          triggers:
+            - trigger: state
+              entity_id: ${GARAGE_AUDIO_HA_LIGHT_ENTITY:?for example light.workshop}
+              from: "off"
+              to: "on"
+          conditions:
+            - condition: time
+              after: "06:00:00"
+              before: "11:00:00"
+          actions:
+            - action: rest_command.garage_audio_scene_apply
+              data:
+                scene_id: morning_workshop
+              response_variable: reply
+              continue_on_error: true
+            - if:
+                - condition: template
+                  value_template: >-
+                    {{ reply is not defined or reply.content is not mapping or reply.content.get('ok') is not true }}
+              then:
+                - action: persistent_notification.create
+                  data:
+                    title: Garage Audio
+                    message: The morning workshop scene was not confirmed. Check the garage dashboard.
+
+        - id: garage_audio_driveway_mode
+          alias: Garage Audio - driveway scene when the garage door opens
+          mode: single
+          triggers:
+            - trigger: state
+              entity_id: ${GARAGE_AUDIO_HA_DOOR_ENTITY:?for example binary_sensor.garage_door}
+              from: "off"
+              to: "on"
+              for: "00:00:10"
+          conditions:
+            - condition: time
+              after: "06:00:00"
+              before: "21:00:00"
+          actions:
+            - action: rest_command.garage_audio_scene_apply
+              data:
+                scene_id: driveway_mode
+              response_variable: reply
+              continue_on_error: true
+            - if:
+                - condition: template
+                  value_template: >-
+                    {{ reply is not defined or reply.content is not mapping or reply.content.get('ok') is not true }}
+              then:
+                - action: persistent_notification.create
+                  data:
+                    title: Garage Audio
+                    message: The driveway scene was not confirmed. Check the garage dashboard.
+
+        - id: garage_audio_quiet_night
+          alias: Garage Audio - quiet night scene when the door moves late
+          mode: single
+          triggers:
+            - trigger: state
+              entity_id: ${GARAGE_AUDIO_HA_DOOR_ENTITY}
+              from: "off"
+              to: "on"
+              for: "00:00:10"
+            - trigger: state
+              entity_id: ${GARAGE_AUDIO_HA_DOOR_ENTITY}
+              from: "on"
+              to: "off"
+              for: "00:00:10"
+          conditions:
+            - condition: time
+              after: "21:00:00"
+              before: "06:00:00"
+          actions:
+            - action: rest_command.garage_audio_scene_apply
+              data:
+                scene_id: quiet_night
+              response_variable: reply
+              continue_on_error: true
+            - if:
+                - condition: template
+                  value_template: >-
+                    {{ reply is not defined or reply.content is not mapping or reply.content.get('ok') is not true }}
+              then:
+                - action: persistent_notification.create
+                  data:
+                    title: Garage Audio
+                    message: The quiet night scene was not confirmed. Check the garage dashboard.

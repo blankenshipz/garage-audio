@@ -1,0 +1,158 @@
+# Recipe 01: dedicated garage mini-PC with a USB DAC. A REVIEW AND PLANNING FILE, NOT A LAUNCHER.
+#
+# One flat view of what compose.yaml, compose.dashboard.yaml, compose.audio.yaml and compose.audio-hardware.yaml define
+# together, so that you can see every image, mount, account and device on one page and check your values.
+#
+# DO NOT START IT, also not with --profile. The supported way to run this stack is garage-audio-network.service. It creates
+# the network carrier and a new authority generation, checks the DAC against the device policy, and starts all roles in
+# order from the frozen, sha256-pinned originals. This file has none of that, and "compose.audio-hardware.yaml" is
+# release-gated. Do not list this file in /etc/garage-audio/audio-boot.json either: use the six originals.
+#
+# Every service has the profile "config-review", so a plain "docker compose up" selects nothing. Check your values with:
+#   docker compose --env-file /absolute/path/to/private.env -f 01-dedicated-mini-pc-usb-dac.yml \
+#     --profile config-review config --quiet
+#
+# Differences from the running stack:
+#   - Left out: compose.audio-network.yaml and compose.audio-boot.yaml (audio-observer, carrier network, authority mounts,
+#     labels, oom_score_adj, start order). Their GARAGE_AUDIO_* values belong to one generation, and the service writes them.
+#   - restart is "no" everywhere, as in the running stack. An exit can mean a security, DAC or policy stop.
+#   - Left out: the optional settings of the on-platform agent (docs/agent-sdk.md).
+name: garage-audio-recipe-01-review
+
+services:
+  music-assistant:
+    profiles: [config-review]
+    # The locally built image from Dockerfile.ma: "sha256:<image id>". No registry has it.
+    image: ${MA_PATCHED_IMAGE:?immutable patched MA image required}
+    restart: "no"
+    user: "1000:1000"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [audio-backend]
+    volumes:
+      - ${GARAGE_MA_STATE_DIR:?set GARAGE_MA_STATE_DIR in your private env file}:/data
+      - ${GARAGE_MUSIC_DIR:?set GARAGE_MUSIC_DIR in your private env file}:/music:ro
+    environment:
+      LOG_LEVEL: info
+
+  # Gives the four shared volumes their owners once. It has no network.
+  audio-volume-init:
+    profiles: [config-review]
+    image: ${AUDIO_IMAGE:?immutable audio image required}
+    user: "0:0"
+    network_mode: none
+    restart: "no"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
+    entrypoint: ["sh", "-c", "mkdir -p /run/garage-audio/public /run/garage-audio/events /run/garage-audio/pipewire /evidence; chown 1002:1003 /run/garage-audio/public /evidence; chown 1002:1001 /run/garage-audio/events; chown 1001:1003 /run/garage-audio/pipewire; chmod 0710 /run/garage-audio/public /run/garage-audio/events; chmod 0770 /run/garage-audio/pipewire; chmod 0750 /evidence"]
+    volumes:
+      - audio-public:/run/garage-audio/public
+      - audio-events:/run/garage-audio/events
+      - audio-pipewire:/run/garage-audio/pipewire
+      - audio-evidence:/evidence
+
+  # Squeezelite, PipeWire and WirePlumber. It has no DAC.
+  audio-transport:
+    profiles: [config-review]
+    image: ${AUDIO_IMAGE:?immutable audio image required}
+    user: "1001:1001"
+    group_add: ["1003"]
+    init: true
+    read_only: true
+    restart: "no"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    tmpfs: ["/tmp:rw,nosuid,size=32m"]
+    entrypoint: ["sh", "/app/audio/container-transport"]
+    volumes:
+      - audio-pipewire:/run/garage-audio/pipewire
+    networks: [audio-backend]
+    depends_on:
+      audio-volume-init: {condition: service_completed_successfully}
+
+  # The device worker: runs CamillaDSP and is the only process that may open the DAC. It has no network and is not
+  # privileged. It enforces the limiter, the cut-only EQ and the 4-hour play cap.
+  audio-device:
+    profiles: [config-review]
+    image: ${AUDIO_IMAGE:?immutable audio image required}
+    user: "1002:1003"
+    group_add: ["1001"]
+    init: true
+    read_only: true
+    restart: "no"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 32
+    network_mode: none
+    command: ["python", "-m", "garage_audio.audio_container", "--mode", "hardware"]
+    environment:
+      PIPEWIRE_RUNTIME_DIR: /run/garage-audio/pipewire
+      PIPEWIRE_REMOTE: garage-pipewire
+      XDG_RUNTIME_DIR: /run/garage-audio/pipewire
+    tmpfs: ["/tmp:rw,nosuid,size=16m"]
+    # Exactly two device nodes, never all of /dev/snd. The service finds them from the device policy at every start; for
+    # this check, use the pcm and control paths that scripts/bootstrap-container-audio.py prints.
+    devices:
+      - ${GARAGE_AUDIO_PCM_NODE:?exact PCM node required}:${GARAGE_AUDIO_PCM_NODE}:rw
+      - ${GARAGE_AUDIO_CONTROL_NODE:?exact control node required}:${GARAGE_AUDIO_CONTROL_NODE}:r
+    volumes:
+      - audio-public:/run/garage-audio/public
+      - audio-events:/run/garage-audio/events
+      - audio-pipewire:/run/garage-audio/pipewire
+      - audio-evidence:/evidence
+      # Read-only views, to compare the DAC with the policy. They give no access to another sound card.
+      - /dev/snd:/host-snd:ro
+      - /proc/asound:/host-asound:ro
+      - /etc/garage-audio/docker-device.json:/device-policy.json:ro
+      - /var/lib/garage-audio/device-lock:/device-lock:ro
+      - /etc/garage-audio/tuning:/tuning-policy:ro
+      - /var/lib/garage-audio/approvals:/approvals:ro
+    depends_on:
+      audio-volume-init: {condition: service_completed_successfully}
+
+  # Web UI, API and the MCP server over SSH stdio. It has no DAC and no Docker socket.
+  dashboard:
+    profiles: [config-review]
+    image: ${DASHBOARD_IMAGE:?immutable dashboard image required}
+    restart: "no"
+    user: "1000:1000"
+    group_add: ["1003"]
+    init: true
+    stop_grace_period: 30s
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    pids_limit: 128
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    ports:
+      - "127.0.0.1:8098:8098"
+      - "${GARAGE_LAN_IP:?set GARAGE_LAN_IP in your private env file}:8098:8098"
+    environment:
+      GARAGE_APP_BIND: 0.0.0.0
+      GARAGE_APP_STATE: /state
+      GARAGE_APP_TOKEN_FILE: /auth/dashboard-token
+      GARAGE_APP_URL: http://127.0.0.1:8098
+      GARAGE_APP_AUTHORITIES: ${GARAGE_APP_AUTHORITIES:?set GARAGE_APP_AUTHORITIES in your private env file}
+      # Must be set. Empty means that the LAN needs the token too: the safer choice.
+      GARAGE_TRUSTED_LAN_AUTHORITY: ${GARAGE_TRUSTED_LAN_AUTHORITY?set it, empty disables LAN access without a token}
+      GARAGE_DEPLOYMENT_MODE: docker
+      GARAGE_AUDIO_CONTROL_SOCKET: /run/garage-audio/public/control.sock
+      MA_URL: http://music-assistant:8095
+      GARAGE_MA_TOKEN_FILE: /auth/ma-token
+      GARAGE_MA_PLAYER_ID: ${GARAGE_MA_PLAYER_ID:-}
+    volumes:
+      - ${GARAGE_DASHBOARD_DATA_DIR:?set GARAGE_DASHBOARD_DATA_DIR in your private env file}:/state
+      - ${GARAGE_DASHBOARD_AUTH_DIR:?set GARAGE_DASHBOARD_AUTH_DIR in your private env file}:/auth:ro
+      - audio-public:/run/garage-audio/public:ro
+    networks: [music, audio-backend]
+
+networks:
+  music: {}
+  audio-backend: {}
+
+volumes:
+  audio-public: {}
+  audio-events: {}
+  audio-pipewire: {}
+  audio-evidence: {}
