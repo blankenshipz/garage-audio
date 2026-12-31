@@ -1,0 +1,307 @@
+{
+  "rigs": [
+    {
+      "name": "starter_2ch_usb_dac_bookshelf",
+      "description": "First system: stereo bookshelf speakers on a two-channel USB DAC.",
+      "topology": "stereo_2_0",
+      "host": "Linux mini-PC (x86_64)",
+      "dac": {
+        "model_class": "2-channel UAC2 USB DAC",
+        "output_channels": 2,
+        "uac2": true,
+        "sample_rates_hz": [
+          44100,
+          48000,
+          96000
+        ],
+        "max_output_vrms": 2.0,
+        "balanced": false
+      },
+      "amp": {
+        "type": "Class-D stereo amplifier with volume knob",
+        "fixed_gain": false,
+        "max_input_vrms": 2.0
+      },
+      "speakers": "Stereo passive bookshelf speakers",
+      "subs": [],
+      "subsonic_hpf_hz": null,
+      "tweeter_hpf_hz": null,
+      "mic": {
+        "type": "USB calibrated measurement microphone",
+        "calibrated": true,
+        "calibration_file": "<MIC_CALIBRATION>.txt"
+      },
+      "measurement_level_dbfs": -20.0,
+      "limiter_ceiling_dbfs": -1.0,
+      "max_play_minutes": 240,
+      "sample_rate_hz": 48000
+    },
+    {
+      "name": "two_car_garage_2_1_sealed_sub",
+      "description": "Stereo mains and one sealed subwoofer in a two-car garage.",
+      "topology": "stereo_2_1",
+      "host": "Raspberry Pi 5 running CamillaDSP on its own (arm64; the full Garage Audio Docker stack needs x86_64)",
+      "dac": {
+        "model_class": "4-channel UAC2 USB audio interface",
+        "output_channels": 4,
+        "uac2": true,
+        "sample_rates_hz": [
+          44100,
+          48000,
+          96000
+        ],
+        "max_output_vrms": 2.0,
+        "balanced": true
+      },
+      "amp": {
+        "type": "Class-D stereo amplifier plus powered sub",
+        "fixed_gain": false,
+        "max_input_vrms": 2.0
+      },
+      "speakers": "Stereo passive mains",
+      "subs": [
+        {
+          "type": "sealed",
+          "fb_hz": null
+        }
+      ],
+      "subsonic_hpf_hz": 20.0,
+      "tweeter_hpf_hz": null,
+      "mic": {
+        "type": "USB calibrated measurement microphone",
+        "calibrated": true,
+        "calibration_file": "<MIC_CALIBRATION>.txt"
+      },
+      "measurement_level_dbfs": -20.0,
+      "limiter_ceiling_dbfs": -1.0,
+      "max_play_minutes": 240,
+      "sample_rate_hz": 48000
+    },
+    {
+      "name": "two_car_garage_2_2_ported_dual_subs",
+      "description": "Stereo mains and two ported subwoofers tuned to 28 Hz.",
+      "topology": "dual_sub_2_2",
+      "host": "x86_64 Linux box",
+      "dac": {
+        "model_class": "8-channel UAC2 rack audio interface",
+        "output_channels": 8,
+        "uac2": true,
+        "sample_rates_hz": [
+          44100,
+          48000,
+          96000
+        ],
+        "max_output_vrms": 4.0,
+        "balanced": true
+      },
+      "amp": {
+        "type": "Pro stereo amplifier plus two powered subs",
+        "fixed_gain": false,
+        "max_input_vrms": 4.0
+      },
+      "speakers": "Stereo passive mains",
+      "subs": [
+        {
+          "type": "ported",
+          "fb_hz": 28.0
+        },
+        {
+          "type": "ported",
+          "fb_hz": 28.0
+        }
+      ],
+      "subsonic_hpf_hz": 25.0,
+      "tweeter_hpf_hz": null,
+      "mic": {
+        "type": "XLR measurement microphone, 48 V phantom power from the interface",
+        "calibrated": true,
+        "calibration_file": "<MIC_CALIBRATION>.txt"
+      },
+      "measurement_level_dbfs": -20.0,
+      "limiter_ceiling_dbfs": -1.0,
+      "max_play_minutes": 240,
+      "sample_rate_hz": 48000
+    },
+    {
+      "name": "active_biamp_4ch_pa_horns",
+      "description": "Active two-way PA speakers: one amplifier channel for each driver.",
+      "topology": "active_biamp_4ch",
+      "host": "Linux host (x86_64)",
+      "dac": {
+        "model_class": "8-channel UAC2 USB audio interface",
+        "output_channels": 8,
+        "uac2": true,
+        "sample_rates_hz": [
+          44100,
+          48000,
+          96000
+        ],
+        "max_output_vrms": 4.0,
+        "balanced": true
+      },
+      "amp": {
+        "type": "4-channel power amplifier",
+        "fixed_gain": false,
+        "max_input_vrms": 4.0
+      },
+      "speakers": "Two 12-inch woofers and two 1-inch horn tweeters",
+      "subs": [],
+      "subsonic_hpf_hz": null,
+      "tweeter_hpf_hz": 1600.0,
+      "mic": {
+        "type": "XLR measurement microphone, 48 V phantom power from the interface",
+        "calibrated": true,
+        "calibration_file": "<MIC_CALIBRATION>.txt"
+      },
+      "measurement_level_dbfs": -20.0,
+      "limiter_ceiling_dbfs": -1.0,
+      "max_play_minutes": 240,
+      "sample_rate_hz": 48000
+    },
+    {
+      "name": "budget_workshop_uncalibrated_mic_warn",
+      "description": "Budget stereo workshop. The microphone has no calibration file, which is a warning.",
+      "topology": "stereo_2_0",
+      "host": "Repurposed x86_64 Linux laptop",
+      "dac": {
+        "model_class": "2-channel UAC2 USB DAC",
+        "output_channels": 2,
+        "uac2": true,
+        "sample_rates_hz": [
+          44100,
+          48000
+        ],
+        "max_output_vrms": 1.0,
+        "balanced": false
+      },
+      "amp": {
+        "type": "Class-D stereo amplifier with volume knob",
+        "fixed_gain": false,
+        "max_input_vrms": 2.0
+      },
+      "speakers": "Used stereo bookshelf speakers",
+      "subs": [],
+      "subsonic_hpf_hz": null,
+      "tweeter_hpf_hz": null,
+      "mic": {
+        "type": "USB measurement microphone without a calibration file",
+        "calibrated": false,
+        "calibration_file": null
+      },
+      "measurement_level_dbfs": -20.0,
+      "limiter_ceiling_dbfs": -1.0,
+      "max_play_minutes": 240,
+      "sample_rate_hz": 48000
+    },
+    {
+      "name": "hot_dac_fixed_amp_gain_trim_warn",
+      "description": "A 4 Vrms balanced DAC overdrives a fixed-gain amplifier rated for 0.775 Vrms: trim it digitally.",
+      "topology": "stereo_2_0",
+      "host": "Linux mini-PC (x86_64)",
+      "dac": {
+        "model_class": "2-channel balanced UAC2 USB DAC",
+        "output_channels": 2,
+        "uac2": true,
+        "sample_rates_hz": [
+          44100,
+          48000,
+          96000
+        ],
+        "max_output_vrms": 4.0,
+        "balanced": true
+      },
+      "amp": {
+        "type": "Fixed-gain consumer stereo amplifier",
+        "fixed_gain": true,
+        "max_input_vrms": 0.775
+      },
+      "speakers": "Stereo passive bookshelf speakers",
+      "subs": [],
+      "subsonic_hpf_hz": null,
+      "tweeter_hpf_hz": null,
+      "mic": {
+        "type": "USB calibrated measurement microphone",
+        "calibrated": true,
+        "calibration_file": "<MIC_CALIBRATION>.txt"
+      },
+      "measurement_level_dbfs": -20.0,
+      "limiter_ceiling_dbfs": -1.0,
+      "max_play_minutes": 240,
+      "sample_rate_hz": 48000
+    }
+  ],
+  "unsafe_rigs": [
+    {
+      "name": "unsafe_insufficient_dac_channels_biamp",
+      "description": "REFUSED: active bi-amp needs four DAC outputs, and this DAC has two.",
+      "topology": "active_biamp_4ch",
+      "host": "Linux host (x86_64)",
+      "dac": {
+        "model_class": "2-channel UAC2 USB DAC",
+        "output_channels": 2,
+        "uac2": true,
+        "sample_rates_hz": [
+          44100,
+          48000,
+          96000
+        ],
+        "max_output_vrms": 2.0,
+        "balanced": false
+      },
+      "amp": {
+        "type": "4-channel power amplifier",
+        "fixed_gain": false,
+        "max_input_vrms": 2.0
+      },
+      "speakers": "Two 12-inch woofers and two 1-inch horn tweeters",
+      "subs": [],
+      "subsonic_hpf_hz": null,
+      "tweeter_hpf_hz": 1600.0,
+      "mic": {
+        "type": "USB calibrated measurement microphone",
+        "calibrated": true,
+        "calibration_file": "<MIC_CALIBRATION>.txt"
+      },
+      "measurement_level_dbfs": -20.0,
+      "limiter_ceiling_dbfs": -1.0,
+      "max_play_minutes": 240,
+      "sample_rate_hz": 48000
+    },
+    {
+      "name": "unsafe_biamp_missing_tweeter_hpf",
+      "description": "REFUSED: active bi-amp without the mandatory tweeter high-pass of 800 Hz or more.",
+      "topology": "active_biamp_4ch",
+      "host": "Linux host (x86_64)",
+      "dac": {
+        "model_class": "8-channel UAC2 USB audio interface",
+        "output_channels": 8,
+        "uac2": true,
+        "sample_rates_hz": [
+          44100,
+          48000,
+          96000
+        ],
+        "max_output_vrms": 4.0,
+        "balanced": true
+      },
+      "amp": {
+        "type": "4-channel power amplifier",
+        "fixed_gain": false,
+        "max_input_vrms": 4.0
+      },
+      "speakers": "Two 12-inch woofers and two 1-inch horn tweeters",
+      "subs": [],
+      "subsonic_hpf_hz": null,
+      "tweeter_hpf_hz": null,
+      "mic": {
+        "type": "XLR measurement microphone, 48 V phantom power from the interface",
+        "calibrated": true,
+        "calibration_file": "<MIC_CALIBRATION>.txt"
+      },
+      "measurement_level_dbfs": -20.0,
+      "limiter_ceiling_dbfs": -1.0,
+      "max_play_minutes": 240,
+      "sample_rate_hz": 48000
+    }
+  ]
+}
