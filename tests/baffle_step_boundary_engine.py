@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -864,6 +865,341 @@ generate(GridTests, 'unusable', itertools.product(
 generate(GridTests, 'random', [(seed,) for seed in range(150)], check_random)
 generate(GridTests, 'text', [(name,) for name in engine.PRESETS], check_text)
 generate(GridTests, 'advice', [(name,) for name in engine.PRESETS], check_advice)
+
+
+# ---- shelf mode ----------------------------------------------------------------------------------
+SHELF_REFUSED = ('unsafe_boost_baffle_step_bass', 'unsafe_shelf_q_1_1')
+SHELF_SAFE = tuple(name for name in engine.SHELF_PRESETS if name not in SHELF_REFUSED)
+CORNER = 'full_bsc_bookshelf_garage_corner_lowshelf_cut'
+SHELF_BASE = {'baffle_width_m': 0.2, 'passive_bsc_db': 6.0, 'placement': 'free_space_4pi', 'wall_distance_m': 2.0}
+PORTED = {**SHELF_BASE, 'enclosure_type': 'ported', 'fb_hz': 48.0}
+PLACEMENT_MAXIMA = (('free_space_4pi', 0.0, 0.0), ('near_wall_2pi', 4.5, 6.0), ('wall_ceiling_pi', 7.0, 9.0),
+                    ('corner_pi_over_2', 9.5, 12.0))
+# (passive BSC, placement, wall distance, net tilt, type of the shelf, its gain)
+SHELF_EXAMPLES = ((6.0, 'free_space_4pi', 2.0, 0.0, None, None), (6.0, 'near_wall_2pi', 0.15, 4.5, 'Lowshelf', -4.5),
+                  (6.0, 'corner_pi_over_2', 0.0, 9.5, 'Lowshelf', -9.0),
+                  (0.0, 'near_wall_2pi', 0.0, -1.5, 'Highshelf', -1.5),
+                  (0.0, 'free_space_4pi', 1.0, -6.0, 'Highshelf', -6.0),
+                  (2.5, 'near_wall_2pi', 0.1, 1.0, None, None), (2.51, 'near_wall_2pi', 0.1, 1.01, 'Lowshelf', -1.01),
+                  (5.0, 'free_space_4pi', 1.0, -1.0, None, None),
+                  (4.99, 'free_space_4pi', 1.0, -1.01, 'Highshelf', -1.01),
+                  (6.0, 'wall_ceiling_pi', 0.3, 3.5, 'Lowshelf', -3.5))
+# Fields that are refused, on the command line and by the function.
+SHELF_UNSAFE = (*(('shelf_q', value) for value in (0.7072, 1.1, 0.1, 0.0, -0.5)),
+                *(('baffle_width_m', value) for value in (0.0799, 1.001, 0.0, -0.2)),
+                *(('passive_bsc_db', value) for value in (-0.01, 6.01)),
+                *(('wall_distance_m', value) for value in (-0.01, 5.01)),
+                *(('limiter_db', value) for value in (-12.01, -0.09, 0.0, 3.0)),
+                *(('sub_hpf_hz', value) for value in (35.99, 20.0)))
+SHELF_NUMBERS = tuple(engine.SHELF_INPUT_LIMITS)
+
+
+def shelf_options(values):
+    """The fields as command line options."""
+    return [f"--{name.replace('_', '-')}={value}" for name, value in values.items()]
+
+
+class ShelfTests(Case):
+    def unsafe(self, start, **values):
+        self.assertIsInstance(self.refused(start, engine.analyze_shelf, **values), engine.BaffleStepSafetyError)
+
+    def test_no_loss_of_loading_up_to_15_cm(self):
+        for (name, most, _), distance in itertools.product(PLACEMENT_MAXIMA, (0, 0.0, 0.05, 0.1499, 0.15)):
+            with self.subTest(name=name, distance=distance):
+                self.assertEqual(engine.shelf_boundary_gain_db(name, distance), most)
+
+    def test_loading_falls_smoothly(self):
+        for name, most, _ in PLACEMENT_MAXIMA[1:]:
+            gains = [engine.shelf_boundary_gain_db(name, step / 1000) for step in range(150, 5001)]
+            self.assertTrue(all(0 < after < before for before, after in itertools.pairwise(gains)))
+            self.assertLess(max(before - after for before, after in itertools.pairwise(gains)), 0.01 * most)
+            self.assertAlmostEqual(engine.shelf_boundary_gain_db(name, 0.30), most / 2)
+            self.assertLess(gains[-1], 0.3)
+
+    def test_loading_rises_with_every_boundary(self):
+        for distance in (0.0, 0.15, 0.5, 2.0, 5.0):
+            gains = [engine.shelf_boundary_gain_db(name, distance) for name, _, _ in PLACEMENT_MAXIMA]
+            self.assertEqual(gains[0], 0.0)
+            self.assertTrue(all(low < high for low, high in itertools.pairwise(gains)))
+
+    def test_boundary_frequency(self):
+        for width, distance, expected in ((0.2, 0.0, 343 / 0.6), (0.2, 0.15, 343 / 0.6), (0.5, 0.1, 230.0),
+                                          (0.2, 1.0, 85.75), (1.0, 5.0, 17.15)):
+            with self.subTest(width=width, distance=distance):
+                self.assertAlmostEqual(engine.shelf_boundary_frequency_hz(width, distance), expected)
+
+    def test_shelf_frequencies(self):
+        low = engine.analyze_shelf(**{**SHELF_BASE, 'placement': 'corner_pi_over_2', 'wall_distance_m': 0.5})
+        self.assertAlmostEqual(low['filters'][0]['freq_hz'], low['f_boundary_hz'], places=3)
+        self.assertAlmostEqual(low['f_boundary_hz'], 171.5)
+        high = engine.analyze_shelf(**{**SHELF_BASE, 'passive_bsc_db': 0})
+        self.assertAlmostEqual(high['filters'][0]['freq_hz'], high['f_bs_hz'], places=3)
+
+    def test_corner_warning(self):
+        for bsc, placement, expected in ((2.5, 'corner_pi_over_2', True), (2.49, 'corner_pi_over_2', False),
+                                         (6.0, 'corner_pi_over_2', True), (6.0, 'wall_ceiling_pi', False)):
+            with self.subTest(bsc=bsc, placement=placement):
+                report = engine.analyze_shelf(**{**SHELF_BASE, 'passive_bsc_db': bsc, 'placement': placement,
+                                                 'wall_distance_m': 0.1})
+                self.assertEqual(engine.CORNER_LOADING_HEAVY_TRIM_WARN in report['flags'], expected)
+                self.assertEqual(report['status'], 'WARN' if expected else 'PASS')
+
+    def test_a_boost_is_refused(self):
+        self.unsafe('boost_baffle_step_bass', **SHELF_BASE, boost_baffle_step_bass=True)
+        for name in SHELF_SAFE:
+            self.unsafe('boost_baffle_step_bass', preset=name, boost_baffle_step_bass=True)
+        for value in (1, 0, 'false'):
+            self.refused('boost_baffle_step_bass', engine.analyze_shelf, **SHELF_BASE, boost_baffle_step_bass=value)
+        self.assertTrue(engine.analyze_shelf(**SHELF_BASE, boost_baffle_step_bass=False)['ok'])
+
+    def test_limits_are_inclusive(self):
+        for name, values in (('baffle_width_m', (0.08, 1, 1.0)), ('passive_bsc_db', (0, 6)),
+                             ('shelf_q', (0.101, 0.7071)), ('wall_distance_m', (0, 5)),
+                             ('limiter_db', (-12, -0.1)), ('sub_hpf_hz', (36, 36.0))):
+            for value in values:
+                with self.subTest(name=name, value=value):
+                    self.assertEqual(engine.analyze_shelf(**{**PORTED, name: value})['inputs'][name], value)
+
+    def test_not_usable(self):
+        for name, value in itertools.product(('placement', 'enclosure_type', 'preset'), ('x', '', 1, True, ['x'], {})):
+            with self.subTest(name=name, value=value):
+                self.refused(name, engine.analyze_shelf, **{**SHELF_BASE, name: value})
+        for name in engine.SHELF_REQUIRED:
+            with self.subTest(missing=name):
+                values = {key: value for key, value in SHELF_BASE.items() if key != name}
+                self.assertEqual(self.refused(name, engine.analyze_shelf, **values).code, 'missing_field')
+        self.assertEqual(self.refused('x', engine.analyze_shelf, **SHELF_BASE, x=1).code, 'unknown_field')
+
+    def test_ported_subsonic_floor(self):
+        for tuning, floor in ((10, 18), (20, 18), (24, 18), (30, 22.5), (48, 36), (120, 90)):
+            with self.subTest(tuning=tuning):
+                self.assertEqual(engine.subsonic_floor_hz(tuning), floor)
+                report = engine.analyze_shelf(**{**PORTED, 'fb_hz': tuning})
+                self.assertEqual(report['config']['filters']['subsonic_highpass']['parameters'],
+                                 {'type': 'ButterworthHighpass', 'freq': floor, 'order': 4})
+                self.unsafe('sub_hpf_hz', **{**PORTED, 'fb_hz': tuning, 'sub_hpf_hz': floor - 0.01})
+        self.assertEqual(self.refused('fb_hz', engine.analyze_shelf, **{**PORTED, 'fb_hz': None}).code, 'missing_field')
+
+    def test_sealed(self):
+        report = engine.analyze_shelf(**SHELF_BASE, fb_hz=40)
+        self.assertEqual(report['config']['filters']['subsonic_highpass']['parameters']['freq'], 18.0)
+        self.assertTrue(any(note.startswith('fb_hz is not used') for note in report['notes']))
+
+    def test_presets_are_apart(self):
+        self.assertFalse(set(engine.SHELF_PRESETS) & set(engine.PRESETS))
+        self.assertEqual(engine.list_presets(), engine.PRESETS)
+        self.assertEqual(engine.list_shelf_presets(), engine.SHELF_PRESETS)
+        engine.list_shelf_presets()[SHELF_REFUSED[0]]['boost_baffle_step_bass'] = False
+        self.unsafe('boost_baffle_step_bass', preset=SHELF_REFUSED[0])
+        self.unsafe('shelf_q', preset=SHELF_REFUSED[1])
+        self.refused('preset: corner-shelf-bookshelf is a placement', engine.analyze_shelf, 'corner-shelf-bookshelf')
+        self.refused('preset', engine.analyze_placement, CORNER)
+
+    def test_preset_strategies(self):
+        found = {name: (engine.analyze_shelf(name)['net_bass_tilt_db'], engine.analyze_shelf(name)['strategy'])
+                 for name in SHELF_SAFE}
+        self.assertEqual(list(found.values()), [(0.0, 'flat'), (9.5, 'lowshelf_cut'), (-6.0, 'highshelf_cut'),
+                                                (1.5, 'lowshelf_cut')])
+
+    def test_camilladsp_accepts_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binary, reasons = find_camilladsp(folder)
+            if binary is None:
+                self.skipTest(f'camilladsp --check was NOT run ({reasons})')
+            path = Path(folder) / 'config.yml'
+            for name in SHELF_SAFE:
+                with self.subTest(name=name):
+                    path.write_text(self.run_main('--preset', name, '--emit-yaml')[1], encoding='utf-8')
+                    done = subprocess.run([binary, '--check', str(path)], capture_output=True, text=True, timeout=60,
+                                          env=camilla_environment())
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_registered(self):
+        tree = ast.parse((ROOT / 'scripts' / 'run-synthetic-tests').read_text(encoding='utf-8'))
+        TESTS = {node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)}
+        self.assertTrue('baffle_step_boundary_engine.py' in TESTS)
+
+
+class ShelfCliTests(Case):
+    def test_list_presets(self):
+        code, out, err = self.run_main('--list-presets')
+        self.assertEqual((code, err, [line.split()[0] for line in out.splitlines()]),
+                         (0, '', list(engine.SHELF_PRESETS)))
+        self.assertEqual(json.loads(self.run_main('--list-presets', '--json')[1]), engine.list_shelf_presets())
+        for args in (('--preset', CORNER), ('--emit-yaml',), ('--shelf-q', '0.5')):
+            self.assertEqual(self.run_main('--list-presets', *args)[:2], (2, ''))
+
+    def test_order_name_and_equals_sign(self):
+        expected = self.run_main('--preset', CORNER, '--json')
+        self.assertEqual(expected[0], 0)
+        for args in (('--json', '--preset', CORNER), ('--json', f'--preset={CORNER}'),
+                     ('shelf', '--preset', CORNER, '--json')):
+            self.assertEqual(self.run_main(*args), expected)
+
+    def test_options_replace_the_preset(self):
+        out = self.run_main('--preset', CORNER, '--wall-distance-m', '0.3', '--limiter-db', '-3', '--json')[1]
+        report = json.loads(out)
+        self.assertEqual((report['net_bass_tilt_db'], report['inputs']['limiter_db']), (4.75, -3.0))
+
+    def test_only_fields(self):
+        code, out, err = self.run_main(*shelf_options(PORTED), '--sub-hpf-hz=40', '--shelf-q=0.5', '--json')
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual(json.loads(out), engine.analyze_shelf(**PORTED, sub_hpf_hz=40, shelf_q=0.5))
+
+    def test_boost_option(self):
+        for args in (('--preset', CORNER), shelf_options(SHELF_BASE)):
+            code, out, err = self.run_main(*args, '--boost-baffle-step-bass')
+            self.assertEqual((code, out), (2, ''))
+            self.assertTrue(err.startswith('error: boost_baffle_step_bass: is refused'))
+
+    def test_usage_errors(self):
+        for args in (('shelf',), ('--preset',), ('--preset', 'x'), ('--preset', 'corner-shelf-bookshelf'),
+                     ('--pre', CORNER), ('--preset', CORNER, 'analyze'), ('--preset', CORNER, '--shelf-q', 'x'),
+                     ('--preset', CORNER, '--placement', 'x'), ('--preset', CORNER, '--enclosure-type', 'x'),
+                     ('--preset', CORNER, '--shelf-q', 'nan'), ('--preset', CORNER, '--limiter-db=-inf'),
+                     ('--preset', CORNER, '--json', '--emit-yaml'), ('--shelf-q', '0.5')):
+            with self.subTest(args=args):
+                code, out, err = self.run_main(*args)
+                self.assertEqual((code, err.count('\n'), err[:7]), (2, 1, 'error: '), err)
+                self.assertEqual(out == '', '--json' not in args)
+
+    def test_without_arguments_as_before(self):
+        text = 'the following arguments are required: COMMAND'
+        self.assertEqual(self.run_main(), (2, '', f'error: {text}\n'))
+        code, out, err = self.run_main('--json')
+        self.assertEqual((code, json.loads(out), err), (2, {'code': 'usage', 'message': text}, f'error: {text}\n'))
+
+    def test_the_commands_are_as_before(self):
+        for args, code in ((('analyze', '--preset', SAFE[0]), 0), (('analyze', '--preset', UNSAFE), 1),
+                           (('dsp-config', '--preset', SAFE[0]), 0), (('compare', '--all'), 1), (('presets',), 0),
+                           (('thresholds',), 0), (('analyze', '--preset', CORNER), 2), (('--help',), 0),
+                           (('shelf', '--help'), 0), (('--preset', CORNER, '--help'), 0)):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_main(*args)[0], code)
+        self.assertNotIn(CORNER, self.run_main('presets')[1])
+
+    def test_as_a_process(self):
+        for args, code in ((('--preset', CORNER, '--json'), 0), (('--preset', SHELF_REFUSED[0]), 2)):
+            done = subprocess.run([sys.executable, '-B', '-m', 'garage_audio.baffle_step_boundary_engine', *args],
+                                  capture_output=True, text=True, cwd=ROOT, timeout=60)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), self.run_main(*args))
+            self.assertEqual(done.returncode, code)
+
+    def test_documented_output(self):
+        text = (ROOT / 'docs' / 'baffle-step-boundary-engine.md').read_text(encoding='utf-8')
+        section = text.split('\n## Shelf mode\n')[1].split('\n## ')[0]
+        blocks = re.findall(r'```sh\npython3 -m garage_audio\.baffle_step_boundary_engine ([^\n]*); echo "exit \$\?"\n'
+                            r'```\n\n```text\n(.*?)```', section, re.DOTALL)
+        self.assertGreaterEqual(len(blocks), 6)
+        self.assertEqual(len(blocks), section.count('```sh\n'))
+        for command, expected in blocks:
+            with self.subTest(command=command):
+                code, out, err = self.run_main(*command.split())
+                self.assertEqual(f'{out}{err}exit {code}\n', expected)
+
+
+class ShelfGridTests(Case):
+    """Filled below, one method for each row."""
+
+
+def check_shelf_width(self, width):
+    self.assertEqual(engine.analyze_shelf(**{**SHELF_BASE, 'baffle_width_m': width})['f_bs_hz'], round(115 / width, 6))
+
+
+def check_shelf_maximum(self, placement, most, theoretical):
+    report = engine.analyze_shelf(**{**SHELF_BASE, 'placement': placement, 'wall_distance_m': 0.15})
+    self.assertEqual((report['boundary_gain_db'], report['max_boundary_gain_db'],
+                      report['theoretical_max_boundary_gain_db']), (most, most, theoretical))
+
+
+def check_shelf_example(self, bsc, placement, distance, tilt, kind, gain):
+    report = engine.analyze_shelf(**{**SHELF_BASE, 'passive_bsc_db': bsc, 'placement': placement,
+                                     'wall_distance_m': distance})
+    self.assertEqual(report['net_bass_tilt_db'], tilt)
+    self.assertEqual([(item['type'], item['gain_db']) for item in report['filters']], [(kind, gain)] if kind else [])
+    self.assertEqual(report['flags'][0], {None: 'BAFFLE_AND_BOUNDARY_BALANCED',
+                                          'Lowshelf': 'BOUNDARY_BASS_BLOAT_LOWSHELF_CUT',
+                                          'Highshelf': 'BAFFLE_STEP_LOSS_HIGHSHELF_CUT'}[kind])
+
+
+def check_shelf_unsafe(self, name, value):
+    values = {**PORTED, name: value}
+    self.assertIsInstance(self.refused(f'{name}: ', engine.analyze_shelf, **values), engine.BaffleStepSafetyError)
+    for output in ((), ('--emit-yaml',)):
+        code, out, err = self.run_main(*shelf_options(values), *output)
+        self.assertEqual((code, out, err.count('\n')), (2, '', 1))
+        self.assertTrue(err.startswith(f'error: {name}: '), err)
+    code, out, _ = self.run_main(*shelf_options(values), '--json')
+    self.assertEqual((code, json.loads(out)['code']), (2, 'unsafe'))
+
+
+def check_shelf_not_a_number(self, name):
+    for value in NOT_NUMBERS:
+        with self.subTest(value=str(value)[:10]):
+            reason = 'is refused' if value == 10 ** 400 else 'must be a finite number'      # finite, but out of range
+            self.refused(f'{name}: {reason}', engine.analyze_shelf, **{**PORTED, name: value})
+
+
+def check_shelf_safe(self, report):
+    """No boost anywhere, not in a filter and not in the whole chain, and a clean linter."""
+    given, config = report['inputs'], report['config']
+    ported = ({'ported_sub_channels': [0, 1], 'port_tuning_hz': given['fb_hz']}
+              if given['enclosure_type'] == 'ported' else {})
+    lint = lint_dsp_config(config, **ported)
+    self.assertEqual((lint['verdict'], lint['violations'], lint['warnings']), ('pass', [], []))
+    self.assertEqual(report['lint'], {'verdict': 'pass', 'violations': [], 'warnings': []})
+    for channel in lint['channels']:
+        self.assertLessEqual(channel['peak_gain_db'], 0.01)
+    self.assertLessEqual(len(report['filters']), 1)
+    for item in config['filters'].values():
+        self.assertLessEqual(item['parameters'].get('gain', 0), 0)
+        self.assertLessEqual(item['parameters'].get('q', 0), 0.7071)
+    names = config['pipeline'][-1]['names']
+    self.assertEqual((names[0], names[-1]), ('subsonic_highpass', 'output_limiter'))
+    self.assertEqual(config['filters']['output_limiter']['parameters']['clip_limit'], given['limiter_db'])
+    self.assertIn(engine.NO_POSITIVE_BAFFLE_STEP_BOOST_VERIFIED, report['flags'])
+    self.assertEqual(read_yaml(report['yaml']), config)
+    self.assertEqual((report['applied'], report['live_sound_changed']), (False, False))
+
+
+def check_shelf_preset(self, name):
+    report = engine.analyze_shelf(name)
+    check_shelf_safe(self, report)
+    code, out, err = self.run_main('--preset', name, '--json')
+    self.assertEqual((code, json.loads(out), err), (0, report, ''))
+    code, out, err = self.run_main('--preset', name, '--emit-yaml')
+    self.assertEqual((code, read_yaml(out), err), (0, report['config'], ''))
+    code, out, err = self.run_main('--preset', name)
+    self.assertEqual((code, err), (0, ''))
+    self.assertTrue(all(f'[{flag}]' in out for flag in report['flags']))
+
+
+def check_shelf_refused_preset(self, name, *output):
+    code, out, err = self.run_main('--preset', name, *output)
+    self.assertEqual((code, err.count('\n')), (2, 1))
+    self.assertEqual(json.loads(out)['code'] if '--json' in output else out, 'unsafe' if '--json' in output else '')
+
+
+def check_shelf_random(self, seed):
+    pick = random.Random(seed)
+    ported = pick.random() < 0.5
+    check_shelf_safe(self, engine.analyze_shelf(
+        baffle_width_m=pick.uniform(0.08, 1), passive_bsc_db=pick.uniform(0, 6),
+        placement=pick.choice(list(engine.SHELF_PLACEMENTS)),
+        wall_distance_m=pick.choice((0, 0.2, 1)) * pick.uniform(0, 5), shelf_q=pick.uniform(0.11, 0.7071),
+        limiter_db=pick.uniform(-12, -0.1),
+        **({'enclosure_type': 'ported', 'fb_hz': pick.uniform(10, 120)} if ported else {})))
+
+
+generate(ShelfGridTests, 'width', [(width,) for width in (0.08, 0.115, 0.18, 0.2, 0.23, 0.46, 1.0)], check_shelf_width)
+generate(ShelfGridTests, 'maximum', PLACEMENT_MAXIMA, check_shelf_maximum)
+generate(ShelfGridTests, 'example', SHELF_EXAMPLES, check_shelf_example)
+generate(ShelfGridTests, 'unsafe', SHELF_UNSAFE, check_shelf_unsafe)
+generate(ShelfGridTests, 'unusable', [(name,) for name in SHELF_NUMBERS], check_shelf_not_a_number)
+generate(ShelfGridTests, 'preset', [(name,) for name in SHELF_SAFE], check_shelf_preset)
+generate(ShelfGridTests, 'refused', [(name, *output) for name in SHELF_REFUSED
+                                     for output in ((), ('--json',), ('--emit-yaml',))], check_shelf_refused_preset)
+generate(ShelfGridTests, 'random', [(seed,) for seed in range(40)], check_shelf_random)
 
 
 if __name__ == '__main__':
