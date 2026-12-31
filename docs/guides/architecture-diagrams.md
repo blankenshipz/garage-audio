@@ -108,7 +108,7 @@ flowchart TB
   BROWSER["Browser"]
 
   subgraph host["Audio host"]
-    OPS["Ops MCP server<br/>garage_audio.ops_mcp<br/>188 tools, 127 read-only"]
+    OPS["Ops MCP server<br/>garage_audio.ops_mcp<br/>197 tools, 136 read-only"]
   end
 
   subgraph dash["Dashboard container"]

@@ -36,7 +36,7 @@ Write full paths. `~` and `$HOME` are expanded by a shell, and a client usually 
 - **Agents are a main way to use it.** MCP servers expose the system as typed tools with descriptions, checked arguments and structured
   answers. There is also an optional [agent of its own](../agent-sdk.md) in the dashboard. It is source only, not deployed, and has been
   tested with scripted providers only ([status](../../README.md#status)).
-- **The ops server has 188 tools, and 127 of them are read-only.** They inspect the system, and plan and check rooms, limiters,
+- **The ops server has 197 tools, and 136 of them are read-only.** They inspect the system, and plan and check rooms, limiters,
   enclosures, amplifiers, cables and more. Every description starts with its access class, such as `[read-only]` or `[WRITE]`.
 - **Control is direct, inside hard limits.** With the switches on, an agent changes the sound without an approval step. So the limits are
   in the code, not in a prompt: see [security and safety](#security-and-safety).
@@ -154,7 +154,7 @@ backslash is doubled: `"C:\\Windows\\System32\\OpenSSH\\ssh.exe"`. The paths in 
 
 3. Open the MCP section of the Cursor settings and check that `garage-audio-ops` is on and lists tools.
 
-**Cursor may limit how many tools it offers to the model at once**, and this server lists 188, also the switched-off ones. If the agent
+**Cursor may limit how many tools it offers to the model at once**, and this server lists 197, also the switched-off ones. If the agent
 does not see a tool, switch off tools you do not need in the same settings.
 
 ### Claude Code
@@ -263,7 +263,7 @@ configuration. `source` shows which file it read.
 > Call `system_capabilities` on garage-audio-ops with `domain` set to `system`. List the tools with `enabled`, and show me
 > `safety_invariants`.
 
-Expect 9 tools, all enabled except `recover_audio_stack`. Keep the `domain`: the full answer covers all 188 tools and is about 110 kB,
+Expect 9 tools, all enabled except `recover_audio_stack`. Keep the `domain`: the full answer covers all 197 tools and is about 110 kB,
 which can be too much for a client.
 
 **3. Does a planner calculate?**
