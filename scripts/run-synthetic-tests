@@ -48,6 +48,7 @@ TESTS = (
     'multisub_optimizer.py',
     'multisub_optimizer_engine.py',
     'dsp_pipeline_budget_engine.py',
+    'multi_seat_eq_consensus_engine.py',
     'loudness_planner.py',
     'zone_sync.py',
     'gain_staging.py',
@@ -103,6 +104,7 @@ TESTS = (
     'group_delay_advisor.py',
     'thermal_compression_advisor.py',
     'port_velocity_advisor.py',
+    'amp_headroom_engine.py',
     'scene_scheduler.py',
     'commissioning_suite.py',
     'ambient_noise_floor_engine.py',
@@ -195,6 +197,7 @@ TESTS = (
     'crossover_advisor.py',
     'isolation_advisor.py',
     'mic_calibration_engine.py',
+    'crossover_designer_engine.py',
     'house_curve_target_engine.py',
 )
 # Variables that switch the live checks on. Never pass them through.
