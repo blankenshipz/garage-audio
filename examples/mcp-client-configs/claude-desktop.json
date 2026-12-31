@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "garage-audio-ops": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "http://<GARAGE_HOST>:8766/mcp", "--header", "Authorization:${AUTH_HEADER}"],
+      "env": {
+        "AUTH_HEADER": "Bearer <TOKEN>"
+      }
+    }
+  }
+}
