@@ -85,7 +85,7 @@ is wired to a socket, so a wrong statement here gives a wrong answer.
 | Service | The unit is not `garage-audio-network.service`; `Restart` is not `no`; a forced restart for a status other than 75; a terminal exit 1 or another failure |
 | Limiter | Not defined with a `clip_limit` in [-12.0, -0.1] dBFS, an output without such a limiter, or anything after the limiter |
 | Level | A boost in any filter or mixer, `Volume`, `Loudness`, `Conv` with coefficients, `Free`, any processor (Compressor), a missing or positive `volume_limit`, a resonant filter that boosts |
-| Filters | A shelf Q above 0.7071, a delay below 0 or above 20 ms, a bi-amp tweeter high-pass below 800 Hz |
+| Filters | A shelf Q above 0.7071, a delay below 0 or above 20 ms, a bi-amp tweeter high-pass below 800 Hz, or one the loader refuses: only `Biquad` `Highpass` filters in the first step after the `route` mixer count (not `HighpassFO` or `BiquadCombo`) |
 | Ported subwoofer | A subsonic high-pass below max(18 Hz, 0.75 x port tuning) |
 | Routing | A declared socket gets no signal or an undeclared one does; `playback.channels` differs from the pin; keys beside a `config` wrapper |
 

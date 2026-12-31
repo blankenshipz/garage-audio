@@ -106,8 +106,8 @@ systemctl show garage-audio-network.service -p Restart -p RestartForceExitStatus
 Only after the cause is fixed:
 
 1. Turn the amplifier off.
-2. Confirm that no generation container is left. Do not `docker start`, `docker restart` or `docker rm -f` one, and do not give one a restart policy.
-3. If the unit is still `active`, stop it first: `start` does nothing to a running unit.
+2. If the unit is still `active`, stop it first: `start` does nothing to a running unit.
+3. Confirm that no generation container is left. Do not `docker start`, `docker restart` or `docker rm -f` one, and do not give one a restart policy.
 4. Start once. Run `reset-failed` only if systemd refuses because of the start limit.
 
 ```sh
@@ -162,7 +162,7 @@ python3 examples/diagnostics-kit/doctor.py --config <config.yml> --ported-sub-ch
 | Shelf too steep | Shelf Q at most 0.7071 | Lower Q |
 | Limiter missing or out of range | A limiter with `clip_limit` from -12.0 to -0.1 dBFS, last on every output | Add it at the end of each output chain |
 | A `Compressor` or any processor | Forbidden | Remove it; make-up gain adds level behind your back |
-| Tweeter high-pass missing or too low | At least 800 Hz on every bi-amp tweeter; the data sheet may ask for more | Add it after the last mixer |
+| Tweeter high-pass missing or too low | At least 800 Hz on every bi-amp tweeter; the data sheet may ask for more | Use `Biquad` `Highpass` in the first step after the one `route` mixer; the loader accepts no other form there |
 | Subsonic high-pass missing on a ported sub | At least max(18 Hz, 0.75 x port tuning) | Add it, with the real tuning frequency |
 | Delay negative or too long | 0 to 20 ms | Delay the other channels instead of using a negative value |
 

@@ -240,10 +240,10 @@ def check_systemd(section):
     elif code == 1:
         found.append(_finding('unit_state', 'fail', 'Terminal stop (exit 1): a terminal fault or exhausted retries. '
                               'systemd will not restart it.', *read,
-                              'Fix the cause, confirm that no generation container is left: docker ps --all '
+                              f'Fix the cause. If the unit is still active, stop it first: sudo systemctl stop {SERVICE}',
+                              'Then confirm that no generation container is left: docker ps --all '
                               '--filter label=garage.audio.generation',
                               f'Only if the start limit was hit: sudo systemctl reset-failed {SERVICE}',
-                              f'If the unit is still active, stop it first: sudo systemctl stop {SERVICE}',
                               f'Turn the amplifier off, then start once: sudo systemctl start {SERVICE}'))
     elif code == 75 and state in ('activating', 'failed'):
         found.append(_finding('unit_state', 'warn' if state == 'activating' else 'fail',
@@ -466,6 +466,12 @@ def check_dsp(config, speakers, policy):
             problems += report['violations'] or ['the linter failed the configuration']
         else:
             problems += _protection_problems(report, options, policy)
+            # The linter also counts HighpassFO and BiquadCombo; the loader does not. It ignores bypassed, so drop those.
+            live = [step for step in config['pipeline'] if not step.get('bypassed')]
+            if options['tweeter_channels'] and not audio_device._tweeters_protected(
+                    dict(config, pipeline=live), options['tweeter_channels']):
+                problems.append(f'the loader refuses this tweeter protection: the first Filter step after the one "route" '
+                                f'mixer must hold only Biquad Highpass filters at {TWEETER_HPF_HZ:g} Hz or higher')
             problems += [f'output {item["channel"]}: the limiter is not the last step' for item in report['channels']
                          if _not_last(config, item['channel'])]
             # The linter only warns about these, but here each one breaks a bound or contradicts the device.
@@ -575,7 +581,8 @@ def _healthy():
                                          for dest in range(4)]}},
         'pipeline': [{'type': 'Mixer', 'name': 'route'},
                      {'type': 'Filter', 'channels': [2, 3], 'names': ['woofer_lp', 'limit']},
-                     {'type': 'Filter', 'channels': [0, 1], 'names': ['tweeter_hp', 'limit']}],
+                     {'type': 'Filter', 'channels': [0, 1], 'names': ['tweeter_hp']},
+                     {'type': 'Filter', 'channels': [0, 1], 'names': ['limit']}],
     }
     return {
         'audio_boot': {'file_owner': 'root', 'file_mode': '0600', 'contract': contract, 'expected_sha256': _PIN,

@@ -83,7 +83,10 @@ pipeline:
     names: [woofer_lp, limit]
   - type: Filter
     channels: [0, 1]
-    names: [tweeter_hp, limit]
+    names: [tweeter_hp]
+  - type: Filter
+    channels: [0, 1]
+    names: [limit]
 """
 
 
@@ -803,6 +806,36 @@ class ReviewRegressions(Base):
         self.assertLess(once.index('sudo systemctl stop'), once.index('sudo systemctl start'))
         row = next(line for line in guide.splitlines() if line.startswith('| `device_missing`'))
         self.assertIn('restart the owner', row)
+
+    def test_tweeter_protection_the_loader_refuses(self):
+        first_order = {'type': 'Biquad', 'parameters': {'type': 'HighpassFO', 'freq': 2500}}
+        combo = {'type': 'BiquadCombo', 'parameters': {'type': 'LinkwitzRileyHighpass', 'freq': 2500, 'order': 4}}
+        for spec in (first_order, combo):
+            data = bundle()
+            data['camilladsp_config']['filters']['tweeter_hp'] = spec
+            with self.subTest(spec=spec):
+                self.assertFails(data, 'camilladsp', 'loader refuses')
+
+    def test_tweeter_highpass_must_be_the_first_live_step(self):
+        pad = {'type': 'Gain', 'parameters': {'gain': -3}}
+        data = bundle()
+        config = data['camilladsp_config']
+        config['filters']['pad'] = pad
+        config['pipeline'].insert(1, {'type': 'Filter', 'channels': [0, 1], 'names': ['pad']})
+        self.assertFails(data, 'camilladsp', 'loader refuses')
+        config['pipeline'][1] = {'type': 'Filter', 'channels': [0, 1], 'names': ['tweeter_hp'], 'bypassed': True}
+        config['filters']['slow'] = {'type': 'Biquad', 'parameters': {'type': 'HighpassFO', 'freq': 2500}}
+        next(step for step in config['pipeline'] if step.get('names') == ['tweeter_hp']
+             and not step.get('bypassed'))['names'] = ['slow']
+        self.assertFails(data, 'camilladsp', 'loader refuses')
+
+    def test_stop_comes_before_the_container_check(self):
+        once = GUIDE.read_text().split('### Start the owner once')[1].split('\n## ')[0]
+        for stop, check in (('stop it first', 'no generation container'), ('sudo systemctl stop', 'docker ps')):
+            self.assertLess(once.index(stop), once.index(check))
+        report = self.assertFails(self.changed('systemd', active_state='failed', exec_main_status=1), 'unit_state')
+        steps = ' '.join(next(item['remediation'] for item in report['checks'] if item['id'] == 'unit_state'))
+        self.assertLess(steps.index('systemctl stop'), steps.index('docker ps'))
 
     def test_guide_bi_amp_example_names_the_first_outputs(self):
         self.assertIn('--tweeter-channel 0 --tweeter-channel 1', GUIDE.read_text())
