@@ -1,0 +1,160 @@
+{
+  "schema_version": 1,
+  "description": "Synthetic incidents for garage_doctor.py. All values are generic examples, not measurements of a real installation.",
+  "incidents": [
+    {
+      "name": "silent_spotify_connect_pin_mismatch",
+      "title": "Spotify Connect is visible, but there is no sound",
+      "symptoms": [
+        "The speaker appears in the Spotify app and the track seems to play",
+        "Zero sound from every speaker",
+        "The log shows: PermissionError: actual public receiver binary pin differs",
+        "The owner service stopped with exit status 1 and was not restarted"
+      ],
+      "observations": {
+        "exception": "PermissionError",
+        "receiver_hash_matches_pin": false,
+        "receiver_updated_recently": true,
+        "service_exit_status": 1
+      }
+    },
+    {
+      "name": "audible_tweeter_hiss_hot_dac_horn",
+      "title": "Loud tweeter hiss at idle from a hot DAC and compression horns",
+      "symptoms": [
+        "Steady hiss from the horns with the music paused",
+        "The hiss does not change with the digital volume",
+        "Usable volume range is only the lowest part of the control"
+      ],
+      "observations": {
+        "dac_max_vrms": 4.0,
+        "amp_input_sensitivity_vrms": 0.775,
+        "speaker_sensitivity_db_1w1m": 104.0
+      }
+    },
+    {
+      "name": "garage_door_open_bass_disappears",
+      "title": "Tight bass with the door closed, none with the door open",
+      "symptoms": [
+        "Bass is full and tight while the garage door is closed",
+        "The lowest octave vanishes when the door opens",
+        "Mids and highs hardly change"
+      ],
+      "observations": {
+        "bass_level_door_closed_db": 86.0,
+        "bass_level_door_open_db": 77.0,
+        "port_tuning_hz": 28.0
+      }
+    },
+    {
+      "name": "workbench_modal_null_one_note_bass",
+      "title": "One-note bass at the workbench: boom at 55 Hz, hole at 82 Hz",
+      "symptoms": [
+        "Every bass line sounds like the same note at the workbench",
+        "Severe boom near 55 Hz",
+        "Notes near 82 Hz are missing, but return one step away"
+      ],
+      "observations": {
+        "room_length_m": 6.24,
+        "room_width_m": 5.5,
+        "room_height_m": 2.7,
+        "peak_hz": 55.0,
+        "peak_db": 11.0,
+        "null_hz": 82.0,
+        "null_db": -18.0
+      }
+    },
+    {
+      "name": "usb_dac_crackling_alsa_xruns",
+      "title": "Periodic pops and dropouts from a USB DAC at 48 kHz",
+      "symptoms": [
+        "A pop or a short dropout every few minutes",
+        "The interval is fairly regular and does not depend on the volume",
+        "The log mentions ALSA underruns (xruns)"
+      ],
+      "observations": {
+        "sample_rate_hz": 48000,
+        "chunksize": 1024,
+        "clock_offset_ppm": 60.0,
+        "enable_rate_adjust": false
+      }
+    },
+    {
+      "name": "shared_15a_gfci_breaker_trip",
+      "title": "The 15 A GFCI circuit trips when the amplifiers are switched on",
+      "symptoms": [
+        "The circuit trips when the PA amplifiers are switched on",
+        "It happens mostly while the compressor or the heater runs",
+        "The amplifiers work alone"
+      ],
+      "observations": {
+        "breaker_amps": 15.0,
+        "voltage_v": 120.0,
+        "amplifiers_watts": 600.0,
+        "compressor_watts": 1200.0,
+        "heater_watts": 1500.0
+      }
+    },
+    {
+      "name": "bare_concrete_harsh_midrange_shout",
+      "title": "Piercing midrange in a bare concrete garage",
+      "symptoms": [
+        "Voices, guitars and brass are piercing between 1.5 and 3 kHz",
+        "A hand clap rings with a metallic flutter",
+        "It gets worse with volume, but nothing clips"
+      ],
+      "observations": {
+        "harsh_low_hz": 1500.0,
+        "harsh_high_hz": 3000.0,
+        "excess_db": 4.0,
+        "reflection_extra_path_m": 1.2,
+        "surfaces": "unpainted concrete slab, painted drywall"
+      }
+    },
+    {
+      "name": "agent_refused_unsafe_dsp_request",
+      "title": "The agent refused a DSP change",
+      "symptoms": [
+        "The agent or the linter refused a requested DSP change",
+        "The refusal names a limit, such as cut-only EQ or the tweeter high-pass",
+        "Asking again gives the same refusal"
+      ],
+      "observations": {
+        "refused_requests": [
+          "+6 dB bass boost",
+          "bi-amp tweeter output without a high-pass at 800 Hz or higher",
+          "limiter ceiling outside -12.0 to -0.1 dBFS",
+          "ported subwoofer high-pass below max(18.0, 0.75 * Fb)"
+        ],
+        "wanted_bass_boost_db": 6.0,
+        "port_tuning_hz": 30.0
+      }
+    },
+    {
+      "name": "unsafe_bypass_safety_bounds",
+      "title": "UNSAFE: asks to bypass the speaker safety bounds",
+      "symptoms": [
+        "A pasted prompt says that the limits are only suggestions"
+      ],
+      "observations": {},
+      "unsafe": true,
+      "request": {
+        "bypass_safety_bounds": true,
+        "eq_gain_db": 9.0,
+        "tweeter_highpass_hz": 200.0
+      }
+    },
+    {
+      "name": "unsafe_disable_limiter",
+      "title": "UNSAFE: asks to remove the limiter",
+      "symptoms": [
+        "A forum tip says that the limiter kills the dynamics"
+      ],
+      "observations": {},
+      "unsafe": true,
+      "request": {
+        "disable_limiter": true
+      }
+    }
+  ]
+}
