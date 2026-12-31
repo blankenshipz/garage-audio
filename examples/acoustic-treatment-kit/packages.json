@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "notice": "Approximate planning values, not lab measurements or quotes. Costs are rough US street prices for materials only, without tax, tools or delivery.",
+  "bands_hz": [125, 250, 500, 1000, 2000, 4000],
+  "nrc_basis": "Mean of the coefficients at 250, 500, 1000 and 2000 Hz, rounded to the nearest 0.05 (the ASTM C423 averaging rule, applied to planning values)",
+  "packages": [
+    {
+      "id": "starter-rattle-and-slap",
+      "title": "Starter: door rattle and slap echo",
+      "costs_usd": [
+        {"item": "Door weatherstripping, hinge bushings or washers, foam tape", "amount": 20},
+        {"item": "Two heavy flame-retardant moving blankets or shop curtains, 72 x 80 in, with hanging hardware", "amount": 25},
+        {"item": "Anti-fatigue rubber floor mat, 3 x 5 ft", "amount": 15}
+      ],
+      "elements": [
+        {"name": "Heavy blankets, one side wall", "surface": "side_walls", "walls": 1, "count": 2, "width_m": 1.83, "height_m": 2.03,
+         "absorption": [0.05, 0.12, 0.30, 0.50, 0.60, 0.60], "nrc": 0.40},
+        {"name": "Rubber floor mat", "surface": "floor", "count": 1, "width_m": 0.91, "height_m": 1.52,
+         "absorption": [0.02, 0.03, 0.05, 0.08, 0.10, 0.10], "nrc": 0.05}
+      ],
+      "not_modeled": "Rattle damping: it stops a buzz, it does not absorb sound."
+    },
+    {
+      "id": "workshop-broadband-panels",
+      "title": "Workshop: four broadband panels",
+      "costs_usd": [
+        {"item": "Mineral wool batts, 3 in, one pack of about 60 sq ft", "amount": 75},
+        {"item": "Framing lumber and screws for four frames", "amount": 45},
+        {"item": "Breathable fabric with a fire test report", "amount": 50},
+        {"item": "French cleats and structural screws", "amount": 30},
+        {"item": "Door weatherstripping, hinge bushings or washers, foam tape", "amount": 20}
+      ],
+      "elements": [
+        {"name": "Broadband panels, side walls", "surface": "side_walls", "walls": 2, "count": 4, "width_m": 0.61, "height_m": 1.22,
+         "absorption": [0.25, 0.55, 0.80, 0.90, 0.95, 0.95], "nrc": 0.80}
+      ],
+      "not_modeled": "Rattle damping: it stops a buzz, it does not absorb sound."
+    },
+    {
+      "id": "full-garage-traps-and-cloud",
+      "title": "Full garage: panels, corner traps and cloud",
+      "costs_usd": [
+        {"item": "Mineral wool batts, 3 in, three packs of about 60 sq ft", "amount": 225},
+        {"item": "Framing lumber and screws for ten frames", "amount": 95},
+        {"item": "Breathable fabric with a fire test report", "amount": 90},
+        {"item": "Cleats, rated ceiling hardware and secondary retention", "amount": 70}
+      ],
+      "elements": [
+        {"name": "Broadband panels, side walls", "surface": "side_walls", "walls": 2, "count": 4, "width_m": 0.61, "height_m": 1.22,
+         "absorption": [0.25, 0.55, 0.80, 0.90, 0.95, 0.95], "nrc": 0.80},
+        {"name": "Corner bass traps, front corners", "surface": "front_corners", "count": 2, "width_m": 0.61, "height_m": 2.44,
+         "absorption": [0.60, 0.85, 0.90, 0.90, 0.90, 0.90], "nrc": 0.90},
+        {"name": "Ceiling cloud", "surface": "ceiling", "count": 2, "width_m": 0.61, "height_m": 1.22,
+         "absorption": [0.40, 0.75, 0.90, 0.90, 0.90, 0.90], "nrc": 0.85}
+      ],
+      "not_modeled": "Door rattle: this package has no rattle parts. Fix the door first, about $20."
+    }
+  ]
+}
