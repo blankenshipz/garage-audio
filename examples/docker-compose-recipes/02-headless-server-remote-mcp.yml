@@ -1,0 +1,81 @@
+# Recipe 02: headless Linux server with the dashboard and the MCP server over HTTP. No sound hardware.
+#
+# For planning, rooms, measurements math and scenes with a remote AI client, before or without a DAC. Tools that need the
+# audio worker or Music Assistant answer that it is unavailable.
+#
+# NOT for the host that runs garage-audio-network.service: port 8098 is taken there, and that stack already has an MCP
+# server. Use SSH stdio with scripts/dashboard-mcp there, and open no port at all.
+#
+# Both ports are on loopback only. Reach them through an SSH tunnel, over your LAN, Tailscale or WireGuard:
+#   ssh -N -L 8770:127.0.0.1:8770 -L 8098:127.0.0.1:8098 <user>@<audio-host>
+# There is no TLS. Never change the address to a public one, and never use a port forward or Tailscale Funnel.
+#
+# The "mcp-http" service is this recipe's own arrangement of the real server and its real options. The repository's own
+# Compose files do not have it.
+#
+# Start:  docker compose --env-file /absolute/path/to/private.env -f 02-headless-server-remote-mcp.yml up -d
+name: garage-audio-recipe-02
+
+services:
+  dashboard:
+    # Built from Dockerfile.dashboard. Use the local image id "sha256:<image id>", never a moving tag.
+    image: ${DASHBOARD_IMAGE:?immutable dashboard image required}
+    restart: unless-stopped
+    user: "1000:1000"
+    init: true
+    stop_grace_period: 30s
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    pids_limit: 128
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    ports:
+      - "127.0.0.1:8098:8098"
+      # For mcp-http, which shares this container's network.
+      - "127.0.0.1:8770:8770"
+    environment:
+      GARAGE_APP_BIND: 0.0.0.0
+      GARAGE_APP_STATE: /state
+      GARAGE_APP_TOKEN_FILE: /auth/dashboard-token
+      GARAGE_APP_URL: http://127.0.0.1:8098
+      GARAGE_APP_AUTHORITIES: ${GARAGE_APP_AUTHORITIES:?for example 127.0.0.1:8098,localhost:8098}
+      # Empty on purpose: nobody gets a session without the token.
+      GARAGE_TRUSTED_LAN_AUTHORITY: ""
+      GARAGE_DEPLOYMENT_MODE: docker
+      # Nothing provides these two here, so the dashboard reports audio and Music Assistant as unavailable.
+      GARAGE_AUDIO_CONTROL_SOCKET: /run/garage-audio/public/control.sock
+      MA_URL: http://music-assistant:8095
+    volumes:
+      # Both directories: owner uid 1000, mode 0700. The dashboard refuses a state directory that others can read.
+      - ${GARAGE_DASHBOARD_DATA_DIR:?set GARAGE_DASHBOARD_DATA_DIR in your private env file}:/state
+      - ${GARAGE_DASHBOARD_AUTH_DIR:?set GARAGE_DASHBOARD_AUTH_DIR in your private env file}:/auth:ro
+    networks: [remote]
+
+  mcp-http:
+    image: ${DASHBOARD_IMAGE:?immutable dashboard image required}
+    restart: unless-stopped
+    user: "1000:1000"
+    init: true
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    pids_limit: 128
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    # The server talks to the dashboard on loopback only, so it has to share the dashboard's network. If you recreate the
+    # dashboard, recreate this one too ("up -d" does).
+    network_mode: service:dashboard
+    # 0.0.0.0 is inside the container. The port on the host is the loopback one above.
+    command: ["python", "-m", "garage_audio.mcp_server", "--transport", "http", "--host", "0.0.0.0", "--port", "8770"]
+    environment:
+      GARAGE_APP_URL: http://127.0.0.1:8098
+      GARAGE_APP_TOKEN_FILE: /auth/dashboard-token
+      # The client's bearer token: another one than the dashboard's. The server does not start without it. Whoever has it
+      # controls the system.
+      GARAGE_MCP_TOKEN_FILE: /auth/mcp-http-token
+    volumes:
+      - ${GARAGE_DASHBOARD_AUTH_DIR:?set GARAGE_DASHBOARD_AUTH_DIR in your private env file}:/auth:ro
+    depends_on:
+      dashboard: {condition: service_started}
+
+networks:
+  remote: {}

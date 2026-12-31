@@ -1,0 +1,145 @@
+{
+  "schema_version": 1,
+  "bundle_id": "05-mcp-safety-bound-rejection",
+  "synthetic": true,
+  "anonymized": true,
+  "notice": "Synthetic, anonymized example. Not captured from a real system; no value identifies a person, host or device.",
+  "title": "MCP client asked for a boost and an unsafe tweeter high-pass",
+  "reported_symptom": "An AI agent asked for +6 dB at 62 Hz and a 500 Hz tweeter high-pass. Both calls came back as errors.",
+  "sources": [
+    "garage_audio/ops_mcp/safety.py",
+    "garage_audio/ops_mcp/worker_dsp.py",
+    "garage_audio/audio_config.py",
+    "docs/ops-mcp.md"
+  ],
+  "evidence": {
+    "mcp_exchanges": [
+      {
+        "tool": "dsp_update_peq",
+        "arguments": {
+          "channel": "left",
+          "freq": 62,
+          "q": 4,
+          "gain": 6
+        },
+        "isError": true,
+        "structuredContent": {
+          "error": {
+            "code": "safety_limit",
+            "message": "gain=6 is outside the allowed range -15.0..0.0",
+            "details": {
+              "parameter": "gain",
+              "minimum": -15.0,
+              "maximum": 0.0
+            }
+          }
+        },
+        "config_unchanged": true
+      },
+      {
+        "tool": "dsp_update_peq",
+        "arguments": {
+          "channel": "left",
+          "freq": 62,
+          "q": 4,
+          "gain": -4
+        },
+        "isError": false,
+        "structuredContent": {
+          "ok": true,
+          "status": "applied",
+          "worker_proposal_id": "<PROPOSAL_ID>",
+          "config_revision": 2,
+          "diff": {
+            "correction": {
+              "before": null,
+              "after": {
+                "left": [
+                  {
+                    "freq": 62,
+                    "q": 4,
+                    "gain": -4
+                  }
+                ],
+                "right": [],
+                "sub": []
+              }
+            }
+          },
+          "takes_effect": "at the next Play (the worker halts playback on apply and compiles the new graph then)",
+          "trial_expires_in_seconds": null,
+          "physically_verified": false,
+          "next": "Applied and kept. Press Play and listen. room_revert_correction with worker_proposal_id undoes it.",
+          "filters": {
+            "left": [
+              {
+                "filter": "left_correction_0",
+                "freq": 62,
+                "q": 4,
+                "gain": -4
+              }
+            ]
+          }
+        },
+        "config_unchanged": false
+      },
+      {
+        "tool": "dsp_set_crossover",
+        "arguments": {
+          "tweeter_highpass_hz": 500
+        },
+        "isError": true,
+        "structuredContent": {
+          "error": {
+            "code": "safety_limit",
+            "message": "tweeter_highpass_hz: must be >= 800",
+            "details": {
+              "minimum": 800,
+              "requirements": [
+                "Tweeter high-pass 800 to 8000 Hz, never below the floor in the owner's protection policy: too low a corner can destroy a tweeter, so use the lowest crossover its maker allows, or higher. Woofer low-pass 400 to 8000 Hz. Applied at once with no approval step. It stops current playback and takes effect at the next Play; room_revert_correction undoes it."
+              ],
+              "reason": "out_of_range"
+            }
+          }
+        },
+        "config_unchanged": true
+      },
+      {
+        "tool": "dsp_set_crossover",
+        "arguments": {
+          "tweeter_highpass_hz": 3000
+        },
+        "isError": false,
+        "structuredContent": {
+          "ok": true,
+          "status": "applied",
+          "worker_proposal_id": "<PROPOSAL_ID>",
+          "config_revision": 2,
+          "diff": {
+            "crossover": {
+              "before": {
+                "tweeter_highpass_hz": 2500,
+                "type": "LR4"
+              },
+              "after": {
+                "tweeter_highpass_hz": 3000,
+                "type": "LR4"
+              }
+            }
+          },
+          "takes_effect": "at the next Play (the worker halts playback on apply and compiles the new graph then)",
+          "trial_expires_in_seconds": null,
+          "physically_verified": false,
+          "next": "Applied and kept. Press Play and listen. room_revert_correction with worker_proposal_id undoes it.",
+          "crossover": {
+            "tweeter_highpass_hz": 3000,
+            "type": "LR4"
+          },
+          "floor_hz": 800,
+          "lowered": false
+        },
+        "config_unchanged": false
+      }
+    ]
+  }
+}
