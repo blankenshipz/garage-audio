@@ -1,0 +1,53 @@
+{
+  "format": "garage-audio-minidsp-transcription",
+  "version": 1,
+  "notes": "SYNTHETIC EXAMPLE. Typed in by hand from the settings screens. This is not a file that miniDSP software saves or loads.",
+  "device": "miniDSP 2x4 HD",
+  "play_cap_min": 180,
+  "outputs": [
+    {
+      "output": 1,
+      "role": "left",
+      "gain_db": -2.0,
+      "delay_ms": 4.2,
+      "invert": false,
+      "high_pass": {"type": "LR", "slope_db_per_oct": 24, "freq_hz": 80},
+      "low_pass": null,
+      "peq": [
+        {"type": "PEAK", "freq_hz": 118, "gain_db": -4.0, "q": 4.5, "bypass": false},
+        {"type": "HIGH_SHELF", "freq_hz": 8000, "gain_db": -1.5, "q": 0.9, "bypass": false}
+      ],
+      "limiter_dbfs": -1.0
+    },
+    {
+      "output": 2,
+      "role": "right",
+      "gain_db": -2.0,
+      "delay_ms": 3.6,
+      "invert": false,
+      "high_pass": {"type": "LR", "slope_db_per_oct": 24, "freq_hz": 80},
+      "low_pass": null,
+      "peq": [
+        {"type": "PEAK", "freq_hz": 131, "gain_db": -3.2, "q": 4.0, "bypass": false},
+        {"type": "PEAK", "freq_hz": 420, "gain_db": -1.5, "q": 2.0, "bypass": true}
+      ],
+      "limiter_dbfs": -1.0
+    },
+    {
+      "output": 3,
+      "role": "sub",
+      "enclosure": "ported",
+      "port_tuning_hz": 28,
+      "gain_db": -4.5,
+      "delay_ms": 0.0,
+      "invert": false,
+      "high_pass": {"type": "BW", "slope_db_per_oct": 24, "freq_hz": 25},
+      "low_pass": {"type": "LR", "slope_db_per_oct": 24, "freq_hz": 80},
+      "peq": [
+        {"type": "PEAK", "freq_hz": 34, "gain_db": 3.0, "q": 2.0, "bypass": false},
+        {"type": "PEAK", "freq_hz": 41, "gain_db": -6.5, "q": 6.0, "bypass": false}
+      ],
+      "limiter_dbfs": -3.0
+    }
+  ]
+}
