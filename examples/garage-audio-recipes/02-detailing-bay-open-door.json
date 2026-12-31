@@ -1,0 +1,23 @@
+{
+  "schema": "garage-audio/garage-recipe",
+  "schema_version": 1,
+  "id": "02-detailing-bay-open-door",
+  "persona": "Car detailer",
+  "title": "Detailing bay with the door open",
+  "play_cap_minutes": 180,
+  "port_tuning_hz": null,
+  "outputs": [
+    {"channel": 0, "name": "left", "role": "full_range"},
+    {"channel": 1, "name": "right", "role": "full_range"}
+  ],
+  "speaker_assumptions": [
+    "Two full-range speakers, sealed or ported, that reach 70 Hz, mounted away from water and overspray."
+  ],
+  "hearing_notes": [
+    "NIOSH recommends at most 85 dBA over 8 hours with a 3 dB exchange rate. Polishers, vacuums, blowers and pressure washers add to the dose.",
+    "The limiter bounds the digital signal, not the sound level."
+  ],
+  "neighbor_notes": [
+    "An open bay door sends sound straight outside. Point the speakers inward, listen from the property line and follow local noise rules."
+  ]
+}

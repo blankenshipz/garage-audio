@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "garage-audio-ops": {
+      "url": "http://<GARAGE_HOST>:8766/mcp",
+      "headers": {
+        "Authorization": "Bearer <TOKEN>"
+      }
+    }
+  }
+}
