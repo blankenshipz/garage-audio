@@ -139,6 +139,15 @@ def _items(value, name, count):
     return value
 
 
+def _vector(value, name):
+    """Three finite numbers."""
+    return tuple(_number(item, name) for item in _items(value, name, 3))
+
+
+def _temperature(value):
+    return _number(value, 'temperature_c', *sbir.LIMITS['temperature_c'])
+
+
 def _point(value, name, room):
     return tuple(_number(item, f'{name}.{axis}', CLEARANCE_M, size - CLEARANCE_M, 'm')
                  for item, axis, size in zip(_items(value, name, 3), 'xyz', room))
@@ -221,7 +230,7 @@ def make_setup(preset=None, **values):
                  _number(y0, 'bench.y0', 0.0, room[1], 'm'), _number(y1, 'bench.y1', 0.0, room[1], 'm'))
         if not (bench[1] < bench[2] and bench[3] < bench[4]):
             raise EarlyReflectionError('bench: needs x0 < x1 and y0 < y1')
-    temperature = _number(data.get('temperature_c', 20.0), 'temperature_c', -40.0, 60.0, 'C')
+    temperature = _temperature(data.get('temperature_c', 20.0))
     return Setup(room, speakers, listener, aims, bench, surfaces, temperature,
                  _filters_in(data.get('eq', ()), 'eq', CUT_Q), _filters_in(data.get('shelves', ()), 'shelves', 0.7))
 
@@ -229,6 +238,12 @@ def make_setup(preset=None, **values):
 # ---- geometry ------------------------------------------------------------------------------------
 def image_point(speaker, listener, axis, position):
     """(mirror point, image distance) of a plane at ``position`` across ``axis``, both on the same side of it."""
+    speaker, listener = _vector(speaker, 'speaker'), _vector(listener, 'listener')
+    if type(axis) is not int or axis not in (0, 1, 2):
+        raise EarlyReflectionError('axis: must be 0, 1 or 2')
+    position = _number(position, 'position')
+    if not (speaker[axis] - position) * (listener[axis] - position) > 0:
+        raise EarlyReflectionError('position: speaker and listener must be on the same side of the plane')
     image = list(speaker)
     image[axis] = 2 * position - speaker[axis]
     share = (position - image[axis]) / (listener[axis] - image[axis])
@@ -239,8 +254,9 @@ def image_point(speaker, listener, axis, position):
 
 def off_axis_db(speaker, aim, toward):
     """Attenuation in dB, 0 on the aim: OFF_AXIS_DB_90 * (1 - cos(angle)), for all frequencies alike."""
-    a = [x - y for x, y in zip(aim, speaker)]
-    b = [x - y for x, y in zip(toward, speaker)]
+    speaker = _vector(speaker, 'speaker')
+    a = [x - y for x, y in zip(_vector(aim, 'aim'), speaker)]
+    b = [x - y for x, y in zip(_vector(toward, 'toward'), speaker)]
     length = math.hypot(*a) * math.hypot(*b)
     if not length:
         return 0.0
@@ -251,6 +267,7 @@ def off_axis_db(speaker, aim, toward):
 def comb(path_diff_m, temperature_c=20.0):
     """(notches, peaks) up to 20 kHz: (2n - 1) c / (2 dd) and n c / dd. Empty for a path difference near 0."""
     path_diff_m = _number(path_diff_m, 'path_diff_m', 0.0, 100.0, 'm')
+    temperature_c = _temperature(temperature_c)
     if path_diff_m < MIN_PATH_DIFF_M:
         return (), ()
     speed = sbir.speed_of_sound(temperature_c)
@@ -267,6 +284,7 @@ def classify(level_db, delay_ms):
 
     Severe criteria: a margin (-level) below 6 dB; a delay below 6 ms of a reflection that counts for the ITDG.
     """
+    level_db, delay_ms = _number(level_db, 'level_db'), _number(delay_ms, 'delay_ms')
     loud = -level_db < SEVERE_MARGIN_DB
     early = level_db >= SIGNIFICANT_DB and delay_ms < SEVERE_ITDG_MS
     return VERDICTS[loud + early]
@@ -496,18 +514,27 @@ def _cuts(speaker, speakers):
     low, high = sbir.FILTER_LIMITS['Peaking']['freq_hz']
     cuts, notes = [], []
     for record in speaker['reflections']:
-        if not (record['level_db'] >= SIGNIFICANT_DB or _sbir_dip(record)) or not record['peaks_hz']:
+        if not (record['level_db'] >= SIGNIFICANT_DB or _sbir_dip(record)):
             continue
-        freq, surface = record['peaks_hz'][0], record['surface']
+        surface = record['surface']
+        if not record['peaks_hz']:
+            notes.append(f"No cut for the {speaker['speaker']} {surface}: it has no peak below "
+                         f'{AUDIBLE_HZ:g} Hz.')
+            continue
+        freq = record['peaks_hz'][0]
         if not low <= freq <= high:
             notes.append(f"No cut for the {speaker['speaker']} {surface} peak at {freq:.0f} Hz: outside "
                          f'{low:g} to {high:g} Hz.')
             continue
         hit = next((n for n in notches if n[2] != surface and abs(n[0] / freq - 1) <= NOTCH_GUARD), None)
+        near = next((other for other in cuts if abs(other[0] / freq - 1) <= NOTCH_GUARD), None)
         if hit:
             notes.append(f"No cut for the {speaker['speaker']} {surface} peak at {freq:.0f} Hz: it is on the "
                          f'{hit[0]:.0f} Hz notch of the {hit[2]}.')
-        elif all(abs(other[0] / freq - 1) > NOTCH_GUARD for other in cuts):
+        elif near:
+            notes.append(f"No second cut for the {speaker['speaker']} {surface} peak at {freq:.0f} Hz: the "
+                         f'{near[0]:.0f} Hz cut for the {near[3]} covers it.')
+        else:
             cuts.append((freq, CUT_DB, CUT_Q, surface))
     return cuts, notes
 
@@ -537,7 +564,16 @@ def _user_filters(setup, speakers):
 
 def check_bounds(config, tweeters=(), ported=(), port_tuning_hz=None):
     """Refuse a configuration that breaks a hard bound. Only the filter types that this engine writes are allowed, so
-    nothing else (Gain, Volume, Loudness, processors) can add level."""
+    nothing else (Gain, Volume, Loudness, processors) can add level. A malformed configuration is refused too."""
+    try:
+        _check_bounds(config, tweeters, ported, port_tuning_hz)
+    except EarlyReflectionError:
+        raise
+    except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
+        raise EarlyReflectionError('Refused: the configuration is malformed', 'unsafe_config') from None
+
+
+def _check_bounds(config, tweeters, ported, port_tuning_hz):
     def refuse(text):
         raise EarlyReflectionError(f'Refused: {text}', 'unsafe_config')
 
@@ -648,19 +684,19 @@ def dsp_config(preset=None, layout='stereo', *, limiter_dbfs=-1.0, tweeter_hpf_h
     room_verdict = _worst(_judge(setup, speakers))
 
     filters = {'output_limiter': {'type': 'Limiter', 'parameters': {'clip_limit': limiter, 'soft_clip': True}}}
-    sides = []
+    # Your own filters act as if before the crossover: every output chain gets all of them.
+    yours = [(f'user_{number}', _biquad(item['type'], item['freq_hz'], item['q'], item['gain_db']))
+             for number, item in enumerate(user, 1)]
+    sides = []          # the cuts of each side, from its geometry
     for index, side in enumerate(('left', 'right')):
         speaker = speakers[min(index, len(speakers) - 1)]
         cuts, left_out = _cuts(speaker, speakers)
         notes += left_out
-        chosen = []
-        for number, (freq, gain, q, surface) in enumerate(cuts, 1):
-            name = f'{side}_{surface}_cut_{number}'
-            chosen.append((freq, name, _biquad('Peaking', freq, q, gain)))
-        for number, item in enumerate(user, 1):
-            chosen.append((item['freq_hz'], f'user_{number}', _biquad(item['type'], item['freq_hz'], item['q'],
-                                                                      item['gain_db'])))
-        sides.append(chosen)
+        sides.append([(f'{side}_{surface}_cut_{number}', _biquad('Peaking', freq, q, gain))
+                      for number, (freq, gain, q, surface) in enumerate(cuts, 1)])
+        if layout == '2.1':
+            notes += [f'The {side} {freq:.0f} Hz cut is at or below the crossover: the mains carry it, but the sub, '
+                      'which plays most of that range, does not.' for freq, *_ in cuts if freq <= crossover]
     if len(speakers) == 1:
         notes.append('One speaker given: both outputs get its cuts.')
 
@@ -669,14 +705,11 @@ def dsp_config(preset=None, layout='stereo', *, limiter_dbfs=-1.0, tweeter_hpf_h
             filters[name] = item
         return [name for name, _ in names_and_filters] + ['output_limiter']
 
-    def peq(side, keep=lambda freq: True):
-        return [(name, item) for freq, name, item in sides[side] if keep(freq)]
-
     protect = [] if subsonic is None else [('subsonic', _combo('ButterworthHighpass', subsonic))]
     mixer, tweeters, ported = None, [], []
     if layout == 'stereo':
         labels = ['left', 'right']
-        chains = [chain(protect + peq(0)), chain(protect + peq(1))]
+        chains = [chain(protect + sides[0] + yours), chain(protect + sides[1] + yours)]
         ported = [0, 1] if protect else []
     elif layout == '2.1':
         labels = ['left', 'right', 'sub']
@@ -684,19 +717,17 @@ def dsp_config(preset=None, layout='stereo', *, limiter_dbfs=-1.0, tweeter_hpf_h
         lowpass = ('sub_lowpass', _combo('LinkwitzRileyLowpass', crossover))
         delayed = [('sub_delay', {'type': 'Delay', 'parameters': {'delay': round(delay, 3), 'unit': 'ms'}})] \
             if round(delay, 3) else []
-        chains = [chain([highpass] + peq(0, lambda f: f > crossover)),
-                  chain([highpass] + peq(1, lambda f: f > crossover)), chain(protect + [lowpass] + delayed)]
+        chains = [chain([highpass] + sides[0] + yours), chain([highpass] + sides[1] + yours),
+                  chain(protect + [lowpass] + yours + delayed)]
         ported = [2] if protect else []
         mixer = [[(0, 0.0)], [(1, 0.0)], [(0, -6.03), (1, -6.03)]]
-        notes.append('The sub position is not part of the geometry, so the sub gets no cut.')
+        notes.append('The sub position is not part of the geometry, so the sub gets your own filters only.')
     else:
         labels = ['tweeter_left', 'tweeter_right', 'woofer_left', 'woofer_right']
         highpass = ('tweeter_highpass', _combo('LinkwitzRileyHighpass', tweeter_hz))
         lowpass = ('woofer_lowpass', _combo('LinkwitzRileyLowpass', tweeter_hz))
-        chains = [chain([highpass] + peq(0, lambda f: f > tweeter_hz)),
-                  chain([highpass] + peq(1, lambda f: f > tweeter_hz)),
-                  chain(protect + [lowpass] + peq(0, lambda f: f <= tweeter_hz)),
-                  chain(protect + [lowpass] + peq(1, lambda f: f <= tweeter_hz))]
+        chains = [chain([highpass] + sides[0] + yours), chain([highpass] + sides[1] + yours),
+                  chain(protect + [lowpass] + sides[0] + yours), chain(protect + [lowpass] + sides[1] + yours)]
         tweeters, ported = [0, 1], [2, 3] if protect else []
         mixer = [[(0, 0.0)], [(1, 0.0)], [(0, 0.0)], [(1, 0.0)]]
         notes.append('Check the tweeter high-pass against the data sheet, and test the outputs without tweeters first.')

@@ -223,7 +223,21 @@ python3 -m garage_audio.early_reflection_comb_filter_engine dsp-config --preset 
 Layouts: `stereo` (left, right), `2.1` (left, right, sub) and `biamp` (tweeter left and right, woofer left and right).
 
 It can cut 3 dB at the first peak of a reflection that counts, between 20 and 1000 Hz. It leaves a cut out, and says
-so in a comment, if it would land within 10 % of a notch of another surface. The exit status is 0 when a configuration
+so in a comment, if it would land within 10 % of a notch of another surface, or of a cut it already makes on that
+side.
+
+Where the cuts go:
+
+| Layout | Cuts from the geometry, per side | Your `--eq` and `--shelf` |
+| --- | --- | --- |
+| `stereo` | that side's output | both outputs |
+| `2.1` | that side's main; never the sub, whose position is unknown | both mains and the sub |
+| `biamp` | that side's tweeter and woofer | all four outputs |
+
+Your own filters act as if they were before the crossover, so the summed response stays right around it. In `2.1`, a
+comment names each geometry cut at or below the crossover, which the sub plays without it.
+
+The exit status is 0 when a configuration
 is printed, whatever the room verdict, which is written in a comment. No configuration fixes a reflection.
 
 | Option | Bounds |

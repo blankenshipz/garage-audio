@@ -152,6 +152,40 @@ class GeometryTests(unittest.TestCase):
             engine.analyze()
 
 
+    def test_invalid_temperature(self):
+        for value in (True, 1000, math.nan, math.inf, 'x', None):
+            for path in (0.0, 1.0, 20.0):
+                with self.subTest(value=value, path=path), self.assertRaises(engine.EarlyReflectionError):
+                    engine.comb(path, value)
+        for value in (True, 1000, math.nan, math.inf):
+            for function in (engine.analyze, engine.dsp_config):
+                with self.subTest(value=value), self.assertRaises(engine.EarlyReflectionError):
+                    function('bare-concrete-floor-bounce', temperature_c=value)
+
+    def test_helpers_raise_only_the_engine_error(self):
+        point = (1.0, 1.0, 1.0)
+        calls = (lambda: engine.classify('a', 1.0), lambda: engine.classify(math.nan, 1.0),
+                 lambda: engine.classify(-3.0, math.inf), lambda: engine.image_point(None, point, 0, 0.0),
+                 lambda: engine.image_point(point, point, 3, 0.0), lambda: engine.image_point(point, point, 0, 1.0),
+                 lambda: engine.image_point(point, (-1.0, 1.0, 1.0), 0, 0.0),
+                 lambda: engine.off_axis_db(point, None, point), lambda: engine.off_axis_db((1, 1), point, point),
+                 lambda: engine.check_bounds({}), lambda: engine.check_bounds(None),
+                 lambda: engine.check_bounds({'devices': {}, 'filters': {'a': 1}, 'pipeline': []}))
+        for number, call_it in enumerate(calls):
+            with self.subTest(number), self.assertRaises(engine.EarlyReflectionError):
+                call_it()
+
+    def test_no_generated_cut_is_left_out_silently(self):
+        record = dict(surface='floor', level_db=-3.0, peaks_hz=[400.0], notches_hz=[], distance_db=-9.0)
+        speaker = {'speaker': 'left', 'reflections': [record, {**record, 'surface': 'ceiling', 'peaks_hz': [420.0]},
+                                                      {**record, 'surface': 'rear', 'peaks_hz': []}]}
+        cuts, notes = engine._cuts(speaker, [speaker])
+        self.assertEqual([cut[3] for cut in cuts], ['floor'])
+        self.assertEqual(len(notes), 2)
+        self.assertIn('ceiling peak at 420 Hz', notes[0])
+        self.assertIn('left rear: it has no peak', notes[1])
+
+
 class VerdictTests(unittest.TestCase):
     def test_margin_boundary(self):
         self.assertEqual(engine.classify(-6.0, 20.0), 'pass')
@@ -382,6 +416,56 @@ class CamillaTests(unittest.TestCase):
                     self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                     count += 1
         self.assertEqual(count, len(setups) * len(variants))
+
+    def chains(self, result):
+        """Per output, the (type, freq, gain) of its Biquads in the emitted YAML, which lints and passes CamillaDSP."""
+        parsed = YAML.parse_yaml(result['yaml'])
+        report = dsp_linter.lint_dsp_config(parsed, **result['lint_options'])
+        self.assertEqual((report['verdict'], report['warnings']), ('pass', []))
+        done = self.camilla(result['yaml'])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        found = []
+        for step in parsed['pipeline']:
+            if step['type'] != 'Filter':
+                continue
+            self.assertEqual(step['names'][-1], 'output_limiter')
+            values = [parsed['filters'][name]['parameters'] for name in step['names']]
+            found.append([(v['type'], v['freq'], v['gain']) for v in values if 'gain' in v])
+        return found
+
+    def test_every_requested_cut_reaches_every_output(self):
+        # Below, at and above the crossover of the layout, and the ends of the allowed ranges, all at once.
+        cases = (('stereo', {}, (20.0, 50.0, 80.0, 200.0, 1000.0)),
+                 ('2.1', {'sub_crossover_hz': 80.0}, (20.0, 50.0, 80.0, 200.0, 1000.0)),
+                 ('2.1', {'sub_crossover_hz': 200.0, 'port_tuning_hz': 30.0}, (20.0, 199.0, 200.0, 201.0)),
+                 ('biamp', {'tweeter_hpf_hz': 800.0}, (20.0, 500.0, 800.0, 1000.0)),
+                 ('biamp', {'port_tuning_hz': 50.0}, (20.0, 1000.0)))
+        shelves = ((20.0, -2.0), (80.0, -3.0), (500.0, -12.0))
+        for layout, options, frequencies in cases:
+            eq = tuple((freq, -1.0 - number) for number, freq in enumerate(frequencies))
+            wanted = [('Peaking', *item) for item in eq] + [('Lowshelf', *item) for item in shelves]
+            with self.subTest(layout=layout, **options):
+                found = self.chains(engine.dsp_config('two-car-treated-symmetric', layout, eq=eq, shelves=shelves,
+                                                      **options))
+                self.assertEqual(len(found), {'stereo': 2, '2.1': 3, 'biamp': 4}[layout])
+                for output, chain in enumerate(found):
+                    self.assertEqual(chain, wanted, output)
+
+    def test_generated_cuts_are_in_the_outputs_of_their_side(self):
+        # asymmetric-side-wall-slap: 689 Hz on the left, 186 Hz on the right.
+        left, right = ('Peaking', 689, -3.0), ('Peaking', 186, -3.0)
+        cases = (('stereo', {}, [[left], [right]]),
+                 ('2.1', {'sub_crossover_hz': 80.0}, [[left], [right], []]),
+                 ('2.1', {'sub_crossover_hz': 200.0}, [[left], [right], []]),
+                 ('biamp', {'tweeter_hpf_hz': 800.0}, [[left], [right], [left], [right]]))
+        for layout, options, wanted in cases:
+            with self.subTest(layout=layout, **options):
+                result = engine.dsp_config('asymmetric-side-wall-slap', layout, **options)
+                found = [[(kind, round(freq), gain) for kind, freq, gain in chain] for chain in self.chains(result)]
+                self.assertEqual(found, wanted)
+                below = options.get('sub_crossover_hz') == 200.0
+                self.assertEqual('right 186 Hz cut is at or below the crossover' in result['yaml'], below)
+                self.assertNotIn('left 689 Hz cut is at or below', result['yaml'])
 
     def test_cli_yaml(self):
         for layout in engine.LAYOUTS:
