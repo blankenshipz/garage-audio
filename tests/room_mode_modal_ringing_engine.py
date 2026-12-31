@@ -235,6 +235,14 @@ class PositionTests(unittest.TestCase):
             self.assertIn(message, call(command, '--preset', 'two-car-standard-concrete')[1])
         self.assertNotIn('CUT_Q_LIMITED', codes(engine.analyze(setup('three-car-shop-treated'))))
 
+    def test_an_edited_sub_delay_is_still_bounded(self):
+        good = setup('two-car-standard-concrete')
+        report = engine.analyze(good)
+        for delay in (50.0, -0.1, math.nan):
+            with self.subTest(delay), self.assertRaises(engine.RoomModeError) as caught:
+                engine.build_config({**good, 'sub_delay_ms': delay}, report)
+            self.assertEqual(caught.exception.code, 'unsafe')
+
     def test_boost_on_a_null_is_refused(self):
         report = engine.analyze(setup('unsafe-null-boost-fail'))
         self.assertEqual(report['verdict'], 'fail')
@@ -274,7 +282,87 @@ class PositionTests(unittest.TestCase):
                                       listener=(10, 8, 3)))
         move = seat(report, '(1,0,0)')['reposition']
         self.assertEqual(move['units'], 'ft')
-        self.assertAlmostEqual(abs(move['delta']['x']), 5.0, delta=0.01)    # a quarter of the length
+        self.assertAlmostEqual(abs(move['delta']['x']), 20 / 6, delta=0.01)    # from half to a third of the length
+
+    def test_following_the_null_moves_of_a_preset_leaves_fewer_nulls(self):
+        def warned(report):
+            return [item for item in report['positions'] if item['class'] == 'cancellation_null' and item['primary']]
+
+        before = engine.analyze(setup('center-room-null-warn'))
+        point = list(setup('center-room-null-warn')['listener'])
+        for item in warned(before):
+            for axis in item['reposition']['delta']:
+                number = engine.AXES.index(axis)
+                point[number] = item['reposition']['new_position'][number]
+        after = engine.analyze(setup('center-room-null-warn', listener=tuple(point)))
+        self.assertLess(len(warned(after)), len(warned(before)))
+        self.assertEqual(warned(after), [])
+
+    def test_a_move_off_a_first_order_null_misses_the_second_order_null(self):
+        for length, width in ((5.0, 3.0), (6.0, 4.6), (6.2, 4.8), (6.7, 6.1), (7.5, 5.8), (9.0, 7.0)):
+            for share in (0.45, 0.5, 0.55):
+                size = (length, width)
+                report = engine.analyze(setup(length=length, width=width, height=2.7, speaker=(0.4, 0.6, 1.1),
+                                              listener=(share * length, share * width, 1.1)))
+                for axis, label in enumerate(('(1,0,0)', '(0,1,0)')):
+                    with self.subTest(size=size, share=share, label=label):
+                        item = seat(report, label)
+                        self.assertEqual(item['class'], 'cancellation_null')
+                        value = item['reposition']['new_position'][axis]
+                        self.assertGreater(abs(math.cos(2 * math.pi * value / size[axis])), engine.NULL_PRESSURE)
+
+    def test_every_new_position_is_accepted_as_input(self):
+        for units, length, width, height, z in (('m', 6.096, 4.8, 2.7, 1.1), ('ft', 20.016, 16.0, 9.0, 3.6)):
+            values = {'length': length, 'width': width, 'height': height, 'speaker': (length, width, height),
+                      'listener': (length, width / 2, z)}
+            report = engine.analyze(setup(units=units, **values))
+            moves = [item['reposition'] for item in report['positions'] if item['reposition']]
+            self.assertTrue(moves)
+            for move in moves:
+                with self.subTest(units=units, move=move):
+                    setup(units=units, **{**values, move['move']: move['new_position']})
+
+    def test_cut_it_is_said_only_when_a_cut_covers_the_mode(self):
+        said = set()
+        for name in engine.PRESETS:
+            report = engine.analyze(setup(name))
+            room = tuple(report['inputs'][length] for length in engine.LENGTHS)
+            nulls = [item['frequency_hz'] for item in engine.room_modes(setup(name))
+                     if abs(engine.pressure(item['indices'], report['inputs']['listener'], room))
+                     <= engine.NULL_PRESSURE]
+            for finding in report['findings']:
+                if finding['code'] != 'MODE_BOOM':
+                    continue
+                item = seat(report, re.search(r'\(\d,\d,\d\)', finding['message']).group())
+                cuts = report['notches']['sub' if item['source'] == 'sub' else 'main']
+                # A mode withheld for a null has no cut, even if the cut of another mode happens to lie close.
+                nulled = any(abs(null / item['frequency_hz'] - 1) <= engine.SAME_MODE_SHARE for null in nulls)
+                covered = not nulled and any(abs(freq / item['frequency_hz'] - 1) <= engine.MERGE_SHARE
+                                             for freq, _, _ in cuts)
+                with self.subTest(preset=name, mode=item['label']):
+                    self.assertEqual('Cut it' in finding['message'], covered)
+                    if not covered:
+                        self.assertIn('No cut is made for it: a null at the seat is within 1% of it.', finding['message'])
+                said.add(covered)
+        self.assertEqual(said, {True, False})
+
+    def test_a_missing_cut_states_its_own_reason(self):
+        def booms(**values):
+            report = engine.analyze(setup('two-car-standard-concrete', **values))
+            return [item['message'] for item in report['findings'] if item['code'] == 'MODE_BOOM']
+
+        for name, value, reason in (('MAX_NOTCHES', 0, 'cuts per output went to deeper ones'),
+                                    ('MIN_NOTCH_DB', 100.0, 'it would be shallower than 100 dB')):
+            with mock.patch.object(engine, name, value):
+                messages = booms()
+            self.assertTrue(messages)
+            self.assertFalse([text for text in messages if 'Cut it' in text])
+            self.assertTrue([text for text in messages if reason in text], messages)
+        report = engine.analyze(setup(layout='2.1', length=6.7, width=6.1, height=2.7,
+                                      speaker=(0.4, 1.6, 1.1), listener=(6.2, 3.0, 1.1)))
+        low = [item['message'] for item in report['findings']
+               if item['code'] == 'MODE_BOOM' and '(1,0,0)' in item['message']]
+        self.assertIn('no subwoofer position is given', low[0])
 
     def test_open_bay(self):
         report = engine.analyze(setup('open-bay-door-garage'))

@@ -358,20 +358,36 @@ def classify(source_pressure, listener_pressure):
 
 def _move(who, point, delta, setup):
     scale = 1.0 if setup['units'] == 'm' else 1 / METERS_PER_FOOT
+
+    def inside(value, size):
+        # Rounding must not put the point outside the room: this output has to be accepted as input again.
+        limit = size * scale * (1 + 1e-12)
+        return _round(value * scale) if _round(value * scale) <= limit else math.floor(limit * 100) / 100
+
     return {'move': who, 'units': setup['units'],
             'delta': {axis: _round(value * scale) for axis, value in zip(AXES, delta) if value},
-            'new_position': [_round((value + change) * scale) for value, change in zip(point, delta)]}
+            'new_position': [inside(value + change, setup[name])
+                             for value, change, name in zip(point, delta, LENGTHS)]}
 
 
 def reposition_null(setup, mode, nulls_of):
-    """Move the listener off every node of this mode: a quarter of the node spacing, staying inside the room."""
+    """Move the listener off every node of this mode, staying inside the room.
+
+    An axial mode gets |cos| = 0.5, a sixth of the node spacing from a node: a quarter of the spacing (|cos| = 0.707)
+    is exactly a node of the mode of twice the order on that axis. Tangential and oblique modes go a quarter of the
+    spacing on each axis, because their pressures multiply and 0.5 on each could still be a null.
+    """
     room = tuple(setup[name] for name in LENGTHS)
     point, delta = list(setup['listener']), [0.0, 0.0, 0.0]
+    axial = sum(1 for index in mode['indices'] if index) == 1
     for axis, (index, size) in enumerate(zip(mode['indices'], room)):
         if not index or abs(math.cos(index * math.pi * point[axis] / size)) > math.sqrt(0.5) - 1e-9:
             continue
-        # Positions along this axis where |cos| is cos(45 deg); take the nearest one that leaves the fewest nulls.
-        targets = [size * (2 * number + 1) / (4 * index) for number in range(2 * index)]
+        # Positions along this axis with that |cos|; take the nearest one that leaves the fewest nulls.
+        if axial:
+            targets = [size * number / (3 * index) for number in range(1, 3 * index) if number % 3]
+        else:
+            targets = [size * (2 * number + 1) / (4 * index) for number in range(2 * index)]
         best = min(targets, key=lambda value: (abs(value - point[axis]) > size / (2 * index) + 1e-9,
                                                nulls_of((*point[:axis], value, *point[axis + 1:])),
                                                abs(value - point[axis]), value))
@@ -443,8 +459,13 @@ def notch_for(mode, coupling):
     return mode['frequency_hz'], _round(min(max(q, NOTCH_Q[0]), NOTCH_Q[1]), 3), -depth
 
 
-def notches(setup, modes, ceiling_hz):
-    """The cuts per output group ('main' and, for 2.1, 'sub'). Only modes that boom and ring at the listener."""
+def notches(setup, modes, ceiling_hz, why=None):
+    """The cuts per output group ('main' and, for 2.1, 'sub'). Only modes that boom and ring at the listener.
+
+    ``why`` receives, per (group, mode label) of a booming and ringing mode, None when a cut covers it (its own or
+    a neighbour it was merged into) and otherwise the reason it has none.
+    """
+    why = {} if why is None else why
     groups = {'main': []}
     if setup['layout'] == '2.1':
         groups['sub'] = []
@@ -468,21 +489,29 @@ def notches(setup, modes, ceiling_hz):
                     continue
             source = pressure(mode['indices'], point, room)
             listener = pressure(mode['indices'], setup['listener'], room)
-            if (mode['uncertain'] or classify(source, listener) != 'booming_peak' or mode['t60_s'] < RING_T60_S
-                    or any(abs(other / freq - 1) <= SAME_MODE_SHARE for other in nulled)):
+            if mode['uncertain'] or classify(source, listener) != 'booming_peak' or mode['t60_s'] < RING_T60_S:
+                continue
+            key = group, mode['label']
+            if any(abs(other / freq - 1) <= SAME_MODE_SHARE for other in nulled):
+                why[key] = f'a null at the seat is within {SAME_MODE_SHARE * 100:g}% of it'
                 continue
             item = notch_for(mode, abs(source * listener))
             if item:
-                candidates.append(item)
-        for item in sorted(candidates, key=lambda item: (item[2], item[0])):      # the deepest first
+                candidates.append((item, key))
+            else:
+                why[key] = f'it would be shallower than {MIN_NOTCH_DB:g} dB'
+        for item, _ in sorted(candidates, key=lambda pair: (pair[0][2], pair[0][0])):      # the deepest first
             if len(chosen) < MAX_NOTCHES and all(abs(item[0] / other[0] - 1) > MERGE_SHARE for other in chosen):
                 chosen.append(item)
         chosen.sort()
+        for item, key in candidates:
+            merged = any(abs(item[0] / other[0] - 1) <= MERGE_SHARE for other in chosen)
+            why[key] = None if merged else f'the {MAX_NOTCHES} cuts per output went to deeper ones'
     return groups
 
 
 # ---- report ---------------------------------------------------------------------------------------
-def _findings(setup, summary, found, cuts):
+def _findings(setup, summary, found, cuts, why):
     result = []
 
     def add(severity, code, message):
@@ -498,8 +527,13 @@ def _findings(setup, summary, found, cuts):
             add('warn', 'MODE_NULL', f"Null at the seat: {item['label']} at {item['frequency_hz']:g} Hz. Do not boost; "
                                      f"{move_text(item['reposition'])}.")
         elif item['class'] == 'booming_peak' and item['primary'] and item['t60_s'] >= RING_T60_S:
+            key = 'sub' if item['source'] == 'sub' else 'main', item['label']
+            # No entry: only the subwoofer's range is left out of the main cuts, and there is no subwoofer position.
+            reason = why.get(key, 'the subwoofer plays it and no subwoofer position is given')
+            move = move_text(item['reposition'])
+            advice = f'Cut it, or {move}' if reason is None else f'No cut is made for it: {reason}. Instead, {move}'
             add('warn', 'MODE_BOOM', f"Booming at the seat: {item['label']} at {item['frequency_hz']:g} Hz rings "
-                                     f"{item['t60_s']:g} s. Cut it, or {move_text(item['reposition'])}.")
+                                     f"{item['t60_s']:g} s. {advice}.")
     quiet = [item for item in found if item['class'] == 'cancellation_null' and not item['primary']]
     if quiet:
         add('info', 'OTHER_NULLS', f"Nulls at the seat that raise no warning: {len(quiet)}, the lowest "
@@ -542,8 +576,9 @@ def analyze(setup):
     modes = room_modes(setup)
     summary = room_summary(setup, modes)
     found = positions(setup, modes, summary['dominant_ceiling_hz'])
-    cuts = notches(setup, modes, summary['dominant_ceiling_hz'])
-    findings = _findings(setup, summary, found, cuts)
+    why = {}
+    cuts = notches(setup, modes, summary['dominant_ceiling_hz'], why)
+    findings = _findings(setup, summary, found, cuts, why)
     return {'verdict': _verdict(findings), 'applied': False, 'live_sound_changed': False,
             'inputs': {**setup, 'peq': [list(item) for item in setup['peq']]},
             'room': summary, 'modes': modes, 'positions': found,
@@ -618,7 +653,8 @@ def build_config(setup, report):
         if setup['subsonic_hz'] is not None:
             filters['subsonic_highpass'] = _combo('ButterworthHighpass', setup['subsonic_hz'])
             sub.insert(0, 'subsonic_highpass')
-        filters['sub_delay'] = {'type': 'Delay', 'parameters': {'delay': setup['sub_delay_ms'], 'unit': 'ms'}}
+        delay = _number(setup['sub_delay_ms'], 'sub_delay_ms', BOUNDS['sub_delay_ms'], 'unsafe')
+        filters['sub_delay'] = {'type': 'Delay', 'parameters': {'delay': delay, 'unit': 'ms'}}
         chain([0, 1], ['main_highpass', *modal['main'], *shared])
         chain([2], [*sub, *modal['sub'], *shared, 'sub_delay'])
     else:

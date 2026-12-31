@@ -51,7 +51,12 @@ arguments. `presets` and `thresholds` only list things and exit 0.
   node. **not_excited**: the speaker is on a node, so the mode is hardly played. **uncertain**: see the open bay
   limit below. **partial**: anything in between.
 - **A null cannot be equalised.** More power also raises the reflection that cancels it. Move instead: the tool prints
-  how far, and the new spot stays inside the room. Run it again after moving, because one move can change other modes.
+  how far, and the new spot stays inside the room. For an axial mode it moves you to where
+  that mode is at half its peak pressure (for the first mode, a third or two thirds of the way along), because the
+  quarter points are nulls of the mode an octave up. Run it again after moving, because one move
+  can change other modes.
+- **Booming advice** says `Cut it` only when the draft filter has a cut for that mode, its own or a close neighbour's
+  that it was merged into. Otherwise it says why there is none, and gives only the move.
 - **warn** means there is something to act on. **fail** means you asked for something unsafe, such as a boost.
   Peaks and nulls raise a warning only for the strongest modes (axial, 1st and 2nd order); the rest are in the table.
   So **pass does not mean the seat has no nulls**: the `OTHER_NULLS` line says how many others it found, up to the
@@ -115,7 +120,7 @@ Room modes: WARN
   (0,1,1)  tangential    85.04    0.435     0.217   16.8     1.268
   (1,1,1)  oblique       88.82    0.381     0.190   15.4     1.539
 Findings:
-  [warn] MODE_NULL: Null at the seat: (0,1,0) at 53.63 Hz. Do not boost; move listener y -0.80 m.
+  [warn] MODE_NULL: Null at the seat: (0,1,0) at 53.63 Hz. Do not boost; move listener y +0.53 m.
   [info] OTHER_NULLS: Nulls at the seat that raise no warning: 4, the lowest (1,1,0) at 59.43 Hz. Counted up to 200 Hz and order 1; only 1st and 2nd order axial modes warn. The position command lists them.
   [info] BOLT_AREA: The room proportions are outside the approximate Bolt area.
   [info] BONELLO: The mode count per 1/3 octave falls at 31.2 Hz.
@@ -141,8 +146,8 @@ Positions: WARN
   (0,1,1)     72.92    +0.20        -     +0.00  cancellation_null
   (1,1,1)     78.00    +0.20        -     +0.00  cancellation_null
 Findings:
-  [warn] MODE_NULL: Null at the seat: (1,0,0) at 27.68 Hz. Do not boost; move listener x -1.55 m.
-  [warn] MODE_NULL: Null at the seat: (0,1,0) at 35.75 Hz. Do not boost; move listener y +1.20 m.
+  [warn] MODE_NULL: Null at the seat: (1,0,0) at 27.68 Hz. Do not boost; move listener x -1.03 m.
+  [warn] MODE_NULL: Null at the seat: (0,1,0) at 35.75 Hz. Do not boost; move listener y +0.80 m.
   [info] OTHER_NULLS: Nulls at the seat that raise no warning: 4, the lowest (1,1,0) at 45.21 Hz. Counted up to 200 Hz and order 1; only 1st and 2nd order axial modes warn. The position command lists them.
   [info] BOLT_AREA: The room proportions are outside the approximate Bolt area.
   [info] BONELLO: The mode count per 1/3 octave falls at 31.2 Hz.
@@ -171,7 +176,7 @@ Asking for a boost on a null is refused:
 
 ```console
 $ python3 -m garage_audio.room_mode_modal_ringing_engine dsp-config --preset unsafe-null-boost-fail; echo "exit $?"
-refused: A boost of +6 dB at 27.7 Hz is refused: it sits on the null of (1,0,0) at 27.68 Hz, which no power fills; move listener x -1.55 m.
+refused: A boost of +6 dB at 27.7 Hz is refused: it sits on the null of (1,0,0) at 27.68 Hz, which no power fills; move listener x -1.03 m.
 exit 2
 ```
 
