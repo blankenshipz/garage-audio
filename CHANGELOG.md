@@ -164,23 +164,26 @@ another entry says otherwise. None plays or applies anything, and all are tested
 
 ### Added: scenes, room history, routing, fleet planning and acoustic planners
 
-These were merged without entries here. The acoustic planners apply nothing. Listening scenes, quiet hours, the sleep timer and
-profile bundle imports can change playback or stored settings when asked.
+These were merged without entries here. The acoustic planners change no sound, though target curves can be saved. Listening
+scenes, quiet hours, the sleep timer and profile bundle imports can change playback or stored settings when asked.
 
 - Dashboard tool timeline, quick actions and health strip (PR #39).
 - [Listening scenes](docs/listening-scenes.md) and [guided room tuning](docs/guided-room-tuning.md), both new since 0.1.0, with
   their ops MCP tools (PR #40) and a dashboard panel for scenes and source routing (PR #51).
 - Portable [profile bundles](docs/profile-bundles.md) (PRs #41 and #46), and [quiet hours and a sleep
   timer](docs/playback-schedules.md), which never start playback, and whose volume ceilings only lower the volume (PR #42).
-- [Acoustic history and drift](docs/acoustic-history.md) (PRs #43, #44 and #62), [source routing](docs/source-routing.md)
-  (PR #45), [fleet planning](docs/fleet-profiles.md) (PR #47), [audit reports](docs/audit-report.md) (PR #49).
-- [Target curves](docs/target-curves.md) (PRs #50 and #56), [crossover advisor](docs/crossover-advisor.md) (PR #52),
-  [room modes](docs/room-acoustics.md) (PRs #54 and #63), [room decay](docs/room-decay.md) (PRs #58 and #66),
+- [Acoustic history and drift](docs/acoustic-history.md), with a dashboard panel and ops MCP tools (PRs #43, #44 and #62),
+  [source routing](docs/source-routing.md) (PR #45), [fleet planning](docs/fleet-profiles.md) (PR #47) and
+  [audit reports](docs/audit-report.md) (PR #49).
+- [Target curves](docs/target-curves.md) (PR #50), [crossover advisor](docs/crossover-advisor.md) (PR #52),
+  [room modes](docs/room-acoustics.md) (PR #54), [room decay](docs/room-decay.md) (PR #58),
   [multi-sub](docs/multisub-optimizer.md) (PR #61).
-- [Loudness](docs/loudness-planner.md) (PRs #64, #71 and #72), [zone sync](docs/zone-sync.md) (PR #67),
+- [Loudness](docs/loudness-planner.md) (PRs #64 and #71), [zone sync](docs/zone-sync.md) (PR #67),
   [gain staging](docs/gain-staging.md) (PR #70), [measurement QA](docs/measurement-qa.md) (PR #75).
-- Ops MCP tools and agent operations for these (PRs #53, #55, #57, #59, #65, #69, #74 and #76), hardening of the crossover
-  audit, room decay, multi-sub and tuning ledger (PR #68), and README and guide refreshes (PRs #60 and #73).
+- Dashboard panels for target curves and audit reports (PR #56), room modes and crossover (PR #63), room decay and multi-sub
+  (PR #66), and loudness, quiet hours and the sleep timer (PR #72).
+- Ops MCP tools and agent operations for many of these (PRs #53, #55, #57, #59, #65, #69, #74 and #76), hardening of the
+  crossover audit, room decay, multi-sub and tuning ledger (PR #68), and README and guide refreshes (PRs #60 and #73).
 
 ### Changed: a pre-purchase recipe, and links from the parts list to maintenance
 
