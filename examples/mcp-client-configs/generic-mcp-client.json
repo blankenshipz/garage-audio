@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "garage-audio-ops-http": {
+      "url": "http://<GARAGE_HOST>:8766/mcp",
+      "headers": {
+        "Authorization": "Bearer <TOKEN>"
+      }
+    },
+    "garage-audio-ops-ssh": {
+      "command": "ssh",
+      "args": [
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "<GARAGE_HOST>",
+        "exec <CHECKOUT_PATH>/.venv/bin/python -m garage_audio.ops_mcp --config <CONFIG_PATH>"
+      ]
+    }
+  }
+}

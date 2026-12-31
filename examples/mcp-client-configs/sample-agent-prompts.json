@@ -1,0 +1,115 @@
+{
+  "server": "garage-audio-ops",
+  "prompts": [
+    {
+      "id": "connection-check",
+      "prompt": "Call get_ops_config on garage-audio-ops and tell me allow_write, allow_playback, allow_measure and mode.",
+      "tools": ["get_ops_config"],
+      "access": ["read"],
+      "expect": "The effective configuration. With the read-only configuration all three switches are false. It contacts no audio hardware."
+    },
+    {
+      "id": "health-check",
+      "prompt": "Is the garage audio system healthy? Do not change anything.",
+      "tools": ["get_status", "diagnose"],
+      "access": ["read"],
+      "expect": "A report of the service, containers, Music Assistant and CamillaDSP. On a computer without the stack, most of it is reported as unavailable."
+    },
+    {
+      "id": "limiter-design",
+      "prompt": "Plan a protection limiter and high-pass for a 10 inch garage PA speaker on a 200 W amplifier with 32 dB gain. Only plan it.",
+      "tools": ["limiter_design"],
+      "access": ["read"],
+      "arguments": {
+        "limiter_design": {"driver_preset": "garage_pa_10", "amp_power_w": 200, "amp_gain_db": 32, "dac_preset": "consumer_2vrms"}
+      },
+      "expect": "A limiter ceiling and a high-pass frequency, with applied: false. An example, not a setting for your speakers."
+    },
+    {
+      "id": "room-modes",
+      "prompt": "My garage is 6.1 m long, 5.5 m wide and 2.7 m high. Which bass notes will ring?",
+      "tools": ["room_modes_analyze"],
+      "access": ["read"],
+      "arguments": {
+        "room_modes_analyze": {"length_m": 6.1, "width_m": 5.5, "height_m": 2.7}
+      },
+      "expect": "Predicted modes of a rectangular room. An open door, shelves and cars change the real ones."
+    },
+    {
+      "id": "sub-placement",
+      "prompt": "I have two subwoofers. Simulate them in the corners of a 6.1 by 5.5 by 2.7 m garage and suggest delay, polarity and trim.",
+      "tools": ["multisub_optimize"],
+      "access": ["read"],
+      "arguments": {
+        "multisub_optimize": {"preset": "garage_dual_corners", "dimensions_m": [6.1, 5.5, 2.7]}
+      },
+      "expect": "A calculated plan from a room model, not a measurement. Nothing is applied."
+    },
+    {
+      "id": "amp-match",
+      "prompt": "Can an amplifier rated 100 W into 8 ohm and 160 W into 4 ohm drive two 8 ohm, 80 W, 89 dB speakers in parallel?",
+      "tools": ["amp_match_evaluate"],
+      "access": ["read"],
+      "arguments": {
+        "amp_match_evaluate": {
+          "amplifier": {"min_rated_impedance_ohm": 4, "rated_power_8ohm_w": 100, "rated_power_4ohm_w": 160},
+          "speakers": [{"nominal_impedance_ohm": 8, "rms_power_w": 80, "sensitivity_db_1w1m": 89, "count": 2}],
+          "wiring": "parallel"
+        }
+      },
+      "expect": "This example fails: in parallel the load can dip below the amplifier's 4 ohm minimum. The answer also gives the power per speaker. Use the ratings from your own data sheets."
+    },
+    {
+      "id": "noise-floor",
+      "prompt": "The mini-split is running. How loud does music need to be to stay clear of it for an hour?",
+      "tools": ["noise_floor_assess"],
+      "access": ["read"],
+      "arguments": {
+        "noise_floor_assess": {"preset": "mini_split_hvac", "target_listening_dba": 75, "session_minutes": 60}
+      },
+      "expect": "An estimate from a typical noise preset. Measured levels give a better answer."
+    },
+    {
+      "id": "power-and-hum",
+      "prompt": "Can a 15 A circuit carry my amp, streamer and air compressor, and why might I hear 120 Hz hum?",
+      "tools": ["power_circuit_budget", "ground_loop_diagnose"],
+      "access": ["read"],
+      "arguments": {
+        "power_circuit_budget": {
+          "loads": [{"preset": "class_d_stereo_amp"}, {"preset": "mini_pc_streamer"}, {"preset": "air_compressor"}],
+          "circuit": "us_15a_120v"
+        },
+        "ground_loop_diagnose": {"interconnect": "unbalanced_rca_ts", "observed_hz": 120, "mains_hz": 60}
+      },
+      "expect": "A load budget and safe things to try for the hum. It does not replace an electrician."
+    },
+    {
+      "id": "dsp-change-with-undo",
+      "prompt": "The left speaker booms at 63 Hz. Save a snapshot, read the current filters, cut 4 dB there, and tell me how to undo it.",
+      "tools": ["dsp_snapshot_save", "dsp_get_filters", "dsp_update_peq", "dsp_snapshot_list", "dsp_snapshot_restore"],
+      "access": ["read", "write"],
+      "arguments": {
+        "dsp_snapshot_save": {"name": "before-boom-cut"},
+        "dsp_update_peq": {"channel": "left", "filters": [{"type": "Peaking", "freq": 63, "q": 4, "gain": -4}]}
+      },
+      "expect": "Worker mode only, with allow_write true. The filters list replaces the channel's whole list, so the agent must keep the filters it read. Restore takes the snapshot id from dsp_snapshot_list. A sound change stops playback."
+    },
+    {
+      "id": "legacy-undo",
+      "prompt": "I use my own CamillaDSP. Show me the automatic backups so I can undo the last filter change.",
+      "tools": ["dsp_list_backups", "dsp_restore_backup"],
+      "access": ["read", "write"],
+      "expect": "Legacy mode only. The agent lists backups and restores the one you pick. Restoring needs allow_write true."
+    },
+    {
+      "id": "ask-on-platform-agent",
+      "prompt": "Ask the on-platform agent why the music sounds quiet today.",
+      "tools": ["agent_ask"],
+      "access": ["delegate"],
+      "arguments": {
+        "agent_ask": {"message": "Why does the music sound quiet today? Explain before changing anything."}
+      },
+      "expect": "Needs worker mode, all three switches and no require_approval, so the read-only configuration refuses it. Explain before changing anything is a request, not enforcement. Source only so far, tested with scripted providers."
+    }
+  ]
+}
