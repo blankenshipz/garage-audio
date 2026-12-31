@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "bundle_id": "04-clipping-and-garage-rattle",
+  "synthetic": true,
+  "anonymized": true,
+  "notice": "Synthetic, anonymized example. Not captured from a real system; no value identifies a person, host or device.",
+  "title": "Harsh distortion, boomy bass and a rattling garage door",
+  "reported_symptom": "At moderate volume the sound is harsh, the bass booms and the sectional garage door rattles on low notes.",
+  "sources": [
+    "garage_audio/gain_staging.py",
+    "garage_audio/vibration_advisor.py",
+    "garage_audio/audio_config.py",
+    "docs/gain-staging.md"
+  ],
+  "evidence": {
+    "level_chain": {
+      "dac_full_scale_dbu": 16.0,
+      "headroom_db": -6.0,
+      "analog_pad_db": 0.0,
+      "amplifier_sensitivity_vrms": 1.4,
+      "limiter_clip_limit_dbfs": -1.0,
+      "digital_clipped_samples": 0,
+      "bass_peak": {
+        "freq_hz": 62.0,
+        "q": 4.0,
+        "above_target_db": 5.0
+      },
+      "rattle": {
+        "source": "garage_door_track",
+        "onset_hz": 62.0,
+        "subwoofer_near_door": true
+      }
+    }
+  }
+}
