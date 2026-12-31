@@ -28,6 +28,18 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Added: starter presets, room blueprints and bi-amp crossover alignment
+
+They play and apply nothing. The configurations are checked by validators and the DSP linter, not measured or heard in a real garage.
+
+- [Preset library and recipes](docs/PRESET_LIBRARY_AND_RECIPES.md) with [six CamillaDSP starter presets](examples/starter-presets/README.md)
+  for 2.0, 2.1 and bi-amp, and a validator for your own edits (PR #363).
+- [Case studies and room blueprints](docs/CASE_STUDIES_AND_ROOM_BLUEPRINTS.md) with
+  [five configurations and a validator](examples/room-blueprints/README.md). Example scenarios, not customer stories (PR #372).
+- [Bi-amp crossover alignment engine](docs/biamp-crossover-alignment-engine.md)
+  (`python3 -m garage_audio.biamp_crossover_alignment_engine`): crossover, delay, cut-only level match and vertical lobing for an active
+  two-way speaker. It refuses a tweeter high-pass below 800 Hz or twice the tweeter's resonance (PR #441).
+
 ### Added: agent and MCP client integration guide
 
 - [Agent and MCP integration guide](docs/AGENT_AND_MCP_INTEGRATION_GUIDE.md) with a [client kit](examples/mcp-client-kit/README.md):

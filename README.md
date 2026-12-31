@@ -58,6 +58,9 @@ The templates were checked against the server's code, not with the real client a
 | Check a deployment bundle before you install it | [Self-hosting operations runbook](docs/SELF_HOSTING_OPERATIONS_RUNBOOK.md), [preflight kit](examples/ops-runbook-kit/README.md) |
 | Work through real tasks, or choose parts for a system | [Use-case cookbook](docs/guides/use-cases.md), [hardware blueprints](docs/guides/hardware-setups.md) |
 | Choose hardware for a budget | [Hardware buyer's guide](docs/HARDWARE_BUYERS_GUIDE.md), [BOM rig selector](examples/hardware-bom/README.md), [starter DSP kits](docs/STARTER_KITS_GUIDE.md) |
+| Start from a verified CamillaDSP preset | [Starter preset library](docs/PRESET_LIBRARY_AND_RECIPES.md): six cut-only files and a [validator](examples/starter-presets/README.md) for your edits |
+| Find a garage like yours | [Case studies and room blueprints](docs/CASE_STUDIES_AND_ROOM_BLUEPRINTS.md): five example rooms with [checked configurations](examples/room-blueprints/README.md) |
+| Align an active bi-amp speaker and protect its tweeter | [Bi-amp crossover alignment engine](docs/biamp-crossover-alignment-engine.md): crossover, delay and levels from driver data |
 | Wire a 2.0, 2.1 or bi-amp system, and check it before the first power-on | [Hardware wiring and safety](docs/guides/hardware-wiring-and-safety.md) |
 | Calibrate with a measurement microphone, from unboxing to a blind test | [Calibration workflow playbook](docs/CALIBRATION_WORKFLOW_PLAYBOOK.md), [dry run](examples/calibration-playbooks/README.md) |
 | Follow one tuning job from placement to backup, with commands and output | [End-to-end DSP workflow](docs/guides/dsp-workflow-end-to-end.md) |
