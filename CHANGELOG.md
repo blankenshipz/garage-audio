@@ -28,10 +28,55 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Added: agent and MCP client integration guide
+
+- [Agent and MCP integration guide](docs/AGENT_AND_MCP_INTEGRATION_GUIDE.md) with a [client kit](examples/mcp-client-kit/README.md):
+  templates that connect Claude Desktop, Cursor and OpenCode to the ops MCP server, and a validator that refuses real-looking tokens,
+  addresses and home directories. Checked against the server's code, not with the real client applications (PR #347).
+
+### Added: multi-mic averaging, low-volume and shelf modes, neighbor level and bass traps
+
+They calculate from the values you enter, play and apply nothing, and are tested with synthetic data only. None has a `garage-audio`
+command, MCP tool or panel.
+
+- [Multi-mic spatial averaging engine](docs/multi-mic-spatial-averaging-engine.md)
+  (`python3 -m garage_audio.multi_mic_spatial_averaging_engine`): averages 2 to 12 microphone positions, cuts only the peaks they
+  share, and never boosts a null (PR #373).
+- A low-volume mode after ISO 226:2003 in the
+  [equal-loudness engine](docs/equal-loudness-contour-engine.md#low-volume-mode-after-iso-2262003), with adjustable strength and
+  deepest cut. The ISO 226:2023 volume ladder of PR #332 stays as it is. Use one of them, never both (PR #397).
+- A [shelf mode](docs/baffle-step-boundary-engine.md#shelf-mode) in the baffle step and boundary engine of PR #300: it adds up the
+  baffle-step compensation of the speaker and the gain of nearby walls, and offers at most one cut-only shelf. The older subcommands
+  stay as they are (PR #430).
+- The [early reflection engine](docs/early-reflection-comb-filter-engine.md) of PR #320 gets an `impulse` command, with
+  frequency-dependent absorption, a ranking of the surfaces, and the clarity figures C50 and D50 (PR #350).
+- [Acoustic leakage and neighbor engine](docs/acoustic-leakage-neighbor-engine.md)
+  (`python3 -m garage_audio.acoustic_leakage_neighbor_engine`): predicts the level next door in dBA and dBC, and can print a cut-only
+  night mode. A prediction, not a compliance measurement (PR #302).
+- [Bass trap advisor](docs/bass-trap-advisor.md) for porous corner traps and tuned membrane or slat traps, with fire, fiber, moisture
+  and weight checks. Python only, without a command (PR #148).
+
+### Added: migration, multi-zone, treatment and operations guides
+
+- [Migration guide and 15-minute quickstart](docs/MIGRATION_AND_15_MIN_QUICKSTART.md) with a
+  [migration kit](examples/migration-kit/README.md) that turns miniDSP, REW and AutoEQ exports into cut-only configurations. They have
+  not been played on speakers (PR #339).
+- [Multi-zone garage and patio guide](docs/MULTI_ZONE_GARAGE_AND_PATIO_GUIDE.md) with a [zone kit](examples/multi-zone-kit/README.md)
+  for a CamillaDSP you run yourself. Designs, not tested systems (PR #337).
+- [DIY acoustic treatment guide](docs/DIY_GARAGE_ACOUSTIC_TREATMENT_GUIDE.md) with a
+  [planner](examples/acoustic-treatment-kit/README.md) for three packages. Costs and acoustic effects are estimates (PR #342).
+- [Self-hosting operations runbook](docs/SELF_HOSTING_OPERATIONS_RUNBOOK.md) with a
+  [preflight kit](examples/ops-runbook-kit/README.md) that audits a deployment bundle and changes nothing (PR #345).
+
+### Fixed: a test that broke when another test was registered
+
+- The multi-mic engine's test now checks that it is registered in `scripts/run-synthetic-tests`, not that it is the last entry. Tests
+  only (PR #407).
+
 ### Changed: documentation index, README links and ops tool counts
 
-- The [documentation index](docs/README.md) lists the guides, engines and example packs below, and the [README](README.md) links the
-  calibration, hardware and troubleshooting guides.
+- The [documentation index](docs/README.md) lists the guides, engines and example packs above and below, and the [README](README.md)
+  links the calibration, hardware, troubleshooting and agent integration guides.
 - Seven guides still gave an older count for the ops MCP server. They now say 197 tools, 136 of them read-only. Documentation only.
 
 ### Added: calibration, hardware and troubleshooting guides

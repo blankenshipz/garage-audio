@@ -24,6 +24,23 @@ python3 examples/room-calibration-demos/run_calibration_demo.py
 [open an issue](https://github.com/blankenshipz/garage-audio/issues) with what was unclear, or
 [send a pull request](https://github.com/blankenshipz/garage-audio/pulls).
 
+**Connect your AI client.** The [agent and MCP integration guide](docs/AGENT_AND_MCP_INTEGRATION_GUIDE.md) takes Claude Desktop, Cursor or
+OpenCode from a copied template to a first, read-only session, with four workflows to paste. The
+[client kit](examples/mcp-client-kit/README.md) has the templates and a validator that looks for leaked tokens and addresses:
+
+```sh
+python3 examples/mcp-client-kit/validate_mcp_configs.py
+```
+
+| MCP server | Tools | Use it for |
+|---|---|---|
+| **Ops MCP**, start here | 197, of which 136 are read-only | Diagnosis, planning, measuring and DSP. Can be set to read-only |
+| **Garage Audio MCP** | 116 | Playback, rooms, scenes and the rest of a running system |
+| **Remote MCP** | 3 | Access over OAuth. Source only, not deployed |
+
+The templates were checked against the server's code, not with the real client applications. If you connect one,
+[tell us how it went](https://github.com/blankenshipz/garage-audio/issues).
+
 **Start here**, from a checkout and without audio hardware:
 
 | Goal | Path |
@@ -34,7 +51,11 @@ python3 examples/room-calibration-demos/run_calibration_demo.py
 | Run the tests and the acoustic planners in minutes, with only Python 3.13 | [Tests](#1-look-dont-touch), [planners](#3-check-a-host-and-prepare-its-configuration) |
 | Give an agent tools for your own Music Assistant or CamillaDSP | [Ops MCP server](#2-use-the-ops-mcp-server-with-your-own-music-assistant-or-camilladsp) |
 | Build the dashboard image with `docker build` | [Quickstart, building without hardware](docs/guides/quickstart.md#what-you-can-build-today-without-hardware) |
-| Connect Claude Desktop, Cursor or your own MCP client | [Agent integration guide](docs/guides/agent-integration.md) |
+| Connect Claude Desktop, Cursor, OpenCode or your own MCP client | [Agent and MCP integration guide](docs/AGENT_AND_MCP_INTEGRATION_GUIDE.md), [client kit](examples/mcp-client-kit/README.md), [technical detail](docs/guides/agent-integration.md) |
+| Bring your tuning from a miniDSP, REW, AutoEQ or an AVR | [Migration guide and 15-minute quickstart](docs/MIGRATION_AND_15_MIN_QUICKSTART.md), [migration kit](examples/migration-kit/README.md) |
+| Plan a garage, a workbench and a patio on one DAC | [Multi-zone guide](docs/MULTI_ZONE_GARAGE_AND_PATIO_GUIDE.md), [zone kit](examples/multi-zone-kit/README.md) |
+| Treat the room on a small budget | [DIY treatment guide](docs/DIY_GARAGE_ACOUSTIC_TREATMENT_GUIDE.md), [planner](examples/acoustic-treatment-kit/README.md) |
+| Check a deployment bundle before you install it | [Self-hosting operations runbook](docs/SELF_HOSTING_OPERATIONS_RUNBOOK.md), [preflight kit](examples/ops-runbook-kit/README.md) |
 | Work through real tasks, or choose parts for a system | [Use-case cookbook](docs/guides/use-cases.md), [hardware blueprints](docs/guides/hardware-setups.md) |
 | Choose hardware for a budget | [Hardware buyer's guide](docs/HARDWARE_BUYERS_GUIDE.md), [BOM rig selector](examples/hardware-bom/README.md), [starter DSP kits](docs/STARTER_KITS_GUIDE.md) |
 | Wire a 2.0, 2.1 or bi-amp system, and check it before the first power-on | [Hardware wiring and safety](docs/guides/hardware-wiring-and-safety.md) |
@@ -224,6 +245,16 @@ garage-audio target synthesize --measurement ./measurement.json --target harman-
 A null is never filled with a boost: that costs amplifier power and driver travel, and the null stays. The three
 commands play nothing and apply nothing. Applying the filters is a separate step, inside the limits above.
 
+**New engines for three common garage problems.** Each applies nothing. Add `--emit-yaml` to print a cut-only CamillaDSP configuration for review:
+
+| Problem | Engine | Try it |
+|---|---|---|
+| An EQ made for one spot makes the next one worse | [Multi-mic spatial averaging](docs/multi-mic-spatial-averaging-engine.md) compares 2 to 12 microphone positions and cuts only the peaks they share | `python3 -m garage_audio.multi_mic_spatial_averaging_engine --preset two_car_garage_6pos_modal_peaks` |
+| Quiet music sounds thin | The [ISO 226:2003 low-volume mode](docs/equal-loudness-contour-engine.md#low-volume-mode-after-iso-2262003) lowers the midrange instead of boosting the bass. The same engine has a separate volume ladder after ISO 226:2023: use one, never both | `python3 -m garage_audio.equal_loudness_contour_engine --preset late_night_wrenching_58db_from_80db` |
+| A speaker is muddy in a corner, or thin on a stand | The [baffle-step and boundary shelf mode](docs/baffle-step-boundary-engine.md#shelf-mode) offers at most one shelf that only cuts | `python3 -m garage_audio.baffle_step_boundary_engine --preset full_bsc_bookshelf_garage_corner_lowshelf_cut` |
+
+They are estimates tested with synthetic data only. Measure before and after, and start at a low volume.
+
 ### Even out the bass with several subs
 
 One sub is loud at one seat and weak at the next, and EQ cannot fix a difference between seats. The
@@ -292,7 +323,7 @@ anything.
 ### Look after ears, neighbors and gear
 
 Read-only advisors answer the questions around the sound: [hearing safety](docs/hearing-safety-advisor.md), sound at an
-[open door](docs/open-door-advisor.md) or in an [outdoor zone](docs/outdoor-zone-advisor.md),
+[open door](docs/open-door-advisor.md), [at the neighbor's](docs/acoustic-leakage-neighbor-engine.md) or in an [outdoor zone](docs/outdoor-zone-advisor.md),
 [driver excursion](docs/driver-excursion-advisor.md) and [thermal compression](docs/thermal-compression-advisor.md),
 [speech clarity](docs/speech-clarity-advisor.md), [mounting](docs/mounting-advisor.md) and
 [vibration](docs/vibration-advisor.md). Each page says how to call it and what it cannot tell you. Their results are
@@ -352,7 +383,7 @@ use.
 | **Measuring and tuning** | [Sweeps, decay and distortion](docs/ops-mcp-measurement.md), a measurement report viewer in the [dashboard](docs/dashboard.md), [cut-only room correction](docs/ops-mcp-room-correction.md), [named DSP snapshots](docs/agent-tools.md#speaker-alignment-and-snapshots) |
 | **Acoustic planners** | [Guided room tuning](docs/guided-room-tuning.md) (`garage-audio tune`), [target curves and cut-only auto-PEQ](docs/target-curves.md) (`target`), [room modes and SBIR](docs/room-acoustics.md) (`room-modes`), [RT60, clarity and treatment](docs/room-decay.md) (`decay`), [multi-sub alignment](docs/multisub-optimizer.md) (`multisub`), [loudness and headroom](docs/loudness-planner.md) (`loudness`), [zone sync](docs/zone-sync.md) (`sync`), [DAC-to-amplifier gain staging and channel matrix](docs/gain-staging.md) (`gain-staging`), [limiter and driver protection](docs/limiter-advisor.md) (`limiter`), [microphone and sweep checks](docs/measurement-qa.md) (`mic-check`), [acoustic panels and bass traps](docs/treatment-planner.md) (`treatment`, and a read-only [dashboard panel](docs/dashboard.md#room-treatment-planner)), [speaker coverage of the work zones](docs/coverage-advisor.md) (`coverage`), [early reflections and stereo symmetry](docs/imaging-advisor.md) (`imaging`, and a read-only [dashboard panel](docs/dashboard.md#stereo-imaging-early-reflections--comb-filtering)), [phase, polarity and group delay](docs/phase-advisor.md) (`phase`, and a read-only [dashboard panel](docs/dashboard.md#phase-polarity--crossover-group-delay)), [speaker enclosures and port tuning](docs/enclosure-advisor.md) (`enclosure`, and a read-only [dashboard panel](docs/dashboard.md#speaker-enclosure--port-tuning)). Without a command: [amplifier matching and cable loss](docs/amp-matching.md), [speaker and seat placement](docs/placement-advisor.md) (with a read-only [dashboard panel](docs/dashboard.md#speaker--seat-placement-optimizer)) |
 | **Garage and listening checks** | [Mains circuit load, switching order and hum](docs/power-grounding-advisor.md) (`garage-audio power`), [shop noise, masking and daily noise dose](docs/noise-floor-advisor.md) (`garage-audio noise-floor`), [heat, cold, condensation and dust](docs/environment-advisor.md) (`environment`), [level-matched blind listening tests](docs/listening-test-advisor.md) (`listening-test`), [equipment rack heat](docs/rack-thermal-advisor.md) (`rack-thermal`). All read-only |
-| **Builds, parts and design** | [Parts list, budget and signal chain](docs/bom-advisor.md) (`bom`), [cable runs](docs/cabling-advisor.md) (`cabling`), [passive crossovers](docs/passive-crossover-advisor.md), [diffusers](docs/diffuser-advisor.md), [port air speed](docs/port-velocity-advisor.md), [boundary reflections (SBIR)](docs/sbir-reflection-advisor.md), [group delay](docs/group-delay-advisor.md). The [documentation index](docs/README.md) lists every advisor |
+| **Builds, parts and design** | [Parts list, budget and signal chain](docs/bom-advisor.md) (`bom`), [cable runs](docs/cabling-advisor.md) (`cabling`), [passive crossovers](docs/passive-crossover-advisor.md), [diffusers](docs/diffuser-advisor.md), [bass traps](docs/bass-trap-advisor.md), [port air speed](docs/port-velocity-advisor.md), [boundary reflections (SBIR)](docs/sbir-reflection-advisor.md), [group delay](docs/group-delay-advisor.md). The [documentation index](docs/README.md) lists every advisor |
 | **Simulators** | An [agent policy engine](docs/agent-policy-engine.md) that checks a batch of changes against the limits before a client applies any of them (a library and a command, not an MCP tool; it applies nothing); the [listening fatigue engine](docs/listening-fatigue-hearing-engine.md), which can print a cut-only protective CamillaDSP configuration for you to review |
 | **Configuration checks** | A read-only [CamillaDSP safety linter](docs/dsp-linter.md) (`garage-audio lint-dsp`) with the response of every output and a comparison of two configurations; a read-only [profile diff, preset comparison and safe migration advisor](docs/profile-diff-advisor.md) (`garage-audio profile-diff`) |
 | **Keeping it that way** | [Acoustic history and drift detection](docs/acoustic-history.md) against a pinned reference; [share-safe audit reports](docs/audit-report.md); a read-only [system health, baseline drift and preventive maintenance advisor](docs/maintenance-advisor.md) (`garage-audio maintenance`) |
@@ -902,7 +933,9 @@ Ways to help, easiest first:
   what was unclear or gave another output.
 * **Connect what you already have**: point the
   [ops MCP server](#2-use-the-ops-mcp-server-with-your-own-music-assistant-or-camilladsp) at your own Music Assistant or
-  CamillaDSP, read-only at first. It has been tested against fakes only, so your result is news.
+  CamillaDSP, read-only at first. It has been tested against fakes only, so your result is news. The
+  [integration guide](docs/AGENT_AND_MCP_INTEGRATION_GUIDE.md) has templates for three clients: say which client and
+  version worked, or send a template for another one.
 * **Build one of the [hardware blueprints](docs/guides/hardware-setups.md)**, or something close, with the
   [wiring and safety guide](docs/guides/hardware-wiring-and-safety.md), and tell us which DAC and layout you used. The blueprints are worked examples, not tested systems.
 * **Share a tuning**: a [profile bundle](docs/profile-bundles.md) or an [audit report](docs/audit-report.md) from your
