@@ -1,0 +1,24 @@
+{
+  "schema": "garage-audio/garage-recipe",
+  "schema_version": 1,
+  "id": "01-weekend-woodshop",
+  "persona": "Weekend woodworker",
+  "title": "Podcast and voice clarity for the woodshop",
+  "play_cap_minutes": 240,
+  "port_tuning_hz": null,
+  "outputs": [
+    {"channel": 0, "name": "left", "role": "full_range"},
+    {"channel": 1, "name": "right", "role": "full_range"}
+  ],
+  "speaker_assumptions": [
+    "Two full-range speakers, sealed or ported, that reach 80 Hz. No subwoofer."
+  ],
+  "hearing_notes": [
+    "NIOSH recommends at most 85 dBA over 8 hours; every 3 dB more halves the time (88 dBA: 4 hours, 91 dBA: 2 hours).",
+    "Power tools and dust collectors can exceed this on their own. Wear hearing protection, and do not turn the speakers up to be heard over a running tool or through earmuffs.",
+    "The limiter bounds the digital signal, not the sound level. Measure at your ear with a sound level meter."
+  ],
+  "neighbor_notes": [
+    "Speech still carries through an open door. Check at the property line."
+  ]
+}
