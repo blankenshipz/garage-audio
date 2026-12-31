@@ -1,0 +1,293 @@
+{
+  "schema": "garage-audio/agent-workflow",
+  "schema_version": 1,
+  "id": "02-safe-new-speaker-commissioning",
+  "title": "Safe commissioning of new bi-amped speakers",
+  "summary": "From data sheet to first sweep for an active two-way system with ported woofer cabinets: plan, protect, identify, measure, save.",
+  "mode": "worker",
+  "read_only": false,
+  "servers": [
+    "garage-audio",
+    "garage-audio-ops"
+  ],
+  "prompt": "Commission my new bi-amped speakers. Ask me for the data sheet values first. Do not make a sound until the tweeter high-pass, the subsonic filter and the limiter are read back. Stop at the first answer that does not match.",
+  "prerequisites": [
+    "Both MCP servers are connected. The ops server has worker.url set (worker mode).",
+    "The owner device policy names the bi-amp layout and its four outputs. No tool can set it.",
+    "The owner tuning policy sets protection.mains_highpass_hz to at least 0.75 times the port tuning (36 Hz here). No tool can set it.",
+    "The values here are an example: 45 Hz port tuning, 2500 Hz crossover, 12 dB more tweeter sensitivity. Replace them with your data sheets.",
+    "Amplifiers at their lowest gain, and a person in the room."
+  ],
+  "safety": {
+    "limiter_dbfs": [
+      -12,
+      -0.1
+    ],
+    "eq_max_gain_db": 0,
+    "measurement_max_dbfs": -12,
+    "identify_max_dbfs": -20,
+    "tweeter_highpass_min_hz": 800,
+    "delay_ms": [
+      0,
+      20
+    ],
+    "max_play_minutes": 240
+  },
+  "steps": [
+    {
+      "id": "hardware",
+      "server": "garage-audio",
+      "tool": "hardware_inspect",
+      "arguments": {},
+      "why": "Is the DAC present, and which output feeds which speaker?"
+    },
+    {
+      "id": "plan-crossover",
+      "server": "garage-audio-ops",
+      "tool": "crossover_plan_generate",
+      "arguments": {
+        "topology": "biamp-2way",
+        "main_driver": "garage-pa-10",
+        "tweeter_driver": "compression-driver-1in",
+        "requested_tweeter_hz": 2500,
+        "slope": "LR4"
+      },
+      "why": "Check the crossover against both drivers. The plan enforces 800 Hz and twice the tweeter resonance.",
+      "verify": [
+        {
+          "path": "plan.crossovers.tweeter_hz",
+          "min": 800,
+          "on_fail": "Stop. The tweeter would be unprotected."
+        }
+      ]
+    },
+    {
+      "id": "plan-woofer-protection",
+      "server": "garage-audio-ops",
+      "tool": "limiter_design",
+      "arguments": {
+        "driver_type": "woofer",
+        "enclosure": "ported",
+        "ported_tuning_hz": 45,
+        "subsonic_hpf_hz": 36,
+        "rms_power_w": 150,
+        "impedance_ohms": 8,
+        "amp_power_w": 100,
+        "amp_gain_db": 26,
+        "dac_preset": "consumer_2vrms"
+      },
+      "why": "Calculate the limiter ceiling and the subsonic high-pass for the ported woofer."
+    },
+    {
+      "id": "plan-tweeter-protection",
+      "server": "garage-audio-ops",
+      "tool": "limiter_design",
+      "arguments": {
+        "driver_type": "tweeter",
+        "tweeter_hpf_hz": 2500,
+        "rms_power_w": 30,
+        "impedance_ohms": 8,
+        "amp_power_w": 50,
+        "amp_gain_db": 26,
+        "dac_preset": "consumer_2vrms"
+      },
+      "why": "The same for the tweeter. If clip_limit is below the live limiter_db, tell the user: only the owner policy can lower the limiter, for all outputs together."
+    },
+    {
+      "id": "stop-first",
+      "server": "garage-audio",
+      "tool": "playback_stop",
+      "arguments": {},
+      "why": "Tones and sweeps are refused while music plays."
+    },
+    {
+      "id": "apply-layout",
+      "server": "garage-audio",
+      "tool": "audio_layout_apply",
+      "arguments": {
+        "tweeter_highpass_hz": 2500,
+        "woofer_lowpass_hz": 2500,
+        "crossover_type": "LR4",
+        "headroom_db": -12
+      },
+      "why": "Make the bi-amp layout of the owner policy active, with the tweeter high-pass stated."
+    },
+    {
+      "id": "tweeter-trim",
+      "server": "garage-audio",
+      "tool": "audio_speaker_align_set",
+      "arguments": {
+        "speakers": {
+          "high_left": {
+            "trim_db": -12
+          },
+          "high_right": {
+            "trim_db": -12
+          }
+        }
+      },
+      "why": "Bring the more sensitive tweeters down to the woofers. Trims only cut."
+    },
+    {
+      "id": "protection-readback",
+      "server": "garage-audio",
+      "tool": "dsp_status",
+      "arguments": {},
+      "why": "The gate before the first sound: read the protection from the active configuration.",
+      "verify": [
+        {
+          "path": "result.protection.limiter_db",
+          "min": -12,
+          "max": -1.0,
+          "on_fail": "Stop. Do not play: the protection limiter is not in its safe range."
+        },
+        {
+          "path": "result.configuration.crossover.tweeter_highpass_hz",
+          "min": 2500,
+          "on_fail": "Stop. No sound without the tweeter high-pass."
+        },
+        {
+          "path": "result.protection.mains_highpass_hz",
+          "min": 36,
+          "on_fail": "Stop. The ported woofers have no sufficient subsonic filter; the owner has to set it in the tuning policy."
+        }
+      ]
+    },
+    {
+      "id": "identify-low-left",
+      "server": "garage-audio",
+      "tool": "speaker_identify",
+      "arguments": {
+        "speaker": "low_left",
+        "level_dbfs": -40
+      },
+      "why": "Three short tones on the left woofer.",
+      "audible": true,
+      "ask_user": "Did the tone come only from the left woofer? If not, stop, switch the amplifiers off and correct the wiring."
+    },
+    {
+      "id": "identify-low-right",
+      "server": "garage-audio",
+      "tool": "speaker_identify",
+      "arguments": {
+        "speaker": "low_right",
+        "level_dbfs": -40
+      },
+      "why": "Three short tones on the right woofer.",
+      "audible": true,
+      "ask_user": "Did the tone come only from the right woofer? If not, stop, switch the amplifiers off and correct the wiring."
+    },
+    {
+      "id": "identify-high-left",
+      "server": "garage-audio",
+      "tool": "speaker_identify",
+      "arguments": {
+        "speaker": "high_left",
+        "level_dbfs": -40
+      },
+      "why": "Three short tones on the left tweeter.",
+      "audible": true,
+      "ask_user": "Did the tone come only from the left tweeter? If not, stop, switch the amplifiers off and correct the wiring."
+    },
+    {
+      "id": "identify-high-right",
+      "server": "garage-audio",
+      "tool": "speaker_identify",
+      "arguments": {
+        "speaker": "high_right",
+        "level_dbfs": -40
+      },
+      "why": "Three short tones on the right tweeter.",
+      "audible": true,
+      "ask_user": "Did the tone come only from the right tweeter? If not, stop, switch the amplifiers off and correct the wiring."
+    },
+    {
+      "id": "sweep-left",
+      "server": "garage-audio",
+      "tool": "measurement_start",
+      "arguments": {
+        "channel": "left",
+        "kind": "sweep",
+        "level_dbfs": -30,
+        "start_hz": 50,
+        "end_hz": 20000,
+        "seconds": 8,
+        "bypass_correction": true
+      },
+      "why": "One quiet sweep of the left side. It starts above the port tuning.",
+      "audible": true,
+      "ask_user": "Is everybody out of the near field, and is the microphone recording in REW or on the host?"
+    },
+    {
+      "id": "sweep-left-done",
+      "server": "garage-audio",
+      "tool": "measurement_status",
+      "arguments": {},
+      "why": "Poll until the sweep has ended, then wait at least 2 seconds before the next one. The worker refuses it earlier."
+    },
+    {
+      "id": "sweep-right",
+      "server": "garage-audio",
+      "tool": "measurement_start",
+      "arguments": {
+        "channel": "right",
+        "kind": "sweep",
+        "level_dbfs": -30,
+        "start_hz": 50,
+        "end_hz": 20000,
+        "seconds": 8,
+        "bypass_correction": true
+      },
+      "why": "One quiet sweep of the right side. It starts above the port tuning.",
+      "audible": true,
+      "ask_user": "Is everybody out of the near field, and is the microphone recording in REW or on the host?"
+    },
+    {
+      "id": "sweep-right-done",
+      "server": "garage-audio",
+      "tool": "measurement_status",
+      "arguments": {},
+      "why": "Poll until the sweep has ended, then wait at least 2 seconds before the next one. The worker refuses it earlier."
+    },
+    {
+      "id": "save-baseline",
+      "server": "garage-audio",
+      "tool": "dsp_snapshot_save",
+      "arguments": {
+        "name": "Commissioned baseline",
+        "note": "After wiring check and first sweeps"
+      },
+      "why": "Keep the way back. A name that exists is refused, so choose a new one the next time."
+    }
+  ],
+  "undo": [
+    {
+      "id": "abort-signal",
+      "server": "garage-audio",
+      "tool": "measurement_abort",
+      "arguments": {},
+      "why": "Stop a running sweep or tone."
+    },
+    {
+      "id": "silence",
+      "server": "garage-audio",
+      "tool": "playback_stop",
+      "arguments": {},
+      "why": "Stop all sound."
+    },
+    {
+      "id": "revert-trim",
+      "server": "garage-audio",
+      "tool": "dsp_revert",
+      "arguments": {},
+      "why": "Undoes only the last DSP change, here the tweeter trim. It cannot go back to before the layout."
+    }
+  ],
+  "notes": [
+    "The ceilings are -20 dBFS for identify tones and -12 dBFS for sweeps. This workflow uses -40 and -30. The owner policy can lower the ceilings further.",
+    "The worker picks the identify frequency: at least 800 Hz on every bi-amp driver, woofers too.",
+    "The worker does not know that a cabinet is ported. The subsonic filter is the general mains high-pass of the owner policy, and step protection-readback is what checks it against the port tuning.",
+    "The bi-amp layout has no subwoofer output. For a ported sub in a 2.1 or 2.2 layout, check protection.sub_highpass_hz instead.",
+    "measurement_start plays the sweep and does not record it."
+  ]
+}
