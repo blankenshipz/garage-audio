@@ -118,7 +118,9 @@ def load_workflows(path=WORKFLOWS_FILE):
     try:
         data = json.loads(Path(path).read_text(encoding='utf-8'), object_pairs_hook=_unique_object,
                           parse_constant=_no_constant)
-    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError) as error:
+    except Refused:
+        raise
+    except (OSError, ValueError, RecursionError) as error:  # ValueError: bad JSON, text or oversized integer
         raise Refused(f'the workflow file cannot be read ({type(error).__name__})') from None
     _keys(data, ('schema_version', 'workflows'), 'workflow file')
     if type(data['schema_version']) is not int or data['schema_version'] != 1:

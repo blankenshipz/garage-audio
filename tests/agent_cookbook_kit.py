@@ -444,6 +444,9 @@ class WorkflowFile(unittest.TestCase):
     def test_nan_constant(self):
         self.refused(DATA_TEXT.replace('"limiter_dbfs": -1.0', '"limiter_dbfs": NaN', 1))
 
+    def test_oversized_integer(self):
+        self.refused(DATA_TEXT.replace('"limiter_dbfs": -1.0', '"limiter_dbfs": ' + '9' * 5000, 1))
+
     def test_missing_workflow(self):
         self.refused(self.changed(lambda d: d['workflows'].pop()))
 
