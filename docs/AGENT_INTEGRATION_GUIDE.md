@@ -28,7 +28,7 @@ connection to workflows you can use every weekend.
 | **Needs audio hardware** | Not for the planners | A running dashboard and stack | A running dashboard and stack |
 | **Read-only mode** | Yes, three switches | **No** | View-only sessions on a trusted LAN |
 
-**Start with the ops server.** It has 188 tools, 127 of them read-only, and its planners work on a laptop with no speakers attached. You
+**Start with the ops server.** It has 197 tools, 136 of them read-only, and its planners work on a laptop with no speakers attached. You
 can add the second server later. Some tool names exist on both, so the workflows say which server they use.
 
 ## Quickstart: connect read-only
