@@ -42,17 +42,30 @@ single warning, and checks these bounds:
 - a ported sub has a high-pass at 0.7 times its tuning or higher, and at least 18 Hz
 - a play cap of at most 240 minutes
 
-A missing recipe fails, and so does any other `.yaml` or `.yml` file in the folder, because it was not verified.
+A missing recipe fails. So does any other `.yaml` or `.yml` file in the folder, and any recipe file in a subfolder,
+because it was not verified. A recipe `.yaml` file may use only plain spaces and LF line ends: tabs, CR, other control
+characters, Unicode line separators, byte order marks and unusual spaces fail, even in a comment.
 
-If `camilladsp` is installed, it also runs `camilladsp --check` on each file. If it is not, it prints `skipped`: that
-check has then not been made. A pass says nothing about your wiring, your device names or how loud the room gets.
+If `camilladsp` is on your `PATH`, it also runs `camilladsp --check` on each recipe that passed. If it is not, it
+prints `skipped`: that check has then not been made. A pass says nothing about your wiring, your device names or how
+loud the room gets.
+
+No CamillaDSP installed? On Linux x86-64 you can use the one this repository vendors
+([provenance](../../vendor/dsp/PROVENANCE.md); it needs the ALSA library, `libasound.so.2`). From the repository root:
+
+```sh
+mkdir -p ../camilladsp-bin
+tar -xzf vendor/dsp/camilladsp-linux-amd64-v4.1.3.tar.gz -C ../camilladsp-bin
+PATH="$PWD/../camilladsp-bin:$PATH" python3 examples/garage-audio-recipes/verify_recipes.py
+```
 
 ## Adapt devices and channels
 
-1. Copy the whole folder outside the repository, so that all five recipes and your changes stay together:
+1. Copy the whole folder outside the repository, so that all five recipes and your changes stay together. Do this
+   once: `mkdir` stops the command if the copy is already there, so your edits are not overwritten or nested.
 
    ```sh
-   cp -r examples/garage-audio-recipes ../my-garage-recipes
+   mkdir ../my-garage-recipes && cp -r examples/garage-audio-recipes/. ../my-garage-recipes
    ```
 
 2. In the recipe you use, replace `hw:CAPTURE_PLACEHOLDER` and `hw:PLAYBACK_PLACEHOLDER`, and set `format` and

@@ -9,10 +9,11 @@ Standard library and garage_audio.dsp_linter only. Reads the recipe files; plays
 from comments. ``camilladsp --check`` runs only if the program is installed; otherwise it is reported as skipped.
 
 The YAML reader takes only the subset that the recipes use (block mappings and lists, one-line flow collections,
-plain and double-quoted scalars, comments) and refuses everything else.
+plain and double-quoted scalars, comments) and refuses everything else. A .yaml file may hold no control character,
+line or paragraph separator, byte order mark or unusual space, not even in a comment: only spaces and LF line ends.
 
-Exit status: 0 if all five recipes pass and the folder has no other .yaml or .yml file, 1 otherwise, 2 for wrong
-arguments.
+Exit status: 0 if all five recipes pass, the folder has no other .yaml or .yml file and its subfolders have no recipe
+file, 1 otherwise, 2 for wrong arguments.
 """
 import argparse
 import json
@@ -22,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))    # so that it also runs from another directory
@@ -115,9 +117,17 @@ def without_comment(line):
     return line.rstrip()
 
 
+def plain_characters(text):
+    """CamillaDSP ends lines at characters that this reader does not, so what looks like a comment could be live."""
+    for count, line in enumerate(text.split('\n'), 1):
+        for mark in line:
+            if mark != ' ' and (mark == '\ufeff' or unicodedata.category(mark) in ('Cc', 'Zl', 'Zp', 'Zs')):
+                raise Invalid(f'line {count}: the character U+{ord(mark):04X} is not allowed, not even in a comment; '
+                              'use only plain spaces and LF line ends')
+
+
 def parse_yaml(text):
-    if '\t' in text:
-        raise Invalid('tabs are not supported')
+    plain_characters(text)
     lines = []
     for raw in text.split('\n'):
         line = without_comment(raw)
@@ -333,8 +343,9 @@ def check_bounds(config, meta):
     for item in outputs:
         index, name, role = item['channel'], item['name'], item['role']
         label = f'output {index} ({name})'
-        need('tweeter' not in name or role == 'tweeter', f'{label}: the role must be tweeter')
-        need('sub' not in name or role in ('sub', 'ported_sub'), f'{label}: the role must be sub or ported_sub')
+        need('tweeter' not in name.casefold() or role == 'tweeter', f'{label}: the role must be tweeter')
+        need('sub' not in name.casefold() or role in ('sub', 'ported_sub'),
+             f'{label}: the role must be sub or ported_sub')
         found = [filters[filter_name] for filter_name in chains[index]]
         limiters = [value for kind, value in found if kind == 'limiter']
         need(len(limiters) == 1 and found[-1][0] == 'limiter', f'{label}: needs one limiter, as its last filter')
@@ -367,7 +378,7 @@ def verify(folder, name):
     paths = folder / f'{name}.yaml', folder / f'{name}.json'
     for path in paths:
         need(path.is_file(), f'{path.name} is missing')
-    config = parse_yaml(paths[0].read_text(encoding='utf-8'))
+    config = parse_yaml(paths[0].read_bytes().decode('utf-8'))     # read_text would hide a CR
     meta = json.loads(paths[1].read_text(encoding='utf-8'), object_pairs_hook=no_duplicates)
     need(isinstance(meta, dict) and meta.get('id') == name, f'the metadata id must be {name}')
     ceilings = check_bounds(config, meta)
@@ -422,9 +433,14 @@ def main(argv=None):
     extra = sorted(path.name for path in folder.glob('*.y*ml') if path.name not in {f'{n}.yaml' for n in RECIPES})
     for name in extra:
         print(f'FAIL  {name}: not one of the five recipes, so it was not verified')
+    nested = sorted(path.relative_to(folder).as_posix() for path in folder.rglob('*')
+                    if path.parent != folder and path.stem in RECIPES and path.suffix in ('.yaml', '.yml', '.json'))
+    for name in nested:
+        print(f'FAIL  {name}: a recipe file in a subfolder is not verified. Keep one copy, directly in {folder.name}/ '
+              '(running cp -r twice nests a second one)')
     good = camilladsp_check(folder, passed)
     print(f'Verified {len(passed)} of {len(RECIPES)} recipes.')
-    return 0 if good and not failed and not extra else 1
+    return 0 if good and not failed and not extra and not nested else 1
 
 
 if __name__ == '__main__':

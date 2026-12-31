@@ -40,27 +40,25 @@ cap is a note in the recipe's JSON file; CamillaDSP does not enforce it.
    python3 examples/garage-audio-recipes/verify_recipes.py
    ```
 
-3. Copy them outside the repository and edit your copy:
-
-   ```sh
-   cp -r examples/garage-audio-recipes ../my-garage-recipes
-   ```
-
-4. Set your devices, channels and, for a ported sub, its tuning, as
-   [the recipe README](../examples/garage-audio-recipes/README.md#adapt-devices-and-channels) says.
-5. Verify your copy, and let CamillaDSP check the file you will use:
+3. Copy them outside the repository **once**, and set your devices, channels and, for a ported sub, its tuning, as
+   [Adapt devices and channels](../examples/garage-audio-recipes/README.md#adapt-devices-and-channels) says. Edit only
+   that copy.
+4. Verify your copy, and let CamillaDSP check the file you will use:
 
    ```sh
    python3 examples/garage-audio-recipes/verify_recipes.py --dir ../my-garage-recipes
    camilladsp --check ../my-garage-recipes/01-weekend-woodshop.yaml
    ```
 
-6. Save the configuration that runs now, turn the amplifiers down, load your file, and test one output at a time.
+   No CamillaDSP installed? The repository vendors one for Linux x86-64:
+   [how to run the check with it](../examples/garage-audio-recipes/README.md#verify).
+
+5. Save the configuration that runs now, turn the amplifiers down, load your file, and test one output at a time.
    [How to back out](../examples/garage-audio-recipes/README.md#back-out).
 
 ## What the verifier prints
 
-This is its output on a machine without CamillaDSP. `skipped` means that `camilladsp --check` was not run.
+This is its output when `camilladsp` is not on the `PATH`. `skipped` means that `camilladsp --check` was not run.
 
 ```console
 $ python3 examples/garage-audio-recipes/verify_recipes.py
