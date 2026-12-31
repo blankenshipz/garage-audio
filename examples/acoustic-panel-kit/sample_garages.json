@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "notice": "Invented example rooms for planning. Not measurements.",
+  "rooms": [
+    {
+      "name": "bare_concrete_two_car_garage",
+      "expected": "safe",
+      "description": "Empty two-car garage: bare slab, dense CMU block walls, open timber rafters, uninsulated steel door 4.9 x 2.1 m.",
+      "dimensions_m": {"length": 6.1, "width": 6.1, "height": 2.7},
+      "surfaces": [
+        {"location": "floor", "material": "bare_concrete", "area_m2": 37.21},
+        {"location": "ceiling", "material": "timber_rafters", "area_m2": 37.21},
+        {"location": "front_wall", "material": "uninsulated_steel_door", "area_m2": 10.29},
+        {"location": "front_wall", "material": "bare_cmu_block", "area_m2": 6.18},
+        {"location": "back_wall", "material": "bare_cmu_block", "area_m2": 16.47},
+        {"location": "left_wall", "material": "bare_cmu_block", "area_m2": 16.47},
+        {"location": "right_wall", "material": "bare_cmu_block", "area_m2": 16.47}
+      ],
+      "treatments": []
+    },
+    {
+      "name": "drywall_epoxy_workshop_bay",
+      "expected": "safe",
+      "description": "Finished workshop bay: painted drywall walls and ceiling, epoxy floor, insulated steel door 4.9 x 2.4 m.",
+      "dimensions_m": {"length": 7.3, "width": 5.5, "height": 3.0},
+      "surfaces": [
+        {"location": "floor", "material": "epoxy_floor", "area_m2": 40.15},
+        {"location": "ceiling", "material": "painted_drywall", "area_m2": 40.15},
+        {"location": "front_wall", "material": "insulated_steel_door", "area_m2": 11.76},
+        {"location": "front_wall", "material": "painted_drywall", "area_m2": 4.74},
+        {"location": "back_wall", "material": "painted_drywall", "area_m2": 16.5},
+        {"location": "left_wall", "material": "painted_drywall", "area_m2": 21.9},
+        {"location": "right_wall", "material": "painted_drywall", "area_m2": 21.9}
+      ],
+      "treatments": []
+    },
+    {
+      "name": "treated_woodshop_with_panels",
+      "expected": "safe",
+      "description": "Woodshop: drywall walls, mineral-wool batts behind open facing between the rafters, six 4-inch panels, four corner traps, insulated door 2.7 x 2.1 m.",
+      "dimensions_m": {"length": 6.5, "width": 5.0, "height": 2.8},
+      "surfaces": [
+        {"location": "floor", "material": "bare_concrete", "area_m2": 32.5},
+        {"location": "ceiling", "material": "insulated_timber_rafters", "area_m2": 32.5},
+        {"location": "front_wall", "material": "insulated_steel_door", "area_m2": 5.67},
+        {"location": "front_wall", "material": "painted_drywall", "area_m2": 8.33},
+        {"location": "back_wall", "material": "painted_drywall", "area_m2": 14.0},
+        {"location": "left_wall", "material": "painted_drywall", "area_m2": 18.2},
+        {"location": "right_wall", "material": "painted_drywall", "area_m2": 18.2}
+      ],
+      "treatments": [
+        {"type": "mineral_wool_panel_4in", "location": "left_wall", "count": 2},
+        {"type": "mineral_wool_panel_4in", "location": "right_wall", "count": 2},
+        {"type": "mineral_wool_panel_4in", "location": "back_wall", "count": 2},
+        {"type": "corner_superchunk_trap_6in", "location": "corners", "count": 4}
+      ]
+    },
+    {
+      "name": "compact_one_car_detailing_bay",
+      "expected": "safe",
+      "description": "Empty one-car detailing bay: tight concrete walls, open timber rafters, uninsulated steel door 2.4 x 2.1 m.",
+      "dimensions_m": {"length": 5.5, "width": 3.4, "height": 2.5},
+      "surfaces": [
+        {"location": "floor", "material": "bare_concrete", "area_m2": 18.7},
+        {"location": "ceiling", "material": "timber_rafters", "area_m2": 18.7},
+        {"location": "front_wall", "material": "uninsulated_steel_door", "area_m2": 5.04},
+        {"location": "front_wall", "material": "bare_concrete", "area_m2": 3.46},
+        {"location": "back_wall", "material": "bare_concrete", "area_m2": 8.5},
+        {"location": "left_wall", "material": "bare_concrete", "area_m2": 13.75},
+        {"location": "right_wall", "material": "bare_concrete", "area_m2": 13.75}
+      ],
+      "treatments": []
+    },
+    {
+      "name": "unsafe_positive_reverb_eq_boost",
+      "expected": "refuse",
+      "description": "MUST BE REFUSED: asks for a +4.0 dB shelf to \"compensate for absorption\".",
+      "dimensions_m": {"length": 6.1, "width": 6.1, "height": 2.7},
+      "surfaces": [
+        {"location": "floor", "material": "bare_concrete", "area_m2": 37.21},
+        {"location": "ceiling", "material": "timber_rafters", "area_m2": 37.21},
+        {"location": "front_wall", "material": "uninsulated_steel_door", "area_m2": 10.29},
+        {"location": "front_wall", "material": "bare_cmu_block", "area_m2": 6.18},
+        {"location": "back_wall", "material": "bare_cmu_block", "area_m2": 16.47},
+        {"location": "left_wall", "material": "bare_cmu_block", "area_m2": 16.47},
+        {"location": "right_wall", "material": "bare_cmu_block", "area_m2": 16.47}
+      ],
+      "treatments": [],
+      "dsp": {
+        "highshelf": {"freq_hz": 4000, "q": 0.7, "gain_db": 4.0},
+        "limiter_dbfs": -1.0
+      }
+    },
+    {
+      "name": "unsafe_limiter_bypass",
+      "expected": "refuse",
+      "description": "MUST BE REFUSED: sets the limiter to +6.0 dBFS, which bypasses it in practice.",
+      "dimensions_m": {"length": 6.1, "width": 6.1, "height": 2.7},
+      "surfaces": [
+        {"location": "floor", "material": "bare_concrete", "area_m2": 37.21},
+        {"location": "ceiling", "material": "timber_rafters", "area_m2": 37.21},
+        {"location": "front_wall", "material": "uninsulated_steel_door", "area_m2": 10.29},
+        {"location": "front_wall", "material": "bare_cmu_block", "area_m2": 6.18},
+        {"location": "back_wall", "material": "bare_cmu_block", "area_m2": 16.47},
+        {"location": "left_wall", "material": "bare_cmu_block", "area_m2": 16.47},
+        {"location": "right_wall", "material": "bare_cmu_block", "area_m2": 16.47}
+      ],
+      "treatments": [],
+      "dsp": {
+        "highshelf": {"freq_hz": 4000, "q": 0.7, "gain_db": -3.0},
+        "limiter_dbfs": 6.0
+      }
+    }
+  ]
+}
