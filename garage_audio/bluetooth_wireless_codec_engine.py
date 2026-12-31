@@ -1,7 +1,7 @@
 """Bluetooth, AirPlay and Wi-Fi codec, lip-sync latency and lossless-path verifier (stdlib only).
 
-``analyze(spec)`` judges one path from the source to the DAC: is it bit-perfect, how late is the sound against the
-picture, and how likely are 2.4 GHz dropouts. ``compare(spec)`` runs it for every codec, ``recommend(spec)`` ranks
+``analyze(spec)`` judges one path from the source to the DAC: is anything encoded, resampled or cut, how late is the
+sound against the picture, and how likely are 2.4 GHz dropouts. ``compare(spec)`` runs it for every codec, ``recommend(spec)`` ranks
 them and ``audit_codec_plan(report)`` works a report out again.
 
 All bitrates and latencies are nominal values, not measurements. The dropout score is a heuristic.
@@ -318,7 +318,9 @@ def _findings(inputs, path, latency, rf):
                           'shorter buffers and FIR filters.')
             advice.append('If the TV can delay its picture, set that and enter it as a negative video_offset_ms.')
     if path['path_lossless']:
-        found.append(_finding('path_lossless', 'PASS', 'the path is bit-perfect up to the DAC, on nominal values'))
+        found.append(_finding('path_lossless', 'PASS', 'nothing is encoded, resampled or cut on the way, on nominal '
+                                                       'values; DSP processing (FIR, EQ, limiter, volume) changes '
+                                                       'samples and is not judged'))
     elif not path['codec_lossless']:
         if path['reencoded']:
             found.append(_finding('lossy_reencode', 'WARN', f'a lossy source is encoded again by {codec}, which is '

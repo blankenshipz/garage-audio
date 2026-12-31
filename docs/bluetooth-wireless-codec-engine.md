@@ -173,6 +173,9 @@ Nominal values. **Every Bluetooth codec here is lossy, including LDAC 990 and ap
 A path is lossless only if all of this is true: the source is lossless (`flac`, `alac`, `wav`, `pcm`), the codec is lossless, nothing is
 resampled, and no bits are cut. A lossless transport that carries a lossy source is not a lossless path.
 
+A lossless path does not mean that the DAC gets the samples of the file. DSP processing such as FIR filters, EQ, a limiter or volume
+changes samples. This check does not judge that.
+
 | Finding | Severity | Meaning |
 |---|---|---|
 | `lossy_reencode` | WARN | A lossy source is encoded again by a lossy codec |

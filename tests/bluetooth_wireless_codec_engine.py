@@ -215,6 +215,17 @@ class Path_(unittest.TestCase):
                     self.assertEqual('lossy_reencode' in codes, path['reencoded'])
                     self.assertEqual('path_lossless' in codes, path['path_lossless'])
 
+    def test_lossless_claim_leaves_out_dsp_processing(self):
+        # A long FIR filter and a cut change samples, so the report must not call the sound at the DAC bit-perfect.
+        for spec in ({'fir_taps': 65536}, {'eq_gain_db': -6.0}, {}):
+            with self.subTest(spec=spec):
+                report = engine.analyze({'codec': 'AirPlay_2', 'source_rate_hz': 44100, 'sample_rate_hz': 44100,
+                                         **spec})
+                message, = [item['message'] for item in report['findings'] if item['code'] == 'path_lossless']
+                self.assertNotIn('up to the DAC', message)
+                self.assertIn('DSP processing', message)
+                self.assertIn('not judged', message)
+
     def test_bit_depth_and_dynamic_range(self):
         for name, item in engine.CODECS.items():
             for source in (16, 24, 32):
