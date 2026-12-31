@@ -1,6 +1,6 @@
 # Real-world use-case cookbook
 
-Seventeen recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
+Eighteen recipes for using Garage Audio with an AI agent and the offline `garage-audio` command, without putting speakers at
 risk. Each one has a goal, a situation, commands you can copy, what the agent does, what stays with you, and safety notes.
 
 These are intended uses, not reports of results. Most of this has been tested with fakes and synthetic data only
@@ -29,6 +29,7 @@ A file such as `plan.json` below exists only because the shell saves the output 
 | [15. Winter Garage Checkup — Hardware BOM Safety, Frost-Point Condensation Guard & Acoustic Drift Check](#15-winter-garage-checkup--hardware-bom-safety-frost-point-condensation-guard--acoustic-drift-check) | No unprotected tweeter, no power on frost, and drift found before it grows |
 | [16. Stereo Imaging, Power Circuit & Subwoofer Enclosure Pre-Flight Check](#16-stereo-imaging-power-circuit--subwoofer-enclosure-pre-flight-check) | A centred seat, a circuit that holds, and a cabinet that protects its cone |
 | [17. Long Garage Speaker Wire & Interconnect Run Check](#17-long-garage-speaker-wire--interconnect-run-check) | Wire that is thick enough and allowed overhead, and a signal cable that does not hum |
+| [18. Hardware BOM, Signal-Chain Compatibility & Budget Pre-Purchase Check](#18-hardware-bom-signal-chain-compatibility--budget-pre-purchase-check) | Parts that fit together, tweeters with their capacitors, and a list you can afford |
 
 [Rules that hold in every recipe](#rules-that-hold-in-every-recipe) are at the end.
 
@@ -1983,8 +1984,11 @@ More: [imaging advisor](../imaging-advisor.md), [phase advisor](../phase-advisor
 **Situation:** an unheated garage. You plan a bi-amp system for spring, and the parts list has "end caps" for the cable raceway but
 maybe no capacitors for the tweeters. The present system stands in freezing fog. A checkup from autumn is the baseline.
 
-The [BOM advisor](../bom-advisor.md) and the [maintenance advisor](../maintenance-advisor.md) are available from Python only. The
-[environment advisor](../environment-advisor.md) also has ops MCP tools.
+The [maintenance advisor](../maintenance-advisor.md) is available from Python only, and the [BOM advisor](../bom-advisor.md) from Python,
+from the command `garage-audio bom`, as a read-only
+[dashboard panel](../dashboard.md#hardware-bom-budget--signal-chain-compatibility), and through the ops MCP tools `bom_budget_plan`
+and `bom_audit`. The [environment
+advisor](../environment-advisor.md) also has ops MCP tools.
 
 ### Are the tweeters protected?
 
@@ -2601,6 +2605,257 @@ cannot run it. An agent with a shell in the checkout can run the Python blocks a
 More: [cabling advisor](../cabling-advisor.md), [amplifier matching](../amp-matching.md) for the load and the power,
 [hardware wiring and safety](hardware-wiring-and-safety.md), and
 [recipe 11](#11-shop-ac-power-circuit-budget-ground-loop-triage--niosh-hearing-safety) for hum that is already there.
+
+## 18. Hardware BOM, Signal-Chain Compatibility & Budget Pre-Purchase Check
+
+**Goal:** before you order anything, know that the parts fit together, that the tweeters get their capacitors, and what you can leave
+out if the list costs too much.
+
+**Situation:** you plan a 2.1 bi-amp system for the garage: two two-way speakers with an amplifier channel for every driver, and a
+passive 4 ohm subwoofer. That is `biamp_sub`, with five channels. The crossover to the tweeters will be at 2400 Hz. The rack stands 6 m
+of cable from the DAC and from the speakers. You want to spend 2050 USD.
+
+**The Docker stack does not support bi-amp together with a subwoofer**: a layout has [at most four outputs](../recipes/README.md#not-supported).
+The advisor can plan it all the same, for a CamillaDSP that you configure yourself. There the limits are yours to keep.
+
+The [BOM advisor](../bom-advisor.md) is available from Python, from `garage-audio bom` and the ops MCP tools, and as a read-only
+[dashboard panel](../dashboard.md#hardware-bom-budget--signal-chain-compatibility) (`#bom`) with the same rules. It looks up no prices
+and no data sheets: **the numbers below are made up, so replace them with those of your own parts.**
+
+### Do the parts fit together?
+
+The same system four times: without a stated capacitor, with a suitable one, with RCA cables, and with a sub amplifier that needs 8 ohm
+or more:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.bom_advisor import validate_signal_chain
+
+plan = {
+    'topology': 'biamp_sub',
+    'dac': {'channels': 8, 'output_type': 'balanced', 'max_output_vrms': 4.0, 'sample_rate_hz': 48000},
+    'amps': [
+        {'name': 'Four-channel amplifier', 'channels': 4, 'rated_watts_8ohm': 100, 'rated_watts_4ohm': 160,
+         'min_load_ohm': 4, 'input_sensitivity_vrms': 1.4, 'input_type': 'balanced'},
+        {'name': 'Sub amplifier', 'channels': 1, 'rated_watts_8ohm': 200, 'rated_watts_4ohm': 350,
+         'min_load_ohm': 4, 'input_sensitivity_vrms': 1.4, 'input_type': 'balanced'},
+    ],
+    'speakers': [
+        {'name': 'Woofer left', 'role': 'woofer', 'nominal_ohm': 8, 'rms_watts': 120, 'sensitivity_db_1w1m': 88},
+        {'name': 'Woofer right', 'role': 'woofer', 'nominal_ohm': 8, 'rms_watts': 120, 'sensitivity_db_1w1m': 88},
+        {'name': 'Tweeter left', 'role': 'tweeter', 'nominal_ohm': 8, 'rms_watts': 60, 'sensitivity_db_1w1m': 92},
+        {'name': 'Tweeter right', 'role': 'tweeter', 'nominal_ohm': 8, 'rms_watts': 60, 'sensitivity_db_1w1m': 92},
+        {'name': 'Subwoofer', 'role': 'sub', 'nominal_ohm': 4, 'rms_watts': 300, 'sensitivity_db_1w1m': 90},
+    ],
+    'cables': {'interconnect_length_m': 6, 'speaker_run_m': 6, 'speaker_awg': 14},
+    'f_protect_hz': 600,
+}
+stated = {'measurement_mic': True, 'gfci_circuit': True}
+fitted = {**stated, 'tweeter_protection_cap_uf': 33}
+main_amplifier, sub_amplifier = plan['amps']
+variants = {
+    'no capacitor stated': {'bringup_accessories': stated},
+    '33 uF for each tweeter': {'bringup_accessories': fitted},
+    '33 uF, but RCA cables': {
+        'bringup_accessories': fitted, 'cables': {**plan['cables'], 'interconnect_type': 'unbalanced'}},
+    '33 uF, but a sub amplifier for 8 ohm or more': {
+        'bringup_accessories': fitted, 'amps': [main_amplifier, {**sub_amplifier, 'min_load_ohm': 8}]},
+}
+for name, change in variants.items():
+    report = validate_signal_chain({**plan, **change})
+    protection = report['tweeter_protection']
+    tweeter = protection['tweeters'][0]
+    print(f"{name}: {report['status']}, compatible: {report['compatible']}")
+    print(f"   capacitor: {tweeter['recommended_cap_uf']:.2f} uF recommended, installed {protection['installed_cap_uf']}, "
+          f"suitable: {tweeter['installed_ok']}")
+    for message in report['violations'] + report['warnings']:
+        print('  *', message)
+EOF
+```
+
+```text
+no capacitor stated: warn, compatible: True
+   capacitor: 33.16 uF recommended, installed None, suitable: None
+  * A series tweeter protection capacitor must be installed before the first power-up; none is stated.
+33 uF for each tweeter: pass, compatible: True
+   capacitor: 33.16 uF recommended, installed 33.0, suitable: True
+33 uF, but RCA cables: warn, compatible: True
+   capacitor: 33.16 uF recommended, installed 33.0, suitable: True
+  * 6 m of unbalanced interconnect pick up interference from tools and motors in a garage.
+33 uF, but a sub amplifier for 8 ohm or more: fail, compatible: False
+   capacitor: 33.16 uF recommended, installed 33.0, suitable: True
+  * Subwoofer: 4 ohm is below the minimum load of 8 ohm of Sub amplifier.
+```
+
+**`compatible: True` does not mean safe to switch on.** The first plan is compatible and could still destroy both tweeters: a missing
+capacitor is a warning, not a failure. `suitable: None` means that there was nothing to check. The 33 uF capacitor suits because
+`f_protect_hz` is 600 Hz, [two octaves below the crossover](hardware-wiring-and-safety.md#size-the-capacitor). The default of 1000 Hz
+does not know your crossover. Use a non-polarised type.
+
+RCA cables would only get a warning, but 6 m of them pick up the noise of tools and motors. The last plan fails: **never connect a speaker
+below the minimum load of its amplifier.**
+
+The advisor fills the amplifier channels in the order in which the roles first appear. List the amplifiers in the same order, and check
+`amp_name` of every speaker in the result.
+
+### Does the list fit the budget?
+
+The list includes the tweeter capacitors, but somebody marked them as optional. It is checked as it is, with the statement that there are
+no capacitors, and with 100 USD less to spend:
+
+```sh
+python3 -B - <<'EOF'
+from garage_audio.bom_advisor import evaluate_bom_budget
+
+items = [
+    {'category': 'host_dac', 'name': 'Small computer', 'qty': 1, 'unit_price_usd': 120},
+    {'category': 'host_dac', 'name': 'Eight-channel balanced DAC', 'qty': 1, 'unit_price_usd': 260},
+    {'category': 'amplification', 'name': 'Four-channel amplifier', 'qty': 1, 'unit_price_usd': 380},
+    {'category': 'amplification', 'name': 'Sub amplifier', 'qty': 1, 'unit_price_usd': 240},
+    {'category': 'speakers', 'name': 'Two-way speaker', 'qty': 2, 'unit_price_usd': 260},
+    {'category': 'speakers', 'name': 'Passive subwoofer', 'qty': 1, 'unit_price_usd': 280},
+    {'category': 'cables_wiring', 'name': 'Speaker cable and XLR cables', 'qty': 1, 'unit_price_usd': 110},
+    {'category': 'cables_wiring', 'name': 'Tweeter capacitor 33 uF', 'qty': 2, 'unit_price_usd': 8, 'required': False},
+    {'category': 'cables_wiring', 'name': 'Spare XLR cables', 'qty': 1, 'unit_price_usd': 35, 'required': False},
+    {'category': 'measurement_calibration', 'name': 'Measurement microphone', 'qty': 1, 'unit_price_usd': 75},
+    {'category': 'acoustic_treatment', 'name': 'Absorber panel', 'qty': 4, 'unit_price_usd': 35, 'required': False},
+]
+plans = {
+    'the list': {'budget_usd': 2050},
+    'the list, capacitors stated as absent': {'budget_usd': 2050, 'tweeter_protection_cap': False},
+    'the list, 100 USD less': {'budget_usd': 1950},
+}
+for name, change in plans.items():
+    report = evaluate_bom_budget({'topology': 'biamp_sub', 'items': items, **change})
+    print(f"{name}: {report['status']}, {report['verdict']}")
+    print(f"   cost {report['total_cost_usd']:.2f}, budget {report['budget_usd']:.2f}, "
+          f"difference {report['budget_delta_usd']:+.2f} USD")
+    print(f"   drop {[row['name'] for row in report['drop_candidates']]}, then {report['cost_after_drops_usd']:.2f} USD")
+    print(f"   tweeter protection planned: {report['tweeter_protection_planned']}")
+    for message in report['violations'] + report['warnings']:
+        print('  *', message)
+EOF
+```
+
+```text
+the list: warn, over_budget_optional
+   cost 2176.00, budget 2050.00, difference +126.00 USD
+   drop ['Absorber panel'], then 2036.00 USD
+   tweeter protection planned: True
+  * The cost of 2176.00 USD is 126.00 USD over the budget.
+the list, capacitors stated as absent: warn, over_budget_optional
+   cost 2176.00, budget 2050.00, difference +126.00 USD
+   drop ['Absorber panel'], then 2036.00 USD
+   tweeter protection planned: False
+  * The cost of 2176.00 USD is 126.00 USD over the budget.
+  * tweeter_protection_cap is false, so Tweeter capacitor 33 uF in the list does not count; biamp_sub needs tweeter protection capacitors before the first power-up.
+the list, 100 USD less: fail, over_budget
+   cost 2176.00, budget 1950.00, difference +226.00 USD
+   drop ['Absorber panel', 'Spare XLR cables'], then 2001.00 USD
+   tweeter protection planned: True
+  * The cost of 2176.00 USD is 226.00 USD over the budget; even without the optional items it is 2001.00 USD.
+```
+
+With 2050 USD, leaving out the absorber panels is enough. They can follow later. With 1950 USD, even dropping the spare cables too leaves
+the list over the budget, so a required part has to become cheaper. **The capacitors are never suggested for dropping**, although
+they are marked as optional: do not save on them.
+
+`tweeter_protection_cap: false` wins over the name in the list. Without that field **only the name is looked at**, so check that the
+capacitors really are in the basket. The budget check knows nothing about the signal chain either: run both.
+
+### Can a saved result be trusted?
+
+A result may come from a file, a forum or an agent. The audit works it out again from its inputs. Here it sees a signal chain
+without a capacitor, with simpler ratings than above, as it was calculated, with the warning removed, with a claim that it was applied, and cut off in the middle:
+
+```sh
+python3 -B - <<'EOF'
+import json
+from garage_audio.bom_advisor import audit_bom_plan, validate_signal_chain
+
+amplifier = {'rated_watts_8ohm': 100, 'rated_watts_4ohm': 160, 'min_load_ohm': 4, 'input_sensitivity_vrms': 1.4,
+             'input_type': 'balanced'}
+speakers = [('Woofer left', 'woofer', 8, 88), ('Woofer right', 'woofer', 8, 88), ('Tweeter left', 'tweeter', 8, 92),
+            ('Tweeter right', 'tweeter', 8, 92), ('Subwoofer', 'sub', 4, 90)]
+inputs = {
+    'topology': 'biamp_sub',
+    'dac': {'channels': 8, 'output_type': 'balanced', 'max_output_vrms': 4.0, 'sample_rate_hz': 48000},
+    'amps': [{'name': 'Four-channel amplifier', 'channels': 4, **amplifier},
+             {'name': 'Sub amplifier', 'channels': 1, **amplifier}],
+    'speakers': [{'name': name, 'role': role, 'nominal_ohm': ohm, 'rms_watts': 100, 'sensitivity_db_1w1m': sensitivity}
+                 for name, role, ohm, sensitivity in speakers],
+    'bringup_accessories': {'measurement_mic': True, 'gfci_circuit': True},
+    'f_protect_hz': 600,
+}
+result = validate_signal_chain(inputs)
+copies = {
+    'as calculated': result,
+    'warning removed': {**result, 'status': 'pass', 'warnings': []},
+    'claims to be applied': {**result, 'applied': True},
+    'cut off': json.dumps(result)[:200],
+}
+for name, copy in copies.items():
+    audit = audit_bom_plan({'kind': 'signal_chain', 'inputs': inputs, 'result': copy})
+    print(f"{name}: ok {audit['ok']}, {audit['status']}, the plan itself: {audit['recomputed_status']}")
+    for message in audit['violations']:
+        print('  *', message)
+    skipped = [check['name'] for check in audit['checks'] if check['status'] == 'skipped']
+    if skipped:
+        print('   skipped:', skipped)
+EOF
+```
+
+```text
+as calculated: ok True, warn, the plan itself: warn
+warning removed: ok False, fail, the plan itself: warn
+  * the inputs give the status warn, which the result does not state. A series tweeter protection capacitor must be installed before the first power-up; none is stated.
+  * status: does not match what the inputs give.
+  * warnings: is not a list of 1 entries.
+claims to be applied: ok False, fail, the plan itself: warn
+  * plan.result.applied: must be false; this advisor never changes anything.
+cut off: ok False, fail, the plan itself: None
+  * plan.result: must be an object
+   skipped: ['read_only', 'inputs', 'figures', 'verdict']
+```
+
+**`ok True` means that the result is genuine, not that the plan is good.** The first copy is honest about the missing capacitor, so read
+`recomputed_status` and the `warnings` as well. The audit never raises: what it cannot read fails, and a `skipped` check did not pass. It
+cannot tell whether the inputs describe your real parts.
+
+### The same with an agent
+
+The BOM advisor also has the command `garage-audio bom`, with `chain`, `budget` and `audit`, and the agent operations
+`bom.validate_signal_chain`, `bom.evaluate_budget` and `bom.audit_plan` (PR #140). Since PR #137 the ops MCP server has three read-only
+tools for it:
+`bom_check_compatibility`, `bom_budget_plan` and `bom_audit` ([ops MCP](../ops-mcp.md)). They take the same inputs as the Python
+functions, and wrap the result with a `safe` flag. For the signal chain and the budget, `safe` is `false` not only on a failure, but also
+when the tweeter protection or the electrical safety check warns. So a chain without a stated capacitor is `compatible`, but not `safe`.
+`bom_audit` wants `{"plan": ...}`: either `kind`, `inputs` and `result`, or the whole answer of one of the other two tools. It is `safe`
+only if the result is genuine and the plan itself is safe. An agent with a shell in the checkout can also run the Python blocks above
+with your values. In the dashboard, **Ask the agent about this signal chain** and **Ask the agent about this budget** send the
+calculated result to Chat, with the request to advise first and not to order, apply or play anything. That needs an operator session and
+a chat that is ready.
+
+### Who does what
+
+| | |
+|---|---|
+| **The agent** | The ops MCP tools `bom_check_compatibility`, `bom_budget_plan` and `bom_audit`, the command `garage-audio bom`, the agent operations `bom.*`, or with a shell the three Python functions, all read-only. It should ask for the values of the data sheets and the crossover frequency, and not guess them. It should stop at `fail`, and at every warning about the tweeters |
+| **You** | Read the data sheets, look up the prices with tax and shipping, decide what to leave out, order the parts, and check the capacitors when they arrive |
+| **Safety** | Nothing here buys, plays, measures or applies anything. No bi-amp system without a capacitor in series with each tweeter, and no speaker below the minimum load of its amplifier |
+
+- **Install the capacitors before the first power-up.** They do not replace the high-pass in the DSP: a bi-amped tweeter needs both.
+- **Use a circuit with ground-fault protection, and never lift a safety ground** to cure hum.
+- **`pass` and `within_budget` do not mean safe to switch on.** Go through the
+  [pre-power-on checklist](hardware-wiring-and-safety.md#pre-power-on-checklist) first.
+- **The advisor judges only the values you enter**, and has been tested with synthetic data only. It uses the nominal impedance. If a
+  speaker is close to the minimum load, also use the stricter [amplifier matching](../amp-matching.md#minimum-impedance).
+
+More: [BOM advisor](../bom-advisor.md), its
+[dashboard panel](../dashboard.md#hardware-bom-budget--signal-chain-compatibility) (`#bom`),
+[cabling advisor](../cabling-advisor.md),
+[recipe 15](#15-winter-garage-checkup--hardware-bom-safety-frost-point-condensation-guard--acoustic-drift-check) for more on capacitors
+in a parts list, and [recipe 17](#17-long-garage-speaker-wire--interconnect-run-check) for the cables.
 
 ## Rules that hold in every recipe
 

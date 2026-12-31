@@ -1,0 +1,242 @@
+{
+  "schema": "garage-audio/agent-workflow",
+  "schema_version": 1,
+  "id": "01-morning-workshop-warmup",
+  "title": "Morning workshop warm-up",
+  "summary": "Quiet music that still sounds full: a cut-only loudness contour, a low volume, a limiter check and a two-hour timer.",
+  "mode": "worker",
+  "read_only": false,
+  "servers": [
+    "garage-audio",
+    "garage-audio-ops"
+  ],
+  "prompt": "Start quiet workshop music. Use cuts only, keep the volume at 15, check the limiter before you play, and stop by yourself after two hours.",
+  "prerequisites": [
+    "Both MCP servers are connected. The ops server has worker.url set (worker mode).",
+    "Music Assistant is connected, with something in the queue. The volume tools need it."
+  ],
+  "safety": {
+    "limiter_dbfs": [
+      -12,
+      -0.1
+    ],
+    "eq_max_gain_db": 0,
+    "measurement_max_dbfs": -12,
+    "identify_max_dbfs": -20,
+    "tweeter_highpass_min_hz": 800,
+    "delay_ms": [
+      0,
+      20
+    ],
+    "max_play_minutes": 240
+  },
+  "steps": [
+    {
+      "id": "status",
+      "server": "garage-audio",
+      "tool": "system_status",
+      "arguments": {},
+      "why": "See whether the system is ready before changing anything."
+    },
+    {
+      "id": "limiter-before",
+      "server": "garage-audio",
+      "tool": "dsp_status",
+      "arguments": {},
+      "why": "Read the limiter from the live configuration. The default is -1.0 dBFS; an owner may set it lower.",
+      "verify": [
+        {
+          "path": "result.protection.limiter_db",
+          "min": -12,
+          "max": -1.0,
+          "on_fail": "Stop. Do not play: the protection limiter is not in its safe range."
+        }
+      ]
+    },
+    {
+      "id": "plan-contour",
+      "server": "garage-audio-ops",
+      "tool": "loudness_contour_plan",
+      "arguments": {
+        "listening_spl_db": 62,
+        "reference_spl_db": 78,
+        "strength": 0.75,
+        "max_cut_db": -6
+      },
+      "why": "Calculate how much midrange to cut so that quiet music keeps its bass. A plan only.",
+      "verify": [
+        {
+          "path": "contour.max_gain_db",
+          "max": 0,
+          "on_fail": "Stop. The plan must not boost."
+        }
+      ]
+    },
+    {
+      "id": "stop-first",
+      "server": "garage-audio",
+      "tool": "playback_stop",
+      "arguments": {},
+      "why": "A DSP change stops playback anyway. Stopping first makes that a decision, not a surprise."
+    },
+    {
+      "id": "volume-low",
+      "server": "garage-audio",
+      "tool": "audio_volume_set",
+      "arguments": {
+        "level": 15
+      },
+      "why": "Set the volume before the first note, not after it.",
+      "verify": [
+        {
+          "path": "result.requested",
+          "max": 15,
+          "on_fail": "Stop. The volume is not the one asked for."
+        }
+      ]
+    },
+    {
+      "id": "save-scene",
+      "server": "garage-audio",
+      "tool": "scene_save",
+      "arguments": {
+        "id": "morning_warmup",
+        "name": "Morning warm-up",
+        "description": "Cut-only loudness contour for quiet workshop listening",
+        "filters": {
+          "mains": [
+            {
+              "type": "Peaking",
+              "freq": 160,
+              "q": 0.5,
+              "gain": -2.5
+            },
+            {
+              "type": "Peaking",
+              "freq": 620,
+              "q": 0.5,
+              "gain": -4
+            },
+            {
+              "type": "Highshelf",
+              "freq": 1040,
+              "q": 0.5,
+              "gain": -5.5
+            }
+          ]
+        },
+        "max_volume_pct": 25,
+        "duration_minutes": 120
+      },
+      "why": "Store the contour with filters that the device worker accepts. Saving again replaces the scene."
+    },
+    {
+      "id": "preview-scene",
+      "server": "garage-audio",
+      "tool": "scene_preview",
+      "arguments": {
+        "id": "morning_warmup"
+      },
+      "why": "Dry run: see the exact differences first.",
+      "verify": [
+        {
+          "path": "result.can_apply",
+          "equals": true,
+          "on_fail": "Stop and report blocked_by."
+        }
+      ]
+    },
+    {
+      "id": "apply-scene",
+      "server": "garage-audio",
+      "tool": "scene_apply",
+      "arguments": {
+        "id": "morning_warmup"
+      },
+      "why": "Apply the contour. It takes effect at the next Play."
+    },
+    {
+      "id": "limiter-after",
+      "server": "garage-audio",
+      "tool": "dsp_status",
+      "arguments": {},
+      "why": "Read back the changed configuration before any sound.",
+      "verify": [
+        {
+          "path": "result.protection.limiter_db",
+          "min": -12,
+          "max": -1.0,
+          "on_fail": "Stop. Do not play: the protection limiter is not in its safe range."
+        }
+      ]
+    },
+    {
+      "id": "two-hour-timer",
+      "server": "garage-audio",
+      "tool": "playback_sleep_timer_set",
+      "arguments": {
+        "minutes": 120
+      },
+      "why": "Stop after two hours, well inside the 4-hour cap.",
+      "verify": [
+        {
+          "path": "result.active",
+          "equals": true,
+          "on_fail": "Stop. The timer is not running."
+        }
+      ]
+    },
+    {
+      "id": "play",
+      "server": "garage-audio",
+      "tool": "playback_play",
+      "arguments": {},
+      "why": "Resume the queue."
+    },
+    {
+      "id": "confirm",
+      "server": "garage-audio",
+      "tool": "playback_status",
+      "arguments": {},
+      "why": "Report what plays and how much time is left.",
+      "verify": [
+        {
+          "path": "result.play_cap.limit_seconds",
+          "max": 14400,
+          "on_fail": "Stop playback and report it."
+        }
+      ]
+    }
+  ],
+  "undo": [
+    {
+      "id": "silence",
+      "server": "garage-audio",
+      "tool": "playback_stop",
+      "arguments": {},
+      "why": "Stop the sound."
+    },
+    {
+      "id": "revert-scene",
+      "server": "garage-audio",
+      "tool": "scene_revert",
+      "arguments": {},
+      "why": "Return to the configuration from before the scene."
+    },
+    {
+      "id": "cancel-timer",
+      "server": "garage-audio",
+      "tool": "playback_sleep_timer_set",
+      "arguments": {
+        "minutes": 0
+      },
+      "why": "0 cancels the timer."
+    }
+  ],
+  "notes": [
+    "The scene filters are fitted by hand to the plan, because the plan uses high shelves below 1000 Hz, which the worker refuses. They follow the planned curve within about 0.4 dB RMS from 63 Hz up. Repeat that fit if you change the listening levels.",
+    "The scene replaces the present correction EQ, also a measured one. scene_revert brings it back.",
+    "The sound levels are inputs to a calculation. Nothing here measures SPL.",
+    "The timer is lost when the dashboard restarts. The 4-hour cap of the device worker is not."
+  ]
+}
