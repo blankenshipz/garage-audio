@@ -1,0 +1,39 @@
+# Synthetic example, not a tuning. BROKEN: the dip at 45 Hz is filled with a +6 dB boost.
+# Stereo pair. Outputs: 0 left, 1 right.
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:Loopback,1"      # placeholder
+    format: S32LE
+  playback:
+    type: Alsa
+    channels: 2
+    device: "hw:CARD=DAC_CARD"   # placeholder: use your own card name
+    format: S32LE
+filters:
+  bass_eq:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 45.0
+      q: 1.4
+      gain: 6.0
+  harshness_cut:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 3150.0
+      q: 2.0
+      gain: -3.0
+  protect:
+    type: Limiter
+    parameters:
+      soft_clip: false
+      clip_limit: -1.0
+pipeline:
+  - type: Filter
+    channels: [0, 1]
+    names: [bass_eq, harshness_cut, protect]
