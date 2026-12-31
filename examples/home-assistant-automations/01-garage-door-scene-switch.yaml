@@ -1,0 +1,116 @@
+# Garage Audio blueprint 1 of 4. Guide: docs/HOME_ASSISTANT_GARAGE_AUTOMATIONS.md
+# Needs rest_command.garage_audio_scene_apply from the guide. Contains no address and no secret.
+blueprint:
+  name: Garage Audio - garage door scene switch
+  description: >-
+    Applies one listening scene when the garage door opens and another when it closes. Does nothing during quiet hours,
+    so the quiet scene stays in place. Never starts playback and never raises the volume. A scene that changes the sound
+    settings stops the music until a person presses Play.
+  domain: automation
+  author: Garage Audio contributors
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    door_sensor:
+      name: Garage door sensor
+      description: A contact or tilt sensor (on means open), or a garage door cover.
+      selector:
+        entity:
+          filter:
+            - domain: binary_sensor
+            - domain: cover
+    closed_scene:
+      name: Scene for the closed garage
+      description: >-
+        Id of your saved room EQ scene. A scene replaces the whole correction EQ, so save your room correction as a
+        scene first. The built-in scene "reference" has no correction EQ at all.
+      default: closed_garage_room_eq
+      selector:
+        text:
+    open_scene:
+      name: Scene for the open garage
+      description: Id of your saved driveway scene. There is no built-in one; the guide has an example to save.
+      default: open_door_driveway
+      selector:
+        text:
+    settle_time:
+      name: Settle time
+      description: How long the door must stay open or closed before the scene changes.
+      default:
+        seconds: 10
+      selector:
+        duration:
+    quiet_start:
+      name: Quiet hours start
+      description: The same time helper as in the quiet hours blueprint.
+      default: input_datetime.garage_audio_quiet_start
+      selector:
+        entity:
+          filter:
+            - domain: input_datetime
+    quiet_end:
+      name: Quiet hours end
+      description: The same time helper as in the quiet hours blueprint.
+      default: input_datetime.garage_audio_quiet_end
+      selector:
+        entity:
+          filter:
+            - domain: input_datetime
+
+alias: Garage Audio - garage door scene switch
+description: Switches between the closed-garage and the driveway scene, except during quiet hours.
+mode: queued
+max: 10
+
+variables:
+  door_entity: !input door_sensor
+  closed_scene_id: !input closed_scene
+  open_scene_id: !input open_scene
+  quiet_start_entity: !input quiet_start
+  quiet_end_entity: !input quiet_end
+
+triggers:
+  # not_from: a sensor that comes back after a restart is not a door that moved.
+  - trigger: state
+    entity_id: !input door_sensor
+    not_from: ["unavailable", "unknown"]
+    to: ["on", "open"]
+    for: !input settle_time
+  - trigger: state
+    entity_id: !input door_sensor
+    not_from: ["unavailable", "unknown"]
+    to: ["off", "closed"]
+    for: !input settle_time
+
+actions:
+  # Worked out here and not at the trigger, so a queued run sees the present time and door.
+  # A missing helper, or two equal times, count as quiet hours: then nothing changes.
+  - variables:
+      quiet_now: >-
+        {% set start = states(quiet_start_entity) %}
+        {% set end = states(quiet_end_entity) %}
+        {% set time = now().strftime('%H:%M:%S') %}
+        {{ start in ['unknown', 'unavailable'] or end in ['unknown', 'unavailable']
+           or (start < end and start <= time and time < end)
+           or (start >= end and (time >= start or time < end)) }}
+      wanted_scene: >-
+        {{ open_scene_id if states(door_entity) in ['on', 'open']
+           else closed_scene_id if states(door_entity) in ['off', 'closed'] else '' }}
+  - condition: template
+    value_template: "{{ not quiet_now and wanted_scene != '' }}"
+  - action: rest_command.garage_audio_scene_apply
+    data:
+      scene_id: "{{ wanted_scene }}"
+    response_variable: reply
+    continue_on_error: true
+  # The dashboard answers HTTP 200 even when it refuses, so only "ok" counts.
+  - if:
+      - condition: template
+        value_template: >-
+          {{ reply is not defined or reply.content is not mapping or reply.content.get('ok') is not true }}
+    then:
+      - action: persistent_notification.create
+        data:
+          notification_id: garage_audio_door_scene
+          title: Garage Audio
+          message: "The scene {{ wanted_scene }} was not confirmed. Check the garage dashboard."
