@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "bundle_id": "02-usb-dac-reindexed-exit1",
+  "synthetic": true,
+  "anonymized": true,
+  "notice": "Synthetic, anonymized example. Not captured from a real system; no value identifies a person, host or device.",
+  "title": "USB DAC came back under another card index, owner stopped with exit 1",
+  "reported_symptom": "After a reboot the USB interface moved to another ALSA card number. The owner unit failed once and stayed stopped.",
+  "sources": [
+    "garage_audio/audio_device.py",
+    "garage_audio/audio_recovery.py",
+    "config/system/garage-audio-network.service",
+    "docs/audio-recovery.md"
+  ],
+  "evidence": {
+    "usb_dac": {
+      "owner_unit": {
+        "unit": "garage-audio-network.service",
+        "Restart": "no",
+        "RestartForceExitStatus": 75,
+        "ExecMainStatus": 1,
+        "NRestarts": 0
+      },
+      "recovery_state": "terminal",
+      "driver_failure": {
+        "class": "PermissionError",
+        "errno": null,
+        "recovery": "terminal"
+      },
+      "policy_identity": {
+        "vendor": "1397",
+        "product": "0514",
+        "serial": "<SERIAL>",
+        "alsa_card": "UMC1820",
+        "pcm": 0
+      },
+      "attached": {
+        "vendor": "1397",
+        "product": "0514",
+        "serial": "<SERIAL>",
+        "alsa_card": "UMC1820",
+        "pcm": 0
+      },
+      "card_index": {
+        "before_reboot": 1,
+        "after_reboot": 2
+      },
+      "required_node": {
+        "uid": 1002,
+        "gid": 1003,
+        "mode": "0600"
+      },
+      "nodes": {
+        "pcmC2D0p": {
+          "uid": 0,
+          "gid": 29,
+          "mode": "0660"
+        },
+        "controlC2": {
+          "uid": 0,
+          "gid": 29,
+          "mode": "0660"
+        }
+      }
+    }
+  }
+}

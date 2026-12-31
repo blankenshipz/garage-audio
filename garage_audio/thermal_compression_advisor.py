@@ -245,7 +245,16 @@ def _db(ratio):
 
 # ---- cut-only invariant --------------------------------------------------------------------------
 _YAML_KEY = r'''(?<![\w-])["']?{}["']?[^\S\n]*:[^\S\n]*([^\s,}}\]#]*)'''
-_YAML_TYPES = ('Filter', 'Gain', 'Limiter', 'Biquad', 'Peaking', 'Lowshelf', 'Highshelf')
+# No shelves: with a high Q they boost next to their corner, also with a negative gain.
+_YAML_TYPES = ('Filter', 'Gain', 'Limiter', 'Biquad', 'Peaking')
+_YAML_COMPLEX_KEY = r'^\s*\?|[\s\[{,-]\?(?:\s|$)'
+_YAML_SECTION = r'''^["']?{}["']?[ ]*:(.*(?:\n[ -].*)*)'''
+# A list in brackets, or one with an item on each line, all at the same indentation.
+_YAML_NAMES = r'''(?<![\w-])["']?names["']?[ ]*:(?:[ ]*\[([^\[\]{}]*)\]|[ ]*\n([ ]*)(-[ ]+.*(?:\n\2-[ ]+.*)*))?'''
+_YAML_LIMITER_LINE = r'''([ ]*)["']?type["']?[ ]*:[ ]*["']?Limiter["']?[ ]*'''
+_YAML_KEY_LINE = r'''[ ]*["']?([^\s"':,{}\[\]]+)["']?[ ]*:[ ]*'''
+_YAML_LIMITER_FLOW = (r'''["']?([^\s"':,{}\[\]]+)["']?[ ]*:[ ]*\{(?:[^{}]|\{[^{}]*\})*'''
+                      r'''(?<![\w-])["']?type["']?[ ]*:[ ]*["']?Limiter["']?\s*[,}]''')
 
 
 def _yaml_values(text, key):
@@ -260,10 +269,38 @@ def _yaml_number(text, name, label):
     return _number(value, name, label=label)
 
 
+def _yaml_section(live, key):
+    """The text below a top-level key, or '' unless the key is there exactly once."""
+    found = re.findall(_YAML_SECTION.format(key), live, re.MULTILINE)
+    return found[0] if len(found) == 1 else ''
+
+
+def _yaml_limiters(filters):
+    """The names of the Limiter filters that the filters section defines."""
+    found, lines = set(re.findall(_YAML_LIMITER_FLOW, filters)), filters.split('\n')
+    for number, line in enumerate(lines):
+        match = re.fullmatch(_YAML_LIMITER_LINE, line)
+        if match:
+            parent = next((item for item in reversed(lines[:number])
+                           if len(item) - len(item.lstrip(' ')) < len(match[1])), '')
+            name = re.fullmatch(_YAML_KEY_LINE, parent)
+            if name:
+                found.add(name[1])
+    return found
+
+
+def _yaml_last_names(pipeline):
+    """The last filter of each names list in the pipeline section; '' for a list that cannot be read."""
+    return [(flow.split(',') if flow else re.sub(r'(?m)^[ ]*-', '', block).split('\n'))[-1].strip().strip('"\'')
+            for flow, _, block in re.findall(_YAML_NAMES, pipeline)]
+
+
 def _assert_yaml(text):
     label = 'camilladsp_yaml'
     if type(text) is not str:
         raise ThermalCompressionAdvisorError(f'{label}: must be a text')
+    if '\\' in text or re.search(_YAML_COMPLEX_KEY, text, re.MULTILINE):
+        raise ThermalCompressionAdvisorError(f'{label}: must have no backslash and no "?" key, which can hide a gain')
     # Comments count for what is forbidden, but not for the limiter that has to be there.
     live = '\n'.join(re.sub(r'(^|\s)#.*', '', line) for line in text.splitlines())
     for value in _yaml_values(text, 'gain'):
@@ -276,13 +313,19 @@ def _assert_yaml(text):
         _choice(value, f'{label} type', _YAML_TYPES)
     if not 0 < _yaml_values(live, 'type').count('Limiter') == len(_yaml_values(live, 'clip_limit')):
         raise ThermalCompressionAdvisorError(f'{label}: needs a Limiter, and a clip_limit for each one')
+    live = '\n'.join(line for line in live.split('\n') if line.strip())
+    limiters, last = _yaml_limiters(_yaml_section(live, 'filters')), _yaml_last_names(_yaml_section(live, 'pipeline'))
+    if not last or not limiters.issuperset(last):
+        raise ThermalCompressionAdvisorError(
+            f'{label}: needs a Limiter as the last of the names in every pipeline step')
 
 
 def assert_cut_only(trim_db=0.0, peq_gains_db=(), limiter_dbfs=None, camilladsp_yaml=None):
     """True if nothing boosts and the limiter is from -12.0 to -0.1 dBFS; raises otherwise.
 
     ``camilladsp_yaml`` is a snippet as ``render_camilladsp_yaml`` writes it. This is a strict scan of its gains, clip
-    limits and filter types and no YAML parser: filters that it does not know, which could boost, are refused.
+    limits and filter types and no YAML parser: filters that could boost, like shelves, and notations that could hide a
+    gain are refused. Every ``names`` list of the pipeline has to end with a Limiter.
     """
     _number(trim_db, 'trim_db')
     _peq_gains(peq_gains_db)
@@ -888,10 +931,26 @@ def _report_text(report):
     return '\n'.join([*lines, report['safety_note']])
 
 
+def _emit(text):
+    """Print a text. If the reader, like head, has stopped, that is no error, and the verdict still counts."""
+    try:
+        print(text, flush=True)                     # does nothing if sys.stdout is None, as with a closed stdout
+    except BrokenPipeError:
+        sink = os.open(os.devnull, os.O_WRONLY)     # for the flush of the interpreter at its end
+        os.dup2(sink, sys.stdout.fileno())
+        os.close(sink)
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         """One line on stderr and no usage text."""
         self.exit(2, f"error: {' '.join(message.split())}\n")
+
+    def print_help(self, file=None):
+        if file is None:
+            _emit(self.format_help().rstrip('\n'))
+        else:
+            super().print_help(file)
 
 
 _HELP = {
@@ -912,8 +971,7 @@ def _parser():
     parser = _Parser(
         prog='python3 -m garage_audio.thermal_compression_advisor', allow_abbrev=False,
         description='Calculate how hot a voice coil gets and what that costs in level. Read-only.',
-        epilog='Exit status: 0 pass or warn, 1 fail (with --all: any fail), 2 invalid values or wrong arguments, '
-               '141 the reader of the output left early.')
+        epilog='Exit status: 0 pass or warn, 1 fail (with --all: any fail), 2 invalid values or wrong arguments.')
     which = parser.add_mutually_exclusive_group()
     which.add_argument('--preset', metavar='NAME', help=f"{', '.join(PRESETS)}; other options replace its values")
     which.add_argument('--all', action='store_true', help='audit every preset; other options replace their values')
@@ -930,23 +988,23 @@ def _run_all(options, as_json):
     reports = [audit_thermal_compression(**{**options, 'preset': name}).to_dict() for name in PRESETS]
     status = _worst(item['status'] for item in reports)
     if as_json:
-        print(json.dumps({'schema_version': SCHEMA_VERSION, 'kind': KIND + '_set', 'applied': False,
-                          'live_sound_changed': False, 'ok': status != 'FAIL', 'status': status, 'reports': reports},
-                         indent=2, allow_nan=False))
+        text = json.dumps({'schema_version': SCHEMA_VERSION, 'kind': KIND + '_set', 'applied': False,
+                           'live_sound_changed': False, 'ok': status != 'FAIL', 'status': status, 'reports': reports},
+                          indent=2, allow_nan=False)
     else:
-        print('\n\n'.join(map(_report_text, reports)))
-        print('\nSummary:')
-        for item in reports:
-            print(f"  {item['status']}  {item['preset']:<34} {item['temperature']['t_vc_c']:>6.1f} C  "
-                  f"{item['compression']['compression_db']:>5.2f} dB")
+        text = '\n'.join(['\n\n'.join(map(_report_text, reports)), '', 'Summary:',
+                          *(f"  {item['status']}  {item['preset']:<34} {item['temperature']['t_vc_c']:>6.1f} C  "
+                            f"{item['compression']['compression_db']:>5.2f} dB" for item in reports)])
+    _emit(text)
     return 1 if status == 'FAIL' else 0
 
 
-def _run(argv):
+def main(argv=None):
+    """Audit the given values and print the report. 0 is pass or warn, 1 fail, 2 invalid values."""
     options = vars(_parser().parse_args(argv))
     as_json, listing, every = (options.pop(name) for name in ('json', 'list_presets', 'all'))
     if listing:
-        print(json.dumps(list_presets(), indent=2, allow_nan=False) if as_json else _presets_text())
+        _emit(json.dumps(list_presets(), indent=2, allow_nan=False) if as_json else _presets_text())
         return 0
     try:
         if every:
@@ -954,29 +1012,11 @@ def _run(argv):
         report = audit_thermal_compression(**options).to_dict()
     except ThermalCompressionAdvisorError as error:
         if as_json:
-            print(json.dumps(error_payload(error), indent=2, allow_nan=False))
+            _emit(json.dumps(error_payload(error), indent=2, allow_nan=False))
         print(f'error: {error.message}', file=sys.stderr)
         return 2
-    print(json.dumps(report, indent=2, allow_nan=False) if as_json else _report_text(report))
+    _emit(json.dumps(report, indent=2, allow_nan=False) if as_json else _report_text(report))
     return 0 if report['ok'] else 1
-
-
-def main(argv=None):
-    """Audit the given values and print the report. 0 is pass or warn, 1 fail, 2 invalid values.
-
-    141 means that the reader of the output left early.
-    """
-    try:
-        try:
-            return _run(argv)
-        finally:                            # also after --help, which ends with SystemExit
-            print(end='', flush=True)       # and not sys.stdout.flush(): a closed stdout is None
-    except BrokenPipeError:
-        # The reader (head, less) left. Keep the flush at exit from failing again.
-        null = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(null, sys.stdout.fileno())
-        os.close(null)
-        return 141  # as if ended by SIGPIPE, so that a cut-off report never looks like success
 
 
 if __name__ == '__main__':

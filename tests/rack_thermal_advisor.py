@@ -176,7 +176,8 @@ class ReportTests(unittest.TestCase):
 
 class HeatLoadTests(unittest.TestCase):
     def test_the_amplifier_model(self):
-        for kind, idle, efficiency in (('amp_class_ab', 15, 0.55), ('amp_class_d', 8, 0.85), ('sub_plate_amp', 10, 0.85)):
+        # Class AB at 1/8 of the rated power: pi / 4 * sqrt(1 / 8) = 0.27768..., rounded down.
+        for kind, idle, efficiency in (('amp_class_ab', 15, 0.27768), ('amp_class_d', 8, 0.85), ('sub_plate_amp', 10, 0.85)):
             for rated in (50, 400, 2000):
                 with self.subTest(kind=kind, rated=rated):
                     entry = load({'kind': kind, 'rated_output_w': rated})['devices'][0]
@@ -193,19 +194,76 @@ class HeatLoadTests(unittest.TestCase):
                 with self.subTest(rated=rated, duty=duty):
                     warm = heat('amp_class_ab', rated_output_w=rated, duty_cycle=duty)
                     self.assertGreater(warm, 1.8 * heat('amp_class_d', rated_output_w=rated, duty_cycle=duty))
-        # Without the idle power: (1 / 0.55 - 1) / (1 / 0.85 - 1) = 4.64
-        ratio = (heat('amp_class_ab', rated_output_w=500, idle_w=0) / heat('amp_class_d', rated_output_w=500, idle_w=0))
+        # Without the idle power, near full output: (1 / 0.55 - 1) / (1 / 0.85 - 1) = 4.64
+        ratio = (heat('amp_class_ab', rated_output_w=500, idle_w=0, duty_cycle=1)
+                 / heat('amp_class_d', rated_output_w=500, idle_w=0, duty_cycle=1))
         self.assertAlmostEqual(ratio, (0.45 / 0.55) / (0.15 / 0.85), places=5)
+        # At music levels class AB is far less efficient: (1 / 0.27768 - 1) / (1 / 0.85 - 1) = 14.7
+        ratio = (heat('amp_class_ab', rated_output_w=500, idle_w=0) / heat('amp_class_d', rated_output_w=500, idle_w=0))
+        self.assertAlmostEqual(ratio, (1 / 0.27768 - 1) / (0.15 / 0.85), places=4)
+
+    def test_the_default_efficiency_of_class_ab_falls_with_the_output(self):
+        """Regression: a fixed 0.55 stated about a third of the heat of a class AB amplifier at 1/8 of its power."""
+        def used(**fields):
+            return load({'kind': 'amp_class_ab', 'rated_output_w': 400, **fields})['devices'][0]['efficiency']
+        for duty in (0.01, 0.05, 1 / 8, 0.2, 1 / 3, 0.45):
+            with self.subTest(duty=duty):
+                limit = math.pi / 4 * math.sqrt(duty)
+                self.assertLessEqual(used(duty_cycle=duty), limit)                 # never above an ideal class B stage
+                self.assertAlmostEqual(used(duty_cycle=duty), limit, delta=1e-6)
+        self.assertEqual(used(), 0.27768)
+        self.assertTrue(0.25 <= used() <= 0.30)
+        self.assertAlmostEqual(used(duty_cycle=1 / 3), 0.45345, places=5)
+        for duty in (0.5, 0.75, 1):                                               # and never above 0.55
+            self.assertEqual(used(duty_cycle=duty), 0.55)
+        self.assertEqual(used(efficiency=0.55), 0.55)                              # a stated value is taken as it is
+        self.assertEqual(used(duty_cycle=0), 0.01)                                 # no output, so no losses to scale
+        self.assertEqual(heat('amp_class_ab', rated_output_w=400, duty_cycle=0), 15)
+        self.assertEqual(load({'kind': 'sub_plate_amp', 'sub_class': 'class_ab', 'rated_output_w': 300})
+                         ['devices'][0]['efficiency'], 0.27768)
+        for kind in ('amp_class_d', 'sub_plate_amp'):                              # class D stays as it was
+            for duty in (0.01, 1 / 8, 1):
+                self.assertEqual(load({'kind': kind, 'rated_output_w': 400, 'duty_cycle': duty})['devices'][0]
+                                 ['efficiency'], 0.85)
+        # 2 x 200 W: 15 + 50 * (1 / 0.27768 - 1) = 145 W, not the 56 W of a fixed 0.55.
+        warm = heat('amp_class_ab', rated_output_w=400)
+        self.assertAlmostEqual(warm, 15 + 50 * (1 / 0.27768 - 1), places=5)
+        self.assertGreater(warm, 2.5 * (15 + 50 * (1 / 0.55 - 1)))
+        self.assertAlmostEqual(warm, heat('amp_class_ab', rated_output_w=400, efficiency=0.27768), places=6)
+
+    def test_a_fan_that_is_too_small_for_class_ab_is_not_passed_by_the_default(self):
+        """Regression: with the fixed 0.55 this plan was ``ok`` at 34.8 C; the amplifier really brings it over 50 C."""
+        plan = {'devices': [{'kind': 'amp_class_ab', 'rated_output_w': 400}], 'intake_exhaust_layout': 'active_exhaust',
+                'fan_cfm': 10}
+        report = rt.plan_cabinet_ventilation(plan)
+        self.assertEqual((report['ok'], report['severity'], report['verdict']),
+                         (False, 'action_required', 'do_not_use_as_is'))
+        self.assertEqual(report['flags'], ['insufficient_airflow', 'thermal_shutdown_risk'])
+        self.assertGreater(report['total_heat_w'], 140)
+        self.assertGreater(report['required_cfm'], 10)
+        self.assertGreater(report['internal_c'], 50)
+        stated = rt.plan_cabinet_ventilation({**plan, 'devices': [{**plan['devices'][0], 'efficiency': 0.27768}]})
+        self.assertEqual((stated['flags'], stated['internal_c']), (report['flags'], report['internal_c']))
+        # The audit works the default out again: a result with the heat of the old default is refused.
+        forged = copy.deepcopy(report)
+        forged.update(total_heat_w=55.909091, required_cfm=4.92, internal_c=34.84, thermal_headroom_c=10.16, ok=True,
+                      status='pass', severity='ok', verdict='suitable', flags=[], violations=[])
+        audit = rt.audit_rack_thermal_plan({'inputs': plan, 'result': forged})
+        self.assertFalse(audit['ok'])
+        self.assertEqual(audit['recomputed_severity'], 'action_required')
+        self.assertTrue(rt.audit_rack_thermal_plan({'inputs': plan, 'result': report})['ok'])
 
     def test_the_class_of_a_plate_amplifier(self):
         default, warm = (heat('sub_plate_amp', rated_output_w=300, **extra) for extra in ({}, {'sub_class': 'class_ab'}))
         self.assertEqual(default, heat('sub_plate_amp', rated_output_w=300, sub_class='class_d'))
-        self.assertAlmostEqual(warm, 10 + 37.5 * (1 / 0.55 - 1), places=5)
+        self.assertAlmostEqual(warm, 10 + 37.5 * (1 / 0.27768 - 1), places=5)
         self.assertGreater(warm, 2 * default)
 
     def test_the_duty_cycle(self):
-        idle, eighth, third, full = (heat('amp_class_ab', rated_output_w=400, duty_cycle=duty) for duty in (0, 1 / 8, 1 / 3, 1))
+        idle, eighth, third, full = (heat('amp_class_ab', rated_output_w=400, duty_cycle=duty, efficiency=0.55)
+                                     for duty in (0, 1 / 8, 1 / 3, 1))
         self.assertEqual(idle, 15)
+        self.assertEqual(heat('amp_class_ab', rated_output_w=400, duty_cycle=0), 15)
         self.assertAlmostEqual((full - idle) / (eighth - idle), 8, places=5)
         self.assertAlmostEqual((full - idle) / (third - idle), 3, places=5)
 
@@ -256,8 +314,13 @@ class HeatLoadTests(unittest.TestCase):
     def test_the_efficiency_of_class_ab_at_music_levels_is_questioned(self):
         def questioned(**fields):
             return any('understated' in text for text in load({'rated_output_w': 200, **fields})['recommendations'])
-        self.assertTrue(questioned(kind='amp_class_ab'))
-        self.assertTrue(questioned(kind='sub_plate_amp', sub_class='class_ab'))
+        self.assertTrue(questioned(kind='amp_class_ab', efficiency=0.55))
+        self.assertTrue(questioned(kind='sub_plate_amp', sub_class='class_ab', efficiency=0.55))
+        self.assertTrue(questioned(kind='amp_class_ab', efficiency=0.28))
+        self.assertTrue(questioned(kind='amp_class_ab', duty_cycle=1 / 3, efficiency=0.5))
+        for duty in (0.01, 1 / 8, 1 / 3, 0.5, 1):       # the default is never above the limit, so it is not questioned
+            self.assertFalse(questioned(kind='amp_class_ab', duty_cycle=duty))
+            self.assertFalse(questioned(kind='sub_plate_amp', sub_class='class_ab', duty_cycle=duty))
         self.assertFalse(questioned(kind='amp_class_ab', efficiency=math.pi / 4 * math.sqrt(1 / 8) - 0.001))
         self.assertFalse(questioned(kind='amp_class_ab', heat_w=80))
         self.assertFalse(questioned(kind='amp_class_d'))
