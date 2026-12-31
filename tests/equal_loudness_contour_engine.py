@@ -2,8 +2,10 @@
 import contextlib
 import copy
 import dataclasses
+import functools
 import io
 import json
+import math
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,6 +14,7 @@ import tempfile
 import unittest
 
 from garage_audio import equal_loudness_contour_engine as elc
+from garage_audio import loudness_contour_advisor
 from garage_audio.dsp_linter import analyze_chain_response, lint_dsp_config
 from garage_audio.dynamic_range_compressor_engine import parse_yaml
 
@@ -449,6 +452,442 @@ class CommandTests(Case):
         self.assertEqual(run(*args)[0], 1)
         status, out, _ = run(*args, '--json')
         self.assertEqual((status, json.loads(out)['verdict']), (1, 'fail'))
+
+
+SAFE_2003 = ('late_night_wrenching_58db_from_80db', 'early_morning_coffee_65db_from_82db', 'daytime_reference_80db_bypass',
+             'ultra_quiet_50db_clamped_cut')
+ACTIVE_2003 = tuple(name for name in SAFE_2003 if 'bypass' not in name)
+UNSAFE_2003 = ('unsafe_positive_bass_boost', 'unsafe_shelf_q_1_1')
+LATE, COFFEE, DAYTIME, ULTRA = SAFE_2003
+
+
+@functools.lru_cache(maxsize=None)
+def _low_volume(listening, reference, values):
+    return elc.low_volume_compensation_2003(listening, reference, **dict(values))
+
+
+def low_volume(listening=None, reference=None, **values):
+    """A report of the low-volume mode. Reports are shared between tests, so do not change them."""
+    return _low_volume(listening, reference, tuple(values.items()))
+
+
+class Contour2003Tests(Case):
+    def test_2003_table_has_the_29_third_octaves(self):
+        self.assertEqual(tuple(row[0] for row in elc.ISO226_2003_TABLE), elc.ANCHORS_HZ)
+        self.assertEqual(len(elc.ISO226_2003_TABLE), 29)
+
+    def test_2003_table_agrees_with_the_other_module(self):
+        self.assertEqual(elc.ISO226_2003_TABLE, loudness_contour_advisor.ISO226_TABLE)
+
+    def test_2003_table_is_not_the_2023_one(self):
+        self.assertNotEqual(elc.ISO226_2003_TABLE, elc.ISO226_TABLE)
+        self.assertEqual(elc.ISO226_2003_TABLE[0], (20.0, 0.532, -31.6, 78.5))
+        self.assertEqual(elc.ISO226_2003_TABLE[-1], (12500.0, 0.301, -3.1, 12.3))
+
+    def test_2003_1_khz_is_the_phon(self):
+        for phon in (20, 40, 58, 80, 90, 115):
+            self.assertEqual(elc.iso226_2003_spl_db(1000, phon), phon)
+
+    def test_2003_formula_agrees_at_1_khz(self):
+        row = (1000.0001, *elc.ISO226_2003_TABLE[17][1:])
+        for phon in (20, 40, 60, 80, 90):
+            self.assertAlmostEqual(elc._anchor_2003_spl_db(row, phon), phon, delta=0.03)
+
+    def test_2003_formula_is_the_one_of_the_standard(self):
+        for freq, af, lu, tf in elc.ISO226_2003_TABLE:
+            if freq != 1000:
+                part = 4.47e-3 * (10 ** (0.025 * 60) - 1.15) + (0.4 * 10 ** (((tf + lu) / 10) - 9)) ** af
+                self.assertAlmostEqual(elc.iso226_2003_spl_db(freq, 60), 10 / af * math.log10(part) - lu + 94, 9)
+
+    def test_2003_known_levels(self):
+        for phon, freq, wanted in ((40, 20, 99.85), (40, 100, 64.37), (60, 100, 78.67), (80, 100, 92.48)):
+            self.assertAlmostEqual(elc.iso226_2003_spl_db(freq, phon), wanted, delta=0.1)
+
+    def test_2003_bass_contours_rise(self):
+        levels = [elc.iso226_2003_spl_db(freq, 58) for freq in elc.ANCHORS_HZ if freq <= 500]
+        self.assertEqual(levels, sorted(levels, reverse=True))
+
+    def test_2003_contour_limits(self):
+        for freq in (19.9, 20001, True, float('nan')):
+            self.refused('freq_hz: ', elc.iso226_2003_spl_db, freq, 60)
+        for phon in (19.9, 115.1, True, float('inf')):
+            self.refused('phon: ', elc.iso226_2003_spl_db, 100, phon)
+
+    def test_2003_deficit_formula(self):
+        lp = elc.iso226_2003_spl_db
+        for freq in (40, 90, 3000, 10000):
+            self.assertAlmostEqual(elc.deficit_2003_db(freq, 58, 80), (lp(freq, 58) - 58) - (lp(freq, 80) - 80), 9)
+
+    def test_2003_deficit_is_zero_at_1_khz_and_at_the_reference(self):
+        self.assertEqual(elc.deficit_2003_db(1000, 50, 80), 0)
+        self.assertEqual(elc.deficit_2003_db(40, 80, 80), 0)
+
+    def test_2003_bass_deficit_grows_as_the_level_drops(self):
+        for freq in (40, 63, 100, 120):
+            found = [elc.deficit_2003_db(freq, level, 80) for level in range(80, 20, -2)]
+            self.assertTrue(all(low < high for low, high in zip(found, found[1:])))
+
+    def test_2003_deeper_bass_loses_more(self):
+        found = [elc.deficit_2003_db(freq, 58, 80) for freq in (40, 63, 100, 200, 400)]
+        self.assertEqual(found, sorted(found, reverse=True))
+
+
+class LowVolumeTests(Case):
+    def check_safe(self, report):
+        gains = cuts(report['filters'])
+        self.assertTrue(all(item['gain'] <= 0 for item in gains))
+        self.assertTrue(all(0 < item['q'] <= 0.7071 for item in gains if 'shelf' in item['type']))
+        self.assertTrue(all(point['target_db'] <= 0 and point['filters_db'] <= 1e-9 for point in report['curve']))
+        self.assertIn('SAFE_CUT_ONLY_VERIFIED', report['flags'])
+
+    def test_safe_presets_only_cut(self):
+        for name in SAFE_2003:
+            with self.subTest(name=name):
+                self.check_safe(low_volume(preset=name))
+
+    def test_sweep_of_levels_and_strengths_only_cuts(self):
+        for level in (20.1, 40, 60, 77, 115):
+            for strength in (0, 0.5, 1):
+                with self.subTest(level=level, strength=strength):
+                    self.check_safe(low_volume(level, 80, compensation_strength=strength))
+
+    def test_sweep_of_shelf_q_only_cuts(self):
+        for q in (0.1, 0.5, 0.7071):
+            report = low_volume(40, 85, shelf_q=q, max_cut_db=-18)
+            self.check_safe(report)
+            self.assertEqual({item['q'] for item in cuts(report['filters']) if 'shelf' in item['type']}, {q})
+
+    def test_dense_response_is_never_above_zero(self):
+        for name in SAFE_2003:
+            filters = low_volume(preset=name)['filters']
+            self.assertLessEqual(max(elc._response(filters, 48000, freq) for freq in DENSE), 1e-9)
+
+    def test_filters_never_cut_deeper_than_the_target(self):
+        for name in ACTIVE_2003:
+            report = low_volume(preset=name)
+            lowest = min(elc._response(report['filters'], 48000, freq) for freq in DENSE)
+            self.assertGreaterEqual(lowest, report['deepest_target_cut_db'] - 0.001)
+
+    def test_target_formula(self):
+        report = low_volume(58, 80, max_cut_db=-18)
+        peak = elc.deficit_2003_db(40, 58, 80)
+        for point in report['curve']:
+            wanted = 0.7 * (elc.deficit_2003_db(point['freq_hz'], 58, 80) - peak) if point['freq_hz'] >= 40 else 0
+            self.assertAlmostEqual(point['target_db'], wanted, 5)
+
+    def test_target_peaks_at_zero_and_cuts_the_midrange(self):
+        for name in ACTIVE_2003:
+            report = low_volume(preset=name)
+            self.assertEqual(max(point['target_db'] for point in report['curve']), 0)
+            self.assertLess(report['bands']['midrange']['target_db'], -4)
+
+    def test_bands(self):
+        bands = low_volume(preset=LATE)['bands']
+        self.assertEqual({name: (band['from_hz'], band['to_hz']) for name, band in bands.items()},
+                         {'bass': (40, 120), 'midrange': (300, 4000), 'air': (6000, 12500)})
+        self.assertGreater(bands['bass']['deficit_db'], 5)
+        self.assertLess(abs(bands['midrange']['deficit_db']), 1)
+
+    def test_band_deficit_grows_as_the_level_drops(self):
+        found = [low_volume(level, 80)['bands']['bass']['deficit_db'] for level in (75, 65, 55, 45)]
+        self.assertEqual(found, sorted(found))
+
+    def test_residual_is_small(self):
+        for name in SAFE_2003:
+            self.assertLess(low_volume(preset=name)['residual_rms_db'], 0.3)
+
+    def test_bass_restoration_and_net_reduction(self):
+        for name in ACTIVE_2003:
+            report = low_volume(preset=name)
+            bass, mid = (report['bands'][band]['filters_db'] for band in ('bass', 'midrange'))
+            self.assertAlmostEqual(report['perceived_bass_restoration_db'], bass - mid, 5)
+            self.assertAlmostEqual(report['net_spl_reduction_db'], -mid, 5)
+            self.assertGreater(report['perceived_bass_restoration_db'], 3)
+
+    def test_quieter_restores_more_bass(self):
+        found = [low_volume(level, 80, max_cut_db=-18)['perceived_bass_restoration_db'] for level in (75, 65, 55, 45)]
+        self.assertEqual(found, sorted(found))
+
+    def test_active_flags(self):
+        self.assertEqual(low_volume(preset=LATE)['flags'], ['QUIET_LISTENING_COMPENSATION_ACTIVE', 'SAFE_CUT_ONLY_VERIFIED'])
+
+    def test_bypass_preset(self):
+        report = low_volume(preset=DAYTIME)
+        self.assertTrue(report['bypassed'])
+        self.assertEqual(report['flags'], ['COMPENSATION_BYPASSED_NEAR_REF', 'SAFE_CUT_ONLY_VERIFIED'])
+        self.assertEqual(list(report['filters']), ['output_limiter'])
+        self.assertEqual((report['net_spl_reduction_db'], report['residual_rms_db']), (0, 0))
+
+    def test_bypass_begins_2_db_below_the_reference(self):
+        for level, wanted in ((77.9, False), (78, True), (80, True), (95, True)):
+            with self.subTest(level=level):
+                self.assertEqual(low_volume(level, 80)['bypassed'], wanted)
+
+    def test_bypass_is_flat(self):
+        self.assertTrue(all(point['target_db'] == point['filters_db'] == 0 for point in low_volume(78, 80)['curve']))
+
+    def test_clamp_preset(self):
+        report = low_volume(preset=ULTRA)
+        self.assertIn('DEEP_NIGHT_CUT_CLAMPED', report['flags'])
+        self.assertLess(report['required_deepest_cut_db'], -9)
+        self.assertAlmostEqual(min(point['target_db'] for point in report['curve']), -9, 5)
+
+    def test_clamp_scales_the_whole_curve(self):
+        free, held = low_volume(50, 80, compensation_strength=1, max_cut_db=-18), low_volume(preset=ULTRA)
+        self.assertNotIn('DEEP_NIGHT_CUT_CLAMPED', free['flags'])
+        share = -9 / free['deepest_target_cut_db']
+        self.assertAlmostEqual(held['effective_strength'], share, 5)
+        for one, two in zip(free['curve'], held['curve']):
+            self.assertAlmostEqual(one['target_db'] * share, two['target_db'], 4)
+
+    def test_clamp_follows_max_cut(self):
+        for limit in (-3, -6, -12):
+            report = low_volume(45, 85, compensation_strength=1, max_cut_db=limit)
+            self.assertAlmostEqual(report['deepest_target_cut_db'], limit, 6)
+
+    def test_max_cut_of_zero_is_flat(self):
+        report = low_volume(50, 80, max_cut_db=0)
+        self.assertEqual(list(report['filters']), ['output_limiter'])
+        self.assertEqual(report['flags'], ['DEEP_NIGHT_CUT_CLAMPED', 'SAFE_CUT_ONLY_VERIFIED'])
+
+    def test_strength_scales_the_target(self):
+        half, full = (low_volume(60, 80, compensation_strength=value, max_cut_db=-18) for value in (0.5, 1))
+        for one, two in zip(half['curve'], full['curve']):
+            self.assertAlmostEqual(one['target_db'], two['target_db'] / 2, 5)
+
+    def test_strength_of_zero_is_flat(self):
+        report = low_volume(50, 80, compensation_strength=0)
+        self.assertEqual((list(report['filters']), report['flags']), (['output_limiter'], ['SAFE_CUT_ONLY_VERIFIED']))
+
+    def test_default_values(self):
+        inputs = low_volume(58)['inputs']
+        self.assertEqual((inputs['reference_spl_db'], inputs['compensation_strength'], inputs['max_cut_db']), (80, 0.7, -9))
+
+    def test_sub_f3_flag(self):
+        self.assertIn('SUB_ROLLOFF_PROTECTED', low_volume(58, 80, sub_f3_hz=50)['flags'])
+        self.assertNotIn('SUB_ROLLOFF_PROTECTED', low_volume(58, 80)['flags'])
+
+    def test_sub_f3_holds_the_target_below(self):
+        report = low_volume(58, 80, sub_f3_hz=50)
+        self.assertTrue(all(point['target_db'] == 0 for point in report['curve'] if point['freq_hz'] <= 50))
+        self.assertTrue(all(point['target_db'] < 0 for point in report['curve'] if point['freq_hz'] > 50))
+
+    def test_higher_sub_f3_costs_less_midrange(self):
+        found = [low_volume(58, 80, sub_f3_hz=f3)['net_spl_reduction_db'] for f3 in (30, 50, 80)]
+        self.assertEqual(found, sorted(found, reverse=True))
+
+    def test_sub_f3_outside_of_the_band_is_noted(self):
+        for f3, edge in ((5, 20), (500, 120)):
+            report = low_volume(58, 80, sub_f3_hz=f3)
+            self.assertEqual(report['low_edge_hz'], edge)
+            self.assertTrue(any('sub_f3_hz is outside' in note for note in report['notes']))
+
+    def test_limiter(self):
+        for limit in (-12, -3, -0.1):
+            report = low_volume(58, 80, limiter_dbfs=limit)
+            self.assertEqual(report['filters']['output_limiter']['parameters']['clip_limit'], limit)
+            self.assertEqual(report['camilladsp_config']['pipeline'][-1]['names'][-1], 'output_limiter')
+
+    def test_report_is_plain_json(self):
+        for name in SAFE_2003:
+            report = low_volume(preset=name)
+            self.assertEqual(json.loads(json.dumps(report, allow_nan=False)), report)
+
+    def test_given_values_replace_those_of_the_preset(self):
+        self.assertEqual(low_volume(60, preset=LATE)['inputs']['listening_spl_db'], 60)
+
+    def test_presets_do_not_collide(self):
+        self.assertFalse(set(elc.PRESETS) & set(elc.LOW_VOLUME_2003_PRESETS))
+        self.assertEqual(set(elc.LOW_VOLUME_2003_PRESETS), {*SAFE_2003, *UNSAFE_2003})
+        self.assertEqual(list(elc.PRESETS), ['late-night', 'background', 'workshop', 'reference'])
+
+    def test_linter_is_clean_on_every_safe_preset(self):
+        for name in SAFE_2003:
+            with self.subTest(name=name):
+                found = lint_dsp_config(parse_yaml(low_volume(preset=name)['camilladsp_yaml']))
+                self.assertEqual((found['verdict'], found['violations'], found['warnings']), ('pass', [], []))
+
+    def test_linter_is_clean_at_other_sample_rates(self):
+        for rate in (44100, 96000, 192000):
+            found = lint_dsp_config(low_volume(55, 80, sample_rate_hz=rate)['camilladsp_config'])
+            self.assertEqual((found['violations'], found['warnings']), ([], []))
+
+    def test_yaml_reads_back(self):
+        for name in SAFE_2003:
+            report = low_volume(preset=name)
+            self.assertEqual(parse_yaml(report['camilladsp_yaml']), report['camilladsp_config'])
+
+    @unittest.skipUnless(CAMILLADSP, 'needs camilladsp')
+    def test_camilladsp_accepts_the_low_volume_presets(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, 'config.yml')
+            for name in SAFE_2003:
+                path.write_text(low_volume(preset=name)['camilladsp_yaml'])
+                done = subprocess.run([CAMILLADSP, '--check', str(path)], stdin=subprocess.DEVNULL, capture_output=True,
+                                      timeout=60)
+                self.assertEqual(done.returncode, 0, (done.stdout + done.stderr).decode())
+
+
+class LowVolumeRefusalTests(Case):
+    def refuses(self, name, *values):
+        for value in values:
+            with self.subTest(name=name, value=value):
+                self.refused(f'{name}: ', elc.low_volume_compensation_2003, **{'listening_spl_db': 58, name: value})
+
+    def refuses_command(self, *args):
+        done = shell('--mode', 'iso226-2003', *args)
+        self.assertEqual((done.returncode, done.stdout), (2, ''))
+        self.assertTrue(done.stderr.startswith('error: '), done.stderr)
+
+    def test_levels(self):
+        for name in ('listening_spl_db', 'reference_spl_db'):
+            self.refuses(name, 20, 20.0, 0, -5, 115.1)
+
+    def test_strength(self):
+        self.refuses('compensation_strength', -0.01, 1.01)
+
+    def test_max_cut(self):
+        self.refuses('max_cut_db', 0.1, -18.1)
+
+    def test_shelf_q(self):
+        self.refuses('shelf_q', 0.7072, 1.1, 0, -0.5, 0.09)
+
+    def test_limiter(self):
+        self.refuses('limiter_dbfs', 0, -0.09, -12.1)
+
+    def test_sub_f3(self):
+        self.refuses('sub_f3_hz', 0, -30)
+
+    def test_boost(self):
+        self.refuses('allow_positive_bass_boost', True, 1, 'no')
+
+    def test_not_numbers(self):
+        for name in ('listening_spl_db', 'reference_spl_db', 'compensation_strength', 'max_cut_db', 'shelf_q', 'sub_f3_hz',
+                     'limiter_dbfs'):
+            self.refuses(name, *NOT_NUMBERS)
+
+    def test_presets(self):
+        for name in (*UNSAFE_2003, 'party', 'late-night', True):
+            with self.assertRaises(elc.EqualLoudnessContourError):
+                elc.low_volume_compensation_2003(preset=name)
+        self.assertEqual(self.refused('listening_spl_db: ', elc.low_volume_compensation_2003).code, 'missing_field')
+
+    def test_command_boost(self):
+        self.refuses_command('--listening-spl-db', '58', '--allow-positive-bass-boost')
+
+    def test_command_listening_too_low(self):
+        self.refuses_command('--listening-spl-db', '20')
+
+    def test_command_listening_too_high(self):
+        self.refuses_command('--listening-spl-db', '115.5')
+
+    def test_command_reference_too_low(self):
+        self.refuses_command('--listening-spl-db', '58', '--reference-spl-db', '20')
+
+    def test_command_reference_too_high(self):
+        self.refuses_command('--listening-spl-db', '58', '--reference-spl-db', '116')
+
+    def test_command_strength(self):
+        self.refuses_command('--listening-spl-db', '58', '--compensation-strength', '1.5')
+        self.refuses_command('--listening-spl-db', '58', '--compensation-strength', '-0.5')
+
+    def test_command_max_cut(self):
+        self.refuses_command('--listening-spl-db', '58', '--max-cut-db', '1')
+        self.refuses_command('--listening-spl-db', '58', '--max-cut-db', '-19')
+
+    def test_command_shelf_q(self):
+        self.refuses_command('--listening-spl-db', '58', '--shelf-q', '0.71')
+        self.refuses_command('--listening-spl-db', '58', '--shelf-q', '0')
+
+    def test_command_limiter(self):
+        self.refuses_command('--listening-spl-db', '58', '--limiter-dbfs', '0')
+        self.refuses_command('--listening-spl-db', '58', '--limiter-dbfs', '-13')
+
+    def test_command_sub_f3(self):
+        self.refuses_command('--listening-spl-db', '58', '--sub-f3-hz', '0')
+
+    def test_command_nan_and_inf(self):
+        self.refuses_command('--listening-spl-db', 'nan')
+        self.refuses_command('--listening-spl-db', '58', '--max-cut-db=-inf')
+
+    def test_command_unsafe_presets(self):
+        for name in UNSAFE_2003:
+            self.refuses_command('--preset', name)
+
+    def test_command_unsafe_preset_as_json(self):
+        done = shell('--preset', UNSAFE_2003[0], '--json')
+        self.assertEqual((done.returncode, json.loads(done.stdout)['ok']), (2, False))
+
+    def test_command_unsafe_preset_emits_no_yaml(self):
+        done = shell('--preset', UNSAFE_2003[1], '--emit-yaml')
+        self.assertEqual((done.returncode, done.stdout), (2, ''))
+
+
+class LowVolumeCommandTests(Case):
+    def test_json(self):
+        done = shell('--preset', LATE, '--json')
+        self.assertEqual((done.returncode, done.stderr), (0, ''))
+        self.assertEqual(json.loads(done.stdout), low_volume(preset=LATE))
+
+    def test_text(self):
+        done = shell('--preset', ULTRA)
+        self.assertEqual(done.returncode, 0)
+        self.assertIn('DEEP_NIGHT_CUT_CLAMPED', done.stdout)
+
+    def test_options_reach_the_engine(self):
+        done = shell('--mode', 'iso226-2003', '--listening-spl-db', '55', '--reference-spl-db', '85', '--shelf-q', '0.6',
+                     '--compensation-strength', '0.4', '--max-cut-db', '-5', '--sub-f3-hz', '45', '--limiter-dbfs', '-2',
+                     '--json')
+        self.assertEqual(json.loads(done.stdout), low_volume(55, 85, shelf_q=0.6, compensation_strength=0.4, max_cut_db=-5,
+                                                             sub_f3_hz=45, limiter_dbfs=-2))
+
+    def test_new_options_select_the_mode(self):
+        status, out, _ = run('--listening-spl-db', '58', '--compensation-strength', '0.5', '--json')
+        self.assertEqual((status, json.loads(out)['standard']), (0, 'ISO 226:2003'))
+
+    def test_without_new_options_it_is_the_old_mode(self):
+        status, out, _ = run('--listening-spl-db', '58', '--json')
+        self.assertEqual((status, json.loads(out)['kind']), (0, 'equal_loudness_contour'))
+        self.assertEqual(run('--mode', 'iso226-2023', '--listening-spl-db', '58', '--json')[1], out)
+
+    def test_options_of_both_modes_are_refused(self):
+        for args in (('--preset', LATE, '--port-tuning-hz', '35'), ('--preset', 'late-night', '--shelf-q', '0.5'),
+                     ('--mode', 'iso226-2003', '--ladder'), ('--mode', 'iso226-2023', '--preset', LATE),
+                     ('--mode', 'iso226-2003', '--preset', 'workshop')):
+            with self.subTest(args=args):
+                status, out, err = run(*args)
+                self.assertEqual((status, out), (2, ''))
+                self.assertIn('cannot be used in the mode', err)
+
+    def test_emit_yaml(self):
+        done = shell('--preset', LATE, '--emit-yaml')
+        self.assertEqual((done.returncode, done.stdout), (0, low_volume(preset=LATE)['camilladsp_yaml']))
+
+    def test_emit_yaml_lints_clean_for_every_safe_preset(self):
+        for name in SAFE_2003:
+            found = lint_dsp_config(parse_yaml(run('--preset', name, '--emit-yaml')[1]))
+            self.assertEqual((found['violations'], found['warnings']), ([], []))
+
+    def test_emit_yaml_is_yaml_in_the_old_mode(self):
+        self.assertEqual(run('--preset', 'background', '--emit-yaml'), run('--preset', 'background', '--yaml'))
+
+    def test_list_presets_shows_both(self):
+        done = shell('--list-presets')
+        self.assertEqual(done.returncode, 0)
+        for name in elc.PRESETS:
+            self.assertIn(name, done.stdout)
+        for name in elc.LOW_VOLUME_2003_PRESETS:
+            self.assertIn(name, done.stderr)
+
+    def test_list_presets_as_json_has_both(self):
+        found = json.loads(run('--list-presets', '--json')[1])
+        self.assertEqual(found['presets'], elc.list_presets())
+        self.assertEqual(found['low_volume_2003_presets'], elc.list_low_volume_2003_presets())
+
+    def test_list_presets_of_one_mode(self):
+        status, out, err = run('--list-presets', '--mode', 'iso226-2003')
+        self.assertEqual((status, err), (0, ''))
+        self.assertEqual([line.split()[0] for line in out.splitlines()], list(elc.LOW_VOLUME_2003_PRESETS))
 
 
 if __name__ == '__main__':
