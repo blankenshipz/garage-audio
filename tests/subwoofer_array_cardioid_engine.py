@@ -116,6 +116,75 @@ class Physics(unittest.TestCase):
         self.assertAlmostEqual(low, C20 / (8 * d), delta=engine.GRID_STEP_HZ)
         self.assertAlmostEqual(high, 3 * C20 / (8 * d), delta=engine.GRID_STEP_HZ)
 
+    def assert_range(self, found, low, high):
+        self.assertIsNotNone(found)
+        self.assertAlmostEqual(found[0], low, delta=engine.GRID_STEP_HZ)
+        self.assertAlmostEqual(found[1], high, delta=engine.GRID_STEP_HZ)
+
+    def test_forward_range_is_the_lobe_in_the_passband(self):
+        for spacing in (1.79, 1.8):
+            with self.subTest(spacing):
+                metrics = engine.analyze_array(spacing_m=spacing, band_low_hz=30, band_high_hz=70)['metrics']
+                self.assert_range(metrics['forward_bandwidth_hz'], C20 / (8 * spacing), 3 * C20 / (8 * spacing))
+                self.assertIsNone(metrics['forward_bandwidth_note'])
+
+    def test_forward_range_of_a_spacing_row_contains_the_target(self):
+        row = engine.recommend_spacing(frequency_hz=50, topology='gradient-cardioid')['results'][0]
+        self.assert_range(row['metrics']['forward_bandwidth_hz'], 25, 75)
+        # The target decides, not the passband, which here is around the second lobe.
+        row = engine.recommend_spacing(frequency_hz=30, topology='gradient-cardioid', band_low_hz=80,
+                                       band_high_hz=100)['results'][0]
+        self.assert_range(row['metrics']['forward_bandwidth_hz'], 20, 45)
+
+    def test_forward_range_over_a_sweep_of_spacings(self):
+        low, high = 25.0, 45.0
+        # From 0.6 m the first maximum is inside the analysed range, so the threshold is that of the closed form.
+        for index in range(60, 681):
+            spacing = index / 100
+            unit = C20 / (8 * spacing)
+            lobes = [(max(k * unit, 20.0), min((k + 2) * unit, 160.0)) for k in range(1, 40, 4)]
+            shared = [max(min(top, high) - max(bottom, low), 0) for bottom, top in lobes]
+            best = max(shared)
+            # Where two lobes share the same within the precision of the edges, either is right.
+            right = [lobe for lobe, value in zip(lobes, shared) if value > 0 and best - value < 0.02]
+            found = engine.analyze_array(spacing_m=spacing, band_low_hz=low, band_high_hz=high)
+            found = found['metrics']['forward_bandwidth_hz']
+            with self.subTest(spacing):
+                if not best:                # close pairs: the first range starts above the passband
+                    self.assertIsNone(found)
+                    continue
+                self.assertTrue(any(abs(found[0] - bottom) <= 0.5 and abs(found[1] - top) <= 0.5
+                                    for bottom, top in right), (found, right))
+
+    def test_forward_range_takes_the_lower_of_equals(self):
+        metrics = engine.analyze_array(spacing_m=4.0, band_low_hz=20, band_high_hz=160)['metrics']
+        # The range from 20 to 32 Hz is cut by the analysis; the whole ones above share as much, so the lowest of them.
+        self.assert_range(metrics['forward_bandwidth_hz'], 5 * C20 / 32, 7 * C20 / 32)
+
+    def test_no_forward_range_in_the_passband(self):
+        arguments = {'spacing_m': 6.0, 'band_low_hz': 24.0, 'band_high_hz': 33.0}
+        metrics = engine.analyze_array(**arguments)['metrics']
+        self.assertIsNone(metrics['forward_bandwidth_hz'])
+        self.assertIsNone(metrics['forward_bandwidth_limited_by_range'])
+        self.assertEqual(metrics['forward_bandwidth_note'], 'no -3 dB range overlaps 24 to 33 Hz')
+        cli = ('--spacing', '6', '--band-low', '24', '--band-high', '33')
+        self.assertIn('Forward -3 dB      none (no -3 dB range overlaps 24 to 33 Hz)', run('analyze', *cli)[1])
+        self.assertIsNone(json.loads(run('analyze', *cli, '--json')[1])['metrics']['forward_bandwidth_hz'])
+        self.assertIn('forward -3 dB none (no -3 dB range', run('compare', *cli)[1])
+
+    def test_endfire_forward_range_is_the_analysed_range(self):
+        for topology in ('endfire-2', 'endfire-3'):
+            metrics = engine.analyze_array(topology=topology, spacing_m=1.4)['metrics']
+            self.assertEqual(metrics['forward_bandwidth_hz'], [20.0, 160.0])
+            self.assertEqual(metrics['forward_bandwidth_limited_by_range'], [True, True])
+
+    def test_forward_null_has_no_ratio_from_rounding_noise(self):
+        report = engine.analyze_array(spacing_m=C20 / 250)
+        row = next(item for item in report['levels'] if item['freq_hz'] == 125.0)
+        self.assertEqual((row['front_db'], row['rear_db']), (engine.LEVEL_FLOOR_DB, engine.LEVEL_FLOOR_DB))
+        self.assertEqual((row['front_to_back_db'], row['capped']), (0.0, False))
+        self.assertEqual(engine.front_to_back_db(1e-7, 3e-6), (0.0, False))
+
     def test_endfire_closed_forms(self):
         d = 1.4
         for freq in FREQUENCIES:
@@ -272,6 +341,44 @@ class Bounds(unittest.TestCase):
             self.refused(field, **{field: [item] * (engine.MAX_FILTERS_EACH + 1)})
             self.refused(field, **{field: [{'gain_db': -1.0}]})
         self.assertEqual(engine.MAX_SHELF_Q, 0.7071)
+
+    def test_hard_safety_bounds_as_literals(self):
+        """Written out, so that a looser engine.LIMITS or constant fails here."""
+        eq = {'freq_hz': 50.0, 'q': 0.7, 'gain_db': -3.0}
+        shelf = {'type': 'low', **eq}
+        biamp = {'layout': 'bi-amp-cardioid'}
+        ported = {'enclosure': 'ported', 'port_tuning_hz': 30.0}
+        low_port = {'enclosure': 'ported', 'port_tuning_hz': 20.0}
+        for name, accepted, refused in (
+                ('tweeter_hpf_hz', {**biamp, 'tweeter_hpf_hz': 800.0}, {**biamp, 'tweeter_hpf_hz': 799.999}),
+                ('limiter_dbfs', {'limiter_dbfs': -12.0}, {'limiter_dbfs': -12.001}),
+                ('limiter_dbfs', {'limiter_dbfs': -0.1}, {'limiter_dbfs': -0.099}),
+                ('rear_trim_db', {'rear_trim_db': 0.0}, {'rear_trim_db': 0.001}),
+                ('gain_db', {'eq': [{**eq, 'gain_db': 0.0}]}, {'eq': [{**eq, 'gain_db': 0.001}]}),
+                ('gain_db', {'shelves': [{**shelf, 'gain_db': 0.0}]}, {'shelves': [{**shelf, 'gain_db': 0.001}]}),
+                ('q', {'shelves': [{**shelf, 'q': 0.7071}]}, {'shelves': [{**shelf, 'q': 0.7072}]}),
+                ('sweep_ceiling_dbfs', {'sweep_ceiling_dbfs': -12.0}, {'sweep_ceiling_dbfs': -11.999}),
+                ('identify_ceiling_dbfs', {'identify_ceiling_dbfs': -20.0}, {'identify_ceiling_dbfs': -19.999}),
+                ('subsonic_hz', {**ported, 'subsonic_hz': 21.0}, {**ported, 'subsonic_hz': 20.999}),
+                ('subsonic_hz', {**low_port, 'subsonic_hz': 18.0}, {**low_port, 'subsonic_hz': 17.999}),
+                ('play_cap_min', {'play_cap_min': 240.0}, {'play_cap_min': 240.001})):
+            with self.subTest(name, accepted=accepted):
+                self.accepted(**accepted)
+                self.refused(name, **refused)
+        for value in (0.0, 20.0):
+            self.assertEqual(engine.check_delay_ms(value), value)
+        for value in (-0.001, 20.001):
+            with self.subTest(delay=value), self.assertRaises(engine.ArrayError):
+                engine.check_delay_ms(value)
+
+    def test_emitted_values_do_not_cross_a_bound_by_rounding(self):
+        config = engine.build_dsp_config(spacing_m=1.4, enclosure='ported', port_tuning_hz=33.33333,
+                                         subsonic_hz=23.333331)['config']
+        self.assertEqual(config['filters']['sub_subsonic']['parameters']['freq'], 23.333331)
+        for corner in (800.00004, 2000.00004):
+            report = engine.build_dsp_config(spacing_m=1.4, layout='bi-amp-cardioid', tweeter_hpf_hz=corner)
+            self.assertEqual(report['config']['filters']['tweeter_highpass']['parameters']['freq'], corner)
+            self.assertEqual(read_yaml(report['yaml']), report['config'])
 
     def test_delay_limit(self):
         for value in (0.0, 0.000001, 19.999999, 20.0):

@@ -315,9 +315,12 @@ def _db(value):
 
 
 def front_to_back_db(forward, rear):
-    """(ratio in dB, whether the cap applies)."""
+    """(ratio in dB, whether the cap applies). Two levels that are both at the floor have no ratio: 0 dB."""
+    floor = 10 ** (LEVEL_FLOOR_DB / 20)
+    if forward <= floor and rear <= floor:          # a null in both directions; what is left is rounding noise
+        return 0.0, False
     if rear <= forward * 10 ** (-RATIO_CAP_DB / 20):
-        return (RATIO_CAP_DB, True) if forward > 0 else (0.0, False)
+        return RATIO_CAP_DB, True
     return (20 * math.log10(forward / rear), False) if forward > 0 else (-RATIO_CAP_DB, True)
 
 
@@ -327,7 +330,50 @@ def _grid(low, high):
     return points if high - points[-1] < 1e-9 else [*points, high]
 
 
-def _metrics(setup, elements):
+def _forward_range(level, low_hz, high_hz, target_hz=None):
+    """The first and last grid index of one range within 3 dB of the highest forward level, or None.
+
+    A gradient pair has several such ranges of the same height. With ``target_hz`` it is the one that contains it;
+    otherwise the one that shares the most hertz with ``low_hz`` to ``high_hz``, the lower one of equals. The edges
+    are located between the grid points, so that the grid does not decide which of two ranges shares more.
+    """
+    points = _grid(*ANALYSIS_HZ)
+    forward = [_db(level(freq)) for freq in points]
+    threshold = max(forward) - HALF_POWER_DB - 1e-9
+    inside = [value >= threshold for value in forward]
+
+    def edge(index, outer):
+        """Where the range that has ``index`` inside ends, towards the grid point ``outer``."""
+        if not 0 <= outer < len(points):
+            return points[index]
+        within, without = points[index], points[outer]
+        for _ in range(30):
+            middle = (within + without) / 2
+            if _db(level(middle)) >= threshold:
+                within = middle
+            else:
+                without = middle
+        return within
+
+    best, most = None, 0.0
+    for first in range(len(points)):
+        if not inside[first] or first and inside[first - 1]:
+            continue
+        last = first
+        while last < len(points) - 1 and inside[last + 1]:
+            last += 1
+        low, high = edge(first, first - 1), edge(last, last + 1)
+        if target_hz is not None:
+            if low - 1e-6 <= target_hz <= high + 1e-6:
+                return first, last
+            continue
+        shared = round(min(high, high_hz) - max(low, low_hz), 6)
+        if shared > most:
+            best, most = (first, last), shared
+    return best
+
+
+def _metrics(setup, elements, target_hz=None):
     c = speed_of_sound(setup.temperature_c)
 
     def level(freq, angle):
@@ -341,13 +387,10 @@ def _metrics(setup, elements):
     band = [ratio(freq) for freq in _grid(setup.band_low_hz, setup.band_high_hz)]
 
     points = _grid(*ANALYSIS_HZ)
-    forward = [_db(level(freq, 0)) for freq in points]
-    top = max(forward)
-    first = last = forward.index(top)
-    while first and forward[first - 1] >= top - HALF_POWER_DB - 1e-9:
-        first -= 1
-    while last < len(points) - 1 and forward[last + 1] >= top - HALF_POWER_DB - 1e-9:
-        last += 1
+    top = max(_db(level(freq, 0)) for freq in points)
+    found = _forward_range(lambda freq: level(freq, 0), setup.band_low_hz, setup.band_high_hz, target_hz)
+    sought = 'overlaps {:g} to {:g} Hz'.format(setup.band_low_hz, setup.band_high_hz) if target_hz is None \
+        else f'contains {target_hz:g} Hz'
     drop = top - min(_db(level(freq, 0)) for freq in _grid(setup.band_low_hz, setup.band_high_hz))
 
     coherent = sum(abs(item.amplitude) for item in elements)
@@ -363,8 +406,9 @@ def _metrics(setup, elements):
         'average_rear_rejection_db': round(math.fsum(item[0] for item in band) / len(band), 2),
         'ratio_cap_db': RATIO_CAP_DB,
         'ratio_cap_applied': any(item[1] for item in ratios) or any(item[1] for item in band),
-        'forward_bandwidth_hz': [points[first], points[last]],
-        'forward_bandwidth_limited_by_range': [first == 0, last == len(points) - 1],
+        'forward_bandwidth_hz': None if found is None else [points[found[0]], points[found[1]]],
+        'forward_bandwidth_limited_by_range': None if found is None else [found[0] == 0, found[1] == len(points) - 1],
+        'forward_bandwidth_note': None if found is not None else f'no -3 dB range {sought}',
         'forward_drop_in_band_db': round(drop, 2),
         'headroom': {'knee_hz': None if knee is None else round(knee, 2),
                      'loss_at_knee_db': 0.0 if knee is None else lost(knee),
@@ -402,9 +446,12 @@ def _findings(setup, metrics):
 
 def analyze_array(preset=None, **values):
     """The report of one array. ``status`` is pass or warn; a setup that is refused raises ArrayError."""
-    setup = make_setup(preset, **values)
+    return _report(preset, make_setup(preset, **values))
+
+
+def _report(preset, setup, target_hz=None):
     elements = array_elements(setup)
-    metrics = _metrics(setup, elements)
+    metrics = _metrics(setup, elements, target_hz)
     findings = _findings(setup, metrics)
     c = speed_of_sound(setup.temperature_c)
     levels = []
@@ -470,16 +517,16 @@ def recommend_spacing(preset=None, frequency_hz=DEFAULT_SPACING_HZ, **values):
         setup = {**base, 'topology': topology, 'spacing_m': spacing}
         if topology != 'gradient-cardioid' and 'topology' not in base:
             setup.pop('rear_trim_db', None)
-        rows.append(_row(topology, setup))
+        rows.append(_row(topology, setup, freq))
     return {'schema_version': SCHEMA_VERSION, 'preset': preset, **_overall(rows), 'frequency_hz': freq,
             'speed_of_sound_mps': round(c, 2), 'results': rows, 'assumptions': list(ASSUMPTIONS),
             'safety_note': SAFETY_NOTE, 'applied': False, 'live_sound_changed': False}
 
 
-def _row(topology, values):
+def _row(topology, values, target_hz=None):
     """One topology of a table. Only a delay that is too long refuses a single row."""
     try:
-        report = analyze_array(**values)
+        report = _report(None, make_setup(**values), target_hz)
     except ArrayError as error:
         if error.code != 'delay_out_of_range':
             raise
@@ -511,7 +558,8 @@ def compare_topologies(preset=None, **values):
 
 # ---- CamillaDSP ----------------------------------------------------------------------------------
 def _pass_filter(kind, freq):
-    return {'type': 'BiquadCombo', 'parameters': {'type': kind, 'freq': round(freq, 4), 'order': 4}}
+    # Not rounded: rounding could put a high-pass below the floor that its value was checked against.
+    return {'type': 'BiquadCombo', 'parameters': {'type': kind, 'freq': freq, 'order': 4}}
 
 
 def _config(setup, elements):
@@ -643,9 +691,14 @@ def _tail(report):
     return ['Assumptions:', *(f'  - {text}' for text in report['assumptions']), report['safety_note']]
 
 
+def _range_text(metrics):
+    if metrics['forward_bandwidth_hz'] is None:
+        return f"none ({metrics['forward_bandwidth_note']})"
+    return '{:g} to {:g} Hz'.format(*metrics['forward_bandwidth_hz'])
+
+
 def _analyze_text(report):
     inputs, metrics, head = report['inputs'], report['metrics'], report['metrics']['headroom']
-    low, high = metrics['forward_bandwidth_hz']
     capped = f" (ratios are capped at {metrics['ratio_cap_db']:g} dB)" if metrics['ratio_cap_applied'] else ''
     lines = [f"Subwoofer array: {report['status'].upper()}",
              f"  Topology           {inputs['topology']}, {inputs['spacing_m']:g} m spacing, "
@@ -657,7 +710,7 @@ def _analyze_text(report):
               f"{metrics['peak_front_to_back_hz']:g} Hz{capped}",
               f"  Rear rejection     {metrics['average_rear_rejection_db']:.2f} dB average, "
               f"{inputs['band_low_hz']:g} to {inputs['band_high_hz']:g} Hz",
-              f"  Forward -3 dB      {low:g} to {high:g} Hz (analysed {ANALYSIS_HZ[0]:g} to {ANALYSIS_HZ[1]:g} Hz)",
+              f"  Forward -3 dB      {_range_text(metrics)} (analysed {ANALYSIS_HZ[0]:g} to {ANALYSIS_HZ[1]:g} Hz)",
               f"  Cancellation loss  {head['loss_at_band_low_db']:.2f} dB at {inputs['band_low_hz']:g} Hz, "
               f"{head['loss_at_20hz_db']:.2f} dB at 20 Hz"
               + ('' if head['knee_hz'] is None else
@@ -688,8 +741,7 @@ def _table_text(title, report):
         metrics = row['metrics']
         lines += ['    delays ' + ', '.join(f'{name} {value:.3f} ms' for name, value in row['delays_ms'].items()),
                   f"    rear rejection {metrics['average_rear_rejection_db']:.2f} dB average, forward -3 dB "
-                  f"{metrics['forward_bandwidth_hz'][0]:g} to {metrics['forward_bandwidth_hz'][1]:g} Hz, loss at "
-                  f"band low {metrics['headroom']['loss_at_band_low_db']:.2f} dB"]
+                  f"{_range_text(metrics)}, loss at band low {metrics['headroom']['loss_at_band_low_db']:.2f} dB"]
         lines += ['  ' + line for line in _findings_text(row)]
     return '\n'.join([*lines, *_tail(report)])
 

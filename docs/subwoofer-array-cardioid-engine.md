@@ -71,6 +71,13 @@ The array subcommands take these options; they replace the values of a `--preset
 Levels at the front (0), side (90) and rear (180), the peak front-to-back ratio, the average rear rejection in the passband, the range where
 the forward level is within 3 dB of its highest, and the output lost to cancellation.
 
+The forward -3 dB range is one unbroken range between 20 and 160 Hz. A gradient pair has several, each around an odd multiple of c/(4d).
+`analyze` and `compare` report the one that shares the most hertz with `--band-low` to `--band-high`, the lower one of equals; `spacing`
+reports the one that contains `--frequency`. If there is none, the text says so, `forward_bandwidth_hz` is `null` and
+`forward_bandwidth_note` gives the reason. The reported ends are points of the 0.5 Hz analysis grid.
+
+A front-to-back ratio is 0 dB where the front and the rear level are both at or below the -60 dB floor.
+
 ```sh
 python3 -m garage_audio.subwoofer_array_cardioid_engine analyze --preset gradient-cardioid-house-wall; echo "exit $?"
 ```
@@ -253,7 +260,7 @@ python3 -m garage_audio.subwoofer_array_cardioid_engine compare --spacing 4 | he
 Compare: FAIL
   gradient-cardioid  4 m: WARN
     delays front 0.000 ms, rear 11.655 ms
-    rear rejection 60.00 dB average, forward -3 dB 20 to 32 Hz, loss at band low 5.24 dB
+    rear rejection 60.00 dB average, forward -3 dB 54 to 75 Hz, loss at band low 5.24 dB
     [WARN] LOW_FREQUENCY_LOSS: 5.24 dB of output is lost to cancellation at 35 Hz (more than 4 dB); use a narrower spacing.
     [WARN] FORWARD_RESPONSE: The forward level falls 42.87 dB below its highest inside the passband.
   endfire-2          4 m: WARN
