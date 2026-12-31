@@ -29,14 +29,18 @@ python3 examples/room-calibration-demos/run_calibration_demo.py
 | Goal | Path |
 |---|---|
 | Decide whether it suits you | [Adoption playbook](docs/ADOPTION_PLAYBOOK.md), [FAQ and decision guide](docs/FAQ_AND_DECISION_GUIDE.md), [migration and comparison](docs/MIGRATION_AND_COMPARISON.md) |
+| See it work in one command | [Showcase tour](docs/GARAGE_AUDIO_SHOWCASE_AND_DEMOS.md): five real engines on example garages |
 | Plan a first weekend, or go from nothing to a calibrated system | [First weekend blueprints](docs/FIRST_WEEKEND_BLUEPRINTS.md), [zero-to-calibrated walkthrough](docs/ZERO_TO_CALIBRATED_WALKTHROUGH.md) |
 | Run the tests and the acoustic planners in minutes, with only Python 3.13 | [Tests](#1-look-dont-touch), [planners](#3-check-a-host-and-prepare-its-configuration) |
 | Give an agent tools for your own Music Assistant or CamillaDSP | [Ops MCP server](#2-use-the-ops-mcp-server-with-your-own-music-assistant-or-camilladsp) |
 | Build the dashboard image with `docker build` | [Quickstart, building without hardware](docs/guides/quickstart.md#what-you-can-build-today-without-hardware) |
 | Connect Claude Desktop, Cursor or your own MCP client | [Agent integration guide](docs/guides/agent-integration.md) |
 | Work through real tasks, or choose parts for a system | [Use-case cookbook](docs/guides/use-cases.md), [hardware blueprints](docs/guides/hardware-setups.md) |
+| Choose hardware for a budget | [Hardware buyer's guide](docs/HARDWARE_BUYERS_GUIDE.md), [BOM rig selector](examples/hardware-bom/README.md), [starter DSP kits](docs/STARTER_KITS_GUIDE.md) |
 | Wire a 2.0, 2.1 or bi-amp system, and check it before the first power-on | [Hardware wiring and safety](docs/guides/hardware-wiring-and-safety.md) |
+| Calibrate with a measurement microphone, from unboxing to a blind test | [Calibration workflow playbook](docs/CALIBRATION_WORKFLOW_PLAYBOOK.md), [dry run](examples/calibration-playbooks/README.md) |
 | Follow one tuning job from placement to backup, with commands and output | [End-to-end DSP workflow](docs/guides/dsp-workflow-end-to-end.md) |
+| Find out why there is no sound, or why a configuration is refused | [Troubleshooting and diagnostics](docs/TROUBLESHOOTING_AND_DIAGNOSTICS.md), [diagnostics kit](examples/diagnostics-kit/README.md) |
 | Check what an agent can and cannot do to your speakers | [Architecture and speaker safety](docs/guides/architecture-and-safety.md) |
 
 There is no one-command install of the full stack: that is still [a porting job](#4-the-full-stack-is-a-porting-job).
@@ -140,6 +144,13 @@ These are intended uses, not reports of results: most of this has run only with 
 synthetic data ([status](#status)). Longer walkthroughs:
 [Real-world use-case cookbook](docs/guides/use-cases.md).
 
+### Play music while you work
+
+Tools mask the music, an open door lets the bass out, and the volume creeps up. The
+[real-world garage recipes](docs/REAL_WORLD_GARAGE_RECIPES.md) have a cut-only starting point for a woodshop, a detailing bay, a
+home gym, late-night wrenching and a driveway cookout. The [noise floor advisor](docs/noise-floor-advisor.md) says what the shop
+noise masks and what a day of it does to your ears. Do not turn up to beat a tool.
+
 ### Check the microphone and sweeps before tuning
 
 A correction is only as good as the measurement behind it. [Measurement QA](docs/measurement-qa.md) checks the
@@ -231,6 +242,9 @@ Give the port tuning of every ported sub. Without it the plan has no subsonic hi
 A second, separate [3D modal engine](docs/multisub-optimizer-engine.md)
 (`python3 -m garage_audio.multisub_optimizer_engine`) covers 2 to 4 subs and 1 to 16 seats from a room model and prints a
 CamillaDSP configuration for you to review. It applies nothing.
+
+For the EQ, the [multi-seat consensus engine](docs/multi-seat-eq-consensus-engine.md) finds one set of cuts for 2 to 8 weighted
+seats, such as the workbench and the sofa. One EQ moves every seat by the same amount, so it cannot make the seats more alike.
 
 ### Play the garage and the patio in step
 
