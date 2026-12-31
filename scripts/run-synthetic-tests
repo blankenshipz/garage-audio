@@ -202,6 +202,7 @@ TESTS = (
     'bass_trap_advisor.py',
     'multi_mic_spatial_averaging_engine.py',
     'mcp_client_kit.py',
+    'biamp_crossover_alignment_engine.py',
     'contributor_kit.py',
 )
 # Variables that switch the live checks on. Never pass them through.
