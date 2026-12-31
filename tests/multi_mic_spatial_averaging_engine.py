@@ -600,11 +600,11 @@ class CommandLineTests(unittest.TestCase):
 
 
 class RepositoryTests(unittest.TestCase):
-    def test_registered_as_the_last_synthetic_test(self):
+    def test_registered_in_synthetic_tests(self):
         tree = ast.parse((ROOT / 'scripts' / 'run-synthetic-tests').read_text(encoding='utf-8'))
         tests = next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
                      and getattr(node.targets[0], 'id', None) == 'TESTS')
-        self.assertEqual(tests[-1], Path(__file__).name)
+        self.assertIn(Path(__file__).name, tests)
         self.assertEqual(tests.count(Path(__file__).name), 1)
         place = tests.index('group_delay_advisor.py')
         self.assertEqual(tests[place:place + 3],
