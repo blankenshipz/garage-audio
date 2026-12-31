@@ -323,6 +323,47 @@ class Config(unittest.TestCase):
         finally:
             engine.lint_config = original
 
+    def test_sub_delay_and_subsonic_are_on_the_sub_output_only(self):
+        config = parse_yaml(engine.emit_camilladsp_yaml(LAYOUT_SETTINGS['2.1'], 'raspberry-pi-5'))
+        chains = {step['channels'][0]: step['names'] for step in config['pipeline'] if step['type'] == 'Filter'}
+        self.assertEqual(config['mixers']['layout']['labels'], ['left', 'right', 'sub'])
+        self.assertEqual(chains[2][0], 'sub_subsonic')
+        self.assertIn('sub_delay', chains[2])
+        for channel in (0, 1):
+            self.assertNotIn('sub_delay', chains[channel])
+            self.assertNotIn('sub_subsonic', chains[channel])
+        delays = [name for name, item in config['filters'].items() if item['type'] == 'Delay']
+        self.assertEqual(delays, ['sub_delay'])
+        self.assertEqual(config['filters']['sub_delay']['parameters']['delay'], 2.5)
+        self.assertEqual(config['filters']['sub_subsonic']['parameters'],
+                         {'type': 'ButterworthHighpass', 'freq': 21.0, 'order': 4})
+
+    def test_omissions_of_a_workload(self):
+        report = engine.dsp_config_report({}, workload={'compressors': 4, 'capture_channels': 8, 'biquads': 40})
+        for words in ('40 of 40 budgeted biquads', '4 of 4 budgeted compressors', '6 of 8 budgeted capture channels'):
+            self.assertIn(words, report['omitted'])
+        self.assertEqual((report['verdict'], len(report['omitted'])), ('pass', 3))
+        # Nothing is listed when the configuration holds all of it.
+        self.assertEqual(engine.dsp_config_report({}, workload={'limiters': 2})['omitted'], [])
+        self.assertEqual(engine.dsp_config_report({})['omitted'], [])
+        self.assertIn('the Fast resampler', engine.dsp_config_report({}, workload={'resampler': 'Fast'})['omitted'])
+
+    def test_library_builders_say_they_do_not_check_the_budget(self):
+        for function in (engine.build_camilladsp_config, engine.emit_camilladsp_yaml):
+            self.assertIn('NOT the CPU or latency budget', function.__doc__)
+            self.assertIn('dsp_config_report', function.__doc__)
+
+    def test_unknown_pipeline_keys_are_refused_by_name(self):
+        for call in (lambda: engine.dsp_config_report({}, workload={'biquad': 1}),
+                     lambda: engine.preset_pipeline('pi5-stereo-iir-48k', biquad=1)):
+            with self.assertRaisesRegex(engine.BudgetError, "unknown field 'biquad'"):
+                call()
+        with self.assertRaisesRegex(engine.BudgetError, "unknown field 'name'"):
+            engine.preset_pipeline('pi5-stereo-iir-48k', name='x')
+        for workload in ([], 'biquads', 5, {1: 2}):
+            with self.subTest(workload=workload), self.assertRaises(engine.BudgetError):
+                engine.dsp_config_report({}, workload=workload)
+
     @unittest.skipUnless(shutil.which('camilladsp'), 'NOT RUN: camilladsp is not on PATH')
     def test_camilladsp_check(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -384,13 +425,16 @@ class CommandLine(unittest.TestCase):
     def test_dsp_config_follows_the_analysis_of_every_preset(self):
         # name: (exit code, layout settings for the linter or None without YAML, words about what the YAML omits)
         expected = {
-            'n100-2p1-iir-48k': (0, {'layout': '2.1'}, []),
+            'n100-2p1-iir-48k': (0, {'layout': '2.1'}, ['6 of 15 budgeted biquads']),
             'n100-biamp-fir-48k': (0, {'layout': 'biamp'}, ['4096 taps on each of 4', 'chunksize 1024 x queuelimit 2']),
-            'pi5-stereo-iir-48k': (0, {'layout': 'stereo'}, []),
+            'pi5-stereo-iir-48k': (0, {'layout': 'stereo'}, ['18 of 20 budgeted biquads']),
             'pi4-heavy-fir-96k-warn': (1, {'layout': 'stereo'}, [
-                '131072 taps on each of 6', 'chunksize 1024 x queuelimit 4', '6 playback channels']),
-            'low-latency-tv-garage': (0, {'layout': 'stereo'}, ['chunksize 256 x queuelimit 2']),
-            'oversized-chunk-lipsync-warn': (1, {'layout': 'stereo'}, ['chunksize 4096 x queuelimit 4']),
+                '131072 taps on each of 6', 'chunksize 1024 x queuelimit 4', '4 of 6 budgeted playback channels',
+                '4 of 6 budgeted limiters', '12 of 12 budgeted mixer cells']),
+            'low-latency-tv-garage': (0, {'layout': 'stereo'}, [
+                '12 of 12 budgeted biquads', 'chunksize 256 x queuelimit 2']),
+            'oversized-chunk-lipsync-warn': (1, {'layout': 'stereo'}, [
+                '12 of 12 budgeted biquads', 'chunksize 4096 x queuelimit 4']),
             'xrun-overload-192k-fail': (2, None, []),
             'unsafe-positive-eq-fail': (2, None, []),
         }

@@ -71,7 +71,7 @@ CROSSOVER_HZ, PORT_TUNING_HZ, SUBSONIC_MAX_HZ = (40.0, 200.0), (10.0, 80.0), 100
 LAYOUTS = ('stereo', '2.1', 'biamp')
 DEFAULT_LIMITER_DBFS, DEFAULT_CROSSOVER_HZ = -1.0, 80.0
 
-ESTIMATE_NOTE = 'CPU and memory are model estimates, not measurements on the hardware.'
+ESTIMATE_NOTE = 'CPU, memory and resampler latency are model estimates, not measurements on the hardware.'
 SAFETY_NOTE = 'Read-only: no sound was played and no setting was applied. Start with the amplifiers turned down.'
 VERDICTS = ('pass', 'warn', 'fail')
 
@@ -423,7 +423,9 @@ def lint_config(settings, config):
 
 def build_camilladsp_config(settings=None, tier=DEFAULT_TIER, sample_rate_hz=48000):
     """A CamillaDSP configuration as a dict. Unsafe settings, and a result that dsp_linter does not pass without a
-    warning, raise BudgetError. The two device names are placeholders."""
+    warning, raise BudgetError. The two device names are placeholders.
+
+    This checks safety and lint, NOT the CPU or latency budget: use ``dsp_config_report`` for that."""
     settings = parse_settings(settings)
     chunksize, queuelimit = tier_buffers(tier, sample_rate_hz)
     filters, mixer, labels, chains = _layout(settings)
@@ -449,20 +451,25 @@ def build_camilladsp_config(settings=None, tier=DEFAULT_TIER, sample_rate_hz=480
 
 def config_pipeline(config, mode='music'):
     """The ``Pipeline`` of a configuration from ``build_camilladsp_config``."""
-    def sections(name):
-        item = config['filters'][name]
+    def sections(item):
         return {'Biquad': 1, 'BiquadCombo': item['parameters'].get('order', 0) // 2}.get(item['type'], 0)
 
-    names = [name for step in config['pipeline'] if step['type'] == 'Filter' for name in step['names']]
-    devices, mixers = config['devices'], config.get('mixers')
-    outputs = devices['playback']['channels']
+    steps, devices = config['pipeline'], config['devices']
+    used = [config['filters'][name] for step in steps if step['type'] == 'Filter' for name in step['names']]
+    mixers = [config['mixers'][step['name']]['channels'] for step in steps if step['type'] == 'Mixer']
     return Pipeline(
         sample_rate_hz=devices['samplerate'], chunksize=devices['chunksize'], queuelimit=devices['queuelimit'],
-        playback_channels=outputs, biquads=sum(map(sections, names)), mixer_inputs=2 if mixers else 0,
-        mixer_outputs=outputs if mixers else 0, limiters=names.count('limiter'), mode=mode)
+        capture_channels=devices['capture']['channels'], playback_channels=devices['playback']['channels'],
+        biquads=sum(map(sections, used)), limiters=sum(item['type'] == 'Limiter' for item in used),
+        compressors=sum(config['processors'][step['name']]['type'] == 'Compressor'
+                        for step in steps if step['type'] == 'Processor'),
+        mixer_inputs=sum(item['in'] for item in mixers), mixer_outputs=sum(item['out'] for item in mixers), mode=mode)
 
 
 def emit_camilladsp_yaml(settings=None, tier=DEFAULT_TIER, sample_rate_hz=48000):
+    """The configuration of ``build_camilladsp_config`` as YAML text, with the same refusals.
+
+    This checks safety and lint, NOT the CPU or latency budget: use ``dsp_config_report`` for that."""
     settings = parse_settings(settings)
     config = build_camilladsp_config(settings, tier, sample_rate_hz)
     notes = [f'Layout {settings.layout} for {tier} at {sample_rate_hz} Hz. CPU figures are estimates.',
@@ -473,20 +480,34 @@ def emit_camilladsp_yaml(settings=None, tier=DEFAULT_TIER, sample_rate_hz=48000)
     return '\n'.join([*(f'# {line}' for line in notes), '---', to_yaml(config), ''])
 
 
-def _omitted(workload, built):
-    """What a workload runs that the generated configuration does not hold."""
-    parts = []
-    if workload.fir_taps:
+def _omitted(workload, config):
+    """What a workload budgets that the generated configuration does not hold, with counts."""
+    built, parts = config_pipeline(config), []
+    counts = [(noun, getattr(workload, field), getattr(built, field)) for field, noun in (
+        ('biquads', 'biquads'), ('compressors', 'compressors'), ('limiters', 'limiters'),
+        ('capture_channels', 'capture channels'), ('playback_channels', 'playback channels'))]
+    counts.append(('mixer cells', workload.mixer_inputs * workload.mixer_outputs,
+                   built.mixer_inputs * built.mixer_outputs))
+    parts += [f'{meant - held} of {meant} budgeted {noun}' for noun, meant, held in counts if meant > held]
+    if workload.fir_taps and not any(item['type'] == 'Conv' for item in config['filters'].values()):
         parts.append(f'FIR filters ({workload.fir_taps} taps on each of {workload.fir_channels} channels, '
                      f'{workload.fir_method})')
-    if workload.resampler != 'None':
+    if workload.resampler != 'None' and 'resampler' not in config['devices']:
         parts.append(f'the {workload.resampler} resampler')
     if (workload.chunksize, workload.queuelimit) != (built.chunksize, built.queuelimit):
         parts.append(f'buffers of chunksize {workload.chunksize} x queuelimit {workload.queuelimit} '
                      f'(the YAML has {built.chunksize} x {built.queuelimit} of the tier)')
-    if workload.playback_channels > built.playback_channels:
-        parts.append(f'{workload.playback_channels} playback channels (the YAML has {built.playback_channels})')
     return parts
+
+
+def _pipeline(values):
+    """A ``Pipeline`` from a dict of its fields. An unknown field is refused by name."""
+    if not isinstance(values, dict):
+        raise BudgetError('pipeline: must be an object')
+    unknown = set(values) - {field.name for field in dataclasses.fields(Pipeline)}
+    if unknown:
+        raise BudgetError(f"pipeline: unknown field {', '.join(sorted(repr(key)[:60] for key in unknown))}")
+    return Pipeline(**values)
 
 
 def dsp_config_report(settings=None, tier=DEFAULT_TIER, sample_rate_hz=48000, mode='music', workload=None):
@@ -501,13 +522,16 @@ def dsp_config_report(settings=None, tier=DEFAULT_TIER, sample_rate_hz=48000, mo
     budget = analyze_pipeline(built, tier)
     judged, omitted, extra = [budget], [], {}
     if workload is not None:
-        meant = Pipeline(**{**workload, 'sample_rate_hz': sample_rate_hz, 'mode': mode})
+        if isinstance(workload, dict):              # anything else is refused by _pipeline
+            workload = {**workload, 'sample_rate_hz': sample_rate_hz, 'mode': mode}
+        meant = _pipeline(workload)
         meant = dataclasses.replace(meant, **{
             field: max(getattr(meant, field), getattr(built, field))
-            for field in ('playback_channels', 'biquads', 'mixer_inputs', 'mixer_outputs', 'limiters')})
+            for field in ('capture_channels', 'playback_channels', 'biquads', 'mixer_inputs', 'mixer_outputs',
+                          'limiters', 'compressors')})
         extra['workload_budget'] = analyze_pipeline(meant, tier)
         judged.insert(0, extra['workload_budget'])
-        omitted = _omitted(meant, built)
+        omitted = _omitted(meant, config)
     verdict = max((item['verdict'] for item in judged), key=VERDICTS.index)
     flags = list({item['code']: item for report in judged for item in report['flags']}.values())
     if verdict == 'fail':
@@ -566,11 +590,11 @@ def _preset_values(name):
     return PRESETS[name]
 
 
-def preset_pipeline(name, **overrides):
+def preset_pipeline(name, /, **overrides):
     """The ``Pipeline`` of a preset. Its settings are checked first: an unsafe preset has none."""
     values = _preset_values(name)
     parse_settings(values['settings'])
-    return Pipeline(**{**values['pipeline'], **overrides})
+    return _pipeline({**values['pipeline'], **overrides})
 
 
 def evaluate_preset(name):
@@ -690,7 +714,7 @@ def _parser():
     parser = _Parser(
         prog='python3 -m garage_audio.dsp_pipeline_budget_engine', allow_abbrev=False,
         description='CPU, latency and memory budget of a CamillaDSP pipeline, and safe configurations. Read-only.',
-        epilog='Exit status: 0 pass, 1 warn, 2 fail or refused. CPU and memory are estimates.')
+        epilog='Exit status: 0 pass, 1 warn, 2 fail or refused. CPU, memory and resampler latency are estimates.')
     commands = parser.add_subparsers(dest='command', metavar='COMMAND', required=True)
 
     def command(name, text):

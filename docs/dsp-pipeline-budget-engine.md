@@ -42,7 +42,7 @@ intel-n100-mini-pc: PASS
   CPU (estimate): 0.50 % of one core, xrun headroom 99.50 %
   memory (estimate): 20.08 MB
   no flags
-CPU and memory are model estimates, not measurements on the hardware.
+CPU, memory and resampler latency are model estimates, not measurements on the hardware.
 $ echo $?
 0
 ```
@@ -54,7 +54,7 @@ raspberry-pi-4: WARN
   CPU (estimate): 67.40 % of one core, xrun headroom 32.60 %
   memory (estimate): 41.58 MB
   [warn] cpu_high: Estimated CPU is above 50 %: little headroom is left.
-CPU and memory are model estimates, not measurements on the hardware.
+CPU, memory and resampler latency are model estimates, not measurements on the hardware.
 $ echo $?
 1
 ```
@@ -66,7 +66,7 @@ raspberry-pi-4: FAIL
   CPU (estimate): 2599.50 % of one core, xrun headroom -2499.50 %
   memory (estimate): 17.90 MB
   [fail] xrun_risk: Estimated CPU is above 80 %: xruns are likely.
-CPU and memory are model estimates, not measurements on the hardware.
+CPU, memory and resampler latency are model estimates, not measurements on the hardware.
 $ echo $?
 2
 ```
@@ -78,7 +78,7 @@ $ python3 -m garage_audio.dsp_pipeline_budget_engine latency --preset oversized-
 latency: WARN
   latency: buffer 341.333 ms + FIR 0.000 ms + resampler 0.000 ms = 341.333 ms
   [warn] lip_sync: Latency is above 45 ms in video mode: lip sync will suffer.
-CPU and memory are model estimates, not measurements on the hardware.
+CPU, memory and resampler latency are model estimates, not measurements on the hardware.
 $ echo $?
 1
 ```
@@ -93,7 +93,7 @@ compare: WARN
   raspberry-pi-5          27.11       72.89      41.58  pass
   intel-n100-mini-pc      16.94       83.06      45.58  pass
   x86-64-desktop           6.82       93.18      49.58  pass
-CPU and memory are model estimates, not measurements on the hardware.
+CPU, memory and resampler latency are model estimates, not measurements on the hardware.
 $ echo $?
 1
 ```
@@ -106,7 +106,7 @@ raspberry-pi-4          1000 MFLOPS   60 us/chunk   16 MB  chunksize 1024 x 2
 raspberry-pi-5          2500 MFLOPS   40 us/chunk   16 MB  chunksize 1024 x 2
 intel-n100-mini-pc      4000 MFLOPS   25 us/chunk   20 MB  chunksize 512 x 2
 x86-64-desktop         10000 MFLOPS   15 us/chunk   24 MB  chunksize 256 x 2
-CPU and memory are model estimates, not measurements on the hardware.
+CPU, memory and resampler latency are model estimates, not measurements on the hardware.
 $ echo $?
 0
 ```
@@ -284,9 +284,13 @@ change what is judged. The verdict is the worse of the two:
 | warn | yes | 1 | the flags, and the omissions of the preset, if any |
 | fail or refused | no | 2 | the reason |
 
-The omissions reported are FIR filters, a resampler, buffers other than those of the tier, and playback channels beyond
-those of the layout. The biquad, limiter and mixer counts of a preset are only budget figures and are not compared: the
-filters in the YAML come from the layout and the settings alone.
+The filters in the YAML come from the layout and the settings alone, so a preset can budget more than the YAML holds.
+Each shortfall is reported with its count, such as "18 of 20 budgeted biquads": biquads, compressors, limiters, mixer
+cells, capture and playback channels, FIR filters, a resampler, and buffers other than those of the tier. The counts of
+the YAML are read from the configuration itself. An omission alone does not change the verdict or the exit status.
+
+`build_camilladsp_config` and `emit_camilladsp_yaml` check safety and lint, **not the CPU or latency budget**. Use
+`dsp_config_report`, or the `dsp-config` command, for a budgeted configuration.
 
 With `--json` the same is in `flags`, `omitted`, `budget` (the configuration) and `workload_budget` (the preset); a
 failed budget has `refused` and `error` and neither `yaml` nor `config`.
@@ -335,7 +339,7 @@ pipeline:
     channels: [1]
     names: [limiter]
   [warn] cpu_high: Estimated CPU is above 50 %: little headroom is left.
-not in the YAML: FIR filters (131072 taps on each of 6 channels, partitioned); buffers of chunksize 1024 x queuelimit 4 (the YAML has 2048 x 2 of the tier); 6 playback channels (the YAML has 2).
+not in the YAML: 4 of 6 budgeted limiters; 4 of 6 budgeted playback channels; 12 of 12 budgeted mixer cells; FIR filters (131072 taps on each of 6 channels, partitioned); buffers of chunksize 1024 x queuelimit 4 (the YAML has 2048 x 2 of the tier).
 $ echo $?
 1
 ```
@@ -348,8 +352,8 @@ What the configuration holds:
   0 dB, and Linkwitz-Riley 4th order crossovers. Bi-amp: woofer left and right, then tweeter left and right, each
   tweeter behind its high-pass.
 * A limiter as the last step of every output, and `volume_limit: 0.0`.
-* No gain above 0 dB, no processor (so no compressor make-up gain), no FIR filter and no resampler. A preset with FIR
-  filters or a resampler has them in its budget, not in its YAML: if you add them yourself, check the result again.
+* No gain above 0 dB, no processor (so no compressor make-up gain), no FIR filter and no resampler. What a preset
+  budgets beyond this is listed on stderr: if you add any of it yourself, check the result again.
 
 Before the YAML is written, `garage_audio.dsp_linter` has to pass the configuration without a single warning. Replace
 both device names, and set the sample formats and channel counts of your interface. The sweep, identify and play limits
