@@ -1,0 +1,74 @@
+# 02-detailing-bay-open-door: music in a concrete bay with the door open (stereo)
+#
+#   Output 0  left    left full-range speaker
+#   Output 1  right   right full-range speaker
+#
+# A starting point, not a measured result for your room. Before use, in a copy outside the repository:
+#   1. Replace both device names, and set the format and channel counts of your interface.
+#   2. Replace the bounce cuts with your own measurements. Never boost.
+#   3. Verify the copy (see README.md) and start with the amplifiers turned down.
+---
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  volume_limit: 0.0                     # the volume fader can only attenuate
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:CAPTURE_PLACEHOLDER"    # replace
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 2
+    device: "hw:PLAYBACK_PLACEHOLDER"   # replace
+    format: S32_LE
+
+filters:
+  speaker_highpass:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 70
+      order: 4
+  # Neighbor-friendly bass roll-off: the door is open
+  bass_rolloff:
+    type: Biquad
+    parameters:
+      type: Lowshelf
+      freq: 140
+      q: 0.7
+      gain: -4.0
+  # PLACEHOLDERS for concrete bounce, cut only
+  bounce_low_mid:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 180
+      q: 2.0
+      gain: -3.0
+  bounce_mid:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 400
+      q: 2.0
+      gain: -2.5
+  glare_trim:
+    type: Biquad
+    parameters:
+      type: Highshelf
+      freq: 5000
+      q: 0.7
+      gain: -2.5
+  # MANDATORY: keep it on every output, as the last filter.
+  output_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -4.0
+      soft_clip: true
+
+pipeline:
+  - type: Filter
+    description: Left and right
+    channels: [0, 1]
+    names: [speaker_highpass, bass_rolloff, bounce_low_mid, bounce_mid, glare_trim, output_limiter]
