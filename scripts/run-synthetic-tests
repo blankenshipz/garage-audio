@@ -46,6 +46,7 @@ TESTS = (
     'room_decay.py',
     'multisub_optimizer.py',
     'multisub_optimizer_engine.py',
+    'dsp_pipeline_budget_engine.py',
     'loudness_planner.py',
     'zone_sync.py',
     'gain_staging.py',
