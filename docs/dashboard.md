@@ -251,7 +251,7 @@ operator sessions and does not wait for any other action.
 | **Tune** · Configuration | [Speaker layout and crossover](#speaker-layout-and-crossover), proposals, trial countdown and protection |
 | **Tune** · Profiles | Offline profiles, analysis and recommendations |
 | **Measure** · Rooms | Listening positions and the listening goal |
-| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss), the [room treatment planner](#room-treatment-planner), the [speaker and seat placement optimizer](#speaker--seat-placement-optimizer), the [speaker enclosure and port tuning advisor](#speaker-enclosure--port-tuning), the [phase, polarity and group delay panel](#phase-polarity--crossover-group-delay), the [stereo imaging, early reflections and comb filtering panel](#stereo-imaging-early-reflections--comb-filtering), the [hardware BOM, budget and signal-chain compatibility panel](#hardware-bom-budget--signal-chain-compatibility), the [AC power circuit budget and ground-loop isolation panel](#ac-power-circuit-budget--ground-loop-isolation) and the [report viewer](#measurement-report-viewer) |
+| **Measure** · Measurements | Measurement plans, REW imports, jobs, [acoustic history and drift](#acoustic-history-and-drift), [target curves and the audit report](#target-curves-cut-only-auto-peq-and-share-safe-audit-report), the [room placement and crossover workbench](#room-modes-sbir-placement-and-bi-amp-crossover-workbench), [room decay and subwoofer alignment](#rt60-room-decay-treatment-and-multi-subwoofer-alignment), [loudness, headroom and quiet hours](#cut-only-loudness-safe-spl-headroom-quiet-hours-and-sleep-timer), [zone sync and gain staging](#multi-zone-sync-alignment-hardware-gain-staging-and-dac-channel-matrix), the [microphone and sweep check](#microphone-calibration-check-sweep-quality-and-session-repeatability), [speaker protection and limiter calibration](#speaker-protection-and-limiter-calibration), [amplifier matching and cable loss](#amplifier-matching-and-cable-loss), the [room treatment planner](#room-treatment-planner), the [speaker and seat placement optimizer](#speaker--seat-placement-optimizer), the [speaker enclosure and port tuning advisor](#speaker-enclosure--port-tuning), the [phase, polarity and group delay panel](#phase-polarity--crossover-group-delay), the [stereo imaging, early reflections and comb filtering panel](#stereo-imaging-early-reflections--comb-filtering), the [hardware BOM, budget and signal-chain compatibility panel](#hardware-bom-budget--signal-chain-compatibility), the [AC power circuit budget and ground-loop isolation panel](#ac-power-circuit-budget--ground-loop-isolation), the [speaker wire gauge, cable run and interconnect loss panel](#speaker-wire-gauge-cable-run--interconnect-loss) and the [report viewer](#measurement-report-viewer) |
 | **Measure** · Evidence | Before/after comparison |
 | **Advanced** | Connecting your own agent, players, diagnostics |
 | [**Chat**](#chat) | The [on-platform agent](agent-sdk.md). In the menu only when the server reports an agent; until a provider is set, it says what to configure |
@@ -1353,6 +1353,75 @@ number, of equal names the last one counts, and `NaN` and `Infinity` are read an
 **Ask the agent about this circuit** and **Ask the agent about this noise** open Chat and send a ready-made message at once. It
 holds the calculated result and the safety rules, never the edited plan of part 3, and tells the agent to advise first and not to
 switch, apply or play anything. The panel shows all text as plain text and never as HTML (it does not use `innerHTML`).
+
+All three parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready, which
+includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel calls no
+operation of the server. If the server lists related ones, it only names them. It is hidden in native mode.
+
+### Speaker wire gauge, cable run & interconnect loss
+
+**Speaker wire gauge, cable run & interconnect loss** on **Measure** · Measurements (`#cabling`) shows whether a speaker wire is
+thick enough and allowed where it runs, whether a signal cable loses treble or can pick up hum, and checks a result that comes from
+somewhere else. Like the panels for [hardware](#hardware-bom-budget--signal-chain-compatibility) (`#bom`) and
+[AC power](#ac-power-circuit-budget--ground-loop-isolation) (`#power`), it is strictly read-only: everything is calculated in the
+browser from what you enter, every report is marked `applied: false` and `live_sound_changed: false`, and nothing is measured,
+saved, applied or sent to a device. It never plays sound.
+
+**Before you touch any wiring:**
+
+- **Switch the system off and unplug it.** Leave mains wiring to an electrician.
+- **No unrated lamp cord or zip cord in a wall or ceiling.** Use CL2 or CL3 rated cable there. The local code has the last word.
+- **No speaker or signal cable in one conduit with AC**, and never lift a safety ground to cure hum.
+
+**Speaker wire run.** Choose an example, or enter your own values:
+
+- **Needed.** The length of the cable, one way, in feet or metres, the gauge from 10 to 22 AWG, and the nominal impedance.
+- **Conductor, routing and jacket.** Copper or copper-clad aluminum (CCA); exposed, in a wall, in a conduit or overhead in the
+  garage; and the rating of the jacket. They start as copper, exposed and no rating.
+- **Optional.** The minimum impedance, the damping factor of the amplifier (200 if empty) and the continuous power. Give the
+  minimum impedance if you know it, because the limits then count there.
+
+Press **Check the speaker wire**. After that, every change is calculated at once. A value that is refused shows its reason instead
+of a result. The page shows:
+
+- **Verdict.** *Suitable*, *improve* or *DO NOT USE AS IS*, with a badge for each trouble. *Suitable* judges only the values that
+  you gave.
+- **Fire safety.** A red warning if the cable runs in a wall or overhead and its jacket has no rating.
+- **Level lost in the cable.** A bar at the nominal and one at the minimum impedance. Dashed lines mark 0.42 dB, where the cable
+  has 5 % of the impedance and is too thin, and 1 dB, above which it should not be used.
+- **Damping factor** at the amplifier and at the speaker. It is not judged.
+- **Figures and advice.** The recommended copper gauge, the resistance there and back, and the heat in the cable. CCA always gives
+  a warning: it has 1.58 times the resistance of copper, like copper about 2 AWG thinner.
+
+**Interconnect run.** Enter the connection (balanced XLR or TRS, unbalanced RCA or TS), the length, the output impedance of the
+source, the capacitance of the cable in pF per metre and the AC wiring alongside. The input impedance of the load is 10000 ohm if
+empty. A capacitance per foot times 3.281 is the value per metre. Then press **Check the interconnect**. The page shows:
+
+- **Treble roll-off of the cable.** The loss over the frequency, with the value at 20 kHz. More than 0.5 dB there is a warning, and
+  3 dB or more means *DO NOT USE AS IS*.
+- **Hum risk**: *low*, *moderate* or *high*, with the points that lead to it. AC wiring alongside and a long run (over 5 m
+  unbalanced, over 30 m balanced) add points, and a balanced line takes one off. This is a rule of thumb, not a level that you could
+  measure, and it does not find a ground loop; the [AC power panel](#ac-power-circuit-budget--ground-loop-isolation) helps with
+  that.
+
+Both reports are shown as JSON with a copy button. Without HTTPS the browser may not allow copying; the text is then selected
+instead.
+
+**Audit a plan (fail-closed).** Press **Use the speaker wire above** or **Use the interconnect above**, or paste
+`{"inputs": ..., "result": ...}` with a whole result. The audit works everything out again from the inputs. What is missing,
+unknown, different, unreadable or larger than 1 MiB fails, and so does a plan in which `applied` or `live_sound_changed` is
+anything but `false`. *Genuine: yes* means that the result follows from its inputs, **not** that the cable is good: the genuine
+result of a bad cable passes with *Stated risk* warnings, and *Worked out again* shows its verdict. The audit does not say that the
+inputs describe the real cable.
+
+The rules, messages and rounding are those of `garage_audio/cabling_advisor.py`; `web/tests/cabling-panel.test.js` compares both
+with fixed, random, tampered and hostile inputs. Pasted JSON is read as Python reads it: `12.0` is not a whole number and so no
+gauge, of equal names the last one counts, and `NaN` and `Infinity` are read and then refused.
+[Cabling advisor](cabling-advisor.md) explains the formulas, the thresholds and the limitations.
+
+**Ask the agent about this speaker wire** and **Ask the agent about this interconnect** open Chat and send a ready-made message at
+once. It holds the calculated result and the safety rules, never the pasted plan of part 3, and tells the agent to advise first and
+not to apply or play anything. The panel shows all text as plain text and never as HTML (it does not use `innerHTML`).
 
 All three parts work in a locked or view-only session. The agent buttons need an operator session, a chat that is ready, which
 includes a configured AI provider, and a result to send. Locking turns them off and keeps what you typed. The panel calls no

@@ -1,0 +1,204 @@
+{
+  "schema_version": 1,
+  "plan_id": "workbench-ceiling-cloud",
+  "title": "Workbench ceiling cloud",
+  "treatment_type": "ceiling_cloud",
+  "summary": "Four 2x4 ft modules forming a 4x8 ft suspended cloud above the workbench or listening position.",
+  "estimate_notice": "Absorption coefficients and costs are approximate planning estimates, not lab measurements or quotes. Measure your own room before and after.",
+  "quantity": {
+    "count": 4,
+    "unit": "modules"
+  },
+  "dimensions": {
+    "unit": "mm",
+    "absorbing_face_width": 609.6,
+    "absorbing_face_height": 1219.2,
+    "core_thickness": 50.8,
+    "air_gap": 200,
+    "outside": "648 x 1257 x 89 frame (25.5 x 49.5 x 3.5 in); underside about 2450 mm above the floor under a 2.7 m ceiling"
+  },
+  "placement": {
+    "location": "Centred over the bench or over the ceiling mirror points between the speakers and the seat.",
+    "mounting": "Four rated eye bolts per module into joists or cross-blocking, wire rope to frame eye bolts, plus an independent safety cable per module.",
+    "overhead": true,
+    "secondary_retention": true,
+    "keep_clear": [
+      "full travel of the garage door, tracks and opener rail",
+      "opener emergency-release cord",
+      "sprinklers, smoke and heat alarms",
+      "light fixtures, heaters and flues",
+      "attic hatch",
+      "tall vehicles and lifted stock"
+    ]
+  },
+  "materials": [
+    {
+      "item": "2 in rigid fiberglass board, 24x48 in",
+      "quantity": 4,
+      "unit": "boards",
+      "spec": "Owens Corning 703 or equal, about 48 kg/m3, unfaced"
+    },
+    {
+      "item": "1x4 board, 8 ft",
+      "quantity": 8,
+      "unit": "boards",
+      "spec": "actual 19 x 89 mm (3/4 x 3-1/2 in)"
+    },
+    {
+      "item": "1x2 furring strip, 8 ft",
+      "quantity": 2,
+      "unit": "strips",
+      "spec": "retains the core from above"
+    },
+    {
+      "item": "Class A acoustically transparent fabric, 66 in wide",
+      "quantity": 4,
+      "unit": "yards",
+      "spec": "breathable, with an ASTM E84 report"
+    },
+    {
+      "item": "Class A breathable nonwoven scrim",
+      "quantity": 4,
+      "unit": "yards",
+      "spec": "under the fabric and over the open back, against falling dust"
+    },
+    {
+      "item": "Rated eye bolts, wire rope, crimps and safety cables",
+      "quantity": 1,
+      "unit": "lot",
+      "spec": "every part marked with a working load limit; any single point must hold a whole module with a safety factor of at least 5"
+    },
+    {
+      "item": "Through-bolts, washers, screws, glue, staples",
+      "quantity": 1,
+      "unit": "lot",
+      "spec": "never hang a module from staples, glue or drywall anchors"
+    }
+  ],
+  "cut_list": [
+    {
+      "part": "Frame side, 1x4",
+      "quantity": 8,
+      "size": "1257 mm (49-1/2 in)"
+    },
+    {
+      "part": "Frame top and bottom, 1x4",
+      "quantity": 8,
+      "size": "610 mm (24 in), fitted between the sides"
+    },
+    {
+      "part": "Rear retaining strip, 1x2",
+      "quantity": 8,
+      "size": "610 mm (24 in)"
+    },
+    {
+      "part": "Fabric",
+      "quantity": 4,
+      "size": "880 x 1490 mm (34-1/2 x 58-1/2 in) each"
+    },
+    {
+      "part": "Hanging wire rope",
+      "quantity": 16,
+      "size": "cut to give 200 mm between core and ceiling"
+    },
+    {
+      "part": "Safety cable",
+      "quantity": 4,
+      "size": "slightly longer than the hanging lines, to a separate joist anchor"
+    }
+  ],
+  "build_steps": [
+    "Open the garage door fully and mark everything that moves. Keep the cloud at least 150 mm from all of it.",
+    "Find the joists and check for cables and pipes. If the roof uses engineered trusses, ask the truss maker or an engineer before you drill or hang anything.",
+    "Build the frames with glue and screws, and through-bolt one eye bolt near each corner.",
+    "With PPE on, fit the boards, retaining strips, scrim and fabric.",
+    "Weigh a finished module. Test one ceiling anchor from the side, not from below, with five times that weight.",
+    "Lift each module with two people on stable platforms, clip on four lines, level it, then fit the safety cable.",
+    "Cycle the garage door by hand and then with the opener. Recheck all hardware after a week and twice a year."
+  ],
+  "costs": {
+    "currency": "USD",
+    "basis": "Approximate US-dollar planning figures for hobby quantities; not quotes. Prices vary by region and season, so re-price before you buy.",
+    "items": [
+      {
+        "item": "Rigid fiberglass boards, 4",
+        "amount": 72
+      },
+      {
+        "item": "1x4 frame lumber",
+        "amount": 56
+      },
+      {
+        "item": "Furring strips",
+        "amount": 10
+      },
+      {
+        "item": "Class A fabric, 4 yd",
+        "amount": 104
+      },
+      {
+        "item": "Nonwoven scrim",
+        "amount": 15
+      },
+      {
+        "item": "Rated hanging hardware and safety cables",
+        "amount": 85
+      },
+      {
+        "item": "Fasteners, glue, staples",
+        "amount": 20
+      },
+      {
+        "item": "PPE",
+        "amount": 25
+      }
+    ],
+    "estimated_total": 387,
+    "budget": 430
+  },
+  "absorption": {
+    "basis": "Approximate random-incidence values, rounded down from Garage Audio's treatment planner (Miki model, rigid_fiberglass_48kg, 50 mm core, 200 mm gap). Extra absorption by the back and edges is ignored.",
+    "coefficients": {
+      "63": 0.2,
+      "125": 0.45,
+      "250": 0.75,
+      "500": 0.85,
+      "1000": 0.85,
+      "2000": 0.9,
+      "4000": 0.9
+    },
+    "low_confidence_bands_hz": [
+      63,
+      125
+    ],
+    "replaced_surface": "drywall",
+    "replaced_area_m2_each": 0.7432
+  },
+  "safety": {
+    "fire": {
+      "core": "Unfaced mineral wool or fiberglass, documented as noncombustible or Class A by the maker",
+      "exposed_finish_class": "Class A",
+      "test_basis": "ASTM E84 (flame spread index 25 or less, smoke developed index 450 or less), or the local equivalent",
+      "keep_certificates": true,
+      "combustible_parts": "Thin wood frame edges; keep heaters, flues, lamps, welding and grinding sparks away",
+      "sprinklers": "Never hang a cloud below or near a sprinkler or alarm without approval from the fire authority"
+    },
+    "moisture": {
+      "min_slab_clearance_mm": 2000,
+      "vapor_barrier_wrap": false,
+      "notes": "Overhead, so slab moisture is no issue; roof leaks and condensation are. Leave the top breathable.",
+      "inspection": "Twice a year, together with the hanging hardware."
+    },
+    "ppe": [
+      "NIOSH N95 or better respirator (FFP2 or better in the EU)",
+      "sealed safety glasses",
+      "gloves",
+      "long sleeves",
+      "hard hat for overhead work"
+    ],
+    "warnings": [
+      "Overhead load: use structure and rated hardware only, never drywall anchors, screw hooks or adhesive.",
+      "Do not work or stand under a module that hangs on fewer than all its lines."
+    ]
+  }
+}
