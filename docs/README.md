@@ -19,7 +19,7 @@ How to read the classes:
 | Document | Class | What it is |
 |---|---|---|
 | [../README.md](../README.md) | Guide | Overview, status, requirements, configuration, MCP servers |
-| [TRY_WITHOUT_HARDWARE.md](TRY_WITHOUT_HARDWARE.md) | Guide | Five minutes with no hardware: three synthetic rooms run through the real planners and safety checks |
+| [TRY_WITHOUT_HARDWARE.md](TRY_WITHOUT_HARDWARE.md) | Guide | The page's own five-minute path with no hardware: three synthetic rooms run through the real planners and safety checks |
 | [ADOPTION_PLAYBOOK.md](ADOPTION_PLAYBOOK.md) | Guide | Five steps from a fresh checkout to tuned music; the first needs no hardware |
 | [FAQ_AND_DECISION_GUIDE.md](FAQ_AND_DECISION_GUIDE.md) | Guide | Short answers to the questions asked before installing, with links to the details |
 | [guides/quickstart.md](guides/quickstart.md) | Guide | Three honest paths: run the tests, use the ops MCP server, port the full stack |
@@ -67,7 +67,7 @@ change what is playing.
 | Document | What it is |
 |---|---|
 | [HARDWARE_BUYERS_GUIDE.md](HARDWARE_BUYERS_GUIDE.md) | Front door for buyers: one compatibility matrix each for computer, USB DAC, microphone and amplifiers |
-| [HARDWARE_COMPATIBILITY_AND_BUILDS.md](HARDWARE_COMPATIBILITY_AND_BUILDS.md) | Choosing parts, then four complete DIY builds from about $250 to $2,000 |
+| [HARDWARE_COMPATIBILITY_AND_BUILDS.md](HARDWARE_COMPATIBILITY_AND_BUILDS.md) | Choosing parts, then four complete DIY builds that the guide itself estimates at about $250 to $2,000 |
 | [hardware-compatibility.md](hardware-compatibility.md) | Narrower: what is known about each USB DAC with a built-in profile, and what to check before you buy one |
 | [guides/hardware-buying-guide.md](guides/hardware-buying-guide.md) | What to look for and avoid in each class of part, and which check to run before you pay |
 | [guides/dac-and-mic-compatibility.md](guides/dac-and-mic-compatibility.md) | Whether an interface works, which microphone you need, and how that becomes a device policy |
@@ -83,7 +83,7 @@ change what is playing.
 
 | Document | What it is |
 |---|---|
-| [ZERO_TO_CALIBRATED_WALKTHROUGH.md](ZERO_TO_CALIBRATED_WALKTHROUGH.md) | End-to-end first run in seven steps, aimed at 45 minutes, to a calibrated rig with speaker protection |
+| [ZERO_TO_CALIBRATED_WALKTHROUGH.md](ZERO_TO_CALIBRATED_WALKTHROUGH.md) | End-to-end first run in seven steps to a calibrated rig with speaker protection; the walkthrough's title puts it at 45 minutes |
 | [guides/first-time-setup-checklist.md](guides/first-time-setup-checklist.md) | Tick list from an empty garage to a quiet test tone and a first read-only agent audit |
 | [guides/commissioning-runbook.md](guides/commissioning-runbook.md) | Day 0: from wiring with everything off to first sound, first sweep and first week; stop at any failed step |
 | [guides/hardware-wiring-and-safety.md](guides/hardware-wiring-and-safety.md) | Wiring a 2.0, 2.1 or bi-amp system: topologies, cables, grounding, tweeter protection, and a checklist before an amplifier is switched on |
@@ -100,7 +100,7 @@ change what is playing.
 | [limiter-advisor.md](limiter-advisor.md) | Limiter advisor: the limiter ceiling and the high-pass filters that protect a speaker driver from heat and excursion, a simulation of one level, and a safety audit of a plan |
 | [dsp-linter.md](dsp-linter.md) | DSP linter: checks a CamillaDSP configuration for boosts, unstable filters and a missing limiter or high-pass, shows the response of every output, and compares two configurations |
 | [guides/camilladsp-safety-linting-guide.md](guides/camilladsp-safety-linting-guide.md) | Walkthrough for catching a sign or zero mistake that CamillaDSP would play without complaint |
-| [profile-diff-advisor.md](profile-diff-advisor.md) | Profile diff advisor: what is different between two audio profiles, whether the new one protects the speakers less, and in which order a person should make the change. `garage-audio profile-diff` or Python |
+| [profile-diff-advisor.md](profile-diff-advisor.md) | Profile diff advisor: what is different between two audio profiles, whether the new one protects the speakers less, and in which order a person should make the change. From Python, `garage-audio profile-diff` or the ops MCP server |
 | [guides/dsp-profile-diff-and-change-review-guide.md](guides/dsp-profile-diff-and-change-review-guide.md) | Reviewing a new DSP profile before it replaces the old one |
 | [amp-matching.md](amp-matching.md) | Amplifier matching: whether an amplifier channel suits the impedance and power of its speakers, the level it reaches, and what the cable loses |
 | [guides/amp-matching-and-speaker-load.md](guides/amp-matching-and-speaker-load.md) | Choosing an amplifier for passive speakers and keeping voice coils from burning |
@@ -131,14 +131,14 @@ change what is playing.
 | [measurement-qa.md](measurement-qa.md) | Measurement QA: whether a microphone calibration file is usable, a sweep is clean and played at or below -12 dBFS, and repeated sweeps agree well enough for PEQ |
 | [sweep-advisor.md](sweep-advisor.md) | Sweep advisor: preparing a measurement so the sweep is loud enough but not harmful |
 | [measurement-workflow.md](measurement-workflow.md) | The offline measurement workflow in the dashboard application. Opens with a dated "source update" preamble |
-| [ops-mcp-measurement.md](ops-mcp-measurement.md) | Ops MCP: built-in sweeps, decay and distortion, guided microphone placement, calibration files. The dashboard's [report viewer](dashboard.md#measurement-report-viewer) shows the results |
+| [ops-mcp-measurement.md](ops-mcp-measurement.md) | Ops MCP: built-in sweeps, decay and distortion, guided microphone placement, calibration files. The dashboard's [report viewer](dashboard.md#measurement-report-viewer) draws a result that you load into it |
 | [ops-mcp-room-correction.md](ops-mcp-room-correction.md) | Ops MCP: from measurements to bounded corrections |
 | [guided-room-tuning.md](guided-room-tuning.md) | Guided room tuning: a session that can be resumed, from measurement to a saved cut-only correction, for people and agents |
 | [target-curves.md](target-curves.md) | Target curves: the built-in ones, your own, and a cut-only EQ plan worked out from a measurement |
 | [guides/rew-and-autoeq-interop.md](guides/rew-and-autoeq-interop.md) | Bringing REW or AutoEQ parametric EQ into CamillaDSP without its boosts |
 | [acoustic-history.md](acoustic-history.md) | Acoustic history: keeping measurements, comparing two of them, and reporting drift from a reference |
 | [guides/abx-listening-tests-and-loudness-matching.md](guides/abx-listening-tests-and-loudness-matching.md) | Blind comparison of two configurations at matched loudness, and how to read the result |
-| [listening-test-advisor.md](listening-test-advisor.md) | Listening test advisor: match levels by cuts only, plan a blind test (ABX, preference or ABC/HR), and see whether the answers beat chance. From Python or the ops MCP server |
+| [listening-test-advisor.md](listening-test-advisor.md) | Listening test advisor: match levels by cuts only, plan a blind test (ABX, preference or ABC/HR), and see whether the answers beat chance. From Python, `garage-audio listening-test` or the ops MCP server |
 
 ### Place speakers and treat the room
 
@@ -270,11 +270,11 @@ Four troubleshooting pages: start with
 | [guides/sound-troubleshooting.md](guides/sound-troubleshooting.md) | For the person in front of the speakers: start from what you hear and follow the steps |
 | [guides/troubleshooting.md](guides/troubleshooting.md) | For software problems: symptoms, causes, checks and fixes, and what to put in a bug report |
 | [guides/troubleshooting-and-diagnostics.md](guides/troubleshooting-and-diagnostics.md) | For physical garage problems: hum, echo, boom, rattles, hot racks, seasons |
-| [smart-diagnostics.md](smart-diagnostics.md) | Finding the cause of "no sound" in one call, and the fixes that may run by themselves |
+| [smart-diagnostics.md](smart-diagnostics.md) | Two tools for "no sound": one finds the cause and changes nothing, the other applies only known-safe fixes |
 | [guides/everyday-operations.md](guides/everyday-operations.md) | What to do after a router restart, a power cut or with the DAC off; reading the status page, disk space, and a DHCP reservation |
 | [guides/seasonal-maintenance-and-care.md](guides/seasonal-maintenance-and-care.md) | Care through sawdust, condensation and heat: what to check, how often, when to stay off |
 | [maintenance-advisor.md](maintenance-advisor.md) | Maintenance advisor: drift from a baseline checkup, which task is due, and an audit of a result. Read-only, from Python, `garage-audio maintenance` or the ops MCP server |
-| [environment-advisor.md](environment-advisor.md) | Environment advisor: what heat, cold, humidity and dust do to the sound and the equipment, when condensation means "leave it off", and winter against summer. From Python or the ops MCP server |
+| [environment-advisor.md](environment-advisor.md) | Environment advisor: what heat, cold, humidity and dust do to the sound and the equipment, when condensation means "leave it off", and winter against summer. From Python, `garage-audio environment` or the ops MCP server |
 | [profile-bundles.md](profile-bundles.md) | Profile bundles: moving scenes, DSP snapshots, room profiles and guided-tuning profiles between systems, with validation, dry run, backup and rollback |
 | [fleet-profiles.md](fleet-profiles.md) | Fleet profiles: a list of several systems, a dry run of which ones a bundle suits, and a log of what was rolled out |
 | [audit-report.md](audit-report.md) | Audit report: whether the stored settings respect the safety limits, with private values masked for sharing |
@@ -305,8 +305,9 @@ One page per speaker layout, all with the same sections, from the parts to the w
 
 ## Example packs
 
-Small offline scripts and data files under `examples/`, run from a checkout. None of them
-plays sound. Start with
+Small scripts, data files and client templates under `examples/`, run or copied from a checkout.
+None of them plays a sound of its own; the Home Assistant package can change the scene, pause and
+stop playback. Start with
 [room-calibration-demos](../examples/room-calibration-demos/README.md) (three synthetic rooms)
 or [diy-builds](../examples/diy-builds/README.md) (four checked parts lists).
 
