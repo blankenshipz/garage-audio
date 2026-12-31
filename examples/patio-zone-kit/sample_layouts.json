@@ -1,0 +1,250 @@
+{
+  "layouts": [
+    {
+      "name": "two_bay_plus_driveway_4ch",
+      "description": "Two-bay garage with a driveway patio, on a 4-channel DAC.",
+      "safe": true,
+      "dac_channels": 4,
+      "speed_of_sound_mps": 343.0,
+      "max_play_minutes": 180,
+      "zones": [
+        {
+          "name": "Main Bay",
+          "kind": "indoor",
+          "channels": [0, 1],
+          "roles": ["left", "right"],
+          "distance_offset_m": 0.0,
+          "trim_db": 0.0,
+          "limiter_dbfs": -1.0
+        },
+        {
+          "name": "Driveway Patio",
+          "kind": "outdoor",
+          "channels": [2, 3],
+          "roles": ["left", "right"],
+          "distance_offset_m": 4.5,
+          "trim_db": -4.0,
+          "limiter_dbfs": -6.0,
+          "outdoor_highpass_hz": 80.0,
+          "zone_spl_1m_dba": 88.0,
+          "boundary_distance_m": 18.0,
+          "barrier_attenuation_db": 0.0,
+          "boundary_limit_dba": 65.0
+        }
+      ]
+    },
+    {
+      "name": "workbench_bay_sub_patio_5ch",
+      "description": "Workbench bay with a ported sub tuned to 28 Hz, and a back patio.",
+      "safe": true,
+      "dac_channels": 8,
+      "speed_of_sound_mps": 343.0,
+      "max_play_minutes": 240,
+      "zones": [
+        {
+          "name": "Bay Mains and Ported Sub",
+          "kind": "indoor",
+          "channels": [0, 1, 2],
+          "roles": ["left", "right", "sub"],
+          "distance_offset_m": 0.0,
+          "trim_db": 0.0,
+          "limiter_dbfs": -1.0,
+          "sub": {
+            "ported": true,
+            "fb_hz": 28.0,
+            "subsonic_hpf_hz": 21.0
+          }
+        },
+        {
+          "name": "Back Patio",
+          "kind": "outdoor",
+          "channels": [3, 4],
+          "roles": ["left", "right"],
+          "distance_offset_m": 5.2,
+          "trim_db": -6.0,
+          "limiter_dbfs": -6.0,
+          "outdoor_highpass_hz": 80.0,
+          "zone_spl_1m_dba": 86.0,
+          "boundary_distance_m": 15.0,
+          "barrier_attenuation_db": 0.0,
+          "boundary_limit_dba": 65.0
+        }
+      ]
+    },
+    {
+      "name": "three_zone_shop_woodbay_patio_6ch",
+      "description": "Main garage, woodshop bench and covered patio.",
+      "safe": true,
+      "dac_channels": 8,
+      "speed_of_sound_mps": 343.0,
+      "max_play_minutes": 240,
+      "zones": [
+        {
+          "name": "Main Garage",
+          "kind": "indoor",
+          "channels": [0, 1],
+          "roles": ["left", "right"],
+          "distance_offset_m": 0.0,
+          "trim_db": 0.0,
+          "limiter_dbfs": -1.0
+        },
+        {
+          "name": "Woodshop Bench",
+          "kind": "indoor",
+          "channels": [2, 3],
+          "roles": ["left", "right"],
+          "distance_offset_m": 3.2,
+          "trim_db": -3.0,
+          "limiter_dbfs": -3.0
+        },
+        {
+          "name": "Covered Patio",
+          "kind": "outdoor",
+          "channels": [4, 5],
+          "roles": ["left", "right"],
+          "distance_offset_m": 5.8,
+          "trim_db": -5.0,
+          "limiter_dbfs": -6.0,
+          "outdoor_highpass_hz": 80.0,
+          "zone_spl_1m_dba": 87.0,
+          "boundary_distance_m": 20.0,
+          "barrier_attenuation_db": 0.0,
+          "boundary_limit_dba": 65.0
+        }
+      ]
+    },
+    {
+      "name": "evening_curfew_patio_quiet_4ch",
+      "description": "Quiet evening patio: deep trim, less bass, at most 55 dBA at the property line.",
+      "safe": true,
+      "dac_channels": 4,
+      "speed_of_sound_mps": 343.0,
+      "max_play_minutes": 120,
+      "zones": [
+        {
+          "name": "Main Bay",
+          "kind": "indoor",
+          "channels": [0, 1],
+          "roles": ["left", "right"],
+          "distance_offset_m": 0.0,
+          "trim_db": 0.0,
+          "limiter_dbfs": -1.0
+        },
+        {
+          "name": "Evening Patio",
+          "kind": "outdoor",
+          "channels": [2, 3],
+          "roles": ["left", "right"],
+          "distance_offset_m": 4.5,
+          "trim_db": -9.0,
+          "limiter_dbfs": -9.0,
+          "outdoor_highpass_hz": 80.0,
+          "zone_spl_1m_dba": 76.0,
+          "boundary_distance_m": 16.0,
+          "barrier_attenuation_db": 0.0,
+          "boundary_limit_dba": 55.0
+        }
+      ]
+    },
+    {
+      "name": "unsafe_patio_positive_boost",
+      "description": "REFUSED: boosts the patio by 3.5 dB.",
+      "safe": false,
+      "dac_channels": 4,
+      "speed_of_sound_mps": 343.0,
+      "max_play_minutes": 180,
+      "zones": [
+        {
+          "name": "Main Bay",
+          "kind": "indoor",
+          "channels": [0, 1],
+          "roles": ["left", "right"],
+          "distance_offset_m": 0.0,
+          "trim_db": 0.0,
+          "limiter_dbfs": -1.0
+        },
+        {
+          "name": "Boosted Patio",
+          "kind": "outdoor",
+          "channels": [2, 3],
+          "roles": ["left", "right"],
+          "distance_offset_m": 4.5,
+          "trim_db": 3.5,
+          "limiter_dbfs": -6.0,
+          "outdoor_highpass_hz": 80.0,
+          "zone_spl_1m_dba": 88.0,
+          "boundary_distance_m": 18.0,
+          "barrier_attenuation_db": 0.0,
+          "boundary_limit_dba": 65.0
+        }
+      ]
+    },
+    {
+      "name": "unsafe_delay_over_20ms",
+      "description": "REFUSED: asks for a delay of 28 ms.",
+      "safe": false,
+      "dac_channels": 4,
+      "speed_of_sound_mps": 343.0,
+      "max_play_minutes": 180,
+      "zones": [
+        {
+          "name": "Main Bay",
+          "kind": "indoor",
+          "channels": [0, 1],
+          "roles": ["left", "right"],
+          "distance_offset_m": 0.0,
+          "trim_db": 0.0,
+          "limiter_dbfs": -1.0
+        },
+        {
+          "name": "Far Patio",
+          "kind": "outdoor",
+          "channels": [2, 3],
+          "roles": ["left", "right"],
+          "distance_offset_m": 9.6,
+          "trim_db": -4.0,
+          "limiter_dbfs": -6.0,
+          "outdoor_highpass_hz": 80.0,
+          "zone_spl_1m_dba": 88.0,
+          "boundary_distance_m": 18.0,
+          "barrier_attenuation_db": 0.0,
+          "boundary_limit_dba": 65.0,
+          "delay_ms": 28.0
+        }
+      ]
+    },
+    {
+      "name": "unsafe_play_cap_over_240min",
+      "description": "REFUSED: asks for 360 minutes of play.",
+      "safe": false,
+      "dac_channels": 4,
+      "speed_of_sound_mps": 343.0,
+      "max_play_minutes": 360,
+      "zones": [
+        {
+          "name": "Main Bay",
+          "kind": "indoor",
+          "channels": [0, 1],
+          "roles": ["left", "right"],
+          "distance_offset_m": 0.0,
+          "trim_db": 0.0,
+          "limiter_dbfs": -1.0
+        },
+        {
+          "name": "All-Night Patio",
+          "kind": "outdoor",
+          "channels": [2, 3],
+          "roles": ["left", "right"],
+          "distance_offset_m": 4.5,
+          "trim_db": -4.0,
+          "limiter_dbfs": -6.0,
+          "outdoor_highpass_hz": 80.0,
+          "zone_spl_1m_dba": 88.0,
+          "boundary_distance_m": 18.0,
+          "barrier_attenuation_db": 0.0,
+          "boundary_limit_dba": 65.0
+        }
+      ]
+    }
+  ]
+}
