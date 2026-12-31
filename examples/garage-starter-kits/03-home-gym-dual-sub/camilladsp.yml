@@ -1,0 +1,149 @@
+# 03-home-gym-dual-sub: stereo mains and two subs on opposite walls of a home gym (2.2)
+#
+#   Output 0  main_left   Left main, from 80 Hz
+#   Output 1  main_right  Right main, from 80 Hz
+#   Output 2  sub_a       Sealed sub A, L+R mono, 20 to 80 Hz
+#   Output 3  sub_b       Sealed sub B, L+R mono, 20 to 80 Hz
+#
+# PLACEHOLDERS, to replace in a copy outside the repository:
+#   - both device names, the sample format and the channel counts
+#   - every PEQ value, and the delay and trim of each sub
+#   - the 20 Hz subsonic high-pass: this kit assumes SEALED subs
+# NEVER BOOST: every gain stays at 0 dB or below. Cut peaks, never fill dips.
+# Lint it again after every edit, and start with the amplifiers turned down. See README.md.
+---
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:CAPTURE_PLACEHOLDER"    # replace
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 4                         # keep equal to "out" of the mixer
+    device: "hw:PLAYBACK_PLACEHOLDER"   # replace
+    format: S32_LE
+
+filters:
+  # Crossover: Linkwitz-Riley, 24 dB/octave, 80 Hz
+  main_highpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyHighpass
+      freq: 80
+      order: 4
+  sub_lowpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyLowpass
+      freq: 80
+      order: 4
+
+  # Subsonic protection for sealed subs: Butterworth, 24 dB/octave, 20 Hz
+  sub_subsonic:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 20
+      order: 4
+
+  # PLACEHOLDERS: 0 to 20 ms each, never negative. If a sub arrives late, delay the other
+  # outputs instead.
+  sub_a_delay:
+    type: Delay
+    parameters:
+      delay: 1.0
+      unit: ms
+  sub_b_delay:
+    type: Delay
+    parameters:
+      delay: 3.0
+      unit: ms
+
+  # PLACEHOLDERS: level of each sub, 0 dB or below. Turn the louder sub down, never the other up.
+  sub_a_trim:
+    type: Gain
+    parameters:
+      gain: -3.0
+      scale: dB
+  sub_b_trim:
+    type: Gain
+    parameters:
+      gain: -4.0
+      scale: dB
+
+  # PLACEHOLDERS: take frequency, Q and gain of every cut from your own measurement.
+  # Keep every gain at 0 dB or below. Do not fill dips; move the speaker or sub instead.
+  main_peq_1:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 125
+      q: 4.0
+      gain: -3.0
+  sub_a_peq_1:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 34
+      q: 5.0
+      gain: -3.0
+  sub_b_peq_1:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 52
+      q: 5.0
+      gain: -3.0
+
+  # MANDATORY: -1.0 dBFS, on every output, always the last filter.
+  output_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -1.0
+      soft_clip: true
+
+mixers:
+  stereo_to_2_2:
+    channels:
+      in: 2
+      out: 4
+    labels: [main_left, main_right, sub_a, sub_b]
+    mapping:
+      - dest: 0
+        sources:
+          - {channel: 0, gain: 0}
+      - dest: 1
+        sources:
+          - {channel: 1, gain: 0}
+      # -6.02 dB each, so that equal bass in L and R adds up to 0 dB and not to +6 dB
+      - dest: 2
+        sources:
+          - {channel: 0, gain: -6.02}
+          - {channel: 1, gain: -6.02}
+      - dest: 3
+        sources:
+          - {channel: 0, gain: -6.02}
+          - {channel: 1, gain: -6.02}
+
+pipeline:
+  - type: Mixer
+    name: stereo_to_2_2
+  - type: Filter
+    description: Left main
+    channels: [0]
+    names: [main_highpass, main_peq_1, output_limiter]
+  - type: Filter
+    description: Right main
+    channels: [1]
+    names: [main_highpass, main_peq_1, output_limiter]
+  - type: Filter
+    description: Sealed sub A
+    channels: [2]
+    names: [sub_subsonic, sub_lowpass, sub_a_peq_1, sub_a_trim, sub_a_delay, output_limiter]
+  - type: Filter
+    description: Sealed sub B
+    channels: [3]
+    names: [sub_subsonic, sub_lowpass, sub_b_peq_1, sub_b_trim, sub_b_delay, output_limiter]
