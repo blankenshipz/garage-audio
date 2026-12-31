@@ -96,6 +96,11 @@ HIGHPASS_NOTE = ('The advisor cannot see whether a high-pass is really set. It j
                  'lowest one at the target level.')
 UNLOADED_NOTE = ('Far below the tuning the port no longer holds the cone, and the excursion is that of a closed box. '
                  'The real one is higher than stated.')
+POWER_AFFECTING_OVERRIDES = frozenset({
+    'target_spl_db', 'frequency_hz', 'sd_cm2', 'nominal_diameter_in', 'enclosure', 'loading',
+})
+STALE_POWER_NOTE = ('The level, frequency, enclosure or driver was overridden without --power, so the thermal checks '
+                    'still use the continuous power of the preset rather than the power needed for the new settings.')
 CROSS_CHECK_NOTE = ('The cross-checks compare the advisor with itself. They show that the values were passed on '
                     'correctly, not that the model fits a real driver.')
 
@@ -282,11 +287,13 @@ def verify(name, values, about, overrides=None):
     status = STATUS_OF.get(audit['status'], 'FAIL') if confirmed else 'FAIL'
     ported = inputs['enclosure'] == 'ported'
     unloaded = ported and any(check['name'] == 'tuning' and check['status'] != 'pass' for check in audit['checks'])
+    stale_power = bool(POWER_AFFECTING_OVERRIDES & set(overrides)) and 'continuous_power_w' not in overrides
     return {'schema_version': SCHEMA_VERSION, 'applied': False, 'live_sound_changed': False,
             'preset': name, 'about': about, 'status': status, 'exit_code': 1 if status == 'FAIL' else 0,
             'overrides': overrides, 'inputs': inputs, 'advisor': audit,
             'cross_checks': checks, 'cross_checks_agree': confirmed, 'thresholds': THRESHOLDS,
-            'notes': [VALUES_NOTE, HIGHPASS_NOTE, *([UNLOADED_NOTE] if unloaded else []), CROSS_CHECK_NOTE],
+            'notes': [VALUES_NOTE, HIGHPASS_NOTE, *([UNLOADED_NOTE] if unloaded else []),
+                      *([STALE_POWER_NOTE] if stale_power else []), CROSS_CHECK_NOTE],
             'limits': audit['assumptions'], 'safety_note': audit['safety_note']}
 
 

@@ -1,0 +1,205 @@
+{
+  "schema_version": 1,
+  "plan_id": "corner-superchunk-bass-traps",
+  "title": "Corner superchunk bass traps",
+  "treatment_type": "corner_trap",
+  "summary": "Two floor-to-near-ceiling triangular mineral-wool corner traps. Aimed at 63-250 Hz ringing: useful from about 100 Hz up, weak at 63 Hz.",
+  "estimate_notice": "Absorption coefficients and costs are approximate planning estimates, not lab measurements or quotes. Measure your own room before and after.",
+  "quantity": {
+    "count": 2,
+    "unit": "corner traps"
+  },
+  "dimensions": {
+    "unit": "mm",
+    "absorbing_face_width": 862.1,
+    "absorbing_face_height": 2540.0,
+    "core_thickness": 431.0,
+    "air_gap": 0,
+    "outside": "610 mm (24 in) legs, 862 mm (34 in) face, about 2630 mm high including base and mid shelf; core_thickness is the greatest depth, at the corner"
+  },
+  "placement": {
+    "location": "The two vertical corners furthest from the garage door. Skip corners that hold door tracks, a water heater or an electrical panel.",
+    "mounting": "Raised base on composite feet, mid-height shelf on wall ledgers, face frame screwed to studs in both walls.",
+    "overhead": false,
+    "secondary_retention": true,
+    "keep_clear": [
+      "garage-door tracks, springs and cables",
+      "water heater, furnace and flue",
+      "electrical panel, outlets and cleanouts",
+      "exits and vents"
+    ]
+  },
+  "materials": [
+    {
+      "item": "2 in semi-rigid mineral-wool board, 24x48 in",
+      "quantity": 30,
+      "unit": "boards",
+      "spec": "five 6-packs, about 60 kg/m3; 25 needed for two traps, 5 spare"
+    },
+    {
+      "item": "3/4 in plywood, 4x4 ft",
+      "quantity": 1,
+      "unit": "sheet",
+      "spec": "bases and mid shelves"
+    },
+    {
+      "item": "Composite shim or plastic foot, 50 mm",
+      "quantity": 6,
+      "unit": "pieces",
+      "spec": "does not wick water; three per base"
+    },
+    {
+      "item": "1x2 furring strip, 8 ft",
+      "quantity": 8,
+      "unit": "strips",
+      "spec": "face frames and shelf ledgers"
+    },
+    {
+      "item": "Class A acoustically transparent fabric, 66 in wide",
+      "quantity": 6,
+      "unit": "yards",
+      "spec": "breathable, with an ASTM E84 report"
+    },
+    {
+      "item": "Class A breathable nonwoven scrim",
+      "quantity": 6,
+      "unit": "yards",
+      "spec": "dust and fiber barrier; never plastic film"
+    },
+    {
+      "item": "Exterior screws, brackets, staples",
+      "quantity": 1,
+      "unit": "lot",
+      "spec": "corrosion resistant"
+    }
+  ],
+  "cut_list": [
+    {
+      "part": "Mineral-wool triangle",
+      "quantity": 100,
+      "size": "610 x 610 mm (24 x 24 in) legs; each board makes two squares, then four triangles; 50 per corner"
+    },
+    {
+      "part": "Base, 3/4 in plywood triangle",
+      "quantity": 2,
+      "size": "610 x 610 mm legs"
+    },
+    {
+      "part": "Mid shelf, 3/4 in plywood triangle",
+      "quantity": 2,
+      "size": "610 x 610 mm legs"
+    },
+    {
+      "part": "Face-frame upright, 1x2",
+      "quantity": 4,
+      "size": "2630 mm; splice from two strips behind a 300 mm lap"
+    },
+    {
+      "part": "Face-frame rail, 1x2",
+      "quantity": 6,
+      "size": "fit between uprights, about 785 mm"
+    },
+    {
+      "part": "Shelf ledger, 1x2",
+      "quantity": 4,
+      "size": "560 mm"
+    },
+    {
+      "part": "Fabric and scrim",
+      "quantity": 2,
+      "size": "965 x 2740 mm (38 x 108 in) each"
+    }
+  ],
+  "build_steps": [
+    "Tape a 600 mm square of clear plastic to the slab for 24 hours. If there is moisture underneath, solve that first.",
+    "Check the corner for cables and pipes; mark the studs.",
+    "Set the plywood base on 50 mm composite feet and bracket it to the studs. Leave the gap open for airflow and inspection.",
+    "With PPE on, cut the boards into triangles with a long serrated knife.",
+    "Stack 25 triangles without crushing them. Fix ledgers and the mid shelf so the lower half does not carry the upper half, then stack 25 more.",
+    "Leave about 70 mm open at the top.",
+    "Wrap the face frame with scrim and fabric, and screw it to the studs so it holds the stack in and can be removed for inspection."
+  ],
+  "costs": {
+    "currency": "USD",
+    "basis": "Approximate US-dollar planning figures for hobby quantities; not quotes. Prices vary by region and season, so re-price before you buy.",
+    "items": [
+      {
+        "item": "Mineral-wool boards, five 6-packs",
+        "amount": 480
+      },
+      {
+        "item": "Plywood",
+        "amount": 35
+      },
+      {
+        "item": "Composite feet",
+        "amount": 30
+      },
+      {
+        "item": "Furring strips",
+        "amount": 32
+      },
+      {
+        "item": "Class A fabric, 6 yd",
+        "amount": 156
+      },
+      {
+        "item": "Nonwoven scrim",
+        "amount": 24
+      },
+      {
+        "item": "Fasteners and brackets",
+        "amount": 30
+      },
+      {
+        "item": "PPE",
+        "amount": 25
+      }
+    ],
+    "estimated_total": 812,
+    "budget": 900
+  },
+  "absorption": {
+    "basis": "Approximate values for the diagonal face, guided by a Miki-model estimate for 300 mm of 60 kg/m3 wool and lowered at 63 and 125 Hz. A triangular corner trap is not a flat panel; 63 Hz is little better than a guess.",
+    "coefficients": {
+      "63": 0.35,
+      "125": 0.6,
+      "250": 0.75,
+      "500": 0.85,
+      "1000": 0.9,
+      "2000": 0.9,
+      "4000": 0.9
+    },
+    "low_confidence_bands_hz": [
+      63,
+      125
+    ],
+    "replaced_surface": "drywall",
+    "replaced_area_m2_each": 3.0968
+  },
+  "safety": {
+    "fire": {
+      "core": "Unfaced mineral wool or fiberglass, documented as noncombustible or Class A by the maker",
+      "exposed_finish_class": "Class A",
+      "test_basis": "ASTM E84 (flame spread index 25 or less, smoke developed index 450 or less), or the local equivalent",
+      "keep_certificates": true,
+      "combustible_parts": "Thin wood frame edges; keep heaters, flues, lamps, welding and grinding sparks away"
+    },
+    "moisture": {
+      "min_slab_clearance_mm": 50,
+      "vapor_barrier_wrap": false,
+      "notes": "Base stands 50 mm off the slab on non-wicking feet; use more where the floor gets wet. Keep the gap open.",
+      "inspection": "Look underneath after heavy rain and twice a year; remove wet or moldy wool."
+    },
+    "ppe": [
+      "NIOSH N95 or better respirator (FFP2 or better in the EU)",
+      "sealed safety glasses",
+      "gloves",
+      "long sleeves"
+    ],
+    "warnings": [
+      "Does not fully solve 63 Hz: a quarter wavelength there is about 1.36 m, far deeper than this trap.",
+      "Each stack weighs roughly 30 kg; the shelf and face frame must be screwed to studs."
+    ]
+  }
+}
