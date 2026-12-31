@@ -18,6 +18,8 @@ Levels are unweighted octave-band levels in dB SPL at the ear, 63 Hz to 8 kHz. N
 * Masking: each band is masked by its own noise and, up to 1 kHz maskers, by lower bands, which spread upward at
   10 dB per Bark after an offset of 5 dB. The minimum listening level is the lowest dBA at which every core band of the
   programme reaches its target signal to noise ratio. This is a planning model, not a measurement.
+  ``dsp_config`` judges the programme after the band cuts of its configuration, at the volume setting that gives the
+  stated level before them; the minimum level it states is that level too.
 * Hearing: the NIOSH REL of ``hearing_safety_advisor`` (85 dBA for 8 h, 3 dB exchange) on the energy sum of ambient
   noise and music over the session.
 
@@ -33,7 +35,8 @@ import os
 import sys
 
 from . import dsp_linter
-from .hearing_safety_advisor import (MAX_PLAYBACK_DURATION_MIN, combine_spl_db, niosh_allowed_hours, niosh_dose_pct)
+from .hearing_safety_advisor import (MAX_PLAYBACK_DURATION_MIN, HearingSafetyAdvisorError, combine_spl_db,
+                                     niosh_allowed_hours, niosh_dose_pct)
 from .noise_floor_advisor import (A_WEIGHTING_DB, C_WEIGHTING_DB, LEVEL_DB, NC_CURVES, NOISE_PRESETS, OCTAVE_BANDS_HZ,
                                   RUMBLE_DB)
 
@@ -246,9 +249,12 @@ def find_tones(bands, tone_hz=()):
 def exposure(ambient_dba, music_dba=None, session_minutes=DEFAULT_SESSION_MIN):
     """The NIOSH judgement of the energy sum of ambient noise and music over one session."""
     minutes = _session(session_minutes)
-    total = combine_spl_db([ambient_dba] if music_dba is None else [ambient_dba, music_dba])
-    total = _tidy(total)
-    dose = niosh_dose_pct(total, minutes / 60)
+    levels = [ambient_dba] if music_dba is None else [ambient_dba, music_dba]
+    try:
+        total = _tidy(combine_spl_db(levels))
+        dose = niosh_dose_pct(total, minutes / 60)
+    except HearingSafetyAdvisorError as error:
+        raise AmbientNoiseFloorError(f'exposure: {error}') from None
     status = ('fail' if total > LEVEL_FAIL_DBA or dose >= DOSE_FAIL_PCT else
               'warn' if total > LEVEL_WARN_DBA or dose >= DOSE_WARN_PCT else 'pass')
     return {'ambient_dba': _tidy(ambient_dba), 'music_dba': None if music_dba is None else _tidy(music_dba),
@@ -303,7 +309,7 @@ def analyze(bands, tone_hz=(), session_minutes=DEFAULT_SESSION_MIN):
 
 
 def compare(before, after, session_minutes=DEFAULT_SESSION_MIN):
-    """Two spectra and what changed. The status is the worse one of the two."""
+    """Two spectra and what changed, both over ``session_minutes``. The status is the worse one of the two."""
     first = analyze(before, session_minutes=session_minutes)
     second = analyze(after, session_minutes=session_minutes)
     delta = [_tidy(b - a) for a, b in zip(first['bands_db'], second['bands_db'])]
@@ -312,7 +318,8 @@ def compare(before, after, session_minutes=DEFAULT_SESSION_MIN):
                          f"{'Before' if item is first else 'After'}: {item['levels']['dba']:g} dBA, "
                          f"{item['nc']['label']}, {item['rc']['label']}: {item['status']}.") for item in (first, second)]
     return _report(KIND + '_comparison', findings, [*first['recommendations'], *second['recommendations']],
-                   before=first, after=second, band_change_db=delta, level_change_db=change)
+                   session_minutes=first['exposure']['session_minutes'], before=first, after=second,
+                   band_change_db=delta, level_change_db=change)
 
 
 # ---- masking -------------------------------------------------------------------------------------
@@ -341,11 +348,20 @@ def _programme(profile):
 
 def masking(bands, profile=DEFAULT_PROFILE, listening_dba=DEFAULT_LISTENING_DBA, session_minutes=DEFAULT_SESSION_MIN):
     """Per band signal to noise ratio at ``listening_dba`` and the level that would reach the target."""
+    return _masking(bands, profile, listening_dba, session_minutes)
+
+
+def _masking(bands, profile, listening_dba, session_minutes, cut_db=None):
+    """``masking``; ``cut_db`` are the levels, 0 or less, by which a configuration lowers each band of the music."""
     bands = _bands(bands)
     _choice(profile, 'profile', PROFILES)
     listening = _number(listening_dba, 'listening_dba', LISTENING_DBA)
     spec, ambient = PROFILES[profile], overall_levels(bands)['dba']
     target, threshold, shape = spec['target_snr_db'], masked_threshold(bands), _programme(profile)
+    after = ''
+    if cut_db is not None:
+        shape = [offset + cut for offset, cut in zip(shape, cut_db)]
+        after = ' after the cuts of this configuration'
     rows = []
     for hz, noise, mask, offset in zip(OCTAVE_BANDS_HZ, bands, threshold, shape):
         music = listening + offset
@@ -354,7 +370,7 @@ def masking(bands, profile=DEFAULT_PROFILE, listening_dba=DEFAULT_LISTENING_DBA,
     margin = _tidy(min(row['snr_db'] - target for row in rows if row['core']))
     needed = max(target + mask - offset for hz, mask, offset in zip(OCTAVE_BANDS_HZ, threshold, shape)
                  if hz in spec['core_hz'])
-    needed = math.ceil(max(needed, 0.0) * 10 - 1e-6) / 10
+    needed = math.ceil(min(max(needed, 0.0), 300.0) * 10 - 1e-6) / 10     # many stacked cuts: the exposure stops at 300
     heard = exposure(ambient, listening, session_minutes)
     wanted = exposure(ambient, needed, session_minutes)
     findings, advice = [], []
@@ -366,20 +382,24 @@ def masking(bands, profile=DEFAULT_PROFILE, listening_dba=DEFAULT_LISTENING_DBA,
         findings.append(_finding(heard['status'], 'LISTENING_UNSAFE' if heard['status'] == 'fail'
                                  else 'LISTENING_LOUD', text))
         advice += _PROTECT
+        if listening >= ambient or exposure(listening, None, session_minutes)['status'] != 'pass':
+            advice.insert(0, 'Turn the music down: at this level it is a main part of the exposure.')
     too_loud = wanted['total_dba'] > LEVEL_WARN_DBA or wanted['status'] == 'fail'
     if too_loud:
         severity = 'fail' if wanted['status'] == 'fail' else 'warn'
-        findings.append(_finding(severity, 'CLEARING_FLOOR_UNSAFE', f'Clearing this noise would need {needed:g} dBA of '
+        findings.append(_finding(severity, 'CLEARING_FLOOR_UNSAFE',
+                                 f'Clearing this noise{after} would need {needed:g} dBA of '
                                  f"music, {wanted['total_dba']:g} dBA with the noise. Do not play at that level."))
         advice += _PROTECT
     count = sum(row['masked'] for row in rows)
     if margin < 0:
         findings.append(_finding('warn', 'DETAIL_MASKED', f'At {listening:g} dBA the worst core band is '
-                                 f'{-margin:g} dB short of the {target:g} dB target; {count} bands are masked.'))
+                                 f'{-margin:g} dB short of the {target:g} dB target{after}; {count} bands are masked.'))
         if not too_loud:
-            advice.append('Lower the noise first; the minimum listening level is the most this programme needs.')
+            advice.append('The minimum listening level is not a target: do not turn up over noise, lower the noise '
+                          'instead.')
     else:
-        findings.append(_finding('pass', 'DETAIL_OK', f'Every core band reaches the {target:g} dB target.'))
+        findings.append(_finding('pass', 'DETAIL_OK', f'Every core band reaches the {target:g} dB target{after}.'))
     return _report(KIND + '_masking', findings, advice, profile=profile, listening_dba=listening,
                    target_snr_db=target, bands=rows, masked_bands=count, detail_margin_db=margin,
                    minimum_listening_dba=needed, minimum_is_safe=not too_loud, exposure=heard,
@@ -444,6 +464,19 @@ def auto_cuts(bands, profile=DEFAULT_PROFILE, listening_dba=DEFAULT_LISTENING_DB
     return cuts
 
 
+def _band_cuts(filters, names):
+    """Per band the mean power gain in dB, over 12 points of the octave, of the named filters in series."""
+    if not names:
+        return [0.0] * len(OCTAVE_BANDS_HZ)
+    points = [hz * 2 ** ((step + 0.5) / 12 - 0.5) for hz in OCTAVE_BANDS_HZ for step in range(12)]
+    probe = {'devices': {'samplerate': SAMPLE_RATE_HZ, 'playback': {'channels': 1}, 'capture': {'channels': 1}},
+             'filters': {name: filters[name] for name in names},
+             'pipeline': [{'type': 'Filter', 'channels': [0], 'names': list(names)}]}
+    found = dsp_linter.analyze_chain_response(probe, frequencies_hz=points)['channels'][0]['magnitude_db']
+    return [_tidy(min(0.0, 10 * math.log10(sum(10 ** (level / 10) for level in found[start:start + 12]) / 12)))
+            for start in range(0, len(points), 12)]
+
+
 def dsp_config(bands, layout='stereo', profile=DEFAULT_PROFILE, listening_dba=DEFAULT_LISTENING_DBA,
                session_minutes=DEFAULT_SESSION_MIN, ported=False, port_tuning_hz=None, subsonic_hz=None,
                limiter_dbfs=-1.0, headroom_db=-3.0, crossover_hz=None, sub_delay_ms=None, tweeter_hpf_hz=None, eq=(),
@@ -485,7 +518,6 @@ def dsp_config(bands, layout='stereo', profile=DEFAULT_PROFILE, listening_dba=DE
     if layout == 'biamp':
         tweeter = _number(2000.0 if tweeter_hpf_hz is None else tweeter_hpf_hz, 'tweeter_hpf_hz', TWEETER_HPF_HZ,
                           'tweeter_unprotected')
-    judged = masking(bands, profile, listening_dba, session_minutes)
 
     cuts = auto_cuts(bands, profile, listening_dba)
     filters = {'headroom': {'type': 'Gain', 'parameters': {'gain': headroom}},
@@ -507,6 +539,9 @@ def dsp_config(bands, layout='stereo', profile=DEFAULT_PROFILE, listening_dba=DE
     if subsonic is not None:
         filters['subsonic'] = _combo('ButterworthHighpass', subsonic)
         low = ['subsonic']
+    # What the music loses in each band. The crossovers add up flat, and headroom is made up at the volume control.
+    band_cuts = _band_cuts(filters, [name for name in (*common, *low) if name != 'headroom'])
+    judged = _masking(bands, profile, listening_dba, session_minutes, band_cuts)
 
     mixers, pipeline, outputs = {}, [], 2
     if layout == 'stereo':
@@ -546,13 +581,19 @@ def dsp_config(bands, layout='stereo', profile=DEFAULT_PROFILE, listening_dba=DE
                        subsonic_floor_hz=subsonic)
     lint = dsp_linter.lint_dsp_config(config, **lint_options(layout, ported, tuning))
     findings = list(judged['findings'])
+    minimum = judged['minimum_listening_dba']
+    unsafe = '' if judged['minimum_is_safe'] else ' (unsafe: do not play at this level)'
+    findings.append(_finding('pass', 'CUTS_COUNTED', f'Detail is judged at the volume setting that gives '
+                             f"{judged['listening_dba']:g} dBA before the cuts; reaching the target in every core band "
+                             f'would take the setting of {minimum:g} dBA{unsafe}.'))
     findings.append(_finding(lint['verdict'], 'DSP_LINT', f"The DSP linter says {lint['verdict']}: "
                              f"{len(lint['violations'])} violations, {len(lint['warnings'])} warnings."))
     advice = [*judged['recommendations'],
               'Replace the CHANGE_ME devices and check the file with camilladsp --check before you load it.']
     if judged['status'] == 'fail':
         advice.insert(0, 'This configuration does not make listening safe: its cuts do not protect your ears.')
-    return _report(KIND + '_dsp_config', findings, advice, layout=layout, ported=ported,
+    return _report(KIND + '_dsp_config', findings, advice, layout=layout, ported=ported, band_cuts_db=band_cuts,
+                   detail_margin_db=judged['detail_margin_db'], minimum_listening_dba=minimum,
                    cuts=[{'band_hz': hz, 'gain_db': gain} for hz, gain in cuts], verification_levels=levels,
                    config=config, yaml=to_yaml(config))
 
@@ -577,7 +618,11 @@ _FILTER_SHAPES = {      # (filter type, subtype) and the parameters of each filt
 
 
 def assert_safe_config(config, tweeter_channels=(), subsonic_channels=(), subsonic_floor_hz=None):
-    """Refuse a configuration of this module that breaks a hard bound. True if it holds them all."""
+    """Refuse a configuration of this module that breaks a hard bound. True if it holds them all.
+
+    The tweeter and the subsonic high-pass are checked only on the channels named in ``tweeter_channels`` and
+    ``subsonic_channels``; a caller that leaves one out gets no such check.
+    """
     def refuse(message, code):
         raise AmbientNoiseFloorError(f'config: {message}', code)
 
@@ -587,6 +632,12 @@ def assert_safe_config(config, tweeter_channels=(), subsonic_channels=(), subson
         refuse('the volume faders must be limited to 0 dB', 'positive_gain')
     if any(step['type'] not in ('Filter', 'Mixer') or step.get('bypassed') for step in config['pipeline']):
         refuse('the pipeline has a processor or a bypassed step', 'positive_gain')
+    if any(step['type'] == 'Mixer' for step in config['pipeline'][1:]):     # it would move the signals between outputs
+        refuse('a mixer is only allowed as the first step', 'positive_gain')
+
+    def finite(value):
+        return type(value) in (int, float) and -1e12 <= value <= 1e12        # NaN fails every comparison
+
     filters = config['filters']
     for name, item in filters.items():
         parameters = item['parameters']
@@ -594,6 +645,12 @@ def assert_safe_config(config, tweeter_channels=(), subsonic_channels=(), subson
         keys = _FILTER_SHAPES.get((item['type'], parameters.get('type')))
         if keys is None or set(parameters) != keys or parameters.get('unit', 'ms') != 'ms':
             refuse(f'{name} is not a filter of this module', 'positive_gain')
+        if not all(finite(value) for key, value in parameters.items() if key not in ('type', 'unit', 'soft_clip')):
+            refuse(f'{name} has a value that is not a finite number', 'invalid_argument')
+        if item['type'] == 'Biquad' and not EQ_FREQ_HZ[0] <= parameters['freq'] <= EQ_FREQ_HZ[1]:
+            refuse(f'{name} has a frequency outside 20 Hz to 20 kHz', 'invalid_argument')
+        if parameters.get('type') == 'Peaking' and not EQ_Q[0] <= parameters['q'] <= EQ_Q[1]:
+            refuse(f'{name} has a Q outside 0.1 to 10', 'unsafe_q')
         if item['type'] == 'BiquadCombo' and parameters['order'] != 4:
             refuse(f'{name} is not a fourth order crossover or high-pass', 'positive_gain')
         if parameters.get('gain', 0.0) > 0:
@@ -606,7 +663,8 @@ def assert_safe_config(config, tweeter_channels=(), subsonic_channels=(), subson
             refuse(f'{name} is outside 0 to 20 ms', 'delay_out_of_bounds')
     for mixer in config.get('mixers', {}).values():
         for row in mixer['mapping']:
-            if any(set(source) != {'channel', 'gain'} or source['gain'] > 0 for source in row['sources']) \
+            if any(set(source) != {'channel', 'gain'} or not finite(source['gain']) or source['gain'] > 0
+                   for source in row['sources']) \
                     or sum(10 ** (source['gain'] / 20) for source in row['sources']) > 1 + 1e-6:
                 refuse(f"mixer output {row['dest']} can exceed 0 dB", 'positive_gain')
 
@@ -754,8 +812,8 @@ def _parser():
         group.add_argument(f'--{prefix}preset', metavar='NAME', help=', '.join(PRESETS))
         group.add_argument(f'--{prefix}bands', metavar='L,L,...', help='8 levels in dB, 63 Hz to 8 kHz')
 
-    def session(item):
-        item.add_argument('--session-minutes', metavar='N', help='1 to 240 (default 60, or the preset)')
+    def session(item, text='1 to 240 (default 60, or the preset)'):
+        item.add_argument('--session-minutes', metavar='N', help=text)
 
     def programme(item):
         item.add_argument('--profile', metavar='NAME', help=', '.join(PROFILES))
@@ -772,7 +830,7 @@ def _parser():
     item = command('compare', 'Two spectra, for example before and after a fix.')
     spectrum(item, 'before-')
     spectrum(item, 'after-')
-    session(item)
+    session(item, '1 to 240, for both (default: the longest of 60 and the presets)')
     item = command('dsp-config', 'A cut-only CamillaDSP configuration.')
     spectrum(item)
     programme(item)
@@ -813,8 +871,10 @@ def _build(options):
     command = options['command']
     if command == 'compare':
         first, second = _resolve(options, 'before_'), _resolve(options, 'after_')
-        return compare(first['bands'], second['bands'],
-                       _stated(options, second, 'session_minutes', DEFAULT_SESSION_MIN))
+        # Unless it is stated, never a shorter session than the default or either preset: it would understate a dose.
+        longest = max(DEFAULT_SESSION_MIN, *(item.get('session_minutes', DEFAULT_SESSION_MIN)
+                                             for item in (first, second)))
+        return compare(first['bands'], second['bands'], _stated(options, {}, 'session_minutes', longest))
     values = _resolve(options)
     minutes = _stated(options, values, 'session_minutes', DEFAULT_SESSION_MIN)
     if command == 'analyze':
@@ -865,6 +925,7 @@ def _text(report):
     elif kind == 'comparison':
         change = report['level_change_db']
         lines = [f'Comparison: {status}',
+                 f"  Session  {report['session_minutes']:g} min, for the exposure of both",
                  f"  Change   {change['dba']:+g} dBA, {change['dbc']:+g} dBC, {change['dbz']:+g} dBZ",
                  '  Band Hz  ' + ''.join(f'{hz:>6}' for hz in OCTAVE_BANDS_HZ),
                  '  dB       ' + ''.join(f'{level:>+6g}' for level in report['band_change_db'])]

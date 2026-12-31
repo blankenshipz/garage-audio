@@ -15,7 +15,7 @@ Run them from the root of the checkout as `python3 -m garage_audio.ambient_noise
 |---|---|
 | `analyze` | dBA, dBC, dBZ, the C - A rumble excess, NC, RC, tonal spikes and the exposure to the noise alone. `--tone-hz` states a tone you know of. |
 | `masking` | Signal to noise ratio per band, masked bands, detail margin and the minimum listening level. |
-| `compare` | Two spectra, `--before-preset` or `--before-bands` and `--after-preset` or `--after-bands`. |
+| `compare` | Two spectra, `--before-preset` or `--before-bands` and `--after-preset` or `--after-bands`. Both are judged over one session: `--session-minutes`, else the longest of 60 min and the two presets. |
 | `dsp-config` | A cut-only configuration with `--layout stereo`, `2.1` or `biamp`. |
 | `presets` | The presets. |
 | `thresholds` | Every threshold and hard bound. |
@@ -30,8 +30,9 @@ Exit status: **0** pass, **1** warn, **2** fail or refused. A refusal prints one
 - **NC:** the tangency method on the NC-15 to NC-65 octave table. Outside the table the report says "above NC-65" or "below NC-15" and gives no number.
 - **RC:** the mean of 500, 1000 and 2000 Hz with a reference line of -5 dB per octave. **R** (rumbly): a band up to 500 Hz is more than 5 dB over the
   line. **H** (hissy): a band above 500 Hz is more than 3 dB over it. **RV**: both. **N**: neither. This RV is not the vibration tag of RC Mark II.
-- **Tones:** a band at least 5 dB above its neighbours. An octave band cannot tell 60 from 63 Hz, so a hum finding says "consistent with" unless you
-  state the tone.
+- **Tones:** a band at least 5 dB above the higher of its two neighbours. The 63 Hz band is compared with the 125 Hz band plus the rise from 250 to
+  125 Hz (nothing is added where the spectrum does not rise there), and the 8 kHz band with the 4 kHz band. An octave band cannot tell 60 from 63 Hz,
+  so a hum finding says "consistent with" unless you state the tone.
 - **Masking:** each band is masked by its own noise and by lower bands up to 1 kHz, which spread upward at 10 dB per Bark after an offset of 5 dB.
   This is a planning model.
 
@@ -67,6 +68,11 @@ Values outside these are refused, and every emitted configuration is checked aga
 
 The configuration cuts 63, 125 and 250 Hz bands that are muddy or masked, by at most 6 dB, keeps headroom and ends every output in a limiter. It has no
 processors and no gain above 0 dB. In the 2.1 layout the two channels are summed into the sub at -6.02 dB each, so the sum stays at 0 dB or below.
+
+`dsp-config` judges detail after its own band cuts: the automatic ones, the rumble shelf, your `--eq` and `--shelf` filters and the subsonic
+high-pass, each averaged over the octave. `--listening-dba` is then the level the music would have before those cuts at the same volume setting, and
+so is the minimum level. The headroom is not counted (make it up at the volume control), and the crossovers are taken to add up flat. `masking`
+says what the noise masks without any configuration.
 
 The text output can be saved as the configuration: the verdict is in comment lines. Replace the `CHANGE_ME` devices and run `camilladsp --check` on
 the file before you load it.
@@ -180,6 +186,7 @@ Findings:
   [FAIL] CLEARING_FLOOR_UNSAFE: Clearing this noise would need 114.5 dBA of music, 114.61 dBA with the noise. Do not play at that level.
   [WARN] DETAIL_MASKED: At 95 dBA the worst core band is 19.5 dB short of the 10 dB target; 4 bands are masked.
 Recommendations:
+  - Turn the music down: at this level it is a main part of the exposure.
   - Pause the music and wear hearing protection while the noise lasts.
   - Lower the noise at its source: close doors, finish or move the machine, add distance.
 Read-only: nothing was changed and no sound was played. Never turn up the volume to cover noise: lower the noise, pause the music or wear hearing protection.
@@ -194,6 +201,7 @@ python3 -m garage_audio.ambient_noise_floor_engine compare --before-preset shop-
 
 ```text
 Comparison: WARN
+  Session  120 min, for the exposure of both
   Change   -48.11 dBA, -36.05 dBC, -35.57 dBZ
   Band Hz      63   125   250   500  1000  2000  4000  8000
   dB          -22   -30   -39   -46   -51   -52   -51   -49
@@ -216,7 +224,8 @@ python3 -m garage_audio.ambient_noise_floor_engine dsp-config --preset mini-spli
 # Cut-only CamillaDSP, 2.1: PASS
 # Findings:
 #   [PASS] EXPOSURE_OK: Ambient and music together: 75.01 dBA for 60 min is 1.2 % of the NIOSH daily dose (4826.9 min allowed).
-#   [PASS] DETAIL_OK: Every core band reaches the 10 dB target.
+#   [PASS] DETAIL_OK: Every core band reaches the 10 dB target after the cuts of this configuration.
+#   [PASS] CUTS_COUNTED: Detail is judged at the volume setting that gives 75 dBA before the cuts; reaching the target in every core band would take the setting of 74.5 dBA.
 #   [PASS] DSP_LINT: The DSP linter says pass: 0 violations, 0 warnings.
 # Recommendations:
 #   - Replace the CHANGE_ME devices and check the file with camilladsp --check before you load it.

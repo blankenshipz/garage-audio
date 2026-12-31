@@ -1,8 +1,9 @@
 """The ambient noise floor engine: ratings, masking, exposure, hard bounds, CamillaDSP output, command line and page.
 
 Synthetic only: nothing here opens a device or a network socket, and all values are made up. The CamillaDSP check needs
-the pinned binary (GARAGE_AUDIO_TEST_CAMILLADSP or the image path) and is skipped, with a message, without it. Run with
-PYTHONPATH=. python3 -B tests/ambient_noise_floor_engine.py.
+the pinned binary (GARAGE_AUDIO_TEST_CAMILLADSP or the image path) and is skipped, with a message, without it. ci.yml
+runs this file without that binary and without PyYAML, so CI skips both the CamillaDSP check and the yaml.safe_load
+assertion. Run with PYTHONPATH=. python3 -B tests/ambient_noise_floor_engine.py.
 """
 import contextlib
 import io
@@ -76,6 +77,10 @@ class Ratings(unittest.TestCase):
         self.assertAlmostEqual(levels['dbz'], 60 + 10 * math.log10(8), places=2)
         self.assertEqual(levels['rumble_excess_db'], round(levels['dbc'] - levels['dba'], 2))
         self.assertLess(levels['dba'], levels['dbz'])
+        # Worked by hand from the IEC 61672 octave weights: 10 log10 of the sum of 10^(w/10), added to the level.
+        self.assertEqual((levels['dba'], levels['dbc'], levels['dbz']), (66.99, 68.5, 69.03))
+        low = engine.overall_levels([80] + [0] * 7)             # A is -26.2 dB and C -0.8 dB at 63 Hz
+        self.assertEqual((low['dba'], low['dbc']), (53.8, 79.2))
 
     def test_nc_tangency_and_table_ends(self):
         for rating, levels in engine.NC_TABLE.items():
@@ -227,13 +232,100 @@ class Refusals(unittest.TestCase):
                     gain=-10, scale='linear')),
                 ('positive_gain', lambda c: c['pipeline'][-1].update(bypassed=True)),
                 ('positive_gain', lambda c: c['pipeline'].append({'type': 'Processor', 'name': 'x'})),
-                ('positive_gain', lambda c: c['filters']['tweeter_highpass']['parameters'].update(order=1))):
+                ('positive_gain', lambda c: c['filters']['tweeter_highpass']['parameters'].update(order=1)),
+                ('positive_gain', _swap_mixer),
+                ('invalid_argument', lambda c: c['filters']['headroom']['parameters'].update(gain=math.nan)),
+                ('positive_gain', lambda c: c['mixers']['route']['mapping'][0]['sources'][0].update(gain=math.nan)),
+                ('unsafe_q', lambda c: c['filters']['noise_cut_63']['parameters'].update(q=1e9)),
+                ('invalid_argument', lambda c: c['filters']['noise_cut_63']['parameters'].update(q=math.nan)),
+                ('invalid_argument', lambda c: c['filters']['noise_cut_63']['parameters'].update(freq=math.nan)),
+                ('invalid_argument', lambda c: c['filters']['noise_cut_63']['parameters'].update(freq=5)),
+                ('invalid_argument',
+                 lambda c: c['filters']['tweeter_highpass']['parameters'].update(freq=math.inf))):
             broken = json.loads(json.dumps(report['config']))
             change(broken)
             self.refused(code, engine.assert_safe_config, broken, [2, 3], [0, 1], 24.5)
         summed = engine.dsp_config(MUDDY, '2.1')['config']
         summed['mixers']['route']['mapping'][2]['sources'][0]['gain'] = -3
         self.refused('positive_gain', engine.assert_safe_config, summed)
+
+
+    def test_exposure_refuses_with_its_own_error(self):
+        for bad in (math.nan, math.inf, None):
+            self.refused('invalid_argument', engine.exposure, bad)
+        self.refused('invalid_argument', engine.exposure, 70, math.nan)
+
+
+def _swap_mixer(config):
+    """A second mixer that sends the woofer signals to the tweeter outputs, behind the high-pass."""
+    config['mixers']['swap'] = {'channels': {'in': 4, 'out': 4}, 'mapping': [
+        {'dest': dest, 'sources': [{'channel': dest % 2, 'gain': 0.0}]} for dest in range(4)]}
+    config['pipeline'].append({'type': 'Mixer', 'name': 'swap'})
+
+
+class Advice(unittest.TestCase):
+    MARGINAL = '56,66,48,43,39,35,30,25'       # reaches the 10 dB target only without the 6 dB cut at 125 Hz
+
+    def report(self, *argv):
+        code, out, err = main(*argv, '--json')
+        self.assertEqual(err, '')
+        report = json.loads(out)
+        return code, report, {item['code']: item['message'] for item in report['findings']}
+
+    def test_the_cuts_of_a_configuration_count_against_detail(self):
+        code, before, found = self.report('masking', '--bands', self.MARGINAL)
+        self.assertEqual((code, 'DETAIL_OK' in found), (0, True))
+        code, report, found = self.report('dsp-config', '--bands', self.MARGINAL)
+        self.assertEqual(code, 1)
+        self.assertNotIn('DETAIL_OK', found)
+        self.assertIn('after the cuts', found['DETAIL_MASKED'])
+        # -6 dB, Q 1.4 at 125 Hz, averaged over the octave.
+        self.assertAlmostEqual(report['band_cuts_db'][1], -4.6, delta=0.1)
+        self.assertAlmostEqual(report['detail_margin_db'], before['detail_margin_db'] + report['band_cuts_db'][1],
+                               delta=0.02)
+        self.assertAlmostEqual(report['minimum_listening_dba'],
+                               before['minimum_listening_dba'] - report['band_cuts_db'][1], delta=0.11)
+        self.assertIn(f"{report['minimum_listening_dba']:g} dBA", found['CUTS_COUNTED'])
+        # Stated cuts, shelves and the subsonic high-pass count too; headroom does not.
+        plain = self.report('dsp-config', '--preset', 'quiet-night-garage')[1]
+        self.assertEqual(plain['band_cuts_db'], [0.0] * 8)
+        for extra, band in ((('--eq', '1000:1:-12'), 4), (('--shelf', 'high:200:-24'), 7),
+                            (('--ported', '--port-tuning-hz', '100'), 0)):
+            cut = self.report('dsp-config', '--preset', 'quiet-night-garage', *extra)[1]
+            self.assertLess(cut['band_cuts_db'][band], -4, extra)      # the subsonic sits at 70 Hz
+            self.assertLess(cut['detail_margin_db'], plain['detail_margin_db'], extra)
+
+    def test_extreme_stacked_cuts_still_give_a_report(self):
+        report = engine.dsp_config([140] * 8, ported=True, port_tuning_hz=100, eq=[(63, 0.1, -24)] * 8,
+                                   shelves=[('high', 20, -24, 0.1)] * 8)
+        self.assertEqual((report['status'], report['minimum_listening_dba']), ('fail', 300.0))
+        json.dumps(report, allow_nan=False)
+
+    def test_compare_never_shortens_the_session(self):
+        loud = '0,0,0,0,94,0,0,0'               # the whole daily dose in 60 min
+        for extra, minutes, code in ((('--after-preset', 'shop-vac-cleanup'), 60, 2),
+                                     (('--after-preset', 'quiet-night-garage'), 120, 2),
+                                     (('--after-preset', 'shop-vac-cleanup', '--session-minutes', '30'), 30, 1)):
+            done, report, _ = self.report('compare', '--before-bands', loud, *extra)
+            self.assertEqual((done, report['session_minutes']), (code, minutes), extra)
+            self.assertEqual(report['before']['exposure']['session_minutes'], minutes)
+            self.assertIn(f'Session  {minutes} min', main('compare', '--before-bands', loud, *extra)[1])
+        self.assertEqual(self.report('compare', '--before-preset', 'quiet-night-garage', '--after-bands', loud)[1]
+                         ['session_minutes'], 120)
+
+    def test_a_minimum_level_is_not_a_target(self):
+        for command in ('masking', 'dsp-config'):
+            advice = ' '.join(self.report(command, '--preset', 'open-door-suburban-street')[1]['recommendations'])
+            self.assertIn('not a target', advice)
+            self.assertIn('lower the noise', advice)
+            self.assertNotIn('needs', advice)
+
+    def test_loud_music_is_to_be_turned_down(self):
+        for name, level in (('quiet-night-garage', '100'), ('table-saw-unsafe-masking', '95')):
+            advice = self.report('masking', '--preset', name, '--listening-dba', level)[1]['recommendations']
+            self.assertTrue(advice[0].startswith('Turn the music down'), advice)
+        advice = self.report('masking', '--bands', ','.join(['100'] * 8), '--listening-dba', '30')[1]
+        self.assertNotIn('Turn the music down', ' '.join(advice['recommendations']))
 
 
 class Configurations(unittest.TestCase):
@@ -248,7 +340,7 @@ class Configurations(unittest.TestCase):
                 self.assertEqual((lint['verdict'], lint['violations'], lint['warnings']), ('pass', [], []))
                 # YAML 1.1 takes an exponent without a decimal point for a string.
                 self.assertNotRegex(report['yaml'], r': -?\d+e[-+]')
-                if _yaml:
+                if _yaml:                       # not in CI: its job for this file installs no PyYAML
                     self.assertEqual(_yaml.safe_load(report['yaml']), report['config'])
                 gains = [float(value) for value in re.findall(r'"?gain"?: (-?[0-9.e+-]+)', report['yaml'])]
                 self.assertLessEqual(max(gains), 0)
