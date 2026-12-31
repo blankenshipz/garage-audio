@@ -64,9 +64,9 @@ these powers is required. A field that does not apply to the kind is refused.
 
 | `kind` | For | `idle_w` | `duty_cycle` | `efficiency` |
 |---|---|---|---|---|
-| `amp_class_ab` | Class AB amplifier | 15 | 0.125 | 0.55 |
+| `amp_class_ab` | Class AB amplifier | 15 | 0.125 | `pi / 4 * sqrt(duty_cycle)`, at most 0.55: 0.278 at 0.125 |
 | `amp_class_d` | Class D amplifier | 8 | 0.125 | 0.85 |
-| `sub_plate_amp` | Plate amplifier of a subwoofer | 10 | 0.125 | 0.55 or 0.85, by `sub_class` |
+| `sub_plate_amp` | Plate amplifier of a subwoofer | 10 | 0.125 | That of class AB or 0.85, by `sub_class` |
 | `dsp_dac` | Audio interface, DAC or DSP | 0 | 1 | None |
 | `sbc_host` | Raspberry Pi or another small computer | 0 | 1 | None |
 | `power_supply` | Power supply whose load is outside the rack or listed on its own | 0 | 1 | 0.85 |
@@ -74,12 +74,16 @@ these powers is required. A field that does not apply to the kind is refused.
 
 A duty cycle of 1/8 is usual for music, and 1/3 for loud, dense music.
 
-**The default of 0.55 is optimistic for class AB.** Such an amplifier is efficient only near full power. At 1/8 of it the
-output stage reaches about 0.28 at best, and gives off about three times the heat that 0.55 suggests. A result that rests on
-this says so in `recommendations`, but it stays `ok`. For a decision, set `efficiency` to 0.27 or less
-(0.28 is just over the limit of 0.278 and still gives the advice), or measure:
-the average power drawn from the outlet, minus the average power that goes to the speakers, is the `heat_w`. If you do not know
-the second, leave it out, which is on the safe side.
+**The default efficiency of class AB follows the output.** Such an amplifier is efficient only near full power. At the
+fraction `d` of its rated power an ideal output stage reaches `pi / 4 * sqrt(d)`: 0.278 at 1/8 and 0.453 at 1/3. The default is
+that limit, rounded down to six places, and never more than 0.55, which it reaches from about half of the rated power. 1/8 of
+the rated power is also the level at which amplifier safety standards measure the heat. A fixed 0.55 would state only about a
+third of that heat, and could call a cabinet `suitable` that overheats.
+
+A stated `efficiency` is taken as it is. If it is above that limit, the result says so in `recommendations`, but it stays `ok`:
+the full-power figure of a data sheet (0.5 to 0.65) is not the efficiency at music levels. A real amplifier is below the limit,
+so for a decision measure: the average power drawn from the outlet, minus the average power that goes to the speakers, is the
+`heat_w`. If you do not know the second, leave it out, which is on the safe side.
 
 ### Heat formulas
 
@@ -320,8 +324,8 @@ made up; read those of your devices from their nameplates, or measure them.
 
 ### Steel tool cabinet in a summer garage
 
-A class AB amplifier of 2 x 200 W in a closed steel tool cabinet, at 38 degrees C. With the default efficiency the bare cabinet
-seems to be enough. With 0.27, which is realistic for music, it is not:
+A class AB amplifier of 2 x 200 W in a closed steel tool cabinet, at 38 degrees C. With the 0.55 of its data sheet, which holds
+near full power only, the bare cabinet seems to be enough. With the default, which is realistic for music, it is not:
 
 ```python
 from garage_audio.rack_thermal_advisor import evaluate_rack_heat_load, plan_cabinet_ventilation
@@ -329,12 +333,12 @@ from garage_audio.rack_thermal_advisor import evaluate_rack_heat_load, plan_cabi
 cabinet = {'ambient_c': 38, 'cabinet_width_mm': 600, 'cabinet_height_mm': 900, 'cabinet_depth_mm': 450,
            'cabinet_material': 'steel_sheet'}
 amp = {'kind': 'amp_class_ab', 'name': 'Main amplifier', 'rated_output_w': 400}
-for device in (amp, {**amp, 'efficiency': 0.27}):
+for device in ({**amp, 'efficiency': 0.55}, amp):
     report = evaluate_rack_heat_load({'devices': [device], **cabinet})
     print(report['verdict'], report['flags'], report['total_heat_w'], report['passive_capacity_w'])
 
 plan = plan_cabinet_ventilation({
-    'devices': [{**amp, 'efficiency': 0.27}], **cabinet, 'intake_exhaust_layout': 'active_exhaust',
+    'devices': [amp], **cabinet, 'intake_exhaust_layout': 'active_exhaust',
     'dust_filter_class': 'coarse_mesh', 'fan_cfm': 80, 'fan_dba_at_1m': 30,
 })
 print(plan['verdict'], plan['flags'], plan['applied'], plan['live_sound_changed'])
@@ -344,10 +348,10 @@ print(plan['internal_c'], plan['thermal_headroom_c'])
 
 ```text
 suitable [] 55.909091 85.05
-do_not_use_as_is ['passive_insufficient'] 150.185185 85.05
+do_not_use_as_is ['passive_insufficient'] 145.063382 85.05
 suitable [] False False
-37.760847 41.956497 72.0
-41.671193 3.328807
+36.473079 40.525643 72.0
+41.545994 3.454006
 ```
 
 One quiet 80 CFM fan behind a mesh keeps the cabinet more than 3 degrees below the target.
