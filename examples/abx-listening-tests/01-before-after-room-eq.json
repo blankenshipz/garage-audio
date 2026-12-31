@@ -1,0 +1,23 @@
+{
+  "schema": "garage-audio/abx-session",
+  "schema_version": 1,
+  "data_kind": "synthetic",
+  "id": "01-before-after-room-eq",
+  "title": "Untreated 2-car garage: no correction against cut-only PEQ",
+  "condition_a": "Untreated 2-car garage, no correction EQ",
+  "condition_b": "Same garage, cut-only PEQ on the room peaks",
+  "level_a_lufs": -23.1,
+  "level_b_lufs": -23.18,
+  "alpha": 0.05,
+  "planned_trials": 16,
+  "x_key": "BABBAABABAABBABA",
+  "answers": "BABAAABABABBBABA",
+  "safety": {
+    "eq_max_gain_db": 0.0,
+    "limiter_dbfs": -1.0,
+    "sweep_peak_dbfs": -12.0,
+    "play_cap_minutes": 240
+  },
+  "notes": "Synthetic illustration, not a real measurement or listening test. The louder condition was cut until both captures at the seat agreed within 0.08 dB.",
+  "expected_verdict": "STATISTICALLY_SIGNIFICANT"
+}
