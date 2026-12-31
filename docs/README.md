@@ -64,6 +64,7 @@ change what is playing.
 | [REAL_WORLD_GARAGE_RECIPES.md](REAL_WORLD_GARAGE_RECIPES.md) | Five personas, from weekend woodworker to driveway cookout, each with a CamillaDSP starting point to copy and check |
 | [guides/use-cases.md](guides/use-cases.md) | Cookbook: eighteen tasks with commands to copy, what the agent does and what stays with you |
 | [REAL_WORLD_CALIBRATION_CASE_STUDIES.md](REAL_WORLD_CALIBRATION_CASE_STUDIES.md) | Four garages and workshops with four typical problems, from diagnosis to a checked plan |
+| [CASE_STUDIES_AND_ROOM_BLUEPRINTS.md](CASE_STUDIES_AND_ROOM_BLUEPRINTS.md) | Five example garages, from a townhouse workshop to a $350 retrofit, each with a complete CamillaDSP configuration, prompts for an agent and a [validator](../examples/room-blueprints/validate_blueprints.py). Scenarios, not measured rooms |
 | [MULTI_ZONE_WORKSHOP_ARCHITECTURES.md](MULTI_ZONE_WORKSHOP_ARCHITECTURES.md) | Four multi-zone blueprints with signal flow, DAC channel map and budget tiers |
 | [COMMUNITY_SHOWCASE_TEMPLATE.md](COMMUNITY_SHOWCASE_TEMPLATE.md) | Share your rig: a template, offline commands to fill it in, a redaction checklist and where to post |
 
@@ -195,6 +196,7 @@ change what is playing.
 | [guides/active-biamp-guide.md](guides/active-biamp-guide.md) | Open first to **plan** an active two-way speaker: crossover, trims, tweeter capacitor, limiters, channel order, first power-on |
 | [guides/active-biamp-crossover-guide.md](guides/active-biamp-crossover-guide.md) | Open next to **check** the CamillaDSP crossover you wrote, before a bare tweeter is connected |
 | [active-speaker-biamp-alignment-engine.md](active-speaker-biamp-alignment-engine.md) | Active speaker alignment engine: delays, level pads and polarity for bi-amp and tri-amp from a tape measure and data sheets |
+| [biamp-crossover-alignment-engine.md](biamp-crossover-alignment-engine.md) | Bi-amp crossover alignment engine: crossover, delay, level match and vertical lobing for an active two-way speaker, with a mandatory tweeter high-pass and a linted configuration. [Source](../garage_audio/biamp_crossover_alignment_engine.py) |
 | [phase-advisor.md](phase-advisor.md) | Phase advisor: whether two channels add up or cancel, polarity, group delay and excess delay through a crossover, and an audit of a plan. `garage-audio phase`, the ops MCP server, Python, and a read-only [dashboard panel](dashboard.md#phase-polarity--crossover-group-delay) |
 | [guides/phase-and-crossover-alignment-guide.md](guides/phase-and-crossover-alignment-guide.md) | Why adding a subwoofer can leave less bass, and how to align it |
 | [group-delay-advisor.md](group-delay-advisor.md) | Group delay advisor: why a subwoofer can sound slow, and which part of the chain adds the delay |
@@ -344,6 +346,12 @@ One page per speaker layout, all with the same sections, from the parts to the w
 | [recipes/dual-sub-2.2.md](recipes/dual-sub-2.2.md) | Two speakers and two powered subwoofers. Not tested on real hardware |
 | [recipes/bi-amp.md](recipes/bi-amp.md) | Two two-way speakers with an amplifier channel per driver. Not tested on real hardware; a mistake can destroy a tweeter |
 
+For a CamillaDSP that you run yourself:
+
+| Document | What it is |
+|---|---|
+| [PRESET_LIBRARY_AND_RECIPES.md](PRESET_LIBRARY_AND_RECIPES.md) | Six CamillaDSP starter presets for 2.0, 2.1 and bi-amp, how to fit one to your DAC, and a [validator](../examples/starter-presets/validate_presets.py) for every edit. Starting points, not tuned systems |
+
 ## Example packs
 
 Small scripts, data files and client templates under `examples/`, run or copied from a checkout.
@@ -357,7 +365,7 @@ or [diy-builds](../examples/diy-builds/README.md) (four checked parts lists).
 | Start and try | [quickstart-audit](../examples/quickstart-audit/), [measurements](../examples/measurements/), [python-sdk](../examples/python-sdk/), [commissioning](../examples/commissioning/), [deploy](../examples/deploy/), [interactive-demos](../examples/interactive-demos/README.md), [audio-benchmarks](../examples/audio-benchmarks/README.md), [docker-compose-recipes](../examples/docker-compose-recipes/README.md), [ops-runbook-kit](../examples/ops-runbook-kit/README.md) |
 | Hardware and builds | [garage-builds](../examples/garage-builds/), [hardware-profiles](../examples/hardware-profiles/), [maintenance-bom](../examples/maintenance-bom/), [maintenance](../examples/maintenance/), [hardware-bom](../examples/hardware-bom/README.md) |
 | Wiring, power and protection | [amp-matching](../examples/amp-matching/), [impedance-load](../examples/impedance-load/), [cabling-crossover](../examples/cabling-crossover/), [constant-voltage](../examples/constant-voltage/), [dac-routing](../examples/dac-routing/), [rack-power](../examples/rack-power/), [rack-thermal](../examples/rack-thermal/), [amp-sequencing](../examples/amp-sequencing/), [mounting](../examples/mounting/), [mounting-vibration](../examples/mounting-vibration/) |
-| DSP configurations | [dsp-profiles](../examples/dsp-profiles/), [dsp-linter](../examples/dsp-linter/), [profile-diff](../examples/profile-diff/), [rew-interop](../examples/rew-interop/), [gain-staging](../examples/gain-staging/), [garage-starter-kits](../examples/garage-starter-kits/README.md), [garage-audio-recipes](../examples/garage-audio-recipes/README.md), [migrating-from-rew-minidsp](../examples/migrating-from-rew-minidsp/README.md), [migration-kit](../examples/migration-kit/README.md) |
+| DSP configurations | [dsp-profiles](../examples/dsp-profiles/), [dsp-linter](../examples/dsp-linter/), [profile-diff](../examples/profile-diff/), [rew-interop](../examples/rew-interop/), [gain-staging](../examples/gain-staging/), [garage-starter-kits](../examples/garage-starter-kits/README.md), [garage-audio-recipes](../examples/garage-audio-recipes/README.md), [migrating-from-rew-minidsp](../examples/migrating-from-rew-minidsp/README.md), [migration-kit](../examples/migration-kit/README.md), [starter-presets](../examples/starter-presets/README.md), [room-blueprints](../examples/room-blueprints/README.md) |
 | Measuring and listening | [mic-calibration](../examples/mic-calibration/), [measurement-qa](../examples/measurement-qa/), [noise-floor](../examples/noise-floor/), [abx-listening](../examples/abx-listening/), [hearing-safety](../examples/hearing-safety/), [loudness-contour](../examples/loudness-contour/), [headphone-monitoring](../examples/headphone-monitoring/), [headphone-workbench](../examples/headphone-workbench/), [calibration-playbooks](../examples/calibration-playbooks/README.md), [abx-listening-tests](../examples/abx-listening-tests/README.md) |
 | Room and placement | [room-modes](../examples/room-modes/), [room-treatment](../examples/room-treatment/), [room-coverage](../examples/room-coverage/), [placement-imaging](../examples/placement-imaging/), [sbir-reflections](../examples/sbir-reflections/), [speech-clarity](../examples/speech-clarity/), [feedback-margin](../examples/feedback-margin/), [diy-acoustic-treatments](../examples/diy-acoustic-treatments/README.md), [acoustic-treatment-kit](../examples/acoustic-treatment-kit/README.md) |
 | Subwoofers and crossovers | [active-biamp](../examples/active-biamp/), [biamp](../examples/biamp/), [phase-alignment](../examples/phase-alignment/), [multi-sub](../examples/multi-sub/), [subwoofer-box](../examples/subwoofer-box/), [driver-excursion](../examples/driver-excursion/) |
