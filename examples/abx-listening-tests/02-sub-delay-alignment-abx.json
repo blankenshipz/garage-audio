@@ -1,0 +1,23 @@
+{
+  "schema": "garage-audio/abx-session",
+  "schema_version": 1,
+  "data_kind": "synthetic",
+  "id": "02-sub-delay-alignment-abx",
+  "title": "Subwoofer crossover: unaligned against 7.5 ms sub delay",
+  "condition_a": "Subwoofer 0 ms, arrives early at the crossover",
+  "condition_b": "Subwoofer delayed 7.5 ms to arrive with the mains",
+  "level_a_lufs": -22.9,
+  "level_b_lufs": -22.8,
+  "alpha": 0.05,
+  "planned_trials": 16,
+  "x_key": "ABBABAABBBAABABA",
+  "answers": "AABABABBBBAAAABA",
+  "safety": {
+    "eq_max_gain_db": 0.0,
+    "limiter_dbfs": -1.0,
+    "sweep_peak_dbfs": -12.0,
+    "play_cap_minutes": 240
+  },
+  "notes": "Synthetic illustration, not a real measurement or listening test. The sub stands about 2.6 m nearer to the seat than the mains. ABX shows an audible change; a separate blind preference test must show whether it is an improvement.",
+  "expected_verdict": "STATISTICALLY_SIGNIFICANT"
+}
