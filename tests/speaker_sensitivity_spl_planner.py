@@ -225,6 +225,87 @@ class ConfigTests(unittest.TestCase):
         message = caught.exception.message
         self.assertLess(message.index('amplifier clips'), message.index('speaker overheats'))
 
+    def test_ported_outputs_are_high_passed_and_linted(self):
+        for layout, ported in (('stereo', [0, 1]), ('biamp', [0, 1]), ('2.1', [2])):
+            with self.subTest(layout):
+                built = config(layout, port_tuning_hz=40)
+                self.assertEqual(built['filters']['subsonic_highpass']['parameters']['freq'], 28)
+                fed = [channel for step in built['pipeline'] if 'subsonic_highpass' in step.get('names', ())
+                       for channel in step['channels']]
+                self.assertEqual(fed, ported)
+                options = planner._lint_options(built['devices']['playback']['channels'], 40)
+                self.assertEqual(options['ported_sub_channels'], ported)
+                lint = lint_dsp_config(built, **options)
+                self.assertEqual((lint['verdict'], lint['warnings']), ('pass', []))
+                for step in built['pipeline']:
+                    if 'names' in step:
+                        step['names'] = [name for name in step['names'] if name != 'subsonic_highpass']
+                lint = lint_dsp_config(built, **options)
+                self.assertEqual(lint['verdict'], 'fail')
+                self.assertEqual({item['name'] for item in lint['checks'] if item['status'] == 'fail'},
+                                 {'subsonic_highpass'})
+                with self.assertRaises(planner.SpeakerSafetyError):
+                    planner.render_yaml(built, 40)
+
+    def test_a_given_corner_needs_no_port(self):
+        for layout in ('stereo', 'biamp'):
+            with self.subTest(layout):
+                self.assertNotIn('subsonic_highpass', config(layout)['filters'])
+                built = config(layout, subsonic_hz=30)
+                self.assertEqual(built['filters']['subsonic_highpass']['parameters']['freq'], 30)
+                self.assertIn('subsonic_highpass', built['pipeline'][-2 if layout == 'biamp' else -1]['names'])
+
+    def test_subsonic_bound_in_every_layout(self):
+        for layout in planner.DSP_LAYOUTS:
+            for port, lowest in ((None, 18), (40, 28)):
+                with self.subTest(layout=layout, port=port):
+                    built = config(layout, port_tuning_hz=port, subsonic_hz=lowest)
+                    self.assertEqual(built['filters']['subsonic_highpass']['parameters']['freq'], lowest)
+                    with self.assertRaises(planner.SpeakerSafetyError):
+                        config(layout, port_tuning_hz=port, subsonic_hz=lowest - 0.01)
+
+    def test_unused_fields_are_refused(self):
+        other = {'tweeter_hpf_hz': 2500, 'tweeter_rated_w': 5, 'tweeter_amp_rms_w': 20, 'sub_rated_w': 100,
+                 'sub_amp_rms_w': 50, 'sub_crossover_hz': 80, 'sub_delay_ms': 0, 'play_minutes': 60,
+                 'sweep_level_dbfs': -20, 'identify_level_dbfs': -30}
+        owner = {name: layout for layout, names in planner.LAYOUT_FIELDS.items() for name in names}
+        cases = [(layout, {name: value}) for layout in planner.DSP_LAYOUTS for name, value in other.items()
+                 if owner.get(name) != layout]
+        cases += [('stereo', {'sensitivity_ref': '1w1m', 'impedance_ohm': 8}),
+                  ('stereo', {'environment': 'free-field', 'directivity_q': 2})]
+        for layout, values in cases:
+            name = list(values)[-1]
+            preset = 'bookshelf-workbench-nearfield'
+            if values.get('environment'):
+                preset = 'driveway-12m-freefield-warn'
+            given = {**LAYOUT_VALUES[layout], **values}
+            with self.subTest(layout=layout, name=name):
+                with self.assertRaises(planner.SpeakerPlanError) as caught:
+                    planner.build_camilladsp_config(preset, dsp_layout=layout, **given)
+                self.assertEqual(caught.exception.code, 'unused_field')
+                args = ['dsp-config', '--preset', preset, '--dsp-layout', layout]
+                for key, value in given.items():
+                    args += ['--' + key.replace('_', '-'), str(value)]
+                for extra in ((), ('--json',)):
+                    status, out, err = run(*args, *extra)
+                    self.assertEqual(status, 2)
+                    self.assertIn(name, err)
+                    self.assertIn(layout, err)
+                    if extra:
+                        self.assertNotIn('yaml', json.loads(out))
+                        self.assertNotIn('config', json.loads(out))
+                    else:
+                        self.assertEqual(out, '')
+
+    def test_a_2_1_config_without_port_tuning_says_so(self):
+        args = ('dsp-config', '--preset', 'bookshelf-workbench-nearfield', '--dsp-layout', '2.1',
+                '--sub-rated-w', '100')
+        status, out, _ = run(*args)
+        self.assertEqual(status, 0)
+        self.assertIn('# NOTE: The sub high-pass is at 20 Hz, the default', out)
+        self.assertIn('--port-tuning-hz', json.loads(run(*args, '--json')[1])['notes'][0])
+        self.assertNotIn('# NOTE', run(*args, '--port-tuning-hz', '40')[1])
+
     def test_a_tampered_config_is_not_rendered(self):
         def boost(value):
             value['filters']['limiter_main']['parameters']['clip_limit'] = 0.0

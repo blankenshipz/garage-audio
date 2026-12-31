@@ -147,6 +147,25 @@ Read-only: nothing was changed and no sound was played. This is an estimate; mea
 and 1 are the speakers or woofers; then 2 and 3 are the tweeters, or 2 is the sub. Bi-amping needs `--tweeter-hpf-hz` and
 `--tweeter-rated-w`; 2.1 needs `--sub-rated-w`. Their amplifiers are taken to equal `--amp-rms-w` unless given.
 
+In bi-amp, `--rated-power-w` and `--amp-rms-w` mean the woofer and the woofer's amplifier, not the whole speaker.
+
+`--port-tuning-hz` and `--subsonic-hz` put a subsonic high-pass on these outputs:
+
+| Layout | Outputs | When there is a high-pass |
+|---|---|---|
+| `stereo` | the speakers, 0 and 1 | if either option is given |
+| `biamp` | the woofers, 0 and 1 | if either option is given |
+| `2.1` | the sub, 2 | always |
+
+Its corner is `--subsonic-hz`, or else the higher of 20 Hz and `0.7 × port tuning`. It must be below the sub or woofer
+crossover. For a ported sub in 2.1, give `--port-tuning-hz`: without it the high-pass is at the 20 Hz default, which may not
+protect the sub, and the command says so in its notes.
+
+`dsp-config` refuses a value that would have no effect, and prints no configuration: the `--tweeter-*` options outside `biamp`;
+`--sub-rated-w`, `--sub-amp-rms-w`, `--sub-crossover-hz` and `--sub-delay-ms` outside `2.1`; `--play-minutes`,
+`--sweep-level-dbfs` and `--identify-level-dbfs` in every layout; `--impedance-ohm` with a `1w1m` sensitivity; and
+`--directivity-q` in a free field. Values that come with a preset are not refused.
+
 Each limiter threshold is `10 log10(rated watts / (2 × amplifier watts))`, at most -0.1 dBFS, so that even a fully clipped square
 wave stays within the rating. If that would need less than -12 dBFS, or the plan fails, no configuration is printed.
 

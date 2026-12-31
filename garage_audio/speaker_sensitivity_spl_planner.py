@@ -102,6 +102,20 @@ PRESETS = {
         distance_m=1.0, target_spl_db=78.0, eq_freq_hz=80.0, eq_gain_db=3.0),
 }
 
+# The DSP fields that only one layout uses, and the fields that no configuration uses.
+LAYOUT_FIELDS = {'biamp': ('tweeter_hpf_hz', 'tweeter_rated_w', 'tweeter_amp_rms_w'),
+                 '2.1': ('sub_rated_w', 'sub_amp_rms_w', 'sub_crossover_hz', 'sub_delay_ms')}
+NOT_IN_CONFIG = ('play_minutes', 'sweep_level_dbfs', 'identify_level_dbfs')
+_HIGHPASS_HELP = '; dsp-config high-passes the speakers (stereo), the woofers (biamp) or the sub (2.1)'
+FIELD_HELP = {
+    'rated_power_w': '; with --dsp-layout biamp, of the woofer alone',
+    'amp_rms_w': "; with --dsp-layout biamp, of the woofer's amplifier alone",
+    'port_tuning_hz': _HIGHPASS_HELP, 'subsonic_hz': _HIGHPASS_HELP,
+    **{name: f'; dsp-config takes it only with --dsp-layout {layout}'
+       for layout, names in LAYOUT_FIELDS.items() for name in names},
+    **dict.fromkeys(NOT_IN_CONFIG, '; refused by dsp-config'),
+}
+
 ASSUMPTIONS = (
     'Sensitivity is on the listening axis. From 2.83 V it is converted with the nominal impedance.',
     'Boundary gain (free space 0, wall +3, corner +6 dB) is added once, to the source level; the direct and the '
@@ -394,11 +408,12 @@ def _combo(kind, freq, order):
 
 
 def _lint_options(outputs, port_tuning_hz):
-    if outputs == 4:
-        return {'speaker_mode': 'biamp', 'tweeter_channels': [2, 3]}
-    if outputs == 3 and port_tuning_hz is not None:
-        return {'speaker_mode': '2.1', 'ported_sub_channels': [2], 'port_tuning_hz': port_tuning_hz}
-    return {}
+    options = {'speaker_mode': 'biamp', 'tweeter_channels': [2, 3]} if outputs == 4 else {}
+    if port_tuning_hz is not None:
+        # The ported drivers are the sub if there is one, else the speakers or woofers.
+        options.setdefault('speaker_mode', '2.1' if outputs == 3 else 'stereo')
+        options.update(ported_sub_channels=[2] if outputs == 3 else [0, 1], port_tuning_hz=port_tuning_hz)
+    return options
 
 
 def _assert_config_safe(config, port_tuning_hz=None):
@@ -427,15 +442,35 @@ def _assert_config_safe(config, port_tuning_hz=None):
         raise SpeakerSafetyError('config: ' + ' '.join(lint['violations'] + lint['warnings']))
 
 
+def _refuse_unused(setup, values):
+    """Refuse a given value that would have no effect on the configuration. Values of a preset are not "given"."""
+    layout = setup['dsp_layout']
+    unused = {name for other, names in LAYOUT_FIELDS.items() if other != layout for name in names}
+    unused.update(NOT_IN_CONFIG)
+    if setup['sensitivity_ref'] == '1w1m':
+        unused.add('impedance_ohm')
+    if setup['environment'] == 'free-field':
+        unused.add('directivity_q')
+    given = [name for name in DEFAULTS if name in unused and values.get(name) is not None]
+    if given:
+        raise SpeakerPlanError(f'{", ".join(given)}: not used by dsp-config with the {layout} layout and these '
+                               'inputs; leave it out', 'unused_field')
+
+
 def _plan_for_config(preset, values):
     """(setup, report) of a plan that may have a configuration. A failed plan is refused with all its reasons."""
     setup = _setup(preset, values)
+    _refuse_unused(setup, values)
     _require(setup, 'amp_rms_w')
     report = _report(setup, _solve(setup))
     if report['verdict'] == 'fail':
         reasons = [item['message'] for item in report['findings'] if item['status'] == 'fail']
         raise SpeakerSafetyError('refused plan: ' + ' '.join(reasons))
     return setup, report
+
+
+def _subsonic_hz(setup):
+    return setup['subsonic_hz'] or max(20.0, _subsonic_floor(setup))
 
 
 def _config(setup):
@@ -464,14 +499,20 @@ def _config(setup):
     if setup['eq_gain_db'] is not None:
         filters['cut_eq'] = _biquad('Peaking', setup['eq_freq_hz'], setup['eq_q'] or 1.0, setup['eq_gain_db'])
         mains.append('cut_eq')
+    # The sub always has a subsonic high-pass; speakers and woofers have one if a port or a corner was given.
+    if sub or setup['port_tuning_hz'] is not None or setup['subsonic_hz'] is not None:
+        subsonic = _subsonic_hz(setup)
+        upper = setup['sub_crossover_hz'] if sub else setup['tweeter_hpf_hz'] if biamp else None
+        if upper is not None and subsonic >= upper:
+            raise SpeakerSafetyError(f'subsonic_hz: {subsonic:g} Hz is not below the {"sub" if sub else "woofer"} '
+                                     f'crossover of {upper:g} Hz')
+        filters['subsonic_highpass'] = _combo('ButterworthHighpass', subsonic, 4)
+        if not sub:
+            mains.append('subsonic_highpass')
     if sub:
         crossover = setup['sub_crossover_hz']
-        subsonic = setup['subsonic_hz'] or max(20.0, _subsonic_floor(setup))
-        if subsonic >= crossover:
-            raise SpeakerSafetyError(f'subsonic_hz: {subsonic:g} Hz is not below the sub crossover of {crossover:g} Hz')
         filters['mains_highpass'] = _combo('LinkwitzRileyHighpass', crossover, 4)
         filters['sub_lowpass'] = _combo('LinkwitzRileyLowpass', crossover, 4)
-        filters['subsonic_highpass'] = _combo('ButterworthHighpass', subsonic, 4)
         filters['sub_delay'] = {'type': 'Delay', 'parameters': {'delay': setup['sub_delay_ms'], 'unit': 'ms',
                                                                 'subsample': False}}
         mains.append('mains_highpass')
@@ -633,7 +674,8 @@ def _parser():
             allowed = CHOICES.get(field)
             command.add_argument('--' + field.replace('_', '-'), metavar='VALUE',
                                  help='one of ' + ', '.join(map(str, allowed)) if allowed else
-                                 'a number' + (f' in {LIMITS[field][2]}' if LIMITS[field][2] else ''))
+                                 'a number' + (f' in {LIMITS[field][2]}' if LIMITS[field][2] else '')
+                                 + FIELD_HELP.get(field, ''))
     return parser
 
 
@@ -745,6 +787,10 @@ def _run(options):
         config = build_camilladsp_config(preset, **values)
         text = render_yaml(config, setup['port_tuning_hz'])
         notes = [item['message'] for item in report['findings']]
+        if setup['dsp_layout'] == '2.1' and setup['port_tuning_hz'] is None:
+            source = 'the default' if setup['subsonic_hz'] is None else 'as given'
+            notes.append(f'The sub high-pass is at {_subsonic_hz(setup):g} Hz, {source}, and was not checked against '
+                         'a port. For a ported sub give --port-tuning-hz.')
         status = STATUSES.index(report['verdict'])
         if options.json:
             return _json({'verdict': report['verdict'], 'ok': True, 'applied': False, 'notes': notes,
