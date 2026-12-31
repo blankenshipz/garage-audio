@@ -28,6 +28,15 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Added: hardware sizing and agent safety guides with verification kits (PRs #381, #391)
+
+- [Performance and hardware sizing](docs/PERFORMANCE_AND_HARDWARE_SIZING.md) and its [sizing kit](examples/hardware-sizing-kit/README.md),
+  `sizing_check.py`: estimates CPU, RAM, USB bandwidth and a `PASS`, `WARN` or `OVERLOAD` verdict for four computer tiers. Estimates only,
+  nothing benchmarked; the full stack runs on Linux x86_64 only, so a Raspberry Pi cannot run it.
+- [Agent autonomy and safety guide](docs/AGENT_AUTONOMY_AND_SAFETY_GUIDE.md) and its [safety kit](examples/agent-safety-kit/README.md),
+  `verify_safety_bounds.py`: 35 safe and adversarial requests checked against the code in this checkout, read-only. Tested in software only;
+  not confirmed on real speakers.
+
 ### Added: architecture and safety model with contributor preflight (PR #352)
 
 - [Architecture and safety model](docs/ARCHITECTURE_AND_SAFETY_MODEL.md): the sound and control paths, each speaker-safety invariant with
