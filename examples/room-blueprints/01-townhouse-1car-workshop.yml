@@ -1,0 +1,126 @@
+# 01-townhouse-1car-workshop: attached 1-car workshop with a shared wall (2.1)
+#
+#   Output 0  main_left   Left main, from 90 Hz
+#   Output 1  main_right  Right main, from 90 Hz
+#   Output 2  sub         Sealed 8 inch sub, L+R mono, 25 to 90 Hz
+#
+# The shared wall passes bass far better than voices, so this is the EVENING version: a low shelf of
+# -6 dB on every output, and a limiter ceiling of -3 dBFS. For daytime, keep a second copy without the
+# shelf. The limiter caps the signal, not the sound level next door: only a meter can tell you that.
+#
+# PLACEHOLDERS, to replace in a copy outside the repository:
+#   - both device names, the sample format and the channel counts
+#   - every EQ value, trim and delay: take them from your own measurement
+# NEVER BOOST: every gain stays at 0 dB or below. Cut peaks, never fill dips.
+# Run validate_blueprints.py after every edit, and start with the amplifiers turned down.
+---
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:CAPTURE_PLACEHOLDER"    # replace
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 3                         # keep equal to the number of outputs below
+    device: "hw:PLAYBACK_PLACEHOLDER"   # replace
+    format: S32_LE
+
+filters:
+  # Crossover: Linkwitz-Riley, 24 dB/octave, 90 Hz
+  main_highpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyHighpass
+      freq: 90
+      order: 4
+  sub_lowpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyLowpass
+      freq: 90
+      order: 4
+
+  # Excursion protection for a small SEALED sub: Butterworth, 24 dB/octave, 25 Hz
+  sub_subsonic:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 25
+      order: 4
+
+  # Evening: less bass through the shared wall. Q stays at or below 0.7071, so it cannot overshoot.
+  evening_low_shelf:
+    type: Biquad
+    parameters:
+      type: Lowshelf
+      freq: 120
+      q: 0.7
+      gain: -6.0
+
+  # PLACEHOLDERS: narrow cuts on measured peaks. Do not fill dips; move the speaker or sub instead.
+  main_peq_1:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 160
+      q: 3.0
+      gain: -3.0
+  sub_peq_1:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 57
+      q: 5.0
+      gain: -5.0
+
+  # PLACEHOLDER: 0 to 20 ms, never negative. If the sub arrives late, delay the mains instead.
+  sub_delay:
+    type: Delay
+    parameters:
+      delay: 1.5
+      unit: ms
+
+  # MANDATORY: neighbor-safe ceiling of -3.0 dBFS, on every output, always the last filter.
+  output_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -3.0
+      soft_clip: true
+
+mixers:
+  stereo_to_2_1:
+    channels:
+      in: 2
+      out: 3
+    labels: [main_left, main_right, sub]
+    mapping:
+      - dest: 0
+        sources:
+          - {channel: 0, gain: 0}
+      - dest: 1
+        sources:
+          - {channel: 1, gain: 0}
+      # -6.02 dB each, so that equal bass in L and R adds up to 0 dB and not to +6 dB
+      - dest: 2
+        sources:
+          - {channel: 0, gain: -6.02}
+          - {channel: 1, gain: -6.02}
+
+pipeline:
+  - type: Mixer
+    name: stereo_to_2_1
+  - type: Filter
+    description: Left main
+    channels: [0]
+    names: [main_highpass, evening_low_shelf, main_peq_1, output_limiter]
+  - type: Filter
+    description: Right main
+    channels: [1]
+    names: [main_highpass, evening_low_shelf, main_peq_1, output_limiter]
+  - type: Filter
+    description: Sealed sub
+    channels: [2]
+    names: [sub_subsonic, sub_lowpass, evening_low_shelf, sub_peq_1, sub_delay, output_limiter]
