@@ -59,6 +59,8 @@ Bounds of stage 4:
 * A tweeter output (`high_left`, `high_right`) has a high-pass of 800 Hz or more. That is a floor, not a
   recommendation: most tweeters need much more.
 * A ported enclosure has a high-pass of at least `max(18, 0.75 * port_tuning_hz)` Hz.
+* Protective high-passes are not checked against the ranges of the tuning policy (sub 10-40 Hz, mains 20-120 Hz), so a
+  plan can pass with a corner that the policy would not accept.
 * `sub_1`, `low_left` and `low_right` have a low-pass.
 
 The digest of stage 5 identifies the configuration the dry run built. It is not a backup and not the state of your

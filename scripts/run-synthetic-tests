@@ -210,6 +210,7 @@ TESTS = (
     'hardware_sizing_kit.py',
     'agent_safety_kit.py',
     'eq_diff_rollback_engine.py',
+    'multi_sub_modal_engine.py',
     'first_hour_kit.py',
 )
 # Variables that switch the live checks on. Never pass them through.
