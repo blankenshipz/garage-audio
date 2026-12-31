@@ -1,0 +1,122 @@
+# 01-two-car-garage-2.1: stereo mains and one mono sub in a concrete garage (2.1)
+#
+#   Output 0  main_left   Left main, from 80 Hz
+#   Output 1  main_right  Right main, from 80 Hz
+#   Output 2  sub         Sealed sub, L+R mono, 20 to 80 Hz
+#
+# PLACEHOLDERS, to replace in a copy outside the repository:
+#   - both device names, the sample format and the channel counts
+#   - every PEQ value and the sub delay
+#   - the 20 Hz subsonic high-pass: this kit assumes a SEALED sub
+# NEVER BOOST: every gain stays at 0 dB or below. Cut peaks, never fill dips.
+# Lint it again after every edit, and start with the amplifiers turned down. See README.md.
+---
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:CAPTURE_PLACEHOLDER"    # replace
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 3                         # keep equal to "out" of the mixer
+    device: "hw:PLAYBACK_PLACEHOLDER"   # replace
+    format: S32_LE
+
+filters:
+  # Crossover: Linkwitz-Riley, 24 dB/octave, 80 Hz
+  main_highpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyHighpass
+      freq: 80
+      order: 4
+  sub_lowpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyLowpass
+      freq: 80
+      order: 4
+
+  # Subsonic protection for a sealed sub: Butterworth, 24 dB/octave, 20 Hz
+  sub_subsonic:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 20
+      order: 4
+
+  # PLACEHOLDER: 0 to 20 ms, never negative. If the sub arrives late, delay the mains instead.
+  sub_delay:
+    type: Delay
+    parameters:
+      delay: 1.0
+      unit: ms
+
+  # PLACEHOLDERS: take frequency, Q and gain of every cut from your own measurement.
+  # Keep every gain at 0 dB or below. Do not fill dips; move the speaker or sub instead.
+  main_peq_1:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 125
+      q: 4.0
+      gain: -3.0
+  sub_peq_1:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 29
+      q: 5.0
+      gain: -4.0
+  sub_peq_2:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 57
+      q: 5.0
+      gain: -4.0
+
+  # MANDATORY: -1.0 dBFS, on every output, always the last filter.
+  output_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -1.0
+      soft_clip: true
+
+mixers:
+  stereo_to_2_1:
+    channels:
+      in: 2
+      out: 3
+    labels: [main_left, main_right, sub]
+    mapping:
+      - dest: 0
+        sources:
+          - {channel: 0, gain: 0}
+      - dest: 1
+        sources:
+          - {channel: 1, gain: 0}
+      # -6.02 dB each, so that equal bass in L and R adds up to 0 dB and not to +6 dB
+      - dest: 2
+        sources:
+          - {channel: 0, gain: -6.02}
+          - {channel: 1, gain: -6.02}
+
+pipeline:
+  - type: Mixer
+    name: stereo_to_2_1
+  - type: Filter
+    description: Left main
+    channels: [0]
+    names: [main_highpass, main_peq_1, output_limiter]
+  - type: Filter
+    description: Right main
+    channels: [1]
+    names: [main_highpass, main_peq_1, output_limiter]
+  - type: Filter
+    description: Sealed sub
+    channels: [2]
+    names: [sub_subsonic, sub_lowpass, sub_peq_1, sub_peq_2, sub_delay, output_limiter]
