@@ -132,6 +132,7 @@ class Match:
     alsa_card_pattern: str | None = None
     pipewire_node_pattern: str | None = None
     pcm: int = 0
+    products: tuple[str, ...] | None = None  # one model sold under several USB product ids
 
     def __post_init__(self):
         for key, pattern in (('vendor', USB_ID), ('product', USB_ID), ('alsa_card', CARD_ID)):
@@ -139,6 +140,17 @@ class Match:
                 _text(getattr(self, key), 'match.' + key, pattern)
         if self.product is not None and self.vendor is None:
             raise ValueError('match.product: requires match.vendor')
+        if self.products is not None:
+            products = _sequence(self.products, 'match.products')
+            for item in products:
+                _text(item, 'match.products', USB_ID)
+            if len(set(products)) != len(products):
+                raise ValueError('match.products: duplicate values')
+            if self.vendor is None:
+                raise ValueError('match.products: requires match.vendor')
+            if self.product is not None:
+                raise ValueError('match.products: excludes match.product')
+            object.__setattr__(self, 'products', products)
         for key in ('alsa_card_pattern', 'pipewire_node_pattern'):
             if getattr(self, key) is not None:
                 try:
@@ -151,11 +163,12 @@ class Match:
         """Specificity of the match: 4 is vendor+product, 1 is PipeWire node only, 0 is none."""
         # A supplied USB id that contradicts the profile rules it out at every level: a
         # familiar card name does not make a different device this model.
+        products = self.products or ((self.product,) if self.product else ())
         if (vendor and self.vendor and vendor != self.vendor) \
-                or (product and self.product and product != self.product):
+                or (product and products and product not in products):
             return 0
         same_vendor = bool(vendor and self.vendor)
-        if same_vendor and product and self.product:
+        if same_vendor and product and products:
             return 4
         if alsa_card and (alsa_card == self.alsa_card or (
                 self.alsa_card_pattern and re.search(self.alsa_card_pattern, alsa_card))):

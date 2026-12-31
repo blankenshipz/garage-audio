@@ -1,11 +1,14 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
 contact_links:
   - name: Security vulnerability
     url: https://github.com/blankenshipz/garage-audio/security/advisories/new
-    about: Report vulnerabilities privately. Do not open a public issue. See SECURITY.md.
+    about: Report vulnerabilities privately. Do not open a public issue.
+  - name: Documentation & Guides
+    url: https://github.com/blankenshipz/garage-audio/blob/main/docs/README.md
+    about: Which documents are guides and which are historical records, and what is still undecided.
+  - name: Real-World Garage Build Blueprints
+    url: https://github.com/blankenshipz/garage-audio/blob/main/docs/guides/garage-build-blueprints.md
+    about: Five example systems to copy, check and change, and how to contribute your own.
   - name: Troubleshooting guide
     url: https://github.com/blankenshipz/garage-audio/blob/main/docs/guides/troubleshooting.md
     about: Symptoms, causes and fixes, and what to collect for a report.
-  - name: Documentation index and open questions
-    url: https://github.com/blankenshipz/garage-audio/blob/main/docs/README.md
-    about: Which documents are guides and which are historical records, and what is still undecided.

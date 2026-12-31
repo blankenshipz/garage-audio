@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "identity": {
+    "vendor": "<VID>",
+    "product": "<PID>",
+    "serial": "<SERIAL>",
+    "alsa_card": "<CARD>",
+    "pcm": 0
+  },
+  "capabilities": {
+    "channels": 8,
+    "format": "S32_LE",
+    "samplerate": 48000
+  },
+  "device_uid": 1002,
+  "device_gid": 1003,
+  "outputs": [1, 2, 3],
+  "profile_id": "generic-usb-multichannel"
+}

@@ -1,0 +1,173 @@
+# active-biamp-dual-sub: active two-way speakers and two ported subwoofers
+#
+#   Output 0  tweeter_left   left tweeter, from 2000 Hz
+#   Output 1  tweeter_right  right tweeter, from 2000 Hz
+#   Output 2  woofer_left    left woofer, 80 to 2000 Hz
+#   Output 3  woofer_right   right woofer, 80 to 2000 Hz
+#   Output 4  sub_1          first ported subwoofer, L+R mono, 28 to 80 Hz
+#   Output 5  sub_2          second ported subwoofer, L+R mono, 28 to 80 Hz
+#
+# WARNING: every tweeter is connected directly to an amplifier channel. A swapped cable or a
+# wrong channel order sends it full bass and destroys it. Check the outputs without the
+# tweeters connected first.
+#
+# A starting point, not a tuned system. Before use, in a copy outside the repository:
+#   1. Replace both device names, and set the format and channel counts of your interface.
+#   2. Check 2000 Hz against the data sheet of your tweeter, and 28 Hz against the port tuning
+#      of your subs. Both are placeholders for your drivers.
+#   3. Replace the PEQ values and the delays with your own measurements. Never boost.
+#   4. Lint it again and start with the amplifiers turned down.
+# Guide: docs/guides/starter-dsp-profiles.md
+---
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  capture:
+    type: Alsa
+    channels: 2
+    device: "hw:CAPTURE_PLACEHOLDER"    # replace
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 6                         # many interfaces need 8 or more: see the guide
+    device: "hw:PLAYBACK_PLACEHOLDER"   # replace
+    format: S32_LE
+
+filters:
+  # Crossover tweeter/woofer: Linkwitz-Riley, 24 dB/octave, 2000 Hz
+  tweeter_highpass:                     # protects the tweeter: never remove or lower it
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyHighpass
+      freq: 2000
+      order: 4
+  woofer_lowpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyLowpass
+      freq: 2000
+      order: 4
+
+  # Crossover woofer/subs: Linkwitz-Riley, 24 dB/octave, 80 Hz
+  woofer_highpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyHighpass
+      freq: 80
+      order: 4
+  sub_lowpass:
+    type: BiquadCombo
+    parameters:
+      type: LinkwitzRileyLowpass
+      freq: 80
+      order: 4
+
+  # Subsonic protection: Butterworth, 24 dB/octave, at a port tuning of 28 Hz.
+  # Below the tuning, the port no longer holds the cone back.
+  sub_subsonic:
+    type: BiquadCombo
+    parameters:
+      type: ButterworthHighpass
+      freq: 28
+      order: 4
+
+  # PLACEHOLDERS: one delay for each sub, never negative. If a sub arrives late, delay the
+  # other outputs instead.
+  sub_1_delay:
+    type: Delay
+    parameters:
+      delay: 1.0
+      unit: ms
+  sub_2_delay:
+    type: Delay
+    parameters:
+      delay: 2.5
+      unit: ms
+
+  # PLACEHOLDERS: the frequency, Q and gain of every notch come from your own measurement.
+  # Keep every gain at 0 dB or below. Do not fill dips; move the speakers instead.
+  woofer_peq_1:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 125
+      q: 4.0
+      gain: -3.0
+  sub_1_peq_1:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 38
+      q: 5.0
+      gain: -4.0
+  sub_2_peq_1:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 58
+      q: 5.0
+      gain: -3.0
+
+  # MANDATORY: keep it on every output, as the last filter.
+  output_limiter:
+    type: Limiter
+    parameters:
+      clip_limit: -0.5
+      soft_clip: true
+
+mixers:
+  stereo_to_biamp_dual_sub:
+    channels:
+      in: 2
+      out: 6
+    labels: [tweeter_left, tweeter_right, woofer_left, woofer_right, sub_1, sub_2]
+    mapping:
+      - dest: 0
+        sources:
+          - {channel: 0, gain: 0}
+      - dest: 1
+        sources:
+          - {channel: 1, gain: 0}
+      - dest: 2
+        sources:
+          - {channel: 0, gain: 0}
+      - dest: 3
+        sources:
+          - {channel: 1, gain: 0}
+      # -6.02 dB each, so that the same bass in L and R adds up to 0 dB and not to +6 dB
+      - dest: 4
+        sources:
+          - {channel: 0, gain: -6.02}
+          - {channel: 1, gain: -6.02}
+      - dest: 5
+        sources:
+          - {channel: 0, gain: -6.02}
+          - {channel: 1, gain: -6.02}
+
+pipeline:
+  - type: Mixer
+    name: stereo_to_biamp_dual_sub
+  - type: Filter
+    description: Left tweeter
+    channels: [0]
+    names: [tweeter_highpass, output_limiter]
+  - type: Filter
+    description: Right tweeter
+    channels: [1]
+    names: [tweeter_highpass, output_limiter]
+  - type: Filter
+    description: Left woofer
+    channels: [2]
+    names: [woofer_highpass, woofer_lowpass, woofer_peq_1, output_limiter]
+  - type: Filter
+    description: Right woofer
+    channels: [3]
+    names: [woofer_highpass, woofer_lowpass, woofer_peq_1, output_limiter]
+  - type: Filter
+    description: First ported sub
+    channels: [4]
+    names: [sub_subsonic, sub_lowpass, sub_1_peq_1, sub_1_delay, output_limiter]
+  - type: Filter
+    description: Second ported sub
+    channels: [5]
+    names: [sub_subsonic, sub_lowpass, sub_2_peq_1, sub_2_delay, output_limiter]

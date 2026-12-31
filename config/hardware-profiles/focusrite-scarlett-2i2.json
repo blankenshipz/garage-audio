@@ -5,12 +5,13 @@
   "status": "community",
   "match": {
     "vendor": "1235",
-    "alsa_card_pattern": "^Scarlett.*",
+    "products": ["8006", "8016", "8202", "8210", "8219"],
+    "alsa_card_pattern": "^(Scarlett_?|S)?2i2(_|$)",
     "pipewire_node_pattern": "usb-Focusrite_Scarlett_2i2",
     "pcm": 0
   },
   "playback": {"channels": 2, "format": "S32_LE", "rate": 48000},
   "outputs": [1, 2],
   "capture_optional": true,
-  "notes": "Not tested by the maintainers. The USB product id varies by generation, so it is not pinned."
+  "notes": "Not tested by the maintainers. Matches the USB product ids of the 2i2 generations, or a card name that contains 2i2. A card named only Scarlett, without a product id, gets a generic profile."
 }

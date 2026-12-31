@@ -1,0 +1,151 @@
+{
+  "schema": "garage-audio/diy-build",
+  "schema_version": 1,
+  "id": "two-car-garage-2.1",
+  "title": "Two-car garage 2.1",
+  "status": "design-example-not-physically-tested",
+  "use_case": "Full-range music while you work on cars or projects, with one powered subwoofer and a measured room.",
+  "room": "Two-car garage, about 6 x 6 x 2.7 m",
+  "budget_usd": 600,
+  "host": {
+    "arch": "x86_64",
+    "description": "Small x86_64 Linux computer with systemd, Docker and wired Ethernet"
+  },
+  "interface": {
+    "description": "USB audio interface with four separate line outputs, three used",
+    "playback_channels": 4,
+    "usb_class_compliant": true,
+    "sample_rate_hz": 48000
+  },
+  "stack": {
+    "layout": "2.1",
+    "covers": "all",
+    "note": "Uses the stack layout 2.1. Output 4 stays free for a second subwoofer."
+  },
+  "zones": [
+    {
+      "id": "garage",
+      "kind": "indoor"
+    }
+  ],
+  "amplifiers": [
+    {
+      "id": "main_amp",
+      "name": "Class D stereo amplifier",
+      "kind": "external",
+      "channels": 2,
+      "watts_per_channel": 60,
+      "rated_at_ohm": 8,
+      "min_load_ohm": 4
+    },
+    {
+      "id": "sub_amp",
+      "name": "Plate amplifier in the powered subwoofer",
+      "kind": "built_in",
+      "channels": 1,
+      "watts_per_channel": 120
+    }
+  ],
+  "outputs": [
+    {
+      "channel": 1,
+      "role": "main_left",
+      "zone": "garage",
+      "amp": "main_amp",
+      "speaker_ohm": 8,
+      "speaker_rms_w": 75,
+      "highpass_hz": 80,
+      "lowpass_hz": null,
+      "delay_ms": 0.0,
+      "trim_db": 0.0,
+      "limiter_dbfs": -1.0,
+      "eq": []
+    },
+    {
+      "channel": 2,
+      "role": "main_right",
+      "zone": "garage",
+      "amp": "main_amp",
+      "speaker_ohm": 8,
+      "speaker_rms_w": 75,
+      "highpass_hz": 80,
+      "lowpass_hz": null,
+      "delay_ms": 0.0,
+      "trim_db": 0.0,
+      "limiter_dbfs": -1.0,
+      "eq": []
+    },
+    {
+      "channel": 3,
+      "role": "sub_1",
+      "zone": "garage",
+      "amp": "sub_amp",
+      "speaker_ohm": null,
+      "speaker_rms_w": 120,
+      "highpass_hz": 20,
+      "lowpass_hz": 80,
+      "delay_ms": 0.0,
+      "trim_db": -3.0,
+      "limiter_dbfs": -1.0,
+      "eq": []
+    }
+  ],
+  "measurement": {
+    "microphone": "UMIK-1 class USB microphone with 0 and 90 degree calibration files",
+    "sweep_dbfs": -20.0,
+    "identify_dbfs": -30.0
+  },
+  "play_cap_minutes": 240,
+  "bom": [
+    {
+      "item": "Used x86_64 mini-PC with SSD and Ethernet",
+      "qty": 1,
+      "unit_price_usd": 80
+    },
+    {
+      "item": "USB interface with four line outputs, used",
+      "qty": 1,
+      "unit_price_usd": 110
+    },
+    {
+      "item": "Class D stereo amplifier with power supply",
+      "qty": 1,
+      "unit_price_usd": 60
+    },
+    {
+      "item": "Passive bookshelf speakers, 6.5 inch, pair",
+      "qty": 1,
+      "unit_price_usd": 110
+    },
+    {
+      "item": "Powered 10 inch subwoofer, used",
+      "qty": 1,
+      "unit_price_usd": 120
+    },
+    {
+      "item": "UMIK-1 class USB measurement microphone",
+      "qty": 1,
+      "unit_price_usd": 80
+    },
+    {
+      "item": "Microphone stand",
+      "qty": 1,
+      "unit_price_usd": 15
+    },
+    {
+      "item": "Speaker and line cables, adapters",
+      "qty": 1,
+      "unit_price_usd": 25
+    }
+  ],
+  "placement": [
+    "Put the subwoofer on the floor where it cannot be hit by a car, then compare two or three positions by measurement.",
+    "Keep cables away from the door track and opener."
+  ],
+  "notes": [
+    "Prices are approximate US estimates for used or entry-level parts, without tax and shipping. Get your own quotes.",
+    "Starting values, not measurements. The EQ is empty until you have measured your own room.",
+    "Open the low-pass knob of the powered subwoofer fully, so that only the software crosses over.",
+    "Subwoofer level, delay and polarity need a measurement. 0 ms is only the starting point."
+  ]
+}

@@ -22,20 +22,31 @@ exactly one machine. That shapes what a good contribution looks like:
 By participating you agree to the [code of conduct](CODE_OF_CONDUCT.md). Security problems
 go through [SECURITY.md](SECURITY.md), not public issues.
 
+**Reviewing instead of coding?** [Safety invariants](docs/guides/safety-invariants.md) lists every hard limit with the code that
+enforces it. [SECURITY.md](SECURITY.md#threat-model-in-brief) has the threat model.
+
+## Quick start
+
+With Python 3.13 and nothing installed, from the clone to a checked change:
+
+```sh
+git clone https://github.com/blankenshipz/garage-audio
+cd garage-audio
+python3 scripts/run-synthetic-tests rack_thermal_advisor.py     # one test file
+python3 scripts/run-synthetic-tests                             # every standard-library test
+node --test web/tests/*.test.js                                 # dashboard tests; needs Node.js and python3
+```
+
+Then make your change, run [the checks before every push](#checks-to-run-before-every-push), and open a pull request. No audio
+hardware is needed, and none of these commands plays a sound. A good first contribution is a
+[read-only advisor](#playbook-a-read-only-advisor-step-by-step).
+
 ## Development setup
 
 You need Python 3.13 or newer (`requires-python` in `pyproject.toml`) and, for the web
 tests, Node.js (CI uses Node 22).
 
-Nothing needs installing to run the standard-library tests:
-
-```sh
-git clone https://github.com/blankenshipz/garage-audio
-cd garage-audio
-python3 scripts/run-synthetic-tests
-```
-
-For the parts that need third-party packages (serving MCP, the dashboard application and
+Nothing needs installing to run the standard-library tests. For the parts that need third-party packages (serving MCP, the dashboard application and
 its tests):
 
 ```sh
@@ -113,13 +124,36 @@ files.
 
 ```sh
 PYTHONPATH=. python3 -B tests/audio_recovery.py
-node --test web/tests/*.test.js
+PYTHONPATH=. python3 -m unittest tests/rack_thermal_advisor.py    # the same with unittest; name the file, never use discover
+node --test web/tests/power-panel.test.js
 ```
+
+If your temporary directory is small or not writable, put `TMPDIR=<directory>` in front of a command.
+
+The web tests compare many panels with the Python modules, so they start `python3`. Without it, those tests are skipped and not
+failed: read the number of skipped tests. A few browser tests are always skipped unless you set up a browser.
 
 To isolate a single file yourself:
 
 ```sh
 unshare -rn sh -c 'ip link set lo up; PYTHONPATH=. exec python3 -B tests/audio_recovery.py'
+```
+
+### How schemas are checked
+
+CI has no separate schema step. Ordinary tests check the schemas of the tools and operations:
+
+| Test | What it checks | Runs in |
+|---|---|---|
+| `tests/schema_validator.py` | The project's own validator, `garage_audio/ops_mcp/schema.py`. `check_schema` refuses a schema with a keyword that `validate` would not enforce | Safe set |
+| `tests/tool_surface_contract.py` | No schema of the shared tool registry can express an unsafe request, such as a boost | Safe set |
+| `tests/agent_harness*.py` | The operations of the agent harness and their arguments, also against `API_CONTRACT.md` | Safe set |
+| `tests/schema_validator_reference.py` | The validator against the `jsonschema` package | CI dependency job; skipped without `jsonschema` |
+
+After changing a schema, run:
+
+```sh
+python3 scripts/run-synthetic-tests schema_validator.py tool_surface_contract.py agent_harness.py ops_mcp_tools.py
 ```
 
 ### What needs what
@@ -252,6 +286,36 @@ the sdist.
 
 ## Adding a feature
 
+### Playbook: a read-only advisor, step by step
+
+An advisor answers a question from numbers, such as "does this rack stay cool?". It cannot touch the sound, which makes it the safest way
+to add something useful. [Contribute an advisor](docs/guides/contributing-advisors.md) has a small one, complete with its test. The steps:
+
+1. **Write the engine.** One module in `garage_audio/`, standard library only. The same input always gives the same report.
+2. **Write the audit.** An `audit_...` function that takes any object, never raises, and works the result out again from its inputs.
+   It fails for a flag that is not exactly `false`, for `true` as a number, for NaN and infinity, and for every changed field.
+3. **Test both.** Limits, refusals, determinism and tampered results, in `tests/<name>.py`.
+4. **Register the test** in `TESTS` of `scripts/run-synthetic-tests`. Otherwise `tests/test_inventory.py` fails.
+5. **Write `docs/<name>.md`.** Say what the advisor cannot know.
+6. **Open the pull request.** This is a complete contribution.
+7. **Connect it later, one place per pull request:** the command line, the agent harness, the ops MCP server, the dashboard. The
+   checklists below have the details for each.
+
+These modules are good to copy from. Not every advisor is connected everywhere, and that is fine:
+
+| Advisor | Main functions | Connected to |
+|---|---|---|
+| `diffuser_advisor.py` | `design_qrd_diffuser`, `design_skyline_diffuser`, `audit_diffuser_plan` | Nothing yet: engine, test and page only, so it shows steps 1 to 6. **Connecting it is a good first task** |
+| `rack_thermal_advisor.py` | `evaluate_rack_heat_load`, `plan_cabinet_ventilation`, `audit_rack_thermal_plan` | Command line (`add_rack_thermal`, `run_rack_thermal`) and agent harness (`rack_thermal.*`, `Store._rack_thermal`) |
+| `cabling_advisor.py` | `evaluate_speaker_run`, `evaluate_interconnect_run`, `audit_cabling_plan` | Ops MCP: `cabling_speaker_run`, `cabling_interconnect_run` and `cabling_audit`, with handlers in `ops_mcp/maintenance_cabling_ops.py` |
+| `treatment_planner.py`, with bass traps | `design_bass_trap`, `plan_room_treatment`, `audit_treatment_plan` | All four: `add_treatment`, `treatment.*`, `ops_mcp/treatment_ops.py` and `web/treatment.js` |
+
+An advisor must not suggest a boost, a level above a ceiling, or the removal of a limiter or a high-pass. If it touches a limit in the
+[safety invariants](docs/guides/safety-invariants.md), import the constant or compare it with the original in a test. If it adds a limit,
+add a row there.
+
+### What a feature touches
+
 These are the places that a new feature touches. The tests compare several of them with each other, so a forgotten one usually
 fails the safe set. Not every feature needs all four parts: start with the advisor, and add the others in separate pull
 requests.
@@ -267,7 +331,11 @@ An advisor, or planner, calculates a plan from numbers that the caller gives it.
   an input file; the functions that calculate take values.
 * **Refuse, do not guess.** A value that is not finite, out of range or unknown raises the module's own error, a `ValueError`
   with a stable `code`, such as `ZoneSyncError`. (`crossover_advisor.py` raises a plain `ValueError`.)
-* **Cut or delay only.** No gain in a plan is above 0 dB, and most plans say `applied: false`.
+* **Cut or delay only.** No gain in a plan is above 0 dB.
+* **Marked as not applied.** Every report of a new module says `applied: false` and `live_sound_changed: false`. Some older modules
+  have only the first, or neither.
+* **Strict numbers.** Use `type(value) in (int, float)` and a range check. Python counts `True` as 1, and NaN passes a check that only asks
+  whether a value is too high.
 * **An audit that does not trust the plan.** `audit_...` accepts any object, also one edited by hand, and works the limits out
   again. An unsafe plan is a result with its violations, not an exception. (`measurement_qa.py` audits measurements, not plans.)
 * **Limits are named constants**, so that the MCP schemas, the operations and the tests use the same values.
@@ -278,9 +346,10 @@ write to a state directory that the caller names.
 ### A new advisor
 
 - [ ] `garage_audio/<name>.py`, with the calculation, the audit, an error class with a `code`, and `error_payload`.
-- [ ] For a command: `run_action`, `format_report` and, if it reads files, `RUNTIME_CODES` in the module; `run_<name>` and
-      `add_<name>` in `garage_audio/cli.py`, the call of `add_<name>` in its parser, and the exit status in the text at the top
-      of that file.
+- [ ] For a command: `run_<name>` and `add_<name>` in `garage_audio/cli.py`, the call of `add_<name>` in `build_parser`, and the
+      exit status in the text at the top of that file. If the input is one JSON object, use the helpers `_run_advisor` and
+      `_add_advisor_actions`, as `run_rack_thermal` does. Older commands have `run_action`, `format_report` and `RUNTIME_CODES` in the
+      module instead.
 - [ ] `tests/<name>.py`: limits, refusals, determinism, and an audit of plans that were tampered with.
 - [ ] The test in `TESTS` of `scripts/run-synthetic-tests`.
 - [ ] `docs/<name>.md`, and a row in `docs/README.md`. For a command also `docs/guides/cli.md` and the planner table in
@@ -293,10 +362,12 @@ Example: `garage_audio/measurement_qa.py`, `tests/measurement_qa.py`, `docs/meas
 - [ ] A handler `(ctx, args)` in a `garage_audio/ops_mcp/*_ops.py` module. It translates arguments and errors (`OpsError`) and
       leaves the calculation to the advisor.
 - [ ] A `Tool(...)` in `TOOLS` of `garage_audio/ops_mcp/tools.py`, with the lowest access level that fits, a closed schema and a
-      description of every argument. A planner is `READ`.
+      description of every argument. A planner is `READ`. Keep the schema flat: a nested value is `{'type': 'object'}`, its description
+      names the fields, and the advisor checks them.
 - [ ] The name in exactly one domain of `DOMAINS` in `garage_audio/ops_mcp/discovery.py`.
 - [ ] `docs/guides/mcp.md`: the tool tables under "Ops tools" **and the counts in their headings**. `scripts/check-mcp-docs.py`
       checks the names, not the counts.
+- [ ] `docs/ops-mcp.md`: the row in its tool table, and the number of tools above it. No check covers this page.
 - [ ] The number of tools in `README.md`, and the planner table in `docs/agents.md`.
 - [ ] `tests/ops_mcp_<name>.py`, in `TESTS`: same result as the advisor, refusals, both modes, registration.
 
@@ -310,16 +381,18 @@ A tool for the Garage Audio MCP server is something else: it is defined in `gara
 All of these are in `garage_audio/agent_harness.py`, unless another file is named:
 
 - [ ] The operation in `SCHEMAS`, as `'group.name': (required, optional)`.
-- [ ] The type of every argument in `_GROUP_TYPES`, with the limits taken from the constants of the advisor.
+- [ ] The type of every argument in `_GROUP_TYPES`, with the limits taken from the constants of the advisor. Keep it flat: `plan` is
+      `{'type': 'object'}`, and the advisor checks what is in it.
 - [ ] A method of `Store`, and for a new group a branch in `Store.execute`.
 - [ ] Error codes of the advisor in `_REFUSALS`, if they need another code than `invalid_request`.
 - [ ] A plan goes through `_verified`, which refuses one that boosts or says that it was applied.
 - [ ] A section or table row in `API_CONTRACT.md`: arguments, result and errors. The tests compare it with the code.
 - [ ] The operation in the planner table in `docs/agents.md`.
-- [ ] `tests/agent_harness_<name>.py`, in `TESTS`.
+- [ ] A test in `TESTS`: `tests/agent_harness_<name>.py`, or cases in `tests/<name>.py`, as `tests/rack_thermal_advisor.py` has.
 
 `garage_audio/application.py` picks the operation up from `SCHEMAS`, and MCP clients reach it through `garage_operation`;
-neither needs an edit. Example: the `gain_staging.*` and `mic_check.*` operations, `tests/agent_harness_gain_mic_check.py`.
+neither needs an edit. Examples: the `rack_thermal.*` operations, and the `gain_staging.*` and `mic_check.*` operations with
+`tests/agent_harness_gain_mic_check.py`.
 
 ### A new dashboard panel
 
@@ -330,12 +403,17 @@ neither needs an edit. Example: the `gain_staging.*` and `mic_check.*` operation
 - [ ] Its styles in `web/style.css`, also for a narrow screen.
 - [ ] `web/tests/<name>-panel.test.js`, which `node --test web/tests/*.test.js` finds by itself. Test hostile names, the locked
       and the view-only state, and the wiring in `app.js`.
-- [ ] If the page calculates by itself, a test that compares it with the Python advisor.
+- [ ] If the page calculates by itself, a test that compares it with the Python advisor: values, refusals, audits and tampered plans
+      ([how](docs/guides/contributing-advisors.md#parity-with-python)).
 - [ ] A section in `docs/dashboard.md`, with links from its lists at the top and in "Page layout".
 
-Example: `web/sync_gain.js`, `web/tests/sync-gain-panel.test.js`.
+Examples: `web/power.js` with `web/tests/power-panel.test.js`, which runs `garage_audio/power_grounding_advisor.py` and compares, and
+`web/sync_gain.js` with `web/tests/sync-gain-panel.test.js`.
 
 ## Never commit host-specific values
+
+**The rule: no address, user name, device name, tailnet detail or secret of a real installation in a commit.** That goes for code,
+tests, documentation, commit messages and pull requests. Git keeps what you push, also after you delete it.
 
 This repository was scrubbed of the author's user name, home paths, LAN addresses and host
 name, and a CI gate keeps it that way:
@@ -354,6 +432,7 @@ The gate only knows the author's values. **Yours are your responsibility.** Befo
 commit, check that you are not adding:
 
 * your user name, home directory, host name or LAN addresses;
+* a tailnet name, a `100.x.y.z` tailnet address or the name of a device on your tailnet;
 * a USB serial number, a MAC address or a network interface name;
 * tokens, keys, cookies, `.env` files, anything from `state/` or `secrets/`;
 * receipts or logs from a real installation (they contain addresses and settings).
@@ -380,6 +459,8 @@ synthetic values such as those in `tests/host_config_pins.py`. Validation lives 
 module, `garage_audio/host_config.py`, shared by the runtime and
 `scripts/check-host-config`; change it there, with tests, rather than adding a second
 check somewhere else.
+
+If you did commit a secret, replace it at its source first, then clean up. Removing it from the latest commit is not enough.
 
 ## Files you should not edit casually
 
@@ -464,6 +545,7 @@ Copy this into the description, or use the template that GitHub fills in.
 - [ ] Nothing in the change weakens a safety check, widens a permission, adds a restart
       policy to a generation container, or publishes a control socket. If it does, the
       description leads with that.
+- [ ] If a hard limit is new or changed, [safety invariants](docs/guides/safety-invariants.md) is updated.
 - [ ] `CHANGELOG.md` has an entry under "Unreleased" for anything a user would notice.
 
 ## Reporting bugs and asking questions

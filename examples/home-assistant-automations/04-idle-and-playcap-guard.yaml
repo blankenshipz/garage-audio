@@ -1,0 +1,123 @@
+# Garage Audio blueprint 4 of 4. Guide: docs/HOME_ASSISTANT_GARAGE_AUTOMATIONS.md
+# Needs rest_command.garage_audio_stop and the two sensors from the existing example package.
+# Contains no address and no secret.
+blueprint:
+  name: Garage Audio - idle and play cap guard
+  description: >-
+    Tells you before Garage Audio ends playback at its 4-hour play cap, and stops the sound when the garage has had no
+    motion for a while. It cannot extend the cap and never starts playback. Stopping closes the audio device; it does
+    not switch the amplifier off.
+  domain: automation
+  author: Garage Audio contributors
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    play_time_left:
+      name: Play time left
+      description: Seconds until the audio worker stops by itself.
+      default: sensor.garage_audio_play_time_left
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+    audio_state:
+      name: Garage Audio state
+      default: sensor.garage_audio_state
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+    warn_minutes:
+      name: Tell me this long before the cap
+      default: 15
+      selector:
+        number:
+          min: 2
+          max: 60
+          step: 1
+          unit_of_measurement: min
+    notify_actions:
+      name: How to tell me
+      description: Add the notify action of your phone if you like. The variable minutes_left can be used.
+      default:
+        - action: persistent_notification.create
+          data:
+            notification_id: garage_audio_play_cap
+            title: Garage Audio
+            message: >-
+              The music stops by itself in about {{ minutes_left }} minutes. That is the 4-hour safety cap. Press Play
+              afterwards if you are still there.
+      selector:
+        action:
+    motion_sensor:
+      name: Garage motion sensor
+      description: For more than one sensor, make a group helper and choose the group.
+      selector:
+        entity:
+          filter:
+            - domain: binary_sensor
+    idle_minutes:
+      name: Stop after no motion for
+      default: 30
+      selector:
+        number:
+          min: 5
+          max: 240
+          step: 5
+          unit_of_measurement: min
+
+alias: Garage Audio - idle and play cap guard
+description: Warns before the 4-hour play cap and stops the sound in an empty garage. Never starts playback.
+mode: queued
+max: 5
+
+trigger_variables:
+  time_left_entity: !input play_time_left
+  warn_before: !input warn_minutes
+
+variables:
+  state_entity: !input audio_state
+
+triggers:
+  # 0 means that nothing plays.
+  - trigger: template
+    value_template: >-
+      {{ states(time_left_entity) | float(0) > 0 and states(time_left_entity) | float(0) <= warn_before * 60 }}
+    id: cap
+  - trigger: state
+    entity_id: !input motion_sensor
+    not_from: ["unavailable", "unknown"]
+    to: "off"
+    for:
+      minutes: !input idle_minutes
+    id: idle
+
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: cap
+        sequence:
+          - variables:
+              minutes_left: "{{ (states(time_left_entity) | float(0) / 60) | round(0, 'ceil') | int }}"
+          - sequence: !input notify_actions
+      - conditions:
+          - condition: trigger
+            id: idle
+          # Not while measuring: people leave the garage for a sweep.
+          - condition: template
+            value_template: "{{ states(state_entity) in ['playing', 'paused'] }}"
+        sequence:
+          - action: rest_command.garage_audio_stop
+            response_variable: reply
+            continue_on_error: true
+          - if:
+              - condition: template
+                value_template: >-
+                  {{ reply is not defined or reply.content is not mapping or reply.content.get('ok') is not true }}
+            then:
+              - action: persistent_notification.create
+                data:
+                  notification_id: garage_audio_idle_stop
+                  title: Garage Audio
+                  message: The garage is empty, but the stop was not confirmed. Check the garage dashboard.

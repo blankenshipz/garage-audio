@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "garage-audio-ops": {
+      "type": "stdio",
+      "command": "/absolute/path/to/garage-audio/.venv/bin/python",
+      "args": ["-m", "garage_audio.ops_mcp", "--config", "/absolute/path/to/ops-config.json"]
+    }
+  }
+}

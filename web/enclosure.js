@@ -353,7 +353,7 @@ function resolve(given,complete=false){
     fb=tidy(tuningOf(port,vb,port.port_length_mm/1000),1);if(!(FB_HZ[0]<=fb&&fb<=FB_HZ[1]))refuse(`port: tunes the cabinet to ${general(fb)} Hz, outside ${general(FB_HZ[0])} to ${general(FB_HZ[1])} Hz`);
   }else if(ported)fb=tidy(Math.min(Math.max(.42*driver.fs_hz*driver.qts**-.9,FB_HZ[0]),FB_HZ[1]),1);
   const watts=stated('input_power_watts')?number(given.input_power_watts,'input_power_watts',INPUT_POWER_W,' W'):tidy(driver.pe_watts*DEFAULT_POWER_RATIO,2);
-  if(stated('subsonic_hpf_hz'))hpf=number(given.subsonic_hpf_hz,'subsonic_hpf_hz',SUBSONIC_HPF_HZ,' Hz');else if(ported&&!complete)hpf=tidy(SUBSONIC_FACTOR*fb,1);
+  if(stated('subsonic_hpf_hz'))hpf=number(given.subsonic_hpf_hz,'subsonic_hpf_hz',SUBSONIC_HPF_HZ,' Hz');else if(ported&&!complete){const tuned=port&&has(port,'port_length_mm')?tuningOf(port,vb,port.port_length_mm/1000):fb;hpf=tidy(Math.min(Math.max(SUBSONIC_FACTOR*tuned,SUBSONIC_HPF_HZ[0]),SUBSONIC_HPF_HZ[1]),1);}
   if(stated('subsonic_hpf_type')&&hpf===null&&!complete)refuse('subsonic_hpf_type: needs subsonic_hpf_hz');
   const kind=choice(pick(given,'subsonic_hpf_type',HPF_TYPES[0]),'subsonic_hpf_type',HPF_TYPES);if(ported&&port===null)port=defaultPort(driver,motor,vb,fb,hpf,kind,watts);
   const inputs={preset:pick(given,'preset'),driver,alignment,vb_liters:vb,fb_hz:fb,port,input_power_watts:watts,subsonic_hpf_hz:hpf,subsonic_hpf_type:hpf===null?null:kind};

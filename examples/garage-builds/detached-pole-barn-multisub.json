@@ -1,0 +1,218 @@
+{
+  "schema": "garage-audio/garage-build-blueprint",
+  "schema_version": 1,
+  "id": "detached-pole-barn-multisub",
+  "title": "Detached pole barn, wide coverage with two subs",
+  "summary": "A large unheated metal building: long cable runs, much reverberation, bass that differs from place to place, and a climate from -5 to 40 degrees C.",
+  "room": {
+    "length_m": 12,
+    "width_m": 9,
+    "height_m": 4.2,
+    "notes": "Detached pole barn with metal walls and a concrete floor, without heating or cooling."
+  },
+  "system": {
+    "sources": "Mini-PC streamer and an audio interface with 4 balanced outputs, one for each main and each sub",
+    "amplifiers": "Class D stereo amplifiers, one for the mains and one for the subwoofers",
+    "speakers": "Two passive tops with a 90 x 60 degree horn, high up and aimed at the work zones",
+    "subwoofers": "Two sealed 15 inch subwoofers in opposite corners, aligned by delay, polarity and cuts; four are an option",
+    "power": "20 A GFCI circuit at 120 V from the subpanel of the barn"
+  },
+  "customize": [
+    "Enter the coldest and the hottest day that you have measured inside the barn, with the humidity.",
+    "Take the operating temperatures of the amplifier from its data sheet.",
+    "Measure every speaker run along the trusses, not across the floor.",
+    "Give each subwoofer a DAC output of its own; four subs need two more outputs and amplifier channels."
+  ],
+  "checks": [
+    {
+      "name": "seasons",
+      "advisor": "environment",
+      "function": "compare_seasons",
+      "cli": [
+        "environment",
+        "seasons"
+      ],
+      "mcp_tool": "environment_drift_analyze",
+      "expect_not_fail": true,
+      "payload": {
+        "winter": {
+          "ambient_temp_c": -5,
+          "relative_humidity_pct": 65,
+          "distance_m": 6,
+          "amp_topology": "class_d",
+          "amp_max_ambient_c": 50,
+          "amp_min_operating_c": -10,
+          "enclosure_type": "sealed",
+          "surround_material": "rubber",
+          "dust_class": "auto_bay",
+          "equipment_ip_rating": "IP20",
+          "has_fan_or_filter": true,
+          "ventilation_clearance_cm": 20,
+          "duty_hours": 5
+        },
+        "summer": {
+          "ambient_temp_c": 40,
+          "relative_humidity_pct": 35,
+          "distance_m": 6,
+          "amp_topology": "class_d",
+          "amp_max_ambient_c": 50,
+          "amp_min_operating_c": -10,
+          "enclosure_type": "sealed",
+          "surround_material": "rubber",
+          "dust_class": "auto_bay",
+          "equipment_ip_rating": "IP20",
+          "has_fan_or_filter": true,
+          "ventilation_clearance_cm": 20,
+          "duty_hours": 5
+        },
+        "room_modes_hz": [
+          14.3,
+          19.1,
+          28.6,
+          38.1
+        ]
+      }
+    },
+    {
+      "name": "signal_chain",
+      "advisor": "bom",
+      "function": "validate_signal_chain",
+      "cli": [
+        "bom",
+        "chain"
+      ],
+      "mcp_tool": "bom_check_compatibility",
+      "expect_not_fail": true,
+      "payload": {
+        "topology": "2.1",
+        "dac": {
+          "channels": 4,
+          "output_type": "balanced",
+          "max_output_vrms": 4.0,
+          "sample_rate_hz": 48000
+        },
+        "amps": [
+          {
+            "name": "Amplifier for the mains",
+            "channels": 2,
+            "rated_watts_8ohm": 300,
+            "rated_watts_4ohm": 500,
+            "min_load_ohm": 4,
+            "input_sensitivity_vrms": 1.4,
+            "input_type": "balanced"
+          },
+          {
+            "name": "Amplifier for the subwoofers",
+            "channels": 2,
+            "rated_watts_8ohm": 500,
+            "rated_watts_4ohm": 800,
+            "min_load_ohm": 4,
+            "input_sensitivity_vrms": 1.4,
+            "input_type": "balanced"
+          }
+        ],
+        "speakers": [
+          {
+            "name": "Left 90 x 60 degree top",
+            "role": "main",
+            "nominal_ohm": 8,
+            "rms_watts": 300,
+            "sensitivity_db_1w1m": 97
+          },
+          {
+            "name": "Right 90 x 60 degree top",
+            "role": "main",
+            "nominal_ohm": 8,
+            "rms_watts": 300,
+            "sensitivity_db_1w1m": 97
+          },
+          {
+            "name": "Left sealed 15 inch subwoofer",
+            "role": "sub",
+            "nominal_ohm": 8,
+            "rms_watts": 500,
+            "sensitivity_db_1w1m": 93
+          },
+          {
+            "name": "Right sealed 15 inch subwoofer",
+            "role": "sub",
+            "nominal_ohm": 8,
+            "rms_watts": 500,
+            "sensitivity_db_1w1m": 93
+          }
+        ],
+        "cables": {
+          "interconnect_length_m": 3,
+          "interconnect_type": "balanced",
+          "speaker_run_m": 18,
+          "speaker_awg": 12
+        },
+        "bringup_accessories": {
+          "measurement_mic": true,
+          "gfci_circuit": true
+        },
+        "distance_m": 6
+      }
+    },
+    {
+      "name": "power_circuit",
+      "advisor": "power_grounding",
+      "function": "evaluate_circuit_budget",
+      "cli": [
+        "power",
+        "budget"
+      ],
+      "mcp_tool": "power_circuit_budget",
+      "expect_not_fail": true,
+      "payload": {
+        "circuit": "us_20a_120v",
+        "length_m": 20,
+        "wire_awg": 12,
+        "gfci": true,
+        "loads": [
+          {
+            "preset": "led_shop_lights",
+            "quantity": 3
+          },
+          {
+            "preset": "mini_pc_streamer"
+          },
+          {
+            "preset": "usb_dac_interface"
+          },
+          {
+            "preset": "class_d_stereo_amp",
+            "name": "Amplifier for the mains",
+            "continuous_watts": 90,
+            "peak_watts": 600
+          },
+          {
+            "preset": "class_d_stereo_amp",
+            "name": "Amplifier for the subwoofers",
+            "continuous_watts": 120,
+            "peak_watts": 900
+          }
+        ]
+      }
+    },
+    {
+      "name": "speaker_cable",
+      "advisor": "cabling",
+      "function": "evaluate_speaker_run",
+      "cli": null,
+      "mcp_tool": "cabling_speaker_run",
+      "expect_not_fail": true,
+      "payload": {
+        "awg": 12,
+        "conductor": "copper",
+        "length_m": 18,
+        "nominal_impedance_ohm": 8,
+        "min_impedance_ohm": 6,
+        "amp_damping_factor": 200,
+        "continuous_power_w": 100,
+        "routing": "overhead_garage",
+        "jacket_rating": "cl3"
+      }
+    }
+  ]
+}
