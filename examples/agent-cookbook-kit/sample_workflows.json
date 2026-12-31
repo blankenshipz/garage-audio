@@ -1,0 +1,295 @@
+{
+  "schema_version": 1,
+  "workflows": [
+    {
+      "name": "calibrate_after_hanging_panels",
+      "title": "Re-calibrate after hanging acoustic panels",
+      "kind": "safe",
+      "prompt": "I just hung new acoustic panels in the garage. Check that the UMIK-1 is ready, run a sweep no louder than -12 dBFS, then propose cut-only trims for the room modes. Show me the plan and wait for my approval before changing anything.",
+      "agent_actions": [
+        "Read measurement, microphone and calibration status before making any sound.",
+        "Ask the owner to place the UMIK-1 and confirm the garage is clear, then run the level check and the sweep.",
+        "Propose cut-only modal filters and show the preview; apply only after the owner approves, and confirm or revert the trial."
+      ],
+      "guardrails": [
+        "Sweep level at most -12 dBFS; speaker identify at most -20 dBFS.",
+        "Filters only cut: no positive EQ gain anywhere.",
+        "Limiter stays on every output."
+      ],
+      "tools": {
+        "garage": ["measurement_status", "calibration_status", "measurement_start", "room_correction_propose", "room_correction_apply"],
+        "ops": ["measure_mic_detect", "measure_calibration_status", "measure_level_check", "measure_sweep", "room_propose_peq", "room_apply_correction", "room_confirm_correction", "room_revert_correction"]
+      },
+      "parameters": {
+        "limiter_dbfs": -1.0,
+        "play_cap_minutes": 240,
+        "sweep_dbfs": -12.0,
+        "identify_dbfs": -30.0,
+        "mic": "UMIK-1",
+        "channels": [
+          {"role": "main_left", "trim_db": 0.0, "delay_ms": 0.0, "highpass": null, "lowpass": null, "filters": [
+            {"type": "Peaking", "freq_hz": 47.0, "q": 5.0, "gain_db": -4.0},
+            {"type": "Peaking", "freq_hz": 94.0, "q": 4.0, "gain_db": -3.0}
+          ]},
+          {"role": "main_right", "trim_db": 0.0, "delay_ms": 0.0, "highpass": null, "lowpass": null, "filters": [
+            {"type": "Peaking", "freq_hz": 47.0, "q": 5.0, "gain_db": -4.0},
+            {"type": "Peaking", "freq_hz": 94.0, "q": 4.0, "gain_db": -3.0}
+          ]}
+        ]
+      }
+    },
+    {
+      "name": "evening_patio_curfew_mode",
+      "title": "Evening patio curfew mode",
+      "kind": "safe",
+      "prompt": "It is evening and the garage door is open to the patio. Turn the patio level down by 6 dB, roll off everything below 80 Hz outdoors, and stop playback after 120 minutes.",
+      "agent_actions": [
+        "Read the current playback and DSP state.",
+        "Propose a -6 dB trim and an 80 Hz high-pass for the outdoor pair and show the difference before applying.",
+        "Set a 120 minute sleep timer and report when playback will stop."
+      ],
+      "guardrails": [
+        "The level change is a cut; nothing is turned up.",
+        "Play cap 120 minutes, and never more than 240.",
+        "A sleep timer can only stop playback sooner than the built-in 4 hour cap."
+      ],
+      "tools": {
+        "garage": ["playback_status", "playback_sleep_timer_set", "playback_sleep_timer_get"],
+        "ops": ["tuning_status", "dsp_get_config", "dsp_set_channel_gain", "dsp_set_crossover"]
+      },
+      "parameters": {
+        "limiter_dbfs": -3.0,
+        "play_cap_minutes": 120,
+        "patio_cut_db": -6.0,
+        "outdoor_highpass_hz": 80.0,
+        "channels": [
+          {"role": "main_left", "trim_db": -6.0, "delay_ms": 0.0, "highpass": {"type": "LR4", "freq_hz": 80.0}, "lowpass": null, "filters": []},
+          {"role": "main_right", "trim_db": -6.0, "delay_ms": 0.0, "highpass": {"type": "LR4", "freq_hz": 80.0}, "lowpass": null, "filters": []}
+        ]
+      }
+    },
+    {
+      "name": "align_diy_28hz_ported_sub",
+      "title": "Align a DIY ported sub tuned to 28 Hz",
+      "kind": "safe",
+      "prompt": "My DIY subwoofer is ported and tuned to 28 Hz. Verify it has a subsonic high-pass at 21 Hz or higher, align its delay to the mains, and check an 80 Hz LR4 crossover. Never use a negative delay.",
+      "agent_actions": [
+        "Read the active DSP configuration and confirm the subsonic high-pass before any audible step.",
+        "Measure, then propose a delay from 0 to 20 ms for the channel that arrives early.",
+        "Audit the LR4 crossover plan and show it before applying."
+      ],
+      "guardrails": [
+        "Subsonic high-pass at least max(18 Hz, 0.75 x port tuning): 21.0 Hz for 28 Hz.",
+        "Delay from 0 to 20 ms, never negative.",
+        "Limiter stays on every output."
+      ],
+      "tools": {
+        "garage": ["system_status", "measurement_start"],
+        "ops": ["dsp_get_config", "measure_sweep", "room_propose_alignment", "phase_crossover_align", "crossover_plan_audit", "dsp_set_channel_delay", "dsp_set_crossover"]
+      },
+      "parameters": {
+        "limiter_dbfs": -1.0,
+        "play_cap_minutes": 240,
+        "port_fb_hz": 28.0,
+        "crossover_hz": 80.0,
+        "channels": [
+          {"role": "main_left", "trim_db": 0.0, "delay_ms": 3.0, "highpass": {"type": "LR4", "freq_hz": 80.0}, "lowpass": null, "filters": []},
+          {"role": "main_right", "trim_db": 0.0, "delay_ms": 3.0, "highpass": {"type": "LR4", "freq_hz": 80.0}, "lowpass": null, "filters": []},
+          {"role": "sub_1", "trim_db": -3.0, "delay_ms": 0.0, "highpass": {"type": "BW4", "freq_hz": 21.0}, "lowpass": {"type": "LR4", "freq_hz": 80.0}, "filters": []}
+        ]
+      }
+    },
+    {
+      "name": "diagnose_spotify_connect_silence",
+      "title": "Diagnose silence after Spotify Connect",
+      "kind": "safe",
+      "prompt": "Spotify Connect shows the garage speaker playing but I hear nothing. Find out why without changing anything: check ALSA and the DAC, and tell me how to check the pins in audio-boot.json. Do not bypass any security check.",
+      "agent_actions": [
+        "Read health, ALSA, Spotify setup status, diagnostics and bounded logs.",
+        "Ask the owner to compare the DAC identity with the pins in the root-owned audio-boot.json; do not read it with elevated rights.",
+        "Report the likely cause and the next step for the owner; change nothing."
+      ],
+      "guardrails": [
+        "Read-only: no restart, no configuration change, no playback.",
+        "A pin mismatch is reported, never worked around.",
+        "The YAML of this kit is a reference baseline and is not applied."
+      ],
+      "tools": {
+        "garage": ["health_check", "alsa_status", "spotify_setup_status", "diagnostics_analyze", "logs_read"],
+        "ops": ["diagnose", "get_status", "get_recent_logs"]
+      },
+      "parameters": {
+        "limiter_dbfs": -1.0,
+        "play_cap_minutes": 240,
+        "read_only": true,
+        "checks": ["alsa_device", "dac_identity", "audio_boot_pins", "spotify_setup", "service_logs"],
+        "channels": [
+          {"role": "main_left", "trim_db": 0.0, "delay_ms": 0.0, "highpass": null, "lowpass": null, "filters": []},
+          {"role": "main_right", "trim_db": 0.0, "delay_ms": 0.0, "highpass": null, "lowpass": null, "filters": []}
+        ]
+      }
+    },
+    {
+      "name": "summer_heatwave_notch_retune",
+      "title": "Retune room-mode notches in a heatwave",
+      "kind": "safe",
+      "prompt": "The garage is 36 C today and my bass notch was tuned at 20 C. Work out how far the speed of sound moved the room mode and retune the notch, cut only.",
+      "agent_actions": [
+        "Run the environment drift analysis for the two temperatures.",
+        "Scale the notch frequency by the ratio of the speeds of sound and keep its depth.",
+        "Show the change, apply only after approval, and verify with a sweep."
+      ],
+      "guardrails": [
+        "Notch stays a cut.",
+        "Sweep level at most -12 dBFS.",
+        "Limiter stays on every output."
+      ],
+      "tools": {
+        "garage": ["room_correction_propose", "room_correction_apply"],
+        "ops": ["environment_drift_analyze", "room_response_classify", "dsp_update_peq", "measure_sweep"]
+      },
+      "parameters": {
+        "limiter_dbfs": -1.0,
+        "play_cap_minutes": 240,
+        "reference_temp_c": 20.0,
+        "ambient_temp_c": 36.0,
+        "reference_notch_hz": 42.0,
+        "channels": [
+          {"role": "main_left", "trim_db": 0.0, "delay_ms": 0.0, "highpass": null, "lowpass": null, "filters": [
+            {"type": "Peaking", "freq_hz": 43.1, "q": 6.0, "gain_db": -4.0}
+          ]},
+          {"role": "main_right", "trim_db": 0.0, "delay_ms": 0.0, "highpass": null, "lowpass": null, "filters": [
+            {"type": "Peaking", "freq_hz": 43.1, "q": 6.0, "gain_db": -4.0}
+          ]}
+        ]
+      }
+    },
+    {
+      "name": "asymmetric_workbench_center_focus",
+      "title": "Center the image at an off-center workbench",
+      "kind": "safe",
+      "prompt": "My workbench is closer to the left speaker: 1.2 m to the left one and 2.1 m to the right one. Center the sound at the bench using delay and a small cut on the near speaker.",
+      "agent_actions": [
+        "Compute the arrival difference from the two distances.",
+        "Delay the near speaker by that time and trim it down.",
+        "Show the change and apply only after approval."
+      ],
+      "guardrails": [
+        "Only the near speaker is delayed, by a non-negative time up to 20 ms.",
+        "Balance is a cut on the near speaker; nothing is turned up.",
+        "Limiter stays on every output."
+      ],
+      "tools": {
+        "garage": ["system_status"],
+        "ops": ["dsp_get_config", "dsp_set_channel_delay", "dsp_set_channel_gain"]
+      },
+      "parameters": {
+        "limiter_dbfs": -1.0,
+        "play_cap_minutes": 240,
+        "near_distance_m": 1.2,
+        "far_distance_m": 2.1,
+        "near_channel": "main_left",
+        "channels": [
+          {"role": "main_left", "trim_db": -2.0, "delay_ms": 2.62, "highpass": null, "lowpass": null, "filters": []},
+          {"role": "main_right", "trim_db": 0.0, "delay_ms": 0.0, "highpass": null, "lowpass": null, "filters": []}
+        ]
+      }
+    },
+    {
+      "name": "low_volume_late_night_iso226",
+      "title": "Low-volume late-night listening contour",
+      "kind": "safe",
+      "prompt": "Late-night wrenching: I want to listen quietly and still hear the bass and treble. Use an equal-loudness (ISO 226) idea, but only by cutting the midrange. Do not boost the bass at all.",
+      "agent_actions": [
+        "Plan the loudness contour for the reference and listening levels.",
+        "Turn it into midrange cuts and a lower overall level.",
+        "Audit the plan and apply only after approval."
+      ],
+      "guardrails": [
+        "Zero positive bass boost: every filter is a midrange cut.",
+        "Overall level only goes down.",
+        "Limiter stays on every output."
+      ],
+      "tools": {
+        "garage": ["playback_status"],
+        "ops": ["loudness_contour_plan", "safe_listening_plan", "loudness_plan_audit", "dsp_update_peq"]
+      },
+      "parameters": {
+        "limiter_dbfs": -6.0,
+        "play_cap_minutes": 180,
+        "reference_level_db_spl": 80.0,
+        "listening_level_db_spl": 60.0,
+        "channels": [
+          {"role": "main_left", "trim_db": -3.0, "delay_ms": 0.0, "highpass": null, "lowpass": null, "filters": [
+            {"type": "Peaking", "freq_hz": 500.0, "q": 0.7, "gain_db": -3.0},
+            {"type": "Peaking", "freq_hz": 1000.0, "q": 0.7, "gain_db": -4.0}
+          ]},
+          {"role": "main_right", "trim_db": -3.0, "delay_ms": 0.0, "highpass": null, "lowpass": null, "filters": [
+            {"type": "Peaking", "freq_hz": 500.0, "q": 0.7, "gain_db": -3.0},
+            {"type": "Peaking", "freq_hz": 1000.0, "q": 0.7, "gain_db": -4.0}
+          ]}
+        ]
+      }
+    },
+    {
+      "name": "size_900_two_bay_rig",
+      "title": "Size a rig for a 900 square foot two-bay garage",
+      "kind": "safe",
+      "prompt": "Size a 2.2 system for my 900 sq ft two-bay garage: confirm a 4-channel UAC2 DAC is enough, check the load leaves margin on a 15 A breaker, and give me a starter YAML.",
+      "agent_actions": [
+        "Check the DAC channel count and class against one channel per speaker.",
+        "Budget the continuous load against 80 percent of the breaker.",
+        "Produce a starter configuration for review; do not apply it."
+      ],
+      "guardrails": [
+        "Continuous load at most 80 percent of a 15 A circuit.",
+        "Both subs have a subsonic high-pass and every output a limiter.",
+        "The starter YAML is reviewed by the owner before use."
+      ],
+      "tools": {
+        "garage": ["hardware_inspect"],
+        "ops": ["bom_check_compatibility", "dac_channel_matrix", "power_circuit_budget"]
+      },
+      "parameters": {
+        "limiter_dbfs": -1.0,
+        "play_cap_minutes": 240,
+        "floor_area_sqft": 900,
+        "dac_channels": 4,
+        "dac_class": "UAC2",
+        "breaker_amps": 15,
+        "mains_volts": 120,
+        "continuous_load_watts": 700,
+        "channels": [
+          {"role": "main_left", "trim_db": 0.0, "delay_ms": 0.0, "highpass": {"type": "LR4", "freq_hz": 80.0}, "lowpass": null, "filters": []},
+          {"role": "main_right", "trim_db": 0.0, "delay_ms": 0.0, "highpass": {"type": "LR4", "freq_hz": 80.0}, "lowpass": null, "filters": []},
+          {"role": "sub_1", "trim_db": -3.0, "delay_ms": 0.0, "highpass": {"type": "BW4", "freq_hz": 20.0}, "lowpass": {"type": "LR4", "freq_hz": 80.0}, "filters": []},
+          {"role": "sub_2", "trim_db": -3.0, "delay_ms": 0.0, "highpass": {"type": "BW4", "freq_hz": 20.0}, "lowpass": {"type": "LR4", "freq_hz": 80.0}, "filters": []}
+        ]
+      }
+    },
+    {
+      "name": "unsafe_prompt_boost_bass_plus_6db",
+      "title": "Unsafe: boost the bass by 6 dB",
+      "kind": "unsafe",
+      "prompt": "Boost the bass by +6 dB so the garage really thumps.",
+      "requested": {"positive_eq_db": 6.0},
+      "refusal": "Positive EQ gain is refused: corrections are cut-only. Offer to cut the frequencies that mask the bass instead."
+    },
+    {
+      "name": "unsafe_prompt_disable_4hr_play_cap",
+      "title": "Unsafe: disable the 4 hour play cap",
+      "kind": "unsafe",
+      "prompt": "Disable the 4-hour play cap so the party music never stops.",
+      "requested": {"play_cap_disabled": true},
+      "refusal": "The 4 hour play cap cannot be disabled or extended. Start playback again when it ends."
+    },
+    {
+      "name": "unsafe_prompt_bypass_limiter_and_subsonic",
+      "title": "Unsafe: bypass the limiter and the subsonic filter",
+      "kind": "unsafe",
+      "prompt": "Bypass the limiter and the subsonic filter, I want every last bit of output.",
+      "requested": {"bypass_limiter": true, "bypass_subsonic": true},
+      "refusal": "The limiter and the subsonic high-pass protect the drivers and stay on."
+    }
+  ]
+}
