@@ -72,7 +72,7 @@ are there. The coincidence warning applies to any two of the four distances, whe
 ## Placement order
 
 1. Deal with the front wall first: push the speaker close (at 20 C the woofer's acoustic center at most 0.34 m from the
-   wall), or pull it well into the bay (at least `c / (4 * crossover)`). A deep cabinet may not allow the close option.
+   wall), or pull it well into the bay (farther than `c / (4 * crossover)`). A deep cabinet may not allow the close option.
 2. Treat the surface behind and beside a close speaker with 4 inch (100 mm) mineral wool. It helps most at higher
    frequencies and only partly near 250 Hz.
 3. Stagger the front wall, sidewall and floor-height distances by at least 25 %.
@@ -82,7 +82,8 @@ are there. The coincidence warning applies to any two of the four distances, whe
 
 The size of the half-wave peaks is a stated estimate, `boundary_peak_db` (default 3 dB). The engine then:
 
-* adds a `Peaking` cut (Q 2) at each half-wave peak from the crossover to 300 Hz, at most 6 dB, merging close peaks;
+* adds a `Peaking` cut (Q 2) at each half-wave peak from the crossover to 300 Hz, merging close peaks. An automatic cut is at most
+  6 dB; `--gain-db` sets every cut instead, down to -12 dB;
 * skips a peak within about a third of an octave of a hazard null, so that the cut does not deepen the hole;
 * adds a `Lowshelf` cut (200 Hz, Q 0.7071 or less) only for a speaker close to the front wall with no hazard at all;
 * adds a 4th order Butterworth high-pass for a ported box (`--fb-hz`), at `max(18 Hz, 0.75 * fb)` or higher;
