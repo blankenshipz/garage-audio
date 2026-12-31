@@ -207,6 +207,7 @@ TESTS = (
     'room_blueprints_kit.py',
     'speaker_directivity_toe_in_engine.py',
     'contributor_kit.py',
+    'hardware_sizing_kit.py',
     'patio_zone_kit.py',
 )
 # Variables that switch the live checks on. Never pass them through.

@@ -1,0 +1,220 @@
+{
+  "schema": "garage-audio/hardware-sizing-profiles",
+  "schema_version": 1,
+  "note": "Every capacity, CPU, RAM and disk figure is a planning estimate. No machine of any tier was benchmarked.",
+  "basis": "estimate",
+  "model": {
+    "base_mflops": 1000,
+    "model_chunk_frames": 1024,
+    "cpu_warn_above_percent": 50.0,
+    "cpu_overload_above_percent": 80.0,
+    "ram_warn_above_percent": 75.0,
+    "ram_overload_above_percent": 90.0,
+    "docker_stack_max_channels": 4
+  },
+  "tiers": [
+    {
+      "id": "rpi4_4gb",
+      "name": "Raspberry Pi 4 4GB",
+      "arch": "arm64",
+      "full_stack": false,
+      "roles": "Planners, the benchmark, a separate player, or a standalone CamillaDSP that you manage yourself. Not the full stack.",
+      "dsp_capacity_factor": 1.0,
+      "wakeup_us_per_chunk": 60,
+      "ram_mb": 4096,
+      "max_channels": 6,
+      "max_safe_samplerate": 48000,
+      "topologies": [
+        "2.0",
+        "2.1",
+        "4.2"
+      ],
+      "resampler_flops_per_sample": 1024,
+      "recommended": {
+        "48k": {
+          "chunksize": 1024,
+          "queuelimit": 4,
+          "resampler": "AsyncSinc Fast"
+        },
+        "96k": {
+          "chunksize": 2048,
+          "queuelimit": 4,
+          "resampler": "AsyncSinc Fast"
+        },
+        "192k": {
+          "chunksize": 4096,
+          "queuelimit": 4,
+          "resampler": "AsyncSinc Fast"
+        }
+      },
+      "ram_budget_mb": {
+        "host_os": 350,
+        "camilladsp": 64,
+        "music_assistant": 1024,
+        "dashboard": 256,
+        "agent_mcp": 256
+      },
+      "disk_budget_gb": {
+        "host_os": 8,
+        "full_stack_images_and_build": 0,
+        "application_data": 2,
+        "logs": 1,
+        "recommended_free": 16
+      },
+      "usb": "Put the DAC alone on a USB 3 port. Use a DAC with its own supply: the board shares 1.2 A over all USB devices."
+    },
+    {
+      "id": "rpi5_8gb",
+      "name": "Raspberry Pi 5 8GB",
+      "arch": "arm64",
+      "full_stack": false,
+      "roles": "Planners, the benchmark, a separate player, or a standalone CamillaDSP that you manage yourself. Not the full stack.",
+      "dsp_capacity_factor": 2.5,
+      "wakeup_us_per_chunk": 40,
+      "ram_mb": 8192,
+      "max_channels": 8,
+      "max_safe_samplerate": 96000,
+      "topologies": [
+        "2.0",
+        "2.1",
+        "4.2",
+        "8ch-active-biamp"
+      ],
+      "resampler_flops_per_sample": 2304,
+      "recommended": {
+        "48k": {
+          "chunksize": 1024,
+          "queuelimit": 4,
+          "resampler": "AsyncSinc Balanced"
+        },
+        "96k": {
+          "chunksize": 2048,
+          "queuelimit": 4,
+          "resampler": "AsyncSinc Balanced"
+        },
+        "192k": {
+          "chunksize": 4096,
+          "queuelimit": 4,
+          "resampler": "AsyncSinc Balanced"
+        }
+      },
+      "ram_budget_mb": {
+        "host_os": 350,
+        "camilladsp": 64,
+        "music_assistant": 1024,
+        "dashboard": 256,
+        "agent_mcp": 256
+      },
+      "disk_budget_gb": {
+        "host_os": 8,
+        "full_stack_images_and_build": 0,
+        "application_data": 2,
+        "logs": 1,
+        "recommended_free": 16
+      },
+      "usb": "Put the DAC alone on a USB 3 port. Use the 27 W supply: with another one, USB devices share 600 mA."
+    },
+    {
+      "id": "intel_n100_16gb",
+      "name": "Intel N100 Mini-PC 16GB",
+      "arch": "x86_64",
+      "full_stack": true,
+      "roles": "Candidate host for the full stack on Linux x86_64. Not tested by this project.",
+      "dsp_capacity_factor": 4.0,
+      "wakeup_us_per_chunk": 25,
+      "ram_mb": 16384,
+      "max_channels": 8,
+      "max_safe_samplerate": 192000,
+      "topologies": [
+        "2.0",
+        "2.1",
+        "4.2",
+        "8ch-active-biamp"
+      ],
+      "resampler_flops_per_sample": 2304,
+      "recommended": {
+        "48k": {
+          "chunksize": 1024,
+          "queuelimit": 2,
+          "resampler": "AsyncSinc Balanced"
+        },
+        "96k": {
+          "chunksize": 2048,
+          "queuelimit": 2,
+          "resampler": "AsyncSinc Balanced"
+        },
+        "192k": {
+          "chunksize": 4096,
+          "queuelimit": 2,
+          "resampler": "AsyncSinc Balanced"
+        }
+      },
+      "ram_budget_mb": {
+        "host_os": 700,
+        "camilladsp": 64,
+        "music_assistant": 1024,
+        "dashboard": 256,
+        "agent_mcp": 256
+      },
+      "disk_budget_gb": {
+        "host_os": 15,
+        "full_stack_images_and_build": 15,
+        "application_data": 10,
+        "logs": 1,
+        "recommended_free": 64
+      },
+      "usb": "Plug the DAC straight into the computer. Keep disks, webcams and radios off its controller if you can."
+    },
+    {
+      "id": "x86_desktop_16gb",
+      "name": "x86 Quad-Core+ Host 16GB",
+      "arch": "x86_64",
+      "full_stack": true,
+      "roles": "Candidate host for the full stack on Linux x86_64. Not tested by this project.",
+      "dsp_capacity_factor": 10.0,
+      "wakeup_us_per_chunk": 15,
+      "ram_mb": 16384,
+      "max_channels": 16,
+      "max_safe_samplerate": 192000,
+      "topologies": [
+        "2.0",
+        "2.1",
+        "4.2",
+        "8ch-active-biamp"
+      ],
+      "resampler_flops_per_sample": 4096,
+      "recommended": {
+        "48k": {
+          "chunksize": 1024,
+          "queuelimit": 2,
+          "resampler": "AsyncSinc Accurate"
+        },
+        "96k": {
+          "chunksize": 2048,
+          "queuelimit": 2,
+          "resampler": "AsyncSinc Accurate"
+        },
+        "192k": {
+          "chunksize": 4096,
+          "queuelimit": 2,
+          "resampler": "AsyncSinc Accurate"
+        }
+      },
+      "ram_budget_mb": {
+        "host_os": 700,
+        "camilladsp": 64,
+        "music_assistant": 1024,
+        "dashboard": 256,
+        "agent_mcp": 256
+      },
+      "disk_budget_gb": {
+        "host_os": 15,
+        "full_stack_images_and_build": 15,
+        "application_data": 10,
+        "logs": 1,
+        "recommended_free": 64
+      },
+      "usb": "Use a rear port wired to the mainboard, not a front panel or a hub."
+    }
+  ]
+}

@@ -28,6 +28,20 @@ and Compose files now require variables that used to have the author's values as
 
 Nearly all of this is tested with fakes and synthetic data only, not on real hardware.
 
+### Added: architecture and safety model with contributor preflight (PR #352)
+
+- [Architecture and safety model](docs/ARCHITECTURE_AND_SAFETY_MODEL.md): the sound and control paths, each speaker-safety invariant with
+  the code that enforces it, and how to add an engine.
+- [Contributor preflight](examples/contributor-kit/verify_engine_pr.py): read-only checks of the test lists and the three repository
+  checks, with an optional import and `--help` of your engine. It runs no tests.
+
+### Added: speaker directivity, toe-in and comb-filtering engine (PR #458)
+
+- [Speaker directivity and toe-in engine](docs/speaker-directivity-toe-in-engine.md)
+  (`python3 -m garage_audio.speaker_directivity_toe_in_engine`): off-axis level, woofer and tweeter crossover match, sidewall and
+  ceiling comb-filter notches and peaks, and a toe-in recommendation. Its treble cut is a cut-only Highshelf, and a request to boost a
+  notch or an off-axis loss is refused. Read-only, and an estimate, not a measurement.
+
 ### Added: starter presets, room blueprints and bi-amp crossover alignment
 
 They play and apply nothing. The configurations are checked by validators and the DSP linter, not measured or heard in a real garage.
